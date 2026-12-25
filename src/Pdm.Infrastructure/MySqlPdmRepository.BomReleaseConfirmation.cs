@@ -19,6 +19,7 @@ public sealed partial class MySqlPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await CheckReviewRowsAsync(connection, transaction, projectId, confirmations.Keys.ToArray(), cancellationToken);
         foreach (var pair in confirmations)
         {
             if (pair.Value is null)

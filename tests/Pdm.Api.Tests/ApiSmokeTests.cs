@@ -323,7 +323,10 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
                     projectId = project.Id, root = node, comment = "原生文件依赖", storageRelativePath = relative,
                     fileLength = bytes.Length, sha256 = bad ? new string('F', 64) : Convert.ToHexString(SHA256.HashData(bytes)),
                     checkoutSessionId = session, isProjectRoot = document.Id == root.Id,
-                    properties = new Dictionary<string, string?> { ["配置:Default/物料分类"] = "标准件" }
+                    properties = new Dictionary<string, string?>
+                    {
+                        ["配置:Default/物料分类"] = document.Id == root.Id ? "部件图" : "标准件"
+                    }
                 } };
             }
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("admin", "Administrator"));
@@ -365,7 +368,8 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             Assert.NotNull(generate);
             var bom = await (Task<BomGenerationResult>)generate.Invoke(workflow,
                 [project.Id, snapshot, "admin", CancellationToken.None, false, false])!;
-            Assert.Contains(bom.StandardItems.Concat(bom.NonStandardItems).Concat(bom.UnclassifiedItems), item => item.SourceDocumentId == used.Id);
+            Assert.Equal(root.Id, Assert.Single(bom.ComponentDrawingItems).SourceDocumentId);
+            Assert.Equal(used.Id, Assert.Single(bom.StandardItems).SourceDocumentId);
             Assert.DoesNotContain(bom.StandardItems.Concat(bom.NonStandardItems).Concat(bom.UnclassifiedItems), item => item.SourceDocumentId == extra.Id);
         }
         finally
@@ -2650,7 +2654,9 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         return saved.Templates.Single(template => template.Key == code).RoleCode!;
     }
 
-    private string CreateToken(string username, string role)
+    private string CreateToken(string username, string role) => CreateFixtureToken(factory, username, role);
+
+    internal static string CreateFixtureToken(PdmApiFactory factory, string username, string role)
     {
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
         if (repository.FindUserAsync(username, default).GetAwaiter().GetResult() is null)

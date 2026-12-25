@@ -1,5 +1,6 @@
 import type { BomItem, BomVersion, ReleasePackageSummary, VersionAlignmentStatus } from './types'
 import { u9UnitOptions } from './u9Units'
+import { isMaterialCopy, sameBomInstance } from './materialCopy'
 
 export function drawingRevisionLabel(revision?: string | null): string {
   const original = revision?.trim() || ''
@@ -34,7 +35,7 @@ export function documentVersionSummary(value: DrawingVersionInfo): string {
   return `图纸版本 ${documentDrawingVersion(value)} · 发布版本 ${documentPublishedVersion(value)}`
 }
 
-type RevisionItem = Pick<BomItem, 'kind' | 'revision' | 'sourceDocumentId' | 'displayRevision'> & Partial<Pick<BomItem, 'id' | 'drawingNumber' | 'unit' | 'summaryItemIds' | 'releaseTrackingId'>>
+type RevisionItem = Pick<BomItem, 'kind' | 'revision' | 'sourceDocumentId' | 'displayRevision'> & Partial<Pick<BomItem, 'id' | 'drawingNumber' | 'unit' | 'summaryItemIds' | 'releaseTrackingId' | 'source' | 'copiedFromBomItemId' | 'isPublishedInBom'>>
 export const isWorkRevision = (revision: string) => /^(?:[A-Z]-)?W[1-9]\d*$/i.test(revision)
 const releasedLabel = (revision: string) => isWorkRevision(revision) ? '未发布' : revision || '未发布'
 export const bomVersionLabel = (value?: string | null) => value?.trim().replace(/-B(?=\d+$)/, '-V') || ''
@@ -68,6 +69,15 @@ export function packageRevisionHint(item: RevisionItem, release: ReleasePackageS
 }
 
 export function bomRevisionLabel(item: RevisionItem, packages: ReleasePackageSummary[] = [], versions: BomVersion[] = []): string {
+  if (isMaterialCopy(item)) {
+    const release = packages.filter(row => ['已发布', 'Published'].includes(row.state)
+      && row.nonStandardBomSnapshot?.some(frozen => sameBomInstance(frozen, item)))
+      .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))[0]
+    if (release) return packageRevisionLabel(item, release)
+    return item.isPublishedInBom || versions.some(version => version.kind === 'NonStandard' && version.state === 'Released'
+      && version.items.some(frozen => sameBomInstance(frozen, item)))
+      ? item.displayRevision || releasedLabel(item.revision) : '未发布'
+  }
   const bomDisplay = !!item.displayRevision && /^(?:S|E)-/i.test(item.displayRevision)
     && (packages.some(row => ['已发布', 'Published'].includes(row.state)) || versions.some(row => row.state === 'Released'))
   if ((item.kind === 'Standard' || item.kind === 'Electrical') && (!item.displayRevision || ['未发布', '—'].includes(item.displayRevision) || bomDisplay)) {
@@ -101,7 +111,9 @@ export function bomRevisionLabel(item: RevisionItem, packages: ReleasePackageSum
   if (item.sourceDocumentId) {
     const release = packages.filter(row => row.state === '已发布' || row.state === 'Published')
       .sort((a, b) => (Date.parse(b.publishedAt || '') || 0) - (Date.parse(a.publishedAt || '') || 0))
-      .find(row => row.versionBindings?.some(binding => binding.documentId === item.sourceDocumentId && binding.publish))
+      .find(row => row.versionBindings?.some(binding => binding.documentId === item.sourceDocumentId && binding.publish)
+        && !row.nonStandardBomSnapshot?.some(frozen => isMaterialCopy(frozen) && frozen.sourceDocumentId === item.sourceDocumentId
+          && frozen.id && row.selectedBomItemIds?.includes(frozen.id)))
     if (release) return packageRevisionLabel(item, release)
     return '未发布'
   }

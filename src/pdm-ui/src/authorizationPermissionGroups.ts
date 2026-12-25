@@ -48,7 +48,7 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['电气件BOM', ['bom.electrical.']],
   ['BOM公共维护', ['bom.edit', 'bom.entry-options.']],
   ['发布包', ['release.create', 'release.edit', 'release.delete', 'release.submit', 'release.withdraw', 'release.view', 'release.node.approve']],
-  ['BOM发布', ['release.mechanical', 'release.electrical']],
+  ['BOM发布', ['release.mechanical', 'release.electrical', 'release.finalize', 'release.outside.create']],
   ['电气 BOM 待办审批', ['release.electrical.approve.']],
   ['电气件 BOM 发布', ['release.electrical.']],
   ['业务审批', ['approval.']],

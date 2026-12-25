@@ -202,6 +202,8 @@ public sealed class ArchiveBatchTests
     }
     internal static DocumentReferenceNode Node(PdmDocument doc) => new(Guid.NewGuid(), doc.Id, doc.DrawingNumber, doc.FileName, doc.Name,
         doc.Kind, "Default", 1, ReferenceNodeStatus.Normal, doc.Revision, "admin", []);
+    internal static DocumentVersionCommit ComponentRoot(Project project, PdmDocument doc, DocumentReferenceNode tree, char hash) =>
+        Commit(project, doc, tree, hash, true) with { Properties = new Dictionary<string, string?> { ["物料分类"] = "部件图" } };
     internal static DocumentVersionCommit Commit(Project project, PdmDocument doc, DocumentReferenceNode tree, char hash, bool root = false) => new(
         new StoredFile(".versions/" + Guid.NewGuid().ToString("N"), 128, new string(hash, 64), DateTimeOffset.UtcNow), "整批测试",
         new Dictionary<string, string?>(), new CadReferenceSnapshot(Guid.NewGuid(), project.Id, doc.Id, DateTimeOffset.UtcNow, "admin", tree, new string('F', 64)), [], [], IsProjectRoot: root)

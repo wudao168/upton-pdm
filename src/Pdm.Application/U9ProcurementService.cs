@@ -32,7 +32,7 @@ public sealed class U9ProcurementService(
         var subprojectCode = project.ParentProjectId is null ? null : project.Code;
         var releases = await repository.ListReleasePackagesAsync(projectId, cancellationToken);
         var published = await ListPublishedBomAsync(projectId, releases, cancellationToken);
-        var hasPurchased = published.Any(line => line.BomKind != "非标件");
+        var hasPurchased = published.Any(line => line.IsPurchase);
         var sourceRows = hasPurchased ? await procurement.ListForProjectAsync(root.Code, subprojectCode, cancellationToken) : [];
         // 装配、调试起始日期取自项目计划对应阶段的主任务计划开始日期。
         var plan = await plans.FindPlanAsync(projectId, cancellationToken);
@@ -41,9 +41,9 @@ public sealed class U9ProcurementService(
         var latestRun = hasPurchased ? await GetLatestRunAsync(cancellationToken) : null;
 
         var output = new List<ProjectProcurementTrackingItem>(published.Count);
-        foreach (var line in published.Where(line => line.BomKind != "非标件").OrderBy(item => item.BomKind).ThenBy(item => item.Item.Sequence).ThenBy(item => item.Item.Id))
+        foreach (var line in published.Where(line => line.IsPurchase).OrderBy(item => item.BomKind).ThenBy(item => item.Item.Sequence).ThenBy(item => item.Item.Id))
         {
-            var material = line.IsDemandCanceled ? null : await materials.FindMaterialBySourceBomItemAsync(line.Item.Id, cancellationToken);
+            var material = line.IsDemandCanceled || line.Item.OutsidePurchaseOrigin is not null ? null : await materials.FindMaterialBySourceBomItemAsync(line.Item.Id, cancellationToken);
             var materialCode = Clean(material?.U9ItemCode) ?? Clean(material?.MaterialCode) ?? line.Item.DrawingNumber.Trim();
             var matching = sourceRows
                 .Where(row => string.Equals(row.MaterialCode, materialCode, StringComparison.OrdinalIgnoreCase))
@@ -120,7 +120,7 @@ public sealed class U9ProcurementService(
                 manufacturing.Add(ManufacturingProcurementTracking.Row(root, project, package, line, record.State, item, assemblyStartDate, commissioningStartDate));
             }
         }
-        foreach (var line in published.Where(line => line.BomKind == "非标件" && !covered.Contains(line.Item.ReleaseTrackingId) && !coveredItems.Contains(line.Item.Id)))
+        foreach (var line in published.Where(line => !line.IsPurchase && !covered.Contains(line.Item.ReleaseTrackingId) && !coveredItems.Contains(line.Item.Id)))
         {
             var package = releases.Where(p => p.State == ReleasePackageState.Published && line.PackageNumbers.Split('、').Contains(p.Number))
                 .OrderByDescending(p => p.PublishedAt).First();
@@ -210,9 +210,9 @@ public sealed class U9ProcurementService(
         var code = Clean(materialCode) ?? throw new PdmRuleException("请指定要查看图纸附件的物料编码。");
         var lines = await ListPublishedBomAsync(projectId, await repository.ListReleasePackagesAsync(projectId, ct), ct);
         var files = new List<BomFileReference>();
-        foreach (var line in lines.Where(line => line.BomKind != "非标件"))
+        foreach (var line in lines.Where(line => line.IsPurchase))
         {
-            var material = line.IsDemandCanceled ? null : await materials.FindMaterialBySourceBomItemAsync(line.Item.Id, ct);
+            var material = line.IsDemandCanceled || line.Item.OutsidePurchaseOrigin is not null ? null : await materials.FindMaterialBySourceBomItemAsync(line.Item.Id, ct);
             var purchaseCode = Clean(material?.U9ItemCode) ?? Clean(material?.MaterialCode) ?? line.Item.DrawingNumber.Trim();
             if (string.Equals(code, purchaseCode, StringComparison.OrdinalIgnoreCase)) files.AddRange(line.Files);
         }
@@ -314,6 +314,11 @@ public sealed class U9ProcurementService(
             package => package.NonStandardBomSnapshot, ReleaseScope.NonStandardLongLead);
         AddCategory(lines, packages, "电气件", package => package.Scope is ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement or ReleaseScope.LegacyCombined,
             package => package.ElectricalBomSnapshot, ReleaseScope.ElectricalLongLead, retainCanceled: true);
+        // 计划外单的数量已是本次购买总量，不乘整套数，也不受后续正式版本替换。
+        foreach (var purchase in packages.Where(p => p.Scope == ReleaseScope.PlannedOutsidePurchase).DistinctBy(p => p.Id))
+            foreach (var row in OutsidePurchaseDetails.Rows(purchase))
+                lines.Add(new(row, row.Kind == BomKind.Standard ? "标准件" : row.Kind == BomKind.Electrical ? "电气件" : "非标件",
+                    purchase.Number, row.Quantity));
         var published = lines
             .GroupBy(line => (line.Item.Id, line.BomKind, Material: BomReleaseAggregation.MaterialKey(line.Item)))
             .Select(group => new PublishedBomLine(
@@ -507,6 +512,8 @@ public sealed class U9ProcurementService(
 
     private sealed record PublishedBomLine(BomItem Item, string BomKind, string PackageNumbers, decimal Quantity)
     {
+        // 计划外非标件已带受控图纸和采购料号，直接跟踪请购，不生成第二批生产任务。
+        public bool IsPurchase => Item.OutsidePurchaseOrigin is not null || BomKind != "非标件";
         public bool IsDemandCanceled { get; init; }
         public IReadOnlyList<BomFileReference> Files { get; init; } = [];
         public bool FilesFromCurrentBom { get; init; }

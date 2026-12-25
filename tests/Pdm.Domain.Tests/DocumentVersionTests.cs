@@ -1179,6 +1179,7 @@ public sealed class DocumentVersionTests
     public async Task ProjectRootAndChildCheckIn_RefreshSourceSnapshotAndMechanicalBom()
     {
         var repository = CreateRepository(TimeProvider.System);
+        await BusinessTestRepository.ArchiveSeedComponentRootAsync(repository);
         var project = Assert.Single(await repository.ListProjectsAsync(CancellationToken.None));
         var projectRoot = await repository.GetReferenceTreeAsync(project.Id, CancellationToken.None);
         Assert.NotNull(projectRoot);
@@ -1243,7 +1244,7 @@ public sealed class DocumentVersionTests
             rootSessionId,
             new Application.StoredFile("unused-root", 1, new string('D', 64), DateTimeOffset.UtcNow),
             "根装配体统一刷新BOM",
-            PreviewSourceProperties('5'),
+            new Dictionary<string, string?>(PreviewSourceProperties('5')) { ["物料分类"] = "部件图" },
             new CadReferenceSnapshot(
                 Guid.NewGuid(), project.Id, rootId, DateTimeOffset.UtcNow, rootActor, NormalizeReferenceStatus(projectRoot), new string('E', 64)),
             true,
@@ -1272,7 +1273,7 @@ public sealed class DocumentVersionTests
     }
 
     [Fact]
-    public async Task CheckIn_DuringReleaseApproval_PreservesLockedBomAndReportsRefreshError()
+    public async Task CheckIn_DuringReleaseApproval_RetainsProtectedItemsAndSchedulesReconciliation()
     {
         var repository = CreateRepository(TimeProvider.System);
         var project = Assert.Single(await repository.ListProjectsAsync(CancellationToken.None));
@@ -1321,8 +1322,10 @@ public sealed class DocumentVersionTests
             CancellationToken.None);
 
         Assert.True(result.VersionCreated);
-        Assert.Null(result.BomUpdate);
-        Assert.Contains("标准件BOM已锁定", result.BomUpdateError);
+        var updated = Assert.IsType<Application.BomGenerationResult>(result.BomUpdate);
+        Assert.True(updated.Applied);
+        Assert.Contains("自动重新对账", updated.DeferredMessage);
+        Assert.Equal(updated.DeferredMessage, result.BomUpdateError);
         var after = (await repository.GetBomAsync(project.Id, BomKind.Standard, CancellationToken.None))
             .Concat(await repository.GetBomAsync(project.Id, BomKind.NonStandard, CancellationToken.None))
             .Select(item => (item.Id, item.Kind, item.DrawingNumber, item.Quantity))

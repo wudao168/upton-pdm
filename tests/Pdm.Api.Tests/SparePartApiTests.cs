@@ -94,7 +94,7 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         Login(client, actor);
 
-        var common = new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.RoleSettingsView };
+        var common = new[] { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.RoleSettingsView, PermissionCodes.StandardLibraryView };
         var settings = await repository.GetAuthorizationSettingsAsync(default);
         var template = new AuthorizationTemplate(role, "备件验收", "", Grants(common), role);
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [template] }, settings.Revision, default);
@@ -106,6 +106,11 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         Assert.DoesNotContain(SparePartPermissions.View, RolePermissionCatalog.InitialPermissions("Administrator", UserRole.Administrator));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/categories")).StatusCode);
+        const string costSettingsPath = "/api/purchase-cost/settings";
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(costSettingsPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/api/purchase-cost/synchronize", null)).StatusCode);
+        var standardMaterials = await client.GetFromJsonAsync<JsonElement>("/api/standard-library/materials");
+        Assert.False(standardMaterials.GetProperty("canViewPurchaseCost").GetBoolean());
 
         var allowed = common.Where(code => code != PermissionCodes.RoleSettingsView).Concat(permissions.Select(item => item.Code)).Concat([
             ProjectCenterPermissions.Tab("bom"), "bom.mechanical.row.view", "bom.electrical.row.view", "document.view",
@@ -146,6 +151,32 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         Assert.Equal(120m, row.Cost);
         Assert.Equal(216m, row.Price);
         Assert.Equal(100m, row.RawCost);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [template with { Grants = Grants(allowed.Append(PurchaseCostPermissions.Manage)) }]
+        }, settings.Revision, default);
+        var purchaseCost = (await client.GetFromJsonAsync<PurchaseCostSettingsView>(costSettingsPath))!.Settings;
+        Assert.Equal(1.2m, purchaseCost.DisplayMultiplier);
+        var legacyCost = await ((IPurchaseCostStore)repository).SaveSettingsAsync(company, purchaseCost with { DisplayMultiplier = 1.2001m }, default);
+        purchaseCost = (await client.GetFromJsonAsync<PurchaseCostSettingsView>(costSettingsPath))!.Settings;
+        Assert.Equal(1.20m, purchaseCost.DisplayMultiplier);
+        Assert.Equal(legacyCost.RowVersion, purchaseCost.RowVersion);
+        Assert.Equal(120m, Assert.Single((await List()).Items).Cost);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(costSettingsPath, purchaseCost with { DisplayMultiplier = 1.2001m })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(costSettingsPath, purchaseCost with { DisplayMultiplier = 0.001m })).StatusCode);
+        await Success(await client.PutAsJsonAsync(costSettingsPath, purchaseCost with { DisplayMultiplier = 1.20m }));
+        purchaseCost = (await client.GetFromJsonAsync<PurchaseCostSettingsView>(costSettingsPath))!.Settings;
+        Assert.Equal(1.20m, purchaseCost.DisplayMultiplier);
+        var updatedCost = purchaseCost with { DisplayMultiplier = 1.35m, BatchSize = 30, IntervalMinutes = 90 };
+        await Success(await client.PutAsJsonAsync(costSettingsPath, updatedCost));
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(costSettingsPath, updatedCost)).StatusCode);
+        var updatedRow = Assert.Single((await List()).Items);
+        Assert.Equal(135m, updatedRow.Cost);
+        Assert.Equal(216m, updatedRow.Price);
+        Assert.Null(await ((IPurchaseCostStore)repository).ReadSettingsAsync(otherCompany, default));
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [template with { Grants = Grants(allowed) }] },
+            settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(costSettingsPath)).StatusCode);
         await Success(await client.PutAsJsonAsync(prefix + "/" + row.Part.Id + "/price", new SparePriceInput(row.Part.RowVersion, 230m)));
         row = Assert.Single((await List()).Items);
         Assert.Equal(230m, row.Price);
@@ -239,7 +270,7 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         Assert.False(page.CanPrice);
         Assert.Null(page.MissingPrice);
         row = page.Items.Single(value => value.Part.MaterialCode == "QA-100");
-        Assert.Equal(120m, row.Cost);
+        Assert.Equal(135m, row.Cost);
         Assert.Null(row.Price);
         Assert.Empty(row.PriceSource);
         Assert.Null(row.Part.ManualPrice);

@@ -5,6 +5,81 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed class WorkingReferenceTreeRegressionTests
 {
     [Fact]
+    public void RepeatedAssemblyKeepsNestedEmbeddedOccurrencesWithoutIndependentVersions()
+    {
+        var work = RevisionLabel.InitialWork();
+        var box = Node("BOX", work);
+        DocumentReferenceNode Instance(int index)
+        {
+            var path = $"ROOT/BOX-{index}";
+            var embedded = Node("INSERT", work) with {
+                Status = ReferenceNodeStatus.Virtual, DocumentId = null, Revision = null,
+                InstancePath = $"{path}/BOX-{index}/INSERT-1"
+            };
+            var part = embedded with { NodeId = Guid.NewGuid(), Kind = DocumentKind.Part, FileName = "PIN.SLDPRT",
+                InstancePath = $"{embedded.InstancePath}/BOX-{index}/INSERT-1/PIN-1" };
+            return box with { NodeId = Guid.NewGuid(), InstancePath = path,
+                Children = [embedded with { Children = [part] }] };
+        }
+        var first = Instance(1);
+        var second = Instance(2);
+        var root = Node("ROOT", work) with { Children = [first, second] };
+        var resolved = WorkingReferenceTree.Resolve(root, new Dictionary<Guid, DocumentReferenceNode> { [box.DocumentId!.Value] = first });
+        var expected = second.Children.Single();
+        var actual = resolved.Children[1].Children.Single();
+        Assert.Equal(expected.NodeId, actual.NodeId);
+        Assert.Equal(expected.Children.Single().NodeId, actual.Children.Single().NodeId);
+        Assert.Equal(expected.Children.Single().InstancePath, actual.Children.Single().InstancePath);
+        Assert.Null(actual.Children.Single().DocumentId);
+    }
+
+    [Fact]
+    public void RepeatedNativeSubassembliesKeepTheirOwnNestedSelectionPathsAndNodeIds()
+    {
+        var work = RevisionLabel.InitialWork();
+        var part = Node("SCREW", work) with { Kind = DocumentKind.Part, FileName = "SCREW.SLDPRT" };
+        var box = Node("BOX", work);
+        DocumentReferenceNode Instance(int index)
+        {
+            var name = $"FRAME-1/BOX-{index}";
+            var path = $"ROOT/FRAME-1/{name}";
+            return box with { NodeId = Guid.NewGuid(), InstancePath = path, Children = [
+                part with { NodeId = Guid.NewGuid(), InstancePath = $"{path}/{name}/SCREW-1" },
+                part with { NodeId = Guid.NewGuid(), InstancePath = $"{path}/{name}/SCREW-2" }
+            ] };
+        }
+        var first = Instance(2);
+        var second = Instance(3);
+        var frame = Node("FRAME", work) with { InstancePath = "ROOT/FRAME-1", Children = [first, second] };
+        var root = Node("ROOT", work) with { Children = [frame] };
+        var designs = new Dictionary<Guid, DocumentReferenceNode>
+        {
+            [root.DocumentId!.Value] = root,
+            [box.DocumentId!.Value] = first with { Children = [
+                first.Children[1] with { IsExcludedFromBom = true }, first.Children[0]
+            ] }
+        };
+        var result = WorkingReferenceTree.Resolve(root, designs);
+        var children = result.Children.Single().Children.SelectMany(x => x.Children).ToArray();
+        Assert.Equal(4, children.Select(c => c.NodeId).Distinct().Count());
+        Assert.Equal(second.Children[1].InstancePath, children[2].InstancePath);
+        Assert.Equal(second.Children[1].NodeId, children[2].NodeId);
+        Assert.True(children[2].IsExcludedFromBom);
+        Assert.False(children[3].IsExcludedFromBom);
+        Assert.False(second.Children[1].IsExcludedFromBom);
+
+        var stale = result.Children[0].Children[1] with { Children = children.Take(2).Select(c => c with {
+            InstancePath = second.InstancePath + c.InstancePath[first.InstancePath.Length..]
+        }).ToArray() };
+        var old = result with { Children = [frame with { Children = [result.Children[0].Children[0], stale] }] };
+        var original = new CadReferenceSnapshot(Guid.NewGuid(), Guid.NewGuid(), root.DocumentId.Value, DateTimeOffset.UtcNow, "qa", old, "old");
+        var refreshed = WorkingReferenceTree.Refresh(original, designs, DateTimeOffset.UtcNow, "qa");
+        Assert.NotSame(original, refreshed);
+        Assert.Equal(children[2].InstancePath, refreshed.Root.Children[0].Children[1].Children[0].InstancePath);
+        Assert.Same(refreshed, WorkingReferenceTree.Refresh(refreshed, designs, DateTimeOffset.UtcNow, "qa"));
+    }
+
+    [Fact]
     public void SameRevisionKeepsCapturedOccurrencesInsteadOfReintroducingLegacyParentDependency()
     {
         var root = Node("ROOT", RevisionLabel.Released('A'));

@@ -221,7 +221,7 @@ public sealed partial class MaterialRelationService(
             throw new UnauthorizedAccessException("无权查看该发布包的关联核对结果。");
         var result = await CalculateCompletenessAsync(projectId, cancellationToken, ReleaseItemIds(package));
         // 核对完整性必须覆盖跨专业的关联主料。电气提交授权只返回核对结论，避免暴露其他专业物料及选配详情。
-        return general ? result : result with { MainMaterials = [] };
+        return general ? result : result with { MainMaterials = [], IntegrityIssues = [] };
     }
 
     internal static IReadOnlyCollection<Guid> ReleaseItemIds(ReleasePackage package) => package.SelectedBomItemIds.Count > 0 || package.ConfirmedRemovedBomItemIds.Count > 0
@@ -236,14 +236,16 @@ public sealed partial class MaterialRelationService(
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
         if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
-        var activePackage = (await repository.ListReleasePackagesAsync(projectId, cancellationToken)).FirstOrDefault(item =>
-            item.State is ReleasePackageState.ProcessReview or ReleasePackageState.Approval or ReleasePackageState.Publishing);
-        if (activePackage is not null) throw new PdmConflictException($"发布包{activePackage.ChangeNumber ?? activePackage.Number}正在审批或发布，BOM已锁定。");
         if (commands.Count == 0) throw new PdmRuleException("请选择需要配置的主物料。");
         if (commands.Select(item => item.MainBomItemId).Distinct().Count() != commands.Count)
             throw new PdmRuleException("同一主物料行不能重复提交。");
 
         var byKind = await LoadBomByKindAsync(projectId, cancellationToken);
+        var before = byKind.Values.SelectMany(rows => rows).ToArray();
+        var locks = await repository.ListActiveBomLocksAsync(projectId, cancellationToken);
+        var mainIds = commands.Select(command => command.MainBomItemId).ToHashSet();
+        BomReleaseLock.EnsureAvailable(locks, before.Where(row => mainIds.Contains(row.Id)
+            || row.EngineeringKitReferenceId is Guid kit && mainIds.Contains(kit)));
         var activeItems = byKind.Values.SelectMany(item => item).Where(IsActive).ToArray();
         var existingSelections = (await relations.ListSelectionsAsync(projectId, cancellationToken)).ToArray();
         var existingReviews = await relations.ListReviewsAsync(projectId, cancellationToken);
@@ -256,12 +258,26 @@ public sealed partial class MaterialRelationService(
         foreach (var command in commands)
         {
             if (!allItems.TryGetValue(command.MainBomItemId, out var main)) throw new PdmNotFoundException("主物料BOM行不存在或已被排除。");
-            affectedKinds.Add(main.Kind);
             var template = rules.For(main);
             if (template?.IsArchived == true) throw new PdmRuleException($"主物料“{main.DrawingNumber}”的关联配置已停用，保留已有选配。");
             if (template?.PublishedRevision is not { } revision)
                 throw new PdmRuleException($"主物料“{main.DrawingNumber}”尚未发布生效的关联配置。");
             var allocations = BuildAllocations(main, revision, command);
+            var oldForMain = existingSelections.Where(item => item.MainBomItemId == main.Id).ToArray();
+            if (IsReplay(main, revision, allocations, activeItems, oldForMain, existingReviews)) continue;
+            if (command.ExpectedSelectionVersion is not null && command.ExpectedSelectionVersion !=
+                SelectionVersion(main, revision, activeItems, existingSelections, existingReviews))
+            {
+                var user = existingReviews.Where(row => row.MainBomItemId == main.Id).OrderByDescending(row => row.UpdatedAt).FirstOrDefault()?.UpdatedBy;
+                var name = user is null ? null : (await repository.FindUserAsync(user, cancellationToken))?.DisplayName;
+                var editor = string.IsNullOrWhiteSpace(name) ? "" : $"最近核对人{name}。";
+                var current = string.Join("、", activeItems.Where(row => row.RelationMainBomItemId == main.Id).Select(row => $"{row.DrawingNumber}×{row.Quantity:0.####}"));
+                throw new PdmConflictException($"主料“{main.DrawingNumber}”的数量、模板或选配已变化。{editor}当前配件{(current.Length > 0 ? current : "为空")}。本批未保存，请刷新后重新确认。");
+            }
+            var issues = IntegrityIssues(activeItems, existingSelections, new HashSet<Guid> { main.Id },
+                revision.Groups.SelectMany(group => group.Options));
+            if (issues.Length != 0) throw new PdmConflictException(string.Join("；", issues));
+            affectedKinds.Add(main.Kind);
             main = main with { RelationAllocations = allocations };
             allItems[main.Id] = main;
             foreach (var entry in byKind)
@@ -273,7 +289,6 @@ public sealed partial class MaterialRelationService(
                             : entry.Value[index] with { EngineeringKitRelationAllocations = allocations };
                         affectedKinds.Add(entry.Key);
                     }
-            var oldForMain = existingSelections.Where(item => item.MainBomItemId == main.Id).ToArray();
             foreach (var old in oldForMain)
                 foreach (var entry in byKind)
                     if (entry.Value.RemoveAll(item => item.Id == old.AccessoryBomItemId) > 0) affectedKinds.Add(entry.Key);
@@ -325,6 +340,8 @@ public sealed partial class MaterialRelationService(
                     savedSelections.Add(new MaterialRelationSelection(projectId, main.Id, accessoryId, revision.Id, group.Id, option.Id, expected, actor, timeProvider.GetUtcNow()));
                 }
             }
+            if (savedReviews.Any(review => review.Reason?.Length > 500))
+                throw new PdmRuleException("同一配件组的免配原因合计不能超过500个字。");
             selectionsToSave[main.Id] = savedSelections;
             reviewsToSave[main.Id] = savedReviews;
         }
@@ -348,18 +365,11 @@ public sealed partial class MaterialRelationService(
             var fingerprint = CalculateRelationFingerprint(finalItems.GetValueOrDefault(entry.Key) ?? allItems[entry.Key], accessories, entry.Value[0].RevisionId);
             reviewsToSave[entry.Key] = entry.Value.Select(review => review with { BomFingerprint = fingerprint }).ToArray();
         }
+        BomReleaseLock.EnsureUnchanged(locks, before, byKind.Values.SelectMany(rows => rows));
         var audit = new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "material-relation.apply", nameof(BomItem), projectId.ToString(), $"主物料{commands.Count}项");
-        await repository.ApplyBomBatchAsync(projectId, byKind[BomKind.Standard], byKind[BomKind.NonStandard], byKind[BomKind.Unclassified], byKind[BomKind.Electrical], byKind[BomKind.Virtual], byKind[BomKind.ComponentDrawing], [], [audit], cancellationToken, affectedKinds: affectedKinds);
-        foreach (var entry in selectionsToSave)
-            await relations.ReplaceSelectionsAsync(projectId, entry.Key, entry.Value, cancellationToken);
-        foreach (var entry in reviewsToSave)
-            await relations.ReplaceReviewsAsync(projectId, entry.Key, entry.Value, cancellationToken);
-        foreach (var kind in affectedKinds.Where(kind => kind is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
-        {
-            var publishable = byKind[kind].Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded).ToArray();
-            await repository.SaveBomDraftAsync(projectId, kind, publishable, actor, cancellationToken);
-            if (publishable.Length > 0) await repository.SetBomEmptyDeclarationAsync(projectId, kind, false, actor, cancellationToken);
-        }
+        if (selectionsToSave.Count > 0)
+            await SaveRelationBatchAsync(projectId, actor, audit, affectedKinds, byKind, before, existingSelections, existingReviews,
+                selectionsToSave, reviewsToSave, selectionsToSave.Keys.Select(id => rules.For(allItems[id])), cancellationToken);
         return await CalculateCompletenessAsync(projectId, cancellationToken);
     }
 
@@ -370,6 +380,8 @@ public sealed partial class MaterialRelationService(
     {
         if (selectedBomItemIds is { Count: 0 }) return;
         var result = await CalculateCompletenessAsync(projectId, cancellationToken, selectedBomItemIds);
+        if (result.IntegrityIssues.Count > 0)
+            throw new PdmRuleException("关联物料未处理，不能发布。" + string.Join("；", result.IntegrityIssues));
         var mains = result.MainMaterials.Where(main => !main.IsComplete).ToArray();
         if (mains.Length == 0) return;
         var pending = mains
@@ -389,6 +401,8 @@ public sealed partial class MaterialRelationService(
         var scope = selectedBomItemIds?.ToHashSet();
         if (scope is not null)
         {
+            scope.UnionWith(all.Where(row => scope.Contains(row.Id) && row.RelationMainBomItemId.HasValue)
+                .Select(row => row.RelationMainBomItemId!.Value).ToArray());
             scope.UnionWith(await relations.ListRelatedMainBomItemIdsAsync(projectId, scope, cancellationToken));
             scope.UnionWith(all.Where(item => scope.Contains(item.Id) && item.EngineeringKitReferenceId.HasValue)
                 .Select(item => item.EngineeringKitReferenceId!.Value).ToArray());
@@ -398,6 +412,16 @@ public sealed partial class MaterialRelationService(
         var reviews = (await relations.ListReviewsAsync(projectId, cancellationToken)).ToArray();
         var rules = await LoadProjectRelationRulesAsync(candidates, selections, reviews, cancellationToken);
         var checks = new List<MaterialRelationMainCheck>();
+        var candidateCodes = candidates.Select(row => row.DrawingNumber.Trim())
+            .Concat(candidates.Select(row => row.EngineeringKitCode ?? "")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var optionIds = rules.Active.Values.DistinctBy(template => template.Id)
+            .Where(template => template.PublishedMainMaterials.Any(material => candidateCodes.Contains(material.MaterialCode)))
+            .SelectMany(template => template.PublishedRevision!.Groups).Where(group => group.AutoSelectUnique)
+            .SelectMany(group => group.Options).Select(option => option.MaterialId).Distinct().ToArray();
+        var allowed = optionIds.Length == 0 ? new HashSet<Guid>() :
+            (await materials.FindMaterialsByIdsAsync(optionIds, cancellationToken))
+            .Where(material => !material.IsArchived && material.ApprovalStatus == MaterialApprovalStatus.Approved && material.Kind != MaterialKind.Product)
+            .Select(material => material.Id).ToHashSet();
         foreach (var main in (await RelationMainsAsync(candidates, rules.MainCodes, cancellationToken))
             .Where(item => scope is null || scope.Contains(item.Id)))
         {
@@ -433,6 +457,11 @@ public sealed partial class MaterialRelationService(
                         .SelectMany(choice => choice.OptionIds).Distinct().ToHashSet();
                     if (!frozenOptions.SetEquals(selected)) status = "组合配件与保存的选配不一致";
                 }
+                if (group.IsRequired && (allocations.Any(allocation => allocation.Groups.Any(choice =>
+                        choice.GroupId == group.Id && choice.ConfirmNoAccessory && MissingExceptionReason(choice.NoAccessoryReason)))
+                    || allocations.Length == 0 && status == "已确认无需" && MissingExceptionReason(review?.Reason)))
+                    status = "必配组免配须填写具体原因";
+                if (linked.Length != selected.Length) status = "同一选项生成了重复配件，请核对数量";
                 if (status == "已选配")
                 {
                     foreach (var selection in linked)
@@ -441,6 +470,7 @@ public sealed partial class MaterialRelationService(
                         if (option is null || !itemById.TryGetValue(selection.AccessoryBomItemId, out var accessory)) { status = "关联配件行不存在"; break; }
                         var expectedForOption = allocations.Length > 0 ? AllocationQuantity(allocations, group.Id, option)
                             : option.QuantityMode == MaterialRelationQuantityMode.PerMainQuantity ? main.Quantity * option.QuantityPerSet : option.QuantityPerSet;
+                        if (accessory.Source != "MaterialRelation" || accessory.RelationMainBomItemId != main.Id) { status = "配件来源与选配主料不一致"; break; }
                         if (!string.Equals(accessory.DrawingNumber.Trim(), option.MaterialCode, StringComparison.OrdinalIgnoreCase)) { status = "关联配件与当前配置不一致"; break; }
                         if (accessory.Quantity != expectedForOption || selection.ExpectedQuantity != expectedForOption) { status = $"数量不匹配，应为{expectedForOption:0.####}"; break; }
                     }
@@ -449,26 +479,41 @@ public sealed partial class MaterialRelationService(
                     && (main.Quantity != decimal.Truncate(main.Quantity) || allocations.Any(allocation => allocation.Quantity != decimal.Truncate(allocation.Quantity))))
                     status = "计件数量必须为整数，请先修正BOM及组合分配";
                 var isComplete = status is "已选配" or "已确认无需";
-                if (isComplete && IsRelationFingerprintStale(review?.BomFingerprint, relationFingerprint))
+                // Project copies carry the configuration, never the source project's approval.
+                if (isComplete && (allocations.Length > 0 && review is null || IsRelationFingerprintStale(review?.BomFingerprint, relationFingerprint)))
                 {
                     isComplete = false;
                     status = "BOM已变化或尚未核对，请重新核对";
                 }
                 var selectedAudit = linked.OrderByDescending(item => item.UpdatedAt).FirstOrDefault();
+                var suggested = group.AutoSelectUnique && group.MinSelection <= 1 && !template.IsArchived && !main.RelationAllocations.Any()
+                    && linked.Length == 0 && review is null
+                    ? group.Options.Where(option => allowed.Contains(option.MaterialId)).Take(2).ToArray() : [];
                 groupChecks.Add(new MaterialRelationGroupCheck(group.Id, group.Name, group.IsRequired, group.SelectionMode, group.MaxSelection,
                     isComplete, status, expected, actual, selected,
                     selected.Length > 0 ? MaterialRelationReviewDecision.Selected : review?.Decision,
                     selected.Length > 0 ? null : review?.Reason,
                     selected.Length > 0 ? selectedAudit?.UpdatedBy : review?.UpdatedBy,
                     selected.Length > 0 ? selectedAudit?.UpdatedAt : review?.UpdatedAt,
-                    group.Options) {AccessoryBomItemIds=linked.GroupBy(selection=>selection.OptionId).ToDictionary(group=>group.Key,group=>group.First().AccessoryBomItemId)});
+                    group.Options)
+                {
+                    AutoSelectUnique = group.AutoSelectUnique,
+                    SuggestedOptionId = suggested.Length == 1 ? suggested[0].Id : null,
+                    AccessoryBomItemIds = linked.GroupBy(selection => selection.OptionId)
+                        .ToDictionary(group => group.Key, group => group.First().AccessoryBomItemId)
+                });
             }
             checks.Add(new MaterialRelationMainCheck(main.Id, main.DrawingNumber, main.Name, main.Quantity, template.Id, revision.Id, revision.Version,
-                groupChecks.All(group => group.IsComplete), groupChecks) { BomSequence = main.Sequence, Allocations = allocations, IsArchived = template.IsArchived });
+                groupChecks.All(group => group.IsComplete), groupChecks) {
+                    BomSequence = main.Sequence, Allocations = allocations, IsArchived = template.IsArchived,
+                    SelectionVersion = SelectionVersion(main, revision, all, selections, reviews)
+                });
         }
-        return new MaterialRelationCompleteness(projectId, checks.All(item => item.IsComplete), checks.Count,
-            checks.Sum(item => item.Groups.Count(group => !group.IsComplete)), checks)
+        var issues = IntegrityIssues(all, selections, scope, checks.SelectMany(main => main.Groups).SelectMany(group => group.Options), checkMissing: true);
+        return new MaterialRelationCompleteness(projectId, issues.Length == 0 && checks.All(item => item.IsComplete), checks.Count,
+            issues.Length + checks.Sum(item => item.Groups.Count(group => !group.IsComplete)), checks)
         {
+            IntegrityIssues = issues,
             PublishedMainCodes = includePublishedMainCodes
                 ? rules.Active.Where(pair => pair.Value.PublishedRevision?.Groups.Count > 0).Select(pair => pair.Key).ToArray()
                 : null
@@ -579,7 +624,13 @@ public sealed partial class MaterialRelationService(
                 throw new PdmConflictException("关联配置已发生变化，请重新加载后选择组合。");
             var groups = revision.Groups.Select(group =>
             {
-                var choice = input.Choices.LastOrDefault(choice => choice.GroupId == group.Id);
+                if (input.Choices.Count(choice => choice.GroupId == group.Id) > 1)
+                    throw new PdmRuleException($"配件组“{group.Name}”重复提交，请重新核对。");
+                var choice = input.Choices.SingleOrDefault(choice => choice.GroupId == group.Id);
+                if (group.IsRequired && choice?.ConfirmNoAccessory == true && MissingExceptionReason(choice.NoAccessoryReason))
+                    throw new PdmRuleException($"必配组“{group.Name}”选择无需配套时，须填写具体原因。");
+                if (choice?.NoAccessoryReason?.Trim().Length > 500)
+                    throw new PdmRuleException("免配原因不能超过500个字。");
                 var options = choice?.OptionIds.Distinct().ToArray() ?? [];
                 ValidateChoice(group, options);
                 if (options.Length > 0 && choice?.ConfirmNoAccessory == true)
@@ -611,7 +662,7 @@ public sealed partial class MaterialRelationService(
     {
         var result = new Dictionary<BomKind, List<BomItem>>();
         foreach (var kind in new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified, BomKind.Electrical, BomKind.Virtual, BomKind.ComponentDrawing })
-            result[kind] = (await repository.GetBomAsync(projectId, kind, cancellationToken)).ToList();
+            result[kind] = (await repository.GetBomItemsForUpdateAsync(projectId, kind, cancellationToken)).ToList();
         return result;
     }
 

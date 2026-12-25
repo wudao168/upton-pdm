@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BomStructureToggle from './BomStructureToggle.vue'
 import { canAccessBomRows, canReadGeneralReleases, projectCenterPermissions } from '../projectCenterAccess'
 import { compareProjectChildren } from '../projectOrder'
 import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -6,8 +7,8 @@ import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
 import U9BomSyncPreview from './U9BomSyncPreview.vue'
 import U9SyncBlockerDrawer from './U9SyncBlockerDrawer.vue'
-import { executeProjectBomU9Sync, listBom, listBomVersions, listProjectBomHeaders, listReleasePackages, listU9SyncBlockers, previewProjectBomU9Sync, retryProjectBomHeaderAutomatic } from '../api'
-import type { U9SyncBlocker } from '../api'
+import { executeProjectBomU9Sync, listBom, listBomVersions, listProjectBomHeaders, listReleasePackages, listU9SyncBlockers, listProjectBomU9History, previewProjectBomU9Sync, retryProjectBomHeaderAutomatic } from '../api'
+import type { U9SyncBlocker, U9BomHistoryRow } from '../api'
 import type { BomHeaderKind, BomItem, BomKind, BomVersion, ProjectBomHeader, ProjectSummary, ReleasePackageSummary, ReleaseScope } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import { PdmApiError, readBomHierarchyOverview, type BomHierarchyMetric } from '../api'
@@ -32,8 +33,9 @@ const props = withDefaults(defineProps<{
   active?: boolean
 }>(), { active: true })
 
-function canEditRow(project: ProjectSummary) {
-  return !!props.editable && (project.effectiveProjectPermissions?.includes('bom.edit') ?? false)
+function canEditRow(project: ProjectSummary, kind: BomHeaderKind) {
+  return !!props.editable && !!project.effectiveProjectPermissions?.includes('bom.edit')
+    && (kind === 'Master' || canAccessBomRows(projectCenterPermissions(project, []), kind, 'update'))
 }
 
 const categoryOrder: VisibleBomKind[] = ['Standard', 'NonStandard', 'Electrical']
@@ -138,6 +140,45 @@ const childrenByParent = computed(() => {
     result.set(project.parentProjectId, children)
   }
   return result
+})
+const historyOpen = ref(false)
+const historyLoading = ref(false)
+const historyError = ref('')
+const historyProjectId = ref('')
+const historyRows = ref<U9BomHistoryRow[]>([])
+const historyProjects = computed(() => hierarchyProjects.value.filter(project =>
+  categoryOrder.some(kind => canAccessBomRows(projectCenterPermissions(project, []), kind))))
+const historyProject = computed(() => historyProjects.value.find(item => item.id === historyProjectId.value))
+const historyStatus = { Unknown: '待复核', Verified: '已核实', Failed: '处理异常', NotConfigured: '未配置', Unverified: '缺少回执', Pending: '处理中' }
+let historyRequest = 0
+async function loadHistory(projectId: string) {
+  const request = ++historyRequest
+  historyProjectId.value = projectId
+  historyRows.value = []
+  historyError.value = ''
+  if (!historyProject.value || !props.token) return
+  historyOpen.value = true
+  historyLoading.value = true
+  try {
+    const rows = await listProjectBomU9History(projectId, props.token)
+    if (request === historyRequest) historyRows.value = rows
+  } catch (reason) {
+    if (request === historyRequest) historyError.value = reason instanceof PdmApiError && reason.status === 403
+      ? '无权查看该项目的同步记录。' : '无法读取同步回执，请稍后重试。'
+  } finally { if (request === historyRequest) historyLoading.value = false }
+}
+function closeHistory() {
+  historyRequest++
+  historyOpen.value = false
+  historyLoading.value = false
+  historyRows.value = []
+}
+watch(() => [props.active, props.project.id, props.project.organizationId, props.token,
+  hierarchyProjects.value.map(p => p.id + p.effectiveProjectPermissions?.join(',')).join('|')].join('/'), () => {
+  closeHistory()
+  u9BlockerDrawerOpen.value = false
+  u9Blockers.value = {}
+  u9BomStates.value = {}
 })
 const rootProjects = computed(() => hierarchyProjects.value.filter(project => !project.parentProjectId || !projectById.value.has(project.parentProjectId)))
 const orderedProjects = computed(() => {
@@ -266,7 +307,11 @@ function u9BomStateText(row: (typeof overviewRows.value)[number]) {
   if (!isHeaderEligible(row)) return '不纳入'
   if (!row.header?.materialCode) return '待料品回写'
   const state = u9BomStates.value[row.key]
-  if (state === 'blocked') return `待补料号（${u9Blockers.value[row.key]?.length ?? 0}）`
+  if (state === 'blocked') {
+    const blockers = u9Blockers.value[row.key] ?? []
+    if (blockers.some(item => item.kind === 'Configuration')) return 'U9未配置'
+    return `${blockers.every(item => item.reason.includes('料号')) ? '待补料号' : '待核对'}（${blockers.length}）`
+  }
   if (state === 'checking') return '检查中…'
   if (state === 'synced') return '已同步'
   if (state === 'empty') return '空BOM'
@@ -276,13 +321,13 @@ function u9BomStateText(row: (typeof overviewRows.value)[number]) {
   if (state === 'modify-pending') return '待同步子件'
   if (deniedU9Rows.has(row.key)) return '无检查权限'
   if (state === 'failed') return '检查失败'
-  return canEditRow(row.project) ? (row.releaseStatus === '正式发布' ? '检查同步' : '检查BOM状态') : '未检查'
+  return canEditRow(row.project, row.headerKind) ? (row.releaseStatus === '正式发布' ? '检查同步' : '检查BOM状态') : '未检查'
 }
 
 /** 查到该BOM流在"已发布版本"里缺 U9C 正式料号的子件；查不到就按普通失败处理。 */
 async function findU9Blockers(projectId: string, kind: BomHeaderKind) {
   const blockers = await listU9SyncBlockers(projectId, props.token).catch(() => [] as U9SyncBlocker[])
-  return blockers.filter(item => item.category === blockerCategoryByKind[kind as VisibleBomKind])
+  return blockers.filter(item => item.kind === 'Configuration' || item.category === blockerCategoryByKind[kind as VisibleBomKind])
 }
 
 /** 提醒用右侧抽屉 + 表格清单展示，不再用弹窗塞一大段文字。 */
@@ -314,7 +359,7 @@ async function refreshU9BomStates(viewportOnly = false) {
     return rect.height > 0 && rect.bottom > Math.max(0, viewport.top) && rect.top < Math.min(window.innerHeight, viewport.bottom)
   }).map(element => element.dataset.overviewKey) : [])
   const fingerprint = (row: (typeof overviewRows.value)[number]) => JSON.stringify([row.header?.materialCode, row.header?.rowVersion, row.version, row.releasedAt, row.itemCount, row.unresolvedCount])
-  const rows = visibleOverviewRows.value.filter(row => isHeaderEligible(row) && row.header?.materialCode && canEditRow(row.project) && !deniedU9Rows.has(row.key)
+  const rows = visibleOverviewRows.value.filter(row => isHeaderEligible(row) && row.header?.materialCode && canEditRow(row.project, row.headerKind) && !deniedU9Rows.has(row.key)
     && (!viewportOnly || visibleKeys.has(row.key) && (!checkedU9Rows.has(row.key) || Date.now() - checkedU9Rows.get(row.key)!.at > 30000 || checkedU9Rows.get(row.key)!.fingerprint !== fingerprint(row))))
   if (!rows.length) return
   checkingU9 = true
@@ -352,9 +397,7 @@ async function refreshU9BomStates(viewportOnly = false) {
 }
 
 async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
-  if (!canEditRow(row.project) || !isHeaderEligible(row) || !row.header?.materialCode || syncingRowKey.value || deniedU9Rows.has(row.key)) return
-  const known = u9Blockers.value[row.key] ?? []
-  if (known.length) { showU9Blockers(known); return }
+  if (!canEditRow(row.project, row.headerKind) || !isHeaderEligible(row) || !row.header?.materialCode || syncingRowKey.value || deniedU9Rows.has(row.key)) return
   syncingRowKey.value = row.key
   try {
     const preview = await previewProjectBomU9Sync(row.project.id, row.headerKind, props.token)
@@ -416,7 +459,8 @@ async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
       return
     }
     u9BomStates.value = { ...u9BomStates.value, [row.key]: 'failed' }
-    ElMessage.error(reason instanceof Error ? reason.message : 'U9C BOM同步失败')
+    ElMessage.error(reason instanceof PdmApiError && /[\u4e00-\u9fff]/.test(reason.message)
+      ? reason.message : 'U9C 同步结果未确认，请先查看同步记录，核实后再操作。')
   } finally {
     syncingRowKey.value = ''
   }
@@ -544,6 +588,8 @@ watch(() => props.active, (active, previous) => {
     <div v-if="Object.keys(detailErrors).length" class="bom-overview__error" role="alert">部分项目BOM读取失败：{{ hierarchyProjects.filter(project => detailErrors[project.id]).map(project => project.code).join('、') }}。其他项目仍可查看，请刷新重试。</div>
     <div class="bom-overview__generation">
       <span v-if="editable">{{ Object.keys(detailErrors).length && !eligibleHeaderRows.length ? '项目BOM读取失败，暂无法统计自动流程' : missingHeaderCount ? `待BOM发布后自动生成并同步 ${missingHeaderCount} 个BOM料号` : pendingHeaderCount ? `${pendingHeaderCount} 个BOM料号尚未完成自动处理，请查看各行状态` : '全部BOM料号已由U9C回写' }}</span>
+      <button v-if="historyProjects.length" type="button" class="pdm-secondary-action" :disabled="!token"
+        @click="loadHistory(historyProjects.find(item => item.id === project.id)?.id ?? historyProjects[0]!.id)">同步记录</button>
       <button type="button" class="pdm-secondary-action pdm-capsule-action" :aria-label="categoryRowsCollapsed ? '展开全部三类BOM' : '折叠全部三类BOM'"
         :aria-expanded="!categoryRowsCollapsed" @click="categoryRowsCollapsed = !categoryRowsCollapsed">{{ categoryRowsCollapsed ? '展开' : '折叠' }}</button>
       <button type="button" class="pdm-secondary-action" aria-label="刷新多级BOM" :disabled="loading || !!syncingRowKey || !token" @click="refreshOverview">刷新</button>
@@ -559,7 +605,12 @@ watch(() => props.active, (active, previous) => {
             <td v-if="detailErrors[row.project.id]" colspan="12" class="bom-overview__project-error" :style="{ paddingLeft: `${row.depth * 18 + 8}px` }">{{ row.project.code }} · {{ row.project.name }}：{{ detailErrors[row.project.id] }}</td>
             <template v-else>
             <td :title="`${row.project.code} · ${row.project.name}`">
-              <span class="bom-overview__project" :style="{ paddingLeft: `${row.depth * 18}px` }"><button v-if="!categoryRowsCollapsed && row.isMaster && row.project.parentProjectId" type="button" class="bom-overview__toggle" :aria-expanded="isProjectExpanded(row.project)" :aria-label="`${isProjectExpanded(row.project) ? '折叠' : '展开'}${row.project.code}的三类BOM`" @click="toggleProject(row.project)">{{ isProjectExpanded(row.project) ? '▾' : '▸' }}</button><i v-if="!row.isMaster">↳</i><strong v-if="row.isMaster">{{ row.project.code }}</strong><span v-if="row.isMaster">{{ row.project.name }} · 项目主BOM</span><button v-else type="button" class="bom-overview__link" :aria-label="`进入${row.project.code}的${row.label}`" :title="`进入${row.project.code}的${row.label}`" @click="emit('openBom', row.project.id, row.kind as VisibleBomKind)">{{ row.label }}</button></span>
+              <span class="bom-overview__project" :style="{ paddingLeft: `${row.depth * 18}px` }">
+                <BomStructureToggle v-if="!categoryRowsCollapsed && row.isMaster && row.project.parentProjectId"
+                  class="bom-overview__toggle" :expanded="isProjectExpanded(row.project)"
+                  :aria-label="`${isProjectExpanded(row.project) ? '折叠' : '展开'}${row.project.code}的三类BOM`"
+                  @click="toggleProject(row.project)" />
+                <i v-if="!row.isMaster">↳</i><strong v-if="row.isMaster">{{ row.project.code }}</strong><span v-if="row.isMaster">{{ row.project.name }} · 项目主BOM</span><button v-else type="button" class="bom-overview__link" :aria-label="`进入${row.project.code}的${row.label}`" :title="`进入${row.project.code}的${row.label}`" @click="emit('openBom', row.project.id, row.kind as VisibleBomKind)">{{ row.label }}</button></span>
             </td>
             <td>{{ headerCategoryLabel(row.project, row.headerKind) }}</td>
             <td><span v-stocked-material.highlight="row.header?.materialCode" :class="row.header?.materialCode ? '' : isHeaderEligible(row) ? 'is-warning' : 'is-muted'" :title="isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不申请料号'">{{ headerCodeText(row.header, isHeaderEligible(row)) }}</span></td>
@@ -570,12 +621,12 @@ watch(() => props.active, (active, previous) => {
             <td><span :class="row.unresolvedCount ? 'is-warning' : 'is-success'">{{ row.unresolvedCount ? `${row.unresolvedCount} 项` : '正常' }}</span></td>
             <td :title="formatDate(row.releasedAt)">{{ formatDate(row.releasedAt) }}</td>
             <td :title="isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不生成料号'">
-              <button v-if="canEditRow(row.project) && row.header?.canRetryAutomatic" type="button" class="bom-overview__sync is-warning" :disabled="!!retryingApplicationId" :aria-label="`重试 ${row.project.code} ${row.headerKind} 料号自动处理`" @click="retryAutomatic(row.header)">{{ retryingApplicationId === row.header.applicationId ? '正在重试…' : automaticText(row.header) }}</button>
+              <button v-if="canEditRow(row.project, row.headerKind) && row.header?.canRetryAutomatic" type="button" class="bom-overview__sync is-warning" :disabled="!!retryingApplicationId" :aria-label="`重试 ${row.project.code} ${row.headerKind} 料号自动处理`" @click="retryAutomatic(row.header)">{{ retryingApplicationId === row.header.applicationId ? '正在重试…' : automaticText(row.header) }}</button>
               <span v-else :class="row.header?.materialCode ? 'is-success' : row.header?.applicationId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : automaticText(row.header) }}</span>
             </td>
             <td :title="headerCodeTitle(row.header)"><span :class="row.header?.materialCode ? 'is-success' : row.header?.materialId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : row.header?.materialCode ? '已回写' : row.header?.automaticStatus === 'Failed' || row.header?.automaticStatus === 'WaitingRetry' ? '未同步' : row.header?.materialId ? '待同步' : '待生成' }}</span></td>
             <td>
-              <button v-if="canEditRow(row.project) && isHeaderEligible(row) && row.header?.materialCode" type="button" class="bom-overview__sync" :class="{ 'is-warning': u9BomStates[row.key] === 'blocked' }" :disabled="!!syncingRowKey" @click="syncU9Bom(row)">{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }}</button>
+              <button v-if="canEditRow(row.project, row.headerKind) && isHeaderEligible(row) && row.header?.materialCode" type="button" class="bom-overview__sync" :class="{ 'is-warning': u9BomStates[row.key] === 'blocked' }" :disabled="!!syncingRowKey" @click="syncU9Bom(row)">{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }}</button>
               <span v-else :class="row.header?.materialCode ? 'is-muted' : 'is-warning'">{{ u9BomStateText(row) }}</span>
             </td>
             </template>
@@ -585,11 +636,52 @@ watch(() => props.active, (active, previous) => {
         </tbody>
       </table>
     </div>
+    <el-drawer v-if="historyOpen" :model-value="historyOpen" title="U9C 同步记录" size="min(760px, 96vw)" append-to-body @close="closeHistory">
+      <div class="bom-history">
+        <div class="pdm-toolbar">
+          <span>{{ historyProject?.organizationName || '当前公司' }}</span>
+          <el-select :model-value="historyProjectId" filterable aria-label="查看项目" @change="loadHistory">
+            <el-option v-for="item in historyProjects" :key="item.id" :label="item.code + ' · ' + item.name" :value="item.id" />
+          </el-select>
+          <button type="button" class="pdm-secondary-action" :disabled="historyLoading" @click="loadHistory(historyProjectId)">刷新</button>
+        </div>
+        <p>仅读取 PLM 保存的回执，不会向 U9C 写入数据。待复核的操作请先核对实际数量和行号。</p>
+        <p v-if="historyError" role="alert">{{ historyError }}</p>
+        <p v-else-if="historyLoading" role="status">正在读取同步回执…</p>
+        <p v-else-if="!historyRows.length">当前可见范围暂无同步记录。</p>
+        <section v-for="(entry, index) in historyRows" :key="index" class="bom-history__entry">
+          <header><strong>{{ entry.kind === 'Configuration' ? 'U9C 设置' : entry.kind === 'Master' ? '主BOM' : categoryLabels[entry.kind] }}</strong>
+            <span v-if="entry.itemCode">{{ entry.itemCode }} · {{ entry.version }} · 组织 {{ entry.organization }}</span>
+            <span :class="entry.status === 'Verified' ? 'is-success' : 'is-warning'">{{ historyStatus[entry.status] }}</span>
+          </header>
+          <p v-if="entry.verifiedAt">上次回查 {{ formatDate(entry.verifiedAt) }}</p>
+          <p v-if="entry.packageNumbers.length">发布包 {{ entry.packageNumbers.join('、') }}</p>
+          <p>{{ entry.message }}</p>
+          <details v-for="group in [{ label: '待核对变更', items: entry.pendingChanges }, { label: '上次核实明细', items: entry.managedRows }].filter(g => g.items.length)"
+            :key="group.label" :open="group.items === entry.pendingChanges">
+            <summary>{{ group.label }}（{{ group.items.length }}）</summary>
+            <table><thead><tr><th>项次</th><th>料号</th><th>数量</th><th>单位编码</th></tr></thead>
+              <tbody><tr v-for="item in group.items" :key="item.sequence"><td>{{ item.sequence }}</td><td>{{ item.itemCode }}</td>
+                <td>{{ item.isDelete ? '删除' : item.quantity }}</td><td>{{ item.unit }}</td></tr></tbody>
+            </table>
+          </details>
+        </section>
+      </div>
+    </el-drawer>
     <U9SyncBlockerDrawer v-model="u9BlockerDrawerOpen" :blockers="u9BlockerDrawerBlockers" />
   </section>
 </template>
 
 <style scoped>
+.bom-history { font-size: var(--pdm-font-size-body); overflow-wrap: anywhere; }
+.bom-history p { margin: 6px 0; color: var(--pdm-text-soft); }
+.bom-history .el-select { flex: 1; min-width: 150px; }
+.bom-history__entry { padding-block: 12px; border-top: 1px solid var(--pdm-border); }
+.bom-history__entry header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.bom-history__entry header span:last-child { margin-left: auto; }
+.bom-history__entry summary { cursor: pointer; line-height: 28px; }
+.bom-history__entry table { width: 100%; border-collapse: collapse; }
+.bom-history__entry td, .bom-history__entry th { text-align: center; padding: 6px; border-bottom: 1px solid var(--pdm-border-soft); }
 /* 项目层级需要比普通字段更宽；用户手动调整后沿用保存的列宽。 */
 .bom-overview__table-wrap table:not(.pdm-columns-resized) > thead > tr > th:first-child { width: 20% !important; }
 .bom-overview__project strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

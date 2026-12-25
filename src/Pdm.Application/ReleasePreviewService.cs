@@ -19,8 +19,7 @@ public sealed record ReleasePreviewItem(
     string? Error);
 
 /// <summary>
-/// 发布预览（PDF/STEP 转换）的独立处理：使用审批冻结源图直接转换，PDF/STEP 失败不阻断发布，
-/// 生成成功后补挂到正式版本并写入发布目录，结果通过站内消息反馈给相关人。
+/// 按审批冻结来源生成或复用交付件。独立料号的图纸必须按本包快照重签，不能用原正式图代替副本。
 /// </summary>
 public sealed class ReleasePreviewService(
     IPdmRepository repository,
@@ -129,6 +128,77 @@ public sealed class ReleasePreviewService(
             throw new PdmConflictException("发布包的转图来源不完整，请核对冻结的审核图纸。");
     }
 
+    public static void RequireMaterialCopySources(ReleasePackage package, IReadOnlyList<ReleasePreviewSource> sources)
+    {
+        var snapshot = package.PdfTitleBlockSnapshot;
+        MaterialCopyDelivery.RequireCoverage(package, snapshot, true);
+        if (snapshot is null || !snapshot.Drawings.Values.Any(drawing => drawing.StrictMaterialCopy)) return;
+        var selected = MaterialCopyDelivery.Selected(package).Select(row => row.Id).ToHashSet();
+        var bindings = (package.VersionBindings ?? []).ToLookup(item => item.DocumentId);
+        var previewSources = sources.ToLookup(item => item.DocumentId);
+        foreach (var (key, drawing) in snapshot.Drawings.Where(pair => pair.Value.StrictMaterialCopy))
+        {
+            var id = drawing.DrawingDocumentId ?? key;
+            var binding = bindings[id].FirstOrDefault();
+            var source = previewSources[id].FirstOrDefault();
+            if (drawing.SourceBomItemIds.Count != 1 || !selected.Contains(drawing.SourceBomItemIds[0])
+                || bindings[id].Count() != 1 || previewSources[id].Count() != 1
+                || binding is not { Publish: true } || binding.VersionId != drawing.SourceVersionId
+                || source is not { Kind: DocumentKind.Drawing } || source.AlreadyReleased == binding.RequiresPromotion
+                || binding.RequiresPromotion && drawing.DrawingDocumentId is null
+                || (package.State != ReleasePackageState.Published || !binding.RequiresPromotion) && source.SourceVersionId != drawing.SourceVersionId
+                || drawing.DrawingDocumentId.HasValue && source.ExpectedFormalRevision != drawing.Values.GetValueOrDefault("revision")
+                || !string.Equals(binding.Sha256, drawing.SourceSha256, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(source.Sha256, drawing.SourceSha256, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(source.SourceSha256, drawing.SourceSha256, StringComparison.OrdinalIgnoreCase))
+                throw new PdmConflictException("物料副本缺少与冻结快照一致的正式原图，已停止下发，请核对发布图纸。");
+        }
+    }
+
+    private static string MaterialCopySuffix(PdfDrawingTitleBlockSnapshot drawing)
+    {
+        var code = drawing.Values.GetValueOrDefault("materialCode");
+        if (string.IsNullOrWhiteSpace(code)) throw new PdmRuleException("物料副本缺少正式料号，禁止下发。");
+        return "_" + string.Concat(code.Select(c => char.IsControl(c) || "<>:\"/\\|?*".Contains(c) ? '_' : c));
+    }
+
+    public static bool IsCurrentMaterialCopy(ReleasePackage package, Guid drawingId, DocumentPreviewArtifact? artifact,
+        string path, IPdfReleaseStampProcessor? processor)
+    {
+        if (package.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(drawingId) is not { StrictMaterialCopy: true } drawing)
+            return true;
+        return artifact is { Format: DocumentPreviewFormat.Pdf }
+            && string.Equals(artifact.SourceSha256, drawing.SourceSha256, StringComparison.OrdinalIgnoreCase)
+            && Path.GetFileName(artifact.StorageRelativePath).EndsWith(MaterialCopySuffix(drawing) + ".pdf", StringComparison.OrdinalIgnoreCase)
+            && processor?.IsCurrent(path, package, drawing.SourceVersionId) == true;
+    }
+
+    private async Task<bool> LinkedPdfsReadyAsync(ReleasePackage package, string vaultRoot, Guid documentId, bool checkDelivery, CancellationToken ct)
+    {
+        if (package.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(documentId)?.LinkedOriginal != true) return true;
+        foreach (var key in MaterialCopyDelivery.DeliveryIds(package, documentId).Skip(1))
+        {
+            if (!package.PdfDeliveryArtifacts.TryGetValue(key, out var preview)) return false;
+            var path = StorageLocationPolicy.ResolveUnder(vaultRoot, preview.StorageRelativePath);
+            if (!await ReleaseDeliveryFiles.MatchesAsync(path, preview.FileLength, preview.Sha256, ct)
+                || !IsCurrentMaterialCopy(MaterialCopyDelivery.ForDelivery(package, key), documentId, preview, path, pdfReleaseStamp)
+                || checkDelivery && (string.IsNullOrWhiteSpace(package.PublishedPath)
+                    || !await ReleaseDeliveryFiles.IsDeliveredAsync(package.PublishedPath, preview, ct))) return false;
+        }
+        return true;
+    }
+
+    private bool PreviewUpToDate(ReleasePackage package, string vaultRoot, DocumentVersion version)
+    {
+        if (version.Preview is not { Format: DocumentPreviewFormat.Pdf } preview) return true;
+        var input = StorageLocationPolicy.ResolveUnder(vaultRoot, preview.StorageRelativePath);
+        if (package.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(version.DocumentId)?.StrictMaterialCopy == true)
+            return IsCurrentMaterialCopy(package, version.DocumentId, preview, input, pdfReleaseStamp);
+        var bindingId = package.VersionBindings?.FirstOrDefault(binding => binding.DocumentId == version.DocumentId)?.VersionId
+            ?? version.SourceVersionId ?? version.Id;
+        return pdfReleaseStamp is null || pdfReleaseStamp.IsCurrent(input, package, bindingId);
+    }
+
     public async Task<int> ProcessPendingAsync(CancellationToken cancellationToken)
     {
         var pending = await repository.ListReleasePackagesAwaitingPreviewAsync(MaxAttempts, BatchSize, cancellationToken);
@@ -185,14 +255,13 @@ public sealed class ReleasePreviewService(
             foreach (var version in await ReleasedVersionsAsync(package.Id, cancellationToken))
             {
                 if (!await PreviewReadableAsync(vaultRoot, version, cancellationToken)) continue;
-                var bindingId = package.VersionBindings?.FirstOrDefault(binding => binding.DocumentId == version.DocumentId)?.VersionId
-                    ?? version.SourceVersionId ?? version.Id;
-                if (version.Preview?.Format == DocumentPreviewFormat.Pdf && pdfReleaseStamp is not null
-                    && !pdfReleaseStamp.IsCurrent(StorageLocationPolicy.ResolveUnder(vaultRoot, version.Preview.StorageRelativePath), package, bindingId)) continue;
+                if (!PreviewUpToDate(package, vaultRoot, version)
+                    || !await LinkedPdfsReadyAsync(package, vaultRoot, version.DocumentId, false, cancellationToken)) continue;
                 completed.Add(version.DocumentId);
             }
             var frozenSources = await repository.ListReleasePreviewSourcesAsync(package.Id, cancellationToken);
             RequireFrozenDrawings(package, frozenSources);
+            RequireMaterialCopySources(package, frozenSources);
             if (ReleasePreviewPolicy.DeliversFrozenDrawings(package) && !frozenSources.Any(source => source.Kind == DocumentKind.Drawing))
                 throw new PdmRuleException("该历史长交期发布包缺少可以核实的冻结图纸，无法补转。");
             var sources = frozenSources.Where(source => !completed.Contains(source.DocumentId)).ToArray();
@@ -218,6 +287,7 @@ public sealed class ReleasePreviewService(
                 foreach (var pair in failures?.Errors ?? new Dictionary<Guid,string>()) held[pair.Key] = pair.Value;
                 failures = new PartialPreviewConversionException(previews, held, string.Join("\n", sources.Where(s => held.ContainsKey(s.DocumentId)).Select(s => $"{s.FileName}：{held[s.DocumentId]}")));
             }
+            if (failures is not null && package.PdfTitleBlockSnapshot?.Drawings.Values.Any(d => d.RequiresMaterialFields) == true) throw failures;
             if (previews.Count > 0) await repository.AttachReleasePreviewArtifactsAsync(package.Id, previews, cancellationToken);
             package = await repository.FindReleasePackageAsync(package.Id, cancellationToken) ?? package;
             await CopyPreviewsIntoPublishedPathAsync(package, vaultRoot, await ReleasedVersionsAsync(package.Id, cancellationToken), cancellationToken);
@@ -294,6 +364,7 @@ public sealed class ReleasePreviewService(
         if (!ReleasePreviewPolicy.RequiresConversion(package)) return [];
         var releasePackageId = package.Id;
         var sources = await repository.ListReleasePreviewSourcesAsync(releasePackageId, cancellationToken);
+        if (package.State == ReleasePackageState.Published) RequireMaterialCopySources(package, sources);
         if (sources.Count == 0) return [];
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。");
@@ -304,9 +375,12 @@ public sealed class ReleasePreviewService(
         {
             released.TryGetValue(source.DocumentId, out var version);
             var preview = version?.Preview;
-            var readable = await PreviewReadableAsync(vaultRoot, version, cancellationToken);
+            var readable = await PreviewReadableAsync(vaultRoot, version, cancellationToken)
+                && (package.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(source.DocumentId)?.RequiresMaterialFields != true
+                    || PreviewUpToDate(package, vaultRoot, version!));
             var delivered = readable && !string.IsNullOrWhiteSpace(package.PublishedPath)
-                && await ReleaseDeliveryFiles.IsDeliveredAsync(package.PublishedPath, preview!, cancellationToken);
+                && await ReleaseDeliveryFiles.IsDeliveredAsync(package.PublishedPath, preview!, cancellationToken)
+                && await LinkedPdfsReadyAsync(package, vaultRoot, source.DocumentId, true, cancellationToken);
             var error = delivered ? null
                 : package.PreviewState == ReleasePreviewState.Running ? "正在转换…"
                 : version is null ? "该图档没有随本次发布转为正式版本，需要重新发布后才能转出。"
@@ -422,6 +496,7 @@ public sealed class ReleasePreviewService(
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。");
         package = await PdfTitleBlockSnapshotBuilder.RestoreMissingLongLeadSnapshotAsync(repository, package, project, cancellationToken);
         var sources = await repository.ListReleasePreviewSourcesAsync(releasePackageId, cancellationToken);
+        RequireMaterialCopySources(package, sources);
         var wanted = documentIds.ToHashSet();
         var targets = sources.Where(item => wanted.Contains(item.DocumentId)).ToArray();
         if (targets.Length == 0) throw new PdmRuleException("所选图档不在本次转图范围内。");
@@ -438,12 +513,13 @@ public sealed class ReleasePreviewService(
             var missingTargets = new List<ReleasePreviewSource>();
             foreach (var target in targets)
                 if (!versions.TryGetValue(target.DocumentId, out var version) || !await PreviewReadableAsync(vaultRoot, version, cancellationToken)
-                    || version.Preview?.Format == DocumentPreviewFormat.Pdf && pdfReleaseStamp is not null
-                        && !pdfReleaseStamp.IsCurrent(StorageLocationPolicy.ResolveUnder(vaultRoot, version.Preview.StorageRelativePath), package, package.VersionBindings?.FirstOrDefault(binding => binding.DocumentId == target.DocumentId)?.VersionId ?? version.SourceVersionId ?? target.SourceVersionId))
+                    || !PreviewUpToDate(package, vaultRoot, version)
+                    || !await LinkedPdfsReadyAsync(package, vaultRoot, version.DocumentId, false, cancellationToken))
                     missingTargets.Add(target);
             (previews, failures) = missingTargets.Count == 0
                 ? (new Dictionary<Guid, DocumentPreviewArtifact>(), (PartialPreviewConversionException?)null)
                 : await ConvertPreviewsAsync(package, project, missingTargets, stagingDirectory, cancellationToken, stampOnly);
+            if (failures is not null && package.PdfTitleBlockSnapshot?.Drawings.Values.Any(d => d.RequiresMaterialFields) == true) throw failures;
             var releasedVersions = await repository.AttachReleasePreviewArtifactsAsync(package.Id, previews, cancellationToken);
             if (missingTargets.Count > 0 && releasedVersions.Count == 0 && failures is null)
                 throw new PdmRuleException("该图档的交付件无法绑定，请核对发布包冻结版本后重试。");
@@ -529,15 +605,23 @@ public sealed class ReleasePreviewService(
     {
         var artifacts = new Dictionary<Guid, DocumentPreviewArtifact>();
         var errors = new Dictionary<Guid, string>();
-        foreach (var source in sources.Where(source => source.AlreadyReleased))
+        var copies = MaterialCopyDelivery.Selected(package).ToLookup(row => row.SourceDocumentId);
+        foreach (var source in sources)
         {
-            try { artifacts[source.DocumentId] = await ReusePublishedPreviewAsync(package, project, source, stagingDirectory, cancellationToken); }
+            try
+            {
+                if (source.AlreadyReleased)
+                    artifacts[source.DocumentId] = await ReusePublishedPreviewAsync(package, project, source, stagingDirectory, cancellationToken);
+                else if (source.Kind == DocumentKind.Part && copies[source.DocumentId].FirstOrDefault() is { } copy
+                    && await TryReuseMaterialCopyStepAsync(package, project, source, copy, stagingDirectory, cancellationToken) is { } step)
+                    artifacts[source.DocumentId] = step;
+            }
             catch (Exception error) when (error is PdmRuleException or PdmConflictException or IOException)
             {
                 errors[source.DocumentId] = error is IOException ? "原正式预览文件无法读取，未调用转图，请检查存储连接。" : error.Message;
             }
         }
-        var pending = sources.Where(source => !source.AlreadyReleased).ToArray();
+        var pending = sources.Where(source => !source.AlreadyReleased && !artifacts.ContainsKey(source.DocumentId) && !errors.ContainsKey(source.DocumentId)).ToArray();
         try
         {
             if (pending.Length > 0)
@@ -557,8 +641,67 @@ public sealed class ReleasePreviewService(
         {
             foreach (var source in pending) errors[source.DocumentId] = "PDF发布标识待处理：" + exception.Message;
         }
+        if (errors.Count == 0) await AddLinkedPdfsAsync(package, project, sources, artifacts, stagingDirectory, cancellationToken);
         return (artifacts, errors.Count == 0 ? null : new PartialPreviewConversionException(artifacts, errors,
             string.Join("\n", sources.Where(source => errors.ContainsKey(source.DocumentId)).Select(source => $"{source.FileName}：{errors[source.DocumentId]}"))));
+    }
+
+    // 正式包可以只发布工程图。关联零件仍是工作版，但同版 STEP 已由原包单独冻结。
+    // 同一次批准只转换一次几何设计。依照各物料冻结的图签，从已核验的原件派生独立的生产图。
+    public async Task AddLinkedPdfsAsync(ReleasePackage package, Project project, IReadOnlyList<ReleasePreviewSource> sources,
+        IDictionary<Guid, DocumentPreviewArtifact> artifacts, string stagingDirectory, CancellationToken ct)
+    {
+        if (package.PdfTitleBlockSnapshot is not { } snapshot || !snapshot.Drawings.Values.Any(d => d.LinkedOriginal)) return;
+        var root = StorageLocationPolicy.Normalize(project.VaultLocation);
+        foreach (var source in sources.Where(s => s.Kind == DocumentKind.Drawing))
+        {
+            if (snapshot.Drawings.GetValueOrDefault(source.DocumentId) is not { LinkedOriginal: true } frozen) continue;
+            if (pdfReleaseStamp is null || !artifacts.TryGetValue(source.DocumentId, out var primary)
+                || primary.Format != DocumentPreviewFormat.Pdf
+                || !string.Equals(primary.SourceSha256, frozen.SourceSha256, StringComparison.OrdinalIgnoreCase)
+                || !pdfReleaseStamp.IsCurrent(StorageLocationPolicy.ResolveUnder(root, primary.StorageRelativePath), package, frozen.SourceVersionId))
+                throw new PdmConflictException($"图纸{source.DrawingNumber}的原件图签未通过校验，已停止生成关联生产图。");
+            foreach (var key in MaterialCopyDelivery.DeliveryIds(package, source.DocumentId).Skip(1))
+            {
+                var projected = MaterialCopyDelivery.ForDelivery(package, key);
+                var file = await CopyPreviewAsync(projected, project, source, stagingDirectory, primary, null, null,
+                    snapshot.Drawings[key], ct);
+                var target = ReleaseDeliveryFiles.PreviewPath(stagingDirectory, file);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(StorageLocationPolicy.ResolveUnder(root, file.StorageRelativePath), target, true);
+                if (!await ReleaseDeliveryFiles.MatchesAsync(target, file.FileLength, file.Sha256, ct))
+                    throw new PdmConflictException("关联生产图暂存校验失败，已停止下发。");
+                artifacts.Add(key, file);
+            }
+        }
+    }
+
+    public async Task<DocumentPreviewArtifact?> TryReuseMaterialCopyStepAsync(ReleasePackage package, Project project,
+        ReleasePreviewSource source, BomItem copy, string stagingDirectory, CancellationToken cancellationToken)
+    {
+        if (source.Kind != DocumentKind.Part || source.AlreadyReleased || source.DocumentId != copy.SourceDocumentId
+            || copy.CopiedFromReleasePackageId is not Guid originalId || !copy.CopiedFromBomItemId.HasValue
+            || package.ProjectId != project.Id || copy.ProjectId != project.Id || !package.SelectedBomItemIds.Contains(copy.Id))
+            throw new PdmConflictException("复制件与冻结的零件来源不匹配。");
+        var original = await repository.FindReleasePackageAsync(originalId, cancellationToken);
+        if (original is null || original.Id == package.Id || original.ProjectId != project.Id || original.State != ReleasePackageState.Published
+            || !original.NonStandardBomSnapshot.Any(row => row.Id == copy.CopiedFromBomItemId && row.SourceDocumentId == source.DocumentId
+                && row.SourceConfiguration == copy.SourceConfiguration))
+            throw new PdmConflictException("无法核对复制件的原始发布包。");
+        var linked = package.PdfTitleBlockSnapshot?.Drawings.Values.Any(item => item.DrawingDocumentId.HasValue
+            && item.SourceBomItemIds.Contains(copy.Id)) == true;
+        if (!linked) original = await MaterialCopyDelivery.EffectiveOriginAsync(repository, package, copy, original, cancellationToken);
+        // 老包没有单独保存 STEP 时，保留原有的转图流程。
+        if (!original.ModelDeliveryArtifacts.TryGetValue(source.DocumentId, out var step)) return null;
+        bool Bound(ReleasePackage p) => p.VersionBindings?.Any(b => b.DocumentId == source.DocumentId
+            && b.VersionId == source.SourceVersionId && string.Equals(b.Sha256, source.Sha256, StringComparison.OrdinalIgnoreCase)) == true;
+        // 图纸单独升版时允许复用已验证的同一模型。模型也变更时，交给转换器生成新 STEP。
+        if (linked && !Bound(original)) return null;
+        if (!Bound(original) || !Bound(package) || step.Format != DocumentPreviewFormat.Step
+            || !string.Equals(step.SourceSha256, source.Sha256, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(step.SourceSha256, source.SourceSha256, StringComparison.OrdinalIgnoreCase))
+            throw new PdmConflictException("原件 STEP 与本次冻结的模型版本或内容不一致，已停止下发。");
+        return await CopyPreviewAsync(package, project, source, stagingDirectory, step, original, null, null, cancellationToken);
     }
 
     public async Task<DocumentPreviewArtifact> ReusePublishedPreviewAsync(ReleasePackage package, Project project,
@@ -568,17 +711,52 @@ public sealed class ReleasePreviewService(
             ?? throw new PdmRuleException("固定的正式图纸不存在，未调用转图，请核对发布来源。");
         if (version.Status != DocumentVersionStatus.Released || !string.Equals(version.Sha256, source.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new PdmConflictException("复用预览与固定正式来源不一致，未调用转图。");
-        var preview = version.Preview;
+        var drawing = package.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(source.DocumentId);
+        var strict = drawing?.StrictMaterialCopy == true;
+        // 原正式版本可能只有发布包独立保存的PDF，或已被后续增补复用。优先采用原包冻结交付件。
+        ReleasePackage? original = null;
+        if (strict)
+        {
+            var copyId = MaterialCopyDelivery.CopyId(package, source.DocumentId);
+            var copy = package.NonStandardBomSnapshot.FirstOrDefault(row => row.Id == copyId);
+            if (copy?.CopiedFromReleasePackageId is not Guid originalId)
+                throw new PdmConflictException("物料副本缺少原件的正式发布包，已停止下发。");
+            original = await repository.FindReleasePackageAsync(originalId, cancellationToken);
+            if (original is not null)
+                original = await MaterialCopyDelivery.EffectiveOriginAsync(repository, package, copy, original, cancellationToken);
+            if (original is null || original.Id == package.Id || original.ProjectId != project.Id || original.State != ReleasePackageState.Published
+                || original.VersionBindings?.Any(binding => binding.Publish && binding.DocumentId == source.DocumentId
+                    && (binding.VersionId == version.Id || binding.VersionId == version.SourceVersionId)) != true)
+                throw new PdmConflictException("原正式图的发布包与当前项目或副本不匹配，已停止下发。");
+        }
+        if (drawing?.LinkedOriginal == true && version.ReleasePackageId.HasValue)
+            original = await repository.FindReleasePackageAsync(version.ReleasePackageId.Value, cancellationToken);
+        if (original?.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(source.DocumentId) is { LinkedOriginal: true } prior)
+            package = package with { PdfTitleBlockSnapshot = package.PdfTitleBlockSnapshot! with
+                { ReplacedMaterialCode = prior.Values.GetValueOrDefault("materialCode") } };
+        var preview = original is null ? version.Preview : original.PdfDeliveryArtifacts.GetValueOrDefault(source.DocumentId)
+            ?? PdfTitleBlockSnapshotBuilder.DeliveryVersion(original, version).Preview;
         if (preview is null || preview.Format != ExpectedFormat(source.Kind)
             || !string.Equals(preview.SourceSha256, version.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("原正式预览尚未就绪，未调用转图，请先恢复原发布资料。");
+        return await CopyPreviewAsync(package, project, source, stagingDirectory, preview, original, version.ReleasePackageId, drawing, cancellationToken);
+    }
+
+    private async Task<DocumentPreviewArtifact> CopyPreviewAsync(ReleasePackage package, Project project,
+        ReleasePreviewSource source, string stagingDirectory, DocumentPreviewArtifact preview, ReleasePackage? original,
+        Guid? releaseId, PdfDrawingTitleBlockSnapshot? drawing, CancellationToken cancellationToken)
+    {
+        var strict = drawing?.StrictMaterialCopy == true;
+        var frozenStep = original is not null && preview.Format == DocumentPreviewFormat.Step;
         var vaultRoot = StorageLocationPolicy.Normalize(project.VaultLocation);
         var input = StorageLocationPolicy.ResolveUnder(vaultRoot, preview.StorageRelativePath);
         if (!await ReleaseDeliveryFiles.MatchesAsync(input, preview.FileLength, preview.Sha256, cancellationToken))
         {
-            var original = version.ReleasePackageId.HasValue ? await repository.FindReleasePackageAsync(version.ReleasePackageId.Value, cancellationToken) : null;
+            original ??= releaseId.HasValue ? await repository.FindReleasePackageAsync(releaseId.Value, cancellationToken) : null;
             if (string.IsNullOrWhiteSpace(original?.PublishedPath)) throw new PdmRuleException("原正式预览文件不可用，未调用转图，请恢复原发布资料。");
             input = ReleaseDeliveryFiles.PreviewPath(original.PublishedPath, preview);
+            if (!File.Exists(input)) input = Path.Combine(original.PublishedPath, "previews", Path.GetFileName(preview.StorageRelativePath));
+            if (!File.Exists(input)) input = Path.Combine(original.PublishedPath, Path.GetFileName(preview.StorageRelativePath));
             if (!await ReleaseDeliveryFiles.MatchesAsync(input, preview.FileLength, preview.Sha256, cancellationToken))
                 throw new PdmRuleException("原正式预览及交付副本校验未通过，未调用转图，请恢复原发布资料。");
         }
@@ -587,18 +765,31 @@ public sealed class ReleasePreviewService(
         try
         {
             File.Copy(input, temporary, false);
+            if (strict && !await ReleaseDeliveryFiles.MatchesAsync(temporary, preview.FileLength, preview.Sha256, cancellationToken))
+                throw new PdmConflictException("复制过程中原正式PDF已变化，请核对后重试。");
             if (preview.Format == DocumentPreviewFormat.Pdf && pdfReleaseStamp is not null)
-                await pdfReleaseStamp.ReissueAsync(package, project, source, temporary, cancellationToken);
+            {
+                if (package.PdfTitleBlockSnapshot?.ActiveDeliveryId is not null)
+                    await pdfReleaseStamp.ApplyAsync(package, project, source, temporary, cancellationToken);
+                else await pdfReleaseStamp.ReissueAsync(package, project, source, temporary, cancellationToken);
+            }
             else if (preview.Format == DocumentPreviewFormat.Pdf && package.PdfTitleBlockSnapshot is { Enabled: true })
                 throw new PdmRuleException("PDF属性处理组件不可用，未调用转图，请联系管理员。");
             await using var stream = File.OpenRead(temporary);
             var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
+            if (frozenStep && (stream.Length != preview.FileLength || !hash.Equals(preview.Sha256, StringComparison.OrdinalIgnoreCase)))
+                throw new PdmConflictException("复制过程中原件 STEP 已变化，已停止下发。");
+            var suffix = strict ? MaterialCopySuffix(drawing!) : "";
             var relative = Path.Combine(".release-previews", package.Id.ToString("N"), hash,
-                $"{source.DocumentId:N}_{Path.GetFileNameWithoutExtension(source.FileName)}{Path.GetExtension(temporary)}");
+                $"{source.DocumentId:N}_{Path.GetFileNameWithoutExtension(source.FileName)}{suffix}{Path.GetExtension(temporary)}");
             var destination = StorageLocationPolicy.ResolveUnder(vaultRoot, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             File.Copy(temporary, destination, true);
-            return new(preview.Format, relative, stream.Length, hash, source.SourceSha256);
+            var artifact = new DocumentPreviewArtifact(preview.Format, relative, stream.Length, hash, source.SourceSha256);
+            if (strict && (!await ReleaseDeliveryFiles.MatchesAsync(destination, stream.Length, hash, cancellationToken)
+                || !IsCurrentMaterialCopy(package, source.DocumentId, artifact, destination, pdfReleaseStamp)))
+                throw new PdmConflictException("物料副本的PDF与本次冻结内容不一致，已停止下发。");
+            return artifact;
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -611,11 +802,39 @@ public sealed class ReleasePreviewService(
     {
         if (string.IsNullOrWhiteSpace(package.PublishedPath) || !Directory.Exists(package.PublishedPath))
             throw new PdmRuleException("生产发布目录不可访问，请检查共享目录连接和权限后重试转图。");
+        if (package.PdfTitleBlockSnapshot?.Drawings.Values.Any(d => d.LinkedOriginal) == true)
+        {
+            var current = await repository.FindReleasePackageAsync(package.Id, cancellationToken);
+            if (current is null || current.ProjectId != package.ProjectId || current.PublishedPath != package.PublishedPath)
+                throw new PdmConflictException("关联生产图的发布记录已变化，请重新核对。");
+            var expanded = releasedVersions.ToList();
+            foreach (var (key, item) in package.PdfTitleBlockSnapshot!.Drawings)
+            {
+                if (item.DrawingDocumentId is not Guid doc) continue;
+                var version = releasedVersions.SingleOrDefault(v => v.DocumentId == doc);
+                if (version is null || !current.PdfDeliveryArtifacts.TryGetValue(key, out var pdf))
+                    throw new PdmConflictException("关联生产图交付件缺失，未投放生产目录。");
+                expanded.Add(version with { DocumentId = key, Preview = pdf });
+            }
+            releasedVersions = expanded;
+        }
+        // 先校验全部副本，再写生产目录和清单，避免补转时把残缺副本当成可交付文件。
+        var copies = new HashSet<Guid>();
+        foreach (var (id, drawing) in package.PdfTitleBlockSnapshot?.Drawings.AsEnumerable() ?? [])
+        {
+            if (!drawing.RequiresMaterialFields) continue;
+            var version = releasedVersions.FirstOrDefault(item => item.DocumentId == id);
+            var physical = drawing.DrawingDocumentId.HasValue && version is not null ? version with { DocumentId = drawing.DrawingDocumentId.Value } : version;
+            if (physical?.Preview is null || !await PreviewReadableAsync(vaultRoot, physical, cancellationToken)
+                || !PreviewUpToDate(MaterialCopyDelivery.ForDelivery(package, id), vaultRoot, physical))
+                throw new PdmConflictException("物料副本的PDF缺失或与冻结快照不一致，请重新生成副本。");
+            copies.Add(id);
+        }
         var delivered = new Dictionary<Guid, DocumentPreviewArtifact>();
         foreach (var version in releasedVersions)
         {
             var preview = version.Preview;
-            if (preview is null || !await PreviewReadableAsync(vaultRoot, version, cancellationToken)) continue;
+            if (preview is null || !copies.Contains(version.DocumentId) && !await PreviewReadableAsync(vaultRoot, version, cancellationToken)) continue;
             var source = StorageLocationPolicy.ResolveUnder(vaultRoot, preview.StorageRelativePath);
             var target = ReleaseDeliveryFiles.PreviewPath(package.PublishedPath, preview);
             if (!await ReleaseDeliveryFiles.MatchesAsync(target, preview.FileLength, preview.Sha256, cancellationToken))

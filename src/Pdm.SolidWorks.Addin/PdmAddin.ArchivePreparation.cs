@@ -24,11 +24,16 @@ public sealed partial class PdmAddin
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ReadArchivePropertyScopes(document, node, scopes, values);
         var card = ResolveActiveNativePropertyCard(node, cards ?? DiscoverNativePropertyCards());
+        RecordArchiveCardScopes(node, values, card);
+        return values;
+    }
+
+    private static void RecordArchiveCardScopes(CadTreeNode node, IDictionary<string, string> values, NativePropertyCardTemplate card)
+    {
         if (card?.IsAvailable == true)
             foreach (var field in card.Fields)
                 Upton.Pdm.Domain.CadPropertyCardSnapshot.AddField(values, field.PropertyName,
                     field.ConfigurationSpecific && node.Kind != CadDocumentKind.Drawing);
-        return values;
     }
 
     private Task PrepareArchiveSnapshotsAsync(IEnumerable<PreparedArchiveFile> files,

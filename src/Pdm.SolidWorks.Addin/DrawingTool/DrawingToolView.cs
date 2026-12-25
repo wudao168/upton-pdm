@@ -40,6 +40,11 @@ internal sealed class DrawingToolView : UserControl
     private readonly Button confirmFiles = Button("确定");
     private readonly Button cancelFiles = Button("取消");
     private readonly ComboBox fileType = SelectionFilter("图档类型");
+    private readonly CheckedDropDownBox classification = new CheckedDropDownBox
+    {
+        AccessibleName = "物料分类", ClearSelectionLabel = "全部分类",
+        Dock = DockStyle.Fill, Margin = new Padding(2, 1, 2, 1)
+    };
     private readonly Label filterHint = Label("");
     private readonly List<TreeNode> visibleSelectableNodes = new();
     private readonly Label selectionStatus = Label("");
@@ -52,6 +57,18 @@ internal sealed class DrawingToolView : UserControl
     private int designEpoch;
     private string activeDocumentPath;
     private const int SelectionActionWidth = 100;
+    private const int SelectionToolbarRowHeight = 32;
+    private static readonly (DrawingPartClassification Category, string Label)[] SelectionCategories =
+    {
+        (DrawingPartClassification.NonStandard, "非标件"),
+        (DrawingPartClassification.Standard, "标准件"),
+        (DrawingPartClassification.ComponentDrawing, "部件图"),
+        (DrawingPartClassification.Virtual, "虚拟件"),
+        (DrawingPartClassification.Unclassified, "未归类"),
+        (DrawingPartClassification.Other, "其他分类"),
+        (DrawingPartClassification.Purchased, "外购件"),
+        (DrawingPartClassification.Modified, "二次加工件")
+    };
     private readonly ComboBox preset = Select("出图方案", true);
     private readonly TextBox backupTemplate = TextField("备用企业模板");
     private readonly TextBox template = TextField("工程图模板");
@@ -100,7 +117,7 @@ internal sealed class DrawingToolView : UserControl
     private bool allowRun;
     private bool readingCurrent;
     private FileChoice currentDesign;
-    internal Func<string, string[]> ReadRelatedDrawingPaths { get; set; }
+    internal Func<DrawingToolModel, DrawingToolModel[], DrawingToolModel[]> ReadRelatedDrawings { get; set; }
 
     internal DrawingToolView(DrawingToolRunner runner)
     {
@@ -131,6 +148,8 @@ internal sealed class DrawingToolView : UserControl
         fileType.Items.AddRange(new object[] { "全部类型", "ASM 装配体", "PRT 零件", "DRW 工程图" });
         fileType.SelectedIndex = (int)DrawingFileType.All;
         fileType.SelectedIndexChanged += (_, _) => RenderFiles();
+        classification.SetItems(SelectionCategories.Select(category => category.Label));
+        classification.SelectionChanged += (_, _) => RenderFiles();
         selectVisible.Click += (_, _) => ToggleVisibleSelection();
         check.Click += async (_, _) => await runner.RunOnTaskPaneAsync(ChooseDrawingsToCheckAsync);
         check.Enabled = false;
@@ -261,22 +280,29 @@ internal sealed class DrawingToolView : UserControl
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 1, Margin = Padding.Empty };
-        toolbar.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+        var toolbar = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6, RowCount = 1, Margin = Padding.Empty };
+        toolbar.RowStyles.Add(new RowStyle(SizeType.Absolute, SelectionToolbarRowHeight));
         for (var i = 0; i < toolbar.ColumnCount; i++)
-            toolbar.ColumnStyles.Add(i == 1 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.Absolute, SelectionActionWidth + 4));
+            toolbar.ColumnStyles.Add(i == 2 ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.Absolute, SelectionActionWidth + 4));
         PdmTaskPaneControl.ConfigurePrimaryToolbarButton(confirmFiles);
         foreach (var button in new[] { selectVisible, cancelFiles, confirmFiles })
         {
             button.AutoSize = false;
             button.Dock = DockStyle.Fill;
+            button.Margin = new Padding(2, 1, 2, 1);
         }
         SetTextHintOnHandleCreated(filter, "文件名或配置");
         toolbar.Controls.Add(fileType, 0, 0);
-        toolbar.Controls.Add(filter, 1, 0);
-        toolbar.Controls.Add(selectVisible, 2, 0);
-        toolbar.Controls.Add(cancelFiles, 3, 0);
-        toolbar.Controls.Add(confirmFiles, 4, 0);
+        toolbar.Controls.Add(classification, 1, 0);
+        toolbar.Controls.Add(filter, 2, 0);
+        toolbar.Controls.Add(selectVisible, 3, 0);
+        toolbar.Controls.Add(cancelFiles, 4, 0);
+        toolbar.Controls.Add(confirmFiles, 5, 0);
+        void AlignFilterHeight(object sender, EventArgs e) => MatchFilterHeight(fileType, filter.Height);
+        filter.SizeChanged += AlignFilterHeight;
+        fileType.HandleCreated += AlignFilterHeight;
+        fileType.DpiChangedAfterParent += AlignFilterHeight;
+        fileType.FontChanged += AlignFilterHeight;
         layout.Controls.Add(toolbar, 0, 0);
         layout.Controls.Add(fileTree, 0, 1);
         var feedback = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
@@ -300,6 +326,7 @@ internal sealed class DrawingToolView : UserControl
         var epoch = designEpoch;
         var savedDesignIndex = files.IndexOf(currentDesign);
         var savedType=fileType.SelectedIndex;
+        var savedCategories=classification.CheckedItems;
         var savedFiles = files.Select(file => file.Copy()).ToArray();
         using var dialog = new Form
         {
@@ -307,7 +334,7 @@ internal sealed class DrawingToolView : UserControl
             ShowInTaskbar = false, MinimizeBox = false, Font = Font,
             AutoScaleMode = AutoScaleMode.Dpi, AcceptButton = confirmFiles, CancelButton = cancelFiles
         };
-        var minWidth = 4 * (SelectionActionWidth + 4) + 140;
+        var minWidth = 5 * (SelectionActionWidth + 4) + 140;
         DialogWindowSizing.FitPropertyDialog(dialog, Handle, minWidth, Math.Max(minWidth, 760));
         dialog.Controls.Add(selectionLayout);
         selectionDialog = dialog;
@@ -316,7 +343,11 @@ internal sealed class DrawingToolView : UserControl
         {
             if (currentDesign == null) ReadCurrentDesign();
         };
-        dialog.FormClosing += (_, _) => currentDesignRead?.Cancel();
+        dialog.FormClosing += (_, _) =>
+        {
+            classification.CloseChoices();
+            currentDesignRead?.Cancel();
+        };
         string drawingToOpen = null;
         void OpenDrawingOnDoubleClick(object sender, TreeNodeMouseClickEventArgs e)
         {
@@ -338,6 +369,7 @@ internal sealed class DrawingToolView : UserControl
                 files.Clear();
                 files.AddRange(savedFiles);
                 fileType.SelectedIndex=savedType;
+                classification.SetItems(SelectionCategories.Select(category => category.Label), savedCategories);
                 currentDesign = savedDesignIndex >= 0 ? files[savedDesignIndex] : null;
                 if (epoch != designEpoch) DropCurrentDesign();
                 RenderFiles();
@@ -659,9 +691,17 @@ internal sealed class DrawingToolView : UserControl
             DropCurrentDesign();
             currentDesign = new FileChoice(model);
             files.Add(currentDesign);
-            foreach (var drawing in ReadRelatedDrawingPaths?.Invoke(model.Path) ?? Array.Empty<string>())
-                if (!DrawingEngine.SamePath(drawing,model.Path))
-                    files.Add(new FileChoice(new DrawingToolModel { Path = drawing }));
+            var sources = Flatten(files).Select(file => file.Model).ToArray();
+            foreach (var drawing in ReadRelatedDrawings?.Invoke(model, sources) ?? Array.Empty<DrawingToolModel>())
+            {
+                if (DrawingEngine.SamePath(drawing.Path, model.Path))
+                {
+                    if (model.ReferencedClassifications.Length == 0)
+                        model.ReferencedClassifications = drawing.ReferencedClassifications;
+                }
+                else
+                    files.Add(new FileChoice(drawing));
+            }
             selectionStatus.Text = model.Warning ?? ("已读取 " + Path.GetFileName(model.Path) + " 的设计树。");
         }
         catch (OperationCanceledException) when (read.IsCancellationRequested) { }
@@ -938,13 +978,17 @@ internal sealed class DrawingToolView : UserControl
             assemblyNodeFont = null;
             visibleSelectableNodes.Clear();
             var type = (DrawingFileType)fileType.SelectedIndex;
+            var checkedCategories = classification.CheckedItems;
+            var categories = new HashSet<DrawingPartClassification>(SelectionCategories
+                .Where(entry => checkedCategories.Contains(entry.Label)).Select(entry => entry.Category));
+            var showTree = type == DrawingFileType.All && categories.Count == 0;
             fileTree.CheckBoxes = type != DrawingFileType.Drawing;
             var search = filter.Text.Trim();
-            // 全部保留设计树，按类型筛选时仅平铺命中项，复用原实例的选择状态和配置。
-            foreach (var item in type == DrawingFileType.All ? files : Flatten(files))
+            // 具体类型或分类仅显示命中项，原实例仍保留配置和勾选。
+            foreach (var item in showTree ? files : Flatten(files))
             {
-                if (!DrawingToolProtocol.MatchesType(item.Model.Path, type)) continue;
-                var node = CreateNode(item, search, type);
+                if (!item.Model.MatchesType(type) || !item.Model.MatchesClassifications(categories)) continue;
+                var node = CreateNode(item, search, showTree);
                 if (node != null) fileTree.Nodes.Add(node);
             }
             filterHint.Text = fileTree.Nodes.Count == 0 && files.Count > 0 ? "没有匹配的图档，请调整筛选条件。" :
@@ -970,10 +1014,10 @@ internal sealed class DrawingToolView : UserControl
         return null;
     }
 
-    private TreeNode CreateNode(FileChoice item, string search, DrawingFileType type)
+    private TreeNode CreateNode(FileChoice item, string search, bool showTree)
     {
-        var children = type == DrawingFileType.All
-            ? item.Children.Select(child => CreateNode(child, search, type)).Where(node => node != null).ToArray()
+        var children = showTree
+            ? item.Children.Select(child => CreateNode(child, search, true)).Where(node => node != null).ToArray()
             : Array.Empty<TreeNode>();
         var text = FileCaption(item.Model);
         var matchesSearch = text.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -981,17 +1025,12 @@ internal sealed class DrawingToolView : UserControl
         var drawing = DrawingToolProtocol.IsDrawing(item.Model.Path);
         var exclusion=drawing ? null : item.Exclusion;
         if(exclusion!=null) text+="  ["+exclusion+"]";
-        var hint = drawing ? "双击打开工程图。" : exclusion ?? item.Model.Warning ?? (item.Eligible ? item.Model.Classification switch
-        {
-            DrawingPartClassification.Standard => "标准件",
-            DrawingPartClassification.NonStandard => "非标件",
-            DrawingPartClassification.Other => "其他分类",
-            _ => "未归类"
-        } : null);
+        var hint = drawing ? "双击打开工程图。" : exclusion ?? item.Model.Warning ??
+            SelectionCategories.FirstOrDefault(row => row.Category == item.Model.Classification).Label;
         var node = new TreeNode(text) { Tag = item, Checked = InScope(item) && item.Selected,
             ToolTipText = item.Model.Path + (string.IsNullOrWhiteSpace(hint) ? "" : Environment.NewLine + hint) };
         if(exclusion!=null) node.ForeColor=SystemColors.GrayText;
-        if (DrawingToolProtocol.IsAssembly(item.Model.Path))
+        if (item.Model.MatchesType(DrawingFileType.Assembly))
             node.NodeFont = assemblyNodeFont ??= new Font(fileTree.Font, fileTree.Font.Style | FontStyle.Bold);
         node.Nodes.AddRange(children);
         if (matchesSearch && InScope(item)) visibleSelectableNodes.Add(node);
@@ -1088,7 +1127,7 @@ internal sealed class DrawingToolView : UserControl
     {
         var idle = stopSource == null && !readingCurrent && !openingResult;
         enabledTool.Enabled = idle;
-        foreach (var control in new Control[] { selectFiles, save, fileTree, filter, fileType,
+        foreach (var control in new Control[] { selectFiles, save, fileTree, filter, fileType, classification,
             confirmFiles, preset, template, backupTemplate,
             projection, scale, sameName, iso, autoLayout, annotate, draftingStandard, autoCheck }) control.Enabled = idle && allowRun;
         UpdateDimensionMode();
@@ -1265,6 +1304,7 @@ internal sealed class DrawingToolView : UserControl
     {
         var combo = Select(name);
         combo.Margin = new Padding(2, 1, 2, 1);
+        combo.FormattingEnabled = true;
         combo.DrawMode = DrawMode.OwnerDrawFixed;
         combo.DrawItem += (_, e) =>
         {
@@ -1276,6 +1316,15 @@ internal sealed class DrawingToolView : UserControl
             e.DrawFocusRectangle();
         };
         return combo;
+    }
+
+    private static void MatchFilterHeight(ComboBox combo, int height)
+    {
+        if (!combo.IsHandleCreated || height <= 0) return;
+        // 下拉列表采用原生首选高度，上下边框随 DPI 变化。
+        var itemHeight = Math.Max(combo.Font.Height, height - (combo.PreferredHeight - combo.ItemHeight));
+        if (combo.ItemHeight != itemHeight) combo.ItemHeight = itemHeight;
+        if (combo.Height != height) combo.Height = height;
     }
 
     private static ComboBox Select(string name, bool editable = false) => new ComboBox { AccessibleName = name, Dock = DockStyle.Fill, Margin = new Padding(1, 1, 1, 0),

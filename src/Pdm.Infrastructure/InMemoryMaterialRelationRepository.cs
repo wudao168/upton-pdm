@@ -123,6 +123,37 @@ public sealed class InMemoryMaterialRelationRepository : IMaterialRelationReposi
         return template;
     }
 
+    // Called with the project repository gate held. Stage changes behind both locks and
+    // restore the relation tables if the draft or BOM write is interrupted.
+    internal void Commit(Guid projectId, MaterialRelationBomWrite write, Action saveBom, CancellationToken ct)
+    {
+        lock (gate)
+        {
+            write.CheckRelations(selections.Where(row => row.ProjectId == projectId), reviews.Where(row => row.ProjectId == projectId),
+                templates.ToDictionary(pair => pair.Key, pair => pair.Value.RowVersion));
+            var oldSources = itemSources.Where(row => row.ProjectId == projectId && write.Selections.ContainsKey(row.MainId)).ToArray();
+            try
+            {
+                foreach (var (mainId, rows) in write.Selections)
+                    ReplaceSelectionsAsync(projectId, mainId, rows, ct).GetAwaiter().GetResult();
+                foreach (var (mainId, rows) in write.Reviews)
+                    ReplaceReviewsAsync(projectId, mainId, rows, ct).GetAwaiter().GetResult();
+                ct.ThrowIfCancellationRequested();
+                saveBom();
+            }
+            catch
+            {
+                itemSources.RemoveWhere(row => row.ProjectId == projectId && write.Selections.ContainsKey(row.MainId));
+                itemSources.UnionWith(oldSources);
+                selections.RemoveAll(row => row.ProjectId == projectId && write.Selections.ContainsKey(row.MainBomItemId));
+                selections.AddRange(write.BeforeSelections);
+                reviews.RemoveAll(row => row.ProjectId == projectId && write.Reviews.ContainsKey(row.MainBomItemId));
+                reviews.AddRange(write.BeforeReviews);
+                throw;
+            }
+        }
+    }
+
     public Task<IReadOnlyList<MaterialRelationSelection>> ListSelectionsAsync(Guid projectId, CancellationToken cancellationToken)
     {
         lock (gate) return Task.FromResult<IReadOnlyList<MaterialRelationSelection>>(selections.Where(item => item.ProjectId == projectId).ToArray());

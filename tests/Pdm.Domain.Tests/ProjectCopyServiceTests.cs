@@ -1,11 +1,14 @@
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging.Abstractions;
+using MySqlConnector;
+using Dapper;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
 
 namespace Pdm.Domain.Tests;
 
-public sealed class ProjectCopyServiceTests
+public sealed partial class ProjectCopyServiceTests
 {
     private static async Task ConfigureCopyActorAsync(InMemoryPdmRepository repository)
     {
@@ -14,7 +17,7 @@ public sealed class ProjectCopyServiceTests
         var settings = await repository.GetAuthorizationSettingsAsync(default);
         var actor = (await repository.FindUserAsync("admin", default))!;
         var codes = new HashSet<string> { PermissionCodes.ProjectCreate, PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
-            PermissionCodes.DocumentEdit, PermissionCodes.BomEdit, PermissionCodes.ValidationPlanEdit,
+            PermissionCodes.DocumentEdit, PermissionCodes.BomEdit, PermissionCodes.ValidationPlanEdit, "release.finalize", "bom.mechanical.row.view", "bom.electrical.row.view",
             AuthorizationActions.FolderView, AuthorizationActions.FolderDownload, AuthorizationActions.FolderUpload };
         var pending = new Queue<string>(codes);
         while (pending.TryDequeue(out var code))
@@ -75,6 +78,13 @@ public sealed class ProjectCopyServiceTests
             ? item with { Quantity = 5 } : item).ToArray();
         await repository.ReplaceBomAsync(source.Id, BomKind.Standard, working, default);
 
+        // 计划外增补之后又做了正常变更，设计数量与原计划外记录不一致，应保留人工核对。
+        var changed = planned with
+        {
+            Id = Guid.NewGuid(), Number = "DESIGN-2", ChangeReasonSelections = [], StandardBomSnapshot = working,
+            SelectedBomItemIds = [unclear.Id, omit.Id], CreatedAt = now.AddHours(-3), PublishedAt = now.AddHours(-3)
+        };
+        await repository.CreateReleasePackageAsync(changed, default);
         var preview = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
         var mixedPreview = Assert.Single(preview.PlannedOutsideRows, row => row.SourceBomItemId == mixed.Id);
         Assert.Equal(2, mixedPreview.DesignQuantity);
@@ -86,6 +96,7 @@ public sealed class ProjectCopyServiceTests
         await Assert.ThrowsAsync<PdmConflictException>(() => service.ExecuteAsync(source.Id, target.Id, options, actor, role, default));
         var confirmed = options with
         {
+            DesignReviewToken = preview.DesignReviewToken,
             PlannedOutsideReviewToken = preview.PlannedOutsideReviewToken,
             PlannedOutsideConfirmations = [new(unclear.Id, 4), new(omit.Id, 0)]
         };
@@ -98,11 +109,16 @@ public sealed class ProjectCopyServiceTests
 
         working = working.Select(item => item.Id == unclear.Id ? item with { Quantity = 6 } : item).ToArray();
         await repository.ReplaceBomAsync(source.Id, BomKind.Standard, working, default);
+        var afterWork = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
+        Assert.Equal(preview.PlannedOutsideReviewToken, afterWork.PlannedOutsideReviewToken);
+        Assert.Equal(preview.DesignReviewToken, afterWork.DesignReviewToken);
+        await repository.CreateReleasePackageAsync(changed with { Id = Guid.NewGuid(), Number = "DESIGN-3", CreatedAt = now,
+            PublishedAt = now, StandardBomSnapshot = working }, default);
         await Assert.ThrowsAsync<PdmConflictException>(() => service.ExecuteAsync(source.Id, target.Id, confirmed, actor, role, default));
         Assert.Empty(await repository.GetBomAsync(target.Id, BomKind.Standard, default));
         var refreshed = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
         Assert.NotEqual(preview.PlannedOutsideReviewToken, refreshed.PlannedOutsideReviewToken);
-        confirmed = confirmed with { PlannedOutsideReviewToken = refreshed.PlannedOutsideReviewToken };
+        confirmed = confirmed with { PlannedOutsideReviewToken = refreshed.PlannedOutsideReviewToken, DesignReviewToken = refreshed.DesignReviewToken };
         var authorizedSettings = await repository.GetAuthorizationSettingsAsync(default);
         var roleCode = (await repository.FindUserAsync(actor, default))!.EffectiveRoleCode;
         var revokedSettings = await repository.SaveAuthorizationSettingsAsync(authorizedSettings with
@@ -126,13 +142,14 @@ public sealed class ProjectCopyServiceTests
             Assert.DoesNotContain(working, sourceItem => sourceItem.Id == item.Id);
         });
         Assert.Empty(await repository.ListReleasePackagesAsync(target.Id, default));
-        Assert.Equal(2, (await repository.ListReleasePackagesAsync(source.Id, default)).Count);
+        Assert.Equal(4, (await repository.ListReleasePackagesAsync(source.Id, default)).Count);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ExecuteAsync_PreservesAllModelsOfMultiModelDrawing(bool formalDrawing)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ExecuteAsync_PreservesAllModelsOfMultiModelDrawing(bool formalDrawing, bool finalized)
     {
         var repository = new InMemoryPdmRepository(TimeProvider.System);
         await ConfigureCopyActorAsync(repository);
@@ -164,9 +181,45 @@ public sealed class ProjectCopyServiceTests
             var options = Options.Create(new PdmStorageOptions { UploadTempRoot = Path.Combine(root, "uploads") });
             var service = new ProjectCopyService(repository, new LocalFileStorage(options, repository, TimeProvider.System), new InMemoryProjectFileRepository(TimeProvider.System),
                 new LocalProjectFileStorage(options, TimeProvider.System), new InMemoryValidationPlanRepository(), TimeProvider.System);
-            var copied = await service.ExecuteAsync(source.Id, target.Id, new(true, true, false, false, []), "admin", UserRole.Administrator, default);
+            var copyOptions = new ProjectCopyOptions(true, true, finalized, false, []);
+            Guid? frozenVersionId = null;
+            if (finalized)
+            {
+                var versions = await repository.ListProjectDocumentVersionsAsync(source.Id, default);
+                frozenVersionId = versions.Single(v => v.DocumentId == first.Id).Id;
+                var now = DateTimeOffset.UtcNow;
+                var package = new ReleasePackage(Guid.NewGuid(), source.Id, "N1", ReleasePackageState.Published, null, "", "", [], now, now, null)
+                {
+                    Scope = ReleaseScope.NonStandardWithDrawing,
+                    NonStandardBomSnapshot = [new BomItem(Guid.NewGuid(), source.Id, BomKind.NonStandard, 1, "P1", "零件一", 2, "001", null, null, "", true)
+                        { SourceDocumentId = first.Id }],
+                    VersionBindings = versions.Select(v => new ReleaseVersionBinding(v.DocumentId, v.Id, v.Revision.Display, v.Sha256, true,
+                        DrawingModelDocumentId: v.DocumentId == drawing.Id ? first.Id : null)).ToArray()
+                };
+                await repository.CreateReleasePackageAsync(package, default);
+                await new BomFinalizationService(repository, TimeProvider.System).SetAsync(source.Id, BomKind.NonStandard,
+                    package.Id, null, "admin", UserRole.Administrator, default);
+                var relative = Path.Combine(".versions", first.Id.ToString("N"), "W2", first.FileName);
+                var file = Path.Combine(source.VaultLocation, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                byte[] bytes = [2, 3, 4, 5];
+                await File.WriteAllBytesAsync(file, bytes);
+                File.SetAttributes(file, FileAttributes.ReadOnly);
+                await repository.CheckoutAsync(first.Id, "admin", default);
+                await repository.CheckInVersionAsync(first.Id, "admin", new(new(relative, bytes.Length, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), DateTimeOffset.UtcNow),
+                    "定版后的工作稿", new Dictionary<string, string?>(), new(Guid.NewGuid(), source.Id, first.Id, DateTimeOffset.UtcNow, "admin", Node(first), new string('B', 64)), [], []), default);
+                Assert.Equal(2, (await repository.ListDocumentVersionsAsync(first.Id, default)).Count);
+            }
+            var copied = await service.ExecuteAsync(source.Id, target.Id, copyOptions, "admin", UserRole.Administrator, default);
             Assert.Equal(3, copied.DocumentCount);
             var documents = await repository.ListDocumentsAsync(target.Id, default);
+            if (finalized)
+            {
+                var copiedModel = Assert.Single(documents, item => item.DrawingNumber == first.DrawingNumber);
+                var savedVersion = Assert.Single(await repository.ListDocumentVersionsAsync(copiedModel.Id, default));
+                Assert.Equal(frozenVersionId, savedVersion.SourceVersionId);
+                Assert.Equal(copiedModel.Id, Assert.Single(await repository.GetBomAsync(target.Id, BomKind.NonStandard, default)).SourceDocumentId);
+            }
             var copiedDrawing = Assert.Single(documents, item => item.Kind == DocumentKind.Drawing);
             var relations = await repository.ListDocumentRelationsAsync(target.Id, default);
             Assert.Equal(2, relations.Count);
@@ -185,6 +238,127 @@ public sealed class ProjectCopyServiceTests
                 Directory.Delete(root, true);
             }
         }
+    }
+
+    [Fact]
+    public async Task FinalizationIsProjectScopedAndOnlyLatestUnpinnedFormalVersionsRequireConfirmation()
+    {
+        var clock = TimeProvider.System;
+        var repository = new InMemoryPdmRepository(clock);
+        await ConfigureCopyActorAsync(repository);
+        var root = Path.Combine(Path.GetTempPath(), "pdm-copy-finalized", Guid.NewGuid().ToString("N"));
+        const string actor = "admin";
+        const UserRole role = UserRole.Administrator;
+        var source = await repository.CreateProjectAsync(new("FINAL-SOURCE", "定版来源", actor,
+            Path.Combine(root, "source-vault"), Path.Combine(root, "source-release")), actor, default);
+        var target = await repository.CreateProjectAsync(new("FINAL-TARGET", "定版目标", actor,
+            Path.Combine(root, "vault"), Path.Combine(root, "release")), actor, default);
+        var config = Options.Create(new PdmStorageOptions { UploadTempRoot = Path.Combine(root, "upload") });
+        var service = new ProjectCopyService(repository, new LocalFileStorage(config, repository, clock),
+            new InMemoryProjectFileRepository(clock), new LocalProjectFileStorage(config, clock), new InMemoryValidationPlanRepository(), clock);
+        var options = new ProjectCopyOptions(false, false, true, false, []);
+        var now = clock.GetUtcNow();
+        var item = new BomItem(Guid.NewGuid(), source.Id, BomKind.Standard, 1, "MX-001", "轴承", 2, "001", null, null, "", true);
+        await repository.ReplaceBomAsync(source.Id, BomKind.Standard, [item with { Quantity = 88 }], default);
+        var work = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
+        Assert.False(work.CanExecute);
+        var first = new ReleasePackage(Guid.NewGuid(), source.Id, "S1", ReleasePackageState.Published, null, "", "", [],
+            now.AddDays(-4), now.AddDays(-4), null)
+        {
+            Scope = ReleaseScope.StandardFormal, StandardBomSnapshot = [item], CreatesManufacturingBaseline = false
+        };
+        var test = first with { Id = Guid.NewGuid(), Number = "S2", Scope = ReleaseScope.StandardSupplement,
+            StandardBomSnapshot = [item with { Quantity = 9 }], CreatedAt = now.AddDays(-3), PublishedAt = now.AddDays(-3) };
+        var unplanned = test with { Id = Guid.NewGuid(), Number = "EXTRA", Scope = ReleaseScope.PlannedOutsidePurchase,
+            CreatedAt = now.AddDays(-2), PublishedAt = now.AddDays(-2), StandardBomSnapshot = [item with { Quantity = 70 }] };
+        var other = test with { Id = Guid.NewGuid(), Number = "OLD-EXTRA", CreatedAt = now, PublishedAt = now,
+            ChangeReasonSelections = [new("Other", "Repair", "计划外", "维修更换")] };
+        foreach (var package in new[] { first, test, unplanned, other })
+            await repository.CreateReleasePackageAsync(package, default);
+        var fallback = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
+        Assert.True(fallback.RequiresDesignConfirmation);
+        Assert.Contains("S2", Assert.Single(fallback.DesignSources));
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.ExecuteAsync(source.Id, target.Id, options, actor, role, default));
+        var finals = new BomFinalizationService(repository, clock);
+        Task<BomFinalization> Set(ReleasePackage p, Guid? expected = null) =>
+            finals.SetAsync(source.Id, BomKind.Standard, p.Id, expected, actor, role, default);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Set(unplanned));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Set(other));
+        await Assert.ThrowsAsync<PdmNotFoundException>(() => finals.SetAsync(target.Id, BomKind.Standard, first.Id, null, actor, role, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => finals.SetAsync(source.Id, BomKind.Standard, first.Id, null, "unknown", role, default));
+        var pinned = await Set(test);
+        Assert.Equal(pinned.Id, (await Set(test)).Id);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Set(first));
+        var previous = await Set(first, pinned.Id);
+        Assert.Equal(previous, Assert.Single(await finals.ReadAsync(source.Id, actor, role, default)));
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.ExecuteAsync(source.Id, target.Id,
+            options with { DesignReviewToken = fallback.DesignReviewToken }, actor, role, default));
+        var frozen = await service.PreviewAsync(source.Id, target.Id, options, actor, role, default);
+        Assert.False(frozen.RequiresDesignConfirmation);
+        Assert.Contains("S1", Assert.Single(frozen.DesignSources));
+        await service.ExecuteAsync(source.Id, target.Id, options with { DesignReviewToken = frozen.DesignReviewToken }, actor, role, default);
+        Assert.Equal(2, Assert.Single(await repository.GetBomAsync(target.Id, BomKind.Standard, default)).Quantity);
+        Assert.Equal(4, (await repository.ListReleasePackagesAsync(source.Id, default)).Count);
+        Assert.Empty(await repository.ListReleasePackagesAsync(target.Id, default));
+    }
+
+    [Upton.Pdm.Domain.Tests.PrivateBomMySqlFact]
+    public async Task DesignHistorySurvivesRepositoryReopenAndAtomicConcurrentSet()
+    {
+        var connection = new MySqlConnectionStringBuilder
+        {
+            Server = ".", ConnectionProtocol = MySqlConnectionProtocol.NamedPipe, UserID = "root",
+            PipeName = Environment.GetEnvironmentVariable("UPLM_MV_TEST_PIPE"), SslMode = MySqlSslMode.Disabled,
+            AllowUserVariables = true, GuidFormat = MySqlGuidFormat.Binary16, Pooling = false
+        };
+        await using var server = new MySqlConnection(connection.ConnectionString);
+        await server.OpenAsync();
+        Assert.Equal(1, await server.QuerySingleAsync<int>("SELECT @@skip_networking"));
+        var schema = $"copy_final_qa_{Guid.NewGuid():N}";
+        await server.ExecuteAsync($"CREATE DATABASE `{schema}`");
+        connection.Database = schema;
+        var options = Options.Create(new PdmDatabaseOptions { Provider = "MySql", ConnectionString = connection.ConnectionString });
+        var clock = TimeProvider.System;
+        await new MySqlMigrationRunner(options, NullLogger<MySqlMigrationRunner>.Instance, clock).RunAsync(default);
+        await using var db = new MySqlConnection(connection.ConnectionString);
+        await db.OpenAsync();
+        var repo = new MySqlPdmRepository(options, clock);
+        var projectId = Guid.NewGuid();
+        await db.ExecuteAsync("""
+            INSERT INTO project(id,code,name,owner,vault_location,release_location,is_active,row_version,created_at,updated_at)
+            VALUES(@projectId,'COPY-QA','定版验收','qa','vault','release',1,1,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))
+            """, new { projectId });
+        var now = clock.GetUtcNow();
+        var item = new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 1, "TEST", "物料", 2, "001", null, null, "", true);
+        var releases = new List<ReleasePackage>();
+        for (var n = 0; n < 4; n++)
+        {
+            var package = new ReleasePackage(Guid.NewGuid(), projectId, $"S{n}", ReleasePackageState.Draft, null, "", "", [], now, null, null)
+            {
+                Scope = n == 3 ? ReleaseScope.PlannedOutsidePurchase : ReleaseScope.StandardFormal,
+                StandardBomSnapshot = [item with { Quantity = 2 + n }], SelectedBomItemIds = [item.Id]
+            };
+            await repo.CreateReleasePackageAsync(package, default);
+            await db.ExecuteAsync("UPDATE release_package SET state='Published',published_at=UTC_TIMESTAMP(6) WHERE id=@Id", new { package.Id });
+            releases.Add(package);
+        }
+        var history = await repo.ReadCopyHistoryAsync(projectId, default);
+        Assert.Equal(3, history.Count);
+        Assert.Equal(2, Assert.Single(history.Single(p => p.Id == releases[0].Id).StandardBomSnapshot).Quantity);
+        BomFinalization Pin(int index) => new(Guid.NewGuid(), projectId, BomKind.Standard, releases[index].Id, releases[index].Number, now);
+        var first = await repo.SaveFinalizationAsync(Pin(0), null, "qa", default);
+        Assert.Equal(first.Id, (await repo.SaveFinalizationAsync(Pin(0), null, "qa", default)).Id);
+        async Task<Guid?> Set(int index)
+        {
+            try { return (await repo.SaveFinalizationAsync(Pin(index), first.Id, "qa", default)).Id; }
+            catch (PdmConflictException) { return null; }
+        }
+        var winner = Assert.Single(await Task.WhenAll(Set(1), Set(2)), id => id.HasValue);
+        var reloaded = Assert.Single(await new MySqlPdmRepository(options, clock).ReadFinalizationsAsync(projectId, default));
+        Assert.Equal(winner, reloaded.Id);
+        Assert.Equal(BomKind.Standard, reloaded.Kind);
+        Assert.Equal(2, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM bom_finalization WHERE project_id=@projectId", new { projectId }));
+        Assert.Equal(2, await db.ExecuteScalarAsync<int>("SELECT COUNT(*) FROM audit_entry WHERE action_name='release.finalize'"));
     }
 
     [Fact]

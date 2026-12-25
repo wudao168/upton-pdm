@@ -42,7 +42,7 @@ import { userErrorMessage } from '../userErrorMessage'
 import { ElMessage } from '../statusMessage'
 import { rememberedTab } from '../pagePreference'
 import type { ProductionSupplierChoices } from '../productionSuppliers'
-import { drawingsForProductionLine } from '../productionDrawingSelection'
+import { drawingsForProductionLine, productionDrawingKey } from '../productionDrawingSelection'
 import { createProductionDrawingBomDownload } from '../productionDrawingBomDownload'
 
 const props = withDefaults(defineProps<{ token: string; username: string; permissions: string[]; active?: boolean }>(), { active: true })
@@ -484,7 +484,7 @@ async function downloadCheckedDrawings(format: 'Pdf' | 'Step' | 'Bom' | 'Package
     const missing = matched.filter(item => !item.drawings.length)
     if (missing.length) throw new Error(`所选物料 ${missing.slice(0, 3).map(item => item.line.drawingNumber || item.line.name).join('、')}${missing.length > 3 ? '等' : ''} 在本发布包中没有可用的正式图纸，请到图纸资料核对。`)
     const drawings = [...new Map((format === 'Package' ? available.filter(item => item.projectId === snapshot.projectId && item.releasePackageId === packageId)
-      : matched.flatMap(item => item.drawings)).map(item => [item.versionId, item])).values()]
+      : matched.flatMap(item => item.drawings)).map(item => [productionDrawingKey(item), item])).values()]
     if (!drawings.length) throw new Error('此发布包没有可用的正式图纸，请到图纸资料核对。')
     if (format !== 'Bom' && drawings.length > 200) throw new Error('一次最多下载 200 张正式图纸，请分批勾选。')
     if ((format === 'Pdf' || format === 'Package') && drawings.some(item => !item.pdfReady)) throw new Error('所选图纸中有 PDF 待转换，不能用旧版替代；请稍后重试。')

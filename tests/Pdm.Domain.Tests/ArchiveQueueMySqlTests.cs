@@ -43,7 +43,11 @@ public sealed class ArchiveQueueMySqlTests(ITestOutputHelper output)
                 CREATE TABLE document(id BINARY(16) PRIMARY KEY, project_id BINARY(16), revision_label VARCHAR(20));
                 CREATE TABLE document_version(id BINARY(16) PRIMARY KEY,document_id BINARY(16),revision_label VARCHAR(20),
                     sha256 CHAR(64),property_snapshot_json JSON,created_at DATETIME(6));
-                CREATE TABLE release_package(project_id BINARY(16), package_number VARCHAR(48), state VARCHAR(48), release_scope VARCHAR(48), change_number VARCHAR(48), created_at DATETIME(6), standard_bom_version_id BINARY(16), non_standard_bom_version_id BINARY(16), electrical_bom_version_id BINARY(16));
+                CREATE TABLE release_package(id BINARY(16) PRIMARY KEY,
+                    selected_bom_item_ids_json JSON, confirmed_removed_bom_item_ids_json JSON,
+                    standard_bom_snapshot_json JSON, non_standard_bom_snapshot_json JSON,
+                    mechanical_bom_snapshot_json JSON, electrical_bom_snapshot_json JSON,
+                    project_id BINARY(16), package_number VARCHAR(48), state VARCHAR(48), release_scope VARCHAR(48), change_number VARCHAR(48), created_at DATETIME(6), standard_bom_version_id BINARY(16), non_standard_bom_version_id BINARY(16), electrical_bom_version_id BINARY(16));
                 CREATE TABLE project_contact_information(project_id BINARY(16) PRIMARY KEY, payload_json JSON);
                 CREATE TABLE spare_part(company_id BINARY(16), id BINARY(16), project_id BINARY(16), identity_hash CHAR(64), row_version BIGINT, payload_json JSON, PRIMARY KEY(company_id,id), UNIQUE KEY uq_spare_part_identity(company_id,project_id,identity_hash));
                 """);
@@ -51,13 +55,15 @@ public sealed class ArchiveQueueMySqlTests(ITestOutputHelper output)
             var repo = new MySqlPdmRepository(options, TimeProvider.System, contacts);
             var project = Guid.NewGuid();
             var other = Guid.NewGuid();
+            var package = Guid.NewGuid();
+            var wait = new ArchiveBomReleaseWait([package], "正在等待发布流程结束。");
             var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             await db.ExecuteAsync("""
                 INSERT INTO project_reference_root(project_id) VALUES (@project);
-                INSERT INTO release_package (project_id, package_number, state, release_scope, created_at) VALUES
-                (@project,'QA-001','Approval','NonStandardWithDrawing',UTC_TIMESTAMP(6)),
-                (@other,'QA-002','Published','NonStandardWithDrawing',UTC_TIMESTAMP(6));
-                """, new { project, other });
+                INSERT INTO release_package (id, project_id, package_number, state, release_scope, created_at) VALUES
+                (@package,@project,'QA-001','Approval','NonStandardWithDrawing',UTC_TIMESTAMP(6)),
+                (@published,@other,'QA-002','Published','NonStandardWithDrawing',UTC_TIMESTAMP(6));
+                """, new { project, other, package, published = Guid.NewGuid() });
             var active = Assert.Single(await repo.ListActiveBomLocksAsync(project, default));
             Assert.Equal(project, active.ProjectId);
             Assert.True(PdmWorkflowService.BlocksMechanicalBom(active));
@@ -65,7 +71,8 @@ public sealed class ArchiveQueueMySqlTests(ITestOutputHelper output)
             async Task<Guid> Queue(Guid id, bool ready)
             {
                 var key = Guid.NewGuid();
-                var work = new ArchiveBatchFollowup(new(key, id, "qa", "hash", []), []) { HandoffsComplete = ready };
+                var work = new ArchiveBatchFollowup(new(key, id, "qa", "hash", []), [])
+                    { HandoffsComplete = ready, ReleaseWait = ready && id == project ? wait : null };
                 await db.ExecuteAsync("INSERT INTO archive_batch_followup VALUES (@key,@id,@body,UTC_TIMESTAMP(6))",
                     new { key, id, body = JsonSerializer.Serialize(work, json) });
                 return key;
@@ -76,7 +83,10 @@ public sealed class ArchiveQueueMySqlTests(ITestOutputHelper output)
             var taken = await repo.ListArchiveBatchFollowupsAsync(10, default);
             Assert.Equal([handoff, free], taken.Select(x => x.Receipt.BatchId).ToArray());
             await repo.MarkArchiveHandoffsCompleteAsync(handoff, default);
-            await db.ExecuteAsync("UPDATE archive_batch_followup SET next_attempt_at=UTC_TIMESTAMP(6) WHERE batch_id=@handoff", new { handoff });
+            await db.ExecuteAsync("INSERT INTO archive_batch_receipt VALUES(@handoff, @body)",
+                new { handoff, body = JsonSerializer.Serialize(taken[0].Receipt, json) });
+            await repo.FinishArchiveBomFollowupsAsync([taken[0]], null, default, wait);
+            Assert.Equal(wait.Message, await repo.FindArchiveBomWarningAsync(project, default));
             var sw = Stopwatch.StartNew();
             for (var i = 0; i < 18; i++) Assert.Empty(await repo.ListArchiveBatchFollowupsAsync(10, default));
             output.WriteLine($"审批锁定，18 轮共领取 0 项，耗时 {sw.Elapsed.TotalMilliseconds:F1} ms。");

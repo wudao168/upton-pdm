@@ -6,7 +6,8 @@ namespace Upton.Pdm.SolidWorks;
 public sealed partial class PdmAddin
 {
     private static bool ArchivedIndexPending(DocumentReferenceNodeDto node) => node != null
-        && (node.StructureIndexPending || (node.Children ?? new List<DocumentReferenceNodeDto>()).Any(ArchivedIndexPending));
+        && (node.StructureIndexPending || node.BomExclusionPending
+            || (node.Children ?? new List<DocumentReferenceNodeDto>()).Any(ArchivedIndexPending));
 
     private static bool CurrentArchiveIndexPending(CadTreeNode root)
     {
@@ -17,7 +18,8 @@ public sealed partial class PdmAddin
         {
             var node = pending.Pop();
             if (node == null || node.IsOutsideNativeFileScope || !visited.Add(node)) continue;
-            if (node.StructureIndexPending || node.HasUnverifiedDrawingIndex) return true;
+            if (node.StructureIndexPending || node.HasUnverifiedDrawingIndex
+                || node != root && node.BomExclusionPending) return true;
             // Reusing an unopened suppressed assembly does not re-read its index.
             // Pending state in the reused snapshot must survive that reuse.
             if (ArchivedIndexPending(node.SuppressedArchiveVersion?.ReferenceSnapshot)

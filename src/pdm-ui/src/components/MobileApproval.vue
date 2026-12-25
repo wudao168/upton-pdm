@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { incompleteOutsidePurchase } from '../outsidePurchase'
+import OutsidePurchaseDetails from './OutsidePurchaseDetails.vue'
+import BomApprovalImpact from './BomApprovalImpact.vue'
 import PersonName from './PersonName.vue'
 import ReleaseDrawingReviewPanel from './ReleaseDrawingReviewPanel.vue'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
@@ -18,7 +21,8 @@ const history = ref<ReleasePackageSummary[]>([])
 const error = ref(''), comment = ref(''), preview = ref(''), previewName = ref('')
 const scope = props.task.qualityAcceptance ? '/quality' : ''
 const { write: projectWritable } = useProjectCenterAccess()
-const active = computed(() => projectWritable.value && (props.task.kind === 'validationPlan'
+const active = computed(() => projectWritable.value
+  && !incompleteOutsidePurchase(release.value) && (props.task.kind === 'validationPlan'
   ? props.permissions.includes('approval.decide') || props.permissions.includes('validation-plan.edit')
   : props.task.canDecide ?? canApproveReleaseNode(props.permissions)) && (props.task.kind === 'validationPlan'
   ? plan.value?.id === props.task.validationPlanId && plan.value?.approvalTasks.some(task => task.id === props.task.id && canSignNode(task, props.username) && task.decision == null)
@@ -82,11 +86,15 @@ onBeforeUnmount(closePreview)
     <p v-if="error" role="alert" class="mobile-error">{{ error }} <button :disabled="pending" @click="load">刷新</button></p>
     <template v-if="release">
       <h3>审批流程</h3><ol><li v-for="step in release.steps" :key="step.id">{{ step.stage }} · <PersonName :name="displayUserName(step.assignee)" /> · {{ step.detail }}<p v-if="step.comment">处理意见：{{ step.comment }}</p></li></ol>
-      <p v-if="release.changeReason">变更原因：{{ release.changeReason }}</p>
+      <OutsidePurchaseDetails v-if="release.scope === 'PlannedOutsidePurchase'" :release="release" />
+      <p v-else-if="release.changeReason">变更原因：{{ release.changeReason }}</p>
       <ReleaseDrawingReviewPanel v-if="release.drawingReview" :release="release" :history="history" :token="token" :username="username" :editable="!!active" @updated="release = $event" />
       <h3>本次审批的图档版本</h3><p v-if="!bindings.length">本次审批未绑定图档。</p>
       <article v-for="binding in bindings" :key="binding.documentId" class="mobile-record"><strong>{{ binding.fileName || binding.documentId }}</strong><p>版本 {{ binding.revision }}</p><button v-if="/\.slddrw$|\.pdf$/i.test(binding.fileName || '')" :disabled="pending" @click="showDrawing(binding)">查看此版本图纸</button></article>
+      <template v-if="release.scope !== 'PlannedOutsidePurchase'">
+      <BomApprovalImpact :release="release" :history="history" :items="items" />
       <h3>BOM审批内容（{{ items.length }}项）</h3><article v-for="(item, index) in items" :key="`${item.id}-${index}`" class="mobile-record"><strong>{{ item.drawingNumber }} · {{ item.name }}</strong><p>数量 {{ item.quantity }}</p></article>
+      </template>
     </template>
     <template v-if="plan">
       <h3>计划内容 · 第{{ plan.revisionNumber }}版</h3>

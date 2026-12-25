@@ -9,6 +9,15 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlPdmRepository : ISparePartStore
 {
+    async Task<IReadOnlyList<string>> ISparePartStore.MaterialCodesAsync(Guid company, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<string>(new CommandDefinition("""
+            SELECT DISTINCT NULLIF(TRIM(JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.MaterialCode'))),'')
+            FROM spare_part WHERE company_id=@Company
+            """, new { Company = company }, cancellationToken: ct));
+        return rows.Where(code => !string.IsNullOrWhiteSpace(code)).ToArray();
+    }
     async Task<IReadOnlyList<SparePart>> ISparePartStore.ListAsync(Guid company, IReadOnlyCollection<Guid> projects, CancellationToken ct)
     {
         if (projects.Count == 0) return [];
@@ -128,14 +137,33 @@ public sealed partial class MySqlPdmRepository : ISparePartStore
     {
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
-        foreach (var price in prices.OrderBy(row => row.MaterialCode, StringComparer.OrdinalIgnoreCase))
-            await connection.ExecuteAsync(new CommandDefinition("""
-                INSERT INTO spare_part_purchase(company_id,organization_code,currency,material_code,synced_at,payload_json)
-                VALUES (@Company,@Organization,@Currency,@Code,@Synced,@Payload)
-                ON DUPLICATE KEY UPDATE payload_json=IF(synced_at<=@Synced,@Payload,payload_json),synced_at=GREATEST(synced_at,@Synced)
-                """, new { Company = company, Organization = organization, Currency = currency, Code = price.MaterialCode,
-                    Synced = price.SynchronizedAt.UtcDateTime, Payload = JsonSerializer.Serialize(price) }, transaction, cancellationToken: ct));
+        await WriteSparePurchasePricesAsync(connection, transaction, company, organization, currency, prices, ct);
         await transaction.CommitAsync(ct);
+    }
+
+    private static async Task WriteSparePurchasePricesAsync(MySqlConnector.MySqlConnection connection, MySqlConnector.MySqlTransaction transaction,
+        Guid company, string organization, string currency, IReadOnlyList<SparePurchasePrice> prices, CancellationToken ct)
+    {
+        foreach (var batch in prices.OrderBy(row => row.MaterialCode, StringComparer.OrdinalIgnoreCase).Chunk(200))
+        {
+            var parameters = new DynamicParameters(new { company, organization, currency });
+            var values = new string[batch.Length];
+            for (var index = 0; index < batch.Length; index++)
+            {
+                var price = batch[index];
+                parameters.Add($"Code{index}", price.MaterialCode);
+                parameters.Add($"Synced{index}", price.SynchronizedAt.UtcDateTime);
+                parameters.Add($"Payload{index}", JsonSerializer.Serialize(price));
+                values[index] = $"(@company,@organization,@currency,@Code{index},@Synced{index},@Payload{index})";
+            }
+            await connection.ExecuteAsync(new CommandDefinition($"""
+                INSERT INTO spare_part_purchase(company_id,organization_code,currency,material_code,synced_at,payload_json)
+                VALUES {string.Join(",", values)} AS incoming
+                ON DUPLICATE KEY UPDATE
+                  payload_json=IF(spare_part_purchase.synced_at<=incoming.synced_at,incoming.payload_json,spare_part_purchase.payload_json),
+                  synced_at=GREATEST(spare_part_purchase.synced_at,incoming.synced_at)
+                """, parameters, transaction, cancellationToken: ct));
+        }
     }
 }
 
@@ -145,6 +173,12 @@ public sealed partial class InMemoryPdmRepository : ISparePartStore
     private readonly Dictionary<Guid, SparePricing> sparePricing = [];
     private readonly Dictionary<Guid, SpareCategorySettings> spareCategories = [];
     private readonly Dictionary<(Guid Company, string Organization, string Currency, string Code), SparePurchasePrice> sparePrices = [];
+
+    Task<IReadOnlyList<string>> ISparePartStore.MaterialCodesAsync(Guid company, CancellationToken ct)
+    {
+        lock (gate) return Task.FromResult<IReadOnlyList<string>>(spareParts.Where(pair => pair.Key.Company == company)
+            .Select(pair => pair.Value.MaterialCode).Where(code => code.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+    }
 
     Task<IReadOnlyList<SparePart>> ISparePartStore.ListAsync(Guid company, IReadOnlyCollection<Guid> projects, CancellationToken ct)
     {

@@ -608,30 +608,31 @@ public sealed class BrowserCadArchiveService(IPdmRepository repository, PdmWorkf
         }
         StandardStructureNode Node(DocumentReferenceNode node) => new(node.NodeId.ToString("N"),
             Path.GetFileNameWithoutExtension(node.FileName), node.DisplayName, node.FileName, node.Kind.ToString(),
-            node.DocumentId?.ToString("N"), node.DocumentId is Guid id && byId[id].PreviewPath != null ? "preview-" + id.ToString("N") : null,
+            node.DocumentId?.ToString("N"), node.DocumentId is Guid id && byId.GetValueOrDefault(id)?.PreviewPath != null ? "preview-" + id.ToString("N") : null,
             node.Status == ReferenceNodeStatus.Virtual, node.Quantity, node.Children.Select(Node).ToArray());
         var bom = new List<StandardStructureBomLine>();
-        void Visit(DocumentReferenceNode node, decimal parent, bool root)
+        void Visit(DocumentReferenceNode node, decimal parent)
         {
-            if (node.Kind is DocumentKind.Drawing or DocumentKind.Other || node.Role == ReferenceRole.ExternalFileDependency
-                || node.Status is ReferenceNodeStatus.Suppressed or ReferenceNodeStatus.Missing) return;
+            if (MechanicalBomRules.Excluded(node)) return;
             var quantity = parent * Math.Max(1, node.Quantity);
-            var children = node.Children.Where(n => n.Kind != DocumentKind.Drawing).ToArray();
-            var props = node.DocumentId is Guid id ? byId[id].Properties : new Dictionary<string, string?>();
+            var props = node.DocumentId is Guid id ? byId.GetValueOrDefault(id)?.Properties : null;
             string? Value(string key, string fallback)
             {
                 var name = BomPropertyMappingCatalog.SolidWorksProperty(settings, key, fallback);
-                var value = props.GetValueOrDefault("配置:" + node.Configuration + "/" + name) ?? props.GetValueOrDefault(name);
+                var value = CadPropertyCardSnapshot.Read(props, node.Configuration, name);
                 return string.IsNullOrWhiteSpace(value) ? null : value;
             }
             var classification = Value("kind", "物料分类");
-            var kind = classification == "标准件" ? BomKind.Standard : classification == "非标件" ? BomKind.NonStandard : BomKind.Unclassified;
-            if (node.Status != ReferenceNodeStatus.Virtual && (!root || node.Kind == DocumentKind.Part))
+            var kind = MechanicalBomRules.Kind(node, classification) ?? BomKind.Unclassified;
+            if (kind == BomKind.Virtual) return;
+            if (node.BomExclusionPending || node.Status == ReferenceNodeStatus.Missing) kind = BomKind.Unclassified;
+            if (kind is BomKind.Standard or BomKind.NonStandard or BomKind.Unclassified)
                 bom.Add(new(node.NodeId.ToString("N"), kind, Value("drawingNumber", "物料编码") ?? Path.GetFileNameWithoutExtension(node.FileName),
                     Value("name", "物料名称") ?? node.DisplayName, quantity, Value("unit", "单位") ?? "个", "W1", Value("material", "材质"), Value("specification", "型号"), Value("brand", "品牌"), Value("surfaceTreatment", "表面处理"), Value("heatTreatment", "热处理"), Value("remark", "备注信息")));
-            if (kind != BomKind.Standard || root) foreach (var child in children) Visit(child, quantity, false);
+            if (node.Kind == DocumentKind.Assembly && !MechanicalBomRules.StopAt(kind))
+                foreach (var child in node.Children) Visit(child, quantity);
         }
-        var root = byId[analysis.RootKey]; Visit(root.Root, 1, true);
+        var root = byId[analysis.RootKey]; Visit(root.Root, 1);
         var signature = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         { job.Target.Name, job.Target.DrawingType, Sources = analysis.Files.Select(f => new { f.FileName, Source = f.Properties.GetValueOrDefault("SourceFileSha256") }).OrderBy(f => f.FileName), Bom = bom }, BrowserCadArchiveQueue.Json))));
         try

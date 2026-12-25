@@ -10,6 +10,7 @@ import { deleteEngineeringKitDraft, listStandardLibraryCategories, listEngineeri
 import EngineeringKitDetails from './EngineeringKitDetails.vue'
 import EngineeringKitActivityButton from './EngineeringKitActivityButton.vue'
 import { standardCategoryCode, matchesStandardCategory, isUncategorized } from '../standardLibraryCategories'
+import { hasStandardCategorySelection, useRememberedStandardCategory } from '../standardCategoryPreference'
 import StandardCategoryFilter from './StandardCategoryFilter.vue'
 import { u9UnitName } from '../u9Units'
 import type { EngineeringKit, StandardLibraryCategory, PdmMaterial } from '../types'
@@ -21,13 +22,14 @@ const saving = ref(false)
 const publishing = ref(false)
 const deletingKitId = ref('')
 const query = ref('')
-const categoryFilter = ref('')
+const categoryFilter = useRememberedStandardCategory('engineering-kits')
 const brandFilter = ref('')
 const kits = ref<EngineeringKit[]>([])
 const materials = ref<PdmMaterial[]>([])
 const materialSearchResults = ref<PdmMaterial[]>([])
 const materialSearchLoading = ref(false)
 let materialSearchRequest = 0
+let catalogLoadSequence = 0
 const editorOpen = ref(false)
 const editing = ref<EngineeringKit | null>(null)
 const standardCategories = ref<StandardLibraryCategory[]>([])
@@ -107,21 +109,26 @@ function materialLabel(material: PdmMaterial) {
 }
 
 async function load() {
+  const request = ++catalogLoadSequence
+  const token = props.token
+  const isCurrent = () => request === catalogLoadSequence && token === props.token
   loading.value = true
   try {
     const [loadedKits, loadedMaterials, loadedCategories] = await Promise.all([
-      listEngineeringKits(props.token, !props.canManage),
-      props.canManage ? listMaterials(props.token, '', false, 100) : Promise.resolve([]),
-      listStandardLibraryCategories(props.token),
+      listEngineeringKits(token, !props.canManage),
+      props.canManage ? listMaterials(token, '', false, 100) : Promise.resolve([]),
+      listStandardLibraryCategories(token),
     ])
+    if (!isCurrent()) return
     kits.value = loadedKits
     materials.value = loadedMaterials
     materialSearchResults.value = loadedMaterials
     standardCategories.value = loadedCategories.filter(item => item.isActive)
+    if (!hasStandardCategorySelection(categoryFilter.value, standardCategories.value, false, true)) categoryFilter.value = ''
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '套件加载失败')
+    if (isCurrent()) ElMessage.error(error instanceof Error ? error.message : '套件加载失败')
   } finally {
-    loading.value = false
+    if (isCurrent()) loading.value = false
   }
 }
 

@@ -23,7 +23,7 @@ internal static class AssignedApprovalEndpoints
         {
             package.Id, package.Number, package.State, package.Scope, package.CreatedAt,
             package.ChangeNumber, package.ChangeReason, package.WholeSetMultiplier, package.DrawingPriority, package.DrawingRequiredOn,
-            package.WorkflowVersion, package.StandardBomRevision, package.NonStandardBomRevision, package.ElectricalBomRevision,
+            package.WorkflowCode, package.WorkflowVersion, package.PlannedOutsidePurchase, package.StandardBomRevision, package.NonStandardBomRevision, package.ElectricalBomRevision,
             package.SelectedBomItemIds, package.ConfirmedRemovedBomItemIds,
             StandardBomSnapshot = For(BomKind.Standard), NonStandardBomSnapshot = For(BomKind.NonStandard), ElectricalBomSnapshot = For(BomKind.Electrical),
             ApprovalTasks = package.ApprovalTasks.Select(step => new

@@ -29,8 +29,8 @@ describe('发布包冻结BOM比较', () => {
   it('同料号汇总且不修改源数据，各容器使用相同行键', () => {
     const a = [item('A', 0.1), item(' a ', 0.2), item('B', 1, { manuallyExcluded: true })]
     const before = JSON.stringify(a)
-    const rows = compareReleaseSnapshots([snapshot('v1', a), snapshot('v2', [item('A', 0.3), item('C')], 2)])
-    expect(rows.map(row => row.code)).toEqual(['A', 'C'])
+    const { rows } = compareReleaseSnapshots([snapshot('v1', a), snapshot('v2', [item('A', 0.3), item('C')], 2)])
+    expect(rows.map(row => row.material.drawingNumber)).toEqual(['A', 'C'])
     expect(rows[0]?.cells[0]?.item?.quantity).toBe(0.3)
     expect(rows[0]?.cells[1]?.status).toBe('same')
     expect(rows[1]?.cells.map(cell => cell.status)).toEqual(['missing', 'added'])
@@ -39,15 +39,41 @@ describe('发布包冻结BOM比较', () => {
 
   it('以最早选择项标记增删改，空快照保留占位', () => {
     const snapshots = [snapshot('old', [item('A', 2), item('B'), item('C'), item('D')]),
-      snapshot('mid', [item('A', 3), item('B', 1, { revision: 'B' }), item('D', 1, { brand: 'UPTON', isWearPart: true }), item('E')], 2), snapshot('new', [], 3)]
-    const rows = compareReleaseSnapshots(snapshots)
+      snapshot('mid', [item('A', 3), item('B', 1, { revision: 'B', displayRevision: 'S-V02' }), item('D', 1, { brand: 'UPTON', isWearPart: true }), item('E')], 2), snapshot('new', [], 3)]
+    const { rows, counts } = compareReleaseSnapshots(snapshots)
     expect(rows.map(row => row.cells.length)).toEqual([3, 3, 3, 3, 3])
-    expect(rows.find(row => row.code === 'A')?.cells[1]).toMatchObject({ status: 'changed', label: '数量 2 → 3' })
-    expect(rows.find(row => row.code === 'B')?.cells[1]?.changes).toEqual(['版次 A → B'])
-    expect(rows.find(row => row.code === 'C')?.cells[1]?.status).toBe('removed')
-    expect(rows.find(row => row.code === 'D')?.cells[1]?.changes).toContain('易损件 否 → 是')
-    expect(rows.find(row => row.code === 'E')?.cells.map(cell => cell.status)).toEqual(['missing', 'added', 'missing'])
-    expect(rows.filter(row => row.cells[2]?.status === 'removed')).toHaveLength(4)
+    const cell = (code: string) => rows.find(row => row.material.drawingNumber === code)?.cells[1]
+    expect(cell('A')).toMatchObject({ status: 'changed', changes: [{ label: '数量', before: '2', after: '3' }] })
+    expect(cell('B')).toMatchObject({ status: 'same', changes: [] })
+    expect(cell('C')?.status).toBe('removed')
+    expect(cell('D')?.changes).toContainEqual({ field: 'isWearPart', label: '易损件', before: '否', after: '是' })
+    expect(rows.find(row => row.material.drawingNumber === 'E')?.cells.map(cell => cell.status)).toEqual(['missing', 'added', 'missing'])
+    expect(counts).toEqual([{ added: 0, changed: 0, removed: 0 }, { added: 1, changed: 2, removed: 1 }, { added: 0, changed: 0, removed: 4 }])
+  })
+
+  it.each(['StandardLongLead', 'NonStandardLongLead', 'ElectricalLongLead'] as const)('%s仅比较实际包含的物料，不能按单套量判断变化', scope => {
+    const formal = snapshot('formal', [item('A', 16), item('B'), item('C')])
+    const longLead = { ...snapshot('longLead', [item('A', 2, { brand: 'UPTON' }), item('B', 2)], 2), release: { scope } as ReleasePackageSummary }
+    const result = compareReleaseSnapshots([formal, longLead])
+    expect(result.rows[0]?.cells[1]?.changes).toEqual([{ field: 'brand', label: '品牌', before: '—', after: 'UPTON' }])
+    expect(result.rows[1]?.hasDifference).toBe(false)
+    expect(result.rows[2]?.cells[1]?.status).toBe('missing')
+    expect(result.counts[1]).toEqual({ added: 0, changed: 1, removed: 0 })
+    const reversed = compareReleaseSnapshots([formal, longLead], 'longLead')
+    expect(reversed.rows[2]?.cells[0]?.status).toBe('outside-scope')
+    expect(reversed.counts[0]?.added).toBe(0)
+    const next = { ...longLead, id: 'next', items: [item('A', 3, { brand: 'UPTON' })] }
+    expect(compareReleaseSnapshots([longLead, next]).rows[0]?.cells[1]?.changes).toEqual([{ field: 'quantity', label: '数量', before: '2', after: '3' }])
+  })
+
+  it('相同总装范围的正式快照统计增删，不同范围只比较可比字段', () => {
+    const base = { ...snapshot('base', [item('A', 2), item('B')]), release: { scope: 'StandardFormal', rootDocumentId: 'ROOT' } as ReleasePackageSummary }
+    const next = { ...snapshot('next', [item('A', 3), item('C')], 2), release: { scope: 'StandardSupplement', rootDocumentId: 'root' } as ReleasePackageSummary }
+    const other = { ...next, id: 'other', release: { ...next.release, rootDocumentId: 'other-root' } }
+    const result = compareReleaseSnapshots([base, next, other])
+    expect(result.counts[1]).toEqual({ added: 1, changed: 1, removed: 1 })
+    expect(result.counts[2]).toEqual({ added: 0, changed: 0, removed: 0 })
+    expect(result.rows.find(row => row.material.drawingNumber === 'B')?.cells[2]?.status).toBe('missing')
   })
 
   it('按发布时间升序排列', () => {

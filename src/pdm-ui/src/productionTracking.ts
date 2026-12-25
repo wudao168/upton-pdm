@@ -15,6 +15,8 @@ export interface ProductionLine {
   revision: string
   unit: string
   requiredQuantity: number
+  releaseDemandLimit?: number | null
+  reductionPackageId?: string | null
   priority: string
   requiredOn?: string | null
   material?: string | null
@@ -82,7 +84,7 @@ export interface ProductionReleaseState {
   receivedBy?: string | null
   receivedAt?: string | null
   formalReleasePackageId?: string | null
-  demandCancellations?: { requestId: string; lineId: string; quantity: number; reason: string; actor: string; occurredAt: string }[]
+  demandCancellations?: { requestId: string; reductionPackageId?: string | null; lineId: string; quantity: number; reason: string; actor: string; occurredAt: string }[]
 }
 export interface ProductionReleaseRecord { state: ProductionReleaseState; rowVersion: number }
 export interface ProductionWorkstation { id: string; name: string; resourceGroup: string; isActive: boolean }
@@ -268,15 +270,18 @@ function qualifiedQuantity(state: ProductionReleaseState, lot: ProductionLot) {
 
 export function unassignedQuantity(state: ProductionReleaseState, line: ProductionLine) {
   if (line.sourceUnassignedQuantity != null) return line.sourceUnassignedQuantity
-  return Math.max(0, line.requiredQuantity - (state.demandCancellations || []).filter(item => item.lineId === line.id).reduce((sum, item) => sum + item.quantity, 0)
-    + state.lots.filter(lot => lot.lineId === line.id)
-    .reduce((total, lot) => total + movementTotal(state, lot.id, 'Scrap')
-      + movementTotal(state, lot.id, 'TaskCancelled')
-      - lot.quantity, 0))
+  return Math.max(0, effectiveDemand(state, line) - assignedQuantity(state, line))
+}
+function assignedQuantity(state: ProductionReleaseState, line: ProductionLine) {
+  return state.lots.filter(lot => lot.lineId === line.id).reduce((sum, lot) => sum + Math.max(0,
+    lot.quantity - movementTotal(state, lot.id, 'Scrap') - movementTotal(state, lot.id, 'TaskCancelled')
+      - movementTotal(state, lot.id, 'Transferred') - movementTotal(state, lot.id, 'Cancelled')), 0)
 }
 export function isProductionLineOpen(state: ProductionReleaseState, line: ProductionLine) {
   const remaining = effectiveDemand(state, line)
   return remaining - lineTotal(state, line.id, 'Issue') > 1e-9
+    || state.lots.some(lot => lot.lineId === line.id && lot.frozen)
+    || (line.releaseDemandLimit != null && assignedQuantity(state, line) > remaining)
 }
 export function isProductionLotOpen(state: ProductionReleaseState, lot: ProductionLot) {
   const remaining = Math.max(0, lot.quantity - movementTotal(state, lot.id, 'Cancelled') - movementTotal(state, lot.id, 'Transferred')
@@ -284,6 +289,13 @@ export function isProductionLotOpen(state: ProductionReleaseState, lot: Producti
   return remaining - movementTotal(state, lot.id, 'Issue') > 1e-9
 }
 export function lineState(state: ProductionReleaseState, line: ProductionLine) {
+  if (state.lots.some(lot => lot.lineId === line.id && lot.frozen)) return '变更待处理'
+  if (line.releaseDemandLimit != null) {
+    const required = effectiveDemand(state, line)
+    if (assignedQuantity(state, line) > required) return '变更待处理'
+    if (required === 0) return '变更已结案'
+    if (lineTotal(state, line.id, 'Issue') >= required) return '已领用'
+  }
   if (unassignedQuantity(state, line) > 0 && state.lots.some(lot => lot.lineId === line.id
     && movementTotal(state, lot.id, 'Scrap') + movementTotal(state, lot.id, 'TaskCancelled') > 0)) return '数量不足，待补齐'
   const demand = effectiveDemand(state, line)
@@ -307,8 +319,12 @@ export function lineState(state: ProductionReleaseState, line: ProductionLine) {
 }
 
 export function effectiveDemand(state: ProductionReleaseState, line: ProductionLine) {
-  return Math.max(0, line.requiredQuantity - lineTotal(state, line.id, 'Cancelled') - lineTotal(state, line.id, 'Transferred')
-    - (line.sourceUnassignedQuantity != null ? 0 : (state.demandCancellations || []).filter(item => item.lineId === line.id).reduce((sum, item) => sum + item.quantity, 0)))
+  const limit = line.releaseDemandLimit != null && line.sourceUnassignedQuantity == null
+    ? line.releaseDemandLimit - (state.demandCancellations || []).filter(item => item.lineId === line.id
+      && item.reductionPackageId === line.reductionPackageId).reduce((sum, item) => sum + item.quantity, 0)
+    : line.requiredQuantity
+  return Math.max(0, Math.min(limit, line.requiredQuantity - lineTotal(state, line.id, 'Cancelled') - lineTotal(state, line.id, 'Transferred')
+    - (line.sourceUnassignedQuantity != null ? 0 : (state.demandCancellations || []).filter(item => item.lineId === line.id).reduce((sum, item) => sum + item.quantity, 0))))
 }
 
 export function productionPriority(value: string) {

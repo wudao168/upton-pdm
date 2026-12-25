@@ -119,9 +119,20 @@ public sealed partial class MaterialRelationServiceTests
 
         await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, [mainA with { Brand = "UPTON", Quantity = 2.0000m, ReconciliationUpdatedAt = DateTimeOffset.UtcNow }, mainB], default);
         Assert.True((await service.GetCompletenessAsync(project.Id, "admin", UserRole.Administrator, default)).IsComplete);
-        // 备注变化与无关物料的新增/删除都不属于关联配置内容，不应要求重新核对。
-        await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, [mainA with { Brand = "UPTON", Remark = "设计备注变更" }], default);
-        Assert.True((await service.GetCompletenessAsync(project.Id, "admin", UserRole.Administrator, default)).IsComplete);
+        // 普通保存不允许删除主料 B 却单独保留其生成配件。
+        BomItem[] keepA = [mainA with { Brand = "UPTON", Remark = "设计备注变更" }];
+        await Assert.ThrowsAsync<PdmRuleException>(() => pdm.ReplaceBomAsync(project.Id, BomKind.Standard, keepA, default));
+        Assert.Equal(2, (await pdm.GetBomAsync(project.Id, BomKind.Standard, default)).Count);
+        // 模拟升级前的孤立配件。项目级应拦截，A 是不同配置且选配明确，独立送审可继续。
+        var historical = await pdm.GetBomItemsForUpdateAsync(project.Id, BomKind.Electrical, default);
+        await pdm.ReplaceBomAsync(project.Id, BomKind.Electrical, [], default);
+        await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, keepA, default);
+        await pdm.ReplaceBomAsync(project.Id, BomKind.Electrical, historical, default);
+        var orphan = await service.GetCompletenessAsync(project.Id, "admin", UserRole.Administrator, default);
+        Assert.False(orphan.IsComplete);
+        Assert.Single(orphan.IntegrityIssues);
+        Assert.True(Assert.Single(orphan.MainMaterials).IsComplete);
+        await service.EnsureCompleteAsync(project.Id, [mainA.Id], default);
 
         var extra = mainB with { Id = Guid.NewGuid(), DrawingNumber = "UNRELATED", Sequence = 3 };
         await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, [mainA with { Brand = "UPTON", Remark = "设计备注变更" }, mainB, extra], default);
@@ -201,7 +212,7 @@ public sealed partial class MaterialRelationServiceTests
         await Assert.ThrowsAsync<PdmRuleException>(() => service.EnsureCompleteAsync(project.Id, default));
     }
 
-    private static async Task<MaterialRelationTemplate> SaveAndPublishAsync(MaterialRelationService service, PdmMaterial main, PdmMaterial accessory)
+    private static async Task<MaterialRelationTemplate> SaveAndPublishAsync(MaterialRelationService service, PdmMaterial main, PdmMaterial accessory, bool autoSelectUnique = false)
     {
         var draft = await service.SaveDraftAsync(null, new(
             main.Id,
@@ -209,7 +220,7 @@ public sealed partial class MaterialRelationServiceTests
             "初版",
             null,
             [new SaveMaterialRelationGroupCommand(
-                "控制器", true, MaterialRelationSelectionMode.Single, 1, 1, false, 1,
+                "控制器", true, MaterialRelationSelectionMode.Single, 1, 1, autoSelectUnique, 1,
                 [new SaveMaterialRelationOptionCommand(accessory.Id, MaterialRelationQuantityMode.PerMainQuantity, 1, false, 1, " 适配 750W 电机 ")])]),
             "admin", UserRole.Administrator, default);
         return await service.PublishAsync(draft.Id, draft.DraftRevision!.Id, draft.DraftRevision.RowVersion, "admin", UserRole.Administrator, default);

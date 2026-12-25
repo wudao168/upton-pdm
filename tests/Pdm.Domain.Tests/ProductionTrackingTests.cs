@@ -6,6 +6,249 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class ProductionTrackingTests
 {
+    private static ReleasePackage ChangeDemand(ReleasePackage first, BomItem item, int sequence, int quantity, string? revision = null)
+        => first with
+        {
+            Id = Guid.NewGuid(), Number = $"FB-DELTA-{sequence:000}", Scope = ReleaseScope.NonStandardSupplement,
+            PublishedAt = first.PublishedAt!.Value.AddMinutes(sequence),
+            NonStandardBomSnapshot = quantity == 0 ? [] : [item with { Quantity = quantity, Revision = revision ?? item.Revision }],
+            SelectedBomItemIds = quantity == 0 ? [] : [item.Id],
+            ConfirmedRemovedBomItemIds = quantity == 0 ? [item.Id] : []
+        };
+
+    [Theory]
+    [InlineData(true, "Missing", true, false)]
+    [InlineData(true, "Missing", true, true)]
+    [InlineData(true, "MissingStore", true, false)]
+    [InlineData(true, "StandardOnly", true, true)]
+    [InlineData(true, "Failed", true, false)]
+    [InlineData(true, "Succeeded", false, false)]
+    [InlineData(true, "NoIntegration", false, false)]
+    [InlineData(false, "Missing", false, false)]
+    public async Task ProductionU9ReceiptRequiredOnlyForIntegratedDemand(bool enabled, string status, bool blocked, bool batch)
+    {
+        var f = await FixtureAsync();
+        var materials = new InMemoryMaterialRepository(TimeProvider.System);
+        await materials.SaveIntegrationConfigurationAsync((await materials.GetIntegrationConfigurationAsync(Ct)) with { WriteEnabled = enabled }, Ct);
+        var receipts = new InMemoryReleaseDeliveryStore();
+        if (!status.StartsWith("Missing", StringComparison.Ordinal))
+            await receipts.CreateAsync(new ReleaseDeliveryState
+            {
+                CompanyId = f.Project.OrganizationId ?? Guid.Empty, ProjectId = f.Project.Id, ProjectCode = f.Project.Code,
+                ReleasePackageId = f.Package.Id, PublishedAt = f.Package.PublishedAt!.Value, PackageNumber = f.Package.Number,
+                RequiresU9 = status != "NoIntegration",
+                U9 = status == "StandardOnly" ? new() { ["Standard"] = new("Succeeded", "已核验") }
+                : new() { ["NonStandard"] = new(status, "测试") } }, DateTimeOffset.UtcNow, Ct);
+        var service = new ProductionTrackingService(f.Repository, f.Store, TimeProvider.System, new(f.Repository),
+            deliveryStore: status == "MissingStore" ? null : receipts, materials: materials);
+        var initial = await service.ReceiveAsync(f.Package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(initial.State.Lines);
+        Task<ProductionTrackingRecord> Allocate() => batch
+            ? service.BatchAllocateAsync(f.Package.Id, new([line.Id], "Self", null, null, null, null, Guid.NewGuid(), initial.RowVersion), "admin", UserRole.Administrator, Ct)
+            : service.AssignAsync(f.Package.Id, new(line.Id, "Self", 1, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, Ct);
+        if (blocked)
+        {
+            var error = await Assert.ThrowsAsync<PdmConflictException>(Allocate);
+            Assert.Contains("U9", error.Message);
+            Assert.Empty((await f.Store.FindAsync(f.Package.Id, Ct))!.State.Lots);
+        }
+        else Assert.Single((await Allocate()).State.Lots);
+    }
+
+    [Fact]
+    public async Task RepeatedProductionReductionsDoNotRestoreOldQuotaAfterPartialAssignment()
+    {
+        var f = await FixtureAsync();
+        var initial = await f.Service.ReceiveAsync(f.Package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(initial.State.Lines);
+        var assigned = await f.Service.AssignAsync(f.Package.Id, new(line.Id, "Self", 7, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, Ct);
+        var lot = Assert.Single(assigned.State.Lots);
+        var first = ChangeDemand(f.Package, f.Item, 1, 8);
+        await f.Repository.CreateReleasePackageAsync(first, Ct);
+        await f.Repository.CreateReleasePackageAsync(ChangeDemand(f.Package, f.Item, 2, 12), Ct);
+        var last = ChangeDemand(f.Package, f.Item, 3, 3);
+        await f.Repository.CreateReleasePackageAsync(last, Ct);
+        var frozen = await f.Service.FindAsync(f.Package.Id, "admin", UserRole.Administrator, Ct);
+        Assert.True(Assert.Single(frozen.State.Lots).Frozen);
+        var impact = await f.Service.ReadBomImpactAsync(f.Project.Id, "admin", Ct);
+        Assert.Equal(3, impact.Sum(row => row.Required));
+        Assert.Equal(4, impact.Sum(row => row.Excess));
+        Assert.Equal(7, impact.Sum(row => row.Frozen));
+        var frozenBy = Assert.Single(frozen.State.Lots).FrozenByReleasePackageId!.Value;
+        await Assert.ThrowsAsync<PdmConflictException>(() => f.Service.ResolveRevisionAsync(f.Package.Id,
+            new(lot.Id, frozenBy, "ContinueOld", "拒绝超量", Guid.NewGuid()), "admin", UserRole.Administrator, Ct));
+        var request = new ResolveProductionRevision(lot.Id, frozenBy, "CancelRemaining", "取消超量", Guid.NewGuid(), 4);
+        await f.Service.ResolveRevisionAsync(f.Package.Id, request, "admin", UserRole.Administrator, Ct);
+        await f.Service.ResolveRevisionAsync(f.Package.Id, request, "admin", UserRole.Administrator, Ct);
+        var after = await f.Service.ReadBomImpactAsync(f.Project.Id, "admin", Ct);
+        Assert.Equal(3, after.Sum(row => row.Required));
+        Assert.Equal(3, after.Sum(row => row.Assigned));
+        Assert.Equal(0, after.Sum(row => row.Excess));
+    }
+
+    [Fact]
+    public async Task RevisedProductionOnlyCarriesUnassignedRemainderAndTransfersFrozenPortionOnce()
+    {
+        var f = await FixtureAsync();
+        var before = await f.Service.ReceiveAsync(f.Package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(before.State.Lines);
+        var assigned = await f.Service.AssignAsync(f.Package.Id, new(line.Id, "Self", 4, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, Ct);
+        var lot = Assert.Single(assigned.State.Lots);
+        var next = ChangeDemand(f.Package, f.Item, 1, 10, "C");
+        await f.Repository.CreateReleasePackageAsync(next, Ct);
+        var current = await f.Service.ReceiveAsync(next.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var old = await f.Service.FindAsync(f.Package.Id, "admin", UserRole.Administrator, Ct);
+        Assert.True(Assert.Single(old.State.Lots).Frozen);
+        Assert.Equal(0, ProductionTrackingRules.Unassigned(old.State, Assert.Single(old.State.Lines)));
+        Assert.Equal(6, ProductionTrackingRules.Unassigned(current.State, Assert.Single(current.State.Lines)));
+        await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.AssignAsync(f.Package.Id,
+            new(line.Id, "Self", 1, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, Ct));
+        var transfer = new ResolveProductionRevision(lot.Id, next.Id, "TransferNew", "转新图", Guid.NewGuid());
+        await f.Service.ResolveRevisionAsync(f.Package.Id, transfer, "admin", UserRole.Administrator, Ct);
+        await f.Service.ResolveRevisionAsync(f.Package.Id, transfer, "admin", UserRole.Administrator, Ct);
+        var impact = await f.Service.ReadBomImpactAsync(f.Project.Id, "admin", Ct);
+        Assert.Equal(10, impact.Sum(row => row.Required));
+        Assert.Equal(10, Assert.Single((await f.Store.FindAsync(next.Id, Ct))!.State.Lines).RequiredQuantity);
+        var final = await f.Service.FindAsync(f.Package.Id, "admin", UserRole.Administrator, Ct);
+        Assert.Equal(0, ProductionTrackingRules.EffectiveDemand(final.State, Assert.Single(final.State.Lines)));
+    }
+
+    [Theory]
+    [InlineData("ContinueOld")]
+    [InlineData("TransferNew")]
+    public async Task ConsecutiveProductionRevisionsRouteOutstandingLotsToLatestApprovedPackageOnly(string action)
+    {
+        var f = await FixtureAsync();
+        var before = await f.Service.ReceiveAsync(f.Package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(before.State.Lines);
+        var assigned = await f.Service.AssignAsync(f.Package.Id, new(line.Id, "Self", 4, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, Ct);
+        var lot = Assert.Single(assigned.State.Lots);
+        var c = ChangeDemand(f.Package, f.Item, 1, 10, "C");
+        var d = ChangeDemand(f.Package, f.Item, 2, 10, "D");
+        await f.Repository.CreateReleasePackageAsync(c, Ct);
+        await f.Service.ReceiveAsync(c.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        await f.Repository.CreateReleasePackageAsync(d, Ct);
+        await f.Service.ReceiveAsync(d.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var old = await f.Service.FindAsync(f.Package.Id, "admin", UserRole.Administrator, Ct);
+        Assert.Equal(d.Id, Assert.Single(old.State.Lots).FrozenByReleasePackageId);
+        await Assert.ThrowsAsync<PdmConflictException>(() => f.Service.ResolveRevisionAsync(f.Package.Id,
+            new(lot.Id, c.Id, "TransferNew", "过期处置", Guid.NewGuid()), "admin", UserRole.Administrator, Ct));
+        var transfer = new ResolveProductionRevision(lot.Id, d.Id, action, "核对最新图", Guid.NewGuid());
+        await f.Service.ResolveRevisionAsync(f.Package.Id, transfer, "admin", UserRole.Administrator, Ct);
+        var final = await f.Service.FindAsync(d.Id, "admin", UserRole.Administrator, Ct);
+        Assert.Equal(action == "TransferNew" ? 10 : 6, ProductionTrackingRules.Unassigned(final.State, Assert.Single(final.State.Lines)));
+        var oldAfter = await f.Service.FindAsync(f.Package.Id, "admin", UserRole.Administrator, Ct);
+        Assert.False(Assert.Single(oldAfter.State.Lots).Frozen);
+        Assert.Equal(10, (await f.Service.ReadBomImpactAsync(f.Project.Id, "admin", Ct)).Sum(row => row.Required));
+    }
+
+    [Fact]
+    public async Task PendingProductionChangesDoNotAffectCurrentAllocationsUntilPublication()
+    {
+        var f = await FixtureAsync();
+        var draft = ChangeDemand(f.Package, f.Item, 1, 0) with { State = ReleasePackageState.Draft, PublishedAt = null };
+        await f.Repository.CreateReleasePackageAsync(draft, Ct);
+        var initial = await f.Service.ReceiveAsync(f.Package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(initial.State.Lines);
+        var result = await f.Service.AssignAsync(f.Package.Id, new(line.Id, "Self", 10, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, Ct);
+        Assert.False(Assert.Single(result.State.Lots).Frozen);
+        Assert.Null(await f.Store.FindAsync(draft.Id, Ct));
+    }
+
+    [Fact]
+    public async Task ConcurrentProductionAssignmentsCannotExceedReducedQuota()
+    {
+        var f = await FixtureAsync();
+        var before = await f.Service.ReceiveAsync(f.Package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(before.State.Lines);
+        await f.Repository.CreateReleasePackageAsync(ChangeDemand(f.Package, f.Item, 1, 5), Ct);
+        await f.Service.FindAsync(f.Package.Id, "admin", UserRole.Administrator, Ct);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = Enumerable.Range(0, 12).Select(async _ =>
+        {
+            await gate.Task;
+            try
+            {
+                await f.Service.AssignAsync(f.Package.Id, new(line.Id, "Self", 1, null, null, null, Guid.NewGuid()), "admin", UserRole.Administrator, Ct);
+                return true;
+            }
+            catch (PdmRuleException) { return false; }
+            catch (PdmConflictException) { return false; }
+        }).ToArray();
+        gate.SetResult();
+        var accepted = await Task.WhenAll(requests);
+        var after = await f.Service.FindAsync(f.Package.Id, "admin", UserRole.Administrator, Ct);
+        Assert.Equal(5, accepted.Count(success => success));
+        Assert.Equal(5, ProductionTrackingRules.Assigned(after.State, line.Id));
+        Assert.DoesNotContain(after.State.Lots, l => l.Frozen);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    public async Task PublishedReductionLimitsPreviouslyUnallocatedLots(int target, bool batch)
+    {
+        var f = await FixtureAsync();
+        var id = f.Package.Id;
+        var initial = await f.Service.ReceiveAsync(id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(initial.State.Lines);
+        var change = f.Package with
+        {
+            Id = Guid.NewGuid(), Number = "FB-CHANGE", Scope = ReleaseScope.NonStandardSupplement,
+            PublishedAt = f.Package.PublishedAt!.Value.AddMinutes(1),
+            NonStandardBomSnapshot = target == 0 ? [] : [f.Item with { Quantity = target }],
+            SelectedBomItemIds = target == 0 ? [] : [f.Item.Id],
+            ConfirmedRemovedBomItemIds = target == 0 ? [f.Item.Id] : []
+        };
+        await f.Repository.CreateReleasePackageAsync(change, Ct);
+        var impact = Assert.Single(await f.Service.ReadBomImpactAsync(f.Project.Id, "admin", Ct));
+        Assert.Equal(target, impact.Required);
+        Assert.Null(await f.Store.FindAsync(change.Id, Ct));
+        var before = await f.Service.FindAsync(id, "admin", UserRole.Administrator, Ct);
+        Assert.Equal(target, ProductionTrackingRules.Unassigned(before.State, Assert.Single(before.State.Lines)));
+        var requestId = Guid.NewGuid();
+        Task<ProductionTrackingRecord> Allocate(int quantity) => batch
+            ? f.Service.BatchAllocateAsync(id, new([line.Id], "Self", null, null, null, "核对", requestId, before.RowVersion),
+                "admin", UserRole.Administrator, Ct)
+            : f.Service.AssignAsync(id, new(line.Id, "Self", quantity, null, null, null, requestId),
+                "admin", UserRole.Administrator, Ct);
+        if (!batch || target == 0)
+            await Assert.ThrowsAsync<PdmRuleException>(() => Allocate(10));
+        if (target > 0)
+        {
+            await Allocate(target);
+            await Allocate(target);
+        }
+        var after = await f.Service.FindAsync(id, "admin", UserRole.Administrator, Ct);
+        Assert.Equal(target, after.State.Lots.Sum(lot => lot.Quantity));
+        Assert.Equal(10, Assert.Single(after.State.Lines).RequiredQuantity);
+        Assert.DoesNotContain(after.State.Lots, lot => lot.Frozen);
+    }
+
+    [Fact]
+    public async Task LaterManualCancellationDeductsFromTheReducedBalanceOnce()
+    {
+        var f = await FixtureAsync();
+        var id = f.Package.Id;
+        var initial = await f.Service.ReceiveAsync(id, Guid.NewGuid(), "admin", UserRole.Administrator, Ct);
+        var line = Assert.Single(initial.State.Lines);
+        var change = f.Package with
+        {
+            Id = Guid.NewGuid(), Number = "FB-4", Scope = ReleaseScope.NonStandardSupplement,
+            PublishedAt = f.Package.PublishedAt!.Value.AddMinutes(1),
+            NonStandardBomSnapshot = [f.Item with { Quantity = 4 }]
+        };
+        await f.Repository.CreateReleasePackageAsync(change, Ct);
+        var input = new CancelUnassignedProductionDemand(line.Id, 2, "消减剩余需求", Guid.NewGuid());
+        await f.Service.CancelUnassignedDemandAsync(id, input, "admin", UserRole.Administrator, Ct);
+        await f.Service.CancelUnassignedDemandAsync(id, input, "admin", UserRole.Administrator, Ct);
+        var after = await f.Service.FindAsync(id, "admin", UserRole.Administrator, Ct);
+        Assert.Single(after.State.DemandCancellations);
+        Assert.Equal(2, ProductionTrackingRules.Unassigned(after.State, Assert.Single(after.State.Lines)));
+    }
+
     [Fact]
     public async Task TreeSummaryIncludesSupplyReceiptAndConversionAttention()
     {

@@ -245,6 +245,10 @@ internal sealed class SolidWorksReferenceTreeScanner
         }
         if (node.Status == CadReferenceStatus.Missing)
             ArchiveSession.Current?.ReportMissingReference(node.FullPath, node.FileName);
+        if (!isRoot && !node.IsSuppressed && node.Role == CadReferenceRole.Component
+            && node.Status is not (CadReferenceStatus.Virtual or CadReferenceStatus.Missing or CadReferenceStatus.Suppressed)
+            && node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly)
+            ReadBomExclusion(component, node);
 
         var assemblyKey = node.Kind == CadDocumentKind.Assembly && !string.IsNullOrWhiteSpace(componentPath)
             ? Path.GetFullPath(componentPath) + " [配置：" + node.Configuration + "]" : null;
@@ -285,6 +289,46 @@ internal sealed class SolidWorksReferenceTreeScanner
                 assemblyPaths.RemoveAt(assemblyPaths.Count - 1);
             }
         }
+    }
+
+    private static void ReadBomExclusion(IComponent2 component, CadTreeNode node)
+    {
+        // The parent configuration owns the exclusion. ReferencedConfiguration is the child's
+        // configuration and cannot be used to look up the BOM flag for this occurrence.
+        try
+        {
+            var raw = component.GetExcludeFromBOM2((int)swInConfigurationOpts_e.swThisConfiguration, null);
+            if (BomExclusionValue(raw) is bool excluded)
+            {
+                node.IsExcludedFromBom = excluded;
+                return;
+            }
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException
+            or System.Runtime.InteropServices.InvalidComObjectException or InvalidCastException or MissingMethodException)
+        {
+            PluginDiagnosticLog.Record("BOM排除状态", node.InstancePath + "；" + error);
+        }
+        node.BomExclusionPending = true;
+        node.ReferenceWarnings.Add("未能读取当前配置的材料明细表排除状态，请核对组件并重新存档：" + node.InstancePath);
+    }
+
+    // GetExcludeFromBOM2 returns one VARIANT_BOOL for swThisConfiguration. Never pick
+    // the first item of a multi-configuration result, or treat an unread value as false.
+    internal static bool? BomExclusionValue(object raw)
+    {
+        if (raw is Array values)
+        {
+            if (values.Rank != 1 || values.Length != 1) return null;
+            raw = values.GetValue(values.GetLowerBound(0));
+        }
+        if (raw is bool flag) return flag;
+        if (raw is short || raw is int)
+        {
+            var value = Convert.ToInt32(raw);
+            if (value is 0 or 1 or -1) return value != 0;
+        }
+        return null;
     }
 
     private static void CopyImportedSourceWarnings(CadTreeNode root)

@@ -362,6 +362,9 @@ public sealed record ReleaseApprovalSettings(
     public ApprovalWorkflowTemplate? ExpenseSupplyChain { get; init; }
     public ApprovalWorkflowTemplate? Expense { get; init; }
     public ApprovalWorkflowTemplate? ElectricalDrawing { get; init; }
+    public const string PlannedOutsidePurchaseCode = "planned-outside-purchase";
+    public const string PlannedOutsidePurchaseName = "计划外购买审批";
+    public ApprovalWorkflowTemplate? PlannedOutsidePurchase { get; init; }
     public static ReleaseApprovalSettings Default { get; } = new(
         new ApprovalWorkflowTemplate(
             "mechanical-release",
@@ -416,11 +419,16 @@ public sealed record ReleaseApprovalSettings(
         {
             [ApprovalStage.MechanicalSupervisor] = ApprovalAssigneeSource.PrimaryUnitManager
         });
+        var standard = settings.Standard ?? mechanical with { Code = "standard-release", Name = "标准件BOM审批" };
         var electrical = settings.ElectricalDrawing is null ? ElectricalReleaseWorkflow.Simplify(settings.Electrical) : settings.Electrical;
         return settings with
         {
             Mechanical = mechanical,
-            Standard = settings.Standard ?? mechanical with { Code = "standard-release", Name = "标准件BOM审批" },
+            Standard = standard,
+            PlannedOutsidePurchase = settings.PlannedOutsidePurchase ?? standard with
+            {
+                Code = PlannedOutsidePurchaseCode, Name = PlannedOutsidePurchaseName, Version = 1
+            },
             NonStandard = settings.NonStandard ?? mechanical with { Code = "nonstandard-release", Name = "非标件BOM与图纸审批" },
             Electrical = electrical,
             ElectricalDrawing = settings.ElectricalDrawing ?? electrical with
@@ -437,6 +445,9 @@ public sealed record ReleaseApprovalSettings(
             })
         };
     }
+
+    public ApprovalWorkflowTemplate ForPlannedOutsidePurchase() =>
+        PlannedOutsidePurchase ?? UseOrganizationHierarchy(this).PlannedOutsidePurchase!;
 
     public ApprovalWorkflowTemplate ForBomKind(BomKind kind) => kind switch
     {
@@ -685,6 +696,18 @@ public sealed record ProjectFolderTemplateNode(
     public IReadOnlyList<FolderPermissionRule> Permissions { get; init; } = [];
 }
 
+[Flags]
+public enum BomMasterFields
+{
+    None = 0,
+    Name = 1,
+    Specification = 2,
+    Brand = 4
+}
+
+public sealed record BomSourceQuantityState(decimal? Previous, decimal Current, decimal? Maintained,
+    string? Decision = null, string? Reason = null);
+
 public sealed record BomItem(
     Guid Id,
     Guid ProjectId,
@@ -704,8 +727,22 @@ public sealed record BomItem(
     public NameplateContent? NameplateContent { get; init; }
 
     public string? DisplayRevision { get; init; }
+    // Only these fields may be refreshed from the material master, never written back to CAD.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public BomMasterFields MasterFilledFields { get; init; }
+    // 只随长交期发布清单冻结。部分数量发布时，保留送审前的原始单套用量。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public decimal? LongLeadSourceQuantity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OutsidePurchaseOrigin? OutsidePurchaseOrigin { get; init; }
     public bool IsSummaryQuantity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public BomSourceQuantityState? SourceQuantityState { get; init; }
     public bool? IsPublishedInBom { get; init; }
+
+    // Independent production material. The referenced CAD is read-only geometry.
+    public Guid? CopiedFromBomItemId { get; init; }
+    public Guid? CopiedFromReleasePackageId { get; init; }
     public string? BomPublishedVersion { get; init; }
     public Guid? RelationOptionId { get; init; }
 
@@ -997,6 +1034,9 @@ public sealed record ReleasePackage(
     public DateTimeOffset? PreviewUpdatedAt { get; init; }
 
     public ReleaseScope Scope { get; init; } = ReleaseScope.LegacyCombined;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OutsidePurchaseDetails? PlannedOutsidePurchase => Scope == ReleaseScope.PlannedOutsidePurchase
+        ? OutsidePurchaseDetails.From(this) : null;
     public IReadOnlyList<ElectricalDrawingReleaseFile> ElectricalDrawingFiles { get; init; } = [];
 
     public string? WorkflowCode { get; init; }

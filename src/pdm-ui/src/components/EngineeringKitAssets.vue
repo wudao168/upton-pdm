@@ -8,7 +8,7 @@ import EngineeringKitActivityButton from './EngineeringKitActivityButton.vue'
 import MaterialEditorDialog from './MaterialEditorDialog.vue'
 import { materialImageLimit } from '../materialImages'
 
-const props = defineProps<{ kit: EngineeringKit; token: string; canEdit: boolean; canManage: boolean }>()
+const props = defineProps<{ kit: EngineeringKit; token: string; canEdit: boolean; canManage: boolean; hideReferencePrice?: boolean }>()
 const emit = defineEmits<{ close: []; changed: []; details: []; category: []; activityChanged: [kit: EngineeringKit] }>()
 const currentKit = ref(props.kit)
 const form = reactive<SaveMaterialInput>({ materialCode: props.kit.code ?? '', name: props.kit.name, kind: 'Standard', supplyMode: 'Purchase',
@@ -79,7 +79,7 @@ onMounted(load)
 </script>
 
 <template>
-  <MaterialEditorDialog :model-value="true" kit-mode :token="token" :editing-id="currentKit.id" :form="form" :categories="[]" material-code-placeholder=""
+  <MaterialEditorDialog :model-value="true" kit-mode :hide-reference-price="hideReferencePrice" :token="token" :editing-id="currentKit.id" :form="form" :categories="[]" material-code-placeholder=""
     :attachments="attachments" :saving="saving || loading" :error-message="error" :uploading-kind="uploading" :upload-progress="progress"
     :cover-attachment-id="currentKit.coverImageAttachmentId" :changing-cover="changingCover" :can-edit="editable && !loading" :can-delete-attachments="editable && !loading" @attachment-deleted="attachmentDeleted"
     @update:model-value="emit('close')" @save="save" @attachment-files="upload" @download-attachment="download" @clear-cover="changeCover(null)" @set-cover="changeCover">

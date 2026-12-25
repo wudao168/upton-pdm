@@ -4,7 +4,7 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed class SparePartService(ISparePartStore store, IPdmRepository repository, IMaterialRepository materials,
-    BomFileService bomFiles, IU9OpenApiClient u9, IU9SecretProtector secrets, TimeProvider clock)
+    BomFileService bomFiles, IU9OpenApiClient u9, IU9SecretProtector secrets, TimeProvider clock, PurchaseCostService? purchaseCosts = null)
 {
     private static readonly StringComparer Codes = StringComparer.OrdinalIgnoreCase;
     private static readonly BomKind[] SupportedKinds = [BomKind.Standard, BomKind.NonStandard, BomKind.Electrical];
@@ -60,10 +60,14 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         var categorySettings = await store.CategoriesAsync(company, ct);
         var categoryNames = categorySettings.Categories.ToDictionary(item => item.Id, item => item.Name);
         var pricing = canViewPrice || canCost ? await store.PricingAsync(company, ct) : null;
-        var purchase = pricing is null ? new Dictionary<string, SparePurchasePrice>(Codes)
-            : (await store.PricesAsync(company, pricing.U9OrganizationCode, pricing.Currency, MaterialCodes(filtered), ct))
-                .ToDictionary(item => item.MaterialCode, Codes);
-        var unitMappings = purchase.Count > 0 ? (await materials.GetIntegrationConfigurationAsync(ct)).UnitCodeMappings : null;
+        var codes = MaterialCodes(filtered);
+        var display = canCost && purchaseCosts is not null
+            ? await purchaseCosts.ReadRowsAsync(company, codes, ct, pricing) : null;
+        var sameSource = display is not null && display.Settings.SameSource(PurchaseCostSettings.FromPricing(pricing!));
+        var purchase = sameSource ? display!.Prices : pricing is not null && (canViewPrice || display is null)
+            ? (await store.PricesAsync(company, pricing.U9OrganizationCode, pricing.Currency, codes, ct)).ToDictionary(item => item.MaterialCode, Codes)
+            : new Dictionary<string, SparePurchasePrice>(Codes);
+        var unitMappings = display?.UnitMappings ?? (purchase.Count > 0 ? (await materials.GetIntegrationConfigurationAsync(ct)).UnitCodeMappings : null);
         var drawingProjects = new HashSet<Guid>();
         if (canDraw)
             foreach (var id in filtered.Where(part => part.Drawings.Count > 0).Select(part => part.ProjectId).Distinct())
@@ -78,17 +82,21 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
             var (cost, sale) = pricing?.Calculate(normalized, part.ManualPrice) ?? (null, null);
             var status = part.MaterialCode.Length == 0 ? "待补料号" : price is null ? "待同步"
                 : price.UnitPrice is null ? "无采购记录" : normalized is not null ? "已同步" : "采购单位待核对";
+            var displayCost = display?.For(part.MaterialCode, part.Unit, canPrice)
+                ?? new PurchaseCostDetail(cost, pricing?.Currency ?? "", status, price?.UnitPrice,
+                    price?.UnitName ?? price?.UnitCode, price?.DocumentNumber, price?.PurchasedAt, price?.SynchronizedAt);
             return new SparePartRow(part with
             {
                 Identity = "",
                 Drawings = drawingProjects.Contains(part.ProjectId) ? part.Drawings.Select(drawing => drawing with { DocumentId = null, VersionId = null, BomFile = null }).ToArray() : [],
                 ManualPrice = canPrice ? part.ManualPrice : null
-            }, byId[part.ProjectId], Root(part.ProjectId), canCost ? cost : null, canViewPrice ? sale : null,
+            }, byId[part.ProjectId], Root(part.ProjectId), canCost ? displayCost.Amount : null, canViewPrice ? sale : null,
                 !canViewPrice ? "" : part.ManualPrice.HasValue ? "手动定价" : sale.HasValue ? "倍率定价" : "待定价",
-                canCost ? status : "", pricing?.Currency ?? "", canCost ? price?.PurchasedAt : null,
-                canCost ? price?.SynchronizedAt : null, canPrice ? price?.UnitPrice : null,
-                canPrice ? price?.DocumentNumber : null, categoryNames.GetValueOrDefault(part.Category, "未分类"),
-                !export && Has(SparePartPermissions.Maintain) && CanFillMaterialCode(part));
+                canCost ? displayCost.Status : "", pricing?.Currency ?? "",
+                canCost ? displayCost.PurchasedAt : null, canCost ? displayCost.SynchronizedAt : null,
+                canPrice ? displayCost.OriginalUnitPrice : null, canPrice ? displayCost.PurchaseDocument : null,
+                categoryNames.GetValueOrDefault(part.Category, "未分类"), !export && Has(SparePartPermissions.Maintain) && CanFillMaterialCode(part))
+            { CostCurrency = canCost ? displayCost.Currency : null, OriginalPurchaseUnit = canPrice ? displayCost.OriginalUnit : null };
         }).ToArray();
         pageSize = Math.Clamp(pageSize, 1, 200);
         page = Math.Clamp(page, 1, Math.Max(1, (all.Length + pageSize - 1) / pageSize));
@@ -291,9 +299,20 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ClientSecretCiphertext))
             throw new PdmRuleException("请先在系统设置中完整配置U9C接口。");
         var started = clock.GetUtcNow();
-        var auth = await u9.AuthenticateAsync(new(config.BaseUrl, config.EnterpriseCode, pricing.U9OrganizationCode, config.UserCode,
-            config.ClientId, secrets.Unprotect(config.ClientSecretCiphertext)), ct);
-        var prices = await u9.QuerySparePurchasePricesAsync(config.BaseUrl, auth.Token, pricing.U9OrganizationCode, codes, started, ct);
+        var request = new U9AuthenticationRequest(config.BaseUrl, config.EnterpriseCode, pricing.U9OrganizationCode, config.UserCode,
+            config.ClientId, secrets.Unprotect(config.ClientSecretCiphertext));
+        var syncSettings = purchaseCosts is null ? null : await purchaseCosts.SettingsAsync(company, ct, pricing);
+        IReadOnlyList<SparePurchasePrice> prices;
+        if (syncSettings is null)
+        {
+            var auth = await u9.AuthenticateAsync(request, ct);
+            prices = await u9.QuerySparePurchasePricesAsync(config.BaseUrl, auth.Token, pricing.U9OrganizationCode, codes, started, ct);
+        }
+        else
+        {
+            prices = await u9.QueryPurchaseCostsAsync(request, pricing.Currency, codes, syncSettings.BatchSize, started,
+                (_, _, _) => Task.CompletedTask, ct);
+        }
         await store.SavePricesAsync(company, pricing.U9OrganizationCode, pricing.Currency, prices, ct);
         var count = prices.Count(price => price.UnitPrice.HasValue);
         await AuditAsync(actor, "spare-parts.synchronize", company, $"同步{codes.Length}个料号，其中{count}个取得采购单价。", ct);
@@ -323,7 +342,7 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
     private static bool Has(string code) => TenantContext.Current?.HasPermission(code) == true;
     private static string[] MaterialCodes(IEnumerable<SparePart> parts) =>
         parts.Select(part => part.MaterialCode).Where(code => code.Length > 0).Distinct(Codes).ToArray();
-    private static decimal? NormalizePurchaseUnit(SparePurchasePrice? purchase, string unit, IReadOnlyDictionary<string, string>? mappings)
+    internal static decimal? NormalizePurchaseUnit(SparePurchasePrice? purchase, string unit, IReadOnlyDictionary<string, string>? mappings)
     {
         if (purchase?.UnitPrice is not decimal value) return null;
         if (Codes.Equals(purchase.UnitCode, unit) || Codes.Equals(purchase.UnitName, unit)

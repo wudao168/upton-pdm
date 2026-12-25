@@ -44,12 +44,13 @@ public static class ReleaseManagementNotifications
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
         var authorization = await repository.GetAuthorizationSettingsAsync(ct);
         var recipients = await ReadersAsync(repository, project, directory, authorization, await ManagersAsync(repository, project, directory, ct, authorization), ct);
+        var outside = package.Scope == ReleaseScope.PlannedOutsidePurchase;
         var changed = package.Scope is ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement;
-        await ProjectActivityFeed.EmitAsync(repository, project, "Release", changed ? "BOM增补/减少已发布" : "BOM已发布",
+        await ProjectActivityFeed.EmitAsync(repository, project, "Release", outside ? "计划外购买已批准" : changed ? "BOM增补/减少已发布" : "BOM已发布",
             $"{package.Number} · 请查看本次发布明细", package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault()?.Assignee ?? "", package.Id.ToString("N"), now, ct, package.Id);
         var early = package.Scope is ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead;
         await repository.CreateUserNotificationsAsync(recipients.Select(name => new UserNotification(Guid.NewGuid(), name, "ReleaseDepartment",
-            changed ? "BOM增补/变更已发布" : early ? "BOM已先行发布" : "BOM已正式发布",
+            outside ? "计划外购买已批准" : changed ? "BOM增补/变更已发布" : early ? "BOM已先行发布" : "BOM已正式发布",
             $"{project.Code} · {package.Number} 已发布，请在发布页核对本次内容及后续采购、制造安排。",
             project.Id, package.Id, WorkflowNotificationFlows.ReleaseSourceKey(package.Id, changed ? "Changed" : "Published"), now, null)).ToArray(), ct);
     }

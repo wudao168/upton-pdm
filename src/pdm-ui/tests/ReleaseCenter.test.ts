@@ -102,6 +102,31 @@ describe('ReleaseCenter', () => {
     expect(wrapper.get('.pdm-release-delivery').text()).toBe('普通 · 未设置')
     wrapper.unmount()
   })
+  it('全选和取消全选保留已单独确认的删除项，筛选不改变提交内容', async () => {
+    const removed: BomItem = { id: 'removed', kind: 'Standard', sequence: 1, drawingNumber: 'REMOVE-1', name: '待删除项', specification: 'M5', brand: '国优', quantity: 1, unit: '个', revision: 'A', complete: true }
+    const wrapper = mount(ReleaseCenter, { props: { releasePackage: null, username: 'admin', pending: false, progress: 0, error: '', canManage: true, canDecide: true,
+      allowedScopes: ['StandardSupplement'], preferredScope: 'StandardSupplement', releaseItems: [{...removed, id:'added',drawingNumber:'ADD-2',name:'新增项'}], previousVersionItems: [removed], releasePackages: [publishedFormal('StandardFormal')] } })
+    await wrapper.get('input[aria-label="变更原因 设计问题 / 设计变更"]').setValue(true)
+    await flushPromises()
+    const all = wrapper.get('input[aria-label="全选可发布变更"]')
+    const selection = wrapper.get('input[aria-label="本次纳入 REMOVE-1"]')
+    await all.setValue(false)
+    await selection.setValue(true)
+    const before=(selection.element as HTMLInputElement).checked
+    await all.setValue(true)
+    const after=(selection.element as HTMLInputElement).checked
+    await all.setValue(false)
+    expect((selection.element as HTMLInputElement).checked).toBe(true)
+    await all.setValue(true)
+    const filter = wrapper.findAll('button').find(b => b.text()==='删除 1')!
+    await filter.trigger('click')
+    expect(wrapper.find('input[aria-label="本次纳入 ADD-2"]').exists()).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({selectedBomItemIds:['added'],confirmedRemovedBomItemIds:['removed']})
+    expect(before).toBe(true)
+    expect(after).toBe(true)
+    wrapper.unmount()
+  })
   it('requires an explicit deletion choice and never expands an empty selection to the whole BOM', async () => {
     const removed: BomItem = { id: 'removed', kind: 'Standard', sequence: 1, drawingNumber: 'REMOVE-1', name: '待删除项', specification: 'M5', brand: '国优', quantity: 1, unit: '个', revision: 'A', complete: true }
     const wrapper = mount(ReleaseCenter, { props: { releasePackage: null, username: 'admin', pending: false, progress: 0, error: '', canManage: true, canDecide: true,
@@ -114,6 +139,30 @@ describe('ReleaseCenter', () => {
     await wrapper.get('form').trigger('submit')
     expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemIds: [], confirmedRemovedBomItemIds: ['removed'] })
     wrapper.unmount()
+  })
+  it('同一原图只允许分包增补，勾选副本只提交新物料的标识', async () => {
+    const source: BomItem = { id: 'source', kind: 'NonStandard', sequence: 1, quantity: 1, unit: '001',
+      drawingNumber: 'NS-01', name: '板', specification: '板-01', material: '钢', complete: true,
+      sourceDocumentId: 'model', revision: 'A' }
+    const copy: BomItem = { ...source, sequence: 2, id: 'copy', copiedFromBomItemId: 'source', source: 'MaterialCopy',
+      drawingNumber: '', material: '铝', surfaceTreatment: '阳极氧化', heatTreatment: '无' }
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null, releaseItems: [{ ...source, quantity: 3 }, copy],
+      previousVersionItems: [source], changeReasonTypes: ['物料问题 / 交期不满足'], allowedScopes: ['NonStandardSupplement'],
+      preferredScope: 'NonStandardSupplement', releasePackages: [publishedFormal('NonStandardWithDrawing')],
+      drawingReviewCandidates: [{ candidateId: 'drawing', bomItemId: 'source', modelDocumentId: 'model', drawingDocumentId: 'drawing',
+        drawingNumber: 'NS-01', name: '板', modelRevision: 'A', bomKinds: ['NonStandard'], state: 'ApprovedCurrent',
+        selectable: false, hasUnreleasedDrawingChanges: false }] } })
+    try {
+      expect(wrapper.text()).toContain('分包提交')
+      expect(wrapper.text()).toContain('表面处理 阳极氧化')
+      await wrapper.get('input[aria-label="变更原因 物料问题 / 交期不满足"]').setValue(true)
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('create')).toBeUndefined()
+      await wrapper.get('input[aria-label="本次纳入 NS-01"]').setValue(false)
+      expect(wrapper.text()).not.toContain('分包提交')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemIds: ['copy'] })
+    } finally { wrapper.unmount() }
   })
   it('does not reselect twenty formally promoted items when only one item is new', async () => {
     const previous: BomItem[] = Array.from({ length: 20 }, (_, i) => ({ id: `old-${i}`, kind: 'NonStandard', sequence: i + 1,
@@ -658,7 +707,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.text()).not.toContain('审批人由系统管理中的版本化模板自动解析')
   })
 
-  it('requires other details and shows the snapshotted formal supplement quota', async () => {
+  it('directs new outside purchases to their own workflow and keeps the previous draft editable', async () => {
     const formal: ReleasePackageSummary = {
       id: 'formal-1', number: 'RP-FORMAL-1', state: '已发布', scope: 'StandardFormal', workflowVersion: 1,
       selectedBomItemIds: [], createsManufacturingBaseline: true, locksDocuments: false, steps: [],
@@ -681,6 +730,13 @@ describe('ReleaseCenter', () => {
     })
 
     expect(wrapper.text()).toContain('已发布 1/2 次')
+    expect(wrapper.find('input[aria-label="变更原因 其他"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('计划外购买')
+    await wrapper.setProps({ releasePackage: {
+      ...used, id: 'legacy', state: '草稿', changeReason: '其他 / custom-repair-replacement',
+      changeReasonSelections: [], selectedBomItemIds: ['reason-change'], standardBomSnapshot: [frozenItem('reason-change')],
+    } })
+    await wrapper.findAll('button').find(item => item.text() === '编辑草稿')!.trigger('click')
     const plannedOutsideGroup = wrapper.findAll('.release-change-reason-group')
       .find(group => group.get('strong').text() === '计划外')!
     expect(plannedOutsideGroup.text()).toContain('维修更换')
@@ -695,14 +751,15 @@ describe('ReleaseCenter', () => {
     expect(repair.attributes()).not.toHaveProperty('disabled')
     expect(wrapper.find('input[aria-label="其他具体原因"]').exists()).toBe(false)
     await wrapper.get('form').trigger('submit')
-    expect((wrapper.emitted('create')?.[0]?.[0] as CreateReleasePackageInput).changeReason).toBe('其他 / custom-repair-replacement')
-    await repair.setValue(false)
+    expect((wrapper.emitted('updateDraft')?.[0]?.[1] as CreateReleasePackageInput).changeReason).toBe('其他 / custom-repair-replacement')
+    await wrapper.findAll('button').find(item => item.text() === '编辑草稿')!.trigger('click')
+    await wrapper.get('input[aria-label="变更原因 其他 / custom-repair-replacement"]').setValue(false)
     await wrapper.get('input[aria-label="变更原因 其他"]').setValue(true)
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes()).toHaveProperty('disabled')
     await wrapper.get('input[aria-label="其他具体原因"]').setValue('现场临时调整')
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes()).not.toHaveProperty('disabled')
     await wrapper.get('form').trigger('submit')
-    expect((wrapper.emitted('create')?.[1]?.[0] as CreateReleasePackageInput).changeReason).toBe('其他 / 现场临时调整')
+    expect((wrapper.emitted('updateDraft')?.[1]?.[1] as CreateReleasePackageInput).changeReason).toBe('其他 / 现场临时调整')
   })
 
   it('limits release types per BOM and submits the selected frozen package', async () => {

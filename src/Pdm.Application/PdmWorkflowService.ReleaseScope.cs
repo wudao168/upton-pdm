@@ -117,6 +117,7 @@ public sealed partial class PdmWorkflowService
         foreach (var id in publishIds.Except(models)) await AddAsync(id);
         var captured = package with { VersionBindings = bindings.Values.ToArray(), DrawingDocumentCount = drawingIds.Count, LocksDocuments = !IsLongLeadScope(package.Scope)
             && IsNonStandardScope(package.Scope) && (bindings.Values.Any(item => item.Publish) || selected.Count > 0) };
+        await ValidateCopyBindingsAsync(captured, ct);
         return captured;
     }
 
@@ -124,6 +125,7 @@ public sealed partial class PdmWorkflowService
     {
         await RequireCompletePackageReleaseIndexAsync(package, package.ReferenceSnapshotId.HasValue
             ? await repository.FindReferenceSnapshotAsync(package.ReferenceSnapshotId.Value, ct) : null, ct);
+        await ValidateCopyBindingsAsync(package, ct);
         if (package.VersionBindings is null) return; // Existing in-flight packages keep their original rules.
         foreach (var binding in package.VersionBindings.Where(item => item.Publish || package.DrawingReview?.Items.Any(d => d.DocumentId == item.DocumentId) == true))
         {

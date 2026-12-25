@@ -155,6 +155,8 @@ async function executeProjectCopy() {
   const targetId = props.project.id
   const request = copyPreviewRequest
   const input: ProjectCopyOptionsInput = { ...copyInput, folderIds: [...(copyInput.folderIds ?? [])] }
+  const design = copyPreview.value
+  if (design?.designReviewToken) input.designReviewToken = design.designReviewToken
   if (copyReviewRows.value.length) {
     input.plannedOutsideReviewToken = copyPreview.value?.plannedOutsideReviewToken
     input.plannedOutsideConfirmations = copyReviewRows.value.map(row => ({
@@ -163,13 +165,14 @@ async function executeProjectCopy() {
     }))
   }
   const source = props.projects.find(item => item.id === input.sourceProjectId)
+  const basis = design?.designSources?.length ? '\n\n复制依据\n' + design.designSources.join('\n') : ''
   const bomNote = plannedOutsideRows.value.length ? '\n\nBOM 按设计用量和你已核对的数量复制。' : ''
   copyConfirmPending.value = true
   try {
     await ElMessageBox.confirm(
-      `确认将“${source?.code ?? '源项目'}”的所选最新内容复制到已创建项目“${props.project.code}”吗？\n\n新图档将获得新的受控身份并从 W1 开始；不会覆盖目标已有内容。验证计划只复制检查项目，不复制附件、审批、执行记录和结果。${bomNote}`,
+      `确认将“${source?.code ?? '源项目'}”的所选内容复制到已创建项目“${props.project.code}”吗？\n\n新图档将获得新的受控身份并从 W1 开始；不会覆盖目标已有内容。验证计划只复制检查项目，不复制附件、审批、执行记录和结果。${basis}${bomNote}`,
       '确认复制项目内容',
-      { type: 'warning', confirmButtonText: '确认复制', cancelButtonText: '取消' },
+      { type: 'warning', confirmButtonText: design?.requiresDesignConfirmation ? '确认采用最新正式版并复制' : '确认复制', cancelButtonText: '取消' },
     )
     if (request !== copyPreviewRequest || !props.modelValue) return
     const result = await props.onCopyProjectContent(targetId, input)
@@ -259,15 +262,15 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
       <section v-if="canCopyContent" v-show="activeSettingsTab === 'copy'" class="pdm-project-settings__section" aria-labelledby="pdm-project-copy-settings-title">
         <header>
           <h3 id="pdm-project-copy-settings-title">项目复制</h3>
-          <p>从已有项目选择需要复用的最新设计资料，不会覆盖目标项目已有内容。</p>
+          <p>BOM 优先复制定版。未定版时须确认最新正式版，计划外采购不随项目复制。</p>
         </header>
         <div class="pdm-project-staffing-form" aria-label="复制项目内容设置">
           <label class="pdm-dialog-field">目标项目<el-input :model-value="`${project.code} · ${project.name}`" disabled /></label>
           <label class="pdm-dialog-field">源项目<el-select v-model="copyInput.sourceProjectId" filterable placeholder="选择已有项目" style="width:100%" @change="refreshCopyPreview(true)"><el-option v-for="item in copySourceProjects" :key="item.id" :label="`${item.code} · ${item.name}`" :value="item.id" /></el-select></label>
           <div class="pdm-dialog-field">
             <span>默认复制内容</span>
-            <el-checkbox v-model="copyInput.copyModels" @change="refreshCopyPreview()">最新 3D 图档</el-checkbox>
-            <el-checkbox v-model="copyInput.copyDrawings" @change="refreshCopyPreview()">最新 2D 图档</el-checkbox>
+            <el-checkbox v-model="copyInput.copyModels" @change="refreshCopyPreview()">3D 图档</el-checkbox>
+            <el-checkbox v-model="copyInput.copyDrawings" @change="refreshCopyPreview()">2D 图档</el-checkbox>
             <el-checkbox v-model="copyInput.copyBom" @change="refreshCopyPreview()">BOM</el-checkbox>
             <el-checkbox v-model="copyInput.copyValidationItems" @change="refreshCopyPreview()">验证计划检查项目</el-checkbox>
           </div>
@@ -280,6 +283,7 @@ async function executeSnapshotRestore(snapshot: ProjectContentResetSnapshotSumma
           <p v-if="copyPreviewPending" class="pdm-counter-note">正在检查源文件、目标空白状态和权限…</p>
           <template v-else-if="copyPreview">
             <p class="pdm-counter-note">预检范围：3D {{ copyPreview.modelCount }}，2D {{ copyPreview.drawingCount }}，BOM {{ copyPreview.bomItemCount }}，验证检查项 {{ copyPreview.validationItemCount }}，项目文件 {{ copyPreview.projectFileCount }}；共 {{ formatCopyBytes(copyPreview.totalBytes) }}。</p>
+            <p v-for="basis in copyPreview.designSources" :key="basis" class="pdm-counter-note">{{ basis }}</p>
             <p v-for="reason in copyPreview.blockingReasons" :key="reason" class="pdm-counter-note is-warning">不能复制：{{ reason }}</p>
             <p v-for="warning in copyPreview.warnings" :key="warning" class="pdm-counter-note">提示：{{ warning }}</p>
             <section v-if="plannedOutsideRows.length" class="pdm-copy-review" aria-labelledby="pdm-copy-review-title">

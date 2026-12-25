@@ -43,7 +43,7 @@ public sealed record SparePricing(long RowVersion, decimal CostMultiplier, IRead
 }
 
 public sealed record SparePurchasePrice(string MaterialCode, decimal? UnitPrice, string? UnitCode, string? UnitName,
-    string? DocumentNumber, DateTimeOffset? PurchasedAt, DateTimeOffset SynchronizedAt);
+    string? DocumentNumber, DateTimeOffset? PurchasedAt, DateTimeOffset SynchronizedAt, string? Issue = null);
 
 public sealed record SpareDrawing(string Name, string Revision, Guid? DocumentId, Guid? VersionId,
     BomFileReference? BomFile, bool CanPreview);
@@ -84,7 +84,11 @@ public sealed record SpareProject(Guid Id, Guid? ParentId, Guid RootId, string C
     string? DeviceModel, IReadOnlyList<string> SerialNumbers);
 public sealed record SparePartRow(SparePart Part, SpareProject Project, SpareProject Root, decimal? Cost, decimal? Price,
     string PriceSource, string CostStatus, string Currency, DateTimeOffset? PurchasedAt, DateTimeOffset? SynchronizedAt,
-    decimal? RawCost, string? PurchaseDocument, string CategoryName, bool CanFillMaterialCode = false);
+    decimal? RawCost, string? PurchaseDocument, string CategoryName, bool CanFillMaterialCode = false)
+{
+    public string? CostCurrency { get; init; }
+    public string? OriginalPurchaseUnit { get; init; }
+}
 public sealed record SparePartPage(IReadOnlyList<SparePartRow> Items, IReadOnlyList<SpareProject> Projects, int Total,
     int? MissingPrice, int MissingDrawing, int Page, int PageSize, bool CanViewPrice, bool CanSeeCost, bool CanMaintain, bool CanPrice,
     bool CanPreview, bool CanDownload, bool CanExport, IReadOnlyList<SpareCategory> Categories, bool CanManageCategories);
@@ -92,6 +96,7 @@ public sealed record SparePartPage(IReadOnlyList<SparePartRow> Items, IReadOnlyL
 public interface ISparePartStore
 {
     Task<IReadOnlyList<SparePart>> ListAsync(Guid company, IReadOnlyCollection<Guid> projects, CancellationToken ct);
+    Task<IReadOnlyList<string>> MaterialCodesAsync(Guid company, CancellationToken ct);
     Task<SparePart?> FindAsync(Guid company, Guid id, CancellationToken ct);
     Task<int> AddAsync(Guid company, IReadOnlyList<SparePart> parts, CancellationToken ct);
     Task SaveAsync(Guid company, SparePart part, CancellationToken ct);

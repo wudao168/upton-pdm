@@ -7,7 +7,7 @@ import type { ProductionDrawingItem, ProductionDrawingModelFile } from '../types
 import type { ProductionLine, ProductionReleaseState } from '../productionTracking'
 import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
-import { drawingsForProductionLine } from '../productionDrawingSelection'
+import { drawingsForProductionLine, productionDrawingKey } from '../productionDrawingSelection'
 
 const props = defineProps<{ token: string; state: ProductionReleaseState; line: ProductionLine; action: 'preview' | 'download' }>()
 const emit = defineEmits<{ close: [] }>()
@@ -27,6 +27,7 @@ async function preview(item: ProductionDrawingItem) {
   finally { if (!disposed && current === generation) pending.value = false }
 }
 async function download(item: ProductionDrawingItem, model?: ProductionDrawingModelFile) {
+  if (!item.isCurrent && !window.confirm('该图纸已被替代，确定下载历史版 ' + item.revision + '？')) return
   pending.value = true; error.value = ''
   try {
     if (model) await downloadProductionDrawingFile(item, 'Step', props.token, undefined, model)
@@ -56,7 +57,7 @@ onMounted(async () => {
       <p class="production-line-drawings__context" :title="`${state.packageNumber} · ${line.drawingNumber} · ${line.name}`">{{ state.packageNumber }} · {{ line.drawingNumber }} · {{ line.name }}</p>
       <p v-if="loading" role="status">正在读取发布包图纸…</p><p v-if="error" role="alert">{{ error }}</p>
       <p v-if="pending" role="status">正在读取正式图纸，请稍候…</p>
-      <PdfDrawingViewer :url="url" fill-height><template #toolbar><div class="production-line-drawings__files"><div v-for="item in drawings" :key="`${item.releasePackageId}-${item.versionId}`"><strong>{{ item.drawingNumber }} · {{ item.revision }}</strong><span v-if="!item.isCurrent">历史正式版</span><span v-if="!item.pdfReady">PDF 待转换</span><template v-else><el-button :disabled="pending" @click="preview(item)">预览</el-button><el-button :disabled="pending" @click="download(item)">下载 PDF</el-button></template><span v-if="!item.modelFiles?.length">未关联发布包冻结模型，请联系项目负责人核对</span><template v-for="model in item.modelFiles" :key="model.documentId"><el-button v-if="model.stepReady && model.versionId" :disabled="pending" :title="model.drawingNumber" @click="download(item, model)">下载 STEP{{ item.modelFiles!.length > 1 ? ` · ${model.drawingNumber}` : '' }}</el-button><span v-else>{{ model.drawingNumber }} · STEP 待转换</span></template></div></div></template></PdfDrawingViewer>
+      <PdfDrawingViewer :url="url" fill-height><template #toolbar><div class="production-line-drawings__files"><div v-for="item in drawings" :key="productionDrawingKey(item)"><strong>{{ item.drawingNumber }} · {{ item.revision }}</strong><span v-if="!item.isCurrent">历史正式版</span><span v-if="!item.pdfReady">PDF 待转换</span><template v-else><el-button :disabled="pending" @click="preview(item)">预览</el-button><el-button :disabled="pending" @click="download(item)">下载 PDF</el-button></template><span v-if="!item.modelFiles?.length">未关联发布包冻结模型，请联系项目负责人核对</span><template v-for="model in item.modelFiles" :key="model.documentId"><el-button v-if="model.stepReady && model.versionId" :disabled="pending" :title="model.drawingNumber" @click="download(item, model)">下载 STEP{{ item.modelFiles!.length > 1 ? ` · ${model.drawingNumber}` : '' }}</el-button><span v-else>{{ model.drawingNumber }} · STEP 待转换</span></template></div></div></template></PdfDrawingViewer>
       <small v-if="selected?.legacyUnverified">历史图面未校验，图面标记可能与系统记录不同。</small>
     </section>
     <template #footer><el-button @click="emit('close')">关闭</el-button></template>

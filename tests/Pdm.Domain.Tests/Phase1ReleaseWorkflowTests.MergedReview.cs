@@ -122,10 +122,10 @@ public sealed partial class Phase1ReleaseWorkflowTests
         await PrepareApprovedNonStandardDrawingReviewAsync(repository, workflow, independentReview: false);
         var part = await repository.RegisterDocumentAsync(new(ProjectId, "QA001", "零件", "QA001.SLDPRT",
             DocumentKind.Part), "designer", default);
-        await CheckInAsync(repository, part.Id, "designer", new Dictionary<string, string?>(), 'A');
+        await CheckInAsync(repository, part.Id, "designer", new Dictionary<string, string?> { ["物料分类"] = "非标件" }, 'A');
         var source = (await repository.ListDocumentVersionsAsync(part.Id, default)).First();
         var root = (await repository.GetLatestReferenceSnapshotAsync(ProjectId, default))!;
-        await CheckInAsync(repository, root.RootDocumentId, "designer", new Dictionary<string, string?>(), 'E',
+        await CheckInAsync(repository, root.RootDocumentId, "designer", new Dictionary<string, string?> { ["物料分类"] = "部件图" }, 'E',
             isProjectRoot: true, children: [source.ReferenceSnapshot with { Revision = source.Revision }]);
         var row = new BomItem(Guid.NewGuid(), ProjectId, BomKind.NonStandard, 1, "QA001", "零件", 2, "件", "Q235B", null, "W1", true)
             { SourceDocumentId = part.Id, SourceConfiguration = "默认", Source = "Auto" };

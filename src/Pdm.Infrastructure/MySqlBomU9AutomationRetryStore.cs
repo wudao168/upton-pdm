@@ -9,16 +9,20 @@ namespace Upton.Pdm.Infrastructure;
 public sealed class MySqlBomU9AutomationRetryStore(IOptions<PdmDatabaseOptions> options) : IBomU9AutomationRetryStore
 {
     public async Task ScheduleAsync(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now,
-        CancellationToken ct, bool immediate = false)
+        CancellationToken ct, bool immediate = false, DateTimeOffset? seedDueAt = null)
     {
         await using var connection = new MySqlConnection(options.Value.ConnectionString);
         await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO u9_bom_automation_retry(project_id,bom_kind,message,attempts,updated_at,next_attempt_at)
             SELECT id,@Kind,@Message,0,@Now,@Due FROM project WHERE id=@ProjectId
-            ON DUPLICATE KEY UPDATE message=@Message,updated_at=GREATEST(u9_bom_automation_retry.updated_at,@Now),
-                next_attempt_at=IF(@Immediate,LEAST(u9_bom_automation_retry.next_attempt_at,@Due),u9_bom_automation_retry.next_attempt_at)
+            ON DUPLICATE KEY UPDATE
+                message=IF(@Seed OR u9_bom_automation_retry.updated_at>@Now,u9_bom_automation_retry.message,@Message),
+                next_attempt_at=IF(@Immediate AND NOT @Seed AND u9_bom_automation_retry.updated_at<=@Now,
+                    LEAST(u9_bom_automation_retry.next_attempt_at,@Due),u9_bom_automation_retry.next_attempt_at),
+                updated_at=IF(@Seed,u9_bom_automation_retry.updated_at,GREATEST(u9_bom_automation_retry.updated_at,@Now))
             """, new { ProjectId = projectId, Kind = kind.ToString(), Message = message.Length <= 1000 ? message : message[..1000],
-                Now = now.UtcDateTime, Due = (immediate ? now : now.AddMinutes(1)).UtcDateTime, Immediate = immediate },
+                Now = now.UtcDateTime, Due = (seedDueAt ?? (immediate ? now : now.AddMinutes(1))).UtcDateTime,
+                Immediate = immediate, Seed = seedDueAt.HasValue },
             cancellationToken: ct));
     }
 

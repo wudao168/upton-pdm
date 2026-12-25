@@ -30,7 +30,7 @@ public sealed class PartialStructureBomTests
         var second = await PartAsync(f, "BATCH-TWO", new() { ["全局/物料分类"] = "标准件", ["全局/单位"] = "个" });
         var root = await ArchiveBatchTests.Register(f.Repository, f.Project, "BATCH-ROOT", DocumentKind.Assembly, f.Session);
         var tree = ArchiveBatchTests.Node(root) with { Children = [first with { Quantity = 1 }, second with { Quantity = 2 }] };
-        await f.Repository.CheckInVersionAsync(root.Id, "admin", f.Session, ArchiveBatchTests.Commit(f.Project, root, tree, 'F', true), default);
+        await f.Repository.CheckInVersionAsync(root.Id, "admin", f.Session, ArchiveBatchTests.ComponentRoot(f.Project, root, tree, 'F'), default);
         var generated = await f.Workflow.GenerateMechanicalBomAsync(f.Project.Id, true, "admin", UserRole.Administrator, default);
         Assert.Equal(2, generated.StandardItems.Count);
         var ids = generated.StandardItems.Select(item => item.Id).ToArray();
@@ -45,6 +45,70 @@ public sealed class PartialStructureBomTests
         Assert.All(await f.Repository.GetBomAsync(f.Project.Id, BomKind.Standard, default), item => Assert.Equal(3, item.Quantity));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public async Task ChangedSourceQuantityKeepsManualTotalUntilExplicitDecision(int sourceQuantity)
+    {
+        var f = await CreateAsync();
+        var part = await PartAsync(f, "SOURCE", new() { ["全局/物料分类"] = "标准件", ["全局/物料编码"] = "TEST-ONE" });
+        var sibling = await PartAsync(f, "SIBLING", new() { ["全局/物料分类"] = "标准件", ["全局/物料编码"] = "TEST-TWO" });
+        var root = await ArchiveBatchTests.Register(f.Repository, f.Project, "ROOT", DocumentKind.Assembly, f.Session);
+        Guid? previous = null;
+        async Task Archive(int quantity, char version, bool partial = false)
+        {
+            if (previous.HasValue)
+                root = await f.Repository.CheckoutAsync(root.Id, "admin", f.Session, "QA", DateTimeOffset.UtcNow.AddMinutes(15), null, default);
+            var tree = ArchiveBatchTests.Node(root) with
+            {
+                StructureIndexPending = partial,
+                Children = quantity == 0 ? [sibling] : [sibling, part with { Quantity = quantity, InstancePath = "ROOT/ONE" }]
+            };
+            var commit = ArchiveBatchTests.ComponentRoot(f.Project, root, tree, version) with { ExpectedVersionId = previous };
+            previous = (await f.Repository.CheckInVersionAsync(root.Id, "admin", f.Session, commit, default)).Version!.Id;
+        }
+        Task<BomGenerationResult> Generate(bool apply) =>
+            f.Workflow.GenerateMechanicalBomAsync(f.Project.Id, apply, "admin", UserRole.Administrator, default);
+        await Archive(4, 'B');
+        var initial = (await Generate(true)).StandardItems.Single(row => row.SourceDocumentId == part.DocumentId);
+        Assert.Equal(4, initial.SourceQuantityState?.Current);
+        await f.Workflow.BatchUpdateBomItemsAsync(f.Project.Id, new([initial.Id], ["quantity"], Quantity: 6), "admin", UserRole.Administrator, default);
+        await Archive(0, 'C', true);
+        Assert.Empty((await Generate(false)).QuantityDifferences);
+        Assert.Equal(6, (await Generate(true)).StandardItems.Single(row => row.Id == initial.Id).Quantity);
+        await Archive(sourceQuantity, 'D');
+        var before = await Generate(true);
+        Assert.Equal(6, before.StandardItems.Single(row => row.Id == initial.Id).Quantity);
+        async Task<BomSourceQuantityDifference> Preview() =>
+            (await Generate(false)).QuantityDifferences.Single(diff => diff.ItemId == initial.Id);
+        var diff = await Preview();
+        Assert.Equal(4, diff.PreviousQuantity);
+        Assert.Equal(sourceQuantity, diff.SourceQuantity);
+        Assert.Equal(6, diff.ManualQuantity);
+        Assert.Equal(6, diff.EffectiveQuantity);
+        Assert.Null(diff.ReleasedQuantity);
+        Task<IReadOnlyList<BomItem>> Decide(string choice, string token, string? reason = null) =>
+            f.Workflow.ResolveBomItemAsync(f.Project.Id, initial.Id, new(choice, Reason: reason, ExpectedToken: token),
+                "admin", UserRole.Administrator, default);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Decide("quantity-retain", diff.ExpectedToken, " "));
+        await Decide("quantity-retain", diff.ExpectedToken, "另备两套");
+        await Assert.ThrowsAsync<PdmConflictException>(() => Decide("quantity-follow", diff.ExpectedToken));
+        await Generate(true);
+        var retained = await Preview();
+        Assert.Equal("另备两套", retained.Reason);
+        Assert.Equal("retain", retained.Decision);
+        await Decide("quantity-pending", retained.ExpectedToken);
+        var pending = await Preview();
+        Assert.Equal("pending", pending.Decision);
+        Assert.Null(pending.Reason);
+        var resolved = (await Decide("quantity-follow", pending.ExpectedToken)).Single(row => row.Id == initial.Id);
+        Assert.Equal(sourceQuantity == 0, resolved.IsManuallyExcluded);
+        Assert.Equal(sourceQuantity == 0 ? 6 : sourceQuantity, resolved.Quantity);
+        var after = (await Generate(true)).StandardItems.Single(row => row.Id == initial.Id);
+        Assert.Equal(resolved.Quantity, after.Quantity);
+        Assert.Equal(resolved.IsManuallyExcluded, after.IsManuallyExcluded);
+    }
+
     [Fact]
     public async Task ManuallyMaintainedFlatTotalSurvivesSourceRefreshAndDoesNotChangeTheArchivedStructure()
     {
@@ -52,7 +116,7 @@ public sealed class PartialStructureBomTests
         var part=await PartAsync(f,"FLAT",new(){["全局/物料分类"]="标准件",["全局/物料编码"]="FLAT-CODE",["全局/物料名称"]="汇总维护物料"});
         var root=await ArchiveBatchTests.Register(f.Repository,f.Project,"ROOT",DocumentKind.Assembly,f.Session);
         var tree=ArchiveBatchTests.Node(root) with {Children=Enumerable.Range(0,4).Select(index=>part with {Quantity=1,InstancePath=$"ROOT/FLAT-{index}"}).ToArray()};
-        await f.Repository.CheckInVersionAsync(root.Id,"admin",f.Session,ArchiveBatchTests.Commit(f.Project,root,tree,'F',true),default);
+        await f.Repository.CheckInVersionAsync(root.Id,"admin",f.Session,ArchiveBatchTests.ComponentRoot(f.Project,root,tree,'F'),default);
         var generated=await f.Workflow.GenerateMechanicalBomAsync(f.Project.Id,true,"admin",UserRole.Administrator,default);
         var legacy=generated.StandardItems.Select(item=>item with {Quantity=0.5m}).ToArray();Assert.Equal(4,legacy.Length);
         await f.Repository.ReplaceBomAsync(f.Project.Id,BomKind.Standard,legacy,default);
@@ -67,7 +131,7 @@ public sealed class PartialStructureBomTests
         var classified=await f.Workflow.GenerateMechanicalBomAsync(f.Project.Id,true,"admin",UserRole.Administrator,default);
         Assert.Empty(classified.StandardItems);Assert.Equal(6,Assert.Single(classified.NonStandardItems).Quantity);
         var source=await f.Workflow.GetBomSourceDataAsync(f.Project.Id,"admin",UserRole.Administrator,default);
-        Assert.Equal(4,source.Sum(item=>item.Quantity));
+        Assert.Equal(4,source.Where(item=>item.Kind==BomKind.Standard).Sum(item=>item.Quantity));
         var archive=(await f.Repository.GetLatestReferenceSnapshotAsync(f.Project.Id,default))!;
         Assert.Equal(4,archive.Root.Children.Count);Assert.All(archive.Root.Children,node=>Assert.Equal(1,node.Quantity));
         var sibling=saved with {Id=Guid.NewGuid(),Kind=BomKind.NonStandard,Quantity=2,Source="Manual",SourceDocumentId=null,SourceInstancePath=null,IsSummaryQuantity=false,Sequence=2};
@@ -97,11 +161,11 @@ public sealed class PartialStructureBomTests
         });
         var blank = await PartAsync(f, "BLANK", new Dictionary<string, string?>());
         var root = await ArchiveBatchTests.Register(f.Repository, f.Project, "ROOT", DocumentKind.Assembly, f.Session);
-        var commit = ArchiveBatchTests.Commit(f.Project, root, ArchiveBatchTests.Node(root) with
+        var commit = ArchiveBatchTests.ComponentRoot(f.Project, root, ArchiveBatchTests.Node(root) with
         {
             StructureIndexPending = true,
             Children = [part with { Configuration = "A", Quantity = 2, InstancePath = "ROOT/PART-1" }, blank]
-        }, 'C', true);
+        }, 'C');
         var receipt = await f.Workflow.CheckInBatchAsync(Guid.NewGuid(), "partial", "admin", UserRole.Administrator,
             f.Session, [new(root.Id, commit.File, commit.Properties, commit.ReferenceSnapshot, "部分结构", true, null)], default);
         await f.Workflow.CompleteArchiveBatchFollowupAsync(new(receipt, [root]), default);
@@ -133,7 +197,7 @@ public sealed class PartialStructureBomTests
         var root = await ArchiveBatchTests.Register(f.Repository, f.Project, "ROOT", DocumentKind.Assembly, f.Session);
         var tree = ArchiveBatchTests.Node(root) with { StructureIndexPending = true,
             Children = [known with { InstancePath = "ROOT/NEW", Quantity = 1 }, added with { InstancePath = "ROOT/ADDED" }] };
-        await f.Repository.CheckInVersionAsync(root.Id, "admin", f.Session, ArchiveBatchTests.Commit(f.Project, root, tree, 'D', true), default);
+        await f.Repository.CheckInVersionAsync(root.Id, "admin", f.Session, ArchiveBatchTests.ComponentRoot(f.Project, root, tree, 'D'), default);
         var result = await f.Workflow.GenerateMechanicalBomAsync(f.Project.Id, true, "admin", UserRole.Administrator, default);
         Assert.Equal(BusinessValues(old), BusinessValues(Assert.Single(result.StandardItems)));
         Assert.Equal(BusinessValues(manual), BusinessValues(result.NonStandardItems.Single(item => item.Id == manual.Id)));
@@ -159,7 +223,10 @@ public sealed class PartialStructureBomTests
             Children = [part with { Revision = absentRevision ? null : new RevisionLabel(null, 999, false) }] };
         // Exercise derivation directly: new archive submissions separately validate
         // immutable source versions before they can reach this read-side fallback.
-        var snapshot = ArchiveBatchTests.Commit(f.Project, root, tree, 'E', true).ReferenceSnapshot;
+        await f.Repository.CheckInVersionAsync(root.Id, "admin", f.Session,
+            ArchiveBatchTests.ComponentRoot(f.Project, root, tree with { Children = [part] }, 'E'), default);
+        var committed = (await f.Repository.GetLatestReferenceSnapshotAsync(f.Project.Id, default))!;
+        var snapshot = committed with { Root = committed.Root with { Children = tree.Children } };
         var method = typeof(PdmWorkflowService).GetMethod("GenerateMechanicalBomFromSnapshotAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var result = await (Task<BomGenerationResult>)method.Invoke(f.Workflow, [f.Project.Id, snapshot, "admin", CancellationToken.None, false, true])!;
         Assert.Empty(result.StandardItems);

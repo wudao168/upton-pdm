@@ -12,7 +12,7 @@ using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Domain.Tests;
 
-public sealed class PdfReleaseStampTests : IDisposable
+public sealed class PdfReleaseStampTests(Xunit.Abstractions.ITestOutputHelper output) : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "pdm-pdf-stamp", Guid.NewGuid().ToString("N"));
 
@@ -350,8 +350,427 @@ public sealed class PdfReleaseStampTests : IDisposable
         Assert.False(service.IsCurrent(secondPath, second with { PdfTitleBlockSnapshot = Snapshot("4") }, source.SourceVersionId));
     }
 
+    private static Dictionary<string, string> CopyFields() => new()
+    {
+        ["material"] = "SUS304", ["surfaceTreatment"] = "钝化", ["heatTreatment"] = "无",
+        ["materialCode"] = "0204-002", ["quantity"] = "37"
+    };
+
+    private static PdfTitleBlockSnapshot CopySnapshot(ReleasePreviewSource source, IReadOnlyDictionary<string, string> fields,
+        params string[] enabled) => new(enabled, new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
+        {
+            [source.DocumentId] = new(source.SourceVersionId, source.Sha256, fields, []) { StrictMaterialCopy = true }
+        }, true);
+
+    [Fact]
+    public async Task MaterialCopyReplacesRequiredCellsOnEveryPageEvenWithNoFieldsEnabled()
+    {
+        var labels = new Dictionary<string, string> { ["material"] = "原材料", ["quantity"] = "下发件数" };
+        var (service, source, project, package, path) = Fixture(false, 2, titleBlock: true, drawingLabels: labels);
+        var values = CopyFields();
+        package = package with { PdfTitleBlockSnapshot = CopySnapshot(source, values) with { DrawingLabels = labels } };
+        await service.ApplyAsync(package, project, source, path, default);
+        Assert.True(service.IsCurrent(path, package, source.SourceVersionId));
+        var bytes = await File.ReadAllBytesAsync(path);
+        lock (PdfReleasePageEditor.Gate)
+        {
+            for (var page = 0; page < 2; page++)
+            {
+                var texts = PdfReleasePageEditor.Texts(bytes, page);
+                foreach (var (key, value) in values)
+                {
+                    Assert.DoesNotContain(texts, text => text.Value.Trim() == "旧值" + key);
+                    Assert.Contains(texts, text => text.Value.Trim() == value);
+                }
+                Assert.Contains(texts, text => text.Value.Trim() == "旧值name");
+                Assert.Contains(texts, text => text.Value.Trim() == "旧值reviewer");
+            }
+        }
+        await service.ApplyAsync(package, project, source, path, default);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public async Task MaterialCopyUsesReservedCellLeftOfDesignAndPreservesDrawingNumberAndQrOnEachPage()
+    {
+        var (service, source, project, package, path) = Fixture(false, 2, titleBlock: true, alreadyReleased: true, reservedCode: "");
+        await service.ApplyAsync(package, project, source, path, default);
+        var original = await File.ReadAllBytesAsync(path);
+        var copyPath = Path.Combine(root, "副本.pdf");
+        File.Copy(path, copyPath);
+        var copy = package with { Id = Guid.NewGuid(), PdfTitleBlockSnapshot = CopySnapshot(source, CopyFields()) };
+        await service.ReissueAsync(copy, project, source, copyPath, default);
+        Assert.True(service.IsCurrent(copyPath, copy, source.SourceVersionId));
+        var bytes = await File.ReadAllBytesAsync(copyPath);
+        lock (PdfReleasePageEditor.Gate)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                var texts = PdfReleasePageEditor.Texts(bytes, i);
+                var code = Assert.Single(texts, text => text.Value.Trim() == "0204-002");
+                Assert.True(code.Bounds.Left > 600.9 + i * 10 && code.Bounds.Right < 691.7 + i * 10);
+                Assert.True(code.Bounds.Bottom > 130.8 && code.Bounds.Top < 152.4);
+                Assert.Contains(texts, text => text.Value.Trim() == "OLD-1234");
+                Assert.Equal(PdfReleaseIdentity.Display("NEW-MODEL-123", "B", copy.Id), PdfReleasePageEditor.DecodePage(copyPath, i));
+            }
+        }
+        await service.ReissueAsync(copy, project, source, copyPath, default);
+        Assert.Equal(bytes, await File.ReadAllBytesAsync(copyPath));
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData("物料编码")]
+    [InlineData("料号")]
+    public async Task MaterialCopyUsesExplicitCodeInsteadOfReservedCell(string codeLabel)
+    {
+        var (service, source, project, package, path) = Fixture(false, 1, titleBlock: true, reservedCode: "保留说明", explicitCode: true,
+            drawingLabels: new Dictionary<string, string> { ["materialCode"] = codeLabel });
+        package = package with { PdfTitleBlockSnapshot = CopySnapshot(source, CopyFields()) with
+            { DrawingLabels = new Dictionary<string, string> { ["materialCode"] = "物料编码" } } };
+        await service.ApplyAsync(package, project, source, path, default);
+        Assert.True(service.IsCurrent(path, package, source.SourceVersionId));
+        lock (PdfReleasePageEditor.Gate)
+        {
+            var texts = PdfReleasePageEditor.Texts(File.ReadAllBytes(path), 0);
+            Assert.Contains(texts, text => text.Value.Trim() == "保留说明");
+            Assert.DoesNotContain(texts, text => text.Value.Trim() == "旧值materialCode");
+            Assert.Contains(texts, text => text.Value.Trim() == "0204-002");
+        }
+    }
+
+    [Fact]
+    public async Task OrdinaryDrawingDoesNotUseMaterialCopyReservedCell()
+    {
+        var (service, source, project, package, path) = Fixture(false, 1, titleBlock: true, reservedCode: "");
+        var values = new Dictionary<string, string> { ["materialCode"] = "0204-001" };
+        package = package with { PdfTitleBlockSnapshot = new(["materialCode"],
+            new Dictionary<Guid, PdfDrawingTitleBlockSnapshot> { [source.DocumentId] = new(source.SourceVersionId, source.Sha256, values, []) }, true) };
+        await service.ApplyAsync(package, project, source, path, default);
+        Assert.True(service.IsCurrent(path, package, source.SourceVersionId));
+        lock (PdfReleasePageEditor.Gate)
+            Assert.DoesNotContain(PdfReleasePageEditor.Texts(File.ReadAllBytes(path), 0), text => text.Value.Trim() == "0204-001");
+    }
+
+    [Theory]
+    [InlineData("保留说明", false, null, "已有内容")]
+    [InlineData("", true, null, "无法唯一定位")]
+    [InlineData("", false, "客户料号", "客户料号")]
+    [InlineData("", false, "图号", "不能使用原图号格")]
+    public async Task MaterialCopyBlocksUnsafeReservedCellOrMissingCustomLabel(string content, bool open, string? label, string message)
+    {
+        var (service, source, project, package, path) = Fixture(false, 1, titleBlock: true, reservedCode: content, openCodeCell: open);
+        var snapshot = CopySnapshot(source, CopyFields());
+        if (label != null) snapshot = snapshot with { DrawingLabels = new Dictionary<string, string> { ["materialCode"] = label } };
+        package = package with { PdfTitleBlockSnapshot = snapshot };
+        var original = await File.ReadAllBytesAsync(path);
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => service.ApplyAsync(package, project, source, path, default));
+        Assert.Contains(message, error.Message);
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+    }
+
+    [Fact]
+    public async Task MaterialCopiesReissuedAcrossPackagesReplacePriorValuesAndKeepOriginal()
+    {
+        var (service, source, project, package, path) = Fixture(false, 2, titleBlock: true, alreadyReleased: true);
+        await service.ApplyAsync(package, project, source, path, default);
+        var original = await File.ReadAllBytesAsync(path);
+        var first = Path.Combine(root, "首份副本.pdf");
+        var second = Path.Combine(root, "第二份副本.pdf");
+        File.Copy(path, first);
+        var values = CopyFields();
+        values["name"] = "导向件";
+        values["specification"] = "X-01";
+        values["reviewer"] = "审核人甲";
+        var labels = new Dictionary<string, string> { ["reviewer"] = "不存在的标签" };
+        var copy = package with { Id = Guid.NewGuid(), PdfTitleBlockSnapshot = CopySnapshot(source, values,
+            "name", "specification", "reviewer") with { DrawingLabels = labels } };
+        await service.ReissueAsync(copy, project, source, first, default);
+        var firstBytes = await File.ReadAllBytesAsync(first);
+        File.Copy(first, second);
+        var revised = new Dictionary<string, string>(values) { ["material"] = "45钢", ["surfaceTreatment"] = "无",
+            ["heatTreatment"] = "HRC 52", ["materialCode"] = "0204-003", ["quantity"] = "14" };
+        var next = copy with { Id = Guid.NewGuid(), PdfTitleBlockSnapshot = CopySnapshot(source, revised,
+            "name", "specification", "reviewer") with { DrawingLabels = labels } };
+        await service.ReissueAsync(next, project, source, second, default);
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        Assert.Equal(firstBytes, await File.ReadAllBytesAsync(first));
+        Assert.True(service.IsCurrent(first, copy, source.SourceVersionId));
+        Assert.True(service.IsCurrent(second, next, source.SourceVersionId));
+        Assert.False(service.IsCurrent(second, next with { PdfTitleBlockSnapshot = copy.PdfTitleBlockSnapshot }, source.SourceVersionId));
+        lock (PdfReleasePageEditor.Gate)
+        {
+            var secondBytes = File.ReadAllBytes(second);
+            for (var page = 0; page < 2; page++)
+            {
+                var texts = PdfReleasePageEditor.Texts(secondBytes, page);
+                foreach (var (key, value) in revised.Where(pair => pair.Key != "reviewer"))
+                    Assert.Contains(texts, text => text.Value.Trim() == value);
+                Assert.DoesNotContain(texts, text => text.Value.Trim() is "SUS304" or "0204-002" or "钝化" or "37");
+                Assert.Contains(texts, text => text.Value.Trim() == "旧值reviewer");
+                Assert.Equal(PdfReleaseIdentity.Display("NEW-MODEL-123", "B", next.Id), PdfReleasePageEditor.DecodePage(second, page));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("material")]
+    [InlineData("surfaceTreatment")]
+    [InlineData("heatTreatment")]
+    [InlineData("materialCode")]
+    [InlineData("quantity")]
+    [InlineData("name")]
+    [InlineData("specification")]
+    [InlineData("weight")]
+    [InlineData("wearPart")]
+    public async Task MissingMaterialCopyLabelOnLastPageBlocksEntireFile(string key)
+    {
+        var (service, source, project, package, path) = Fixture(false, 2, titleBlock: true, missingOnLastPage: key);
+        var original = await File.ReadAllBytesAsync(path);
+        var values = CopyFields();
+        var required = values.ContainsKey(key);
+        if (!required) values[key] = "已填写";
+        package = package with { PdfTitleBlockSnapshot = CopySnapshot(source, values, required ? [] : [key]) };
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => service.ApplyAsync(package, project, source, path, default));
+        Assert.Contains("第2页", error.Message);
+        Assert.Contains(PdfTitleBlockFields.Get(key).Name, error.Message);
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+        Assert.Single(Directory.EnumerateFiles(root));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(" ")]
+    public async Task MissingFrozenMaterialCopyValueBlocksOutput(string? value)
+    {
+        var (service, source, project, package, path) = Fixture(false, 1, titleBlock: true);
+        var original = await File.ReadAllBytesAsync(path);
+        var values = CopyFields();
+        if (value is null) values.Remove("material");
+        else values["material"] = value;
+        package = package with { PdfTitleBlockSnapshot = CopySnapshot(source, values) };
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => service.ApplyAsync(package, project, source, path, default));
+        Assert.Contains("材质", error.Message);
+        Assert.Equal(original, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData("40Cr ", "HRC 28-32", null)]
+    [InlineData("40 Cr", "HRC 28-32", "材质")]
+    [InlineData("40CR", "HRC 28-32", "材质")]
+    [InlineData("45钢", "HRC 28-32", "材质")]
+    [InlineData("40Cr ", "HRC28-32", "热处理")]
+    public void MaterialCopyReadbackAllowsOnlyOneExtraTrailingSpace(string material, string heatTreatment, string? mismatch)
+    {
+        var (_, _, _, _, path) = Fixture(false, 1, titleBlock: true, reservedCode: "");
+        var expected = CopyFields();
+        expected["material"] = "40Cr";
+        expected["heatTreatment"] = "HRC 28-32";
+        var actual = new Dictionary<string, string>(expected) { ["material"] = material, ["heatTreatment"] = heatTreatment };
+        var outputPath = Path.Combine(root, "回读.pdf");
+        lock (PdfReleasePageEditor.Gate)
+        {
+            PdfReleasePageEditor.FillTitleBlock(path, outputPath, actual, strictMaterialCopy: true);
+            // 直接核对 PDFium 读出的字串，避免测试数据中的尾空格被绘制或读取环节裁掉。
+            var texts = PdfReleasePageEditor.Texts(File.ReadAllBytes(outputPath), 0);
+            Assert.Contains(texts, text => text.Value == material);
+            Assert.Contains(texts, text => text.Value == heatTreatment);
+            void Verify() => PdfReleasePageEditor.VerifyMaterialCopy(outputPath, expected, null);
+            if (mismatch is null) Verify();
+            else
+            {
+                var error = Assert.Throws<PdmRuleException>(Verify);
+                Assert.Contains($"“{mismatch}”与冻结物料不一致", error.Message);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MaterialCopyChecksActualCellEvenWhenFingerprintMatches(bool reserved)
+    {
+        var (service, source, project, package, path) = Fixture(false, 2, titleBlock: true, reservedCode: reserved ? "" : null);
+        package = package with { PdfTitleBlockSnapshot = CopySnapshot(source, CopyFields()) };
+        await service.ApplyAsync(package, project, source, path, default);
+        lock (PdfReleasePageEditor.Gate)
+        {
+            using var pdf = PdfReader.Open(path, PdfDocumentOpenMode.Modify);
+            var page = pdf.Pages[1];
+            var fieldIndex = PdfTitleBlockFields.All.ToList().FindIndex(field => field.Key == "material");
+            using (var graphics = XGraphics.FromPdfPage(page, XGraphicsPdfPageOptions.Append))
+                graphics.DrawString("残留", new XFont("UPLM-YaHei", 5.5), XBrushes.Blue,
+                    reserved ? 618 : 680 + fieldIndex / 7 * 175, page.Height.Point - (reserved ? 138 : 15 + (6 - fieldIndex % 7) * 14));
+            pdf.Save(path);
+        }
+        Assert.True(service.IsStamped(path, package.Id, source.SourceVersionId));
+        Assert.False(service.IsCurrent(path, package, source.SourceVersionId));
+        var before = await File.ReadAllBytesAsync(path);
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => service.ApplyAsync(package, project, source, path, default));
+        Assert.Contains("第2页", error.Message);
+        Assert.Contains(reserved ? "物料编码" : "材质", error.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MaterialCopyPublicationRequiresRealPdfAndVerifiesExistingDirectoryOnRetry(bool missingLabel)
+    {
+        var repository = DispatchProxy.Create<IPdmRepository, FrozenRepository>();
+        var data = (FrozenRepository)(object)repository;
+        var (stamp, source, project, package, originalPath) = Fixture(false, 2, titleBlock: true, alreadyReleased: true,
+            missingOnLastPage: missingLabel ? "heatTreatment" : null, repository: repository);
+        var workId = Guid.NewGuid();
+        // 原件经过增补时，选定的原件交付包可能与首次生成正式版本的包不同。
+        data.Version = data.Version with { SourceVersionId = workId, ReleasePackageId = Guid.NewGuid() };
+        var previous = package with { VersionBindings = [package.VersionBindings!.Single() with { VersionId = workId }] };
+        await stamp.ApplyAsync(previous, project, source, originalPath, default);
+        var originalBytes = await File.ReadAllBytesAsync(originalPath);
+        var hash = Convert.ToHexString(SHA256.HashData(originalBytes));
+        var preview = new DocumentPreviewArtifact(DocumentPreviewFormat.Pdf, "missing-vault-file.pdf", originalBytes.Length, hash, source.Sha256);
+        var previousTarget = ReleaseDeliveryFiles.PreviewPath(previous.PublishedPath!, preview);
+        Directory.CreateDirectory(Path.GetDirectoryName(previousTarget)!);
+        File.Copy(originalPath, previousTarget);
+        data.Previous = previous with { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [source.DocumentId] = preview } };
+
+        var item = package.NonStandardBomSnapshot.Single();
+        var copy = item with { Id = Guid.NewGuid(), CopiedFromBomItemId = item.Id, CopiedFromReleasePackageId = package.Id,
+            DrawingNumber = "0204-002", Material = "SUS304", SurfaceTreatment = "钝化", HeatTreatment = "无", Quantity = 37 };
+        var values = CopyFields();
+        var drawing = new PdfDrawingTitleBlockSnapshot(source.SourceVersionId, source.Sha256, values, [copy.Id]) { StrictMaterialCopy = true };
+        var batch = package with
+        {
+            Id = Guid.NewGuid(), Number = "RP-COPY", Scope = ReleaseScope.NonStandardSupplement,
+            State = ReleasePackageState.Publishing, PublishedPath = null,
+            NonStandardBomSnapshot = [item, copy], NonStandardBomVersionId = Guid.NewGuid(), SelectedBomItemIds = [copy.Id],
+            VersionBindings = [package.VersionBindings!.Single() with { RequiresPromotion = false, DrawingModelDocumentId = item.SourceDocumentId }],
+            PdfTitleBlockSnapshot = new([], new Dictionary<Guid, PdfDrawingTitleBlockSnapshot> { [source.DocumentId] = drawing }, true)
+        };
+        var publisher = new AtomicReleasePackagePublisher(TimeProvider.System, new NoCadConverter(), repository, stamp);
+        await publisher.PrepareAsync(batch, project, default);
+        await Assert.ThrowsAsync<PdmConflictException>(() => publisher.PublishAsync(batch, project, [], default));
+        await Assert.ThrowsAsync<PdmConflictException>(() => publisher.PublishAsync(batch, project, [source with { AlreadyReleased = false }], default));
+        var directory = Path.Combine(project.ReleaseLocation, batch.Number);
+        Assert.False(Directory.Exists(directory));
+        if (missingLabel)
+        {
+            var error = await Assert.ThrowsAsync<ReleaseConversionPendingException>(() => publisher.PublishAsync(batch, project, [source], default));
+            Assert.Contains("热处理", error.InnerException!.Message);
+            Assert.False(Directory.Exists(directory));
+            Assert.Equal(originalBytes, await File.ReadAllBytesAsync(previousTarget));
+            return;
+        }
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var publication = await publisher.PublishAsync(batch, project, [source], default);
+        var delivery = timer.Elapsed;
+        var delivered = Assert.Single(publication.Previews).Value;
+        var target = ReleaseDeliveryFiles.PreviewPath(directory, delivered);
+        Assert.EndsWith("_0204-002.pdf", target);
+        Assert.True(stamp.IsCurrent(target, batch, source.SourceVersionId));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(previousTarget));
+        Assert.Null(data.Version.Preview);
+        timer.Restart();
+        var restored = await publisher.PublishAsync(batch, project, [source], default);
+        output.WriteLine($"两页模拟 PDF，原件 {originalBytes.Length} 字节，副本 {delivered.FileLength} 字节，发布 {delivery.TotalMilliseconds:F1} 毫秒，已有目录恢复校验 {timer.Elapsed.TotalMilliseconds:F1} 毫秒。");
+        Assert.Equal(delivered, Assert.Single(restored.Previews).Value);
+        // 原目录与校验清单虽完整，碰到已变化的图签快照也不能恢复为成功。
+        values["material"] = "铝合金";
+        await Assert.ThrowsAsync<PdmConflictException>(() => publisher.PublishAsync(batch, project, [source], default));
+        values["material"] = "SUS304";
+        var manifestPath = Path.Combine(directory, "manifest.json");
+        var manifest = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(manifestPath))!;
+        manifest["files"] = new System.Text.Json.Nodes.JsonArray();
+        await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString());
+        await ReleaseDeliveryFiles.WriteChecksumsAsync(directory, default);
+        var missing = await Assert.ThrowsAsync<PdmConflictException>(() => publisher.PublishAsync(batch, project, [source], default));
+        Assert.Contains("清单", missing.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LinkedMaterialCopyRevisionChecksBothPagesAndKeepsSeparateProductionFiles(bool omitRevision)
+    {
+        var repo = DispatchProxy.Create<IPdmRepository, FrozenRepository>();
+        var (stamp, source, project, package, path) = Fixture(false, 2, titleBlock: true, reservedCode: "",
+            missingOnLastPage: omitRevision ? "revision" : null, repository: repo);
+        var original = package.NonStandardBomSnapshot.Single() with { SurfaceTreatment = "发黑", HeatTreatment = "调质" };
+        var copy = original with
+        {
+            Id = Guid.NewGuid(), DrawingNumber = "0204-002", CopiedFromBomItemId = original.Id,
+            CopiedFromReleasePackageId = Guid.NewGuid(), Material = "SUS304", SurfaceTreatment = "钝化", HeatTreatment = "无"
+        };
+        var copyKey = MaterialCopyDelivery.VariantId(source.DocumentId, copy.Id);
+        var main = new Dictionary<string, string>
+        {
+            ["materialCode"] = original.DrawingNumber, ["quantity"] = "1", ["revision"] = "B",
+            ["material"] = original.Material!, ["surfaceTreatment"] = original.SurfaceTreatment!, ["heatTreatment"] = original.HeatTreatment!
+        };
+        var other = CopyFields();
+        other["revision"] = "B";
+        other["quantity"] = "0";
+        var drawings = new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
+        {
+            [source.DocumentId] = new(source.SourceVersionId, source.Sha256, main, [original.Id]) { LinkedOriginal = true },
+            [copyKey] = new(source.SourceVersionId, source.Sha256, other, [copy.Id])
+                { DrawingDocumentId = source.DocumentId, StrictMaterialCopy = true }
+        };
+        package = package with
+        {
+            Scope = ReleaseScope.NonStandardSupplement, State = ReleasePackageState.Publishing,
+            NonStandardBomSnapshot = [original, copy], NonStandardBomVersionId = Guid.NewGuid(), SelectedBomItemIds = [original.Id, copy.Id],
+            VersionBindings = [package.VersionBindings!.Single() with { RequiresPromotion = true, DrawingModelDocumentId = original.SourceDocumentId }],
+            PdfTitleBlockSnapshot = new([], drawings, true)
+        };
+        ReleasePreviewService.RequireMaterialCopySources(package, [source]);
+        var raw = await File.ReadAllBytesAsync(path);
+        if (omitRevision)
+        {
+            var error = await Assert.ThrowsAsync<PdmRuleException>(() => stamp.ApplyAsync(package, project, source, path, default));
+            Assert.Contains("版本", error.Message);
+            Assert.Equal(raw, await File.ReadAllBytesAsync(path));
+            return;
+        }
+        await stamp.ApplyAsync(package, project, source, path, default);
+        var before = await File.ReadAllBytesAsync(path);
+        var primary = new DocumentPreviewArtifact(DocumentPreviewFormat.Pdf, Path.GetFileName(path), before.Length,
+            Convert.ToHexString(SHA256.HashData(before)), source.Sha256);
+        var files = new Dictionary<Guid, DocumentPreviewArtifact> { [source.DocumentId] = primary };
+        var service = new ReleasePreviewService(repo, new NoCadConverter(), TimeProvider.System, pdfReleaseStamp: stamp);
+        await service.AddLinkedPdfsAsync(package, project, [source], files, root, default);
+        var target = ReleaseDeliveryFiles.PreviewPath(root, files[copyKey]);
+        var projection = MaterialCopyDelivery.ForDelivery(package, copyKey);
+        Assert.NotEqual(primary.Sha256, files[copyKey].Sha256);
+        Assert.True(stamp.IsCurrent(target, projection, source.SourceVersionId));
+        Assert.False(stamp.IsCurrent(path, projection, source.SourceVersionId));
+        Assert.False(stamp.IsCurrent(target, package, source.SourceVersionId));
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+        lock (PdfReleasePageEditor.Gate)
+            for (var page = 0; page < 2; page++)
+            {
+                Assert.Equal(PdfReleaseIdentity.Display("NEW-MODEL-123", "B", package.Id), PdfReleasePageEditor.DecodePage(path, page));
+                Assert.Equal(PdfReleaseIdentity.Display("NEW-MODEL-123", "B", package.Id, copyKey), PdfReleasePageEditor.DecodePage(target, page));
+            }
+        var saved = new Dictionary<Guid, DocumentPreviewArtifact>();
+        MaterialCopyDelivery.AttachVariants(package, files, saved);
+        Assert.Equal(files[copyKey], saved[copyKey]);
+        files[copyKey] = primary;
+        Assert.Throws<PdmConflictException>(() => MaterialCopyDelivery.AttachVariants(package, files, saved));
+        files.Remove(copyKey);
+        Assert.Throws<PdmConflictException>(() => MaterialCopyDelivery.AttachVariants(package, files, saved));
+    }
+
+    private sealed class NoCadConverter : IServerPreviewConverter
+    {
+        public Task<IReadOnlyDictionary<Guid, DocumentPreviewArtifact>> GenerateAsync(ReleasePackage package, Project project,
+            IReadOnlyList<ReleasePreviewSource> sources, string stagingDirectory, CancellationToken ct)
+            => throw new InvalidOperationException("复用正式图纸不能调用原图转换。");
+    }
+
     private (PdfReleaseStampProcessor Service, ReleasePreviewSource Source, Project Project, ReleasePackage Package, string Path)
-        Fixture(bool legacy, int pages, bool logo = true, bool cadOnly = false, string? legacyCode = null, string? frozenCode = null, bool legacyNote = true, bool offsetRequirements = false, bool crowdedRequirements = false, bool titleBlock = false, bool alreadyReleased = false, IReadOnlyDictionary<string, string>? drawingLabels = null, bool split = false)
+        Fixture(bool legacy, int pages, bool logo = true, bool cadOnly = false, string? legacyCode = null, string? frozenCode = null, bool legacyNote = true, bool offsetRequirements = false, bool crowdedRequirements = false, bool titleBlock = false, bool alreadyReleased = false, IReadOnlyDictionary<string, string>? drawingLabels = null, bool split = false, string? missingOnLastPage = null, IPdmRepository? repository = null,
+            string? reservedCode = null, bool explicitCode = false, bool openCodeCell = false)
     {
         Directory.CreateDirectory(root);
         var drawingId = Guid.NewGuid(); var modelId = Guid.NewGuid(); var sourceId = Guid.NewGuid();
@@ -365,7 +784,7 @@ public sealed class PdfReleaseStampTests : IDisposable
         var version = new DocumentVersion(sourceId, drawingId, new('A', 1, false), DocumentVersionStatus.Work, "frozen.SLDDRW", 10, sha,
             "admin", DateTimeOffset.UtcNow, "", properties, drawing, [], [], null, null, null, null);
         if (alreadyReleased) version = version with { Status = DocumentVersionStatus.Released, Revision = RevisionLabel.Released('B') };
-        var repository = DispatchProxy.Create<IPdmRepository, FrozenRepository>();
+        repository ??= DispatchProxy.Create<IPdmRepository, FrozenRepository>();
         ((FrozenRepository)(object)repository).Version = version;
         var source = new ReleasePreviewSource(drawingId, sourceId, "OLD-MODEL", "frozen.SLDDRW", DocumentKind.Drawing,
             version.StorageRelativePath, 10, sha, sha, "B", alreadyReleased);
@@ -411,12 +830,28 @@ public sealed class PdfReleaseStampTests : IDisposable
                     for (var fieldIndex = 0; fieldIndex < PdfTitleBlockFields.All.Count; fieldIndex++)
                     {
                         var field = PdfTitleBlockFields.All[fieldIndex];
+                        if (reservedCode is not null && (field.Key is "designer" or "material" || field.Key == "materialCode" && !explicitCode)) continue;
                         var left = 600 + fieldIndex / 7 * 175;
                         var bottom = 9 + (6 - fieldIndex % 7) * 14;
                         graphics.DrawRectangle(XPens.Black, left, h - bottom - 14, 77, 14);
                         graphics.DrawRectangle(XPens.Black, left + 77, h - bottom - 14, 95, 14);
-                        graphics.DrawString(drawingLabels?.GetValueOrDefault(field.Key) ?? field.Labels[0], new XFont("UPLM-YaHei", 6), XBrushes.Black, left + 3, h - bottom - 6);
+                        if (i < pages - 1 || field.Key != missingOnLastPage)
+                            graphics.DrawString(drawingLabels?.GetValueOrDefault(field.Key) ?? field.Labels[0], new XFont("UPLM-YaHei", 6), XBrushes.Black, left + 3, h - bottom - 6);
                         graphics.DrawString("旧值" + field.Key, new XFont("UPLM-YaHei", 5.5), XBrushes.Blue, left + 80, h - bottom - 6);
+                    }
+                    if (reservedCode is not null)
+                    {
+                        var dx = i * 10;
+                        foreach (var x in new[] { 600.9, 691.7, 738.5, 779.5, 825.6, 872.4, 940.5 }.Skip(openCodeCell ? 1 : 0))
+                            graphics.DrawLine(XPens.Black, x + dx, h - 152.4, x + dx, h - 130.8);
+                        foreach (var y in new[] { 130.8, 152.4 })
+                            graphics.DrawLine(XPens.Black, 600.9 + dx, h - y, 940.5 + dx, h - y);
+                        if (reservedCode.Length != 0) graphics.DrawString(reservedCode, font, XBrushes.Black, 610 + dx, h - 138);
+                        graphics.DrawString("设计", font, XBrushes.Black, 706 + dx, h - 138);
+                        graphics.DrawString("图号", font, XBrushes.Black, 744 + dx, h - 138);
+                        graphics.DrawString("OLD-1234", font, XBrushes.Black, 783 + dx, h - 138);
+                        graphics.DrawString("材质", font, XBrushes.Black, 838 + dx, h - 138);
+                        graphics.DrawString("旧值material", font, XBrushes.Black, 885 + dx, h - 138);
                     }
                 }
                 if (legacy)
@@ -437,9 +872,14 @@ public sealed class PdfReleaseStampTests : IDisposable
     public class FrozenRepository : DispatchProxy
     {
         public DocumentVersion Version = null!;
+        public ReleasePackage? Previous;
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
             nameof(IPdmRepository.FindDocumentVersionAsync) => Task.FromResult<DocumentVersion?>(Version),
+            nameof(IPdmRepository.FindProjectAsync) => Task.FromResult<Project?>(null),
+            nameof(IPdmRepository.GetOrganizationDirectoryAsync) => Task.FromResult(new OrganizationDirectory([], [], [], [], [])),
+            nameof(IPdmRepository.FindReleasePackageAsync) when Previous?.Id == (Guid)args![0]! => Task.FromResult(Previous),
+            nameof(IPdmRepository.ListReleasePackagesAsync) => Task.FromResult<IReadOnlyList<ReleasePackage>>([]),
             _ => throw new InvalidOperationException("不应读取当前型号或当前结构：" + method.Name)
         };
     }

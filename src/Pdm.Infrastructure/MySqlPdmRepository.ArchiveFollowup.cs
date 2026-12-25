@@ -10,6 +10,23 @@ public sealed partial class MySqlPdmRepository
     // 复用队列时间索引区分普通租约与等待输入变更的任务。后者只有证据变化才可重新领取。
     private static readonly DateTime UnitWaitUntil = new(9999, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
+    private Task QueueDeferredBomAsync(System.Data.IDbConnection connection, System.Data.IDbTransaction transaction,
+        ArchiveBatchFollowup work, CancellationToken ct) => connection.ExecuteAsync(new CommandDefinition("""
+        INSERT INTO archive_batch_followup(batch_id,project_id,followup_json,next_attempt_at)
+        VALUES(@BatchId,@ProjectId,@Json,@Now)
+        """, new { work.Receipt.BatchId, work.Receipt.ProjectId, Json = JsonSerializer.Serialize(work, jsonOptions),
+            Now = timeProvider.GetUtcNow().UtcDateTime }, transaction, cancellationToken: ct));
+
+    public async Task<string?> FindArchiveBomWarningAsync(Guid projectId, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        return await connection.QueryFirstOrDefaultAsync<string>(new CommandDefinition("""
+            SELECT JSON_UNQUOTE(JSON_EXTRACT(followup_json,'$.receipt.bomUpdateError')) FROM archive_batch_followup
+            WHERE project_id=@projectId AND JSON_TYPE(JSON_EXTRACT(followup_json,'$.receipt.bomUpdateError'))='STRING'
+            ORDER BY next_attempt_at DESC, batch_id LIMIT 1
+            """, new { projectId }, cancellationToken: ct));
+    }
+
     public async Task<ArchiveBomUnitWait?> FindArchiveBomUnitWaitAsync(Guid projectId, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
@@ -69,24 +86,37 @@ public sealed partial class MySqlPdmRepository
         return await ReadBomLocksAsync(connection, [projectId], ct);
     }
 
-    private static async Task<IReadOnlyList<BomReleaseLock>> ReadBomLocksAsync(System.Data.IDbConnection connection,
-        Guid[] projects, CancellationToken ct, System.Data.IDbTransaction? transaction = null)
+    public async Task<IReadOnlyList<ReleasePackage>> ListActiveBomReviewsAsync(Guid projectId, CancellationToken ct)
     {
-        // 写入时也锁住尚未送审的发布包，避免读完锁状态后同时进入审批。
-        var states = BomReleaseLock.ActiveStates.Select(s => s.ToString()).ToArray();
-        var filter = transaction is null ? "AND state IN @States" : "";
+        await using var connection = await OpenAsync(ct);
+        var rows = await ActiveReviewRowsAsync(connection, [projectId], ct, null);
+        if (rows.Length == 0) return [];
+        var tasks = (await connection.QueryAsync<ApprovalTaskRow>(new CommandDefinition(
+            "SELECT * FROM approval_task WHERE release_package_id IN @Ids AND decision_value IS NULL ORDER BY step_order",
+            new { Ids = rows.Select(r => r.Id).ToArray() }, cancellationToken: ct))).ToLookup(task => task.ReleasePackageId);
+        return rows.Select(row => MapReleasePackage(row, tasks[row.Id])).ToArray();
+    }
+
+    private static async Task<IReadOnlyList<BomReleaseLock>> ReadBomLocksAsync(System.Data.IDbConnection connection,
+        Guid[] projects, CancellationToken ct, System.Data.IDbTransaction? transaction = null) =>
+        (await ActiveReviewRowsAsync(connection, projects, ct, transaction))
+            .Select(row => BomReleaseLock.From(MapReleasePackage(row, []))).ToArray();
+
+    private static async Task<ReleasePackageRow[]> ActiveReviewRowsAsync(System.Data.IDbConnection connection,
+        Guid[] projects, CancellationToken ct, System.Data.IDbTransaction? transaction)
+    {
+        // Writers and submission lock the project first. Do not load historical package snapshots here.
         var lockRows = transaction is null ? "" : "FOR UPDATE";
         var rows = await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition($"""
-            SELECT project_id, state, release_scope, package_number, change_number,
-                   standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id
-            FROM release_package WHERE project_id IN @Projects {filter}
-            ORDER BY created_at DESC {lockRows}
-            """, new { Projects = projects, States = states }, transaction,
-            cancellationToken: ct));
-        return rows.Where(row => states.Contains(row.State, StringComparer.OrdinalIgnoreCase))
-            .Select(row => new BomReleaseLock(row.ProjectId, Enum.Parse<ReleaseScope>(row.ReleaseScope),
-            row.ChangeNumber ?? row.PackageNumber, BomReleaseLock.HasAllVersions(row.StandardBomVersionId,
-                row.NonStandardBomVersionId, row.ElectricalBomVersionId))).ToArray();
+            SELECT id, project_id, state, release_scope, package_number, change_number, created_at,
+                   standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id,
+                   selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json,
+                   standard_bom_snapshot_json, non_standard_bom_snapshot_json, mechanical_bom_snapshot_json, electrical_bom_snapshot_json
+            FROM release_package WHERE project_id IN @Projects AND state IN @States
+              AND release_scope NOT IN ('Nameplate','ElectricalDrawing') {lockRows}
+            """, new { Projects = projects, States = BomReleaseLock.ActiveStates.Select(s => s.ToString()).ToArray() },
+            transaction, cancellationToken: ct));
+        return rows.OrderByDescending(row => row.CreatedAt).ToArray();
     }
 
     public async Task<IReadOnlyList<ArchiveBatchFollowup>> ListArchiveBatchFollowupsAsync(int limit, CancellationToken cancellationToken)
@@ -102,14 +132,15 @@ public sealed partial class MySqlPdmRepository
         if (wake.Length == 0 && eligible.All(x => x.Parked != 0)) return [];
         var due = eligible.Select(x => x.ProjectId).Distinct().ToArray();
         var wakeFilter = wake.Length == 0 ? "" : " OR (f.next_attempt_at=@Parked AND f.batch_id IN @Wake)";
-        // 领取前按项目查轻量发布状态，避免反复加载审批快照、整批文件和引用树。
-        // 交接仍优先执行。最终写入前由工作流重新检查锁，不能仅凭领取时的状态放行。
-        var blocked = (await ReadBomLocksAsync(connection, due, cancellationToken))
-            .Where(PdmWorkflowService.BlocksMechanicalBom).Select(x => x.ProjectId).Distinct().ToArray();
-        var waitFilter = blocked.Length == 0 ? "" : """
-             AND (f.project_id NOT IN @Blocked
-                OR COALESCE(JSON_EXTRACT(f.followup_json, '$.handoffsComplete') = CAST('true' AS JSON), 0) = 0
-                OR NOT EXISTS (SELECT 1 FROM project_reference_root r WHERE r.project_id=f.project_id))
+        // 新批次始终有机会合并未锁定行。只跳过已明确等待且所有冲突包均在途的批次。
+        // 任一包结束就按当前快照复算，重新确定仍需等待的发布包，不轮询大体积审批快照。
+        var activeIds = (await connection.QueryAsync<Guid>(new CommandDefinition("""
+            SELECT id FROM release_package WHERE project_id IN @Projects AND state IN @States
+            """, new { Projects = due, States = BomReleaseLock.ActiveStates.Select(value => value.ToString()).ToArray() },
+            cancellationToken: cancellationToken))).ToArray();
+        var waitFilter = activeIds.Length == 0 ? "" : """
+             AND NOT COALESCE(JSON_CONTAINS(CAST(@ActiveIds AS JSON),
+                 JSON_EXTRACT(f.followup_json, '$.releaseWait.packageIds')), 0)
             """;
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         var rows = await connection.QueryAsync<string>(new CommandDefinition(
@@ -117,7 +148,7 @@ public sealed partial class MySqlPdmRepository
             SELECT f.followup_json FROM archive_batch_followup f FORCE INDEX(ix_archive_followup_due)
             WHERE (f.next_attempt_at<=@Now {wakeFilter}) {waitFilter}
             ORDER BY f.next_attempt_at LIMIT @Limit FOR UPDATE SKIP LOCKED
-            """, new { Now = now, Blocked = blocked, Parked = UnitWaitUntil, Wake = wake, Limit = Math.Clamp(limit, 1, 20) }, transaction, cancellationToken: cancellationToken));
+            """, new { Now = now, ActiveIds = JsonSerializer.Serialize(activeIds), Parked = UnitWaitUntil, Wake = wake, Limit = Math.Clamp(limit, 1, 20) }, transaction, cancellationToken: cancellationToken));
         var next = timeProvider.GetUtcNow().AddMinutes(5);
         var claimedUntil = next.AddTicks(-(next.Ticks % 10)); // DATETIME(6)
         var work = rows.Select(json => JsonSerializer.Deserialize<ArchiveBatchFollowup>(json, jsonOptions)! with { ClaimedUntil = claimedUntil }).ToArray();
@@ -129,7 +160,8 @@ public sealed partial class MySqlPdmRepository
         return work;
     }
 
-    public async Task FinishArchiveBomFollowupsAsync(IReadOnlyList<ArchiveBatchFollowup> work, ArchiveBomUnitWait? wait, CancellationToken ct)
+    public async Task FinishArchiveBomFollowupsAsync(IReadOnlyList<ArchiveBatchFollowup> work, ArchiveBomUnitWait? wait, CancellationToken ct,
+        ArchiveBomReleaseWait? releaseWait = null)
     {
         ct.ThrowIfCancellationRequested();
         if (work.Count == 0) return;
@@ -143,10 +175,11 @@ public sealed partial class MySqlPdmRepository
             WHERE f.batch_id IN @Ids ORDER BY f.batch_id FOR UPDATE
             """, new { Ids = leases.Keys.ToArray() }, tx, cancellationToken: ct));
         var active = rows.Where(row => leases[row.Id] is not DateTime lease || lease == row.NextAttempt).ToArray();
-        if (active.Any(row => row.Receipt is null)) throw new PdmConflictException("存档回执待核对，已保留后续任务。");
+        var standalone = work.Where(item => item.ReconciliationOnly).Select(item => item.Receipt.BatchId).ToHashSet();
+        if (active.Any(row => row.Receipt is null && !standalone.Contains(row.Id))) throw new PdmConflictException("存档回执待核对，已保留后续任务。");
         var ids = active.Select(row => row.Id).ToArray();
         if (ids.Length == 0) return;
-        if (wait is null)
+        if (wait is null && releaseWait is null)
         {
             await connection.ExecuteAsync(new CommandDefinition("""
                 UPDATE archive_batch_receipt SET result_json=JSON_REMOVE(JSON_SET(result_json,'$.followupPending',CAST('false' AS JSON)),'$.bomUpdateError')
@@ -157,16 +190,19 @@ public sealed partial class MySqlPdmRepository
         }
         else
         {
+            var message = wait?.Message ?? releaseWait!.Message;
             await connection.ExecuteAsync(new CommandDefinition("""
                 UPDATE archive_batch_receipt SET result_json=JSON_SET(result_json,'$.followupPending',CAST('true' AS JSON),'$.bomUpdateError',@Message)
                 WHERE batch_id IN @Ids
-                """, new { Ids = ids, wait.Message }, tx, cancellationToken: ct));
+                """, new { Ids = ids, Message = message }, tx, cancellationToken: ct));
             await connection.ExecuteAsync(new CommandDefinition("""
-                UPDATE archive_batch_followup SET next_attempt_at=@Parked,
-                    followup_json=JSON_SET(followup_json,'$.unitWait',CAST(@Evidence AS JSON),'$.receipt.bomUpdateError',@Message)
+                UPDATE archive_batch_followup SET next_attempt_at=@Next,
+                    followup_json=JSON_SET(followup_json,'$.unitWait',CAST(@Unit AS JSON),
+                        '$.releaseWait',CAST(@Release AS JSON),'$.receipt.bomUpdateError',@Message)
                 WHERE batch_id IN @Ids
-                """, new { Ids = ids, Parked = UnitWaitUntil, Evidence = JsonSerializer.Serialize(wait,jsonOptions), wait.Message },
-                tx, cancellationToken: ct));
+                """, new { Ids = ids, Next = wait is null ? timeProvider.GetUtcNow().UtcDateTime : UnitWaitUntil,
+                    Unit = JsonSerializer.Serialize(wait,jsonOptions), Release = JsonSerializer.Serialize(releaseWait,jsonOptions),
+                    Message = message }, tx, cancellationToken: ct));
         }
         await tx.CommitAsync(ct);
     }

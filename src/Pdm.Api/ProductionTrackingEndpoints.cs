@@ -37,6 +37,11 @@ public static class ProductionTrackingEndpoints
             var (actor, role) = User(context);
             return Results.Ok(await tracking.ActionsAsync(id, actor, role, ct, sharedRelease: true));
         });
+        api.MapGet("/projects/{projectId:guid}/bom-impact", async (Guid projectId, HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, _) = User(context);
+            return Results.Ok(await service.ReadBomImpactAsync(projectId, actor, ct));
+        });
         api.MapGet("/projects", async (HttpContext context, ProductionTrackingService service, CancellationToken ct, bool selfOnly = false, bool externalOnly = false, bool executionOnly = false) =>
         {
             var (actor, role) = User(context);

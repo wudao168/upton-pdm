@@ -46,7 +46,10 @@ public sealed partial class PdmWorkflowService
         {
             if (row.IsManuallyExcluded || row.IsReleaseExcluded || row.ReleaseConfirmation is not null)
                 AddFormalReleaseIssue(issues, row.Id, "已排除或确认本次不发布");
-            if (row.IsPendingRemoval) AddFormalReleaseIssue(issues, row.Id, "来源已删除，待确认处理");
+            if (row.IsPendingRemoval)
+                AddFormalReleaseIssue(issues, row.Id, IsBlockedAssemblyRow(row)
+                    ? row.ReconciliationNote ?? "上级装配体停止展开，请先核对分类。"
+                    : "来源已删除，待确认处理");
         }
 
         if (kind == BomKind.Standard)
@@ -77,7 +80,7 @@ public sealed partial class PdmWorkflowService
     {
         var selected = package.SelectedBomItemIds.ToHashSet();
         return package.NonStandardBomSnapshot.Where(row => row.Kind == BomKind.NonStandard && IsPublishableBomItem(row)
-            && (selected.Count == 0 || selected.Contains(row.Id))).DistinctBy(row => row.Id).ToArray();
+            && (selected.Count == 0 && package.ConfirmedRemovedBomItemIds.Count == 0 || selected.Contains(row.Id))).DistinctBy(row => row.Id).ToArray();
     }
 
     private async Task RequireNonStandardReleaseMaterialReadinessAsync(IReadOnlyList<BomItem> rows, CancellationToken ct)

@@ -258,7 +258,8 @@ public static class MaterialEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             var results = await service.ResolveStandardBomMaterialsAsync(new(request.ProjectId, request.BomItemIds), actor, role, cancellationToken);
-            if (!await ProjectPermissionPolicy.CanAsync(repository, request.ProjectId, actor, role, PermissionCodes.BomEdit, cancellationToken))
+            // 打开、刷新 BOM 时只返回核对结果，只有明确要求应用匹配才允许关联料品和排队写回图档。
+            if (!request.ApplyMatches || !await ProjectPermissionPolicy.CanAsync(repository, request.ProjectId, actor, role, PermissionCodes.BomEdit, cancellationToken))
                 return Results.Ok(results.Select(MapResolution));
             var editableKinds = new Dictionary<BomKind, bool>();
             foreach (var result in results.Where(item => item.Status == MaterialCodeResolutionStatus.Matched && item.Material?.U9SyncConfirmed == true))

@@ -15,6 +15,46 @@ namespace Upton.Pdm.Api.Tests;
 public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
 {
     [Fact]
+    public async Task ExcelPreviewRequiresMatchingSourceThenMergesOrRecyclesWithoutChangingIds()
+    {
+        using var scope = factory.Services.CreateScope();
+        var repo = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+        var project = await ApiTestAuthorization.CreateProjectAsync(repo, new($"XLSX-{Guid.NewGuid():N}", "导入预览验收", "admin","vault","release"),"admin",default);
+        const BomKind kind = BomKind.Electrical;
+        var a = new BomItem(Guid.NewGuid(),project.Id,kind,1,"EL-A","控制器",3,"001",null,"ABC","W1",true) {Source="Manual"};
+        var b = a with {Id=Guid.NewGuid(),Sequence=2,DrawingNumber="EL-B",Name="继电器",Quantity=5};
+        await repo.ReplaceBomAsync(project.Id,kind,[a,b],default);
+        var bytes = Upton.Pdm.Infrastructure.BomWorkbook.Write([a with {Quantity=4}]);
+        async Task<HttpResponseMessage> Post(string query)
+        {
+            using var body = new MultipartFormDataContent();
+            body.Add(new ByteArrayContent(bytes),"file","bom.xlsx");
+            return await client.PostAsync($"/api/projects/{project.Id}/boms/Electrical/import?{query}",body);
+        }
+        async Task<string> Preview(bool replace)
+        {
+            using var res=await Post($"preview=true&replace={replace}");
+            Assert.True(res.IsSuccessStatusCode,await res.Content.ReadAsStringAsync());
+            var json=await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.False(json.GetProperty("hasConflicts").GetBoolean());
+            Assert.Contains(json.GetProperty("rows").EnumerateArray(),x=>x.GetProperty("action").GetString()==(replace?"删除":"保留"));
+            return json.GetProperty("version").GetString()!;
+        }
+        var version = await Preview(false);
+        Assert.Equal(HttpStatusCode.Conflict,(await Post("replace=true&version="+version)).StatusCode);
+        Assert.Equal(3,(await repo.GetBomAsync(project.Id,kind,default)).Single(x=>x.Id==a.Id).Quantity);
+        using var merged=await Post("version="+version);
+        Assert.True(merged.IsSuccessStatusCode,await merged.Content.ReadAsStringAsync());
+        var result=await repo.GetBomAsync(project.Id,kind,default);
+        Assert.Equal(4,result.Single(x=>x.Id==a.Id).Quantity);
+        Assert.Equal(5,result.Single(x=>x.Id==b.Id && !x.IsManuallyExcluded).Quantity);
+        Assert.Equal(HttpStatusCode.Conflict,(await Post("version="+version)).StatusCode);
+        using var replaced=await Post("replace=true&version="+await Preview(true));
+        Assert.True(replaced.IsSuccessStatusCode,await replaced.Content.ReadAsStringAsync());
+        Assert.Contains(await repo.GetBomAsync(project.Id,kind,default),x=>x.Id==b.Id && x.IsManuallyExcluded);
+    }
+
+    [Fact]
     public async Task PlannedOutsideStatusReturnsOnlyPublishedRowHistoryWithinTheProject()
     {
         using var scope = factory.Services.CreateScope();
@@ -255,7 +295,24 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
         var blocked = await Assert.ThrowsAsync<PdmRuleException>(() => workflow.CreateScopedReleasePackageAsync(
             project.Id, null, "", "", "首次发布", "未指定", null, ReleaseScope.StandardLongLead, items.Select(item => item.Id).ToArray(), "admin", UserRole.Administrator, default));
         Assert.Contains("BOM实例尚未填写正式料号", blocked.Message);
-        var response = await client.PostAsJsonAsync("/api/material-code/resolve", new { projectId = project.Id, bomItemIds = group.SummaryItemIds });
+        const string resolve = "/api/material-code/resolve";
+        var previews = await Task.WhenAll(
+            client.PostAsJsonAsync(resolve, new { projectId = project.Id, bomItemIds = group.SummaryItemIds }),
+            client.PostAsJsonAsync(resolve, new { projectId = project.Id, bomItemIds = group.SummaryItemIds, applyMatches = false }));
+        foreach (var preview in previews)
+        {
+            preview.EnsureSuccessStatusCode();
+            var results = await preview.Content.ReadFromJsonAsync<JsonElement[]>();
+            Assert.Equal(3, results!.Count(result => result.GetProperty("status").GetString() == "Matched"));
+        }
+        var afterPreview = await repository.GetBomAsync(project.Id, BomKind.Standard, default);
+        Assert.Equal(group.SummaryFingerprint, Assert.Single(BomSummaryProjection.Group(afterPreview)).SummaryFingerprint);
+        foreach (var item in items.Skip(1))
+            Assert.Null(await materials.FindMaterialBySourceBomItemAsync(item.Id, default));
+        Assert.DoesNotContain(await repository.ListCadPropertyWritebacksAsync(project.Id, default),
+            writeback => group.SummaryItemIds!.Contains(writeback.BomItemId));
+
+        var response = await client.PostAsJsonAsync(resolve, new { projectId = project.Id, bomItemIds = group.SummaryItemIds, applyMatches = true });
         response.EnsureSuccessStatusCode();
         var saved = await repository.GetBomAsync(project.Id, BomKind.Standard, default);
         Assert.Equal(4, saved.Count);

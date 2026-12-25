@@ -18,7 +18,8 @@ public sealed partial class Phase1ReleaseWorkflowTests
         var assembly = await ArchiveBatchTests.Register(repository, project, "PENDING-STANDARD", DocumentKind.Assembly, session);
         var node = ArchiveBatchTests.Node(assembly) with { StructureIndexPending = true };
         await repository.CheckInVersionAsync(assembly.Id, "admin", session,
-            ArchiveBatchTests.Commit(project, assembly, node, 'A', true), default);
+            ArchiveBatchTests.Commit(project, assembly, node, 'A', true) with
+            { Properties = new Dictionary<string, string?> { ["物料分类"] = "标准件" } }, default);
         var items = (await repository.GetBomAsync(ProjectId, BomKind.Standard, default)).Select(item => item with {
             SourceDocumentId = assembly.Id, SourceInstancePath = $"roots/{assembly.Id:N}/{node.InstancePath}",
             SourceConfiguration = node.Configuration, Source = "Auto"

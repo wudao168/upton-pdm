@@ -47,19 +47,26 @@ public sealed record ProjectBomU9AutomaticResult(
 public sealed record U9ReleaseScope(Guid? BomVersionId, IReadOnlyList<Guid> ReleasePackageIds);
 
 /// <summary>发布前提醒项：某个BOM子件发布后无法自动同步到U9C的原因。</summary>
-public sealed record U9SyncBlocker(int Sequence, string Category, string MaterialCode, string Name, string Reason);
+public sealed record U9SyncBlocker(int Sequence, string Category, string MaterialCode, string Name, string Reason,
+    Guid? ReleasePackageId = null, Guid? BomItemId = null, string? Kind = null);
 
-public sealed class ProjectBomU9SyncService(
+public sealed partial class ProjectBomU9SyncService(
     IPdmRepository repository,
     IMaterialRepository materials,
     U9BomWriteService u9BomWriteService,
     TimeProvider timeProvider,
     IReleaseDeliveryObserver? releaseDeliveryObserver = null,
-    IBomU9AutomationRetryStore? retryStore = null)
+    IBomU9AutomationRetryStore? retryStore = null,
+    IReleaseDeliveryStore? deliveryStore = null)
 {
     private static readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), SemaphoreSlim> AutomationLocks = new();
     private sealed record CommandBuild(U9BomWriteCommand Command, bool ComponentsApproved, U9ReleaseScope? SourceScope);
-    private sealed record ApprovedComponents(bool Approved, IReadOnlyList<U9BomComponentCommand> Components, U9ReleaseScope? SourceScope = null);
+    private sealed class WaitingForBomException(string message, U9ReleaseScope? scope) : PdmRuleException(message)
+    {
+        public U9ReleaseScope? SourceScope { get; } = scope;
+    }
+    private sealed record ApprovedComponents(bool Approved, IReadOnlyList<U9BomComponentCommand> Components, U9ReleaseScope? SourceScope = null,
+        IReadOnlyList<U9BomIdentity>? Identities = null, HashSet<string>? Historical = null);
 
     public async Task<ProjectBomU9SyncPreview> PreviewAsync(
         Guid projectId,
@@ -68,8 +75,8 @@ public sealed class ProjectBomU9SyncService(
         UserRole role,
         CancellationToken cancellationToken)
     {
-        await DemandAccessAsync(projectId, actor, role, cancellationToken);
-        var build = await BuildCommandAsync(projectId, kind, cancellationToken);
+        await DemandAccessAsync(projectId, kind, actor, role, cancellationToken);
+        var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true);
         var command = build.Command;
         var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
         if (!build.ComponentsApproved)
@@ -93,8 +100,20 @@ public sealed class ProjectBomU9SyncService(
         UserRole role,
         CancellationToken cancellationToken)
     {
-        await DemandAccessAsync(projectId, actor, role, cancellationToken);
-        var build = await BuildCommandAsync(projectId, kind, cancellationToken);
+        await DemandAccessAsync(projectId, kind, actor, role, cancellationToken);
+        var gate = AutomationLocks.GetOrAdd((projectId, kind), _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await ExecuteLockedAsync(projectId, kind, requestSha256, confirmation, actor, cancellationToken);
+        }
+        finally { gate.Release(); }
+    }
+
+    private async Task<ProjectBomU9SyncExecution> ExecuteLockedAsync(Guid projectId, ProjectBomHeaderKind kind,
+        string requestSha256, string confirmation, string actor, CancellationToken cancellationToken)
+    {
+        var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true);
         var command = build.Command;
         var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
         if (!build.ComponentsApproved && preview.Operation != U9BomWriteOperation.Create)
@@ -148,6 +167,12 @@ public sealed class ProjectBomU9SyncService(
             {
                 build = await BuildCommandAsync(projectId, kind, cancellationToken);
             }
+            catch (WaitingForBomException waiting)
+            {
+                // Use the exact snapshot that failed the check, even if a new edition has just been published.
+                return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, null, waiting.Message,
+                    SourceScope: waiting.SourceScope);
+            }
             catch (PdmRuleException exception)
             {
                 return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, null, exception.Message,
@@ -174,7 +199,10 @@ public sealed class ProjectBomU9SyncService(
                 && preview.AddedComponentCount == 0
                 && preview.ModifiedComponentCount == 0
                 && preview.DeletedComponentCount == 0)
+            {
+                await command.Session!.ConfirmAsync(null, cancellationToken);
                 return new(projectId, kind, ProjectBomU9AutomaticState.UpToDate, command.ItemCode, "U9C A1 BOM已与PLM一致。", SourceScope: build.SourceScope);
+            }
 
             command = command with { Operation = preview.Operation };
             var execution = await u9BomWriteService.ExecuteApprovalAutomationAsync(command, preview, actor, cancellationToken);
@@ -195,16 +223,20 @@ public sealed class ProjectBomU9SyncService(
         }
     }
 
+    internal async Task<bool> HasPendingWriteAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct) =>
+        (await ((IU9BomLedgerStore)repository).ReadBomLedgersAsync(projectId, ct)).Any(row => row.Key.Kind == kind && row.Pending is not null);
+
     internal async Task<U9ReleaseScope?> FindApprovedSourceAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct)
     {
         if (kind == ProjectBomHeaderKind.Master || await HasDirectChildrenAsync(projectId, ct)) return null;
         return (await ApprovedCategoryItemsAsync(projectId, kind, ct)).SourceScope;
     }
 
-    private async Task<CommandBuild> BuildCommandAsync(
-        Guid projectId,
-        ProjectBomHeaderKind kind,
-        CancellationToken cancellationToken)
+    private Task<CommandBuild> BuildCommandAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken cancellationToken) =>
+        BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: false);
+
+    private async Task<CommandBuild> BuildSyncCommandAsync(Guid projectId, ProjectBomHeaderKind kind,
+        CancellationToken cancellationToken, bool manual)
     {
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
@@ -219,6 +251,10 @@ public sealed class ProjectBomU9SyncService(
         var approved = kind == ProjectBomHeaderKind.Master
             ? await BuildMasterComponentsAsync(project, bindings, cancellationToken)
             : await BuildCategoryComponentsAsync(projectId, kind, cancellationToken);
+        // No prior release means no approved request to reconcile. Do not read the hierarchy
+        // or the remote BOM on every retry. An approved empty revision still needs deletions.
+        if (!manual && !approved.Approved)
+            throw new WaitingForBomException("本级尚无已发布的 BOM，等待首次发布后自动同步。", null);
         var components = approved.Components;
         var effectiveDate = await ResolveHierarchyEffectiveDateAsync(project, headerMaterial, cancellationToken);
         var disableDate = new DateOnly(9999, 12, 31);
@@ -227,6 +263,12 @@ public sealed class ProjectBomU9SyncService(
             EffectiveDate = effectiveDate,
             DisableDate = disableDate
         }).ToArray();
+        var key = await u9BomWriteService.LedgerKeyAsync(projectId, kind, OfficialCode(headerMaterial), cancellationToken);
+        var store = (IU9BomLedgerStore)repository;
+        var existing = (await store.ReadBomLedgersAsync(projectId, cancellationToken)).SingleOrDefault(row => row.Key == key)
+            ?? new U9BomLedger(key, 0, [], [], null, null, null);
+        var ids = approved.Identities ?? components.Select(row => new U9BomIdentity(Guid.Empty, row.ItemCode, row.ItemCode, row.IssueUomCode)).ToArray();
+        var session = new U9BomSyncSession(store, existing, ids, approved.SourceScope, approved.Historical ?? [], timeProvider, manual);
         var command = new U9BomWriteCommand(
             U9BomWriteOperation.Create,
             OfficialCode(headerMaterial),
@@ -242,27 +284,10 @@ public sealed class ProjectBomU9SyncService(
             ReconcileComponentTotals: true)
         {
             InheritEffectiveDateForNewRows = true,
-            PreviousApprovedComponents = kind == ProjectBomHeaderKind.Master ? null
-                : await PreviousApprovedComponentsAsync(projectId, kind, cancellationToken)
+            Session = session,
+            PreviousApprovedComponents = session.Previous
         };
         return new(command, approved.Approved, approved.SourceScope);
-    }
-
-    private async Task<IReadOnlyList<U9BomComponentCommand>?> PreviousApprovedComponentsAsync(
-        Guid projectId, ProjectBomHeaderKind kind, CancellationToken cancellationToken)
-    {
-        var previous = (await repository.ListReleasePackagesAsync(projectId, cancellationToken))
-            .Where(package => package.State == ReleasePackageState.Published && package.PublishedAt.HasValue && PackageMatchesKind(package.Scope, kind))
-            .OrderByDescending(package => package.PublishedAt).Skip(1).FirstOrDefault();
-        if (previous is null) return null;
-        var result = new List<U9BomComponentCommand>();
-        foreach (var item in EffectiveItems(CategorySnapshot(previous, kind)))
-        {
-            var material = await materials.FindMaterialByCodeAsync(item.DrawingNumber.Trim(), cancellationToken);
-            result.Add(new((result.Count + 1) * 10, material?.U9ItemCode?.Trim() ?? item.DrawingNumber.Trim(),
-                item.Quantity * Math.Max(1, previous.WholeSetMultiplier), U9UnitCatalog.NormalizeBomUnit(item.Unit)));
-        }
-        return result;
     }
 
     private async Task<ApprovedComponents> BuildMasterComponentsAsync(
@@ -315,60 +340,14 @@ public sealed class ProjectBomU9SyncService(
     {
         var category = await ApprovedCategoryItemsAsync(projectId, kind, cancellationToken);
         if (!category.Approved) return new(false, []);
-        var items = category.Items
-            .OrderBy(item => item.Sequence)
-            .ThenBy(item => item.Id)
-            .ToArray();
-        var invalid = items.FirstOrDefault(item => item.IsPendingClassification || item.IsManualUnmatched || !item.IsComplete);
-        if (invalid is not null)
-            throw new PdmRuleException($"BOM子件 序号{invalid.Sequence} {invalid.Name} 尚未完成分类或料号确认，不能同步到U9C。");
-
-        var result = new List<U9BomComponentCommand>(items.Length);
-        foreach (var item in items)
+        var resolved = await ResolveRowsAsync(category.Items, kind, cancellationToken, category.Historical);
+        if (resolved.Issues.Count > 0)
         {
-            var material = await materials.FindMaterialBySourceBomItemAsync(item.Id, cancellationToken)
-                ?? await materials.FindMaterialByCodeAsync(item.DrawingNumber.Trim(), cancellationToken);
-            if (material is null || string.IsNullOrWhiteSpace(material.MaterialCode))
-                throw new PdmRuleException($"BOM子件 序号{item.Sequence} {item.Name} 尚未生成料品料号（缺料号），不能同步到U9C。");
-            if (!material.U9SyncConfirmed || string.IsNullOrWhiteSpace(material.U9ItemCode))
-                throw new PdmRuleException($"BOM子件 序号{item.Sequence} {item.Name}（{item.DrawingNumber}）尚未取得U9C正式料号。");
-            result.Add(new(
-                result.Count == 0 ? 10 : result[^1].Sequence + 10,
-                OfficialCode(material),
-                item.Quantity,
-                U9UnitCatalog.NormalizeBomUnit(item.Unit),
-                Remark: item.Remark));
+            var issue = resolved.Issues[0];
+            var remaining = resolved.Issues.Count > 1 ? $"，另有 {resolved.Issues.Count - 1} 行待核对" : "";
+            throw new WaitingForBomException($"BOM子件 序号{issue.Sequence} {issue.Name}（{issue.MaterialCode}）{issue.Reason}{remaining}，不能同步到U9C。", category.SourceScope);
         }
-        return new(true, result, category.SourceScope);
-    }
-
-    /// <summary>
-    /// 发布前提醒（不拦截发布）：列出发布后无法自动同步到U9C的BOM子件——尚未完成分类/料号确认，或尚未取得U9C正式料号。
-    /// </summary>
-    public async Task<IReadOnlyList<U9SyncBlocker>> ListU9SyncBlockersAsync(Guid projectId, CancellationToken cancellationToken)
-    {
-        var blockers = new List<U9SyncBlocker>();
-        foreach (var kind in new[] { ProjectBomHeaderKind.Standard, ProjectBomHeaderKind.NonStandard, ProjectBomHeaderKind.Electrical })
-        {
-            var category = await ApprovedCategoryItemsAsync(projectId, kind, cancellationToken);
-            if (!category.Approved) continue;
-            var label = CategoryLabel(kind);
-            foreach (var item in category.Items.OrderBy(item => item.Sequence).ThenBy(item => item.Id))
-            {
-                if (item.IsPendingClassification || item.IsManualUnmatched || !item.IsComplete)
-                {
-                    blockers.Add(new(item.Sequence, label, item.DrawingNumber, item.Name, "尚未完成分类或料号确认"));
-                    continue;
-                }
-                var material = await materials.FindMaterialBySourceBomItemAsync(item.Id, cancellationToken)
-                    ?? await materials.FindMaterialByCodeAsync(item.DrawingNumber.Trim(), cancellationToken);
-                if (material is null || string.IsNullOrWhiteSpace(material.MaterialCode))
-                    blockers.Add(new(item.Sequence, label, item.DrawingNumber, item.Name, "尚未生成料品料号（缺料号）"));
-                else if (!material.U9SyncConfirmed || string.IsNullOrWhiteSpace(material.U9ItemCode))
-                    blockers.Add(new(item.Sequence, label, item.DrawingNumber, item.Name, "尚未取得U9C正式料号"));
-            }
-        }
-        return blockers;
+        return new(true, resolved.Components, category.SourceScope, resolved.Identities, category.Historical);
     }
 
     private static string CategoryLabel(ProjectBomHeaderKind kind) => kind switch
@@ -378,7 +357,7 @@ public sealed class ProjectBomU9SyncService(
         _ => "电气件"
     };
 
-    private async Task<(bool Approved, IReadOnlyList<BomItem> Items, U9ReleaseScope? SourceScope)> ApprovedCategoryItemsAsync(
+    private async Task<(bool Approved, IReadOnlyList<BomItem> Items, U9ReleaseScope? SourceScope, HashSet<string> Historical)> ApprovedCategoryItemsAsync(
         Guid projectId,
         ProjectBomHeaderKind kind,
         CancellationToken cancellationToken)
@@ -398,6 +377,10 @@ public sealed class ProjectBomU9SyncService(
                 .Select(item => item with { Quantity = item.Quantity * Math.Max(1, categoryPackage!.WholeSetMultiplier) })
                 .ToArray()
             : released is null ? [] : EffectiveItems(released.Items).ToArray();
+        var historical = packages.Where(p => p.State == ReleasePackageState.Published &&
+                (PackageMatchesKind(p.Scope, kind) || IsLongLead(p.Scope, kind) || MatchesOutside(p, kind)))
+            .SelectMany(p => EffectiveItems(CategorySnapshot(p, kind)))
+            .Select(row => row.DrawingNumber.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var basePublishedAt = usePackage ? categoryPackage!.PublishedAt : released?.ReleasedAt;
 
         var longLeadScope = kind switch
@@ -408,41 +391,30 @@ public sealed class ProjectBomU9SyncService(
             _ => (ReleaseScope?)null
         };
         if (!longLeadScope.HasValue)
-            return released is null && categoryPackage is null ? (false, [], null)
-                : (true, baseItems, new(released?.Id, usePackage ? [categoryPackage!.Id] : []));
-        var longLeadPackages = packages
-            .Where(package => package.Scope == longLeadScope.Value
-                && package.State == ReleasePackageState.Published
-                && package.PublishedAt.HasValue
-                && (!basePublishedAt.HasValue || package.PublishedAt.Value > basePublishedAt.Value))
+            return released is null && categoryPackage is null ? (false, [], null, historical)
+                : (true, baseItems, new(released?.Id, usePackage ? [categoryPackage!.Id] : []), historical);
+        // 只有提前发布会被正式版冲抵。计划外购买按单累加，后续发布仍须保留。
+        var additionalPackages = packages
+            .Where(package => package.State == ReleasePackageState.Published && package.PublishedAt.HasValue
+                && (MatchesOutside(package, kind) || package.Scope == longLeadScope.Value
+                    && (!basePublishedAt.HasValue || package.PublishedAt.Value > basePublishedAt.Value)))
+            .DistinctBy(package => package.Id)
             .OrderBy(package => package.PublishedAt ?? package.CreatedAt)
             .ToArray();
-        if (released is null && categoryPackage is null && longLeadPackages.Length == 0) return (false, [], null);
+        if (released is null && categoryPackage is null && additionalPackages.Length == 0) return (false, [], null, historical);
 
-        static string MaterialKey(BomItem item) => $"{item.DrawingNumber.Trim()}|{item.Unit.Trim()}";
-        var merged = new Dictionary<string, BomItem>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in baseItems)
-        {
-            var key = MaterialKey(item);
-            merged[key] = merged.TryGetValue(key, out var existing)
-                ? existing with { Quantity = existing.Quantity + item.Quantity }
-                : item;
-        }
-        foreach (var package in longLeadPackages)
-        {
-            foreach (var item in EffectiveItems(CategorySnapshot(package, kind)))
-            {
-                var releasedItem = item with { Quantity = item.Quantity * Math.Max(1, package.WholeSetMultiplier) };
-                var key = MaterialKey(releasedItem);
-                merged[key] = merged.TryGetValue(key, out var existing)
-                    ? existing with { Quantity = existing.Quantity + releasedItem.Quantity }
-                    : releasedItem;
-            }
-        }
-        return (true, merged.Values.OrderBy(item => item.Sequence).ThenBy(item => item.Id).ToArray(),
+        // Validate every frozen occurrence before grouping, including later split deliveries.
+        var rows = baseItems.Concat(additionalPackages.SelectMany(package =>
+                EffectiveItems(CategorySnapshot(package, kind)).Select(item => item with
+                { Quantity = item.Quantity * Math.Max(1, package.WholeSetMultiplier) })))
+            .OrderBy(item => item.Sequence).ThenBy(item => item.Id).ToArray();
+        return (true, rows,
             new(usePackage ? null : released?.Id, (usePackage ? new[] { categoryPackage!.Id } : [])
-                .Concat(longLeadPackages.Select(package => package.Id)).ToArray()));
+                .Concat(additionalPackages.Select(package => package.Id)).ToArray()), historical);
     }
+
+    private static bool MatchesOutside(ReleasePackage package, ProjectBomHeaderKind kind) =>
+        package.Scope == ReleaseScope.PlannedOutsidePurchase && CategorySnapshot(package, kind).Count != 0;
 
     private static bool PackageMatchesKind(ReleaseScope scope, ProjectBomHeaderKind kind) => kind switch
     {
@@ -474,7 +446,7 @@ public sealed class ProjectBomU9SyncService(
             .Any(version => version.State == BomVersionState.Released
                 && version.Kind is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical)
         || (await repository.ListReleasePackagesAsync(projectId, cancellationToken))
-            .Any(package => package.Scope is ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead
+            .Any(package => package.Scope is ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead or ReleaseScope.PlannedOutsidePurchase
                 && package.State == ReleasePackageState.Published);
 
     private async Task<bool> HasDirectChildrenAsync(Guid projectId, CancellationToken cancellationToken) =>
@@ -484,14 +456,22 @@ public sealed class ProjectBomU9SyncService(
     {
         var material = await materials.FindMaterialAsync(materialId, cancellationToken)
             ?? throw new PdmRuleException($"{label}对应的料品主档不存在。");
-        if (!material.U9SyncConfirmed || string.IsNullOrWhiteSpace(material.U9ItemCode))
+        if (InactiveReason(material) is { } inactive)
+            throw new PdmRuleException($"{label} {material.MaterialCode} 在 {inactive}，请核对料品主档后再同步。");
+        if (material.ApprovalStatus != MaterialApprovalStatus.Approved || !material.U9SyncConfirmed || string.IsNullOrWhiteSpace(material.U9ItemCode))
             throw new PdmRuleException($"{label}尚未同步为U9C正式料品，不能创建BOM。");
         return material;
     }
 
-    private async Task DemandAccessAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
+    private async Task DemandAccessAsync(Guid projectId, ProjectBomHeaderKind kind, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
+        if (kind != ProjectBomHeaderKind.Master)
+        {
+            var category = kind == ProjectBomHeaderKind.Electrical ? "electrical" : "mechanical";
+            foreach (var action in new[] { "view", "update" })
+                await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, $"bom.{category}.row.{action}", cancellationToken);
+        }
     }
 
     private static IEnumerable<BomItem> EffectiveItems(IEnumerable<BomItem> items) =>

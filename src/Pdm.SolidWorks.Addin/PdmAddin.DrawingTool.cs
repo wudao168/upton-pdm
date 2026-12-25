@@ -56,7 +56,7 @@ public sealed partial class PdmAddin
                 return (key, fallback) => MappedSolidWorksProperty(mappings, key, fallback);
             };
             var view = new DrawingToolView(runner);
-            view.ReadRelatedDrawingPaths = RelatedDrawingPathsForSelection;
+            view.ReadRelatedDrawings = RelatedDrawingsForSelection;
             drawingToolView = view;
             pane.ShowDrawingTool(view);
             view.RefreshActiveDocument(application?.IActiveDoc2?.GetPathName());
@@ -70,19 +70,43 @@ public sealed partial class PdmAddin
         finally { openingDrawingTool = false; }
     }
 
-    private string[] RelatedDrawingPathsForSelection(string document)
+    private DrawingToolModel[] RelatedDrawingsForSelection(DrawingToolModel active, DrawingToolModel[] models)
     {
         var tree = currentTree;
-        if (tree == null || !DrawingEngine.SamePath(document, tree.FullPath)) return Array.Empty<string>();
+        if (tree == null || !DrawingEngine.SamePath(active.Path, tree.FullPath)) return Array.Empty<DrawingToolModel>();
 
         // 复用当前设计树已取得的工程图关联，无需在筛选时扫描文件夹或重新打开模型。
-        return EnumerateTree(tree)
+        var nodes = EnumerateTree(tree).ToArray();
+        var byDocument = nodes.Where(node => node.DocumentId.HasValue && node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly)
+            .ToLookup(node => node.DocumentId.Value);
+        var byModelPath = models.Where(model => model.ClassificationRead && Path.IsPathRooted(model.Path))
+            .ToLookup(model => Path.GetFullPath(model.Path), StringComparer.OrdinalIgnoreCase);
+        return nodes
             .Where(node => node.Kind == CadDocumentKind.Drawing &&
-                (node.ReferencedModels.Count > 0 || node.RelatedModelDocumentId.HasValue))
-            .Select(node => node.FullPath)
-            .Where(path => Path.IsPathRooted(path) && DrawingToolProtocol.IsDrawing(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(File.Exists).ToArray();
+                (node.ReferencedModels.Count > 0 || node.RelatedModelDocumentId.HasValue) &&
+                Path.IsPathRooted(node.FullPath) && DrawingToolProtocol.IsDrawing(node.FullPath))
+            .GroupBy(node => Path.GetFullPath(node.FullPath), StringComparer.OrdinalIgnoreCase)
+            .Where(drawings => File.Exists(drawings.Key))
+            .Select(drawings => new DrawingToolModel
+            {
+                Path = drawings.Key,
+                ReferencedClassifications = drawings.SelectMany(drawing =>
+                    drawing.ReferencedModels.Count > 0 ? drawing.ReferencedModels :
+                    drawing.RelatedModelDocumentId is Guid id ? byDocument[id] : Enumerable.Empty<CadTreeNode>())
+                    .Where(reference => reference.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly)
+                    .SelectMany(ReferenceClassifications).Distinct().ToArray()
+            }).ToArray();
+
+        DrawingPartClassification[] ReferenceClassifications(CadTreeNode reference)
+        {
+            if (reference.Status == CadReferenceStatus.Virtual) return new[] { DrawingPartClassification.Virtual };
+            if (!Path.IsPathRooted(reference.FullPath) || string.IsNullOrWhiteSpace(reference.Configuration))
+                return Array.Empty<DrawingPartClassification>();
+            var categories = byModelPath[Path.GetFullPath(reference.FullPath)]
+                .Where(model => string.Equals(model.Configuration, reference.Configuration, StringComparison.OrdinalIgnoreCase))
+                .Select(model => model.Classification).Distinct().Take(2).ToArray();
+            return categories.Length == 1 ? categories : Array.Empty<DrawingPartClassification>();
+        }
     }
 
     private void OpenDrawingFromTool(string path, bool readOnlyPreview)

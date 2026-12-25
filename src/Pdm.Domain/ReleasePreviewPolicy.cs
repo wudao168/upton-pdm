@@ -18,7 +18,7 @@ public static class ReleasePreviewPolicy
     public static bool ConflictsWithFailedRetry(ReleasePackage package, ReleaseScope scope, ReleasePackageState state,
         Guid? rootDocumentId, DateTimeOffset? publishedAt)
     {
-        if (package.CreatesManufacturingBaseline && (scope is ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement
+        if (package.Scope == ReleaseScope.LegacyCombined && package.CreatesManufacturingBaseline && (scope is ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement
             or ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement))
             return state is ReleasePackageState.ProcessReview or ReleasePackageState.Approval or ReleasePackageState.Publishing
                 || state == ReleasePackageState.Published && publishedAt > package.ApprovalTasks.Max(task => task.DecidedAt);
@@ -27,7 +27,7 @@ public static class ReleasePreviewPolicy
         if (state == ReleasePackageState.Published && formalDrawingScope)
             return package.Scope is ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardWithDrawing
                 || publishedAt > package.ApprovalTasks.Max(task => task.DecidedAt);
-        return (formalDrawingScope || !DeliversFrozenDrawings(package) && scope == ReleaseScope.NonStandardLongLead)
+        return formalDrawingScope && !DeliversFrozenDrawings(package)
             && state is ReleasePackageState.ProcessReview or ReleasePackageState.Approval or ReleasePackageState.Publishing;
     }
 

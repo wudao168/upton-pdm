@@ -41,6 +41,14 @@ public sealed class FunctionPermissionMiddleware(RequestDelegate next)
                 await next(context);
                 return;
             }
+            // 仅在现有发布包的实际类别为计划外购买时，使用独立操作授权。业务层复核项目范围和本人身份。
+            if (permission.Code is "release.submit" or "release.withdraw" or "release.delete"
+                && Guid.TryParse(context.Request.RouteValues["releasePackageId"]?.ToString(), out var id)
+                && (await repository.FindReleasePackageAsync(id, context.RequestAborted))?.Scope == ReleaseScope.PlannedOutsidePurchase)
+            {
+                await next(context);
+                return;
+            }
             // 电气专用授权仅复用发布列表及五个草稿流程入口，其他通用发布接口仍要求原权限。
             if (ElectricalReleasePermissions.ForOperation(permission.Code) is { } electrical
                 && (electrical != ElectricalReleasePermissions.View

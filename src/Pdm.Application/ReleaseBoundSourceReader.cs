@@ -13,8 +13,8 @@ public static class ReleaseBoundSourceReader
     public static string DrawingModel(ReleasePackage package, DocumentVersion version, IEnumerable<Guid> modelIds, string fallback)
     {
         var models = modelIds.ToHashSet();
-        var names = ProductionDrawingQuantities.FrozenItems(package)
-            .Where(item => item.SourceDocumentId.HasValue && models.Contains(item.SourceDocumentId.Value))
+        var names = MaterialCopyDelivery.ForModel(package, ProductionDrawingQuantities.FrozenItems(package)
+            .Where(item => item.SourceDocumentId.HasValue && models.Contains(item.SourceDocumentId.Value)))
             .Select(item => item.Specification?.Trim()).Where(item => !string.IsNullOrWhiteSpace(item)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var model = names.Length == 1 ? names[0] : version.PropertySnapshot
             .FirstOrDefault(item => item.Key.Split('/').Last().Equals("型号", StringComparison.OrdinalIgnoreCase)).Value;

@@ -122,14 +122,28 @@ public sealed partial class PdmAddin
                     var previewKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     var previewFailures = new List<string>();
                     var properties = new Dictionary<CadTreeNode, IReadOnlyDictionary<string, string>>();
+                    var cards = DiscoverNativePropertyCards();
+                    using var reads = new BatchPropertyReadContext(this, "标准结构存档");
+                    var snapshots = new Dictionary<(IModelDoc2 Document, string Configuration), IReadOnlyDictionary<string, string>>();
                     foreach (var node in nodes)
                     {
                         ct.ThrowIfCancellationRequested();
                         progress.ReportFile(properties.Count, nodes.Length, node.FileName, "保存原生副本、完整嵌入结构及只读预览");
                         models.TryGetValue(node, out var document);
-                        properties[node] = node.Role == CadReferenceRole.ExternalFileDependency ? new Dictionary<string, string>()
-                            : document == null ? node.EmbeddedProperties
-                            : ReadModelProperties(document, node.Configuration, false, node.Kind != CadDocumentKind.Drawing, true);
+                        if (node.Role == CadReferenceRole.ExternalFileDependency || document == null)
+                            properties[node] = node.EmbeddedProperties ?? new Dictionary<string, string>();
+                        else
+                        {
+                            var key = (document, node.Configuration);
+                            if (!snapshots.TryGetValue(key, out var snapshot))
+                            {
+                                var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                                ReadArchivePropertyScopes(document, node, SavedPropertyConfigurations(node), values);
+                                RecordArchiveCardScopes(node, values, ResolveActiveNativePropertyCard(node, cards, document, reads.LoadTemplate));
+                                snapshots[key] = snapshot = values;
+                            }
+                            properties[node] = snapshot;
+                        }
                         if (!embedded.Contains(node) && !nativeKeys.ContainsKey(node.FullPath))
                         {
                             var key = Guid.NewGuid().ToString("N");
@@ -161,10 +175,7 @@ public sealed partial class PdmAddin
                     string Value(CadTreeNode node, string field, string fallback)
                     {
                         var propertyName = MappedSolidWorksProperty(mappings, field, fallback);
-                        var snapshot = properties[node];
-                        var configured = snapshot.FirstOrDefault(p => p.Key.StartsWith("配置:", StringComparison.OrdinalIgnoreCase)
-                            && p.Key.EndsWith("/" + propertyName, StringComparison.OrdinalIgnoreCase)).Value;
-                        return string.IsNullOrWhiteSpace(configured) ? ReadSnapshotProperty(snapshot, propertyName) : configured.Trim();
+                        return CadPropertyCardSnapshot.Read(properties[node], node.Configuration, propertyName) ?? string.Empty;
                     }
                     string Number(CadTreeNode node) => string.IsNullOrWhiteSpace(Value(node, "drawingNumber", "物料编码"))
                         ? (string.IsNullOrWhiteSpace(node.DrawingNumber) ? Path.GetFileNameWithoutExtension(node.FileName) : node.DrawingNumber)
@@ -179,33 +190,10 @@ public sealed partial class PdmAddin
                         PreviewFileKey = previewKeys[node.FullPath + "|" + node.Configuration],
                         Children = node.Children.Where(c => c.Role != CadReferenceRole.ExternalFileDependency).Select(Map).ToList()
                     };
-                    var bom = new List<StandardStructureBomDto>();
-                    void Bom(CadTreeNode node, decimal parentQuantity, bool isRoot)
-                    {
-                        if (node.Kind == CadDocumentKind.Drawing || node.Kind == CadDocumentKind.Pdf
-                            || node.Status == CadReferenceStatus.Suppressed || node.IsSuppressed) return;
-                        var quantity = parentQuantity * (isRoot ? 1 : Math.Max(1, node.Quantity));
-                        var kind = Value(node, "kind", "物料分类");
-                        var standard = kind == "标准件" || kind.Equals("Standard", StringComparison.OrdinalIgnoreCase) || kind == "外购件";
-                        var nonStandard = kind == "非标件" || kind.Equals("NonStandard", StringComparison.OrdinalIgnoreCase) || kind == "自制件";
-                        var children = node.Children.Where(c => c.Role != CadReferenceRole.ExternalFileDependency && c.Kind != CadDocumentKind.Drawing).ToArray();
-                        if ((standard || nonStandard) && (!isRoot || children.Length == 0))
-                        {
-                            bom.Add(new StandardStructureBomDto { Id = node.NodeId.ToString("N"), Kind = standard ? "Standard" : "NonStandard",
-                                DrawingNumber = Number(node), Name = Name(node), Quantity = quantity,
-                                Unit = string.IsNullOrWhiteSpace(Value(node, "unit", "单位")) ? "个" : Value(node, "unit", "单位"),
-                                Revision = string.IsNullOrWhiteSpace(node.Revision) ? "W1" : node.Revision,
-                                Material = Value(node, "material", "材质"), Specification = Value(node, "specification", "型号"),
-                                Brand = Value(node, "brand", "品牌"), SurfaceTreatment = Value(node, "surfaceTreatment", "表面处理"),
-                                HeatTreatment = Value(node, "heatTreatment", "热处理"), Remark = Value(node, "remark", "备注信息") });
-                            if (standard && !isRoot) return;
-                        }
-                        else if (children.Length == 0 && kind != "虚拟件" && kind != "部件图")
-                            throw new InvalidOperationException("请先将明细图档的物料分类填写为标准件或非标件；本次尚未上传：" + node.FileName);
-                        foreach (var child in children) Bom(child, quantity, false);
-                    }
                     ArchiveSession.Current?.SetPhase(3, "正在校验标准结构的物料明细及文件一致性…");
-                    if (root.Kind != CadDocumentKind.Drawing) Bom(root, 1, true);
+                    var bom = StandardStructureBomRows(root, Value, Number, Name,
+                        node => properties[node].TryGetValue(CustomPropertiesReadMarker, out var read) && read == "0");
+                    var pending = bom.Count(row => row.Kind == "Unclassified");
                     ct.ThrowIfCancellationRequested();
                     if (ArchiveSession.Current != null)
                     {
@@ -225,6 +213,7 @@ public sealed partial class PdmAddin
                             (embedded.Contains(node) ? "随父装配 " : "随标准结构 ") + standardVersion);
                     progress.Complete("标准结构存档完成：" + saved.Code + "-" + standardVersion
                         + "\r\n原生文件、嵌入层级和BOM已保存到独立标准化目录，可在标准结构页面查看。"
+                        + (pending == 0 ? "" : "\r\n有 " + pending + " 项待核对，请检查物料分类、属性和材料明细表排除状态后重新存档。")
                         + (previewFailures.Count == 0 ? "" : "\r\n以下图档的预览未生成，原生文件已存档，无需重复上传："
                             + string.Join("、", previewFailures.Distinct().Take(8)) + "。可下载原生文件查看。"), false);
                 }
@@ -310,6 +299,46 @@ public sealed partial class PdmAddin
             }
             document.Visible = wasVisible;
         }
+    }
+
+    // Keep the complete native tree for opening and preview. Only the purchasing projection stops at an assembly.
+    internal static List<StandardStructureBomDto> StandardStructureBomRows(CadTreeNode root,
+        Func<CadTreeNode, string, string, string> value, Func<CadTreeNode, string> number,
+        Func<CadTreeNode, string> name, Func<CadTreeNode, bool> propertiesPending)
+    {
+        var rows = new List<StandardStructureBomDto>();
+        void Visit(CadTreeNode node, decimal parentQuantity)
+        {
+            if (node.Kind is not (CadDocumentKind.Assembly or CadDocumentKind.Part)
+                || node.Role == CadReferenceRole.ExternalFileDependency
+                || node.Status == CadReferenceStatus.Suppressed || node.IsSuppressed || node.IsExcludedFromBom) return;
+            var quantity = parentQuantity * (node == root ? 1 : Math.Max(1, node.Quantity));
+            var classification = MechanicalBomClassification.Normalize(value(node, "kind", "物料分类"),
+                node.Status == CadReferenceStatus.Virtual);
+            if (classification == "虚拟件") return;
+            var pending = node.BomExclusionPending || node.Status == CadReferenceStatus.Missing || propertiesPending(node);
+            if (pending) classification = null;
+            if (!MechanicalBomClassification.StopAt(classification))
+            {
+                if (node.Kind == CadDocumentKind.Assembly)
+                    foreach (var child in node.Children) Visit(child, quantity);
+                return;
+            }
+            var unit = value(node, "unit", "单位");
+            rows.Add(new StandardStructureBomDto
+            {
+                Id = node.NodeId.ToString("N"),
+                Kind = classification == "标准件" ? "Standard" : classification == "非标件" ? "NonStandard" : "Unclassified",
+                DrawingNumber = number(node), Name = name(node), Quantity = quantity,
+                Unit = string.IsNullOrWhiteSpace(unit) ? "个" : unit,
+                Revision = string.IsNullOrWhiteSpace(node.Revision) ? "W1" : node.Revision,
+                Material = value(node, "material", "材质"), Specification = value(node, "specification", "型号"),
+                Brand = value(node, "brand", "品牌"), SurfaceTreatment = value(node, "surfaceTreatment", "表面处理"),
+                HeatTreatment = value(node, "heatTreatment", "热处理"), Remark = value(node, "remark", "备注信息")
+            });
+        }
+        Visit(root, 1);
+        return rows;
     }
 
     private static IEnumerable<CadTreeNode> StandardStructureNodes(CadTreeNode root)

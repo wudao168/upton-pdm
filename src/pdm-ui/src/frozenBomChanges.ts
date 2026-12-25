@@ -1,5 +1,6 @@
 import type { BomItem, ReleasePackageSummary } from './types'
 import { releaseMaterialKey } from './releaseEarlyCredits'
+import { copyDescription, copyKey, isMaterialCopy, sameBomInstance } from './materialCopy'
 
 export const releaseQuantity = (value: number) => Number(value.toFixed(8))
 export const releaseInstanceIds = (item: BomItem): string[] => item.summaryItemIds?.length
@@ -22,6 +23,7 @@ export function changedRows(current: BomItem[], previous: BomItem[], multiplier 
   const remaining = new Set(previous)
   const matches = new Map<BomItem, BomItem>()
   const sameContext = (item: BomItem, old: BomItem) => (item.engineeringKitReferenceId ?? '') === (old.engineeringKitReferenceId ?? '')
+    && (!(isMaterialCopy(item) || isMaterialCopy(old)) || sameBomInstance(item, old))
   // Reserve stable identities first, so repeated material codes cannot consume another instance's baseline.
   for (const item of current) {
     const match = [...remaining].find(old => Boolean(item.id) && old.id === item.id)
@@ -35,7 +37,7 @@ export function changedRows(current: BomItem[], previous: BomItem[], multiplier 
   for (const item of current.filter(row => !matches.has(row) && row.summaryItemIds?.length)) {
     const candidates = [...remaining].filter(old => sameContext(item, old) && Boolean(item.sourceDocumentId) && old.sourceDocumentId === item.sourceDocumentId
       && old.sourceConfiguration === item.sourceConfiguration && old.unit === item.unit)
-    if (candidates.length === 1 && current.filter(row => !matches.has(row) && row.sourceDocumentId === item.sourceDocumentId
+    if (candidates.length === 1 && current.filter(row => !matches.has(row) && sameContext(item, row) && row.sourceDocumentId === item.sourceDocumentId
       && row.sourceConfiguration === item.sourceConfiguration && row.unit === item.unit).length === 1) {
       matches.set(item, candidates[0]!); remaining.delete(candidates[0]!)
     }
@@ -56,7 +58,7 @@ export function changedRows(current: BomItem[], previous: BomItem[], multiplier 
   const rows: Array<{ item: BomItem; previousItem?: BomItem; change: string; details: string[] }> = []
   for (const item of current) {
     const old = matches.get(item)
-    if (!old) { rows.push({ item, change: '新增', details: ['上一发布版不存在此项'] }); continue }
+    if (!old) { rows.push({ item, change: '新增', details: [isMaterialCopy(item) ? copyDescription(item) : '上一发布版不存在此项'] }); continue }
     const value = (row: BomItem, key: keyof BomItem, factor: number) => key === 'quantity' ? String(releaseQuantity(Number(row.quantity) * factor)) : fieldValue(row, key)
     const details = comparedFields.filter(field => value(old, field.key, previousMultiplier) !== value(item, field.key, multiplier)
       && !(field.key === 'revision' && isFormalRevisionPromotion(fieldValue(old, field.key), fieldValue(item, field.key))))
@@ -72,6 +74,7 @@ export const frozenMaterialKey = (item: BomItem) => {
   return materialCode ? `material:${releaseMaterialKey(item).toLocaleLowerCase()}` : `item:${item.id?.toLocaleLowerCase() ?? ''}`
 }
 export const frozenSummaryKey = (item: BomItem) => {
+  if (isMaterialCopy(item)) return copyKey(item)
   if (item.drawingNumber?.trim() || !item.sourceDocumentId) return frozenMaterialKey(item)
   return ['document', item.sourceDocumentId, item.sourceConfiguration, item.kind, item.unit,
     item.name, item.specification, item.brand, item.material, item.surfaceTreatment,

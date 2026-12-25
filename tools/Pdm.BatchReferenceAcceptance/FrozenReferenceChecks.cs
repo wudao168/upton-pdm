@@ -14,12 +14,15 @@ internal static partial class Program
     private static void TestRootRevisionDisplay()
     {
         var capture = Type("PdmApiClient").GetMethod("CaptureArchiveSnapshot", Members);
+        // Outside managed workspaces, a binding is a per-project import receipt, not a local working head.
+        System.IO.Directory.CreateDirectory(System.IO.Path.Combine(directory, "workspace"));
         foreach (var mode in new[] { "A*", "W2*", "A-W1*", "bound-modified", "opened-modified", "wrong-binding", "unknown" })
         {
             var root = Node("REVISION-" + mode + ".SLDPRT", Guid.NewGuid());
             var path = (string)Get(root, "FullPath");
             // Windows filenames cannot contain the UI's modification star.
-            path = path.Replace("*", "-star"); Set(root, "FullPath", path); Set(root, "FileName", System.IO.Path.GetFileName(path));
+            path = System.IO.Path.Combine(directory, "workspace", System.IO.Path.GetFileName(path.Replace("*", "-star")));
+            Set(root, "FullPath", path); Set(root, "FileName", System.IO.Path.GetFileName(path));
             System.IO.File.WriteAllText(path, "saved model bytes");
             Set(root, "Revision", mode.EndsWith("*") ? mode : "本地修改");
             var id = (Guid)Get(root, "DocumentId"); var version = Guid.NewGuid();

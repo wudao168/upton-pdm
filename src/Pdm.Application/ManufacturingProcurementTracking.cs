@@ -20,7 +20,9 @@ public static class ManufacturingProcurementTracking
                 state.Movements.Where(m => m.LotId == lot.Id).OrderBy(m => m.OccurredAt).ToArray());
         }).ToArray();
         var active = batches.Where(b => b.Quantity > 0).ToArray();
-        var assigned = Math.Max(0, demand - ProductionTrackingRules.Unassigned(state, line));
+        var assigned = ProductionTrackingRules.Assigned(state, line.Id);
+        var pending = state.Lots.Any(lot => lot.LineId == line.Id && lot.Frozen)
+            || line.ReleaseDemandLimit.HasValue && assigned > demand;
         var qualified = Math.Min(demand, active.Sum(b => b.QualifiedQuantity));
         var issued = Math.Min(demand, active.Sum(b => b.IssuedQuantity));
         var submitted = Math.Min(demand, active.Sum(b => b.SubmittedQuantity));
@@ -31,7 +33,7 @@ public static class ManufacturingProcurementTracking
         var movements = state.Lots.Where(lot => lot.LineId == line.Id)
             .SelectMany(lot => ProductionFlowRules.ActiveMovements(state, lot.Id)).ToArray();
         var statuses = active.Select(b => b.Status).Distinct().ToArray();
-        var status = demand <= 0 ? "已取消／转版" : state.ReceivedAt is null ? "待生产接收" : assigned <= 0 ? "待分配"
+        var status = pending ? "变更待处理" : demand <= 0 ? "已取消／转版" : state.ReceivedAt is null ? "待生产接收" : assigned <= 0 ? "待分配"
             : active.Any(b => b.Status is "变更待处理" or "已暂停" or "部分暂停" or "返工中") ? string.Join("、", statuses)
             : issued >= demand ? "已领用" : qualified >= demand ? "合格齐套待领用"
             : ProductionTrackingRules.Unassigned(state, line) > 0 && movements.Any(m => m.Kind is "Scrap" or "StageScrap" or "TaskCancelled") ? "数量不足，待补齐"
@@ -50,7 +52,8 @@ public static class ManufacturingProcurementTracking
         {
             Manufacturing = tracking, ImpactStage = item?.ImpactStage,
             AssemblyStartDate = assembly, CommissioningStartDate = commissioning,
-            IsFullyReceived = demand > 0 && qualified >= demand,
+            IsFullyReceived = !pending && demand > 0 && qualified >= demand,
+            IsDemandCanceled = !pending && demand <= 0,
             HasDeliveryDelay = qualified < demand && line.RequiredOn.HasValue
                 && remaining.Any(b => b.PromisedOn.HasValue && b.PromisedOn > line.RequiredOn)
         };

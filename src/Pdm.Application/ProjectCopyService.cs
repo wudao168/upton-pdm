@@ -5,13 +5,14 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-public sealed class ProjectCopyService(
+public sealed partial class ProjectCopyService(
     IPdmRepository repository,
     IFileStorage documentStorage,
     IProjectFileRepository projectFiles,
     IProjectFileStorage projectFileStorage,
     IValidationPlanRepository validationPlans,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    MaterialRelationService? materialRelations = null)
 {
     private static readonly BomKind[] CopiedBomKinds =
         [BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified, BomKind.Virtual, BomKind.Electrical];
@@ -27,7 +28,8 @@ public sealed class ProjectCopyService(
         CancellationToken cancellationToken) =>
         (await PrepareAsync(sourceProjectId, targetProjectId, options, actor, role, cancellationToken)).Preview;
 
-    private async Task<(ProjectCopyPreview Preview, Project Source, Project Target, BomItem[] SourceBom)> PrepareAsync(
+    private async Task<(ProjectCopyPreview Preview, Project Source, Project Target, BomItem[] SourceBom, CopyDocuments Documents,
+        MaterialRelationService.CopyPlan? Relations)> PrepareAsync(
         Guid sourceProjectId,
         Guid targetProjectId,
         ProjectCopyOptions options,
@@ -68,44 +70,22 @@ public sealed class ProjectCopyService(
             if (selectedFolderIds.Contains(folder.Id)) selectedSourceFiles.AddRange(current);
         }
 
-        var sourceDocuments = await repository.ListDocumentsAsync(source.Id, cancellationToken);
-        var sourceVersions = await repository.ListProjectDocumentVersionsAsync(source.Id, cancellationToken);
-        var latestVersions = sourceVersions
-            .GroupBy(version => version.DocumentId)
-            .ToDictionary(group => group.Key, group => group.OrderByDescending(version => version.CreatedAt).First());
-        var selectedDocuments = sourceDocuments
-            .Where(document => document.Kind == DocumentKind.Drawing ? options.CopyDrawings : options.CopyModels)
-            .ToArray();
-        var missingLatest = selectedDocuments.Count(document => !latestVersions.ContainsKey(document.Id));
-        var copyableDocuments = selectedDocuments.Where(document => latestVersions.ContainsKey(document.Id)).ToArray();
-        BomItem[] sourceBom = [];
-        ProjectCopyPlannedOutsideRow[] plannedOutsideRows = [];
-        if (options.CopyBom)
-        {
-            var bomReads = ReadBomKindsAsync(source.Id, cancellationToken);
-            var historyRead = ReadPlannedOutsideHistoryAsync(source.Id, cancellationToken);
-            await Task.WhenAll(bomReads, historyRead);
-            sourceBom = (await bomReads).SelectMany(items => items).Where(item => item.DeletedAt is null).ToArray();
-            var evidenceById = PlannedOutsideReleaseProjection.Build(await historyRead, sourceBom)
-                .ToDictionary(item => item.BomItemId);
-            plannedOutsideRows = sourceBom.Where(item => evidenceById.ContainsKey(item.Id)).Select(item =>
-            {
-                var evidence = evidenceById[item.Id];
-                return new ProjectCopyPlannedOutsideRow(item.Id, item.Kind, item.Sequence, item.DrawingNumber,
-                    item.Name, item.Specification, item.SourceConfiguration, item.Unit, item.Quantity,
-                    evidence.DesignQuantity, evidence.Releases.OrderByDescending(release => release.PublishedAt)
-                        .ThenBy(release => release.ReleasePackageId).ToArray());
-            }).ToArray();
-        }
-        var sourcePlan = options.CopyValidationItems ? await validationPlans.FindPlanAsync(source.Id, cancellationToken) : null;
-
         var blocking = new List<string>();
         var warnings = new List<string>();
+        var design = await ReadCopyDesignAsync(source.Id, target.Id, options, actor, blocking, warnings, cancellationToken);
+        var documents = await ReadCopyDocumentsAsync(source.Id, options, design, blocking, cancellationToken);
+        var latestVersions = documents.Versions;
+        var selectedDocuments = documents.Selected;
+        var missingLatest = selectedDocuments.Count(document => !latestVersions.ContainsKey(document.Id));
+        var copyableDocuments = selectedDocuments.Where(document => latestVersions.ContainsKey(document.Id)).ToArray();
+        var sourcePlan = options.CopyValidationItems ? await validationPlans.FindPlanAsync(source.Id, cancellationToken) : null;
+        var sourceBom = design.Items;
+        var plannedOutsideRows = design.PlannedOutside;
         if (!options.CopyModels && !options.CopyDrawings && !options.CopyBom && !options.CopyValidationItems && selectedFolderIds.Count == 0)
             blocking.Add("请至少选择一项要复制的内容。");
         if (missingLatest > 0) blocking.Add($"源项目有{missingLatest}个所选图档尚无存档版本，不能复制。");
         if (copyableDocuments.Any(document => latestVersions[document.Id].ReferenceSnapshot.HasBlockingIssue))
-            blocking.Add("源项目最新图档版本存在缺失引用，不能复制。");
+            blocking.Add("所选图档版本存在缺失引用，不能复制。");
         var copiedIds = copyableDocuments.Select(document => document.Id).ToHashSet();
         var externalReferenceCount = copyableDocuments
             .SelectMany(document => Enumerate(latestVersions[document.Id].ReferenceSnapshot))
@@ -140,6 +120,20 @@ public sealed class ProjectCopyService(
 
         if (options.CopyModels && copyableDocuments.All(document => document.Kind == DocumentKind.Drawing)) warnings.Add("源项目没有可复制的3D图档。");
         if (options.CopyDrawings && copyableDocuments.All(document => document.Kind != DocumentKind.Drawing)) warnings.Add("源项目没有可复制的2D图档。");
+        MaterialRelationService.CopyPlan? relationPlan = null;
+        if (options.CopyBom && sourceBom.Any(MaterialRelationService.IsConfiguredRow))
+        {
+            if (materialRelations is null) blocking.Add("无法核实关联物料，请联系管理员检查关联配置服务。");
+            else
+            {
+                try
+                {
+                    relationPlan = await materialRelations.PrepareCopyAsync(sourceBom, cancellationToken);
+                    warnings.Add("关联配件随所选版本一并复制，目标项目须重新核对选配后才能发布。");
+                }
+                catch (PdmRuleException error) { blocking.Add(error.Message); }
+            }
+        }
         var copyableBomCount = sourceBom.Length - plannedOutsideRows.Count(row => row.DesignQuantity == 0);
         if (options.CopyBom && copyableBomCount == 0) warnings.Add("源项目没有可复制的设计BOM数据。");
         if (options.CopyValidationItems && (sourcePlan is null || sourcePlan.Items.Count == 0)) warnings.Add("源项目没有可复制的验证检查项目。");
@@ -157,6 +151,9 @@ public sealed class ProjectCopyService(
             blocking.Distinct().ToArray(),
             warnings)
         {
+            DesignSources = design.Sources,
+            RequiresDesignConfirmation = design.RequiresConfirmation,
+            DesignReviewToken = design.Token,
             PlannedOutsideRows = plannedOutsideRows,
             PlannedOutsideReviewToken = plannedOutsideRows.Any(row => row.RequiresReview)
                 ? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
@@ -167,7 +164,7 @@ public sealed class ProjectCopyService(
                 })))
                 : null
         };
-        return (preview, source, target, sourceBom);
+        return (preview, source, target, sourceBom, documents, relationPlan);
     }
 
     public async Task<ProjectCopyResult> ExecuteAsync(
@@ -178,11 +175,17 @@ public sealed class ProjectCopyService(
         UserRole role,
         CancellationToken cancellationToken)
     {
-        var (preview, source, target, sourceBom) = await PrepareAsync(sourceProjectId, targetProjectId, options, actor, role, cancellationToken);
+        var (preview, source, target, sourceBom, documents, relationPlan) = await PrepareAsync(sourceProjectId, targetProjectId, options, actor, role, cancellationToken);
         if (!preview.CanExecute) throw new PdmConflictException(string.Join("；", preview.BlockingReasons));
         if (options.CopyModels || options.CopyDrawings) await RequirePermissionAsync(actor, role, PermissionCodes.DocumentEdit, cancellationToken);
         if (options.CopyValidationItems) await ProjectPermissionPolicy.RequireAsync(repository, targetProjectId, actor, role, PermissionCodes.ValidationPlanEdit, cancellationToken);
+        if ((preview.RequiresDesignConfirmation || options.DesignReviewToken is not null)
+            && !string.Equals(preview.DesignReviewToken, options.DesignReviewToken, StringComparison.Ordinal))
+            throw new PdmConflictException("请重新预检并确认复制依据。未定版的分类须明确确认采用最新正式版本。");
         var designQuantities = ResolveDesignQuantities(preview, options);
+        if (relationPlan is not null && sourceBom.Any(row => MaterialRelationService.IsConfiguredRow(row)
+            && designQuantities.TryGetValue(row.Id, out var amount) && amount != row.Quantity))
+            throw new PdmConflictException("计划外数量调整涉及已选配主料或配件，请先在源项目核对设计数量并重新定版。");
         if (options.CopyBom)
         {
             var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, targetProjectId, actor, cancellationToken);
@@ -198,11 +201,8 @@ public sealed class ProjectCopyService(
 
         var sourceFolders = await repository.ListProjectFoldersAsync(source.Id, actor, role, cancellationToken);
         var targetFolders = (await repository.ListProjectFoldersAsync(target.Id, actor, role, cancellationToken)).ToList();
-        var sourceDocuments = await repository.ListDocumentsAsync(source.Id, cancellationToken);
-        var sourceRelations = (await repository.ListDocumentRelationsAsync(source.Id, cancellationToken)).ToLookup(relation => relation.DrawingDocumentId);
-        var latestVersions = (await repository.ListProjectDocumentVersionsAsync(source.Id, cancellationToken))
-            .GroupBy(version => version.DocumentId)
-            .ToDictionary(group => group.Key, group => group.OrderByDescending(version => version.CreatedAt).First());
+        var sourceRelations = documents.Relations.ToLookup(relation => relation.DrawingDocumentId);
+        var latestVersions = documents.Versions;
         var nativeIndexes = await repository.ListNativeReferenceIndexesAsync(source.Id, cancellationToken);
         StoredFile NativeFile(PdmDocument document, DocumentVersion version)
         {
@@ -210,8 +210,7 @@ public sealed class ProjectCopyService(
             return new(independent?.RelativePath ?? version.StorageRelativePath, independent?.Length ?? version.FileLength,
                 independent?.Sha256 ?? version.Sha256, version.CreatedAt);
         }
-        var selectedDocuments = sourceDocuments
-            .Where(document => document.Kind == DocumentKind.Drawing ? options.CopyDrawings : options.CopyModels)
+        var selectedDocuments = documents.Selected
             .OrderBy(document => document.Kind == DocumentKind.Drawing ? 1 : 0)
             .ThenBy(document => document.FileName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -247,9 +246,7 @@ public sealed class ProjectCopyService(
             documentMap[sourceDocument.Id] = registered.Id;
         }
 
-        var sourceProjectRoot = await repository.GetLatestReferenceSnapshotAsync(source.Id, cancellationToken);
-        var sourceRootIds = sourceProjectRoot is null ? new HashSet<Guid>()
-            : ProjectReferenceForest.Roots(sourceProjectRoot).Where(node => node.DocumentId.HasValue).Select(node => node.DocumentId!.Value).ToHashSet();
+        var sourceRootIds = documents.Roots;
         long documentBytes = 0;
         foreach (var sourceDocument in selectedDocuments)
         {
@@ -272,7 +269,7 @@ public sealed class ProjectCopyService(
                 Guid.NewGuid(), target.Id, targetDocumentId, timeProvider.GetUtcNow(), actor, remappedRoot, HashReference(remappedRoot));
             await repository.CheckInVersionAsync(targetDocumentId, actor, checkoutSessionId, new DocumentVersionCommit(
                 copiedFile,
-                $"从项目{source.Code}复制最新版本{sourceVersion.Revision.Display}",
+                $"从项目{source.Code}复制受控版本{sourceVersion.Revision.Display}",
                 sourceVersion.PropertySnapshot,
                 targetSnapshot,
                 [],
@@ -288,8 +285,12 @@ public sealed class ProjectCopyService(
         }
 
         var copiedBomCount = 0;
+        var newBomIds = sourceBom.Where(item => !designQuantities.TryGetValue(item.Id, out var qty) || qty > 0)
+            .Select(item => item.Id).Concat(sourceBom.Where(item => item.EngineeringKitReferenceId.HasValue)
+                .Select(item => item.EngineeringKitReferenceId!.Value)).Distinct().ToDictionary(id => id, _ => Guid.NewGuid());
         if (options.CopyBom)
         {
+            var copiedRows = new List<BomItem>();
             foreach (var group in sourceBom.ToLookup(item => item.Kind))
             {
                 var copied = new List<BomItem>();
@@ -301,7 +302,7 @@ public sealed class ProjectCopyService(
                         if (designQuantity == 0) continue;
                         quantity = designQuantity;
                     }
-                    var id = Guid.NewGuid();
+                    var id = newBomIds[item.Id];
                     var copiedDocumentId = item.SourceDocumentId is Guid sourceDocumentId
                         && documentMap.TryGetValue(sourceDocumentId, out var targetDocumentId)
                         ? targetDocumentId : (Guid?)null;
@@ -309,6 +310,14 @@ public sealed class ProjectCopyService(
                     {
                         Id = id,
                         ReleaseTrackingId = id,
+                        EngineeringKitReferenceId = item.EngineeringKitReferenceId is Guid kit ? newBomIds[kit] : null,
+                        RelationMainBomItemId = item.RelationMainBomItemId is Guid parentId && newBomIds.TryGetValue(parentId, out var newParentId)
+                            ? newParentId : null,
+                        SourceQuantityState = null,
+                        LongLeadSourceQuantity = null,
+                        MaintainedItem = null,
+                        SummaryItemIds = null,
+                        SummaryFingerprint = null,
                         ProjectId = target.Id,
                         Quantity = quantity,
                         Revision = copiedDocumentId.HasValue ? "W1" : item.Revision,
@@ -329,9 +338,12 @@ public sealed class ProjectCopyService(
                         DeleteReason = null
                     });
                 }
-                if (copied.Count > 0) await repository.ReplaceBomAsync(target.Id, group.Key, copied, cancellationToken);
+                if (relationPlan is not null) copiedRows.AddRange(copied);
+                else if (copied.Count > 0) await repository.ReplaceBomAsync(target.Id, group.Key, copied, cancellationToken);
                 copiedBomCount += copied.Count;
             }
+            if (relationPlan is not null)
+                await materialRelations!.CommitCopyAsync(target.Id, actor, copiedRows, newBomIds, relationPlan, cancellationToken);
         }
 
         var copiedValidationCount = 0;
@@ -359,19 +371,13 @@ public sealed class ProjectCopyService(
         var copiedProjectFiles = await CopySelectedProjectFilesAsync(source, target, options.FolderIds, sourceFolders, targetFolders, actor, role, cancellationToken);
         await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
             "project.content.copy", nameof(Project), target.Id.ToString(),
-            $"从{source.Code}复制到{target.Code}：图档{documentMap.Count}，BOM{copiedBomCount}，验证检查项{copiedValidationCount}，项目文件{copiedProjectFiles.Count}"), cancellationToken);
+            $"从{source.Code}复制到{target.Code}：图档{documentMap.Count}，BOM{copiedBomCount}，验证检查项{copiedValidationCount}，项目文件{copiedProjectFiles.Count}。{string.Join("、", preview.DesignSources)}"), cancellationToken);
         return new(source.Id, target.Id, documentMap.Count, copiedBomCount, copiedValidationCount, copiedProjectFiles.Count,
             documentBytes + copiedProjectFiles.Sum(item => item.CurrentVersion?.FileLength ?? 0));
     }
 
     private Task<IReadOnlyList<BomItem>[]> ReadBomKindsAsync(Guid projectId, CancellationToken cancellationToken) =>
         Task.WhenAll(CopiedBomKinds.Select(kind => repository.GetBomItemsForUpdateAsync(projectId, kind, cancellationToken)));
-
-    private async Task<IReadOnlyList<ReleasePackage>> ReadPlannedOutsideHistoryAsync(Guid projectId, CancellationToken cancellationToken) =>
-        (await repository.ListPublishedSupplementChangesAsync([projectId], cancellationToken))
-            .Any(PlannedOutsideReleaseProjection.IsPlannedOutside)
-            ? await repository.ListReleasePackagesAsync(projectId, cancellationToken)
-            : [];
 
     private static IReadOnlyDictionary<Guid, decimal> ResolveDesignQuantities(ProjectCopyPreview preview, ProjectCopyOptions options)
     {

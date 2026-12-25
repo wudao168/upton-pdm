@@ -12,6 +12,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { downloadProductionDrawingFile, downloadGeneratedFile, downloadProductionDrawingArchive, listProductionDrawings, updateProductionDrawingDelivery, PdmApiError } from '../api'
 import { columnDefinitions, columnValue, createProductionDrawingBomDownload, type ColumnKey } from '../productionDrawingBomDownload'
 import type { DrawingPriority, ProductionDrawingItem } from '../types'
+import { productionDrawingKey } from '../productionDrawingSelection'
 import { useUserDisplayName } from '../userDisplay'
 
 const defaultColumns: ColumnKey[] = ['drawingNumber', 'name', 'specification', 'revision', 'remark', 'material', 'surfaceTreatment', 'heatTreatment', 'quantityReference', 'quantity', 'priorReleasedQuantity', 'netIssueQuantity', 'drawing', 'priority', 'requiredOn']
@@ -33,7 +34,7 @@ const managerFilter = ref('')
 const scan = ref('')
 const projectId = ref('')
 const packageId = ref('')
-const versionId = ref('')
+const selectedKey = ref('')
 const checkedIds = ref<string[]>([])
 const loading = ref(false)
 const downloading = ref(false)
@@ -129,14 +130,14 @@ const drawings = computed(() => [...(selectedPackage.value?.drawings ?? [])].sor
   priorityRank(a.priority) - priorityRank(b.priority)
   || (a.requiredOn ?? '9999-12-31').localeCompare(b.requiredOn ?? '9999-12-31')
   || a.drawingNumber.localeCompare(b.drawingNumber, 'zh-CN')))
-const selected = computed(() => drawings.value.find(item => item.versionId === versionId.value))
-const checked = computed(() => drawings.value.filter(item => checkedIds.value.includes(item.versionId)))
+const selected = computed(() => drawings.value.find(item => productionDrawingKey(item) === selectedKey.value))
+const checked = computed(() => drawings.value.filter(item => checkedIds.value.includes(productionDrawingKey(item))))
 
 const pageCount = computed(() => Math.max(1, Math.ceil(drawings.value.length / pageSize.value)))
 const pageDrawings = computed(() => drawings.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 watch(pageSize, () => { page.value = 1 })
 watch(pageCount, value => { page.value = Math.min(page.value, value) })
-function choosePackage(id: string) { packageId.value = id; versionId.value = ''; checkedIds.value = []; page.value = 1 }
+function choosePackage(id: string) { packageId.value = id; selectedKey.value = ''; checkedIds.value = []; page.value = 1 }
 async function chooseProject(id: string) {
   projectId.value = id
   const first = filteredRows.value.filter(item => item.projectId === id).sort((a, b) => b.publishedAt.localeCompare(a.publishedAt))[0]
@@ -144,7 +145,7 @@ async function chooseProject(id: string) {
   await loadProject(id)
 }
 function choose(item: ProductionDrawingItem) {
-  versionId.value = item.versionId
+  selectedKey.value = productionDrawingKey(item)
   editPriority.value = item.priority
   editRequiredOn.value = item.requiredOn ?? ''
 }
@@ -172,33 +173,59 @@ async function refresh() {
     rows.value = index
     if (projectId.value && !rows.value.some(item => item.projectId === projectId.value)) projectId.value = ''
     if (projectId.value && !rows.value.some(item => item.projectId === projectId.value && item.releasePackageId === packageId.value)) chooseProject(projectId.value)
-    if (versionId.value && !rows.value.some(item => item.versionId === versionId.value)) versionId.value = ''
-    checkedIds.value = checkedIds.value.filter(id => rows.value.some(item => item.versionId === id))
+    if (selectedKey.value && !rows.value.some(item => productionDrawingKey(item) === selectedKey.value)) selectedKey.value = ''
+    checkedIds.value = checkedIds.value.filter(id => rows.value.some(item => productionDrawingKey(item) === id))
     if (projectId.value) await loadProject(projectId.value)
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '读取生产图纸失败。' }
   finally { if (generation === requestGeneration) loading.value = false }
 }
 async function locateScan() {
-  const parts = scan.value.trim().split('|')
-  if (parts.length !== 4 || parts[0] !== 'UPLM-DRAWING') { error.value = '二维码格式不正确。'; return }
+  const code = scan.value.trim()
+  const parts = code.split('|')
+  const batch = parts[0] === 'UPLM-BATCH'
+  const validId = (value: string) => /^[a-f\d]{32}$/i.test(value) && !/^0+$/.test(value)
+  if ((parts.length !== 4 && !(batch && parts.length === 5 && validId(parts[4]))) || (!batch && parts[0] !== 'UPLM-DRAWING')
+    || !validId(parts[3])) { error.value = '二维码格式不正确。'; return }
+  let model: string, revision: string
+  try {
+    model = decodeURIComponent(parts[1])
+    revision = batch ? decodeURIComponent(parts[2]) : parts[2]
+  } catch { error.value = '二维码型号或版本编码无效。'; return }
+  if (!model || !revision) { error.value = '二维码缺少型号或版本。'; return }
   locatingScan = true
   history.value = true
   locatingScan = false
   await refresh()
-  let model = ''
-  try { model = decodeURIComponent(parts[1]) }
-  catch { error.value = '二维码型号编码无效。'; return }
-  const found = rows.value.find(item => item.documentId.replaceAll('-', '').toLowerCase() === parts[3].toLowerCase()
-    && item.revision === parts[2] && item.model === model)
-  if (!found) { error.value = '该图纸版本不存在，或当前账号没有查看权限。'; return }
+  if (error.value || code !== scan.value.trim()) return
+  const matchesId = (item: ProductionDrawingItem) => {
+    const variant = item.deliveryId && item.deliveryId !== item.documentId ? item.deliveryId.replaceAll('-', '').toLowerCase() : undefined
+    return variant === parts[4]?.toLowerCase()
+      && (batch ? item.releasePackageId : item.documentId).replaceAll('-', '').toLowerCase() === parts[3].toLowerCase()
+  }
+  // 索引可能没有副本的完整型号和二维码。只读取命中发布包所属项目的已授权明细。
+  const indexed = rows.value.find(matchesId)
+  if (batch && indexed && !loadedProjects.has(indexed.projectId)) {
+    await chooseProject(indexed.projectId)
+    if (error.value || code !== scan.value.trim()) return
+  }
+  const matches = rows.value.filter(item => matchesId(item) && item.revision === revision
+    && (batch && item.qrContent ? item.qrContent === code : item.model === model))
+  if (matches.length > 1) {
+    error.value = '该二维码对应多份生产图纸，请按发布包和物料编码核对后选择。'
+    return
+  }
+  const found = matches[0]
+  if (!found || (!batch && found.materialCopyBomItemId)) { error.value = '该图纸版本不存在，或当前账号没有查看权限。'; return }
   query.value = ''
   publishedOnFilter.value = ''
   publisherFilter.value = ''
   divisionFilter.value = ''
   managerFilter.value = ''
-  await chooseProject(found.projectId)
+  if (projectId.value !== found.projectId || !loadedProjects.has(found.projectId)) await chooseProject(found.projectId)
+  if (error.value || code !== scan.value.trim()) return
   choosePackage(found.releasePackageId)
   choose(found)
+  page.value = 1 + Math.floor(Math.max(0, drawings.value.findIndex(item => productionDrawingKey(item) === selectedKey.value)) / pageSize.value)
   error.value = ''
 }
 async function downloadBatch(items: ProductionDrawingItem[], format: 'Pdf' | 'Step') {
@@ -275,7 +302,7 @@ async function saveDelivery() {
   try {
     await updateProductionDrawingDelivery(item, { priority: editPriority.value, requiredOn: editRequiredOn.value }, props.token)
     await refresh()
-    const updated = rows.value.find(row => row.releasePackageId === item.releasePackageId && row.versionId === item.versionId)
+    const updated = rows.value.find(row => productionDrawingKey(row) === productionDrawingKey(item))
     if (updated) choose(updated)
   } catch (cause) { error.value = cause instanceof Error ? cause.message : '发图信息保存失败。' }
   finally { saving.value = false }
@@ -285,8 +312,8 @@ watch(history, () => { if (!locatingScan) void refresh() }, { flush: 'sync' })
 watch([publishedOnFilter, publisherFilter, divisionFilter, managerFilter], () => {
   if (!projects.value.some(item => item.id === projectId.value)) { projectId.value = ''; choosePackage(''); return }
   if (!packages.value.some(item => item.id === packageId.value)) choosePackage(packages.value[0]?.id ?? '')
-  if (!drawings.value.some(item => item.versionId === versionId.value)) versionId.value = ''
-  checkedIds.value = checkedIds.value.filter(id => drawings.value.some(item => item.versionId === id))
+  if (!drawings.value.some(item => productionDrawingKey(item) === selectedKey.value)) selectedKey.value = ''
+  checkedIds.value = checkedIds.value.filter(id => drawings.value.some(item => productionDrawingKey(item) === id))
 })
 watch(() => props.username, restoreColumns)
 watch(tablePreferenceVersion, () => { if (!columnSettingsOpen.value) restoreColumns() })
@@ -331,7 +358,7 @@ onMounted(() => { restoreColumns(); void refresh() })
         <template v-if="selectedPackage && !detailLoading">
           <div class="production-drawings__selection">
             <template v-if="canDownload">
-            <label><input type="checkbox" aria-label="全选本包图纸" :checked="checked.length === drawings.length && drawings.length > 0" @change="checkedIds = ($event.target as HTMLInputElement).checked ? drawings.map(item => item.versionId) : []"> 全选本包</label>
+            <label><input type="checkbox" aria-label="全选本包图纸" :checked="checked.length === drawings.length && drawings.length > 0" @change="checkedIds = ($event.target as HTMLInputElement).checked ? drawings.map(productionDrawingKey) : []"> 全选本包</label>
             <span>已选 {{ checked.length }} 张</span>
             <button type="button" :disabled="!checked.length || downloading" @click="downloadBatch(checked, 'Step')">下载STEP</button>
             <button type="button" :disabled="!checked.length || downloading" @click="downloadBatch(checked, 'Pdf')">下载PDF</button>
@@ -348,8 +375,8 @@ onMounted(() => { restoreColumns(); void refresh() })
           <div class="pdm-table-scroll"><table class="pdm-edit-table">
             <thead><tr><th v-if="canDownload">选择</th><th v-for="column in visibleColumns" :key="column.key" :class="`production-drawings__column--${column.key}`">{{ column.label }}</th></tr></thead>
             <tbody>
-              <tr v-for="item in pageDrawings" :key="item.versionId" :class="{ 'is-selected': versionId === item.versionId }" @click="choose(item)">
-                <td v-if="canDownload"><input v-model="checkedIds" type="checkbox" :value="item.versionId" :aria-label="`选择 ${item.drawingNumber} ${item.revision}`" @click.stop></td>
+              <tr v-for="item in pageDrawings" :key="productionDrawingKey(item)" :class="{ 'is-selected': selectedKey === productionDrawingKey(item) }" @click="choose(item)">
+                <td v-if="canDownload"><input v-model="checkedIds" type="checkbox" :value="productionDrawingKey(item)" :aria-label="`选择 ${item.drawingNumber} ${item.revision}`" @click.stop></td>
                 <td v-for="column in visibleColumns" :key="column.key" :class="`production-drawings__column--${column.key}`" :title="columnValue(item, column.key)">
                   <template v-if="column.key === 'drawing'">
                     <button type="button" v-if="canDownload" class="production-drawings__file-link" :disabled="!item.pdfReady || downloading" :aria-label="`下载 ${item.drawingNumber} PDF`" @click.stop="downloadPdf(item)">PDF</button>

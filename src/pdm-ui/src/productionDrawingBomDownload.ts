@@ -1,5 +1,6 @@
 import { getProjectExportMetadata, listProductionDrawings, PdmApiError } from './api'
 import { createProductionBomWorkbook } from './productionBomWorkbook'
+import { productionDrawingKey } from './productionDrawingSelection'
 import type { BomItem, DrawingPriority, ProductionDrawingBomQuantity, ProductionDrawingItem } from './types'
 import { u9UnitName } from './u9Units'
 
@@ -55,7 +56,7 @@ export async function createProductionDrawingBomDownload(items: ProductionDrawin
   // BOM 也属于生产发放资料；不能从长期停留页面导出已经作废的图纸配套数据。
   const available = await listProductionDrawings(token, true, exportProjectId)
   items = items.map(item => {
-    const latest = available.find(value => value.versionId === item.versionId && value.releasePackageId === frozenPackage.id)
+    const latest = available.find(value => value.releasePackageId === frozenPackage.id && productionDrawingKey(value) === productionDrawingKey(item))
     if (!latest) throw new PdmApiError('所选图纸已作废、已删除或无法访问，不能导出生产BOM，请刷新列表。', 409)
     if (!latest.bomQuantities?.length) throw new PdmApiError('发布包缺少冻结数量，不能导出生产BOM，请刷新列表。', 409)
     return latest

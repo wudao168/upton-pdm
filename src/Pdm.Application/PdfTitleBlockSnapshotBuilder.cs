@@ -38,8 +38,14 @@ public static class PdfTitleBlockSnapshotBuilder
     {
         var fields = Normalize(settings.EnabledFields);
         var drawings = new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>();
-        if (fields.Length == 0) return new(fields, drawings, true);
+        var hasCopies = MaterialCopyDelivery.Selected(package).Length > 0;
+        var checkReissues = package.Scope == ReleaseScope.NonStandardSupplement
+            && package.VersionBindings?.Any(b => b.Publish && !b.RequiresPromotion && b.DrawingModelDocumentId.HasValue) == true;
+        if (fields.Length == 0 && !hasCopies && !checkReissues) return new(fields, drawings, true);
+        var priorPackages = new Dictionary<Guid, ReleasePackage?>();
         var merged = package.DrawingReview is not null;
+        var copyFields = fields.Union(PdfTitleBlockFields.MaterialCopyRequired).ToHashSet(StringComparer.Ordinal);
+        var labelsToFreeze = hasCopies ? new HashSet<string>(copyFields) : new HashSet<string>(fields);
         var reviews = !merged && fields.Any(key => key is "designer" or "drafter" or "designedOn" or "reviewer" or "reviewedOn" or "approver" or "approvedOn")
             ? await repository.ListDrawingReviewPackagesAsync(project.Id, ct) : [];
         var items = ProductionDrawingQuantities.FrozenItems(package);
@@ -48,7 +54,26 @@ public static class PdfTitleBlockSnapshotBuilder
             var version = await repository.FindDocumentVersionAsync(source.DocumentId, source.SourceVersionId, ct)
                 ?? throw new PdmConflictException($"图纸{source.FileName}的冻结版本不存在。");
             var modelIds = ReleaseBoundSourceReader.ModelDocumentIds(package, source.DocumentId, version.ReferenceSnapshot).ToHashSet();
-            var bom = items.Where(item => item.SourceDocumentId.HasValue && modelIds.Contains(item.SourceDocumentId.Value)).ToArray();
+            var related = items.Where(item => item.SourceDocumentId.HasValue && modelIds.Contains(item.SourceDocumentId.Value)).ToArray();
+            var chosen = related.Where(row => package.SelectedBomItemIds.Contains(row.Id)).ToArray();
+            var variants = chosen.Where(row => row.CopiedFromBomItemId.HasValue).ToArray();
+            var linked = variants.Length > 0 && chosen.Any(row => !row.CopiedFromBomItemId.HasValue);
+            // 单独增补原件也会复用已经填写过的正式 PDF。沿用该版的强制图签，重新冻结本次数量。
+            if (!linked && variants.Length == 0 && checkReissues && source.AlreadyReleased
+                && chosen.Length > 0 && version.ReleasePackageId is Guid priorId)
+            {
+                if (!priorPackages.TryGetValue(priorId, out var prior))
+                    priorPackages[priorId] = prior = await repository.FindReleasePackageAsync(priorId, ct);
+                if (prior?.ProjectId == package.ProjectId
+                    && prior.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(source.DocumentId)?.LinkedOriginal == true)
+                {
+                    linked = true;
+                    labelsToFreeze.UnionWith(copyFields);
+                }
+            }
+            var primary = linked ? chosen.Where(row => !row.CopiedFromBomItemId.HasValue).ToArray()
+                : MaterialCopyDelivery.ForModel(package, related);
+            if (!linked && variants.Length == 0 && fields.Length == 0) continue;
             var matches = reviews.Where(review => review.State == DrawingReviewPackageState.Approved)
                 .SelectMany(review => review.Items.Where(item => item.DrawingDocumentId == source.DocumentId
                     && (item.EffectiveDrawingVersionId == version.Id || item.EffectiveDrawingVersionId == version.SourceVersionId))
@@ -65,44 +90,72 @@ public static class PdfTitleBlockSnapshotBuilder
             }
             var designer = fields.Any(key => key is "designer" or "drafter")
                 ? await PersonNameAsync(repository, designVersion.CreatedBy, null, ct) : null;
-            var values = new Dictionary<string, string>();
-            foreach (var key in fields)
-            {
-                // 当前发布审批尚未发生；仅冻结来源规则，实际签字在最终批准后取值。
-                if (merged && (IsApprovalField(key) || key == "materialCode")) continue;
-                if (key == "quantity")
-                {
-                    if (bom.Length == 0 || bom.Select(BomReleaseAggregation.MaterialKey).Distinct().Count() != 1)
-                        throw new PdmRuleException($"图纸{source.FileName}没有唯一的发布物料和单位，无法填写本次下发数量。");
-                    continue; // 数量在正式发布时冻结，不能在排队重转时重新计算。
-                }
-                string? value = key switch
-                {
-                    "designer" or "drafter" => designer,
-                    "designedOn" => Date(designVersion.CreatedAt),
-                    "reviewer" => await PersonNameAsync(repository, reviewMatch.Item?.DrawingReviewer, reviewMatch.Item?.DrawingReviewerName, ct),
-                    "reviewedOn" => Date(reviewMatch.Item?.DrawingReviewedAt),
-                    "approver" => await PersonNameAsync(repository, reviewMatch.Review?.SupervisorReviewedBy, reviewMatch.Review?.SupervisorReviewedByName, ct),
-                    "approvedOn" => Date(reviewMatch.Review?.SupervisorReviewedAt),
-                    "projectNumber" => project.Code,
-                    "projectName" => project.Name,
-                    "revision" => source.ExpectedFormalRevision,
-                    _ => MaterialValue(bom, key, source.FileName)
-                };
-                if (string.IsNullOrWhiteSpace(value))
-                    throw new PdmRuleException($"图纸{source.FileName}缺少已启用的“{PdfTitleBlockFields.Get(key).Name}”，请补齐PLM中的{SourceDescription(key)}后重新提交发布。");
-                values[key] = value.Trim();
-            }
             var binding = package.VersionBindings!.Single(item => item.DocumentId == source.DocumentId);
-            drawings[source.DocumentId] = new(binding.VersionId, binding.Sha256, values, bom.Select(item => item.Id).ToArray());
+            foreach (var bom in new[] { primary }.Concat(linked ? variants.Select(copy => new[] { copy }) : []))
+            {
+                var strict = bom.Any(row => row.CopiedFromBomItemId.HasValue);
+                var values = new Dictionary<string, string>();
+                IEnumerable<string> drawingFields = fields;
+                if (linked && !strict)
+                {
+                    drawingFields = copyFields.Append("revision").Distinct();
+                    labelsToFreeze.Add("revision");
+                }
+                else if (strict)
+                {
+                    var copy = bom.Single();
+                    var original = items.FirstOrDefault(item => item.Id == copy.CopiedFromBomItemId);
+                    var required = new HashSet<string>(copyFields);
+                    if (linked) required.Add("revision");
+                    if (copy.Name.Trim() != original?.Name.Trim()) required.Add("name");
+                    if (copy.Specification?.Trim() != original?.Specification?.Trim()) required.Add("specification");
+                    labelsToFreeze.UnionWith(required);
+                    drawingFields = required;
+                }
+                foreach (var key in drawingFields)
+                {
+                    // 当前发布审批尚未发生；仅冻结来源规则，实际签字在最终批准后取值。
+                    if (merged && IsApprovalField(key) || (merged || strict || linked) && key == "materialCode") continue;
+                    if (key == "quantity")
+                    {
+                        if (bom.Length == 0 || bom.Select(BomReleaseAggregation.MaterialKey).Distinct().Count() != 1)
+                            throw new PdmRuleException($"图纸{source.FileName}没有唯一的发布物料和单位，无法填写本次下发数量。");
+                        continue; // 数量在正式发布时冻结，不能在排队重转时重新计算。
+                    }
+                    string? value = key switch
+                    {
+                        "designer" or "drafter" => designer,
+                        "designedOn" => Date(designVersion.CreatedAt),
+                        "reviewer" => await PersonNameAsync(repository, reviewMatch.Item?.DrawingReviewer, reviewMatch.Item?.DrawingReviewerName, ct),
+                        "reviewedOn" => Date(reviewMatch.Item?.DrawingReviewedAt),
+                        "approver" => await PersonNameAsync(repository, reviewMatch.Review?.SupervisorReviewedBy, reviewMatch.Review?.SupervisorReviewedByName, ct),
+                        "approvedOn" => Date(reviewMatch.Review?.SupervisorReviewedAt),
+                        "projectNumber" => project.Code,
+                        "projectName" => project.Name,
+                        "revision" => source.ExpectedFormalRevision,
+                        _ => MaterialValue(bom, key, source.FileName)
+                    };
+                    if (string.IsNullOrWhiteSpace(value))
+                        throw new PdmRuleException($"图纸{source.FileName}缺少已启用的“{PdfTitleBlockFields.Get(key).Name}”，请补齐PLM中的{SourceDescription(key)}后重新提交发布。");
+                    values[key] = value.Trim();
+                }
+                var keyId = linked && strict ? MaterialCopyDelivery.VariantId(source.DocumentId, bom[0].Id) : source.DocumentId;
+                drawings.Add(keyId, new(binding.VersionId, binding.Sha256, values, bom.Select(item => item.Id).ToArray())
+                {
+                    StrictMaterialCopy = strict, LinkedOriginal = linked && !strict,
+                    DrawingDocumentId = linked && strict ? source.DocumentId : null
+                });
+            }
         }
         var labels = NormalizeDrawingLabels(settings.DrawingLabels);
-        return new(fields, drawings, !fields.Any(key => key is "quantity" or "materialCode" || merged && IsApprovalField(key)))
+        var snapshot = new PdfTitleBlockSnapshot(fields, drawings, !drawings.Values.Any(item => item.RequiresMaterialFields) && !fields.Any(key => key is "quantity" or "materialCode" || merged && IsApprovalField(key)))
         {
             UseReleaseApproval = merged,
-            DrawingLabels = fields.Where(key => labels.ContainsKey(key) || PdfTitleBlockFields.PersonLabels.ContainsKey(key))
+            DrawingLabels = labelsToFreeze.Where(key => labels.ContainsKey(key) || PdfTitleBlockFields.PersonLabels.ContainsKey(key))
                 .ToDictionary(key => key, key => labels.GetValueOrDefault(key, PdfTitleBlockFields.DefaultLabel(key)))
         };
+        MaterialCopyDelivery.RequireCoverage(package, snapshot, false);
+        return snapshot;
     }
 
     public static async Task<ReleasePackage> RestoreMissingLongLeadSnapshotAsync(IPdmRepository repository, ReleasePackage package,
@@ -133,13 +186,13 @@ public static class PdfTitleBlockSnapshotBuilder
         var drawings = snapshot.Drawings.ToDictionary(pair => pair.Key, pair =>
         {
             var values = new Dictionary<string, string>(pair.Value.Values);
-            if (snapshot.EnabledFields.Contains("quantity"))
+            if (pair.Value.RequiresMaterialFields || snapshot.EnabledFields.Contains("quantity"))
             {
                 var matches = quantities.Where(q => q.SourceBomItemIds.Any(pair.Value.SourceBomItemIds.Contains)).ToArray();
                 if (matches.Length != 1) throw new PdmConflictException("图纸的下发数量与冻结物料不唯一，请核对发布快照。");
                 values["quantity"] = matches[0].NetIssueQuantity.ToString("0.############################", CultureInfo.InvariantCulture);
             }
-            if (snapshot.EnabledFields.Contains("materialCode"))
+            if (pair.Value.RequiresMaterialFields || snapshot.EnabledFields.Contains("materialCode"))
             {
                 // 自动申请料号在最终审批后完成；只同步同一冻结BOM行的正式料号。
                 var codes = items.Where(item => pair.Value.SourceBomItemIds.Contains(item.Id)).Select(item => item.DrawingNumber).Distinct().ToArray();
@@ -148,7 +201,9 @@ public static class PdfTitleBlockSnapshotBuilder
             }
             return pair.Value with { Values = values };
         });
-        return snapshot with { Drawings = drawings, QuantitiesFrozen = true };
+        var result = snapshot with { Drawings = drawings, QuantitiesFrozen = true };
+        MaterialCopyDelivery.RequireCoverage(package, result, true);
+        return result;
     }
 
     private static bool IsApprovalField(string key) => key is "reviewer" or "reviewedOn" or "approver" or "approvedOn";
@@ -231,6 +286,6 @@ public static class PdfTitleBlockSnapshotBuilder
     }
 
     public static DocumentVersion DeliveryVersion(ReleasePackage package, DocumentVersion version) =>
-        package.PdfTitleBlockSnapshot is { Enabled: true } snapshot && snapshot.Drawings.ContainsKey(version.DocumentId)
+        package.PdfTitleBlockSnapshot is { Enabled: true } snapshot && (snapshot.Drawings.ContainsKey(version.DocumentId) || package.PdfDeliveryArtifacts.ContainsKey(version.DocumentId))
             ? version with { Preview = package.PdfDeliveryArtifacts.GetValueOrDefault(version.DocumentId) } : version;
 }

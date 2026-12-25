@@ -79,7 +79,7 @@ public sealed record CreateMaterialSyncBatchRequest(IReadOnlyList<Guid> TaskIds)
 public sealed record LinkBomMaterialsRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds, Guid MaterialId);
 public sealed record LinkBomMaterialRequest(Guid ProjectId, Guid BomItemId, Guid MaterialId);
 
-public sealed record ResolveMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds);
+public sealed record ResolveMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds, bool ApplyMatches = false);
 public sealed record ValidateBomMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Upton.Pdm.Application.BomItemInput> Items, BomKind? Kind = null);
 
 public sealed record ApplyMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds);

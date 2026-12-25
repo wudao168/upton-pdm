@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
@@ -10,7 +9,7 @@ namespace Upton.Pdm.Application;
 public interface IBomU9AutomationRetryStore
 {
     Task ScheduleAsync(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now,
-        CancellationToken ct, bool immediate = false);
+        CancellationToken ct, bool immediate = false, DateTimeOffset? seedDueAt = null);
     Task ClearAsync(Guid projectId, ProjectBomHeaderKind kind, DateTimeOffset checkedAt, CancellationToken ct);
     Task<IReadOnlyList<BomU9AutomationRetry>> TakeDueAsync(DateTimeOffset now, int maximum, CancellationToken ct);
 }
@@ -30,44 +29,58 @@ public sealed class BomU9AutomationRetryQueue : IBomU9AutomationRetryStore
     {
         public int Attempt { get; set; }
         public DateTimeOffset DueAt { get; set; }
+        public DateTimeOffset UpdatedAt { get; set; }
         public string Message { get; set; } = string.Empty;
     }
 
-    private readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), Entry> entries = new();
+    private readonly Dictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), Entry> entries = new();
 
     internal static IBomU9AutomationRetryStore Fallback { get; } = new BomU9AutomationRetryQueue();
 
-    public Task ScheduleAsync(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now, CancellationToken ct, bool immediate = false)
+    public Task ScheduleAsync(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now,
+        CancellationToken ct, bool immediate = false, DateTimeOffset? seedDueAt = null)
     {
-        var entry = entries.GetOrAdd((projectId, kind), _ => new Entry { DueAt = immediate ? now : now + Backoff[0] });
-        lock (entry)
+        ct.ThrowIfCancellationRequested();
+        lock (entries)
         {
-            entry.Message = message;
-            if (immediate) entry.DueAt = now;
+            var key = (projectId, kind);
+            if (!entries.TryGetValue(key, out var entry))
+                entries[key] = new Entry { DueAt = seedDueAt ?? (immediate ? now : now + Backoff[0]), UpdatedAt = now, Message = message };
+            else if (seedDueAt is null && entry.UpdatedAt <= now)
+            {
+                entry.UpdatedAt = now;
+                entry.Message = message;
+                if (immediate && entry.DueAt > now) entry.DueAt = now;
+            }
         }
         return Task.CompletedTask;
     }
 
     public Task ClearAsync(Guid projectId, ProjectBomHeaderKind kind, DateTimeOffset checkedAt, CancellationToken ct)
     {
-        entries.TryRemove((projectId, kind), out _);
+        ct.ThrowIfCancellationRequested();
+        lock (entries)
+        {
+            var key = (projectId, kind);
+            if (entries.TryGetValue(key, out var entry) && entry.UpdatedAt <= checkedAt)
+                entries.Remove(key);
+        }
         return Task.CompletedTask;
     }
 
     public Task<IReadOnlyList<BomU9AutomationRetry>> TakeDueAsync(DateTimeOffset now, int maximum, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var due = new List<BomU9AutomationRetry>();
-        foreach (var pair in entries)
+        lock (entries)
         {
-            if (due.Count >= maximum) break;
-            var entry = pair.Value;
-            lock (entry)
+            foreach (var pair in entries.Where(pair => pair.Value.DueAt <= now)
+                         .OrderBy(pair => pair.Value.DueAt).Take(maximum))
             {
-                if (entry.DueAt > now) continue;
-                var attempt = entry.Attempt;
-                entry.Attempt = Math.Min(attempt + 1, Backoff.Length);
+                var entry = pair.Value;
+                entry.Attempt = Math.Min(entry.Attempt + 1, int.MaxValue - 1);
                 entry.DueAt = now + Backoff[Math.Min(entry.Attempt, Backoff.Length - 1)];
-                due.Add(new BomU9AutomationRetry(pair.Key.ProjectId, pair.Key.Kind, attempt + 1, entry.Message));
+                due.Add(new BomU9AutomationRetry(pair.Key.ProjectId, pair.Key.Kind, entry.Attempt, entry.Message));
             }
         }
         return Task.FromResult<IReadOnlyList<BomU9AutomationRetry>>(due);

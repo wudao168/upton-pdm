@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -202,15 +203,26 @@ internal sealed class DrawingToolInput
 }
 
 internal enum DrawingFileType { All, Assembly, Part, Drawing }
-internal enum DrawingPartClassification { NonStandard = 1, Standard, Unclassified, Other, Purchased, Modified, Unreadable }
+internal enum DrawingPartClassification { NonStandard = 1, Standard, Unclassified, Other, Purchased, Modified, Unreadable, ComponentDrawing, Virtual }
 
 internal sealed class DrawingToolModel
 {
     public string Path { get; set; } = "";
     public string? Configuration { get; set; }
     public DrawingPartClassification Classification { get; set; } = DrawingPartClassification.Unclassified;
+    internal bool ClassificationRead { get; set; }
+    internal DrawingFileType? NativeFileType { get; set; }
+    internal DrawingPartClassification[] ReferencedClassifications { get; set; } = Array.Empty<DrawingPartClassification>();
     public DrawingToolModel[] Children { get; set; } = Array.Empty<DrawingToolModel>();
     public string? Warning { get; set; }
+
+    internal bool MatchesType(DrawingFileType type) =>
+        NativeFileType is DrawingFileType actual && type != DrawingFileType.All ? type == actual : DrawingToolProtocol.MatchesType(Path, type);
+
+    internal bool MatchesClassifications(ISet<DrawingPartClassification> classifications) =>
+        classifications.Count == 0 || (DrawingToolProtocol.IsDrawing(Path)
+            ? ReferencedClassifications.Any(classifications.Contains)
+            : classifications.Contains(Classification));
 }
 
 internal sealed class DrawingToolEvent

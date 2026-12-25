@@ -5,6 +5,7 @@ import { ElMessage } from '../statusMessage'
 import { listReleasePreviewItems } from '../api'
 import { userErrorMessage } from '../userErrorMessage'
 import { useProjectCenterAccess } from '../projectCenterAccess'
+import { canFinalizePackage, useBomFinalizations } from '../useBomFinalizations'
 import { canRetryReleasePreview, requiresReleasePreview, releasePreviewNeedsAttention, releasePreviewStateLabel, releasePreviewStateTag } from '../releasePreviewState'
 import { releaseFailureMessage, releasePublishingMessage } from '../releaseFailureMessage'
 import { frozenBomChanges, frozenSummaryKey, previousReleaseBaseline, releaseInstanceIds } from '../frozenBomChanges'
@@ -31,6 +32,10 @@ const emit = defineEmits<{
 }>()
 
 const { generalReleases, electricalReleases, electricalDrawingReleases } = useProjectCenterAccess()
+const { canFinalize, ready: finalizationReady, busy: finalizing, failed: finalizationFailed,
+  isFinalized, finalize, refreshFinalizations } = useBomFinalizations(props)
+const expandedHistory = ref<Partial<Record<ReleaseBomKind, boolean>>>({})
+watch(() => props.projectId, () => { expandedHistory.value = {} })
 const retryRequestedId = ref('')
 let previewRequestId = 0
 onBeforeUnmount(() => { previewRequestId++ })
@@ -146,7 +151,8 @@ const releaseStreams: { kind: ReleaseBomKind; label: string; scopes: ReleaseScop
   { kind: 'Electrical', label: '电气件BOM', scopes: ['ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'] },
 ]
 const allStreams = releaseStreams.map(stream => computed(() => {
-  const packages = props.releasePackages.filter(item => stream.scopes.includes(item.scope))
+  const packages = props.releasePackages.filter(item => stream.scopes.includes(item.scope)
+    || item.scope === 'LegacyCombined' && canFinalizePackage(item, stream.kind))
     .sort((left, right) => (right.createdAt ?? '').localeCompare(left.createdAt ?? ''))
   const publishedPackages = packages.filter(item => item.state === '已发布')
   const recentBomPackageIds = new Set(publishedPackages.filter(item => item.scope !== 'Nameplate').slice(0, 5).map(item => item.id))
@@ -157,7 +163,9 @@ const allStreams = releaseStreams.map(stream => computed(() => {
     packages,
     active: packages.filter(item => item.state !== '已发布'),
     // 铭牌原来展示全部历史；合并后仍保留，不挤占最近五项BOM记录。
-    published: publishedPackages.filter(item => item.scope === 'Nameplate' || recentBomPackageIds.has(item.id) || releasePreviewNeedsAttention(item)),
+    hasOlder: publishedPackages.some(item => item.scope !== 'Nameplate' && !recentBomPackageIds.has(item.id)),
+    published: publishedPackages.filter(item => expandedHistory.value[stream.kind] || item.scope === 'Nameplate'
+      || recentBomPackageIds.has(item.id) || isFinalized(item, stream.kind) || releasePreviewNeedsAttention(item)),
     latest: packages.find(item => item.state === '已发布'),
     version: versions.find(item => item.state === 'Released'),
   }
@@ -209,7 +217,7 @@ watch([() => props.projectId, () => props.token, generalReleases, () => props.re
 function scopeLabel(scope: ReleaseScope) {
   return ({
     StandardLongLead: '长交期BOM', StandardFormal: '正式', StandardSupplement: '增补/变更',
-    Nameplate: '铭牌机加件',
+    Nameplate: '铭牌机加件', PlannedOutsidePurchase: '计划外购买',
     ElectricalLongLead: '长交期BOM', ElectricalFormal: '正式', ElectricalSupplement: '增补/变更', NonStandardLongLead: '长交期BOM', NonStandardWithDrawing: 'BOM+图纸', NonStandardSupplement: '增补/变更', LegacyCombined: '历史组合',
   } as Record<ReleaseScope, string>)[scope]
 }
@@ -224,6 +232,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 <template>
   <section class="pdm-release-overview" aria-label="发布总览">
     <p v-if="previewAttentionCount" class="pdm-release-preview-attention" role="alert">有 {{ previewAttentionCount }} 个非标件发布包的图纸转换未完成，请在对应发布包旁处理或重试。</p>
+    <p v-if="finalizationFailed" role="alert">暂时无法读取定版记录。<button class="pdm-secondary-action" type="button" @click="refreshFinalizations">重新读取</button></p>
     <div ref="overviewGrid" class="pdm-release-overview-grid">
       <article v-for="streamRef in streams" :key="streamRef.value.kind" class="pdm-panel pdm-release-stream-card">
         <header class="pdm-release-overview-heading pdm-release-stream-heading">
@@ -250,9 +259,21 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
           </div>
         </div>
         <div class="pdm-release-overview-history">
-          <strong>最近发布</strong>
+          <div class="pdm-final-history-header">
+            <strong>{{ expandedHistory[streamRef.value.kind] ? '全部发布' : '最近发布' }}</strong>
+            <button v-if="streamRef.value.hasOlder" type="button" class="pdm-secondary-action"
+              @click="expandedHistory[streamRef.value.kind] = !expandedHistory[streamRef.value.kind]">
+              {{ expandedHistory[streamRef.value.kind] ? '收起历史' : '全部记录' }}
+            </button>
+          </div>
           <div v-for="release in streamRef.value.published" :key="release.id" class="pdm-release-published-package" :data-release-package-id="release.id">
+            <div class="pdm-final-release-row">
             <button type="button" class="pdm-release-package-row" @click="emit('open', release.id)"><span class="pdm-release-package-description"><span :title="release.number">{{ release.number }}</span><small :title="visibleChangeNumber(release)">{{ scopeLabel(release.scope) }}<template v-if="visibleChangeNumber(release)"> · {{ visibleChangeNumber(release) }}</template></small></span><span class="pdm-release-row-tail pdm-release-package-status"><span class="pdm-release-published-state">已发布</span><em v-if="releasePreviewStateTag(release)" :class="{ 'is-error': releasePreviewNeedsAttention(release) }" :title="releasePreviewStateTag(release)">{{ releasePreviewStateTag(release) }}</em></span></button>
+              <strong v-if="isFinalized(release, streamRef.value.kind)" class="pdm-final-badge" title="项目复制采用此版本">已定版</strong>
+              <button v-else-if="canFinalize(streamRef.value.kind) && finalizationReady && canFinalizePackage(release, streamRef.value.kind)"
+                type="button" class="pdm-primary-action" :disabled="pending || finalizing"
+                @click="finalize(release, streamRef.value.kind, streamRef.value.label)">设为定版</button>
+            </div>
             <div v-if="releasePreviewNeedsAttention(release)" class="pdm-release-package-retry">
               <span>{{ releasePreviewStateLabel(release) }}</span>
               <small v-if="release.previewError">{{ releaseFailureMessage(release.previewError) }}</small>
@@ -270,6 +291,10 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 </template>
 
 <style scoped>
+.pdm-final-history-header,.pdm-final-release-row { display:flex; align-items:center; justify-content:space-between; gap:6px; min-width:0; }
+.pdm-final-release-row > .pdm-release-package-row { flex:1; }
+.pdm-final-release-row > .pdm-primary-action,.pdm-final-badge { flex:0 0 80px; }
+.pdm-final-badge { text-align:center; color:var(--pdm-theme-accent); font-size:var(--pdm-font-size-body); }
 .pdm-release-overview-grid > :only-child { grid-area: 1 / 1 / -1 / -1; }
 .pdm-release-preview-attention{flex:0 0 auto;margin:0;padding:10px 12px;border:1px solid var(--pdm-danger);border-radius:6px;background:var(--pdm-danger-soft);color:var(--pdm-danger)}
 .pdm-release-published-package{display:grid;gap:4px;min-width:0}

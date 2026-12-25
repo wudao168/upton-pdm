@@ -180,7 +180,7 @@ public sealed class BrowserCadArchiveTests
     public async Task NativeInventoryCompanionsAreRetrievedWithoutLocalInputsAndDoNotNeedPreviewsOrRepeatVersions(string companion)
     {
         using var fixture = new Fixture(true); await fixture.Setup(); fixture.Reader.CompanionNames = [companion];
-        var files = new Dictionary<string, string> { ["ROOT.SLDASM"] = "root", ["PART.SLDPRT"] = "part",
+        var files = new Dictionary<string, string> { ["ROOT.SLDASM"] = "component-drawing", ["PART.SLDPRT"] = "part",
             [companion] = "provided companion bytes", ["UNUSED.step"] = "not in native inventory" };
         var first = await fixture.Stage(new(fixture.Project.Id), files);
         Assert.DoesNotContain(first.Files, file => file.RelativePath == companion);
@@ -215,6 +215,8 @@ public sealed class BrowserCadArchiveTests
         var generate = typeof(PdmWorkflowService).GetMethod("GenerateMechanicalBomFromSnapshotAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
         var bom = await (Task<BomGenerationResult>)generate.Invoke(fixture.Scope.ServiceProvider.GetRequiredService<PdmWorkflowService>(),
             [fixture.Project.Id, snapshot, "admin", CancellationToken.None, false, false])!;
+        Assert.Equal(root.Id, Assert.Single(bom.ComponentDrawingItems).SourceDocumentId);
+        Assert.Equal(documents.Single(doc => doc.Kind == DocumentKind.Part).Id, Assert.Single(bom.NonStandardItems).SourceDocumentId);
         Assert.DoesNotContain(bom.StandardItems.Concat(bom.NonStandardItems).Concat(bom.UnclassifiedItems), item => item.SourceDocumentId == other.Id);
     }
 
@@ -276,6 +278,53 @@ public sealed class BrowserCadArchiveTests
         var error = await Assert.ThrowsAsync<PdmRuleException>(() => fixture.Service.ProcessAsync(fixture.Queue.Read(staged.Id)!, "admin", UserRole.Administrator, default));
         Assert.Contains("原生存档清单", error.Message);
         Assert.Empty(await fixture.Repository.ListDocumentsAsync(fixture.Project.Id, default));
+    }
+
+    [Fact]
+    public async Task StandardArchiveOnlyExpandsComponentDrawingRootsAndKeepsOriginalChildReferences()
+    {
+        using var fixture = new Fixture(true);
+        await fixture.Setup();
+        await fixture.Repository.CreateUserAsync(new(Guid.NewGuid(), "std", "标准化工程师", "unused", UserRole.ProcessReviewer, true), default);
+        var department = await fixture.Repository.SaveOrganizationUnitAsync(new(null, fixture.Company, null, "STD-TREE", "标准化", OrganizationUnitKind.BusinessDivision, true, 1, false, true), default);
+        await fixture.Repository.SetOrganizationMembershipsAsync("std", [department.Id], department.Id, default);
+        Fixture.Auth(fixture.Client, "std", "ProcessReviewer");
+        var standard = fixture.Scope.ServiceProvider.GetRequiredService<StandardStructureService>();
+        fixture.Reader.RootTransform = node => node.Kind != DocumentKind.Assembly ? node : node with
+        {
+            Children = node.Children.Select(child => child with
+            {
+                IsSuppressed = child.FileName == "SUPPRESSED.SLDPRT",
+                IsExcludedFromBom = child.FileName == "EXCLUDED.SLDPRT",
+                Status = child.FileName == "VISIBLE-DEMAND.SLDPRT" ? ReferenceNodeStatus.Hidden : child.Status
+            }).ToArray()
+        };
+        foreach (var (name, text, expected) in new (string, string, BomKind?)[]
+        {
+            ("WHOLE", "whole", BomKind.NonStandard), ("PURCHASED", "standard", BomKind.Standard),
+            ("GROUP", "component-drawing", BomKind.NonStandard), ("VIRTUAL", "virtual", null),
+            ("LEGACY", "legacy-category", BomKind.Unclassified)
+        })
+        {
+            var root = name + ".SLDASM";
+            var job = await fixture.Stage(new(DrawingType: 1), new()
+            {
+                [root] = text, ["SUPPRESSED.SLDPRT"] = "one", ["EXCLUDED.SLDPRT"] = "two", ["VISIBLE-DEMAND.SLDPRT"] = "three"
+            });
+            await fixture.Process(job.Id, root, "std", UserRole.ProcessReviewer);
+            fixture.Tenant("std", UserRole.ProcessReviewer);
+            var catalog = (await standard.ReadAsync("std", UserRole.ProcessReviewer, default)).Catalog;
+            var revision = Assert.Single(Assert.Single(catalog.Structures, item => item.Name == name).Revisions);
+            Assert.Equal(3, revision.Root.Children.Count);
+            if (expected is null) Assert.Empty(revision.Bom);
+            else
+            {
+                var row = Assert.Single(revision.Bom);
+                Assert.Equal(expected.Value, row.Kind);
+                Assert.Equal(name == "GROUP" ? "VISIBLE-DEMAND" : name, row.DrawingNumber);
+                Assert.Equal(1, row.Quantity);
+            }
+        }
     }
 
     [Fact]
@@ -855,7 +904,11 @@ public sealed class BrowserCadArchiveTests
                 if (name == rootName && Kind(name) != DocumentKind.Other)
                     node = node with { Children = node.Children.Concat(paths.Keys.Where(n => Kind(n) == DocumentKind.Other).Select(Node)).ToArray() };
                 var properties = new Dictionary<string, string?> { ["SourceFileSha256"] = sha, ["物料名称"] = node.DisplayName, ["物料编码"] = node.DisplayName, ["单位"] = "件", ["材质"] = "钢" };
-                if (text != "unclassified") properties["物料分类"] = "非标件";
+                if (text != "unclassified") properties["物料分类"] = text switch
+                {
+                    "component-drawing" => "部件图", "standard" => "标准件", "virtual" => "虚拟件",
+                    "legacy-category" => "外购件", _ => "非标件"
+                };
                 string? preview = null;
                 if (Kind(name) == DocumentKind.Drawing)
                 {

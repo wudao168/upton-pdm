@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { listProductionDrawings } from '../api'
-import { drawingsForProductionLine } from '../productionDrawingSelection'
+import { drawingsForProductionLine, productionDrawingKey } from '../productionDrawingSelection'
 import type { ProductionLine, ProductionReleaseState } from '../productionTracking'
 import type { ProductionDrawingItem } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 import NameplateQr from './NameplateQr.vue'
 
 const props = defineProps<{ token: string; state: ProductionReleaseState; line: ProductionLine }>()
-const drawings = ref<ProductionDrawingItem[]>([]), versionId = ref('')
+const drawings = ref<ProductionDrawingItem[]>([]), selectedKey = ref('')
 const qr = ref<{ content: string; src: string }>(), loading = ref(false), error = ref('')
 let generation = 0
 onBeforeUnmount(() => { generation++ })
@@ -23,19 +23,19 @@ async function show(item: ProductionDrawingItem) {
   finally { if (current === generation) loading.value = false }
 }
 function choose() {
-  const item = drawings.value.find(item => item.versionId === versionId.value)
+  const item = drawings.value.find(item => productionDrawingKey(item) === selectedKey.value)
   if (item) void show(item)
   else { generation++; qr.value = undefined; error.value = ''; loading.value = false }
 }
 async function refresh() {
   const current = ++generation
-  qr.value = undefined; drawings.value = []; versionId.value = ''; error.value = ''; loading.value = true
+  qr.value = undefined; drawings.value = []; selectedKey.value = ''; error.value = ''; loading.value = true
   if (props.line.nameplateContent) { loading.value = false; return }
   try {
     const items = await listProductionDrawings(props.token, true, props.state.projectId)
     if (current !== generation) return
     drawings.value = drawingsForProductionLine(items, props.state, props.line)
-    if (drawings.value.length === 1) { versionId.value = drawings.value[0].versionId; await show(drawings.value[0]) }
+    if (drawings.value.length === 1) { selectedKey.value = productionDrawingKey(drawings.value[0]); await show(drawings.value[0]) }
   } catch (cause) { if (current === generation) error.value = userErrorMessage(cause instanceof Error ? cause.message : '') }
   finally { if (current === generation) loading.value = false }
 }
@@ -45,7 +45,7 @@ watch(() => [props.state.releasePackageId, props.state.formalReleasePackageId, p
 <template>
   <NameplateQr v-if="line.nameplateContent" :serial-number="line.nameplateContent.serialNumber" />
   <div v-else class="production-drawing-qr" aria-label="正式图纸二维码">
-    <select v-if="drawings.length > 1" v-model="versionId" aria-label="选择二维码对应的正式图纸" @change="choose"><option value="">请选择正式图纸</option><option v-for="item in drawings" :key="item.versionId" :value="item.versionId">{{ item.drawingNumber }} · {{ item.revision }}</option></select>
+    <select v-if="drawings.length > 1" v-model="selectedKey" aria-label="选择二维码对应的正式图纸" @change="choose"><option value="">请选择正式图纸</option><option v-for="item in drawings" :key="productionDrawingKey(item)" :value="productionDrawingKey(item)">{{ item.drawingNumber }} · {{ item.revision }}</option></select>
     <p v-if="loading" role="status">正在生成二维码…</p>
     <img v-else-if="qr" :src="qr.src" :title="qr.content" alt="与PDF内容一致的图纸二维码" width="96" height="96">
     <p v-else-if="error" role="alert">{{ error }} <button type="button" @click="refresh">重试</button></p>

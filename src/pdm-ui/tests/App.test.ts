@@ -2417,15 +2417,16 @@ describe('PLM client workspace', () => {
     await new Promise(resolve => window.setTimeout(resolve, 20))
     await flushPromises()
     const properties = wrapper.get('[aria-label="图档属性"]')
-    expect(properties.findAll('dt').map(item => item.text())).toEqual(['物料编码', '名称', '型号', '品牌', '材质', '表面处理', '热处理', '图纸版本', '发布版本', '最近存档'])
-    await buttonByText(wrapper, '收起属性').trigger('click')
-    expect(properties.findAll('dt').map(item => item.text())).toEqual(['物料编码', '名称', '图纸版本', '发布版本'])
-    await buttonByText(wrapper, '更多属性').trigger('click')
+    const labels = ['物料编码', '名称', '型号', '品牌', '材质', '表面处理', '热处理', '最近存档']
+    expect(properties.findAll('dt').map(item => item.text())).toEqual(labels)
+    await wrapper.get('button[aria-label="收起图档属性"]').trigger('click')
+    expect(properties.findAll('dt').map(item => item.text())).toEqual(['物料编码', '名称'])
+    await wrapper.get('button[aria-label="展开图档属性"]').trigger('click')
     expect(properties.text()).toContain('型号10mm')
     expect(properties.text()).toContain('材质Q235B')
     expect(properties.text()).toContain('最近存档')
     expect(properties.text()).toContain('2026/8/12 11:04:05')
-    expect(properties.findAll('dt').map(item => item.text())).toEqual(['物料编码', '名称', '型号', '品牌', '材质', '表面处理', '热处理', '图纸版本', '发布版本', '最近存档'])
+    expect(properties.findAll('dt').map(item => item.text())).toEqual(labels)
   })
 
   it('opens only PLM-controlled document identities in SolidWorks from the entity button and tree menu', async () => {

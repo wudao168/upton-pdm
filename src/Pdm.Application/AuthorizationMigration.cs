@@ -83,11 +83,25 @@ public static class AuthorizationMigration
                 : role).ToArray()
         };
 
+    public static AuthorizationSettings EnablePurchaseCostDefaults(AuthorizationSettings settings) =>
+        settings.PurchaseCostDefaultsApplied ? settings : settings with
+        {
+            PurchaseCostDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PurchaseCostPermissions.StandardView, PurchaseCostPermissions.Manage)
+        };
+
     public static AuthorizationSettings EnableBudgetPurchaseCorrectionDefaults(AuthorizationSettings settings) =>
         settings.BudgetPurchaseCorrectionDefaultsApplied ? settings : settings with
         {
             BudgetPurchaseCorrectionDefaultsApplied = true,
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectBudgetPurchaseCorrectionEdit)
+        };
+
+    public static AuthorizationSettings EnableBomPurchaseReleaseDefaults(AuthorizationSettings settings) =>
+        settings.BomPurchaseReleaseDefaultsApplied ? settings : settings with
+        {
+            BomPurchaseReleaseDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, "release.outside.create", "release.finalize")
         };
 
     public static AuthorizationSettings EnableProjectDingTalkBindingDefaults(AuthorizationSettings settings) =>

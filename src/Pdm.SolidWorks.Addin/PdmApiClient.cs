@@ -601,6 +601,8 @@ internal sealed partial class PdmApiClient : IDisposable
                 var entry = (Dictionary<string, object>)json.DeserializeObject(json.Serialize(ToRequestNode(node, false, plannedPaths)));
                 entry["children"] = Array.Empty<object>();
                 entry["role"] = (int)CadReferenceRole.ExternalFileDependency;
+                entry["isExcludedFromBom"] = false;
+                entry["bomExclusionPending"] = false;
                 entry["instancePath"] = root.InstancePath + "/native-file/" + node.DocumentId.Value.ToString("N");
                 inventory.Add(entry);
             }
@@ -663,7 +665,7 @@ internal sealed partial class PdmApiClient : IDisposable
             if (hasId) requiredIds.Add(Guid.Parse(node["documentId"].ToString()));
             foreach (var child in (object[])node["children"]) validate((Dictionary<string, object>)child, false);
         };
-        validate((Dictionary<string, object>)json.DeserializeObject(serialized), true);
+        validate(capturedRoot, true);
         return new ArchiveReferenceSnapshot(serialized, root.FileName, plannedIds.Where(requiredIds.Contains).ToArray());
     }
 
@@ -684,8 +686,9 @@ internal sealed partial class PdmApiClient : IDisposable
         public IReadOnlyCollection<Guid> PlannedDocumentIds { get; }
         public Guid? ExpectedVersionId { get; }
         public bool HasPendingStructureIndex => HasPendingIndex((Dictionary<string, object>)CreateRoot());
-        private static bool HasPendingIndex(Dictionary<string, object> node) =>
+        internal static bool HasPendingIndex(Dictionary<string, object> node) =>
             node.TryGetValue("structureIndexPending", out var pending) && Convert.ToBoolean(pending)
+            || node.TryGetValue("bomExclusionPending", out var bomPending) && Convert.ToBoolean(bomPending)
             || node.TryGetValue("children", out var children) && ((object[])children)
                 .Cast<Dictionary<string, object>>().Any(HasPendingIndex);
         public ArchiveReferenceSnapshot WithBaseVersion(Guid? id) => new ArchiveReferenceSnapshot(serializedRoot, FileName, PlannedDocumentIds.ToArray(), id);
@@ -731,6 +734,7 @@ internal sealed partial class PdmApiClient : IDisposable
             || left.Kind != right.Kind || left.Configuration != right.Configuration
             || left.IsContextReference != right.IsContextReference
             || left.ReferenceTypeUnverified != right.ReferenceTypeUnverified
+            || left.IsExcludedFromBom != right.IsExcludedFromBom || left.BomExclusionPending != right.BomExclusionPending
             || left.Quantity != right.Quantity || left.Status != right.Status
             || left.Revision?.Display != right.Revision?.Display) return false;
         var before = left.Children ?? new List<DocumentReferenceNodeDto>();
@@ -1427,6 +1431,9 @@ internal sealed partial class PdmApiClient : IDisposable
             quantity = node.Quantity,
             status = (int)node.Status,
             isSuppressed = node.IsSuppressed,
+            // The owning assembly carries occurrence flags. Saving a child independently must not copy them to its root.
+            isExcludedFromBom = !isRoot && node.IsExcludedFromBom,
+            bomExclusionPending = !isRoot && node.BomExclusionPending,
             revision = node.Status == CadReferenceStatus.Virtual ? null : revision,
             checkedOutBy = node.Status == CadReferenceStatus.Virtual ? null : node.CheckedOutBy,
             children
@@ -1448,6 +1455,7 @@ internal sealed partial class PdmApiClient : IDisposable
             instancePath = (newRootPath ?? string.Empty).TrimEnd('/') + "/" + relative,
             fileName = node.FileName, displayName = node.DisplayName, kind = node.Kind,
             role = node.Role, isContextReference = node.IsContextReference, referenceTypeUnverified = node.ReferenceTypeUnverified, isSuppressed = node.IsSuppressed,
+            isExcludedFromBom = node.IsExcludedFromBom, bomExclusionPending = node.BomExclusionPending,
             configuration = node.Configuration, quantity = node.Quantity, status = node.Status,
             revision = ToRevisionRequest(node.Revision?.Display), checkedOutBy = (string)null,
             children = (node.Children ?? new List<DocumentReferenceNodeDto>())
@@ -1647,6 +1655,8 @@ internal sealed class DocumentReferenceNodeDto
     public int Quantity { get; set; }
     public int Status { get; set; }
     public bool IsSuppressed { get; set; }
+    public bool IsExcludedFromBom { get; set; }
+    public bool BomExclusionPending { get; set; }
     public RevisionDto Revision { get; set; }
     public string CheckedOutBy { get; set; }
     public List<DocumentReferenceNodeDto> Children { get; set; }

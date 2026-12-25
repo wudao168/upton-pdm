@@ -103,6 +103,7 @@ public sealed partial class PdmAddin
         && string.Equals(previous.Configuration ?? string.Empty, current.Configuration ?? string.Empty, StringComparison.OrdinalIgnoreCase)
         && previous.Role == current.Role && previous.IsContextReference == current.IsContextReference
         && previous.TreeScopeOnly == current.TreeScopeOnly && previous.IsSuppressed == current.IsSuppressed
+        && previous.IsExcludedFromBom == current.IsExcludedFromBom && !previous.BomExclusionPending && !current.BomExclusionPending
         && previous.Quantity == current.Quantity && previous.Status == current.Status
         && previous.NativeIsolationVerified == current.NativeIsolationVerified
         && WorkingReuseReleaseIsolationMatches(previous.NativeIsolation, current.NativeIsolation)

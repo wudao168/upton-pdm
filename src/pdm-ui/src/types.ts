@@ -106,6 +106,7 @@ export interface ProjectCopyOptionsInput {
   copyValidationItems: boolean
   folderIds: string[] | null
   plannedOutsideReviewToken?: string | null
+  designReviewToken?: string | null
   plannedOutsideConfirmations?: Array<{ sourceBomItemId: string; quantity: number }>
 }
 
@@ -147,6 +148,9 @@ export interface ProjectCopyPreview {
   blockingReasons: string[]
   warnings: string[]
   canExecute: boolean
+  designSources?: string[]
+  designReviewToken?: string | null
+  requiresDesignConfirmation?: boolean
   plannedOutsideRows?: ProjectCopyPlannedOutsideRow[]
   plannedOutsideReviewToken?: string | null
 }
@@ -556,7 +560,7 @@ export interface ApprovalFlowNode { id: string; kind: 'Approval' | 'Condition'; 
 export interface ApprovalWorkflowTemplate { code: string; name: string; version: number; steps: ApprovalWorkflowStepTemplate[]; emergencyRoleCodes?: string[] | null; layout?: ApprovalFlowNode[] | null; expenseDepartmentId?: string | null; expenseDepartmentIds?: Record<string,string> | null }
 export interface ApprovalCopyRecipient { source: 'Role' | 'Department' | 'User' | 'Manager' | 'Submitter' | 'FixedManager' | 'SubmitterDepartment' | 'ParentDepartment' | 'SubmitterDivision' | 'ProjectRole' | 'ProjectMembers'; target: string; roleCode?: string | null; includeSubdepartments?: boolean }
 export interface ApprovalCopyRule { source: 'Role' | 'Department' | 'User' | 'Manager' | 'Submitter'; target: string; message: string; recipients?: ApprovalCopyRecipient[] | null }
-export interface ReleaseApprovalSettings { mechanical: ApprovalWorkflowTemplate; standard?: ApprovalWorkflowTemplate; nonStandard?: ApprovalWorkflowTemplate; electrical: ApprovalWorkflowTemplate; electricalDrawing?: ApprovalWorkflowTemplate; validationPlan?: ApprovalWorkflowTemplate; materialCodeApplication?: ApprovalWorkflowTemplate; expenseProcurement?: ApprovalWorkflowTemplate; expenseSupplyChain?: ApprovalWorkflowTemplate; expense?: ApprovalWorkflowTemplate; emergencySubstituteRoleCode: string }
+export interface ReleaseApprovalSettings { mechanical: ApprovalWorkflowTemplate; standard?: ApprovalWorkflowTemplate; nonStandard?: ApprovalWorkflowTemplate; electrical: ApprovalWorkflowTemplate; electricalDrawing?: ApprovalWorkflowTemplate; plannedOutsidePurchase?: ApprovalWorkflowTemplate; validationPlan?: ApprovalWorkflowTemplate; materialCodeApplication?: ApprovalWorkflowTemplate; expenseProcurement?: ApprovalWorkflowTemplate; expenseSupplyChain?: ApprovalWorkflowTemplate; expense?: ApprovalWorkflowTemplate; emergencySubstituteRoleCode: string }
 export type BomValidationField = 'drawingNumber' | 'name' | 'unit' | 'specification' | 'brand' | 'material' | 'surfaceTreatment' | 'weight' | 'quantity' | 'revision' | 'remark'
 export interface BomValidationRules {
   standard: BomValidationField[]
@@ -926,8 +930,11 @@ export interface BomPlannedOutsideRelease {
 }
 
 export interface BomItem {
+  copiedFromBomItemId?: string
+  copiedFromReleasePackageId?: string
   configurationQuantities?: BomConfigurationQuantityChange[]
   isSummaryQuantity?: boolean
+  masterFilledFields?: number
   consolidatedSourceIds?: string[]
   files?: import('./bomFiles').BomFileReference[] | null
   nameplateContent?: import('./projectNameplate').NameplateContent | null
@@ -966,7 +973,7 @@ export interface BomItem {
   sourceConfiguration?: string
   sourceInstancePath?: string
   parentDrawingNumber?: string
-  source?: 'Auto' | 'Manual' | 'MaterialRelation' | 'EngineeringKit' | 'Summary'
+  source?: 'Auto' | 'Manual' | 'MaterialRelation' | 'EngineeringKit' | 'Summary' | 'MaterialCopy'
   relationMainBomItemId?: string
   relationAllocations?: MaterialRelationAllocation[]
   engineeringKitRelationAllocations?: MaterialRelationAllocation[]
@@ -1131,7 +1138,24 @@ export interface BomSourceReclassificationPreview {
 }
 
 export interface BomEmptyDeclaration { kind: BomKind; declaredEmpty: boolean; updatedBy?: string; updatedAt?: string }
+export interface BomSourceQuantityDifference {
+  itemId: string
+  materialCode: string
+  name: string
+  previousQuantity?: number | null
+  sourceQuantity: number
+  manualQuantity?: number | null
+  effectiveQuantity: number
+  releasedQuantity?: number | null
+  decision?: 'pending' | 'retain' | 'follow' | null
+  reason?: string | null
+  expectedToken: string
+  canFollow: boolean
+}
+
 export interface BomGenerationResult {
+  quantityDifferences?: BomSourceQuantityDifference[]
+  deferredMessage?: string | null
   standardItems: BomItem[]
   nonStandardItems: BomItem[]
   electricalItems: BomItem[]
@@ -1257,7 +1281,7 @@ export interface ReleaseItemComment {
   createdAt: string
 }
 
-export type ReleaseScope = 'LegacyCombined' | 'StandardLongLead' | 'StandardFormal' | 'StandardSupplement' | 'ElectricalFormal' | 'ElectricalSupplement' | 'NonStandardWithDrawing' | 'NonStandardLongLead' | 'NonStandardSupplement' | 'ElectricalLongLead' | 'Nameplate'
+export type ReleaseScope = 'LegacyCombined' | 'StandardLongLead' | 'StandardFormal' | 'StandardSupplement' | 'ElectricalFormal' | 'ElectricalSupplement' | 'NonStandardWithDrawing' | 'NonStandardLongLead' | 'NonStandardSupplement' | 'ElectricalLongLead' | 'Nameplate' | 'PlannedOutsidePurchase'
 export type ReleasePackageAction = 'create' | 'edit' | 'delete' | 'submit' | 'withdraw'
 export type DrawingPriority = 'Normal' | 'Priority' | 'Urgent'
 export interface DrawingDeliveryOverride { priority: DrawingPriority; requiredOn: string }
@@ -1269,6 +1293,8 @@ export interface ProductionDrawingBomQuantity {
   totalQuantity: number; priorReleasedQuantity: number; netIssueQuantity: number
 }
 export interface ProductionDrawingItem {
+  deliveryId?: string | null
+  materialCopyBomItemId?: string | null
   qrContent?: string | null
   projectId: string; projectCode: string; projectName: string
   publishedBy?: string | null; division?: string | null; projectManager?: string | null
@@ -1309,7 +1335,32 @@ export interface UpdateReleasePackageDraftInput {
   bomItemDeliveryOverrides?: Record<string, DrawingDeliveryOverride>
 }
 
+export type OutsideKind = Exclude<BomKind, 'Unclassified'>
+export interface OutsidePurchaseInput {
+  reasonCode: string
+  detail: string
+  costDepartment: string
+  items: Array<{
+    bomItemId?: string
+    materialId?: string
+    kind: OutsideKind
+    quantity: number
+  }>
+}
+export type OutsidePurchaseItem = OutsidePurchaseInput['items'][number] & {
+  materialCode: string
+  materialName: string
+  unit: string
+  model?: string | null
+  brand?: string | null
+}
+export interface OutsidePurchase extends OutsidePurchaseInput {
+  createdBy: string
+  items: OutsidePurchaseItem[]
+}
+
 export interface ReleasePackageSummary {
+  plannedOutsidePurchase?: OutsidePurchase | null
   drawingReview?: ReleaseDrawingReview | null
   relatedOplIssueIds?: string[]
   confirmedRemovedBomItemIds?: string[]
@@ -1898,6 +1949,8 @@ export interface SaveMaterialRelationTemplateInput {
 }
 
 export interface MaterialRelationGroupCheck {
+  autoSelectUnique?: boolean
+  suggestedOptionId?: string | null
   groupId: string
   groupName: string
   isRequired: boolean
@@ -1917,6 +1970,7 @@ export interface MaterialRelationGroupCheck {
 }
 
 export interface MaterialRelationMainCheck {
+  selectionVersion?: string
   isArchived?: boolean
   mainBomItemId: string
   bomSequence?: number
@@ -1942,6 +1996,7 @@ export interface MaterialRelationAllocation {
 }
 
 export interface MaterialRelationCompleteness {
+  integrityIssues?: string[]
   projectId: string
   isComplete: boolean
   mainMaterialCount: number
@@ -1972,6 +2027,7 @@ export interface StandardLibraryExcelPreview {
 
 export interface StandardLibraryMaterial {
   libraryRemark?: string | null
+  purchaseCost?: PurchaseCostDetail | null
   relation?: MaterialRelationTemplate | null
   kit?: EngineeringKit | null
   material: PdmMaterial
@@ -1984,6 +2040,18 @@ export interface StandardLibraryMaterialPage {
   total: number
   page: number
   pageSize: number
+  canViewPurchaseCost?: boolean
+}
+
+export interface PurchaseCostDetail {
+  amount?: number | null
+  currency: string
+  status: string
+  originalUnitPrice?: number | null
+  originalUnit?: string | null
+  purchaseDocument?: string | null
+  purchasedAt?: string | null
+  synchronizedAt?: string | null
 }
 
 export type BomHeaderKind = 'Master' | 'Standard' | 'NonStandard' | 'Electrical'

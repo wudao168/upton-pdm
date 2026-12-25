@@ -171,7 +171,7 @@ export async function readOplAttachment(projectId: string, issueId: string, atta
   if (!response.ok) throw new Error(response.status === 401 ? '登录已过期，请重新登录后查看附件。' : '附件读取失败，请刷新清单或联系管理员检查文件。')
   return response.blob()
 }
-import type { AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
+import type { OutsidePurchaseInput, AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
 import type { CadPropertyWritebackVersion } from './types'
 import type { DrawingDeliveryOverride, ProductionDrawingItem } from './types'
 import type { MaterialSyncBatch } from './types'
@@ -542,6 +542,8 @@ interface ApiReferenceNode {
 }
 
 interface ApiBomItem {
+  copiedFromBomItemId?: string | null
+  copiedFromReleasePackageId?: string | null
   isSummaryQuantity?: boolean
   isPublishedInBom?: boolean | null
   bomPublishedVersion?: string | null
@@ -551,6 +553,7 @@ interface ApiBomItem {
   displayRevision?: string | null
   maintainedItem?: ApiBomItem | null
   summaryItemIds?: string[] | null
+  masterFilledFields?: number
   summaryFingerprint?: string | null
   releaseTrackingId?: string | null
   id?: string
@@ -624,6 +627,7 @@ interface ApiApprovalTask {
 }
 
 interface ApiReleasePackage {
+  plannedOutsidePurchase?: ReleasePackageSummary['plannedOutsidePurchase']
   drawingReview?: ReleasePackageSummary['drawingReview']
   versionBindings?: ReleasePackageSummary['versionBindings']
   includedInAssessment?: boolean
@@ -1345,7 +1349,7 @@ export function getMaterialRelationCompleteness(projectId: string, token: string
   return requestJson<MaterialRelationCompleteness>(`/api/material-relations/projects/${projectId}/completeness${query}`, {}, token).then(normalizedRelationCompleteness)
 }
 
-export function applyMaterialRelations(projectId: string, mainMaterials: Array<{ mainBomItemId: string; choices: Array<{ groupId: string; optionIds: string[]; confirmNoAccessory?: boolean; noAccessoryReason?: string | null }>; allocations?: Array<{ id: string; name: string; quantity: number; choices: Array<{ groupId: string; optionIds: string[]; confirmNoAccessory?: boolean; noAccessoryReason?: string | null }> }> }>, token: string): Promise<MaterialRelationCompleteness> {
+export function applyMaterialRelations(projectId: string, mainMaterials: Array<{ mainBomItemId: string; expectedSelectionVersion?: string; choices: Array<{ groupId: string; optionIds: string[]; confirmNoAccessory?: boolean; noAccessoryReason?: string | null }>; allocations?: Array<{ id: string; name: string; quantity: number; choices: Array<{ groupId: string; optionIds: string[]; confirmNoAccessory?: boolean; noAccessoryReason?: string | null }> }> }>, token: string): Promise<MaterialRelationCompleteness> {
   return requestJson<MaterialRelationCompleteness>(`/api/material-relations/projects/${projectId}/apply`, {
     method: 'POST', body: JSON.stringify({ mainMaterials }),
   }, token).then(normalizedRelationCompleteness)
@@ -1359,8 +1363,8 @@ export function linkBomMaterial(projectId: string, bomItemId: string, materialId
   return requestJson<PdmMaterial>('/api/materials/link-bom', { method: 'POST', body: JSON.stringify({ projectId, bomItemId, materialId }) }, token)
 }
 
-export function resolveBomMaterialCodes(projectId: string, bomItemIds: string[], token: string): Promise<MaterialCodeResolution[]> {
-  return requestJson('/api/material-code/resolve', { method: 'POST', body: JSON.stringify({ projectId, bomItemIds }) }, token)
+export function resolveBomMaterialCodes(projectId: string, bomItemIds: string[], token: string, applyMatches = false): Promise<MaterialCodeResolution[]> {
+  return requestJson('/api/material-code/resolve', { method: 'POST', body: JSON.stringify({ projectId, bomItemIds, applyMatches }) }, token)
 }
 
 export function validateBomMaterialCodes(projectId: string, items: BomItem[], token: string, kind: 'Standard' | 'Electrical'): Promise<MaterialCodeResolution[]> {
@@ -1721,8 +1725,15 @@ export async function downloadDocumentPreviewFile(documentId: string, versionId:
   URL.revokeObjectURL(url)
 }
 
+function productionDrawingQuery(item: ProductionDrawingItem) {
+  const query = new URLSearchParams({ releasePackageId: item.releasePackageId })
+  if (item.deliveryId) query.set('deliveryId', item.deliveryId)
+  if (!item.isCurrent) query.set('historyConfirmed', 'true')
+  return query
+}
+
 export async function readProductionDrawingPreview(item: ProductionDrawingItem, token: string): Promise<Blob> {
-  const response = await fetch(`${apiBase}/api/production-drawings/${item.documentId}/versions/${item.versionId}/preview?releasePackageId=${encodeURIComponent(item.releasePackageId)}`, {
+  const response = await fetch(`${apiBase}/api/production-drawings/${item.documentId}/versions/${item.versionId}/preview?${productionDrawingQuery(item)}`, {
     headers: authenticatedHeaders(token), cache: 'no-store',
   })
   if (!response.ok) {
@@ -1734,14 +1745,13 @@ export async function readProductionDrawingPreview(item: ProductionDrawingItem, 
 
 export async function downloadProductionDrawingFile(item: ProductionDrawingItem, format: 'Pdf' | 'Step', token: string,
   progress?: DownloadProgress, model?: { documentId: string; versionId?: string | null; drawingNumber: string }): Promise<void> {
-  const query = new URLSearchParams()
-  query.set('releasePackageId', item.releasePackageId)
+  const query = productionDrawingQuery(item)
   if (format === 'Step') {
     if (!model?.versionId) throw new Error('该图纸没有可用的同包正式 STEP。')
     query.set('modelDocumentId', model.documentId)
     query.set('modelVersionId', model.versionId)
   }
-  const fileName = `${format === 'Step' ? model!.drawingNumber : item.drawingNumber}.${format === 'Step' ? 'step' : 'pdf'}`
+  const fileName = `${item.isCurrent ? '' : '历史版-' + item.revision + '-'}${format === 'Step' ? model!.drawingNumber : item.drawingNumber}.${format === 'Step' ? 'step' : 'pdf'}`
   const handle = await chooseDownloadFile(fileName)
   const response = await fetch(`${apiBase}/api/production-drawings/${item.documentId}/versions/${item.versionId}/preview?${query}`,
     { headers: authenticatedHeaders(token), cache: 'no-store' })
@@ -2220,6 +2230,22 @@ export async function getBomInstances(projectId: string, kind: BomKind, token: s
   return (await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/${kind}`, {}, token)).map(mapBomItem)
 }
 
+export interface CopyNonStandardBomItemInput {
+  sourceBomItemId: string
+  requestId: string
+  name: string
+  specification: string
+  material: string
+  surfaceTreatment: string
+  heatTreatment: string
+  quantity: number
+}
+export async function copyNonStandardBomItem(projectId: string, input: CopyNonStandardBomItemInput, token: string): Promise<BomItem> {
+  return mapBomItem(await requestJson<ApiBomItem>(`/api/projects/${projectId}/boms/non-standard/copies`, {
+    method: 'POST', body: JSON.stringify(input),
+  }, token))
+}
+
 export async function saveBomMultiplier(projectId: string, kind: BomKind, multiplier: number, expectedMultiplier: number, token: string): Promise<BomVersion> {
   return mapBomVersion(await requestJson<ApiBomVersion>(`/api/projects/${projectId}/boms/${kind}/multiplier`, {
     method: 'PUT', body: JSON.stringify({ multiplier, expectedMultiplier }),
@@ -2275,10 +2301,20 @@ export async function listBom(projectId: string, kind: BomKind, token: string): 
   return items.map(mapBomItem)
 }
 
-export async function importBom(projectId: string, kind: BomKind, file: File, token: string): Promise<BomItem[]> {
+export type BomImportReview = { version: string; hasConflicts: boolean; rows: Array<{
+  sequence:number; code:string; name:string; before:number|null; after:number|null; action:string; detail:string
+}> }
+export type BomImportConfirmation = { version: string; replace: boolean }
+export function previewBomImport(projectId: string, kind: BomKind, file: File, token: string, replace: boolean) {
   const form = new FormData()
   form.append('file', file, file.name)
-  const imported = await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/${kind}/import?summary=true`, { method: 'POST', body: form }, token)
+  return requestJson<BomImportReview>(`/api/projects/${projectId}/boms/${kind}/import?preview=true&replace=${replace}`, { method: 'POST', body: form }, token)
+}
+
+export async function importBom(projectId: string, kind: BomKind, file: File, token: string, confirmation: BomImportConfirmation): Promise<BomItem[]> {
+  const form = new FormData()
+  form.append('file', file, file.name)
+  const imported = await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/${kind}/import?summary=true&replace=${confirmation.replace}&version=${encodeURIComponent(confirmation.version)}`, { method: 'POST', body: form }, token)
   return imported.map(mapBomItem)
 }
 
@@ -2315,6 +2351,13 @@ export async function exportWearPartBom(projectId: string, mode: BomExportMode, 
 export async function generateMechanicalBom(projectId: string, token: string): Promise<BomGenerationResult> {
   const result = await requestJson<{ standardItems: ApiBomItem[]; nonStandardItems: ApiBomItem[]; electricalItems: ApiBomItem[]; unclassifiedItems: ApiBomItem[]; virtualItems: ApiBomItem[]; componentDrawingItems: ApiBomItem[]; virtualCount: number; unclassifiedCount: number; pendingRemovalCount: number; manualUnmatchedCount: number; applied: boolean }>(`/api/projects/${projectId}/boms/generate?apply=false`, { method: 'POST' }, token)
   return { ...result, standardItems: result.standardItems.map(mapBomItem), nonStandardItems: result.nonStandardItems.map(mapBomItem), electricalItems: result.electricalItems.map(mapBomItem), unclassifiedItems: result.unclassifiedItems.map(mapBomItem), virtualItems: result.virtualItems.map(mapBomItem), componentDrawingItems: (result.componentDrawingItems ?? []).map(mapBomItem) }
+}
+
+export function resolveBomSourceQuantity(projectId: string, itemId: string, action: 'quantity-retain' | 'quantity-follow' | 'quantity-pending',
+  expectedToken: string, reason: string, token: string): Promise<BomItem[]> {
+  return requestJson(`/api/projects/${projectId}/boms/items/${itemId}/resolve`, {
+    method: 'POST', body: JSON.stringify({ action, expectedToken, reason }),
+  }, token)
 }
 
 export function resolveBomItem(projectId: string, itemId: string, action: 'classify' | 'retain' | 'remove' | 'merge-source', targetKind: BomKind | undefined, token: string): Promise<BomItem[]> {
@@ -2477,12 +2520,26 @@ export async function listReleasePackages(projectId: string, token: string, perm
   return visibleReleasePackages(records.map(mapReleasePackage), permissions)
 }
 
+export interface ProductionBomImpact {
+  sourceBomItemIds: string[]
+  sourceTrackingIds: string[]
+  materialCode: string
+  required: number
+  assigned: number
+  issued: number
+  frozen: number
+  excess: number
+}
+export function listProductionBomImpact(projectId: string, token: string): Promise<ProductionBomImpact[]> {
+  return requestJson('/api/production-tracking/projects/' + encodeURIComponent(projectId) + '/bom-impact', {}, token)
+}
+
 export function listProductionDrawings(token: string, includeHistory = false, projectId?: string, indexOnly = false, compact = false): Promise<ProductionDrawingItem[]> {
   return requestJson(`/api/production-drawings?includeHistory=${includeHistory}&indexOnly=${indexOnly}${compact ? '&compact=true' : ''}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`, {}, token)
 }
 
 export async function downloadProductionDrawingArchive(projectId: string, versionIds: string[], format: 'Pdf' | 'Step', token: string, releasePackageNumber = '生产图纸', progress?: DownloadProgress, drawings?: ProductionDrawingItem[]): Promise<void> {
-  const packageName = releasePackageNumber.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+  const packageName = (drawings?.some(row => !row.isCurrent) ? "含历史版-" : "") + releasePackageNumber.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
   const fileName = `${packageName}-${format === 'Pdf' ? 'PDF' : 'STEP'}.zip`
   const handle = await chooseDownloadFile(fileName)
   const headers = authenticatedHeaders(token)
@@ -2490,7 +2547,7 @@ export async function downloadProductionDrawingArchive(projectId: string, versio
   const response = await fetch(`${apiBase}/api/projects/${projectId}/production-drawings/archive`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ versionIds, format, items: drawings?.map(item => ({ releasePackageId: item.releasePackageId, documentId: item.documentId, versionId: item.versionId })) }),
+    body: JSON.stringify({ versionIds, format, items: drawings?.map(item => ({ releasePackageId: item.releasePackageId, documentId: item.documentId, versionId: item.versionId, deliveryId: item.deliveryId, historyConfirmed: !item.isCurrent })) }),
   })
   if (!response.ok) {
     const body = await response.json().catch(() => null)
@@ -2503,6 +2560,20 @@ export async function downloadProductionDrawingArchive(projectId: string, versio
 export function updateProductionDrawingDelivery(item: ProductionDrawingItem, delivery: DrawingDeliveryOverride, token: string): Promise<unknown> {
   return requestJson(`/api/production-drawings/${item.releasePackageId}/${item.documentId}/delivery`,
     { method: 'PUT', body: JSON.stringify(delivery) }, token)
+}
+
+// OutsidePurchaseInputLine.Kind 使用服务端 BomKind 的数字枚举。
+const outsideKindCode = { Electrical: 1, Standard: 2, NonStandard: 3 } as const
+
+export async function saveOutsidePurchase(
+  projectId: string, input: OutsidePurchaseInput, token: string, draftId?: string,
+): Promise<ReleasePackageSummary> {
+  const path = `/api/projects/${projectId}/planned-outside-purchases`
+  const result = await requestJson<ApiReleasePackage>(draftId ? `${path}/${draftId}` : path, {
+    method: draftId ? 'PUT' : 'POST',
+    body: JSON.stringify({ ...input, items: input.items.map(item => ({ ...item, kind: outsideKindCode[item.kind] })) }),
+  }, token)
+  return mapReleasePackage(result)
 }
 
 export function createReleasePackage(projectId: string, input: CreateReleasePackageInput, token: string): Promise<ApiReleasePackage> {
@@ -2596,9 +2667,26 @@ export async function downloadReleasePreviewArchive(projectId: string, releasePa
 }
 
 /** 发布前提醒：列出发布后无法自动同步到U9C的BOM子件（不拦截发布）。 */
-export interface U9SyncBlocker { sequence: number; category: string; materialCode: string; name: string; reason: string }
-export function listU9SyncBlockers(projectId: string, token: string): Promise<U9SyncBlocker[]> {
-  return requestJson(`/api/projects/${projectId}/u9-sync-blockers`, {}, token)
+export interface U9SyncBlocker { sequence: number; category: string; materialCode: string; name: string; reason: string; kind?: string; releasePackageId?: string; bomItemId?: string }
+export type U9HistoryItem = { sequence: number; itemCode: string; quantity: number; unit: string; isDelete: boolean }
+export interface U9BomHistoryRow {
+  kind: BomHeaderKind | 'Configuration'
+  itemCode: string
+  status: 'Verified' | 'Unknown' | 'NotConfigured' | 'Failed' | 'Unverified' | 'Pending'
+  message: string
+  verifiedAt?: string
+  organization: string
+  version: string
+  packageNumbers: string[]
+  managedRows: U9HistoryItem[]
+  pendingChanges: U9HistoryItem[]
+}
+export function listProjectBomU9History(projectId: string, token: string): Promise<U9BomHistoryRow[]> {
+  return requestJson(`/api/projects/${projectId}/u9-sync-history`, {}, token)
+}
+export function listU9SyncBlockers(projectId: string, token: string, releasePackageId?: string): Promise<U9SyncBlocker[]> {
+  const query = releasePackageId ? `?releasePackageId=${encodeURIComponent(releasePackageId)}` : ''
+  return requestJson(`/api/projects/${projectId}/u9-sync-blockers${query}`, {}, token)
 }
 
 export function listReleaseItemComments(releasePackageId: string, token: string): Promise<ReleaseItemComment[]> {
@@ -3603,6 +3691,8 @@ function reconcileCurrentReferenceTree(
 
 function mapBomItem(item: ApiBomItem): BomItem {
   return {
+    copiedFromBomItemId: item.copiedFromBomItemId ?? undefined,
+    copiedFromReleasePackageId: item.copiedFromReleasePackageId ?? undefined,
     isSummaryQuantity:item.isSummaryQuantity ?? false,
     isPublishedInBom: item.isPublishedInBom ?? undefined,
     bomPublishedVersion: item.bomPublishedVersion ?? undefined,
@@ -3612,6 +3702,7 @@ function mapBomItem(item: ApiBomItem): BomItem {
     displayRevision: item.displayRevision ?? undefined,
     maintainedItem: item.maintainedItem ? mapBomItem(item.maintainedItem) : undefined,
     summaryItemIds: item.summaryItemIds ?? undefined,
+    masterFilledFields: item.masterFilledFields ?? undefined,
     summaryFingerprint: item.summaryFingerprint ?? undefined,
     releaseTrackingId: item.releaseTrackingId ?? undefined,
     id: item.id,
@@ -3640,7 +3731,7 @@ function mapBomItem(item: ApiBomItem): BomItem {
     sourceDocumentId: item.sourceDocumentId ?? undefined,
     sourceConfiguration: item.sourceConfiguration ?? undefined,
     sourceInstancePath: item.sourceInstancePath ?? undefined,
-    source: ['Auto', 'MaterialRelation', 'EngineeringKit', 'Summary'].includes(item.source ?? '') ? item.source as BomItem['source'] : 'Manual',
+    source: ['Auto', 'MaterialRelation', 'EngineeringKit', 'Summary', 'MaterialCopy'].includes(item.source ?? '') ? item.source as BomItem['source'] : 'Manual',
     relationMainBomItemId: item.relationMainBomItemId ?? undefined,
     relationAllocations: normalizedRelationAllocations(item.relationAllocations),
     engineeringKitRelationAllocations: normalizedRelationAllocations(item.engineeringKitRelationAllocations),
@@ -3752,6 +3843,10 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
   })
 
   return {
+    plannedOutsidePurchase: releasePackage.plannedOutsidePurchase && {
+      ...releasePackage.plannedOutsidePurchase,
+      items: releasePackage.plannedOutsidePurchase.items.map(row => ({ ...row, kind: mapBomVersionKind(row.kind) })),
+    },
     drawingReview: releasePackage.drawingReview,
     id: releasePackage.id, number: releasePackage.number, state, steps,
     rootDocumentId: releasePackage.rootDocumentId,
@@ -3796,6 +3891,7 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
 }
 
 function mapReleaseScope(value?: string | number): ReleaseScope {
+  if (value === 12) return 'PlannedOutsidePurchase'
   if (typeof value === 'string') return value as ReleaseScope
   return ['LegacyCombined', 'StandardLongLead', 'StandardFormal', 'StandardSupplement', 'ElectricalFormal', 'ElectricalSupplement', 'NonStandardWithDrawing', 'NonStandardLongLead', 'NonStandardSupplement', 'ElectricalLongLead', 'Nameplate'][value ?? 0] as ReleaseScope
 }

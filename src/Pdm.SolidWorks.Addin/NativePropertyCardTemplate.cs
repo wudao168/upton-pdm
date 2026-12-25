@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Xml.Linq;
+using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.SolidWorks;
 
@@ -128,8 +129,21 @@ internal sealed class NativePropertyCardField
         EditorPropertyName = editorPropertyName?.Trim() ?? string.Empty;
         DisplayName = string.IsNullOrWhiteSpace(displayName) ? EditorPropertyName : displayName.Trim();
         ConfigurationSpecific = configurationSpecific;
-        ReadOnly = readOnly;
-        Options = options;
+        if (EditorPropertyName == "分类")
+        {
+            // A fixed native card may impose a narrower list. Never write an unsupported
+            // value or rewrite a historical property simply because its option was removed.
+            Options = options.Count == 0
+                ? MechanicalBomClassification.Values.Select(value => new NativePropertyCardOption(value, value)).ToArray()
+                : options.Where(option => MechanicalBomClassification.Normalize(option.Value) != null)
+                    .Select(option => new NativePropertyCardOption(option.Value, option.Value)).ToArray();
+            ReadOnly = readOnly || Options.Count == 0;
+        }
+        else
+        {
+            ReadOnly = readOnly;
+            Options = options;
+        }
     }
 
     public string PropertyName { get; }

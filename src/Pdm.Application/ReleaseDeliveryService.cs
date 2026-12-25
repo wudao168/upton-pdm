@@ -10,6 +10,7 @@ public sealed class ReleaseDeliveryService(IPdmRepository repository, IReleaseDe
         ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement or ReleaseScope.StandardLongLead => "Standard",
         ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement or ReleaseScope.ElectricalLongLead => "Electrical",
         ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement or ReleaseScope.NonStandardLongLead or ReleaseScope.Nameplate => "NonStandard",
+        ReleaseScope.PlannedOutsidePurchase => "PlannedOutsidePurchase",
         _ => "All"
     };
     private static bool IsChange(ReleaseScope scope) => scope is ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement;
@@ -38,8 +39,10 @@ public sealed class ReleaseDeliveryService(IPdmRepository repository, IReleaseDe
         var companyId = project.OrganizationId ?? TenantContext.CompanyId ?? throw new PdmRuleException("项目尚未关联公司，无法生成部门通知。");
         var (settings, version) = await configurations.LoadAsync(companyId, ct);
         var kind = Kind(package.Scope);
+        var outsideKinds = package.Scope == ReleaseScope.PlannedOutsidePurchase
+            ? BomHeaderService.ReleasedHeaderKinds(package).Select(k => k.ToString()).ToArray() : null;
         var rules = settings.Enabled && settings.EnabledAt.HasValue && package.PublishedAt >= settings.EnabledAt
-            ? settings.Rules.Where(rule => (rule.BomKind == kind || rule.BomKind == "All")
+            ? settings.Rules.Where(rule => (rule.BomKind == kind || rule.BomKind == "All" || outsideKinds?.Contains(rule.BomKind) == true)
                 && (rule.ProjectId is null || rule.ProjectId == project.Id || rule.ProjectId == project.RootProjectId)).ToArray() : [];
         var bomIds = new Dictionary<string, Guid>();
         if ((kind is "Standard" or "All") && package.StandardBomVersionId is Guid standard) bomIds["Standard"] = standard;
@@ -53,7 +56,7 @@ public sealed class ReleaseDeliveryService(IPdmRepository repository, IReleaseDe
             SelectedBomItemIds = package.SelectedBomItemIds, ConfirmedRemovedBomItemIds = package.ConfirmedRemovedBomItemIds,
             VersionBindings = package.VersionBindings ?? [], BomVersionIds = bomIds,
             RequiresU9 = package.Scope != ReleaseScope.Nameplate,
-            U9 = (package.Scope == ReleaseScope.Nameplate ? Array.Empty<string>() : kind == "All" ? new[] { "Standard", "NonStandard", "Electrical" } : [kind])
+            U9 = (outsideKinds ?? (package.Scope == ReleaseScope.Nameplate ? Array.Empty<string>() : kind == "All" ? new[] { "Standard", "NonStandard", "Electrical" } : [kind]))
                 .ToDictionary(key => key, _ => new ReleaseIntegrationResult("Pending", "等待本发布版本的U9同步回查结果")),
             PreviewRequired = ReleasePreviewPolicy.RequiresConversion(package),
             PreviewState = package.PreviewState, PreviewMessage = package.PreviewError,

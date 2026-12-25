@@ -15,7 +15,7 @@ export const productionSettingsLabel = '生产设置'
 
 const systemTabs = {
   ai: ['ai.settings.manage'],
-  u9: ['settings.customer.manage', 'settings.storage.manage', 'stock.settings.manage'],
+  u9: ['settings.customer.manage', 'settings.storage.manage', 'stock.settings.manage', 'settings.purchase-cost.manage'],
   users: ['settings.organization.manage', 'system.role.view', ...Object.values(userAccountPermissions)],
   settings: ['settings.storage.manage', 'settings.folder.manage'],
   approval: ['settings.storage.manage'],

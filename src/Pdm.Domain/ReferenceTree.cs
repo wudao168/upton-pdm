@@ -22,6 +22,10 @@ public sealed record DocumentReferenceNode(
 
     public bool TreeScopeOnly { get; init; }
     public bool IsSuppressed { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsExcludedFromBom { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BomExclusionPending { get; init; }
     public bool IncludesDesignDependencies { get; init; }
     public bool UsesNativeFileInventory { get; init; }
     public bool StructureIndexPending { get; init; }
@@ -29,7 +33,7 @@ public sealed record DocumentReferenceNode(
     public IReadOnlyList<string>? ReferenceWarnings { get; init; }
     public NativeFileIsolation? NativeIsolation { get; init; }
     public bool NativeIsolationVerified { get; init; }
-    public bool HasPendingStructureIndex => StructureIndexPending || ReferenceTypeUnverified || Children.Any(child => child.HasPendingStructureIndex);
+    public bool HasPendingStructureIndex => StructureIndexPending || BomExclusionPending || ReferenceTypeUnverified || Children.Any(child => child.HasPendingStructureIndex);
 
     public bool HasBlockingIssue => Status == ReferenceNodeStatus.Missing || Children.Any(child => child.HasBlockingIssue);
 }
@@ -93,6 +97,13 @@ public static class ReferenceTreeDiff
             if (node.Quantity != currentNode.Quantity)
             {
                 changes.Add(new ReferenceTreeChange(ReferenceChangeKind.QuantityChanged, path, node.Quantity.ToString(), currentNode.Quantity.ToString()));
+            }
+
+            if (node.IsExcludedFromBom != currentNode.IsExcludedFromBom || node.BomExclusionPending != currentNode.BomExclusionPending)
+            {
+                static string Inclusion(DocumentReferenceNode item) => item.BomExclusionPending ? "BOM排除状态待核实"
+                    : item.IsExcludedFromBom ? "BOM排除" : "BOM未排除";
+                changes.Add(new ReferenceTreeChange(ReferenceChangeKind.StatusChanged, path, Inclusion(node), Inclusion(currentNode)));
             }
 
             if (node.Status != currentNode.Status)

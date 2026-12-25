@@ -80,7 +80,8 @@ public sealed record CopyProjectContentRequest(
     bool CopyValidationItems = true,
     IReadOnlyList<Guid>? FolderIds = null,
     string? PlannedOutsideReviewToken = null,
-    IReadOnlyList<ProjectCopyBomConfirmation?>? PlannedOutsideConfirmations = null);
+    IReadOnlyList<ProjectCopyBomConfirmation?>? PlannedOutsideConfirmations = null,
+    string? DesignReviewToken = null);
 
 public sealed record UpdateProjectDetailsRequest(
     Guid? OrganizationId,
@@ -378,7 +379,7 @@ public sealed record UpdateReleasePackageDraftRequest(
 
 public sealed record UpdateDrawingDeliveryRequest(string Priority, DateOnly RequiredOn);
 
-public sealed record ProductionDrawingArchiveSelection(Guid ReleasePackageId, Guid DocumentId, Guid VersionId);
+public sealed record ProductionDrawingArchiveSelection(Guid ReleasePackageId, Guid DocumentId, Guid VersionId, Guid? DeliveryId = null, bool HistoryConfirmed = false);
 public sealed record ProductionDrawingArchiveRequest(IReadOnlyList<Guid> VersionIds, string Format)
 {
     public IReadOnlyList<ProductionDrawingArchiveSelection> Items { get; init; } = [];
@@ -395,7 +396,8 @@ public sealed record ConfirmBomReleaseRequest(IReadOnlyDictionary<Guid, string> 
 
 public sealed record ResolveBomItemRequest(
     string Action,
-    [property: JsonConverter(typeof(JsonStringEnumConverter))] BomKind? TargetKind = null);
+    [property: JsonConverter(typeof(JsonStringEnumConverter))] BomKind? TargetKind = null,
+    string? Reason = null, string? ExpectedToken = null);
 
 public sealed record BatchUpdateBomItemsRequest(
     IReadOnlyList<Guid> ItemIds,

@@ -237,10 +237,19 @@ public sealed record ArchiveBatchFollowup(ArchiveBatchReceipt Receipt, IReadOnly
 {
     public bool HandoffsComplete { get; init; }
     public ArchiveBomUnitWait? UnitWait { get; init; }
+    public ArchiveBomReleaseWait? ReleaseWait { get; init; }
+    // 单图档和手动生成也复用对账队列，但不创建虚假的批量存档回执。
+    public bool ReconciliationOnly { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public DateTimeOffset? ClaimedUntil { get; init; }
     public static ArchiveBatchFollowup Create(ArchiveBatchReceipt receipt, IReadOnlyList<PdmDocument> previous) =>
         new(receipt, previous) { HandoffsComplete = !receipt.Results.Any(x => x.Document.CheckedOutBy is null && !string.IsNullOrWhiteSpace(x.HandoffTo)) };
+}
+
+public sealed record ArchiveBomReleaseWait(Guid[] PackageIds, string Message)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal BomReleaseLock? BlockingPackage { get; init; }
 }
 
 public sealed record ArchiveBomSource(BomItem[] Items, IReadOnlyDictionary<Guid, long>? Versions = null)
@@ -253,10 +262,11 @@ public sealed record ArchiveBomDraft(BomKind Kind, BomItem[] Items, bool ClearEm
 
 public sealed record ArchiveBomWrite(Guid SnapshotId, ArchiveBomSource Source, string Actor, IReadOnlyList<ArchiveBomDraft> Drafts)
 {
+    public ArchiveBatchFollowup? DeferredFollowup { get; init; }
+
     public void Check(Guid? currentSnapshot, IEnumerable<BomReleaseLock> active, bool unchanged)
     {
-        var blocked = active.FirstOrDefault(PdmWorkflowService.BlocksMechanicalBom);
-        if (blocked is not null) throw new ArchiveBomDeferredException(blocked);
+        // 审批行在同一事务内按受影响明细检查。这里仍须验证计算所依据的引用树和全部机械工作行。
         if (currentSnapshot != SnapshotId || !unchanged)
             throw new PdmConflictException("生成工作BOM期间引用或物料已更新，将按最新内容重试。");
     }
@@ -267,13 +277,10 @@ public sealed class ArchiveBomDeferredException(BomReleaseLock package) : PdmRul
     public BomReleaseLock Package { get; } = package;
 }
 
-public sealed record BomReleaseLock(Guid ProjectId, ReleaseScope Scope, string Number, bool HasAllBomVersions)
+public sealed partial record BomReleaseLock(Guid ProjectId, ReleaseScope Scope, string Number, bool HasAllBomVersions)
 {
     public static IReadOnlyList<ReleasePackageState> ActiveStates { get; } =
         [ReleasePackageState.ProcessReview, ReleasePackageState.Approval, ReleasePackageState.Publishing];
-
-    public static BomReleaseLock From(ReleasePackage package) => new(package.ProjectId, package.Scope,
-        package.ChangeNumber ?? package.Number, HasAllVersions(package.StandardBomVersionId, package.NonStandardBomVersionId, package.ElectricalBomVersionId));
 
     public static bool HasAllVersions(Guid? standard, Guid? nonStandard, Guid? electrical) =>
         standard.HasValue && nonStandard.HasValue && electrical.HasValue && standard != nonStandard && standard != electrical && nonStandard != electrical;
@@ -468,9 +475,18 @@ public sealed record BomGenerationResult(
     int UnclassifiedCount,
     int PendingRemovalCount,
     int ManualUnmatchedCount,
-    bool Applied);
+    bool Applied)
+{
+    public IReadOnlyList<BomSourceQuantityDifference> QuantityDifferences { get; init; } = [];
+    internal ArchiveBomReleaseWait? ReleaseWait { get; init; }
+    public string? DeferredMessage => ReleaseWait?.Message;
+}
 
-public sealed record ResolveBomItemCommand(string Action, BomKind? TargetKind = null);
+public sealed record BomSourceQuantityDifference(Guid ItemId, string MaterialCode, string Name, decimal? PreviousQuantity,
+    decimal SourceQuantity, decimal? ManualQuantity, decimal EffectiveQuantity, decimal? ReleasedQuantity,
+    string? Decision, string? Reason, string ExpectedToken, bool CanFollow);
+
+public sealed record ResolveBomItemCommand(string Action, BomKind? TargetKind = null, string? Reason = null, string? ExpectedToken = null);
 
 public sealed record BatchUpdateBomItemsCommand(
     IReadOnlyList<Guid> ItemIds,
@@ -836,6 +852,7 @@ public interface IPdmRepository : IGageRecords
     Task<CadReferenceSnapshot?> GetProjectReferenceRootAsync(Guid projectId, Guid rootDocumentId, CancellationToken cancellationToken);
     Task<CadReferenceSnapshot?> FindReferenceSnapshotAsync(Guid snapshotId, CancellationToken cancellationToken);
     Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, CancellationToken cancellationToken);
+    Task<BomItem> AppendMaterialCopyAsync(BomItem copy, BomItem original, string actor, CancellationToken ct);
     Task<ArchiveBomSource> ReadArchiveBomSourceAsync(Guid projectId, CancellationToken ct);
     Task<IReadOnlyList<BomItem>> GetBomItemsForUpdateAsync(Guid projectId, BomKind kind, CancellationToken ct) => GetBomAsync(projectId, kind, ct);
     async Task<IReadOnlyList<BomHierarchyMetric>> ReadBomHierarchyMetricsAsync(IReadOnlyList<Guid> projectIds, CancellationToken ct)
@@ -860,10 +877,10 @@ public interface IPdmRepository : IGageRecords
     }
     Task SaveBomReleaseConfirmationsAsync(Guid projectId, IReadOnlyDictionary<Guid, BomReleaseConfirmation?> confirmations, CancellationToken cancellationToken)
         => throw new NotSupportedException();
-    Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken);
-    Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null);
+    Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken, string? expectedFingerprint = null);
+    Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null, MaterialRelationBomWrite? relationWrite = null);
     Task<BomItem?> FindBomItemAsync(Guid projectId, Guid itemId, CancellationToken cancellationToken);
-    Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken);
+    Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage = null);
     Task<BomItem> UpdateBomReconciliationAsync(Guid projectId, Guid itemId, string? status, string? note, string? updatedBy, DateTimeOffset? updatedAt, CancellationToken cancellationToken);
     Task<CadPropertyWriteback> EnqueueCadPropertyWritebackAsync(CadPropertyWriteback request, CancellationToken cancellationToken);
     async Task EnqueueCadPropertyWritebackBatchAsync(IReadOnlyList<CadPropertyWriteback> requests, IReadOnlyList<AuditEntry> audits, CancellationToken cancellationToken)
@@ -910,11 +927,13 @@ public interface IPdmRepository : IGageRecords
     Task<BomVersion?> FindBomVersionAsync(Guid projectId, Guid versionId, CancellationToken cancellationToken);
     Task<BomVersion> SaveBomDraftAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, string actor, CancellationToken cancellationToken);
     Task<BomVersion> UpdateBomVersionMultiplierAsync(Guid versionId, int multiplier, int expectedMultiplier, string actor, CancellationToken cancellationToken);
-    Task<BomVersion> UpdateBomVersionReleaseInfoAsync(Guid versionId, string changeNumber, string changeReason, string effectiveSerialFrom, string? effectiveSerialTo, IReadOnlyList<string> validationRequiredFields, CancellationToken cancellationToken);
+    Task<BomVersion> UpdateBomVersionReleaseInfoAsync(Guid versionId, Guid? baseVersionId, string changeNumber, string changeReason, string effectiveSerialFrom, string? effectiveSerialTo, IReadOnlyList<string> validationRequiredFields, CancellationToken cancellationToken);
     Task SetBomVersionStateAsync(IReadOnlyList<Guid> versionIds, BomVersionState state, string actor, DateTimeOffset? releasedAt, CancellationToken cancellationToken);
     Task<IReadOnlyList<ManufacturingBomBaseline>> ListManufacturingBomBaselinesAsync(Guid projectId, CancellationToken cancellationToken);
     Task<ManufacturingBomBaseline> CreateManufacturingBomBaselineAsync(ManufacturingBomBaseline baseline, CancellationToken cancellationToken);
     Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken);
+    async Task<IReadOnlyList<ReleasePackage>> ListActiveBomReviewsAsync(Guid projectId, CancellationToken ct) =>
+        (await ListReleasePackagesAsync(projectId, ct)).Where(p => BomReleaseLock.ActiveStates.Contains(p.State)).ToArray();
     async Task<IReadOnlyList<BomReleaseLock>> ListActiveBomLocksAsync(Guid projectId, CancellationToken ct) =>
         (await ListReleasePackagesAsync(projectId, ct)).Where(p => BomReleaseLock.ActiveStates.Contains(p.State))
             .Select(BomReleaseLock.From).ToArray();
@@ -979,7 +998,7 @@ public interface IPdmRepository : IGageRecords
     Task<ArchiveBomUnitWait?> FindArchiveBomUnitWaitAsync(Guid projectId, CancellationToken ct);
     async Task<string?> FindArchiveBomWarningAsync(Guid projectId, CancellationToken ct) =>
         (await FindArchiveBomUnitWaitAsync(projectId, ct))?.Message;
-    Task FinishArchiveBomFollowupsAsync(IReadOnlyList<ArchiveBatchFollowup> work, ArchiveBomUnitWait? wait, CancellationToken ct);
+    Task FinishArchiveBomFollowupsAsync(IReadOnlyList<ArchiveBatchFollowup> work, ArchiveBomUnitWait? wait, CancellationToken ct, ArchiveBomReleaseWait? releaseWait = null);
     Task MarkArchiveHandoffsCompleteAsync(Guid batchId, CancellationToken ct);
     Task CompleteArchiveBatchFollowupAsync(Guid batchId, CancellationToken cancellationToken);
     Task RegisterArchiveUploadAsync(UploadSession session, CancellationToken cancellationToken);
@@ -1021,7 +1040,7 @@ public interface IPdmRepository : IGageRecords
     Task<ReleasePackage> UpdateReleasePackageBomVersionsAsync(Guid releasePackageId, BomVersion standard, BomVersion nonStandard, BomVersion electrical, CancellationToken cancellationToken);
     Task<ReleasePackage> ApplyReleasePackageMaterialCodesAsync(Guid releasePackageId, IReadOnlyDictionary<Guid, string> materialCodes, string actor, CancellationToken cancellationToken);
     Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken,
-        IReadOnlyList<ApprovalTask>? electricalTasks = null);
+        IReadOnlyList<ApprovalTask>? electricalTasks = null, ReleasePackage? expectedPackage = null);
     Task<ReleasePackage> WithdrawReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken);
     Task<ReleasePackage> DecideApprovalAsync(Guid taskId, string actor, ApprovalDecision decision, string? comment, bool emergencySubstitute, string? emergencyReason, CancellationToken cancellationToken, string? businessNote = null);
     Task<ReleasePackage> TransferApprovalAsync(Guid taskId, string expectedAssignee, string targetUsername, CancellationToken cancellationToken);

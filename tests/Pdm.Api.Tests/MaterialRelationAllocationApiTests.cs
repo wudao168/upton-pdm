@@ -31,7 +31,9 @@ public sealed class MaterialRelationAllocationApiTests
         var group = new MaterialRelationGroup(Guid.NewGuid(), "附件", false, MaterialRelationSelectionMode.Single, 0, 1, false, 1, []);
         var template = await relations.SaveDraftAsync(null, new(Guid.NewGuid(), "组合检查", null, null, []), main.DrawingNumber, main.Name, [group], "admin", DateTimeOffset.UtcNow, default);
         await relations.PublishAsync(template.Id, template.DraftRevision!.Id, template.DraftRevision.RowVersion, "admin", DateTimeOffset.UtcNow, default);
-        object Body(decimal second) => new { mainMaterials = new[] { new { mainBomItemId = main.Id, choices = Array.Empty<object>(),
+        using var state = JsonDocument.Parse(await client.GetStringAsync($"/api/material-relations/projects/{project.Id}/completeness"));
+        var expectedSelectionVersion = state.RootElement.GetProperty("mainMaterials")[0].GetProperty("selectionVersion").GetString();
+        object Body(decimal second) => new { mainMaterials = new[] { new { mainBomItemId = main.Id, expectedSelectionVersion, choices = Array.Empty<object>(),
             allocations = new[] { new { id = Guid.NewGuid(), name = "组合甲", quantity = 1m, choices = new[] { new { groupId = group.Id, optionIds = Array.Empty<Guid>(), confirmNoAccessory = true } } },
                 new { id = Guid.NewGuid(), name = "组合乙", quantity = second, choices = new[] { new { groupId = group.Id, optionIds = Array.Empty<Guid>(), confirmNoAccessory = true } } } } } } };
         var url = $"/api/material-relations/projects/{project.Id}/apply";

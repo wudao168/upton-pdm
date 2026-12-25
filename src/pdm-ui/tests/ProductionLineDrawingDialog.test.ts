@@ -13,6 +13,7 @@ const state = { projectId: 'project', releasePackageId: 'opening', formalRelease
 const drawing = (overrides = {}): ProductionDrawingItem => ({ projectId: 'project', projectCode: 'P001', projectName: '项目', documentId: 'drawing', versionId: 'frozen-version', releasePackageId: 'frozen-package', releasePackageNumber: 'RP001', drawingNumber: 'D001', model: '', name: '机架', revision: 'W1', publishedAt: '', priority: 'Normal', isCurrent: false, legacyUnverified: false, pdfReady: true, bomQuantities: [{ materialKey: 'M' } as any], ...overrides })
 const create = (action: 'preview' | 'download' = 'preview') => mount(ProductionLineDrawingDialog, { props: { token: 'token', state, line, action }, global: { plugins: [ElementPlus], stubs: { teleport: true } } })
 beforeEach(() => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
   vi.stubGlobal('URL', class extends URL { static createObjectURL = vi.fn(() => 'blob:test-pdf'); static revokeObjectURL = vi.fn() })
   vi.spyOn(api, 'readProductionDrawingPreview').mockResolvedValue(new Blob(['pdf'], { type: 'application/pdf' }))
   vi.spyOn(api, 'downloadProductionDrawingFile').mockResolvedValue()
@@ -20,6 +21,16 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
 describe('批次列表正式图纸', () => {
+  it('取消历史图二次确认时不下载', async () => {
+    vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([drawing()])
+    vi.mocked(window.confirm).mockReturnValue(false)
+    const wrapper = create('download'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '下载 PDF')!.trigger('click')
+    await flushPromises()
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('历史版'))
+    expect(api.downloadProductionDrawingFile).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
   it('铭牌直接显示定版内容，不请求图纸、PDF或STEP', async () => {
     vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([])
     const content = { name: '设备一', model: 'AK001', serialNumber: '70000001', powerSupply: '380V 50Hz / 5A', ratedPower: 1.9, dimensions: '1500mm x 1800mm x 2200mm', airPressure: '0.5~0.7 MPa', weight: '12000 kg', factoryDate: '2026-10-01', confirmedBy: 'hardware', confirmedAt: '2026-10-29T01:00:00Z' }

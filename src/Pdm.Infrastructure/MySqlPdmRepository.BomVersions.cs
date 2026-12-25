@@ -44,6 +44,9 @@ public sealed partial class MySqlPdmRepository
             ?? throw new PdmNotFoundException("项目不存在。");
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await connection.ExecuteScalarAsync<Guid?>(new CommandDefinition(
+            "SELECT id FROM project WHERE id=@ProjectId FOR UPDATE",
+            new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
         var versionId = await SaveBomDraftCoreAsync(connection, transaction, project, kind, items, actor, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return await FindBomVersionAsync(projectId, versionId, cancellationToken)
@@ -100,12 +103,12 @@ public sealed partial class MySqlPdmRepository
             $"{BomVersionSelect} WHERE id=@VersionId", new { VersionId = versionId }, cancellationToken: cancellationToken)));
     }
 
-    public async Task<BomVersion> UpdateBomVersionReleaseInfoAsync(Guid versionId, string changeNumber, string changeReason, string effectiveSerialFrom, string? effectiveSerialTo, IReadOnlyList<string> validationRequiredFields, CancellationToken cancellationToken)
+    public async Task<BomVersion> UpdateBomVersionReleaseInfoAsync(Guid versionId, Guid? baseVersionId, string changeNumber, string changeReason, string effectiveSerialFrom, string? effectiveSerialTo, IReadOnlyList<string> validationRequiredFields, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
         var affected = await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE bom_version SET change_number=@ChangeNumber,change_reason=@ChangeReason,effective_serial_from=@EffectiveSerialFrom,effective_serial_to=@EffectiveSerialTo,validation_rule_snapshot_json=@ValidationRules,row_version=row_version+1 WHERE id=@VersionId AND state='Draft'",
-            new { VersionId = versionId, ChangeNumber = changeNumber, ChangeReason = changeReason, EffectiveSerialFrom = effectiveSerialFrom, EffectiveSerialTo = effectiveSerialTo, ValidationRules = JsonSerializer.Serialize(validationRequiredFields, jsonOptions) }, cancellationToken: cancellationToken));
+            "UPDATE bom_version SET base_version_id=@BaseVersionId,change_number=@ChangeNumber,change_reason=@ChangeReason,effective_serial_from=@EffectiveSerialFrom,effective_serial_to=@EffectiveSerialTo,validation_rule_snapshot_json=@ValidationRules,row_version=row_version+1 WHERE id=@VersionId AND state='Draft'",
+            new { VersionId = versionId, BaseVersionId = baseVersionId, ChangeNumber = changeNumber, ChangeReason = changeReason, EffectiveSerialFrom = effectiveSerialFrom, EffectiveSerialTo = effectiveSerialTo, ValidationRules = JsonSerializer.Serialize(validationRequiredFields, jsonOptions) }, cancellationToken: cancellationToken));
         if (affected != 1) throw new PdmConflictException("已发布或已进入审批的BOM版本不可修改。");
         var row = await connection.QuerySingleAsync<BomVersionRow>(new CommandDefinition(
             $"{BomVersionSelect} WHERE id=@VersionId", new { VersionId = versionId }, cancellationToken: cancellationToken));
@@ -183,7 +186,7 @@ public sealed partial class MySqlPdmRepository
         if (materialCodes.Count == 0) return await FindReleasePackageAsync(releasePackageId, cancellationToken) ?? throw new PdmNotFoundException("发布包不存在。");
         var package = await FindReleasePackageAsync(releasePackageId, cancellationToken) ?? throw new PdmNotFoundException("发布包不存在。");
         if (package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval or ReleasePackageState.Publishing)) throw new PdmConflictException("只有审批中或发布中的发布包可以回填非标件料号。");
-        BomItem Apply(BomItem item) => materialCodes.TryGetValue(item.Id, out var code) ? item with { DrawingNumber = code } : item;
+        BomItem Apply(BomItem item) => BomMaterialCopyWrite.Apply(package, item, materialCodes);
         var nonStandard = package.NonStandardBomSnapshot.Select(Apply).ToArray();
         var mechanical = package.MechanicalBomSnapshot.Select(Apply).ToArray();
         await using var connection = await OpenAsync(cancellationToken);
@@ -210,12 +213,34 @@ public sealed partial class MySqlPdmRepository
             ?? throw new PdmNotFoundException("项目不存在。");
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockReleaseProjectAsync(connection, transaction, package.Id, cancellationToken);
         var currentState = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
             "SELECT state FROM release_package WHERE id=@PackageId FOR UPDATE", new { PackageId = package.Id }, transaction, cancellationToken: cancellationToken));
         if (currentState != ReleasePackageState.Publishing.ToString()) throw new PdmConflictException("发布包状态已变化，不能生成制造BOM基线。");
         await connection.ExecuteAsync(new CommandDefinition(
             "UPDATE bom_version SET state='Released',updated_by=@Actor,updated_at=@PublishedAt,released_at=@PublishedAt,row_version=row_version+1 WHERE id IN @VersionIds AND state='InReview'",
-            new { VersionIds = versionIds, Actor = actor, PublishedAt = publishedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
+            new { VersionIds = PdmWorkflowService.ReviewVersions(package).Keys.ToArray(), Actor = actor, PublishedAt = publishedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
+        // Rebase unrelated kinds only in the manufacturing baseline, never in the approved package.
+        if (package.Scope != ReleaseScope.LegacyCombined)
+        {
+            var owned = BomReleaseLock.From(package);
+            var latest = await connection.QueryAsync<(Guid Id, string Kind)>(new CommandDefinition(
+                """
+                SELECT v.id,v.bom_kind FROM bom_version v
+                JOIN (SELECT bom_kind,MAX(version_number) AS number FROM bom_version
+                      WHERE project_id=@ProjectId AND state='Released' GROUP BY bom_kind) last_version
+                  ON last_version.bom_kind=v.bom_kind AND last_version.number=v.version_number
+                WHERE v.project_id=@ProjectId
+                """, new { package.ProjectId }, transaction, cancellationToken: cancellationToken));
+            foreach (var (id, kindName) in latest)
+            {
+                var kind = Enum.Parse<BomKind>(kindName);
+                if (owned.Covers(kind)) continue;
+                if (kind == BomKind.Standard) versionIds[0] = id;
+                if (kind == BomKind.NonStandard) versionIds[1] = id;
+                if (kind == BomKind.Electrical) versionIds[2] = id;
+            }
+        }
         var latestSequence = await connection.QuerySingleOrDefaultAsync<int?>(new CommandDefinition(
             "SELECT sequence_no FROM manufacturing_bom_baseline WHERE project_id=@ProjectId ORDER BY sequence_no DESC LIMIT 1 FOR UPDATE",
             new { package.ProjectId }, transaction, cancellationToken: cancellationToken));

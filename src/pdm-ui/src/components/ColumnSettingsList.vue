@@ -33,7 +33,7 @@ function move(index: number, offset: number) {
 </template>
 
 <style scoped>
-.pdm-column-settings-list { max-height: min(55vh, 440px); overflow: auto; margin: 0; padding: 0; list-style: none; }
+.pdm-column-settings-list { margin: 0; padding: 0; list-style: none; }
 .pdm-column-settings-list li { display: grid; grid-template-columns: minmax(0, 1fr) 28px 28px; align-items: center; gap: 6px; padding: 3px 6px; border-bottom: 1px solid var(--pdm-border-soft); }
 .pdm-column-settings-list label { display: flex; align-items: center; gap: 8px; }
 .pdm-column-settings-list button { width: 28px !important; min-width: 28px !important; padding: 0 !important; }

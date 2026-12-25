@@ -303,6 +303,9 @@ public interface IU9OpenApiClient
     Task<IReadOnlyList<SparePurchasePrice>> QuerySparePurchasePricesAsync(string baseUrl, string token,
         string organizationCode, IReadOnlyList<string> materialCodes, DateTimeOffset synchronizedAt, CancellationToken ct) =>
         throw new NotSupportedException();
+    Task<IReadOnlyList<SparePurchasePrice>> QueryPurchaseCostsAsync(U9AuthenticationRequest authentication, string currency,
+        IReadOnlyList<string> materialCodes, int batchSize, DateTimeOffset synchronizedAt,
+        Func<int, int, CancellationToken, Task> progress, CancellationToken ct) => throw new NotSupportedException();
     Task<IReadOnlyList<StockedPurchaseLine>?> QueryStockedPurchasesAsync(string baseUrl, string token, string organizationCode,
         IReadOnlyList<string> materialCodes, DateOnly from, DateOnly through, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<StockedPurchaseLine>?>(null);

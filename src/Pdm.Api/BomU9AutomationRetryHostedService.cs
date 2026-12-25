@@ -53,15 +53,19 @@ public sealed class BomU9AutomationRetryHostedService(
         var retries = scope.ServiceProvider.GetRequiredService<IBomU9AutomationRetryStore>();
         var scheduled = 0;
         var projects = await repository.ListProjectHeadersAsync(cancellationToken);
+        var bindings = new List<ProjectBomHeaderBinding>();
         foreach (var project in projects)
+            bindings.AddRange(await repository.ListProjectBomHeaderBindingsAsync(project.Id, cancellationToken));
+        foreach (var batch in bindings.Chunk(500))
         {
-            var bindings = await repository.ListProjectBomHeaderBindingsAsync(project.Id, cancellationToken);
-            foreach (var binding in bindings)
+            var confirmed = (await materials.FindMaterialsByIdsAsync(batch.Select(b => b.MaterialId).Distinct().ToArray(), cancellationToken))
+                .Where(m => m.U9SyncConfirmed).Select(m => m.Id).ToHashSet();
+            foreach (var binding in batch.Where(b => confirmed.Contains(b.MaterialId)))
             {
-                var material = await materials.FindMaterialAsync(binding.MaterialId, cancellationToken);
-                if (material?.U9SyncConfirmed != true) continue;
-                await retries.ScheduleAsync(project.Id, binding.Kind, "启动自检：重新评估U9C BOM自动创建",
-                    timeProvider.GetUtcNow().AddSeconds(scheduled * 5), cancellationToken);
+                // Startup fills missing jobs without overwriting a failure or the next retry.
+                var now = timeProvider.GetUtcNow();
+                await retries.ScheduleAsync(binding.ProjectId, binding.Kind, "启动自检：重新评估U9C BOM自动创建",
+                    now, cancellationToken, seedDueAt: now.AddMinutes(1).AddSeconds(scheduled * 5));
                 scheduled++;
             }
         }

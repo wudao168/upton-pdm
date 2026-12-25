@@ -163,6 +163,7 @@ async function printLabel() {
     <label v-if="lots.length > 1">本次生产批次<select v-model="lotId" :disabled="pending || Boolean(attempt)"><option value="">请选择批次，不默认第一批</option><option v-for="item in lots" :key="item.id" :value="item.id">{{ item.route === 'Self' ? '自制' : '外协' }} · {{ item.quantity }} · {{ lotStage(record.state, item) }} · {{ item.id.slice(0, 8) }}</option></select></label>
     <p v-if="lot">当前环节：{{ lotStage(record.state, lot) }}</p>
     <p v-if="line">本发布包{{ record.state.scope === 'NonStandardSupplement' ? '增补需求' : '需求' }}：{{ effectiveDemand(record.state, line) }} {{ u9UnitName(line.unit) }}<template v-if="lot">；当前批次：{{ lot.quantity }}</template>；待分配：{{ unassigned }}</p>
+    <p v-if="line && line.releaseDemandLimit != null">原发布数量 {{ line.requiredQuantity }}，变更后上限 {{ line.releaseDemandLimit }}。已执行批次请核对变更处置记录。</p>
     <p v-if="!lots.length && unassigned > 0">该需求尚未分配生产批次，请在制造中心接收发布包并分配自制或外协。</p>
     <div v-if="relatedDemands.length" class="production-operation__related" aria-label="同版本已发布需求">
       <strong>另有同版本已发布需求</strong>

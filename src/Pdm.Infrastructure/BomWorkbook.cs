@@ -33,8 +33,9 @@ public enum BomWorkbookExportMode
 
 public static class BomWorkbook
 {
-    private static readonly string[] Headers = ["序号", "物料分类", "单位", "物料编码", "物料名称", "上级物料编码", "型号", "备注信息", "品牌", "材质", "表面处理", "重量", "数量", "版本", "完整"];
-    private static readonly string[] ImportHeaders = [.. Headers, "易损件", "关键", "热处理", "存档版本"];
+    // 保留旧发布模板的前 15 列和末尾各类需求数量列的位置约定。
+    private static readonly string[] Headers = ["序号", "物料分类", "单位", "物料编码", "物料名称", "上级物料编码", "型号", "备注信息", "品牌", "材质", "表面处理", "重量", "数量", "版本", "完整", "热处理"];
+    private static readonly string[] ImportHeaders = [.. Headers, "易损件", "关键", "存档版本"];
     private static readonly string[] RequiredHeaders = ["序号", "单位", "物料编码", "物料名称", "数量", "版本"];
     private static readonly string[] ExportHeaders = ["序号", "物料分类", "易损件", "关键", "单位", "物料编码", "物料名称", "上级物料编码", "型号", "备注信息", "品牌", "材质", "表面处理", "热处理", "重量", "数量", "版本", "完整"];
     private static readonly int[] ExportColumnWidths = [10, 10, 10, 10, 10, 15, 15, 15, 25, 30, 10, 10, 15, 15, 10, 10, 10, 10];
@@ -120,7 +121,7 @@ public static class BomWorkbook
             var rowNumber = 2;
             foreach (var item in items.OrderBy(item => item.Sequence))
             {
-                object?[] values = [item.Sequence, KindLabel(item.Kind), item.Unit, item.DrawingNumber, item.Name, item.ParentDrawingNumber, item.Specification, item.Remark, item.Brand, item.Material, item.SurfaceTreatment, item.Weight, item.Quantity, item.DisplayRevision ?? item.Revision, item.IsComplete ? "是" : "否"];
+                object?[] values = [item.Sequence, KindLabel(item.Kind), item.Unit, item.DrawingNumber, item.Name, item.ParentDrawingNumber, item.Specification, item.Remark, item.Brand, item.Material, item.SurfaceTreatment, item.Weight, item.Quantity, item.DisplayRevision ?? item.Revision, item.IsComplete ? "是" : "否", item.HeatTreatment];
                 if (priorQuantities is not null)
                 {
                     var prior = priorQuantities.GetValueOrDefault(BomReleaseAggregation.MaterialKey(item));
@@ -307,7 +308,9 @@ public static class BomWorkbook
         return $"{string.Join('_', segments)}.xlsx";
     }
 
-    public static IReadOnlyList<BomItemInput> Read(Stream input)
+    public static IReadOnlyList<BomItemInput> Read(Stream input) => Read(input, out _);
+
+    public static IReadOnlyList<BomItemInput> Read(Stream input, out IReadOnlySet<string> present)
     {
         using var archive = new ZipArchive(input, ZipArchiveMode.Read, true);
         var sheet = archive.GetEntry("xl/worksheets/sheet1.xml")
@@ -328,6 +331,7 @@ public static class BomWorkbook
             header => header,
             header => FindHeaderColumn(headerValues, header),
             StringComparer.OrdinalIgnoreCase);
+        present = columns.Where(pair => pair.Value >= 0).Select(pair => pair.Key).ToHashSet();
         var defaultRevision = FindMetadataValue(rowValues.Take(headerIndex), "BOM版本");
         var missing = RequiredHeaders.Where(header => columns[header] < 0
             && !(header == "版本" && !string.IsNullOrWhiteSpace(defaultRevision))).ToArray();

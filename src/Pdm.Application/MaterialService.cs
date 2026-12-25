@@ -22,6 +22,47 @@ public sealed class MaterialService(
     private const int ExpiredU9TokenResponseCode = 402;
     private static readonly HashSet<string> DuplicateRuleFields = new(StringComparer.OrdinalIgnoreCase) { "Name", "Specification", "Brand" };
 
+    public static bool SameManufacturingProcess(BomItem left, BomItem right)
+    {
+        static string NormalizeProcess(string? text) => text?.Trim() switch
+        {
+            null or "" or "无" or "-" or "—" or "－" or "未处理" or "不处理" => "",
+            var value => value
+        };
+        static bool Equal(string? a, string? b) =>
+            string.Equals(NormalizeProcess(a), NormalizeProcess(b), StringComparison.OrdinalIgnoreCase);
+        return Equal(left.Material, right.Material) && Equal(left.SurfaceTreatment, right.SurfaceTreatment)
+            && Equal(left.HeatTreatment, right.HeatTreatment);
+    }
+
+    // The persisted BOM identity includes the process variant. Name, model and brand may all match the original.
+    private static bool IsMaterialCopy(BomItem item)
+    {
+        if (!item.CopiedFromBomItemId.HasValue && !item.CopiedFromReleasePackageId.HasValue && item.Source != "MaterialCopy") return false;
+        if (item.Kind != BomKind.NonStandard || item.Source != "MaterialCopy" || item.SourceDocumentId is null
+            || !item.CopiedFromBomItemId.HasValue || !item.CopiedFromReleasePackageId.HasValue || item.CopiedFromBomItemId == item.Id
+            || item.SourceInstancePath != $"material-copy/{item.Id:N}")
+            throw new PdmConflictException("非标件副本来源不完整，请核对原发布包和BOM。");
+        return true;
+    }
+
+    private static Guid CopyMaterialId(Guid bomItemId) =>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes($"bom-material-copy:{bomItemId:N}")).AsSpan(0, 16));
+
+    public static void RequireCopyMaterial(BomItem item, PdmMaterial? material)
+    {
+        if (material is null ? !string.IsNullOrWhiteSpace(item.DrawingNumber)
+            : material.Id != CopyMaterialId(item.Id) || material.SourceBomItemId != item.Id
+              || material.Kind != MaterialKind.NonStandard || material.MasterOwner != MaterialMasterOwner.Pdm
+              || !string.IsNullOrWhiteSpace(item.DrawingNumber) && !string.Equals(item.DrawingNumber, material.MaterialCode, StringComparison.OrdinalIgnoreCase))
+            throw new PdmConflictException("非标件副本只能使用终审后为该行独立生成的料号，请核对料品关联。");
+    }
+
+    private static void RequireManualMaterialLinkAllowed(BomItem item)
+    {
+        if (IsMaterialCopy(item)) throw new PdmRuleException("非标件副本在终审后独立分配料号，不能手动关联或解除料品。");
+    }
+
     public async Task<IReadOnlyList<string>> ListMaterialBrandsAsync(string? query, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequireAnyPermissionAsync(actor, role, [PermissionCodes.MaterialView, PermissionCodes.BomEdit, PermissionCodes.StandardLibraryView], cancellationToken);
@@ -353,6 +394,7 @@ public sealed class MaterialService(
             EnsureMaterialCodeRequiredFields(item);
             applicationItems[item.Id] = item;
         }
+        BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(command.ProjectId, cancellationToken), applicationItems.Values);
         var results = new List<MaterialCodeResolution>(resolutions.Count);
         var createdBySignature = new Dictionary<string, MaterialCodeApplication>(StringComparer.OrdinalIgnoreCase);
         if (applicationItems.Count == 0) return [];
@@ -463,6 +505,11 @@ public sealed class MaterialService(
         var issues = new List<string>();
         if (material.IsArchived) issues.Add("料品主档已归档");
         if (material.ApprovalStatus != MaterialApprovalStatus.Approved) issues.Add("料品主档尚未批准");
+        if (item.SourceDocumentId.HasValue && item.Kind == BomKind.Standard)
+        {
+            if (material.Kind != MaterialKind.Standard) issues.Add("料号不属于标准件");
+            if (material.U9IsEffective == false) issues.Add("料品主档已停用");
+        }
         Compare("型号", item.Specification, material.Specification);
         Compare("品牌", item.Brand, material.Brand);
         return issues;
@@ -506,7 +553,8 @@ public sealed class MaterialService(
         if (material is null) return ["物料编码"];
 
         var fields = new List<string>();
-        if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)
+        if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved
+            || material.Kind != MaterialKind.Standard || material.U9IsEffective == false)
             fields.Add("物料编码");
         if (!SameRequiredValue(item.Specification, material.Specification))
             fields.Add("型号");
@@ -897,6 +945,7 @@ public sealed class MaterialService(
         var item = await repository.FindBomItemAsync(application.ProjectId, bomItemId, cancellationToken)
             ?? throw new PdmNotFoundException("申请对应的BOM物料不存在。");
         if (item.Kind is not (BomKind.Standard or BomKind.Electrical)) throw new PdmRuleException("只有标准件和电气件使用料号申请审批。");
+        BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(application.ProjectId, cancellationToken), [item]);
         var material = await CreateFromBomCoreAsync(new CreateMaterialFromBomCommand(application.ProjectId, bomItemId), actor, cancellationToken, categoryCode);
         MaterialSyncTask? materialSyncTask = null;
         if (material.ApprovalStatus == MaterialApprovalStatus.Draft)
@@ -934,6 +983,11 @@ public sealed class MaterialService(
             || package.SelectedBomItemIds.Count > 0 && !package.SelectedBomItemIds.Contains(item.Id))
             throw new PdmConflictException("该非标件不在已批准的冻结发布范围内。");
         RequireBomMaterialSource(item);
+        if (IsMaterialCopy(frozen) != IsMaterialCopy(item)
+            || frozen.CopiedFromBomItemId.HasValue && (frozen.ProjectId != item.ProjectId || frozen.SourceDocumentId != item.SourceDocumentId
+                || frozen.CopiedFromBomItemId != item.CopiedFromBomItemId || frozen.CopiedFromReleasePackageId != item.CopiedFromReleasePackageId
+                || !SameManufacturingProcess(frozen, item)))
+            throw new PdmConflictException("非标件副本与冻结的来源或工艺不一致，请重新核对发布范围。");
         return await EnsureNonStandardMaterialAsync(frozen, actor, ct, package.Id);
     }
 
@@ -944,10 +998,14 @@ public sealed class MaterialService(
 
     private async Task<PdmMaterial> EnsureNonStandardMaterialAsync(BomItem item, string actor, CancellationToken ct, Guid? releasePackageId = null)
     {
-        var material = await CreateFromBomCoreAsync(item, actor, ct);
+        var isCopy = IsMaterialCopy(item);
+        using var projectGate = isCopy && releasePackageId.HasValue
+            ? await BomMaterialCodeApplicationRules.EnterProjectAsync(item.ProjectId, ct) : null;
+        var material = await CreateFromBomCoreAsync(item, actor, ct, releasePackageId: releasePackageId);
         if (material.IsArchived) throw new PdmRuleException($"料品 {material.MaterialCode} 已停用，请启用后复用或改用有效料品。");
         if (material.ApprovalStatus == MaterialApprovalStatus.Draft)
-            (material, _) = await ApproveCoreAsync(material.Id, material.RowVersion, actor, ct, releasePackageId: releasePackageId);
+            (material, _) = await ApproveCoreAsync(material.Id, material.RowVersion, actor, ct, releasePackageId: releasePackageId,
+                approvedCopy: isCopy ? item : null);
         return material;
     }
 
@@ -964,6 +1022,8 @@ public sealed class MaterialService(
             {
                 RequireBomMaterialSource(item);
                 var existing = await materials.FindMaterialBySourceBomItemAsync(item.Id, ct);
+                var isCopy = IsMaterialCopy(item);
+                if (isCopy) RequireCopyMaterial(item, existing);
                 if (existing?.IsArchived == true)
                     throw new PdmRuleException($"已关联料品 {existing.MaterialCode} 已停用，请启用后复用或改用有效料品。");
                 if (existing?.ApprovalStatus == MaterialApprovalStatus.Approved) continue;
@@ -983,10 +1043,13 @@ public sealed class MaterialService(
                     duplicatesByCategory[category.Code] = new(StringComparer.OrdinalIgnoreCase);
                 }
                 ValidateDuplicateRuleValues(rule, draft.Name, draft.Specification, draft.Brand);
-                var duplicates = (await FindBomMaterialDuplicatesAsync(item with { Name = draft.Name, Specification = draft.Specification, Brand = draft.Brand },
-                    rule, duplicatesByCategory[category.Code], ct)).Where(candidate => candidate.Id != existing?.Id).ToArray();
-                if (existing is null && ReusableBomMaterial(duplicates) is not null) continue;
-                if (duplicates.Length > 0) throw DuplicateConflict(rule, duplicates);
+                if (!isCopy)
+                {
+                    var duplicates = (await FindBomMaterialDuplicatesAsync(item with { Name = draft.Name, Specification = draft.Specification, Brand = draft.Brand },
+                        rule, duplicatesByCategory[category.Code], ct)).Where(candidate => candidate.Id != existing?.Id).ToArray();
+                    if (existing is null && ReusableBomMaterial(duplicates) is not null) continue;
+                    if (duplicates.Length > 0) throw DuplicateConflict(rule, duplicates);
+                }
                 ValidateMaterialApprovalFields(draft);
                 _ = U9MaterialPayloadFactory.ResolveUnitCode(draft.UnitCode);
                 ValidateSupplyMode(draft, new(draft.Kind, category.Code, category.Name, category.DefaultSupplyMode, category.AllowCreate, category.UpdatedBy, category.UpdatedAt));
@@ -1115,10 +1178,14 @@ public sealed class MaterialService(
         EnsureMaterialCodeRequiredFields(item);
     }
 
-    private async Task<PdmMaterial> CreateFromBomCoreAsync(BomItem item, string actor, CancellationToken cancellationToken, string? categoryCode = null)
+    private async Task<PdmMaterial> CreateFromBomCoreAsync(BomItem item, string actor, CancellationToken cancellationToken,
+        string? categoryCode = null, Guid? releasePackageId = null)
     {
         RequireBomMaterialSource(item);
+        var isCopy = IsMaterialCopy(item);
+        if (isCopy && !releasePackageId.HasValue) throw new PdmRuleException("非标件副本仅能在发布终审通过后生成独立料号。");
         var existing = await materials.FindMaterialBySourceBomItemAsync(item.Id, cancellationToken);
+        if (isCopy) RequireCopyMaterial(item, existing);
         if (existing is not null)
         {
             if (existing.IsArchived) throw new PdmRuleException($"已关联料品 {existing.MaterialCode} 已停用，请启用后复用或改用有效料品。");
@@ -1139,7 +1206,8 @@ public sealed class MaterialService(
         var normalized = BuildBomMaterialDraft(item, category, kind, actor, now);
         var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
         ValidateDuplicateRuleValues(duplicateRule, normalized.Name, normalized.Specification, normalized.Brand);
-        var duplicates = await FindDuplicateMaterialsAsync(normalized.Name, normalized.Specification, normalized.Brand, duplicateRule, null, cancellationToken);
+        IReadOnlyList<PdmMaterial> duplicates = isCopy ? [] :
+            await FindDuplicateMaterialsAsync(normalized.Name, normalized.Specification, normalized.Brand, duplicateRule, null, cancellationToken);
         if (ReusableBomMaterial(duplicates) is { } reusable)
         {
             await materials.LinkBomItemAsync(item.Id, reusable.Id, actor, now, cancellationToken);
@@ -1149,8 +1217,17 @@ public sealed class MaterialService(
         }
         if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
         var reservation = await ReserveAvailableMaterialCodeAsync(category, normalized.UnitCode, cancellationToken);
-        var material = normalized with { MaterialCode = reservation.Code };
-        var saved = await materials.CreateMaterialAsync(material, category, cancellationToken);
+        var material = normalized with { Id = isCopy ? CopyMaterialId(item.Id) : normalized.Id, MaterialCode = reservation.Code };
+        PdmMaterial saved;
+        try { saved = await materials.CreateMaterialAsync(material, category, cancellationToken); }
+        catch (PdmConflictException) when (isCopy)
+        {
+            // A different API process may have inserted the same draft before the BOM link was committed.
+            var concurrent = await materials.FindMaterialAsync(material.Id, cancellationToken);
+            if (concurrent is null) throw;
+            RequireCopyMaterial(item, concurrent);
+            saved = concurrent;
+        }
         await materials.LinkBomItemAsync(item.Id, saved.Id, actor, now, cancellationToken);
         await AuditAsync(actor, "material.create-from-bom", saved.Id, $"从BOM创建物料主档：{saved.MaterialCode} · {saved.Name}", cancellationToken);
         return saved;
@@ -1466,7 +1543,8 @@ public sealed class MaterialService(
         CancellationToken cancellationToken,
         bool reserveCodeAtApproval = false,
         bool automaticApproval = false,
-        Guid? releasePackageId = null)
+        Guid? releasePackageId = null,
+        BomItem? approvedCopy = null)
     {
         var material = await materials.FindMaterialAsync(materialId, cancellationToken) ?? throw new PdmNotFoundException("物料主档不存在。");
         if (material.IsArchived) throw new PdmRuleException("已归档料品不能批准。");
@@ -1480,8 +1558,15 @@ public sealed class MaterialService(
         }
         var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
         ValidateDuplicateRuleValues(duplicateRule, materialForApproval.Name, materialForApproval.Specification, materialForApproval.Brand);
-        var duplicates = await FindDuplicateMaterialsAsync(materialForApproval.Name, materialForApproval.Specification, materialForApproval.Brand, duplicateRule, materialId, cancellationToken);
-        if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
+        if (approvedCopy is not null && releasePackageId.HasValue && IsMaterialCopy(approvedCopy))
+            RequireCopyMaterial(approvedCopy, materialForApproval);
+        else
+        {
+            if (material.SourceBomItemId is Guid source && material.Id == CopyMaterialId(source))
+                throw new PdmRuleException("非标件副本必须通过对应的发布包终审批准。");
+            var duplicates = await FindDuplicateMaterialsAsync(materialForApproval.Name, materialForApproval.Specification, materialForApproval.Brand, duplicateRule, materialId, cancellationToken);
+            if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
+        }
         ValidateForApproval(materialForApproval);
         var rule = new MaterialCategoryRule(material.Kind, category.Code, category.Name, category.DefaultSupplyMode, category.AllowCreate, category.UpdatedBy, category.UpdatedAt);
         ValidateSupplyMode(materialForApproval, rule);
@@ -1847,6 +1932,8 @@ public sealed class MaterialService(
         foreach (var kind in new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical })
             items.AddRange((await repository.GetBomAsync(projectId, kind, cancellationToken)).Where(item => ids.Contains(item.Id) && !item.IsManuallyExcluded));
         if (items.Count != ids.Count) throw new PdmNotFoundException("所选BOM物料不存在或已删除。");
+        BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(projectId, cancellationToken), items);
+        foreach (var item in items) RequireManualMaterialLinkAllowed(item);
         foreach (var kind in items.Select(item => item.Kind).Distinct())
             await RequireBomKindEditAsync(projectId, kind, actor, role, cancellationToken);
         foreach (var item in items.DistinctBy(item => (item.Kind, item.DrawingNumber, item.Specification, item.Brand)))
@@ -1862,6 +1949,7 @@ public sealed class MaterialService(
         await ProjectPermissionPolicy.RequireAsync(repository, command.ProjectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
         var bomItem = await repository.FindBomItemAsync(command.ProjectId, command.BomItemId, cancellationToken)
             ?? throw new PdmNotFoundException("BOM物料不存在。");
+        BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(command.ProjectId, cancellationToken), [bomItem]);
         await RequireBomKindEditAsync(command.ProjectId, bomItem.Kind, actor, role, cancellationToken);
         var material = await materials.FindMaterialAsync(command.MaterialId, cancellationToken)
             ?? throw new PdmNotFoundException("料品主档不存在。");
@@ -1880,8 +1968,10 @@ public sealed class MaterialService(
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
         var bomItem = await repository.FindBomItemAsync(projectId, bomItemId, cancellationToken)
             ?? throw new PdmNotFoundException("BOM物料不存在。");
+        BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(projectId, cancellationToken), [bomItem]);
         if (string.IsNullOrWhiteSpace(materialCode))
         {
+            RequireManualMaterialLinkAllowed(bomItem);
             await materials.UnlinkBomItemAsync(bomItemId, cancellationToken);
             await AuditAsync(actor, "material.unlink-bom", bomItemId, "型号或品牌已变更，解除原料品引用。", cancellationToken);
             return null;
@@ -1902,6 +1992,7 @@ public sealed class MaterialService(
         await ProjectPermissionPolicy.RequireAsync(repository, command.ProjectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
         var bomItem = await repository.FindBomItemAsync(command.ProjectId, command.BomItemId, cancellationToken)
             ?? throw new PdmNotFoundException("BOM物料不存在。");
+        BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(command.ProjectId, cancellationToken), [bomItem]);
         await RequireBomKindEditAsync(command.ProjectId, bomItem.Kind, actor, role, cancellationToken);
         var material = await materials.FindMaterialAsync(command.MaterialId, cancellationToken)
             ?? throw new PdmNotFoundException("料品主档不存在。");
@@ -1922,6 +2013,7 @@ public sealed class MaterialService(
 
     private static void EnsureStandardMaterialIdentity(BomItem item, PdmMaterial material, bool allowMissingDrawingIdentity = false)
     {
+        RequireManualMaterialLinkAllowed(item);
         if (item.Kind != BomKind.Standard) return;
         var issues = allowMissingDrawingIdentity
             ? StandardBomMaterialMasterBlockingIssues(item, material)

@@ -16,6 +16,7 @@ public static class FunctionPermissionCatalog
     public const string ProjectMemberTodoView = "project.member-todo.view";
     public static bool RequiresExplicitGrant(string code) => code is PermissionCodes.MaterialRelationActivity
         or PermissionCodes.MaterialCodeApprove or PermissionCodes.ReleaseNodeApprove
+        or "release.outside.create" or "release.finalize"
         or PermissionCodes.ElectricalDrawingUpload
         or ElectricalDrawingReleasePermissions.View or ElectricalDrawingReleasePermissions.Submit or ElectricalDrawingReleasePermissions.Final
         or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
@@ -24,6 +25,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
         or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
         or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit
+        or PurchaseCostPermissions.StandardView or PurchaseCostPermissions.Manage
         or PermissionCodes.ProjectOriginalBudgetView
         or PermissionCodes.ProjectMaterialBudgetAmountEdit or PermissionCodes.ProjectMaterialActualAmountEdit
         or PermissionCodes.ProjectLaborBudgetAmountEdit or PermissionCodes.ProjectLaborActualAmountEdit
@@ -205,6 +207,7 @@ public static class FunctionPermissionCatalog
         foreach (var item in new[] { ("create", "创建发布包", "POST", "/release-packages"), ("edit", "编辑发布包草稿", "PUT", "/release-packages/{releasePackageId}/draft"), ("delete", "删除发布包草稿", "DELETE", "/release-packages/{releasePackageId}/draft"), ("submit", "提交发布包", "POST", "/release-packages/{releasePackageId}/submit"), ("withdraw", "撤回发布包", "POST", "/release-packages/{releasePackageId}/withdraw") })
             Add("release." + item.Item1, item.Item2, "审批发布", PermissionCodes.ReleaseManage, false, Route(item.Item3, item.Item4));
         Add("release.view", "查看发布记录", "审批发布", PermissionCodes.ProjectContentView, true, Route("GET", "/projects/{projectId}/release-packages"),
+            Route("GET", "/projects/{projectId}/bom-finalizations"),
             Route("GET", "/projects/{projectId}/release-packages/change-overview"),
             Route("GET", "/release-packages/{releasePackageId}/drawing-review/{documentId}/preview"),
             Route("POST", "/release-packages/{releasePackageId}/drawing-review/{documentId}/preview") with { ReadOnlyPost = true });
@@ -235,6 +238,21 @@ public static class FunctionPermissionCatalog
             Scope = "project", Action = "edit", ProjectAuthorization = "role",
             Dependencies = [PermissionCodes.ProjectContentView, PermissionCodes.MaterialView]
         });
+        result.Add(new("release.finalize", "设为设备定版", "审批发布",
+            "在授权项目中选定已正式发布的 BOM 版本作为复制设备的依据，保留历次定版。", Sensitive: true)
+        {
+            Scope = "project", Action = "edit", ProjectAuthorization = "role",
+            Dependencies = ["release.view", ProjectCenterPermissions.Tab("release"), ProjectCenterPermissions.Write],
+            Routes = [Route("POST", "/projects/{projectId}/bom-finalizations")]
+        });
+        result.Add(new("release.outside.create", "发起计划外购买", "审批发布",
+            "在授权项目中新增、维护、提交、撤回和删除本人计划外购买申请。按明细另校验对应 BOM 查看权限。", Sensitive: true)
+        {
+            Scope = "project", Action = "edit", ProjectAuthorization = "role",
+            Dependencies = ["release.view", ProjectCenterPermissions.Tab("release"), ProjectCenterPermissions.Write],
+            Routes = [Route("POST", "/projects/{projectId}/planned-outside-purchases"),
+                Route("PUT", "/projects/{projectId}/planned-outside-purchases/{packageId}")]
+        });
         result.Add(new(PermissionCodes.ReleaseNodeApprove, "审批发布节点及确认图纸", "审批发布",
             "处理当前分配给本人的发布审批节点。逐图确认和登记问题还须能查看该项目图档页签。", Sensitive: true)
         {
@@ -261,6 +279,7 @@ public static class FunctionPermissionCatalog
         };
         result.AddRange(ProjectFileFormPermissions.Definitions());
         result.AddRange(SparePartPermissions.Definitions());
+        result.AddRange(PurchaseCostPermissions.Definitions());
         result.AddRange(PurchaseAnalysisPermissions.Definitions());
         result.AddRange(AiPermissions.Definitions());
         result.AddRange(ProductionCenterPermissions.Definitions());

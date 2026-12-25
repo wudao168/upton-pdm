@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Dapper;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
@@ -249,12 +250,18 @@ public sealed class MySqlMaterialRelationRepository : IMaterialRelationRepositor
     public async Task<IReadOnlyList<MaterialRelationSelection>> ListSelectionsAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        return await ReadSelectionsAsync(connection, null, projectId, cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyList<MaterialRelationSelection>> ReadSelectionsAsync(DbConnection connection,
+        DbTransaction? transaction, Guid projectId, CancellationToken cancellationToken)
+    {
         var rows = await connection.QueryAsync<SelectionRow>(new CommandDefinition("""
             SELECT project_id ProjectId,main_bom_item_id MainBomItemId,accessory_bom_item_id AccessoryBomItemId,
                    revision_id RevisionId,group_id GroupId,option_id OptionId,expected_quantity ExpectedQuantity,
                    updated_by UpdatedBy,updated_at UpdatedAt
             FROM material_relation_selection WHERE project_id=@ProjectId
-            """, new { ProjectId = projectId }, cancellationToken: cancellationToken));
+            """ + (transaction is null ? "" : " FOR UPDATE"), new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
         return rows.Select(item => new MaterialRelationSelection(item.ProjectId, item.MainBomItemId, item.AccessoryBomItemId, item.RevisionId,
             item.GroupId, item.OptionId, item.ExpectedQuantity, item.UpdatedBy, new DateTimeOffset(item.UpdatedAt, TimeSpan.Zero))).ToArray();
     }
@@ -263,6 +270,13 @@ public sealed class MySqlMaterialRelationRepository : IMaterialRelationRepositor
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await WriteSelectionsAsync(connection, transaction, projectId, mainBomItemId, selections, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    internal static async Task WriteSelectionsAsync(DbConnection connection, DbTransaction transaction, Guid projectId,
+        Guid mainBomItemId, IReadOnlyList<MaterialRelationSelection> selections, CancellationToken cancellationToken)
+    {
         const string retainSources = """
             INSERT IGNORE INTO material_relation_item_source(project_id,accessory_bom_item_id,main_bom_item_id)
             SELECT project_id,accessory_bom_item_id,main_bom_item_id FROM material_relation_selection
@@ -278,7 +292,6 @@ public sealed class MySqlMaterialRelationRepository : IMaterialRelationRepositor
                 VALUES(@ProjectId,@MainBomItemId,@AccessoryBomItemId,@RevisionId,@GroupId,@OptionId,@ExpectedQuantity,@UpdatedBy,@UpdatedAt)
                 """, new { item.ProjectId, item.MainBomItemId, item.AccessoryBomItemId, item.RevisionId, item.GroupId, item.OptionId, item.ExpectedQuantity, item.UpdatedBy, UpdatedAt = item.UpdatedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
         await connection.ExecuteAsync(new CommandDefinition(retainSources, new { ProjectId = projectId, MainBomItemId = mainBomItemId }, transaction, cancellationToken: cancellationToken));
-        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<Guid>> ListRelatedMainBomItemIdsAsync(Guid projectId, IReadOnlyCollection<Guid> accessoryIds, CancellationToken ct)
@@ -294,11 +307,17 @@ public sealed class MySqlMaterialRelationRepository : IMaterialRelationRepositor
     public async Task<IReadOnlyList<MaterialRelationReview>> ListReviewsAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        return await ReadReviewsAsync(connection, null, projectId, cancellationToken);
+    }
+
+    internal static async Task<IReadOnlyList<MaterialRelationReview>> ReadReviewsAsync(DbConnection connection,
+        DbTransaction? transaction, Guid projectId, CancellationToken cancellationToken)
+    {
         var rows = await connection.QueryAsync<ReviewRow>(new CommandDefinition("""
             SELECT project_id ProjectId,main_bom_item_id MainBomItemId,revision_id RevisionId,group_id GroupId,
                    decision Decision,main_quantity MainQuantity,reason Reason,updated_by UpdatedBy,updated_at UpdatedAt,bom_fingerprint BomFingerprint
             FROM material_relation_review WHERE project_id=@ProjectId
-            """, new { ProjectId = projectId }, cancellationToken: cancellationToken));
+            """ + (transaction is null ? "" : " FOR UPDATE"), new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
         return rows.Select(item => new MaterialRelationReview(item.ProjectId, item.MainBomItemId, item.RevisionId, item.GroupId,
             Enum.Parse<MaterialRelationReviewDecision>(item.Decision), item.MainQuantity, item.Reason, item.UpdatedBy,
             new DateTimeOffset(item.UpdatedAt, TimeSpan.Zero), item.BomFingerprint)).ToArray();
@@ -308,6 +327,13 @@ public sealed class MySqlMaterialRelationRepository : IMaterialRelationRepositor
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await WriteReviewsAsync(connection, transaction, projectId, mainBomItemId, reviews, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    internal static async Task WriteReviewsAsync(DbConnection connection, DbTransaction transaction, Guid projectId,
+        Guid mainBomItemId, IReadOnlyList<MaterialRelationReview> reviews, CancellationToken cancellationToken)
+    {
         await connection.ExecuteAsync(new CommandDefinition(
             "DELETE FROM material_relation_review WHERE project_id=@ProjectId AND main_bom_item_id=@MainBomItemId",
             new { ProjectId = projectId, MainBomItemId = mainBomItemId }, transaction, cancellationToken: cancellationToken));
@@ -316,7 +342,6 @@ public sealed class MySqlMaterialRelationRepository : IMaterialRelationRepositor
                 INSERT INTO material_relation_review(project_id,main_bom_item_id,revision_id,group_id,decision,main_quantity,reason,updated_by,updated_at,bom_fingerprint)
                 VALUES(@ProjectId,@MainBomItemId,@RevisionId,@GroupId,@Decision,@MainQuantity,@Reason,@UpdatedBy,@UpdatedAt,@BomFingerprint)
                 """, new { item.ProjectId, item.MainBomItemId, item.RevisionId, item.GroupId, Decision = item.Decision.ToString(), item.MainQuantity, item.Reason, item.UpdatedBy, UpdatedAt = item.UpdatedAt.UtcDateTime, item.BomFingerprint }, transaction, cancellationToken: cancellationToken));
-        await transaction.CommitAsync(cancellationToken);
     }
 
     private async Task<MySqlConnection> OpenAsync(CancellationToken cancellationToken)

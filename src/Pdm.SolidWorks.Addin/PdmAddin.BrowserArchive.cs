@@ -128,12 +128,13 @@ public sealed partial class PdmAddin
             .GroupBy(n => n.FullPath, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key,
                 g => (IReadOnlyList<string>)g.Select(n => n.Configuration).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), StringComparer.OrdinalIgnoreCase);
         var result = new List<BrowserArchiveFile>();
+        var cards = addin.DiscoverNativePropertyCards();
         foreach (var item in items)
         {
             var node = item.Node;
             progress?.Invoke("读取图档：" + node.FileName);
-            var values = addin.ReadArchivePreflightProperties(node,
-                new Dictionary<CadDocumentKind, IReadOnlyList<string>>(), configurations).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+            var values = addin.ReadArchivePreflightProperties(node, cards, configurations)
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
             foreach (var reference in EnumerateArchiveNodes(node).Where(n => n.Status != CadReferenceStatus.Virtual))
                 if (identities.TryGetValue(reference.FullPath ?? "", out var id))
                 { reference.DocumentId = id; reference.CurrentRevision = "W1"; reference.Revision = "W1"; }
@@ -152,12 +153,15 @@ public sealed partial class PdmAddin
                 Length = new FileInfo(archivePath).Length, Sha256 = ComputeFileHash(archivePath), Properties = values,
                 InputRelativePath = inputPaths[Relative(node.FullPath)] });
         }
+        var filesById = result.ToDictionary(file => file.Key);
+        var plannedPaths = new HashSet<string>(identities.Keys, StringComparer.OrdinalIgnoreCase);
         foreach (var item in items)
         {
             progress?.Invoke("固定存档清单：" + item.Node.FileName);
-            result.Single(file => file.Key == item.Node.DocumentId.Value).Root =
-                PdmApiClient.CaptureArchiveSnapshot(item.Node, identities.Keys.ToArray()).CreateRoot();
-            if (item.Node.StructureIndexPending)
+            var snapshot = PdmApiClient.CaptureArchiveSnapshot(item.Node, plannedPaths);
+            var requestRoot = (Dictionary<string, object>)snapshot.CreateRoot();
+            filesById[item.Node.DocumentId.Value].Root = requestRoot;
+            if (PdmApiClient.ArchiveReferenceSnapshot.HasPendingIndex(requestRoot))
                 addin.archiveWarnings.Add(item.Node.FileName + "：原生文件已保留，结构或工程图关联待补全；补全前不能正式发布。");
         }
         var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };

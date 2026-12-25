@@ -19,6 +19,8 @@ internal static class DrawingSourcePolicy
             case "非标件": case "非标准件": case "NONSTANDARD": return DrawingPartClassification.NonStandard;
             case "标准件": case "标准品": case "机械标准件": case "STANDARD": case "STANDARD PART":
                 return DrawingPartClassification.Standard;
+            case "部件图": case "COMPONENTDRAWING": return DrawingPartClassification.ComponentDrawing;
+            case "虚拟件": case "VIRTUAL": return DrawingPartClassification.Virtual;
             case "机械外购件": case "电气外购件": case "外购标准件": case "外购件": case "外购": case "外购品":
             case "PURCHASED": case "PURCHASED PART": case "BOUGHT-IN":
                 return DrawingPartClassification.Purchased;

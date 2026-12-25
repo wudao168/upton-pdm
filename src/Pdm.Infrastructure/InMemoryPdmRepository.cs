@@ -1597,24 +1597,43 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
 
     private readonly ConcurrentDictionary<Guid, BomReleaseConfirmation> bomReleaseConfirmations = new();
 
-    public Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, CancellationToken cancellationToken) =>
-        BomReleaseReviewReader.AttachAsync(this, projectId,
-            bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind).OrderBy(item => item.Sequence).ToArray(), bomReleaseConfirmations, cancellationToken);
+    public async Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, CancellationToken cancellationToken) =>
+        await BomReleaseReviewReader.AttachAsync(this, projectId,
+            (await GetBomItemsForUpdateAsync(projectId, kind, cancellationToken)).ToArray(), bomReleaseConfirmations, cancellationToken);
+
+    public Task<IReadOnlyList<BomItem>> GetBomItemsForUpdateAsync(Guid projectId, BomKind kind, CancellationToken ct)
+    {
+        lock (gate)
+            return Task.FromResult<IReadOnlyList<BomItem>>(bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind)
+                .OrderBy(item => item.Sequence).ToArray());
+    }
+
+    private BomReleaseLock[] ActiveBomLocks(Guid projectId) =>
+        packages.Values.Where(p => p.ProjectId == projectId && BomReleaseLock.ActiveStates.Contains(p.State))
+            .Select(BomReleaseLock.From).ToArray();
 
     public Task SaveBomReleaseConfirmationsAsync(Guid projectId, IReadOnlyDictionary<Guid, BomReleaseConfirmation?> confirmations, CancellationToken cancellationToken)
     {
-        foreach (var pair in confirmations)
-            if (pair.Value is null) bomReleaseConfirmations.TryRemove(pair.Key, out _);
-            else bomReleaseConfirmations[pair.Key] = pair.Value;
+        lock (gate)
+        {
+            BomReleaseLock.EnsureAvailable(ActiveBomLocks(projectId), bomItems.Where(row => row.ProjectId == projectId && confirmations.ContainsKey(row.Id)));
+            foreach (var pair in confirmations)
+                if (pair.Value is null) bomReleaseConfirmations.TryRemove(pair.Key, out _);
+                else bomReleaseConfirmations[pair.Key] = pair.Value;
+        }
         return Task.CompletedTask;
     }
 
-    public async Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken, string? expectedFingerprint = null)
     {
         items = items.Select(BomInventoryReplacement.Normalize).ToArray();
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         lock (gate)
         {
+            BomImportPlan.VerifyCurrent(expectedFingerprint, bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind));
+            BomReleaseLock.EnsureUnchanged(ActiveBomLocks(projectId), bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind), items);
+            BomMaterialCopyWrite.Protect(bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind), items);
+            BomRelationOwnership.Protect(bomItems.Where(item => item.ProjectId == projectId), items, item => item.Kind == kind);
             var activeIds = bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind
                 && !BomMaterialCodeApplicationRules.IsRemoved(item)).Select(item => item.Id).ToHashSet();
             bomItems.RemoveAll(item => item.ProjectId == projectId && item.Kind == kind);
@@ -1635,7 +1654,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         lock (gate) return Task.FromResult(new ArchiveBomSource(ArchiveBomItems(projectId).ToArray()));
     }
 
-    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null)
+    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null, MaterialRelationBomWrite? relationWrite = null)
     {
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         lock (gate)
@@ -1649,22 +1668,62 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                     ArchiveBomItems(projectId).SequenceEqual(archive.Source.Items));
                 electricalItems = [];
             }
-            BomBatchApplyCount++;
-            ValidationWork[projectId] = 0;
             bool Affected(BomItem item) => archive is not null ? ArchiveBomSource.Kinds.Contains(item.Kind)
                 : affectedKinds?.Contains(item.Kind) ?? (ArchiveBomSource.Kinds.Contains(item.Kind) || item.Kind == BomKind.Electrical);
-            bomItems.RemoveAll(item => item.ProjectId == projectId && Affected(item));
-            bomItems.AddRange(standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems)
-                .Concat(virtualItems).Concat(componentDrawingItems).Where(Affected).Select(BomInventoryReplacement.Normalize));
-            if (archive is not null)
+            var incoming = standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems)
+                .Concat(virtualItems).Concat(componentDrawingItems).Where(Affected).Select(BomInventoryReplacement.Normalize).ToArray();
+            var conflict = BomReleaseLock.FirstConflict(ActiveBomLocks(projectId),
+                bomItems.Where(row => row.ProjectId == projectId && Affected(row)), incoming);
+            if (conflict is not null)
             {
-                foreach (var draft in archive.Drafts)
+                if (archive is not null) throw new ArchiveBomDeferredException(conflict);
+                throw BomReleaseLock.Conflict();
+            }
+            BomMaterialCopyWrite.Protect(bomItems.Where(item => item.ProjectId == projectId && Affected(item)), incoming);
+            if (relationWrite is null)
+                BomRelationOwnership.Protect(bomItems.Where(item => item.ProjectId == projectId), incoming, Affected);
+            void CommitRows()
+            {
+                BomBatchApplyCount++;
+                ValidationWork[projectId] = 0;
+                bomItems.RemoveAll(item => item.ProjectId == projectId && Affected(item));
+                bomItems.AddRange(incoming);
+            }
+            void CommitWithDrafts(IReadOnlyList<ArchiveBomDraft> drafts, string actor)
+            {
+                var kinds = drafts.Select(draft => draft.Kind).ToHashSet();
+                bool InScope(BomVersion version) => version.ProjectId == projectId && kinds.Contains(version.Kind) && version.State == BomVersionState.Draft;
+                var original = bomVersions.Values.Where(InScope).ToArray();
+                var declarations = bomEmptyDeclarations.Where(pair => pair.Key.ProjectId == projectId && kinds.Contains(pair.Key.Kind)).ToArray();
+                try
                 {
-                    SaveBomDraftAsync(projectId, draft.Kind, draft.Items, archive.Actor, cancellationToken).GetAwaiter().GetResult();
-                    if (draft.ClearEmptyDeclaration)
-                        SetBomEmptyDeclarationAsync(projectId, draft.Kind, false, archive.Actor, cancellationToken).GetAwaiter().GetResult();
+                    foreach (var draft in drafts)
+                    {
+                        SaveBomDraftAsync(projectId, draft.Kind, draft.Items, actor, cancellationToken).GetAwaiter().GetResult();
+                        if (draft.ClearEmptyDeclaration)
+                            SetBomEmptyDeclarationAsync(projectId, draft.Kind, false, actor, cancellationToken).GetAwaiter().GetResult();
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    CommitRows();
+                }
+                catch
+                {
+                    foreach (var version in bomVersions.Values.Where(InScope)) bomVersions.TryRemove(version.Id, out _);
+                    foreach (var version in original) bomVersions[version.Id] = version;
+                    foreach (var kind in kinds) bomEmptyDeclarations.Remove((projectId, kind));
+                    foreach (var pair in declarations) bomEmptyDeclarations[pair.Key] = pair.Value;
+                    throw;
                 }
             }
+            if (relationWrite is not null)
+            {
+                if (relationWrite.Store is not InMemoryMaterialRelationRepository store)
+                    throw new PdmRuleException("选配与BOM存储不一致，无法在同一事务内保存。");
+                relationWrite.CheckBom(bomItems.Where(row => row.ProjectId == projectId && Affected(row)));
+                store.Commit(projectId, relationWrite, () => CommitWithDrafts(relationWrite.Drafts, relationWrite.Actor), cancellationToken);
+            }
+            else if (archive is not null) CommitWithDrafts(archive.Drafts, archive.Actor);
+            else CommitRows();
             foreach (var request in writebacks)
             {
                 foreach (var existing in cadPropertyWritebacks.Values
@@ -1674,6 +1733,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 cadPropertyWritebacks[request.Id] = request;
             }
             foreach (var entry in auditEntries) audits.Enqueue(entry);
+            if (archive?.DeferredFollowup is { } pending) QueueDeferredBom(pending);
             if (explicitlyRemovedItems is not null)
                 MaterialApplications?.WithdrawRemovedBomApplications(projectId,
                     bomItems.Where(item => item.ProjectId == projectId && explicitlyRemovedItems.Contains(item.Id)), timeProvider.GetUtcNow());
@@ -1688,17 +1748,21 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken)
+    public Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage = null)
     {
         lock (gate)
         {
             var index = bomItems.FindIndex(item => item.ProjectId == projectId && item.Id == itemId);
             if (index < 0) throw new PdmNotFoundException("BOM物料不存在。");
             var current = BomInventoryReplacement.Normalize(bomItems[index]);
+            BomReleaseLock.EnsureAvailable(ActiveBomLocks(projectId), [current], publishingPackage);
+            if (current.CopiedFromBomItemId.HasValue && (string.IsNullOrWhiteSpace(materialCode)
+                || !string.IsNullOrWhiteSpace(current.DrawingNumber) && current.DrawingNumber != materialCode.Trim()))
+                throw new PdmConflictException("非标件副本已有独立料号，不能清空或替换。");
             var saved = BomInventoryReplacement.Normalize(current with
             {
                 DrawingNumber = materialCode.Trim(),
-                PropertyWritebackStatus = current.SourceDocumentId.HasValue && current.Kind != BomKind.Electrical
+                PropertyWritebackStatus = current.SourceDocumentId.HasValue && !current.CopiedFromBomItemId.HasValue && current.Kind != BomKind.Electrical
                     ? CadPropertyWritebackStatus.Pending
                     : current.PropertyWritebackStatus
             });
@@ -1898,7 +1962,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task<BomVersion> UpdateBomVersionReleaseInfoAsync(Guid versionId, string changeNumber, string changeReason, string effectiveSerialFrom, string? effectiveSerialTo, IReadOnlyList<string> validationRequiredFields, CancellationToken cancellationToken)
+    public Task<BomVersion> UpdateBomVersionReleaseInfoAsync(Guid versionId, Guid? baseVersionId, string changeNumber, string changeReason, string effectiveSerialFrom, string? effectiveSerialTo, IReadOnlyList<string> validationRequiredFields, CancellationToken cancellationToken)
     {
         lock (gate)
         {
@@ -1906,6 +1970,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             if (version.State != BomVersionState.Draft) throw new PdmConflictException("已发布或已进入审批的BOM版本不可修改。");
             var updated = version with
             {
+                BaseVersionId = baseVersionId,
                 ChangeNumber = changeNumber,
                 ChangeReason = changeReason,
                 EffectiveSerialFrom = effectiveSerialFrom,
@@ -2544,6 +2609,11 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         {
             if (!packages.TryGetValue(package.Id, out var current)) throw new PdmNotFoundException("发布包不存在。");
             if (current.State != ReleasePackageState.Draft) throw new PdmConflictException("只有草稿发布包可以编辑，请刷新后重试。");
+            if (current.Scope == ReleaseScope.PlannedOutsidePurchase)
+            {
+                if (current.RowVersion != package.RowVersion) throw new PdmConflictException("申请已变化，请刷新后重试。");
+                package = package with { RowVersion = current.RowVersion + 1 };
+            }
             packages[package.Id] = package;
             return Task.FromResult(package);
         }
@@ -2591,10 +2661,10 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         {
             if (!packages.TryGetValue(releasePackageId, out var package)) throw new PdmNotFoundException("发布包不存在。");
             if (package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval or ReleasePackageState.Publishing)) throw new PdmConflictException("只有审批中或发布中的发布包可以回填非标件料号。");
-            BomItem Apply(BomItem item) => materialCodes.TryGetValue(item.Id, out var code) ? item with { DrawingNumber = code } : item;
+            BomItem Apply(BomItem item) => BomMaterialCopyWrite.Apply(package, item, materialCodes);
             var updated = package with { NonStandardBomSnapshot = package.NonStandardBomSnapshot.Select(Apply).ToArray(), MechanicalBomSnapshot = package.MechanicalBomSnapshot.Select(Apply).ToArray() };
             packages[releasePackageId] = updated;
-            if (package.NonStandardBomVersionId is Guid versionId && bomVersions.TryGetValue(versionId, out var version))
+            if (package.NonStandardBomVersionId is Guid versionId && bomVersions.TryGetValue(versionId, out var version) && version.State == BomVersionState.InReview)
                 bomVersions[versionId] = version with { Items = updated.NonStandardBomSnapshot, UpdatedBy = actor, UpdatedAt = timeProvider.GetUtcNow() };
             return Task.FromResult(updated);
         }
@@ -2605,13 +2675,21 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             : package.VersionBindings.Where(item => item.Publish && item.RequiresPromotion).Select(item => item.DocumentId);
 
     public Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken,
-        IReadOnlyList<ApprovalTask>? electricalTasks = null)
+        IReadOnlyList<ApprovalTask>? electricalTasks = null, ReleasePackage? expectedPackage = null)
     {
         lock (gate)
         {
             if (!packages.TryGetValue(releasePackageId, out var package)) throw new PdmNotFoundException("发布包不存在。");
             if (package.State is not (ReleasePackageState.Draft or ReleasePackageState.Rejected or ReleasePackageState.PublishFailed))
                 throw new PdmConflictException("只有草稿、已退回或发布失败的发布包可以提交。");
+            if (package.Scope == ReleaseScope.PlannedOutsidePurchase)
+            {
+                if (expectedPackage is null || expectedPackage.RowVersion != package.RowVersion
+                    || expectedPackage.ApprovalTasks.Count < 2 || !ReferenceEquals(package.SelectedBomItemIds, expectedPackage.SelectedBomItemIds))
+                    throw new PdmConflictException("计划外购买草稿已变化，请刷新后重新提交。");
+                package = expectedPackage;
+            }
+            ValidateReviewSelection(package, expectedPackage);
             var now = timeProvider.GetUtcNow();
             if (package.LocksDocuments)
             {
@@ -2641,6 +2719,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             var pendingCount = resetTasks.Count(task => task.Decision is null);
             var state = pendingCount <= 1 ? ReleasePackageState.Approval : ReleasePackageState.ProcessReview;
             var submitted = package with { State = state, ApprovalTasks = resetTasks, PublishedAt = null, PublishedPath = null, PublishError = null };
+            ChangeReviewVersions(package, actor, submitting: true);
             packages[package.Id] = submitted;
             return Task.FromResult(submitted);
         }
@@ -2674,6 +2753,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             var withdrawn = package with { State = ReleasePackageState.Draft, ApprovalTasks = tasks,
                 PublishedAt = null, PublishedPath = null, PublishError = null, PreviewState = ReleasePreviewState.None,
                 PreviewError = null, PreviewAttempts = 0, PreviewUpdatedAt = null };
+            ChangeReviewVersions(package, actor, submitting: false);
             packages[releasePackageId] = withdrawn;
             return Task.FromResult(withdrawn);
         }
@@ -2733,6 +2813,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             packages[package.Id] = updated;
             if (nextState == ReleasePackageState.Rejected)
             {
+                ChangeReviewVersions(package, actor, submitting: false);
                 var now = timeProvider.GetUtcNow();
                 if (package.LocksDocuments)
                 {
@@ -2882,6 +2963,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             var deliveryPackage = packages[releasePackageId];
             var modelArtifacts = new Dictionary<Guid, DocumentPreviewArtifact>(deliveryPackage.ModelDeliveryArtifacts);
             var pdfArtifacts = new Dictionary<Guid, DocumentPreviewArtifact>(deliveryPackage.PdfDeliveryArtifacts);
+            MaterialCopyDelivery.AttachVariants(deliveryPackage, previews, pdfArtifacts);
             foreach (var binding in deliveryPackage.VersionBindings?.Where(item => !item.Publish) ?? [])
             {
                 if (!previews.TryGetValue(binding.DocumentId, out var artifact)) continue;
@@ -2931,14 +3013,14 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 throw new PdmNotFoundException("发布包不存在。 ");
             }
 
-            if (package.Scope != ReleaseScope.ElectricalDrawing) SyncPublishedWearParts(package);
+            if (package.Scope is not (ReleaseScope.ElectricalDrawing or ReleaseScope.PlannedOutsidePurchase)) SyncPublishedWearParts(package);
             packages[releasePackageId] = package with
             {
                 State = ReleasePackageState.Published,
                 PublishedPath = publishedPath,
                 PublishedAt = publishedAt
             };
-            foreach (var versionId in new[] { package.StandardBomVersionId, package.NonStandardBomVersionId, package.ElectricalBomVersionId }.Where(id => id.HasValue).Select(id => id!.Value))
+            foreach (var versionId in PdmWorkflowService.ReviewVersions(package).Keys)
                 if (bomVersions.TryGetValue(versionId, out var version) && version.State == BomVersionState.InReview)
                     bomVersions[versionId] = version with { State = BomVersionState.Released, UpdatedAt = publishedAt, ReleasedAt = publishedAt };
             return Task.CompletedTask;
@@ -2967,9 +3049,18 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             if (!current.StandardBomVersionId.HasValue || !current.NonStandardBomVersionId.HasValue || !current.ElectricalBomVersionId.HasValue)
                 throw new PdmConflictException("发布包没有绑定三套独立BOM版本。");
             var versionIds = new[] { current.StandardBomVersionId.Value, current.NonStandardBomVersionId.Value, current.ElectricalBomVersionId.Value };
-            foreach (var id in versionIds)
+            foreach (var id in PdmWorkflowService.ReviewVersions(current).Keys)
                 if (bomVersions.TryGetValue(id, out var version) && version.State == BomVersionState.InReview)
                     bomVersions[id] = version with { State = BomVersionState.Released, UpdatedBy = actor, UpdatedAt = publishedAt, ReleasedAt = publishedAt };
+            var owned = BomReleaseLock.From(current);
+            foreach (var latest in bomVersions.Values.Where(v => v.ProjectId == current.ProjectId && v.State == BomVersionState.Released)
+                .GroupBy(v => v.Kind).Select(group => group.MaxBy(v => v.VersionNumber)!))
+            {
+                if (owned.Covers(latest.Kind)) continue;
+                if (latest.Kind == BomKind.Standard) versionIds[0] = latest.Id;
+                if (latest.Kind == BomKind.NonStandard) versionIds[1] = latest.Id;
+                if (latest.Kind == BomKind.Electrical) versionIds[2] = latest.Id;
+            }
             var sequence = manufacturingBomBaselines.Values.Where(item => item.ProjectId == current.ProjectId).Select(item => item.Sequence).DefaultIfEmpty().Max() + 1;
             if (!projects.TryGetValue(current.ProjectId, out var project)) throw new PdmNotFoundException("项目不存在。");
             var baseline = new ManufacturingBomBaseline(Guid.NewGuid(), current.ProjectId, sequence, $"BL-{ProjectNumberPolicy.BusinessCode(project)}-{sequence:D3}", versionIds[0], versionIds[1], versionIds[2],
@@ -2991,6 +3082,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             if (packages.Values.Any(other => other.Id != approved.Id && other.ProjectId == approved.ProjectId
                 && ReleasePreviewPolicy.ConflictsWithFailedRetry(approved, other.Scope, other.State, other.RootDocumentId, other.PublishedAt)))
                 throw new PdmConflictException("同一BOM发布范围有其他在途发布包或更新的正式发布，请核对后再试。");
+            ValidateReviewSelection(current, approved);
             var updated = current with { State = ReleasePackageState.Publishing, PublishError = null,
                 PreviewState = ReleasePreviewState.Pending, PreviewError = null, PreviewAttempts = 0, PreviewUpdatedAt = queuedAt };
             packages[current.Id] = updated;

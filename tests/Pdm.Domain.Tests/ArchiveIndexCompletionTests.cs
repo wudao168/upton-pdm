@@ -68,8 +68,8 @@ public sealed class ArchiveIndexCompletionTests
             ArchiveBatchTests.Commit(project, part, ArchiveBatchTests.Node(part), 'A') with { Properties = properties }, default);
         var root = await ArchiveBatchTests.Register(repository, project, "ROOT", DocumentKind.Assembly, session);
         await repository.CheckInVersionAsync(root.Id, "admin", session,
-            ArchiveBatchTests.Commit(project, root, ArchiveBatchTests.Node(root) with
-            { Children = [ArchiveBatchTests.Node(part) with { InstancePath = "ROOT/PART" }] }, 'B', true), default);
+            ArchiveBatchTests.ComponentRoot(project, root, ArchiveBatchTests.Node(root) with
+            { Children = [ArchiveBatchTests.Node(part) with { InstancePath = "ROOT/PART" }] }, 'B'), default);
         var workflow = new PdmWorkflowService(repository, DispatchProxy.Create<IFileStorage, ArchiveBatchReadReuseTests.Files>(), null!, TimeProvider.System);
         await workflow.GenerateMechanicalBomAsync(project.Id, true, "admin", UserRole.Administrator, default);
         var before = Assert.Single(await repository.GetBomAsync(project.Id, BomKind.Standard, default));

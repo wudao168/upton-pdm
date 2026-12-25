@@ -1,65 +1,188 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { compareReleaseSnapshots, compareSnapshotTime } from '../bomReleaseComparison'
-import type { BomComparisonSnapshot } from '../bomReleaseComparison'
+import { ElDrawer } from 'element-plus'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { compareReleaseSnapshots, compareSnapshotTime, indexSnapshotMaterials, snapshotDrawingRevision,
+  snapshotQuantityKind, snapshotScopeLabel } from '../bomReleaseComparison'
+import type { BomComparisonSnapshot, BomFieldChange, BomSnapshotComparisonRow } from '../bomReleaseComparison'
+import type { BomItem } from '../types'
 import { u9UnitName } from '../u9Units'
-import { bomRevisionLabel } from '../drawingRevision'
 
 const props = defineProps<{ snapshots: BomComparisonSnapshot[] }>()
-const differencesOnly = ref(false)
-const synchronized = ref(true)
-const panels = ref<HTMLElement[]>([])
+const differencesOnly = ref(true)
+const baselineId = ref('')
+const detailOpen = ref(false)
+const detailSelection = shallowRef<{ row: BomSnapshotComparisonRow; index: number }>()
+const viewport = ref<HTMLElement>()
+const page = ref(1)
+const pageSize = 50
 const selected = computed(() => props.snapshots.slice().sort(compareSnapshotTime))
-const comparison = computed(() => compareReleaseSnapshots(selected.value))
-const rows = computed(() => comparison.value.filter(row => !differencesOnly.value || row.cells.some(cell => ['added', 'removed', 'changed'].includes(cell.status))))
-const counts = computed(() => selected.value.map((_, index) => ({
-  added: comparison.value.filter(row => row.cells[index]?.status === 'added').length,
-  changed: comparison.value.filter(row => row.cells[index]?.status === 'changed').length,
-  removed: comparison.value.filter(row => row.cells[index]?.status === 'removed').length,
-})))
-function synchronize(event: Event) {
-  if (!synchronized.value) return
-  const source = event.target as HTMLElement
-  for (const panel of panels.value) {
-    if (panel === source) continue
-    if (Math.abs(panel.scrollTop - source.scrollTop) > 1) panel.scrollTop = source.scrollTop
-    if (Math.abs(panel.scrollLeft - source.scrollLeft) > 1) panel.scrollLeft = source.scrollLeft
+const indexed = computed(() => selected.value.map(indexSnapshotMaterials))
+const baselineIndex = computed(() => Math.max(0, selected.value.findIndex(snapshot => snapshot.id === baselineId.value)))
+const baseline = computed(() => selected.value[baselineIndex.value])
+const columns = computed(() => selected.value.map((snapshot, index) => ({ snapshot, index, scope: snapshotScopeLabel(snapshot) }))
+  .filter(column => column.index !== baselineIndex.value))
+const comparison = computed(() => compareReleaseSnapshots(selected.value, baseline.value?.id, indexed.value))
+const showDifferences = computed(() => differencesOnly.value && columns.value.length > 0)
+const rows = computed(() => showDifferences.value ? comparison.value.rows.filter(row => row.hasDifference) : comparison.value.rows)
+const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize)))
+const pageRows = computed(() => rows.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+
+const detail = computed(() => {
+  const selection = detailSelection.value
+  if (!selection || !baseline.value) return undefined
+  const { row, index } = selection
+  const column = selected.value[index]
+  const base = row.cells[baselineIndex.value]
+  const cell = row.cells[index]
+  if (!column || !base || !cell) return undefined
+  return {
+    row, column, cell, base,
+    baseDrawing: snapshotDrawingRevision(base.item, baseline.value),
+    currentDrawing: snapshotDrawingRevision(cell.item, column),
   }
+})
+
+const quantityText = (item?: BomItem) => item ? `${item.quantity} ${u9UnitName(item.unit || '')}`.trim() : '未包含'
+const changeText = ({ label, before, after }: BomFieldChange) => `${label} ${before} → ${after}`
+
+function openDetail(row: BomSnapshotComparisonRow, index: number) {
+  detailSelection.value = { row, index }
+  detailOpen.value = true
 }
-const formatDate = (value: string) => Number.isNaN(Date.parse(value)) ? '日期未记录' : new Date(value).toLocaleDateString('zh-CN')
-watch([() => props.snapshots, differencesOnly], () => { for (const panel of panels.value) { panel.scrollTop = 0; panel.scrollLeft = 0 } })
+
+watch([selected, baselineIndex, differencesOnly], () => {
+  page.value = 1
+  detailOpen.value = false
+  if (viewport.value) viewport.value.scrollTop = 0
+})
+watch(page, () => { if (viewport.value) viewport.value.scrollTop = 0 })
 </script>
 
 <template>
-  <section class="bom-release-comparison" aria-label="BOM发布包多选对比">
-    <template v-if="selected.length">
-      <div class="bom-release-comparison__toolbar"><div class="bom-release-comparison__legend"><span class="is-added">新增</span><span class="is-changed">修改</span><span class="is-removed">删除 / 未包含</span><span>左侧为基准 · 只读对比</span></div><div><label><input v-model="differencesOnly" type="checkbox">仅看差异</label><label><input v-model="synchronized" type="checkbox">同步滚动</label></div></div>
-      <div class="bom-release-comparison__panels" :style="{ gridTemplateColumns: `repeat(${selected.length}, minmax(0, 1fr))` }">
-        <article v-for="(snapshot, index) in selected" :key="snapshot.id" class="bom-release-comparison__panel" :aria-label="`${snapshot.packageNumber || snapshot.label}对比列表`">
-          <header><div><strong :title="snapshot.label">{{ snapshot.label }}</strong><small :title="snapshot.packageNumber">{{ snapshot.packageNumber || '历史正式版本' }}</small></div><span v-if="index === 0" class="bom-release-comparison__base">基准</span></header>
-          <div class="bom-release-comparison__counts">{{ index === 0 ? '本组对比基准' : `新增 ${counts[index]?.added}　修改 ${counts[index]?.changed}　删除 ${counts[index]?.removed}` }} · {{ formatDate(snapshot.releasedAt) }}</div>
-          <div ref="panels" class="bom-release-comparison__scroll" @scroll="synchronize">
-            <table class="bom-release-comparison__table pdm-fit-columns"><colgroup><col class="is-code"><col><col class="is-quantity"><col class="is-difference"></colgroup><thead><tr><th>料号</th><th>名称 / 型号</th><th>数量 / 单位</th><th>差异</th></tr></thead><tbody>
-              <tr v-for="row in rows" :key="row.key" :class="`is-${row.cells[index]?.status}`">
-                <td :title="row.code" v-stocked-material.highlight="row.code">{{ row.code }}</td>
-                <td v-if="row.cells[index]?.item"><strong :title="row.cells[index]?.item?.name" v-stocked-material="row.code">{{ row.cells[index]?.item?.name }}</strong><small :title="`${row.cells[index]?.item?.specification || '—'} · ${row.cells[index]?.item?.brand || '—'}`">{{ row.cells[index]?.item?.specification || '—' }} · {{ row.cells[index]?.item?.brand || '—' }}</small></td><td v-else><strong>—</strong><small>该发布包未包含</small></td>
-                <td class="is-quantity">{{ row.cells[index]?.item?.quantity ?? '—' }}<small v-if="row.cells[index]?.item" :title="`存档版本：${row.cells[index]!.item!.revision}`">{{ u9UnitName(row.cells[index]!.item!.unit) }} · {{ bomRevisionLabel(row.cells[index]!.item!) }}</small></td>
-                <td class="is-difference" :title="row.cells[index]?.changes.join('；')"><span>{{ row.cells[index]?.label }}</span></td>
-              </tr>
-              <tr v-if="!rows.length"><td colspan="4" class="bom-release-comparison__empty">{{ differencesOnly ? '无差异' : '该发布包无BOM明细' }}</td></tr>
-            </tbody></table>
-          </div>
-          <footer>{{ rows.length }} 个对齐行 · 已发布快照</footer>
-        </article>
+  <section v-if="baseline" class="bom-release-comparison" aria-label="BOM发布包多选对比">
+    <header class="bom-release-comparison__toolbar">
+      <label class="bom-release-comparison__baseline-picker">对比基准
+        <select :value="baseline.id" aria-label="选择对比基准" @change="baselineId = ($event.target as HTMLSelectElement).value">
+          <option v-for="snapshot in selected" :key="snapshot.id" :value="snapshot.id">
+            {{ snapshot.label }}{{ snapshot.packageNumber && snapshot.packageNumber !== snapshot.label ? ` · ${snapshot.packageNumber}` : '' }}
+          </option>
+        </select>
+      </label>
+      <label><input v-model="differencesOnly" type="checkbox" :disabled="!columns.length">仅看差异</label>
+      <span v-if="snapshotScopeLabel(baseline) || columns.some(column => column.scope)" class="pdm-muted">局部快照标注覆盖范围，长交期列显示本次下发量</span>
+    </header>
+
+    <div ref="viewport" class="bom-release-comparison__scroll" :style="{ '--comparison-count': columns.length }"
+      tabindex="0" role="region" aria-label="发布版本对比表，可横向滚动">
+      <table class="bom-release-comparison__table" data-pdm-column-layout="custom" data-pdm-min-width>
+        <colgroup><col class="is-code"><col class="is-name"><col class="is-baseline"><col v-for="column in columns" :key="column.snapshot.id" class="is-version"></colgroup>
+        <thead><tr>
+          <th scope="col" class="is-code">料号</th>
+          <th scope="col" class="is-name">名称 / 型号</th>
+          <th scope="col" class="is-baseline" :title="baseline.packageNumber || baseline.label">
+            <strong>{{ baseline.label }}</strong><small>基准 · {{ snapshotScopeLabel(baseline) || snapshotQuantityKind(baseline) }}</small>
+          </th>
+          <th v-for="{ snapshot, index, scope } in columns" :key="snapshot.id" scope="col" class="is-version" :data-version="snapshot.id"
+            :title="[snapshot.packageNumber, snapshot.releasedAt.slice(0, 10), scope].filter(Boolean).join(' · ')">
+            <strong>{{ snapshot.label }}</strong>
+            <small>{{ scope ? `${scope} · ` : '' }}新增 {{ comparison.counts[index]?.added }}　修改 {{ comparison.counts[index]?.changed }}　删除 {{ comparison.counts[index]?.removed }}</small>
+          </th>
+        </tr></thead>
+        <tbody>
+          <tr v-for="row in pageRows" :key="row.key" :data-material="row.material.drawingNumber">
+            <td class="is-code" :title="row.material.drawingNumber" v-stocked-material.highlight="row.material.drawingNumber">{{ row.material.drawingNumber || '未编码' }}</td>
+            <td class="is-name" :title="[row.material.name, row.material.specification, row.material.brand].filter(Boolean).join(' · ')" v-stocked-material="row.material.drawingNumber">
+              {{ row.material.name }}<small v-if="row.material.specification && row.material.specification !== row.material.name"> · {{ row.material.specification }}</small>
+            </td>
+            <td class="is-baseline">
+              <button v-if="row.cells[baselineIndex]?.item?.sourceDocumentId" type="button" class="bom-release-comparison__value"
+                :title="`查看基准物料详情 ${row.material.drawingNumber}`" @click="openDetail(row, baselineIndex)">{{ quantityText(row.cells[baselineIndex]?.item) }}</button>
+              <span v-else>{{ quantityText(row.cells[baselineIndex]?.item) }}</span>
+            </td>
+            <td v-for="{ snapshot, index } in columns" :key="snapshot.id" class="is-version" :data-status="row.cells[index]?.status">
+              <template v-if="row.cells[index]?.status === 'changed'">
+                <button type="button" class="bom-release-comparison__value" :title="row.cells[index]!.changes.map(changeText).join('；')" @click="openDetail(row, index)">
+                  <span class="bom-release-comparison__status is-changed">
+                    <span class="bom-release-comparison__change">{{ changeText(row.cells[index]!.changes[0]!) }}</span>
+                    <span v-if="row.cells[index]!.changes.length > 1" class="bom-release-comparison__more">+{{ row.cells[index]!.changes.length - 1 }}</span>
+                  </span>
+                </button>
+              </template>
+              <span v-else-if="row.cells[index]?.status === 'added'" class="bom-release-comparison__status is-added">新增 · {{ quantityText(row.cells[index]?.item) }}</span>
+              <span v-else-if="row.cells[index]?.status === 'removed'" class="bom-release-comparison__status is-removed">删除</span>
+              <span v-else-if="row.cells[index]?.status === 'outside-scope'" class="pdm-muted">基准未包含 · {{ quantityText(row.cells[index]?.item) }}</span>
+              <span v-else-if="row.cells[index]?.status === 'missing'" class="pdm-muted">未包含</span>
+              <button v-else-if="row.cells[index]?.item?.sourceDocumentId" type="button" class="bom-release-comparison__value"
+                :title="`查看物料详情 ${row.material.drawingNumber}`" @click="openDetail(row, index)">{{ quantityText(row.cells[index]?.item) }}</button>
+              <span v-else>{{ quantityText(row.cells[index]?.item) }}</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="!rows.length" class="bom-release-comparison__empty">{{ showDifferences ? '无物料差异' : '所选版本无物料' }}</p>
+    </div>
+
+    <footer class="pdm-bom-pagination" aria-label="发布对比分页">
+      <span>显示 {{ rows.length }} / {{ comparison.rows.length }} 项物料</span>
+      <template v-if="pageCount > 1">
+        <button type="button" class="pdm-secondary-action" aria-label="对比上一页" :disabled="page === 1" @click="page--">‹</button>
+        <span>{{ page }} / {{ pageCount }}</span>
+        <button type="button" class="pdm-secondary-action" aria-label="对比下一页" :disabled="page === pageCount" @click="page++">›</button>
+      </template>
+    </footer>
+
+    <ElDrawer v-model="detailOpen" title="物料对比详情" :size="'min(620px, 100vw)'" destroy-on-close>
+      <div v-if="detail" class="bom-release-comparison__detail">
+        <strong>{{ detail.row.material.drawingNumber }} · {{ detail.row.material.name }}</strong>
+        <table>
+          <thead><tr><th scope="col">字段</th><th scope="col">基准 {{ baseline.label }}</th><th scope="col">{{ detail.column.label }}</th></tr></thead>
+          <tbody>
+            <tr v-for="change in detail.cell.changes" :key="change.field"><td>{{ change.label }}</td><td>{{ change.before }}</td><td>{{ change.after }}</td></tr>
+            <tr v-if="!detail.cell.changes.some(change => change.field === 'quantity' || change.field === 'unit')">
+              <td>数量 / 单位</td><td>{{ quantityText(detail.base.item) }}</td><td>{{ quantityText(detail.cell.item) }}</td>
+            </tr>
+            <tr v-if="detail.baseDrawing || detail.currentDrawing"><td>图纸版次</td><td>{{ detail.baseDrawing || '—' }}</td><td>{{ detail.currentDrawing || '—' }}</td></tr>
+          </tbody>
+        </table>
       </div>
-    </template>
+    </ElDrawer>
   </section>
 </template>
 
 <style scoped>
-.bom-release-comparison{display:flex;flex-direction:column;flex:0 0 auto;min-width:0;margin:8px 0;gap:10px}.bom-release-comparison:has(.bom-release-comparison__panels){flex:1;min-height:280px}.bom-release-comparison input{accent-color:var(--pdm-theme-accent)}.bom-release-comparison strong{font-weight:600}.bom-release-comparison small{display:block;font-size:11px;color:var(--pdm-muted)}.bom-release-comparison__toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.bom-release-comparison__toolbar>div,.bom-release-comparison__legend{display:flex;gap:16px;flex-wrap:wrap;align-items:center}.bom-release-comparison__legend>span:last-child{color:var(--pdm-muted)}.bom-release-comparison__legend .is-added{color:var(--pdm-green)}.bom-release-comparison__legend .is-changed{color:var(--pdm-orange)}.bom-release-comparison__legend .is-removed{color:var(--pdm-danger)}.bom-release-comparison__panels{display:grid;gap:10px;min-width:0;min-height:0;flex:1}.bom-release-comparison__panel{display:flex;flex-direction:column;min-width:0;min-height:0;border:1px solid var(--pdm-border);border-radius:6px;overflow:hidden}.bom-release-comparison__panel>header{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:10px;background:var(--pdm-surface-muted);min-height:58px}.bom-release-comparison__panel>header>div{min-width:0}.bom-release-comparison__panel>header strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bom-release-comparison__panel>header small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;margin-top:4px}.bom-release-comparison__base{ color:var(--pdm-text);white-space:nowrap}.bom-release-comparison__counts{height:34px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--pdm-muted);padding:8px 10px;min-height:32px;border-bottom:1px solid var(--pdm-border)}.bom-release-comparison__scroll{overflow:auto;min-height:0;flex:1;max-height:600px}.bom-release-comparison table{border-collapse:collapse;width:100%;min-width:370px;table-layout:fixed;font-size:12px}.bom-release-comparison col.is-code{width:102px}.bom-release-comparison col.is-quantity{width:76px}.bom-release-comparison col.is-difference{width:88px}.bom-release-comparison th{position:sticky;top:0;background:var(--pdm-table-header);color:var(--pdm-text-soft);font-weight:500;text-align:left;padding:10px 7px;border-bottom:1px solid var(--pdm-border);white-space:nowrap;z-index:1}.bom-release-comparison td{height:68px;padding:7px;border-bottom:1px solid var(--pdm-border);vertical-align:middle}.bom-release-comparison td>strong,.bom-release-comparison td>small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bom-release-comparison td>small{margin-top:4px}.bom-release-comparison .is-quantity{text-align:center;font-variant-numeric:tabular-nums}.bom-release-comparison td.is-difference>span{display:-webkit-box;width:fit-content;max-width:100%;margin-inline:auto;padding-inline:4px;border-radius:3px;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:11px;overflow-wrap:anywhere}.bom-release-comparison tr.is-added .is-difference{color:var(--pdm-green)}.bom-release-comparison tr.is-changed .is-difference{color:var(--pdm-orange)}.bom-release-comparison tr.is-removed .is-difference{color:var(--pdm-danger)}.bom-release-comparison__panel>footer{font-size:11px;color:var(--pdm-muted);padding:9px 10px;border-top:1px solid var(--pdm-border)}.bom-release-comparison__empty{color:var(--pdm-muted)}@media(max-width:800px){.bom-release-comparison__panels{gap:6px}.bom-release-comparison__panel>header{padding:8px}.bom-release-comparison__counts{padding:6px;font-size:11px}}@media(max-width:620px){.bom-release-comparison__panels{grid-template-columns:1fr!important;overflow:auto}.bom-release-comparison__panel{min-height:300px;overflow:visible}.bom-release-comparison__scroll{max-height:350px}}
-.bom-release-comparison .bom-release-comparison__panel .bom-release-comparison__scroll>table{min-width:420px!important;table-layout:fixed!important}.bom-release-comparison .bom-release-comparison__panel .bom-release-comparison__scroll>table td{height:64px!important;padding:8px 7px!important;line-height:18px!important}
-.bom-release-comparison tr.is-added td.is-difference > span { background: var(--pdm-green-soft); }
-.bom-release-comparison tr.is-changed td.is-difference > span { background: var(--pdm-orange-soft); }
-.bom-release-comparison tr.is-removed td.is-difference > span { background: var(--pdm-danger-soft); }
+.bom-release-comparison{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;gap:4px;container-type:inline-size;font-size:var(--pdm-font-size-body)}
+.bom-release-comparison__toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;padding:3px 6px}
+.bom-release-comparison__toolbar label{display:flex;align-items:center;gap:5px}
+.bom-release-comparison__toolbar input{accent-color:var(--pdm-theme-accent)}
+.bom-release-comparison__baseline-picker select{width:min(220px,50cqi);height:var(--pdm-button-default);border:1px solid var(--pdm-container-border,var(--pdm-border));border-radius:999px;padding-inline:8px;background:var(--pdm-surface);color:var(--pdm-text);font:inherit}
+.bom-release-comparison__scroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--pdm-container-border,var(--pdm-border));--code-width:clamp(82px,15cqi,116px);--name-width:clamp(88px,19cqi,164px);--baseline-width:clamp(80px,17cqi,146px);--version-width:220px}
+.bom-release-comparison__table{table-layout:fixed;border-collapse:separate;border-spacing:0;width:calc(var(--code-width) + var(--name-width) + var(--baseline-width) + var(--version-width) * var(--comparison-count));font-variant-numeric:tabular-nums}
+.bom-release-comparison col.is-code{width:var(--code-width)}
+.bom-release-comparison col.is-name{width:var(--name-width)}
+.bom-release-comparison col.is-baseline{width:var(--baseline-width)}
+.bom-release-comparison col.is-version{width:var(--version-width)}
+.bom-release-comparison__table :is(th,td){padding:0 7px;box-sizing:border-box;border-bottom:1px solid var(--pdm-container-border,var(--pdm-border));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;vertical-align:middle}
+.bom-release-comparison__table th{position:sticky;top:0;height:44px;z-index:2;background:var(--pdm-table-header);font-size:var(--pdm-font-size-heading)}
+.bom-release-comparison__table th :is(strong,small){display:block;overflow:hidden;text-overflow:ellipsis}
+.bom-release-comparison__table small{color:var(--pdm-muted);font-size:var(--pdm-font-size-caption);font-weight:normal}
+.bom-release-comparison__table td{height:32px;line-height:20px;background:var(--pdm-surface)}
+.bom-release-comparison__table tr:nth-child(even) td{background:var(--pdm-surface-muted)}
+.bom-release-comparison__table td.is-name{text-align:left}
+.bom-release-comparison__table :is(th,td):is(.is-code,.is-name,.is-baseline){position:sticky;left:0;z-index:1}
+.bom-release-comparison__table :is(th,td).is-name{left:var(--code-width)}
+.bom-release-comparison__table :is(th,td).is-baseline{left:calc(var(--code-width) + var(--name-width));border-right:1px solid var(--pdm-container-border,var(--pdm-border))}
+.bom-release-comparison__table th:is(.is-code,.is-name,.is-baseline){z-index:3}
+.bom-release-comparison__value,.bom-release-comparison__status{display:inline-flex;align-items:center;gap:4px;max-width:100%;height:24px;min-height:0;padding-inline:4px;border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;vertical-align:middle}
+.bom-release-comparison__value{padding-inline:0}
+.bom-release-comparison__value:is(:hover,:focus-visible){outline:1px solid currentColor}
+.bom-release-comparison__change{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bom-release-comparison__more{flex-shrink:0}
+.bom-release-comparison .is-changed{color:var(--pdm-orange);background:var(--pdm-orange-soft)}
+.bom-release-comparison .is-added{color:var(--pdm-green);background:var(--pdm-green-soft)}
+.bom-release-comparison .is-removed{color:var(--pdm-danger);background:var(--pdm-danger-soft)}
+.bom-release-comparison__empty{padding:16px 8px;text-align:center;color:var(--pdm-muted)}
+.bom-release-comparison__detail{display:grid;gap:12px;color:var(--pdm-text);font-size:var(--pdm-font-size-body)}
+.bom-release-comparison__detail table{width:100%;table-layout:fixed;border-collapse:collapse}
+.bom-release-comparison__detail :is(td,th){padding:6px;text-align:center;overflow-wrap:anywhere;border-bottom:1px solid var(--pdm-container-border,var(--pdm-border))}
+.bom-release-comparison__detail th{background:var(--pdm-table-header)}
 </style>

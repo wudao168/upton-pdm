@@ -121,39 +121,73 @@ internal sealed class CheckedDropDownBox : UserControl
             {
                 return;
             }
-            ItemCheck?.Invoke(this, eventArgs);
-            BeginInvoke(new Action(UpdateDisplayText));
+            if (HasClearSelection && eventArgs.Index == 0)
+            {
+                eventArgs.NewValue = CheckState.Checked;
+                SetChoicesWithoutNotification(() =>
+                {
+                    for (var index = 1; index < choices.Items.Count; index++)
+                        choices.SetItemChecked(index, false);
+                });
+            }
+            else
+            {
+                ItemCheck?.Invoke(this, eventArgs);
+            }
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed || Disposing) return;
+                UpdateClearSelection();
+                UpdateDisplayText();
+                SelectionChanged?.Invoke(this, EventArgs.Empty);
+            }));
         };
         UpdateDisplayText();
     }
 
     public event ItemCheckEventHandler ItemCheck;
+    public event EventHandler SelectionChanged;
+    public string ClearSelectionLabel { get; set; }
+    private bool HasClearSelection => !string.IsNullOrEmpty(ClearSelectionLabel);
 
-    public IReadOnlyList<string> CheckedItems => choices.CheckedItems
-        .Cast<object>()
-        .Select(value => value?.ToString() ?? string.Empty)
+    public IReadOnlyList<string> CheckedItems => choices.CheckedIndices.Cast<int>()
+        .Where(index => !HasClearSelection || index != 0)
+        .Select(index => choices.Items[index]?.ToString() ?? string.Empty)
         .Where(value => !string.IsNullOrWhiteSpace(value))
         .ToArray();
 
     public void SetItems(IEnumerable<string> items, IEnumerable<string> checkedItems = null)
     {
         var selected = new HashSet<string>(checkedItems ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
-        suppressItemCheck = true;
-        try
+        SetChoicesWithoutNotification(() =>
         {
             choices.Items.Clear();
+            if (HasClearSelection) choices.Items.Add(ClearSelectionLabel);
             choices.Items.AddRange((items ?? Array.Empty<string>()).Cast<object>().ToArray());
-            for (var index = 0; index < choices.Items.Count; index++)
+            for (var index = HasClearSelection ? 1 : 0; index < choices.Items.Count; index++)
             {
                 choices.SetItemChecked(index, selected.Contains(choices.Items[index]?.ToString() ?? string.Empty));
             }
-        }
-        finally
-        {
-            suppressItemCheck = false;
-            UpdateDisplayText();
-        }
+        });
+        UpdateClearSelection();
+        UpdateDisplayText();
     }
+
+    private void SetChoicesWithoutNotification(Action update)
+    {
+        suppressItemCheck = true;
+        try { update(); }
+        finally { suppressItemCheck = false; }
+    }
+
+    private void UpdateClearSelection()
+    {
+        if (!HasClearSelection || choices.Items.Count == 0) return;
+        var hasSelected = choices.CheckedIndices.Cast<int>().Any(index => index > 0);
+        SetChoicesWithoutNotification(() => choices.SetItemChecked(0, !hasSelected));
+    }
+
+    internal void CloseChoices() => dropDown.Close();
 
     private void ShowChoices()
     {
@@ -173,7 +207,8 @@ internal sealed class CheckedDropDownBox : UserControl
     private void UpdateDisplayText()
     {
         var selected = CheckedItems;
-        display.Text = selected.Count == 0 ? string.Empty : string.Join("、", selected);
+        display.Text = selected.Count == 0 ? ClearSelectionLabel ?? string.Empty
+            : HasClearSelection && selected.Count > 1 ? $"已选 {selected.Count} 类" : string.Join("、", selected);
     }
 
     protected override void Dispose(bool disposing)

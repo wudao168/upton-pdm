@@ -410,6 +410,11 @@ public sealed partial class MySqlPdmRepository
             transaction,
             cancellationToken: cancellationToken));
 
+        await InsertReleaseTasksAsync(connection, transaction, package, cancellationToken);
+    }
+
+    private static async Task InsertReleaseTasksAsync(DbConnection connection, DbTransaction transaction, ReleasePackage package, CancellationToken cancellationToken)
+    {
         foreach (var task in package.ApprovalTasks)
         {
             await connection.ExecuteAsync(new CommandDefinition(
@@ -458,11 +463,11 @@ public sealed partial class MySqlPdmRepository
                 bom_item_delivery_overrides_json=@BomItemDeliveryOverrides,
                 whole_set_multiplier=@WholeSetMultiplier,
                 row_version=row_version+1
-            WHERE id=@Id AND state='Draft'
+            WHERE id=@Id AND state='Draft' AND (release_scope<>'PlannedOutsidePurchase' OR row_version=@RowVersion)
             """,
             new
             {
-                package.Id,
+                package.Id, package.RowVersion,
                 package.ReferenceSnapshotId,
                 SelectedBomItemIds = JsonSerializer.Serialize(package.SelectedBomItemIds, jsonOptions),
                 ConfirmedRemovedBomItemIds = JsonSerializer.Serialize(package.ConfirmedRemovedBomItemIds, jsonOptions),
@@ -516,13 +521,14 @@ public sealed partial class MySqlPdmRepository
     }
 
     public async Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken,
-        IReadOnlyList<ApprovalTask>? electricalTasks = null)
+        IReadOnlyList<ApprovalTask>? electricalTasks = null, ReleasePackage? expectedPackage = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockReleaseProjectAsync(connection, transaction, releasePackageId, cancellationToken);
         var packageState = await connection.QuerySingleOrDefaultAsync<ReleaseSnapshotStateRow>(new CommandDefinition(
             """
-            SELECT package.state,package.release_scope,package.locks_documents,package.version_bindings_json,snapshot.root_json
+            SELECT package.state,package.row_version,package.release_scope,package.locks_documents,package.version_bindings_json,snapshot.root_json
             FROM release_package package
             LEFT JOIN reference_snapshot snapshot ON snapshot.id=package.reference_snapshot_id
             WHERE package.id=@PackageId
@@ -532,6 +538,12 @@ public sealed partial class MySqlPdmRepository
             ?? throw new PdmNotFoundException("发布包不存在。");
         if (packageState.State is not ("Draft" or "Rejected" or "PublishFailed"))
             throw new PdmConflictException("只有草稿、已退回或发布失败的发布包可以提交。");
+        if (expectedPackage is not null && (expectedPackage.Id != releasePackageId || packageState.RowVersion != expectedPackage.RowVersion))
+            throw new PdmConflictException("发布草稿已变化，请刷新后核对本次发布范围。");
+        var candidate = expectedPackage ?? await FindReleasePackageAsync(connection, transaction, releasePackageId, cancellationToken)
+            ?? throw new PdmNotFoundException("发布包不存在。");
+        await ValidateReviewSelectionAsync(connection, transaction, candidate, cancellationToken);
+        await ChangeReviewVersionsAsync(connection, transaction, candidate, actor, true, cancellationToken);
         var documentIds = string.IsNullOrWhiteSpace(packageState.RootJson) ? [] : DeserializeDocumentIds(packageState.RootJson);
         var bindings = packageState.VersionBindingsJson is null ? null : JsonSerializer.Deserialize<ReleaseVersionBinding[]>(packageState.VersionBindingsJson, jsonOptions);
         if (bindings is not null) documentIds = bindings.Where(item => item.Publish && item.RequiresPromotion).Select(item => item.DocumentId).ToArray();
@@ -560,7 +572,22 @@ public sealed partial class MySqlPdmRepository
             if (latest != binding.VersionId) throw new PdmConflictException("发布绑定的源版本已变化，请刷新草稿后重新核对。");
         }
 
-        if (electricalTasks is { Count: > 0 })
+        if (candidate.Scope == ReleaseScope.PlannedOutsidePurchase)
+        {
+            // 送审时按实际明细选择路由。审批中的任务不被设置更新或其他草稿影响。
+            if (candidate.ApprovalTasks.Count < 2 || expectedPackage is null)
+                throw new PdmConflictException("计划外购买审批节点未就绪，请重新提交。");
+            await connection.ExecuteAsync(new CommandDefinition(
+                """
+                UPDATE release_package SET workflow_code=@WorkflowCode,workflow_version=@WorkflowVersion,
+                    emergency_roles_json=@EmergencyRoles WHERE id=@Id;
+                DELETE FROM approval_task WHERE release_package_id=@Id;
+                """, new { candidate.Id, candidate.WorkflowCode, candidate.WorkflowVersion,
+                    EmergencyRoles = JsonSerializer.Serialize(candidate.EmergencyRoleCodes ?? [], jsonOptions) },
+                transaction, cancellationToken: cancellationToken));
+            await InsertReleaseTasksAsync(connection, transaction, candidate, cancellationToken);
+        }
+        else if (electricalTasks is { Count: > 0 })
         {
             // 和审批状态、自检签字同事务提交。保留原任务 ID，任一候选人签字均锁定同一条审批任务。
             await connection.ExecuteAsync(new CommandDefinition(
@@ -608,6 +635,7 @@ public sealed partial class MySqlPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockReleaseProjectAsync(connection, transaction, releasePackageId, cancellationToken);
         var packageState = await connection.QuerySingleOrDefaultAsync<ReleaseSnapshotStateRow>(new CommandDefinition(
             """
             SELECT package.state,package.release_scope,package.locks_documents,package.version_bindings_json,snapshot.root_json
@@ -640,6 +668,7 @@ public sealed partial class MySqlPdmRepository
         }
         var package = await FindReleasePackageAsync(connection, transaction, releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
+        await ChangeReviewVersionsAsync(connection, transaction, package, actor, false, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return package;
     }
@@ -648,6 +677,7 @@ public sealed partial class MySqlPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockReleaseProjectAsync(connection, transaction, taskId, cancellationToken, task: true);
         var row = await connection.QuerySingleOrDefaultAsync<ApprovalDecisionRow>(new CommandDefinition(
             """
             SELECT t.id, t.release_package_id, t.stage, t.step_order, t.assignee, t.participants_json, t.decision_value, p.state AS package_state, p.locks_documents
@@ -764,6 +794,8 @@ public sealed partial class MySqlPdmRepository
 
         var package = await FindReleasePackageAsync(connection, transaction, row.ReleasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。 ");
+        if (nextState == ReleasePackageState.Rejected)
+            await ChangeReviewVersionsAsync(connection, transaction, package, actor, false, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return package;
     }
@@ -834,6 +866,7 @@ public sealed partial class MySqlPdmRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockReleaseProjectAsync(connection, transaction, releasePackageId, cancellationToken);
         var affected = await connection.ExecuteAsync(new CommandDefinition(
             """
             UPDATE release_package
@@ -856,17 +889,17 @@ public sealed partial class MySqlPdmRepository
         }
         var package = await FindReleasePackageAsync(connection, transaction, releasePackageId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包不存在。");
-        var versionIds = new[] { package.StandardBomVersionId, package.NonStandardBomVersionId, package.ElectricalBomVersionId }
-            .Where(id => id.HasValue).Select(id => id!.Value).ToArray();
+        var versionIds = PdmWorkflowService.ReviewVersions(package).Keys.ToArray();
         if (versionIds.Length > 0)
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE bom_version SET state='Released',updated_at=@PublishedAt,released_at=@PublishedAt,row_version=row_version+1 WHERE id IN @VersionIds AND state='InReview'",
                 new { VersionIds = versionIds, PublishedAt = publishedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
-        if (package.Scope != ReleaseScope.ElectricalDrawing)
+        if (package.Scope is not (ReleaseScope.ElectricalDrawing or ReleaseScope.PlannedOutsidePurchase))
             await SyncPublishedWearPartsAsync(connection, transaction, package, cancellationToken);
         var eventType = package.Scope switch
         {
             ReleaseScope.ElectricalDrawing => "ElectricalDrawingReleased",
+            ReleaseScope.PlannedOutsidePurchase => "OutsidePurchaseReleased",
             ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead => "LongLeadBomReleased",
             _ => "BomStreamReleased"
         };
@@ -905,6 +938,7 @@ public sealed partial class MySqlPdmRepository
         if (!approved.CanResumePreviewRetry) throw new PdmConflictException("发布包缺少完整审批或冻结转图来源。");
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        await LockReleaseProjectAsync(connection, transaction, approved.Id, ct);
         // Lock this project’s package rows in a common order. The retry must not race a
         // withdrawal, duplicate retry or the publication of a competing package.
         var packages = await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition(
@@ -921,6 +955,7 @@ public sealed partial class MySqlPdmRepository
                 Enum.Parse<ReleaseScope>(other.ReleaseScope), Enum.Parse<ReleasePackageState>(other.State), other.ScopeRootDocumentId,
                 other.PublishedAt is { } published ? new DateTimeOffset(DateTime.SpecifyKind(published, DateTimeKind.Utc)) : null)))
             throw new PdmConflictException("同一BOM发布范围有其他在途发布包或更新的正式发布，请核对后再试。");
+        await ValidateReviewSelectionAsync(connection, transaction, approved, ct);
         var changed = await connection.ExecuteAsync(new CommandDefinition(
             """
             UPDATE release_package
@@ -1162,6 +1197,7 @@ public sealed partial class MySqlPdmRepository
 
     private sealed class ReleaseSnapshotStateRow
     {
+        public long RowVersion { get; init; }
         public string State { get; init; } = string.Empty;
         public string ReleaseScope { get; init; } = Upton.Pdm.Domain.ReleaseScope.LegacyCombined.ToString();
         public bool LocksDocuments { get; init; }

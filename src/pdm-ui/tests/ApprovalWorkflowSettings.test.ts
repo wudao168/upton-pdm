@@ -4,6 +4,44 @@ import ApprovalWorkflowSettings from '../src/components/ApprovalWorkflowSettings
 import type { OrganizationDirectory, PdmSystemSettings, ReleaseApprovalSettings } from '../src/types'
 
 describe('ApprovalWorkflowSettings', () => {
+  it('计划外购买沿用标准件模板后独立保存，互不覆盖', async () => {
+    const standard: ReleaseApprovalSettings['mechanical'] = {
+      code: 'standard-release', name: '标准件BOM审批', version: 7, emergencyRoleCodes: ['Approver'],
+      steps: [
+        { stage: 'MechanicalEngineer', name: '自检', assigneeSource: 'Submitter' },
+        { stage: 'MainDesigner', name: '定制审批', assigneeSource: 'ProjectDesignLead' },
+      ],
+    }
+    const approvalWorkflows: ReleaseApprovalSettings = {
+      standard, mechanical: { ...standard, code: 'mechanical-release' },
+      electrical: { ...standard, code: 'electrical-release' }, emergencySubstituteRoleCode: 'BusinessUnitManager',
+    }
+    const onSave = vi.fn(async (value: PdmSystemSettings) => value)
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: { approvalWorkflows } as PdmSystemSettings, pending: false, onSave } })
+    try {
+      const outside = wrapper.get('[aria-label="计划外购买审批"]')
+      const standardCard = wrapper.get('[aria-label="标准件BOM审批"]')
+      const reviewer = '.workflow-steps li:nth-child(2) input[required]'
+      expect(outside.get(reviewer).element).toHaveProperty('value', '定制审批')
+      expect(outside.text()).toContain('所有计划外购买共用此流程')
+      await outside.get(reviewer).setValue('采购经理审批')
+      expect(standardCard.get(reviewer).element).toHaveProperty('value', '定制审批')
+      await outside.get('.workflow-card-title .pdm-primary-action').trigger('click')
+      await flushPromises()
+      const saved = onSave.mock.calls[0]![0]
+      expect(saved.approvalWorkflows?.standard).toEqual(standard)
+      expect(saved.approvalWorkflows?.plannedOutsidePurchase).toMatchObject({
+        code: 'planned-outside-purchase', name: '计划外购买审批', version: 1, emergencyRoleCodes: ['Approver'],
+      })
+      expect(saved.approvalWorkflows?.plannedOutsidePurchase?.steps[1]?.name).toBe('采购经理审批')
+      await wrapper.setProps({ settings: saved })
+      await standardCard.get(reviewer).setValue('标准件复核')
+      await standardCard.get('.workflow-card-title .pdm-primary-action').trigger('click')
+      await flushPromises()
+      expect(onSave.mock.calls[1]![0].approvalWorkflows?.plannedOutsidePurchase).toEqual(saved.approvalWorkflows?.plannedOutsidePurchase)
+    } finally { wrapper.unmount() }
+  })
+
   it('仅电气主管可选同岗审核，保存后不泄漏到其他流程或残留于更换来源的节点', async () => {
     const onSave = vi.fn().mockImplementation(async settings => settings)
     const approvalWorkflows: ReleaseApprovalSettings = {
@@ -115,10 +153,11 @@ describe('ApprovalWorkflowSettings', () => {
     expect(wrapper.find('.workflow-heading h1').exists()).toBe(false)
     expect(wrapper.find('.workflow-heading p').exists()).toBe(false)
     expect(wrapper.find('.workflow-heading').exists()).toBe(false)
-    expect(wrapper.findAll('.workflow-card')).toHaveLength(7)
+    expect(wrapper.findAll('.workflow-card')).toHaveLength(8)
+    expect(wrapper.get('#tab-planned-outside-purchase').text()).toBe('计划外购买审批')
     expect(wrapper.get('#tab-electrical-drawing-release').text()).toBe('电气图纸发布')
     expect(wrapper.findAll('.workflow-card').map(card => card.attributes('aria-label'))).toEqual([
-      '标准件BOM审批', '非标件BOM与图纸审批', '电气发布审批', '电气图纸发布审批', '验证计划审批', '料号申请审批', '费用审批',
+      '标准件BOM审批', '非标件BOM与图纸审批', '电气发布审批', '电气图纸发布审批', '计划外购买审批', '验证计划审批', '料号申请审批', '费用审批',
     ])
     expect(wrapper.find('select').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('指定账号')

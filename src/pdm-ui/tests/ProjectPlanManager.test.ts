@@ -108,6 +108,7 @@ describe('项目计划审批和配置', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('暂停/取消/终止')
     expect(wrapper.text()).not.toContain('变更计划')
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
     await wrapper.setProps({ project: authorized(child, 'progress') })
     expect(wrapper.text()).not.toContain('暂停/取消/终止')
@@ -206,7 +207,8 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.findAll('.pdm-gantt-info-row')).toHaveLength(wrapper.findAll('.pdm-gantt-timeline-row').length)
     await wrapper.setProps({ project: child }); await flushPromises()
     expect(wrapper.find('.pdm-plan-filters').findAllComponents(ElSelect)[1]!.props('modelValue')).toEqual([])
-    expect(wrapper.find('.pdm-plan-filters [role=status]').text()).toBe('匹配 1 / 1 项任务')
+    expect(wrapper.find('.pdm-plan-filters [role=status]').text()).toBe('1 项任务')
+    expect(wrapper.find('.pdm-plan-filters').text()).not.toContain('清空筛选')
   })
   it('从概览节点进入主项目时打开对应任务而非子项目汇总', async () => {
     const rootPlan = { ...structuredClone(draft), projectId: 'root' }
@@ -261,6 +263,7 @@ describe('项目计划审批和配置', () => {
     const prompt = vi.spyOn(ElMessageBox, 'prompt')
     const wrapper = render()
     await flushPromises()
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('.pdm-gantt-info-head').text()).toBe('项目 / 任务阶段责任人进度计划日期工期完成日期')
     expect(wrapper.find('[aria-label="在方案确认新增自定义任务"]').exists()).toBe(true)
     expect(wrapper.find('.pdm-gantt-info-row.is-stage > span:nth-child(7)').text()).toBe('4天')
@@ -347,8 +350,8 @@ describe('项目计划审批和配置', () => {
     await flushPromises()
     expect(wrapper.findAll('.pdm-gantt-bar.is-stage-adjustable')).toHaveLength(2)
     expect(wrapper.findAll('.pdm-gantt-resize-handle.is-stage-handle')).toHaveLength(4)
-    expect(wrapper.findAll('.pdm-gantt-bar-label.is-stage').map(item => item.text())).toEqual(['方案确认', '交付'])
-    expect(wrapper.findAll('.pdm-gantt-timeline-row:not(.is-stage) .pdm-gantt-bar-label').map(item => item.text())).toEqual(expect.arrayContaining(['设计启动', '设计输出', '交付准备', '交付完成']))
+    expect(wrapper.findAll('.pdm-gantt-timeline-row.is-stage').map(item => item.attributes('aria-label'))).toEqual(['方案确认', '交付'])
+    expect(wrapper.findAll('.pdm-gantt-timeline-row:not(.is-stage)').map(item => item.attributes('aria-label'))).toEqual(expect.arrayContaining(['设计启动', '设计输出', '交付准备', '交付完成']))
     const handle = wrapper.find('[aria-label="拖动调整方案确认阶段结束边界"]')
     Object.assign(handle.element, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn() })
     for (const [type, clientX] of [['pointerdown', 100], ['pointermove', 180], ['pointerup', 180]] as const) {
@@ -474,19 +477,21 @@ describe('项目计划审批和配置', () => {
     expect(editable.changeDraftSource.tasks[0]!.plannedFinish).toBe('2026-09-14')
   })
 
-  it('默认日视图在计划首尾各留两天空白，周视图仍显示ISO周号和周一起始日', async () => {
+  it('默认按周显示，切换日视图在计划首尾各留两天空白，周视图仍显示ISO周号和周一起始日', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1181)
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), tasks: [{ ...structuredClone(draft.tasks[0]!), plannedStart: '2026-09-10', plannedFinish: '2026-11-08' }] })
     const wrapper = render()
     await flushPromises()
     const dayButton = wrapper.findAll('.pdm-plan-zoom button').find(button => button.text() === '日')!
+    expect(wrapper.get('.pdm-plan-zoom .is-active').text()).toBe('周')
+    await dayButton.trigger('click')
     expect(dayButton.classes()).toContain('is-active')
     expect(wrapper.find('.pdm-gantt-tick time').attributes('datetime')).toBe('2026-09-08')
     const timelineWidth = Number.parseFloat((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width)
     const barStyle = (wrapper.find('.pdm-gantt-timeline-row .pdm-gantt-bar').element as HTMLElement).style
     expect(Number.parseFloat(barStyle.left)).toBeCloseTo((timelineWidth / 64) * 2)
     expect(Number.parseFloat(barStyle.left) + Number.parseFloat(barStyle.width)).toBeLessThan(timelineWidth)
-    expect(timelineWidth).toBe(437)
+    expect(timelineWidth).toBe(64 * 18)
     const weekButton = wrapper.findAll('.pdm-plan-zoom button').find(button => button.text() === '周')!
     await weekButton.trigger('click')
     const nonWorkingDays = wrapper.find<HTMLInputElement>('input[aria-label="显示假期"]')
@@ -524,6 +529,7 @@ describe('项目计划审批和配置', () => {
     const monthTicks = wrapper.findAll('.pdm-gantt-tick')
     expect(monthTicks.every(tick => !tick.find('.pdm-gantt-tick__week').exists())).toBe(true)
     expect(monthTicks[0].find('time').text()).toBe(String(Number(monthTicks[0].find('time').attributes('datetime')!.slice(8))))
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     const timelineWidthBefore = Number.parseFloat((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width)
     await wrapper.find('[aria-label="折叠信息列"]').trigger('click')
     const widerTicks = wrapper.findAll('.pdm-gantt-tick')
@@ -560,7 +566,7 @@ describe('项目计划审批和配置', () => {
     ] })
     const wrapper = render(root)
     await flushPromises()
-    expect(wrapper.find('.pdm-plan-view-tabs').text()).toMatch(/^全部子项目（\d+）$/)
+    expect(wrapper.find('.pdm-plan-view-tabs').text()).toBe('项目计划（2）')
     expect(wrapper.findAll('.pdm-plan-toolbar__actions > button').slice(0, 3).map(item => item.text())).toEqual(['编辑主计划', '编辑子计划', '刷新'])
     expect(wrapper.find('.pdm-plan-toolbar__actions').text()).toContain('更多操作')
     expect(wrapper.find('.pdm-plan-toolbar__actions').text()).not.toContain('同步子项目')
@@ -569,6 +575,7 @@ describe('项目计划审批和配置', () => {
     await clickText('编辑主计划')
     expect(wrapper.text()).not.toContain('保存主项目计划会同步跟随且未批准的子项目计划')
     expect(wrapper.text()).not.toContain('点击责任人、计划日期或工期可直接编辑')
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('[aria-label="编辑方案检查计划日期"]').exists()).toBe(true)
     expect(wrapper.find('.pdm-plan-toolbar').text()).toContain('更多操作')
     await clickText('查看子项目汇总')
@@ -593,27 +600,87 @@ describe('项目计划审批和配置', () => {
     expect(name.text()).not.toContain('草稿')
   })
 
-  it('无独立计划的子项目在汇总中默认显示主计划日期和甘特条', async () => {
+  it('只展开主计划，默认沿用和同步跟随的子项目不重复展示或参与任务筛选，仍可管理', async () => {
     const rootPlan = { ...structuredClone(draft), id: 'root-plan', projectId: 'root', approvalStatus: 'Approved' as const, plannedStart: '2026-09-11', plannedFinish: '2026-11-04' }
     api.readProjectPlan.mockResolvedValue(rootPlan)
     api.readProjectPlanPortfolio.mockResolvedValue({ rootProjectId: 'root', currentStage: 'custom-review', completionPercent: 0, laggingProjectCount: 0, riskProjectCount: 0, projects: [
       { projectId: 'root', projectCode: 'P1', projectName: '主项目', isRoot: true, hasPlan: true, currentStage: 'custom-review', completionPercent: 20, plannedStart: '2026-09-11', plannedFinish: '2026-11-04', plan: rootPlan },
+      { projectId: 'child', projectCode: 'P1-1', projectName: '设备一', hasPlan: true, plan: { ...structuredClone(draft), followsParentPlan: true, parentPlanId: rootPlan.id, tasks: [{ ...draft.tasks[0]!, assignee: 'designer' }] } },
       { projectId: 'target', projectCode: 'P1-2', projectName: '设备二', isRoot: false, hasPlan: false, completionPercent: 0 },
     ] })
     const wrapper = render(root)
     await flushPromises()
-    const inheritedRow = wrapper.findAll('.pdm-gantt-info-row.is-project').find(row => row.text().includes('P1-2'))!
-    const rootRow = wrapper.findAll('.pdm-gantt-info-row.is-project').find(row => row.text().includes('P1主项目'))!
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-project')).toHaveLength(1)
+    expect(wrapper.findAll('.pdm-gantt-timeline-row.is-project')).toHaveLength(1)
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
+    const rootRow = wrapper.get('.pdm-gantt-info-row.is-project')
+    expect(rootRow.attributes('aria-expanded')).toBe('true')
+    expect(rootRow.get('.pdm-gantt-followers').text()).toBe('2 个子项目跟随')
     expect(rootRow.find('.pdm-gantt-stage-cell').text()).toBe('方案确认')
     expect(rootRow.find('.pdm-gantt-stage-cell').classes()).toContain('is-current')
-    expect(inheritedRow.find('.pdm-gantt-stage-cell').text()).toBe('方案确认（跟随）')
-    expect(inheritedRow.classes()).toContain('is-inherited-plan')
-    expect(inheritedRow.attributes('title')).toBe('默认跟随主计划')
-    expect(inheritedRow.findAll('time').map(item => item.text())).toEqual(['2026-09-11', '2026-11-04'])
-    expect(inheritedRow.text()).toContain('20%')
-    expect(inheritedRow.attributes('aria-expanded')).toBeUndefined()
-    const inheritedTimeline = wrapper.findAll('.pdm-gantt-timeline-row.is-project').find(row => row.classes().includes('is-inherited-plan'))!
-    expect(inheritedTimeline.find('.pdm-gantt-bar').attributes('style')).not.toContain('display: none')
+    expect(rootRow.findAll('time').map(item => item.text())).toEqual(['2026-09-11', '2026-11-04'])
+    expect(rootRow.text()).toContain('20%')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(1)
+    expect(wrapper.get('.pdm-plan-view-tabs').text()).toBe('项目计划（1）')
+    expect(wrapper.get('.pdm-plan-filters [role=status]').text()).toBe('1 项任务')
+    expect(wrapper.findAll('.pdm-gantt-info-row')).toHaveLength(wrapper.findAll('.pdm-gantt-timeline-row').length)
+    await rootRow.trigger('click')
+    await clickText('刷新')
+    expect(wrapper.get('.pdm-gantt-info-row.is-project').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(0)
+    expect(wrapper.get('.pdm-plan-view-tabs').text()).toBe('项目计划（1）')
+    await clickText('编辑子计划')
+    const children = document.querySelectorAll('.pdm-plan-management-list article')
+    expect(children).toHaveLength(2)
+    expect(children[0]!.textContent).toContain('跟随主项目计划')
+    expect(children[1]!.textContent).toContain('默认跟随主项目计划')
+    expect(api.saveProjectPlan).not.toHaveBeenCalled()
+  })
+
+  it('同日期的独立计划、单独批准的跟随副本及旧主计划的副本保留且默认折叠', async () => {
+    const master = { ...structuredClone(draft), id: 'master', projectId: root.id, rowVersion: 3 }
+    const follower = { ...structuredClone(draft), followsParentPlan: true, parentPlanId: master.id, parentPlanRowVersion: 2 }
+    const plans = [master, draft, { ...follower, projectId: target.id, parentPlanId: 'old' }, { ...follower, projectId: approvedTarget.id, approvalStatus: 'Approved' }]
+    api.readProjectPlan.mockResolvedValue(master)
+    api.readProjectPlanPortfolio.mockResolvedValue({ rootProjectId: root.id, projects: [root, child, target, approvedTarget].map((project, i) => ({
+      projectId: project.id, projectCode: project.code, projectName: project.name, isRoot: i === 0, hasPlan: true, plan: plans[i],
+    })) })
+    const wrapper = render(root)
+    await flushPromises()
+    const projectRows = () => wrapper.findAll('.pdm-gantt-info-row.is-project')
+    expect(projectRows().map(row => row.attributes('aria-expanded'))).toEqual(['true', 'false', 'false', 'false'])
+    expect(wrapper.get('.pdm-plan-filters [role=status]').text()).toBe('4 项任务')
+    await projectRows()[3]!.trigger('click')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(2)
+    await clickText('编辑子计划')
+    expect(document.querySelectorAll('.pdm-plan-management-list article')[2]!.textContent).toContain('已生效')
+  })
+
+  it('未同步的旧排期仍显示，刷新为同一排期后归入主计划，切换项目后重新展开主计划', async () => {
+    const master = { ...structuredClone(draft), id: 'master', projectId: root.id, rowVersion: 3 }
+    const follower = { ...structuredClone(draft), followsParentPlan: true, parentPlanId: master.id, parentPlanRowVersion: 2 }
+    follower.tasks[0]!.plannedFinish = '2026-09-16'
+    api.readProjectPlan.mockResolvedValue(master)
+    api.readProjectPlanPortfolio.mockImplementation(async () => structuredClone({ rootProjectId: root.id, projects: [
+      { projectId: root.id, projectCode: root.code, projectName: root.name, isRoot: true, hasPlan: true, plan: master },
+      { projectId: child.id, projectCode: child.code, projectName: child.name, hasPlan: true, plan: follower },
+    ] }))
+    const wrapper = render(root)
+    await flushPromises()
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-project')).toHaveLength(2)
+    await wrapper.get('.pdm-gantt-info-row.is-project').trigger('click')
+    follower.tasks[0]!.plannedFinish = master.tasks[0]!.plannedFinish
+    await clickText('刷新')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-project')).toHaveLength(1)
+    api.readProjectPlan.mockResolvedValue(follower)
+    await wrapper.setProps({ project: child })
+    await flushPromises()
+    expect(wrapper.get('.pdm-plan-edit-hint').text()).toContain('跟随主项目计划')
+    expect(wrapper.get('.pdm-gantt-info-row.is-task').text()).toContain('方案检查')
+    api.readProjectPlan.mockResolvedValue(master)
+    await wrapper.setProps({ project: root })
+    await flushPromises()
+    expect(wrapper.get('.pdm-gantt-info-row.is-project').attributes('aria-expanded')).toBe('true')
   })
 
   it('删除主计划默认同时删除跟随计划，可选包含独立的未批准子计划', async () => {
@@ -660,6 +727,7 @@ describe('项目计划审批和配置', () => {
     ], stageSchedules: [{ stage: 'custom-review', startDate: '2026-09-10', durationDays: 18 }, { stage: 'custom-handover', startDate: '2026-09-28', durationDays: 42 }] })
     const wrapper = render()
     await flushPromises()
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('.pdm-gantt-info-row.is-stage').text()).toContain('2026-09-10 ~ 2026-09-15')
     expect(wrapper.find('.pdm-gantt-info-row.is-stage').text()).not.toContain('2026-09-27')
     expect(wrapper.find('[aria-label="编辑方案检查计划日期"]').text()).toContain('2026-09-10 ~ 2026-09-15')
@@ -684,6 +752,7 @@ describe('项目计划审批和配置', () => {
     const wrapper = render()
     await flushPromises()
     expect(wrapper.text()).not.toContain('补充阶段排期')
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('.pdm-gantt-info-row.is-stage').text()).toContain('2026-09-10 ~ 2026-09-15')
     expect(api.supplementProjectPlanStageSchedule).not.toHaveBeenCalled()
     expect(api.saveProjectPlan).not.toHaveBeenCalled()
@@ -702,6 +771,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.find('.pdm-plan-approval-strip').exists()).toBe(false)
     expect(wrapper.find('.pdm-gantt-bar').classes()).not.toContain('is-neutral')
     // Target the explicitly labelled task cell, without opening the details drawer.
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     await wrapper.find('[aria-label="编辑方案检查完成日期"]').trigger('click')
     const pickers = wrapper.find('.pdm-gantt-inline-editor.is-actual-finish').findAllComponents(ElDatePicker)
     expect(pickers).toHaveLength(2)
@@ -758,6 +828,7 @@ describe('项目计划审批和配置', () => {
     const wrapper = render()
     await wrapper.setProps({ canEdit: false, currentUsername: 'outsider', currentRole: 'Engineer' })
     await flushPromises()
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
     await wrapper.setProps({ currentUsername: 'worker' })
     expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
@@ -785,6 +856,7 @@ describe('项目计划审批和配置', () => {
     await flushPromises()
     const gantt = wrapper.find('.pdm-gantt-shell').element
     const initialReads = [api.readProjectPlan, api.readProjectPlanPortfolio, api.listProjectPlanTemplates].map(mock => mock.mock.calls.length)
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     const button = wrapper.find('[aria-label="完成方案检查"]')
     expect(button.text()).toBe('完成')
     await button.trigger('click')
@@ -872,6 +944,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.text()).toContain('只读使用主项目 P1 · 主项目 的计划')
     expect(wrapper.text()).not.toContain('生成初始计划')
     expect(wrapper.find('.pdm-gantt-bar.is-draggable').exists()).toBe(false)
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('[aria-label="编辑方案检查计划日期"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="编辑方案检查完成日期"]').exists()).toBe(false)
     await wrapper.find('.pdm-gantt-info-row.is-task').trigger('click')
@@ -1061,11 +1134,11 @@ describe('项目计划审批和配置', () => {
     try {
       const wrapper = render()
       await flushPromises()
-      expect((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width).toBe('236px')
+      expect((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width).toBe('650px')
       width = 1400
       resized()
       await flushPromises()
-      expect((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width).toBe('656px')
+      expect((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width).toBe('1070px')
       expect(wrapper.find('.pdm-gantt-bar').classes()).toContain('is-neutral')
       expect(wrapper.find('.pdm-stage-badge').exists()).toBe(false)
     } finally {
@@ -1155,9 +1228,10 @@ describe('项目计划审批和配置', () => {
 
   it('草稿任务使用自定义阶段，保存不弹变更原因也不提交实际进度', async () => {
     const prompt = vi.spyOn(ElMessageBox, 'prompt')
-    render()
+    const wrapper = render()
     await flushPromises()
     expect(document.body.textContent).toContain('待计划生效')
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     const row = document.querySelector<HTMLElement>('.pdm-gantt-info-row.is-task')!
     expect(row.querySelector('.pdm-gantt-stage-cell')?.textContent).toBe('方案确认')
     row.click()
@@ -1192,15 +1266,16 @@ describe('项目计划审批和配置', () => {
     ] })
     const wrapper = render(root)
     await flushPromises()
-    await wrapper.findAll('.pdm-gantt-info-row.is-project')[0]!.trigger('click')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-project').map(row => row.attributes('aria-expanded'))).toEqual(['true', 'false'])
     expect(wrapper.find('.pdm-gantt-info-row.is-stage').exists()).toBe(true)
     expect(wrapper.find('.pdm-gantt-info-row.is-task').exists()).toBe(true)
     await wrapper.find('[aria-label="收起全部阶段"]').trigger('click')
     expect(wrapper.find('.pdm-gantt-info-row.is-stage').exists()).toBe(false)
     expect(wrapper.find('.pdm-gantt-info-row.is-task').exists()).toBe(false)
-    expect(wrapper.findAll('.pdm-gantt-info-row')).toHaveLength(3)
+    expect(wrapper.findAll('.pdm-gantt-info-row')).toHaveLength(2)
     expect(wrapper.find('[aria-label="展开全部阶段"]').exists()).toBe(true)
     await wrapper.find('[aria-label="展开全部阶段"]').trigger('click')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(2)
     expect(wrapper.find('.pdm-gantt-info-row.is-stage').exists()).toBe(true)
     expect(wrapper.find('.pdm-gantt-info-row.is-task').exists()).toBe(true)
   })
@@ -1209,6 +1284,7 @@ describe('项目计划审批和配置', () => {
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), tasks: [{ ...structuredClone(draft.tasks[0]!), status: 'Completed', completionPercent: 100, actualFinish: '2026-09-16' }] })
     const wrapper = render()
     await flushPromises()
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     const ticks = wrapper.find('.pdm-gantt-timeline-head').text()
     expect(wrapper.find('.pdm-gantt-info-row.is-stage .pdm-gantt-name').text()).toBe('方案确认1 项任务')
     expect(wrapper.find('.pdm-gantt-info-row.is-task .pdm-gantt-name').text()).toBe('方案检查')
@@ -1225,10 +1301,71 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.find('.pdm-plan-summary').text()).toContain('项目发货日期2026-09-15')
   })
 
+  it('窄屏保留任务和时间轴，定位今天、展开列和全屏均不重新读取或写入计划', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(428)
+    const wrapper = render()
+    await flushPromises()
+    const width = () => parseFloat((wrapper.get('.pdm-gantt-timeline-head').element as HTMLElement).style.width)
+    const initialReads = api.readProjectPlan.mock.calls.length
+    expect(initialReads).toBe(2) // 当前子项目与主项目各读取一次
+    const original = width()
+    expect(original).toBeGreaterThan(428 * .6)
+    expect(wrapper.get('.pdm-gantt-info-head').text()).toBe('项目 / 任务')
+    expect(wrapper.get('.pdm-plan-zoom .is-active').text()).toBe('周')
+    await wrapper.get('.pdm-plan-fullscreen').trigger('click')
+    expect(wrapper.classes()).toContain('is-plan-fullscreen')
+    expect(wrapper.find('.pdm-plan-summary').exists()).toBe(false)
+    await clickText('定位今天')
+    expect(wrapper.find('.pdm-gantt-today.is-header').exists()).toBe(true)
+    expect(width()).toBeGreaterThan(original)
+    await clickText('全计划')
+    expect(width()).toBe(original)
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
+    expect(wrapper.find('[aria-label="编辑方案检查工期"]').exists()).toBe(true)
+    await wrapper.get('[aria-label="折叠信息列"]').trigger('click')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.classes()).not.toContain('is-plan-fullscreen')
+    expect(api.readProjectPlan).toHaveBeenCalledTimes(initialReads)
+    expect(api.saveProjectPlan).not.toHaveBeenCalled()
+  })
+
+  it('已生效计划按到期日显示任务风险，已完成、暂停和草稿不误报', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 8, 10, 12))
+      const tasks = ['09', '10', '17', '18', '08'].map((day, index) => ({
+        ...draft.tasks[0]!, id: String(index), name: '任务' + index, sortOrder: index * 10,
+        plannedStart: '2026-09-01', plannedFinish: '2026-09-' + day,
+        status: index === 4 ? 'Completed' as const : 'NotStarted' as const,
+        completionPercent: index === 4 ? 100 : 0,
+      }))
+      const owner = { ...draft, approvalStatus: 'Approved' as const, tasks }
+      api.readProjectPlan.mockResolvedValue(owner)
+      const wrapper = render()
+      await flushPromises()
+      const labels = () => wrapper.findAll('.pdm-gantt-info-row.is-task em').map(item => item.text())
+      expect(labels()).toEqual(['滞后', '风险', '风险'])
+      expect(wrapper.findAll('.pdm-gantt-bar.is-lagging')).toHaveLength(1)
+      expect(wrapper.findAll('.pdm-gantt-bar.is-risk')).toHaveLength(2)
+      await wrapper.get('.pdm-gantt-info-row.is-task').trigger('mouseenter')
+      expect(wrapper.get('.pdm-plan-legend').text()).toContain('滞后 1 天')
+      for (const snapshot of [{ ...owner, currentStage: 'Paused' }, { ...owner, approvalStatus: 'Draft' as const }]) {
+        api.readProjectPlan.mockResolvedValue(snapshot)
+        await clickText('刷新')
+        expect(labels()).toEqual([])
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('阶段列紧邻任务显示所属阶段，折叠信息列后释放时间轴空间', async () => {
     vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1390)
     const wrapper = render()
     await flushPromises()
+    expect(wrapper.get('.pdm-gantt-info-head').text()).toBe('项目 / 任务责任人进度')
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('.pdm-gantt-info-head').text()).toBe('项目 / 任务阶段责任人进度计划日期工期完成日期')
     expect(wrapper.find('[aria-label="收起全部阶段"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="折叠信息列"]').exists()).toBe(true)
@@ -1237,9 +1374,9 @@ describe('项目计划审批和配置', () => {
     expect((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width).toBe('646px')
     await wrapper.find('[aria-label="折叠信息列"]').trigger('click')
     expect(wrapper.find('.pdm-gantt-table').classes()).toContain('is-info-collapsed')
-    expect(wrapper.find('.pdm-gantt-info-head').text()).toBe('项目 / 任务计划日期工期')
+    expect(wrapper.find('.pdm-gantt-info-head').text()).toBe('项目 / 任务责任人进度')
     expect(wrapper.find('.pdm-gantt-stage-cell').exists()).toBe(false)
-    expect((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width).toBe('972px')
+    expect((wrapper.find('.pdm-gantt-timeline-head').element as HTMLElement).style.width).toBe('1060px')
     await wrapper.find('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('.pdm-gantt-table').classes()).not.toContain('is-info-collapsed')
     expect(wrapper.find('.pdm-gantt-info-head').text()).toBe('项目 / 任务阶段责任人进度计划日期工期完成日期')
@@ -1296,6 +1433,7 @@ describe('项目计划审批和配置', () => {
   it('责任人和日期行内编辑不打开详情，保存携带版本且只修改选中字段', async () => {
     const wrapper = render()
     await flushPromises()
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     await wrapper.find('[aria-label="编辑方案检查责任人"]').trigger('click')
     expect(document.body.textContent).not.toContain('任务详情与实际进度')
     wrapper.find('.pdm-gantt-inline-editor').findComponent(ElSelect).vm.$emit('update:modelValue', 'pm')
@@ -1315,6 +1453,7 @@ describe('项目计划审批和配置', () => {
     const wrapper = render()
     await flushPromises()
     expect(wrapper.find('.pdm-gantt-bar.is-draggable').exists()).toBe(false)
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('[aria-label="编辑方案检查责任人"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="编辑方案检查计划日期"]').exists()).toBe(false)
     expect(wrapper.find('[aria-label="编辑方案检查工期"]').exists()).toBe(false)
@@ -1424,6 +1563,7 @@ describe('项目计划审批和配置', () => {
     const wrapper = render()
     await flushPromises()
     expect(wrapper.find('.pdm-gantt-bar.is-draggable').exists()).toBe(true)
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     expect(wrapper.find('[aria-label="编辑方案检查计划日期"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="编辑方案检查工期"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('重新生成')

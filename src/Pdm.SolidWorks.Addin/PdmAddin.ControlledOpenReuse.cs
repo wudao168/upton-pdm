@@ -551,6 +551,7 @@ public sealed partial class PdmAddin
             || left.Kind != right.Kind || left.Role != right.Role || left.Configuration != right.Configuration
             || left.IsContextReference != right.IsContextReference || left.ReferenceTypeUnverified != right.ReferenceTypeUnverified
             || left.TreeScopeOnly != right.TreeScopeOnly || left.IsSuppressed != right.IsSuppressed
+            || left.IsExcludedFromBom != right.IsExcludedFromBom || left.BomExclusionPending != right.BomExclusionPending
             || left.IncludesDesignDependencies != right.IncludesDesignDependencies
             || left.UsesNativeFileInventory != right.UsesNativeFileInventory || left.StructureIndexPending != right.StructureIndexPending
             || left.NativeIsolationVerified != right.NativeIsolationVerified

@@ -12,6 +12,21 @@ public static class PdfReleaseIdentity
     public static string Display(string model, string revision, Guid packageId) =>
         $"UPLM-BATCH|{Uri.EscapeDataString(model.Trim())}|{Uri.EscapeDataString(revision.Trim())}|{packageId:N}";
 
+    public static string Display(string model, string revision, Guid packageId, Guid deliveryId) =>
+        $"{Display(model, revision, packageId)}|{deliveryId:N}";
+
+    public static bool TryDecodeBatch(string code, out string model, out string revision, out Guid packageId, out Guid? deliveryId)
+    {
+        deliveryId = null;
+        var parts = code.Trim().Split('|');
+        if (parts.Length == 5 && Guid.TryParseExact(parts[4], "N", out var key) && key != Guid.Empty)
+        {
+            deliveryId = key;
+            code = string.Join('|', parts, 0, 4);
+        }
+        return TryDecodeBatch(code, out model, out revision, out packageId);
+    }
+
     public static bool TryDecodeBatch(string code, out string model, out string revision, out Guid packageId)
     {
         model = revision = string.Empty;

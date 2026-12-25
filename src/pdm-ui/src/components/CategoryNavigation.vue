@@ -1,23 +1,62 @@
 <script setup lang="ts">
 import { nextTick, ref, watch } from 'vue'
 import { ElTree, type TreeInstance } from 'element-plus'
+import { readPagePreference, writePagePreference } from '../pagePreference'
 import { Tag } from '../solidMenuIcons'
 type CategoryNode = { id: string; label: string; parentId?: string | null; iconKey?: string | null; isActive?: boolean; children: CategoryNode[] }
-const props = withDefaults(defineProps<{ nodes: CategoryNode[]; modelValue: string; ariaLabel?: string; allLabel?: string; collapsed?: boolean; collapsible?: boolean; defaultExpandAll?: boolean }>(), { ariaLabel: '分类筛选', allLabel: '全部分类' })
+const props = withDefaults(defineProps<{ nodes: CategoryNode[]; modelValue: string; ariaLabel?: string; allLabel?: string; collapsed?: boolean; collapsible?: boolean; defaultExpandAll?: boolean; collapseOtherRootBranches?: boolean; branchPreferenceKey?: string }>(), { ariaLabel: '分类筛选', allLabel: '全部分类' })
 const emit = defineEmits<{ 'update:modelValue': [id: string]; toggle: [] }>()
 
 const tree = ref<TreeInstance>()
-// 分类列表刷新时 ElTree 会重新生成节点，并自动展开选中项的父级。
-// 只恢复用户手动切换过的分支，新增分类仍沿用默认展开规则。
 const branchState = new Map<string, boolean>()
-watch(() => props.nodes, async () => {
+watch(() => props.branchPreferenceKey, key => {
+  branchState.clear()
+  if (!key) return
+  try {
+    const saved: unknown = JSON.parse(readPagePreference(key) ?? '[]')
+    if (Array.isArray(saved)) {
+      for (const entry of saved) {
+        if (Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'boolean')
+          branchState.set(entry[0], entry[1])
+      }
+    }
+  } catch { /* 无法读取的偏好沿用树的默认状态。 */ }
+}, { immediate: true, flush: 'sync' })
+
+function saveBranches() {
+  if (props.branchPreferenceKey) writePagePreference(props.branchPreferenceKey, JSON.stringify([...branchState]))
+}
+
+function recordBranch(category: CategoryNode, expanded: boolean) {
+  branchState.set(category.id, expanded)
+  saveBranches()
+}
+
+function selectCategory(category: CategoryNode) {
+  const navigation = tree.value
+  if (props.collapseOtherRootBranches && navigation && category.id !== props.modelValue
+    && navigation.getNode(category.id)?.level === 1) {
+    for (const root of props.nodes) {
+      const node = navigation.getNode(root.id)
+      if (!node || node.isLeaf) continue
+      const expanded = root.id === category.id
+      branchState.set(root.id, expanded)
+      if (expanded && !node.expanded) node.expand()
+      if (!expanded && node.expanded) node.collapse()
+    }
+    saveBranches()
+  }
+  emit('update:modelValue', category.id)
+}
+
+watch([() => props.nodes, () => props.branchPreferenceKey, tree], async () => {
   // 等待树完成数据替换和当前项定位，再恢复手动状态。
   await nextTick()
   if (!tree.value) return
   for (const [id, expanded] of branchState) {
     const node = tree.value.getNode(id)
-    if (!node || node.isLeaf) branchState.delete(id)
-    else if (node.expanded !== expanded) {
+    if (!node || node.isLeaf) continue
+    if (node.expanded !== expanded) {
       if (expanded) node.expand()
       else node.collapse()
     }
@@ -32,8 +71,8 @@ watch(() => props.nodes, async () => {
       <button v-if="collapsible" type="button" class="pdm-category-sidebar__toggle" :aria-label="`${collapsed ? '展开' : '收起'}${ariaLabel}`" :aria-expanded="!collapsed" @click="emit('toggle')">{{ collapsed ? '›' : '‹' }}</button>
     </div>
     <el-tree v-if="!collapsed" ref="tree" :data="nodes"
-      @node-expand="branchState.set($event.id, true)" @node-collapse="branchState.set($event.id, false)"
-      node-key="id" :props="{ label: 'label', children: 'children' }" :current-node-key="modelValue || undefined" :default-expand-all="defaultExpandAll" highlight-current @node-click="emit('update:modelValue', $event.id)">
+      @node-expand="recordBranch($event, true)" @node-collapse="recordBranch($event, false)"
+      node-key="id" :props="{ label: 'label', children: 'children' }" :current-node-key="modelValue || undefined" :default-expand-all="defaultExpandAll" highlight-current @node-click="selectCategory">
       <template #default="{ data, node }"><span class="standard-library__category-label" :class="{ 'is-inactive': data.isActive === false, 'is-selected': data.id === modelValue }"><slot name="icon" :node="data" :level="node.level" :selected="data.id === modelValue"><Tag v-if="node.level === 1" :filled="data.id === modelValue" :size="15" aria-hidden="true" /></slot><span>{{ data.label }}</span><small v-if="data.isActive === false">停用</small></span></template>
     </el-tree>
     <div v-if="!collapsed && $slots.actions" class="standard-library__category-actions"><slot name="actions" /></div>

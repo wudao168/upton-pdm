@@ -30,7 +30,7 @@ public sealed partial class Phase1ReleaseWorkflowTests
                 .. Enumerable.Range(1, copies).Select(i => Node(part) with { Configuration = "正常", InstancePath = $"part/{i}" })]
         };
         await repository.CheckInBatchVersionsAsync(Guid.NewGuid(), "unit-source", "admin", session,
-            [new(part.Id, partCommit), new(assembly.Id, Commit(project, assembly, tree, 'B', true))], default);
+            [new(part.Id, partCommit), new(assembly.Id, ComponentRoot(project, assembly, tree, 'B'))], default);
         return part;
     }
 
@@ -141,7 +141,7 @@ public sealed partial class Phase1ReleaseWorkflowTests
             new(ProjectId, "BAD-UNIT", "无关物料", "BAD-UNIT.SLDPRT", DocumentKind.Part), "admin", default);
         var version = await CheckInAsync(repository, part.Id, "admin", new Dictionary<string, string?> { ["单位"] = "10" }, 'C');
         Assert.NotNull(version.Version);
-        await CheckInAsync(repository, root.RootDocumentId, "admin", new Dictionary<string, string?>(), 'D', isProjectRoot: true,
+        await CheckInAsync(repository, root.RootDocumentId, "admin", new Dictionary<string, string?> { ["物料分类"] = "部件图" }, 'D', isProjectRoot: true,
             children: [.. root.Root.Children, Node(part) with { Revision = version.Version.Revision }]);
         var draft = await workflow.CreateReleasePackageAsync(ProjectId, null, "RP-UNIT-FROZEN",
             "admin", "admin", "admin", UserRole.Administrator, default);
@@ -219,7 +219,11 @@ public sealed partial class Phase1ReleaseWorkflowTests
             var draft = await CreateUnitDraftAsync(workflow, selected.Id);
             var elapsed = Stopwatch.GetElapsedTime(start);
             if (selected == manual) Assert.Empty(counter.Calls);
-            else Assert.Equal(part.Id, Assert.Single(Assert.Single(counter.Calls)));
+            else
+            {
+                var root = Assert.Single(await repository.ListDocumentsAsync(ProjectId, default), d => d.DrawingNumber == "UNIT-ROOT");
+                Assert.Equal(new[] { root.Id, part.Id }.Order(), Assert.Single(counter.Calls).Order());
+            }
             simulationOutput.WriteLine($"1000 个重复实例，选中 {selected.DrawingNumber}，批读 {counter.Calls.Count} 次，创建草稿 {elapsed.TotalMilliseconds:F2} 毫秒");
             await workflow.DeleteReleasePackageDraftAsync(draft.Id, "admin", UserRole.Administrator, default);
         }

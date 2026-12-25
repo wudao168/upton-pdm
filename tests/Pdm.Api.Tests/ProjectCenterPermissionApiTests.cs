@@ -12,6 +12,125 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class ProjectCenterPermissionApiTests
 {
+    [Fact]
+    public async Task NonStandardMaterialCopyRequiresScopedCreateAndRechecksRevocation()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var companies = (await repository.GetOrganizationDirectoryAsync(default)).Organizations;
+        var company = companies[0].Id;
+        var customer = (await repository.ListCustomersAsync(true, default))[0].Id;
+        const string actor = "engineer";
+        Task<Project> Create(Guid org, string name) => repository.CreateNumberedProjectAsync(new(org, "P", 0, customer, name, null,
+            new DateOnly(2026, 12, 29), 1, "admin", "C:/test/vault", "C:/test/release"), default);
+        var own = await Create(company, "非标副本授权项目");
+        var other = await Create(company, "未授权项目");
+        var foreign = await Create(companies.First(item => item.Id != company).Id, "其他公司");
+        await repository.SetMainProjectStaffingAsync(own.Id, new(actor, [], []), "admin", default);
+        await repository.SetUserCompanyScopeAsync(actor, company, false, [company], "admin", default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, nameof(UserRole.Engineer)));
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        var command = new CreateBomMaterialCopyRequest(Guid.NewGuid(), "定位板", "A-100", "铝合金", "氧化", "无", 2, Guid.NewGuid());
+        async Task<HttpStatusCode> Copy(Guid id) =>
+            (await client.PostAsJsonAsync($"/api/projects/{id}/boms/non-standard/copies", command)).StatusCode;
+        string[] edit = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("bom"),
+            ProjectCenterPermissions.Write, PermissionCodes.BomMechanicalEdit, "bom.mechanical.row.view"];
+        await repository.SetRolePermissionsAsync("Engineer", edit, default);
+        Assert.Equal(HttpStatusCode.Forbidden, await Copy(own.Id));
+        var previous = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(previous with
+        {
+            Templates = previous.Templates.Select(template => template.RoleCode == "Engineer"
+                ? template with { Grants = [.. template.Grants, new("bom.mechanical.row.create", ["MainManager"])] }
+                : template).ToArray()
+        }, previous.Revision, default);
+        // 有权创建后才查找原件。测试项目为空，不能在其他项目推断原件是否存在。
+        Assert.Equal(HttpStatusCode.NotFound, await Copy(own.Id));
+        Assert.Equal(HttpStatusCode.Forbidden, await Copy(other.Id));
+        Assert.Equal(HttpStatusCode.Forbidden, await Copy(foreign.Id));
+        await repository.SetRolePermissionsAsync("Engineer", edit, default);
+        Assert.Equal(HttpStatusCode.Forbidden, await Copy(own.Id));
+        Assert.Empty(await repository.GetBomAsync(own.Id, BomKind.NonStandard, default));
+    }
+
+    [Fact]
+    public async Task U9HistoryAndPreflightEnforceSeparateTabsAndCategoryPermissions()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var projectId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        const string actor = "engineer";
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, nameof(UserRole.Engineer)));
+        client.DefaultRequestHeaders.Add("X-Company-Id", "70000000-0000-0000-0000-000000000001");
+        string[] basePermissions = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView];
+        var bom = ProjectCenterPermissions.Tab("bom");
+        var release = ProjectCenterPermissions.Tab("release");
+        const string mechanical = "bom.mechanical.row.view";
+        var root = $"/api/projects/{projectId}";
+        var draft = new ReleasePackage(Guid.NewGuid(), projectId, "PREVIEW-1", ReleasePackageState.Draft,
+            Guid.NewGuid(), "BOM", "BOM", [], DateTimeOffset.UtcNow, null, null)
+        { Scope = ReleaseScope.StandardFormal, StandardBomSnapshot = [
+            new(Guid.NewGuid(), projectId, BomKind.Standard, 1, "TEST-X", "核对测试物料", 1, "001", null, null, "W1", true)] };
+        await repository.CreateReleasePackageAsync(draft, default);
+        var preview = $"{root}/u9-sync-blockers?releasePackageId={draft.Id}";
+        await repository.SetRolePermissionsAsync("Engineer", [..basePermissions, bom], default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"{root}/u9-sync-history")).StatusCode);
+        await repository.SetRolePermissionsAsync("Engineer", [..basePermissions, bom, mechanical], default);
+        (await client.GetAsync($"{root}/u9-sync-history")).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(preview)).StatusCode);
+        await repository.SetRolePermissionsAsync("Engineer", [..basePermissions, release, "release.view", mechanical], default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"{root}/u9-sync-history")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"{root}/u9-sync-blockers")).StatusCode);
+        var warnings = await client.GetFromJsonAsync<U9SyncBlocker[]>(preview);
+        Assert.Contains(warnings!, w => w.MaterialCode == "TEST-X" && w.ReleasePackageId == draft.Id);
+        await repository.SetRolePermissionsAsync("Engineer", [..basePermissions, release, "release.view", "bom.electrical.row.view"], default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(preview)).StatusCode);
+    }
+
+    [Fact]
+    public async Task MechanicalClassificationCheckEnforcesTabAndRowScopeOnEveryRead()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var companies = (await repository.GetOrganizationDirectoryAsync(default)).Organizations;
+        var company = companies[0].Id;
+        var customer = (await repository.ListCustomersAsync(true, default))[0].Id;
+        const string actor = "engineer";
+        const string permission = "bom.mechanical.row.view";
+        Task<Project> Create(Guid org, string name) => repository.CreateNumberedProjectAsync(new(org, "P", 0, customer, name, null,
+            new DateOnly(2026, 12, 29), 1, "admin", "C:/test/vault", "C:/test/release"), default);
+        var own = await Create(company, "分类权限本人项目");
+        var other = await Create(company, "分类权限同公司其他项目");
+        var foreign = await Create(companies.First(item => item.Id != company).Id, "分类权限跨公司项目");
+        await repository.SetMainProjectStaffingAsync(own.Id, new(actor, [], []), "admin", default);
+        await repository.SetUserCompanyScopeAsync(actor, company, false, [company], "admin", default);
+        client.DefaultRequestHeaders.Authorization = new("Bearer", Token(actor, nameof(UserRole.Engineer)));
+        client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        string Url(Guid id) => $"/api/projects/{id}/bom-classification-check";
+        string[] read = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("bom")];
+        await repository.SetRolePermissionsAsync("Engineer", read, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Url(own.Id))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{own.Id}/bom-source-data")).StatusCode);
+        var previous = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(previous with
+        {
+            Templates = previous.Templates.Select(template => template.RoleCode == "Engineer"
+                ? template with { Grants = [.. template.Grants, new(permission, ["MainManager"])] }
+                : template).ToArray()
+        }, previous.Revision, default);
+        (await client.GetAsync($"/api/projects/{own.Id}/bom-source-data")).EnsureSuccessStatusCode();
+        var report = await client.GetFromJsonAsync<BomClassificationReport>(Url(own.Id));
+        Assert.Empty(report!.Items);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{other.Id}/bom-source-data")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Url(other.Id))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Url(foreign.Id))).StatusCode);
+        await repository.SetRolePermissionsAsync("Engineer", read, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Url(own.Id))).StatusCode);
+    }
+
     [Theory]
     [InlineData(PermissionCodes.ProjectContentReset)]
     [InlineData(ProjectCenterPermissions.Write)]

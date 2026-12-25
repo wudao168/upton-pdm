@@ -1,0 +1,93 @@
+namespace Upton.Pdm.Application;
+
+// One session per preview/execution. A CAS is committed before the first remote write.
+// After a crash, only a readback proving the previous request can clear its intent.
+internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger initial,
+    IReadOnlyList<U9BomIdentity> identities, U9ReleaseScope? source, HashSet<string> historical,
+    TimeProvider clock, bool manual)
+{
+    private U9BomLedger ledger = initial;
+    private U9BomQueryResult? current;
+    public IReadOnlyList<U9BomComponentCommand> Previous => ledger.Rows.Select(row =>
+        new U9BomComponentCommand(row.Sequence!.Value, row.ItemCode!, row.UsageQty!.Value,
+            row.IssueUomCode!, row.ParentQty!.Value)).ToArray();
+
+    private U9BomComponentReference[] Rows(U9BomQueryResult read) =>
+        read.Boms.Where(b => string.Equals(b.ItemCode, ledger.Key.ItemCode, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(b.BomVersionCode, ledger.Key.Version, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(b => b.Components).Where(row => row.IsDelete != true).ToArray();
+
+    public void ReadCurrent(U9BomQueryResult read)
+    {
+        current = read;
+        if (ledger.Pending is not { } pending) return;
+        try
+        {
+            U9BomWriteService.VerifyResult(pending.Changes with { InheritEffectiveDateForNewRows = pending.InheritDate },
+                pending.Before, read);
+            ledger = Verified(read, pending.Identities, pending.Source);
+        }
+        catch (PdmRuleException)
+        {
+            // A fresh, explicitly confirmed manual operation is allowed only after
+            // the complete before-image has been proved unchanged.
+            if (!manual || clock.GetUtcNow() - pending.StartedAt < TimeSpan.FromMinutes(2)
+                || U9BomWriteService.Fingerprint(read) != U9BomWriteService.Fingerprint(pending.Before))
+                throw new U9BomReviewRequiredException("上次 U9C 写入未获得完整回执，当前回查仍有差异。已暂停自动写入，请人工复核。");
+        }
+    }
+
+    public void ValidateRows(U9BomQueryResult read, string enterprise, string org)
+    {
+        if (ledger.Key.Enterprise != enterprise || ledger.Key.Organization != org)
+            throw new U9BomReviewRequiredException("U9C 企业或组织已变化，请重新预览。");
+        var rows = Rows(read);
+        var indexed = rows.ToLookup(r => r.Sequence);
+        var managed = ledger.Rows.Select(r => r.ItemCode!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var sequences = ledger.Rows.Select(r => r.Sequence).ToHashSet();
+        var desired = identities.Select(i => i.OfficialCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var old in ledger.Rows)
+        {
+            var matches = indexed[old.Sequence].ToArray();
+            if (matches.Length != 1 || !U9BomWriteService.SameCore(old, matches[0]) ||
+                !U9BomWriteService.SameAttributes(old, matches[0]))
+                throw new U9BomReviewRequiredException($"U9C 子件 {old.ItemCode} 第 {old.Sequence} 行与上次回执不一致，请人工复核。");
+        }
+        foreach (var row in rows)
+        {
+            if (row.ItemCode is not { } code) continue;
+            if (ledger.VerifiedAt.HasValue && (managed.Contains(code) || desired.Contains(code)) && !sequences.Contains(row.Sequence))
+                throw new U9BomReviewRequiredException($"U9C 子件 {code} 第 {row.Sequence} 行不属于上次核实的管理行，请人工复核。");
+            if (historical.Contains(code) && !managed.Contains(code) && !desired.Contains(code))
+                throw new U9BomReviewRequiredException($"U9C 仍有历史子件 {code}，缺少可验证的管理行归属，请人工复核。");
+        }
+        var oldIds = ledger.Identities.ToLookup(i => i.Code, StringComparer.OrdinalIgnoreCase);
+        foreach (var identity in identities)
+            if (oldIds[identity.Code].Any(i => i != identity))
+                throw new U9BomReviewRequiredException($"料号 {identity.Code} 的主档、正式编码或单位已变更，请人工复核。");
+    }
+
+    public async Task BeginAsync(U9BomWriteCommand changes, U9BomQueryResult before, string hash, CancellationToken ct)
+    {
+        var next = ledger with { Revision = ledger.Revision + 1,
+            Pending = new(hash, changes with { Session = null }, before, identities, source, clock.GetUtcNow(), changes.InheritEffectiveDateForNewRows) };
+        await store.SaveBomLedgerAsync(next, ledger.Revision, ct);
+        ledger = next;
+    }
+
+    private U9BomLedger Verified(U9BomQueryResult read, IReadOnlyList<U9BomIdentity> ids, U9ReleaseScope? scope)
+    {
+        var codes = ids.Select(i => i.OfficialCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var rows = Rows(read).Where(row => row.ItemCode is not null && codes.Contains(row.ItemCode)).ToArray();
+        if (rows.Any(r => r.Sequence is null || r.ParentQty is null || r.IssueUomCode is null || r.UsageQty is null))
+            throw new U9BomReviewRequiredException("U9C 回查子件信息不完整，请人工复核。");
+        return ledger with { Rows = rows, Identities = ids, Source = scope, VerifiedAt = clock.GetUtcNow(), Pending = null };
+    }
+
+    public async Task ConfirmAsync(U9BomQueryResult? read, CancellationToken ct)
+    {
+        var next = Verified(read ?? current!, identities, source) with { Revision = ledger.Revision + 1 };
+        await store.SaveBomLedgerAsync(next, ledger.Revision, ct);
+        ledger = next;
+    }
+}

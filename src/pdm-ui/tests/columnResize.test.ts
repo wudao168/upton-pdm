@@ -2,10 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElTable, ElTableColumn } from 'element-plus'
-import { installColumnResize, fitColumnWidths, readableColumnWidths, resizeColumn } from '../src/columnResize'
+import { installColumnResize, restoredColumnWidths, fitColumnWidths, readableColumnWidths, resizeColumn } from '../src/columnResize'
 import * as tablePreferences from '../src/plmTablePreferences'
 
 let dispose: () => void
+
+it('恢复BOM的旧列宽时先给表头留足一行，保留可读列宽和固定操作列', () => {
+  expect(restoredColumnWidths([28, 80, 210, 27], [28, 80, 68, 68], 345, [28, 80])).toEqual([28, 80, 169, 68])
+  expect(restoredColumnWidths([180, 100], [68, 68], 280)).toEqual([180, 100])
+  expect(restoredColumnWidths([20, 180], [68, 68], 120)).toEqual([68, 68])
+  expect(restoredColumnWidths([20, 180], [68], 280)).toBeNull()
+})
 
 it('旧像素列宽在不同容器中适配左右边界且保留用户分配', () => {
   expect(fitColumnWidths([50, 200, 150], 200)).toEqual([25, 100, 75])

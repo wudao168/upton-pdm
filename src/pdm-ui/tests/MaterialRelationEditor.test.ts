@@ -217,7 +217,7 @@ describe('MaterialRelationEditor', () => {
     await wrapper.findAll('button').find(button => button.text() === '保存修改')!.trigger('click')
     await flushPromises()
     expect(api.saveMaterialRelationTemplate).toHaveBeenCalledWith(expect.objectContaining({
-      mainMaterialId: 'main-1', name: 'M-001关联物料', groups: [expect.objectContaining({ isRequired: true, autoSelectUnique: false, options: [expect.objectContaining({ selectionAdvice: '优先选用 EtherCAT 版本' })] })],
+      mainMaterialId: 'main-1', name: 'M-001关联物料', groups: [expect.objectContaining({ isRequired: true, autoSelectUnique: true, options: [expect.objectContaining({ selectionAdvice: '优先选用 EtherCAT 版本' })] })],
     }), 'token', 'relation-1')
   })
 

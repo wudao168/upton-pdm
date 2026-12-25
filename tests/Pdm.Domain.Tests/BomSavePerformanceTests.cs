@@ -108,7 +108,8 @@ public sealed class BomSavePerformanceTests
         counter.Target = repository;
         counter.ReferenceSnapshot = ArchiveBatchTests.Commit(project, root, tree, 'A', true).ReferenceSnapshot;
         var latest = SourceProperties("W2", "LATEST");
-        counter.SourceProperties = archivedRevisionExists ? [latest, SourceProperties("W1", "ARCHIVED")] : [latest];
+        var rootVersion = new BomSourceVersionProperties(root.Id, tree.Revision!.Value, new Dictionary<string, string?> { ["物料分类"] = "部件图" });
+        counter.SourceProperties = archivedRevisionExists ? [rootVersion, latest, SourceProperties("W1", "ARCHIVED")] : [rootVersion, latest];
         var workflow = new PdmWorkflowService(proxy, null!, null!, TimeProvider.System);
         var inputs = rows.Select(row => new BomItemInput(row.Sequence, row.DrawingNumber, row.Name, row.Quantity,
             row.Unit, row.Material, row.Specification, row.Revision, row.IsComplete, Id: row.Id)).ToArray();

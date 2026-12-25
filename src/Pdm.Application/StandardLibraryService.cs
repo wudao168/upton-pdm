@@ -10,7 +10,7 @@ public sealed class StandardLibraryService(
     TimeProvider timeProvider,
     IEngineeringKitRepository? kits = null,
     IStockedMaterialStore? stockedMaterials = null,
-    StockedMaterialGate? stockedGate = null, IMaterialRelationRepository? relations = null)
+    StockedMaterialGate? stockedGate = null, IMaterialRelationRepository? relations = null, PurchaseCostService? purchaseCosts = null)
 {
     private static readonly Regex CategoryIconKeyPattern = new(@"\A[a-z][a-z0-9]*(?:-[a-z0-9]+)*\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
@@ -201,15 +201,25 @@ public sealed class StandardLibraryService(
         var page = Math.Max(1, query.Page);
         var pageSize = Math.Clamp(query.PageSize, 1, 100);
         var pageRows = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToArray();
+        PurchaseCostRows? costs = null;
+        var canViewCost = purchaseCosts is not null && TenantContext.CompanyId.HasValue
+            && await repository.HasUserPermissionAsync(actor, role, PurchaseCostPermissions.StandardView, cancellationToken);
+        if (canViewCost)
+            costs = await purchaseCosts!.ReadRowsAsync(TenantContext.CompanyId!.Value,
+                pageRows.Where(row => row.Kit is null).Select(row => row.Material.MaterialCode).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), cancellationToken);
         var materialCoverIds = pageRows.Where(row => row.Kit is null).Select(row => row.Material.CoverImageAttachmentId).OfType<Guid>().ToArray();
         var kitCoverIds = pageRows.Where(row => row.Kit is not null).Select(row => row.Material.CoverImageAttachmentId).OfType<Guid>().ToArray();
         var materialCovers = (await materials.FindMaterialAttachmentsByIdsAsync(materialCoverIds, cancellationToken)).ToDictionary(item => item.Id);
         var kitCovers = kits is null ? null : (await kits.FindLibraryAttachmentsByIdsAsync(kitCoverIds, cancellationToken)).ToDictionary(item => item.Id);
         var notes = await standardLibrary.ListMaterialNotesAsync(pageRows.Where(row => row.Kit is null).Select(row => row.Material.Id).ToArray(), cancellationToken);
-        return new(pageRows.Select(row => row with { LibraryRemark = notes.GetValueOrDefault(row.Material.Id) })
+        return new StandardLibraryMaterialPage(pageRows.Select(row => row with
+            {
+                LibraryRemark = notes.GetValueOrDefault(row.Material.Id),
+                PurchaseCost = row.Kit is null ? costs?.For(row.Material.MaterialCode, row.Material.UnitCode, showSource: true) : null
+            })
             .Select(row => row.Material.CoverImageAttachmentId is Guid id
             ? row with { CoverImage = row.Kit is null ? materialCovers.GetValueOrDefault(id) : kitCovers?.GetValueOrDefault(id) }
-            : row).ToArray(), ordered.Length, page, pageSize);
+            : row).ToArray(), ordered.Length, page, pageSize) { CanViewPurchaseCost = canViewCost };
     }
 
     public async Task AddMaterialsAsync(AddStandardLibraryMaterialsCommand command, string actor, UserRole role, CancellationToken cancellationToken)

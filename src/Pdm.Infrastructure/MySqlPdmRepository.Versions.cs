@@ -145,6 +145,7 @@ public sealed partial class MySqlPdmRepository
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<ProductionDrawingIndexRow>(new CommandDefinition(
             """
+            WITH deliveries AS (
             SELECT d.project_id,d.id AS DocumentId,v.id AS VersionId,v.release_package_id,
                    p.package_number AS ReleasePackageNumber,d.drawing_number,d.name,v.revision_label,
                    v.property_snapshot_json,COALESCE(p.published_at,v.created_at) AS PublishedAt,
@@ -165,15 +166,41 @@ public sealed partial class MySqlPdmRepository
             JOIN JSON_TABLE(COALESCE(p.version_bindings_json,JSON_ARRAY()), '$[*]' COLUMNS(
                 document_id CHAR(36) PATH '$.documentId', version_id CHAR(36) PATH '$.versionId',
                 sha256 VARCHAR(64) PATH '$.sha256', publish BOOLEAN PATH '$.publish')) binding ON binding.publish=TRUE
-            JOIN document d ON d.id=binding.document_id AND d.project_id=p.project_id
-            JOIN document_version v ON v.id=binding.version_id AND v.document_id=d.id AND v.sha256=binding.sha256
+            JOIN document d ON d.id=UUID_TO_BIN(binding.document_id) AND d.project_id=p.project_id
+            JOIN document_version v ON v.id=UUID_TO_BIN(binding.version_id) AND v.document_id=d.id AND v.sha256=binding.sha256
             WHERE p.project_id IN @ProjectIds AND d.kind='Drawing'
               AND d.deleted_at IS NULL AND d.purged_at IS NULL AND d.lifecycle_state<>'Obsolete'
               AND v.version_status='Released' AND p.state='Published'
               AND p.release_scope IN ('NonStandardWithDrawing','NonStandardSupplement','LegacyCombined')
+            )
+            , linked AS (
+            SELECT p.id AS PackageId, UUID_TO_BIN(k.delivery_key) AS DeliveryId,
+                   JSON_EXTRACT(p.pdf_title_block_snapshot_json,CONCAT('$.drawings."',k.delivery_key,'"')) AS TitleBlockJson
+            FROM release_package p
+            JOIN JSON_TABLE(JSON_KEYS(p.pdf_title_block_snapshot_json,'$.drawings'),'$[*]'
+                COLUMNS(delivery_key CHAR(36) PATH '$')) k ON TRUE
+            WHERE p.project_id IN @ProjectIds AND p.state='Published'
+              AND JSON_TYPE(JSON_EXTRACT(p.pdf_title_block_snapshot_json,CONCAT('$.drawings."',k.delivery_key,'".drawingDocumentId')))='STRING'
+            )
+            SELECT deliveries.*, deliveries.DocumentId AS DeliveryId,
+                   JSON_EXTRACT(p.pdf_title_block_snapshot_json,CONCAT('$.drawings."',BIN_TO_UUID(deliveries.DocumentId),'"')) AS TitleBlockJson
+            FROM deliveries JOIN release_package p ON p.id=deliveries.release_package_id
+            UNION ALL
+            SELECT deliveries.*, linked.DeliveryId, linked.TitleBlockJson
+            FROM deliveries JOIN linked ON linked.PackageId=deliveries.release_package_id
+                AND JSON_UNQUOTE(JSON_EXTRACT(linked.TitleBlockJson,'$.drawingDocumentId'))=BIN_TO_UUID(deliveries.DocumentId)
             """, new { ProjectIds = projects.Keys.ToArray() }, cancellationToken: cancellationToken));
         var results = new List<ProductionDrawingItem>();
-        foreach (var group in rows.GroupBy(row => row.DocumentId))
+        foreach (var row in rows)
+        {
+            if (row.TitleBlockJson is not null
+                && JsonSerializer.Deserialize<PdfDrawingTitleBlockSnapshot>(row.TitleBlockJson, jsonOptions) is { StrictMaterialCopy: true } drawing)
+            {
+                row.MaterialCopyBomItemId = drawing.SourceBomItemIds.Single();
+                row.MaterialCode = drawing.Values.GetValueOrDefault("materialCode");
+            }
+        }
+        foreach (var group in rows.GroupBy(row => (row.DocumentId, row.MaterialCopyBomItemId)))
         {
             var ordered = group.OrderByDescending(row => RevisionLabel.Parse(row.RevisionLabel).BaseRevision)
                 .ThenByDescending(row => row.CreatedAt).ThenByDescending(row => row.VersionId).ThenByDescending(row => row.PublishedAt).ToArray();
@@ -184,12 +211,12 @@ public sealed partial class MySqlPdmRepository
                 var properties = JsonSerializer.Deserialize<Dictionary<string, string?>>(row.PropertySnapshotJson) ?? [];
                 var model = properties.FirstOrDefault(item => item.Key.Split('/').Last().Equals("型号", StringComparison.OrdinalIgnoreCase)).Value;
                 results.Add(new ProductionDrawingItem(project.Id, project.Code, project.Name, row.DocumentId, row.VersionId,
-                    row.ReleasePackageId, row.ReleasePackageNumber, row.DrawingNumber,
+                    row.ReleasePackageId, row.ReleasePackageNumber, row.MaterialCode ?? row.DrawingNumber,
                     string.IsNullOrWhiteSpace(model) ? row.DrawingNumber : model.Trim(), row.Name, row.RevisionLabel,
                     AsUtc(row.PublishedAt), row.Priority, row.RequiredOn.HasValue ? DateOnly.FromDateTime(row.RequiredOn.Value) : null,
                     row.VersionId == current.VersionId && row.ReleasePackageId == current.ReleasePackageId, false, false,
                     row.VersionId == current.VersionId && row.ReleasePackageId == current.ReleasePackageId ? null : AsUtc(current.PublishedAt))
-                { PublishedBy = row.PublishedBy, Division = project.Division, ProjectManager = project.ProjectManager });
+                { DeliveryId = row.DeliveryId, MaterialCopyBomItemId = row.MaterialCopyBomItemId, PublishedBy = row.PublishedBy, Division = project.Division, ProjectManager = project.ProjectManager });
             }
         }
         return results.OrderByDescending(item => item.PublishedAt).ToArray();
@@ -197,6 +224,10 @@ public sealed partial class MySqlPdmRepository
 
     private sealed class ProductionDrawingIndexRow
     {
+        public Guid DeliveryId { get; init; }
+        public string? TitleBlockJson { get; init; }
+        public Guid? MaterialCopyBomItemId { get; set; }
+        public string? MaterialCode { get; set; }
         public Guid ProjectId { get; init; } public Guid DocumentId { get; init; } public Guid VersionId { get; init; } public Guid ReleasePackageId { get; init; }
         public string ReleasePackageNumber { get; init; } = ""; public string DrawingNumber { get; init; } = ""; public string Name { get; init; } = "";
         public string RevisionLabel { get; init; } = ""; public string PropertySnapshotJson { get; init; } = "{}";
@@ -862,6 +893,7 @@ public sealed partial class MySqlPdmRepository
         var updated = new List<DocumentVersion>();
         var modelArtifacts = new Dictionary<Guid, DocumentPreviewArtifact>(package.ModelDeliveryArtifacts);
         var pdfArtifacts = new Dictionary<Guid, DocumentPreviewArtifact>(package.PdfDeliveryArtifacts);
+        MaterialCopyDelivery.AttachVariants(package, previews, pdfArtifacts);
         foreach (var binding in package.VersionBindings?.Where(item => !item.Publish) ?? [])
         {
             if (!previews.TryGetValue(binding.DocumentId, out var artifact)) continue;

@@ -56,6 +56,12 @@ public sealed class BomInventoryReplacementMySqlTests(ITestOutputHelper output)
                 VALUES(@projectId,'BOM-QA','库存替换验收','qa','vault','release',1,1,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))
                 """, new { projectId });
             var repository = new MySqlPdmRepository(options, TimeProvider.System);
+            var target = new U9BomLedgerKey(projectId, ProjectBomHeaderKind.Standard,"QA","Org","BOM-A","1");
+            var receipt = new U9BomLedger(target, 1, [], [], null, DateTimeOffset.UtcNow, null);
+            await repository.SaveBomLedgerAsync(receipt, 0, default);
+            await Assert.ThrowsAsync<PdmConflictException>(()=>repository.SaveBomLedgerAsync(receipt, 0, default));
+            await repository.SaveBomLedgerAsync(receipt with {Revision=2}, 1, default);
+            Assert.Equal(2, Assert.Single(await repository.ReadBomLedgersAsync(projectId, default)).Revision);
             var rows = Enumerable.Range(1, 185).Select(i => new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, i,
                 $"STOCK-{i}", "库存料品", 1, "001", null, $"MODEL-{i}", "W1", true) { Remark = "业务备注" }).ToArray();
             var timer = Stopwatch.StartNew();
@@ -64,6 +70,12 @@ public sealed class BomInventoryReplacementMySqlTests(ITestOutputHelper output)
             timer.Restart();
             var baseline = await repository.GetBomAsync(projectId, BomKind.Standard, default);
             var baselineReadMs = timer.Elapsed.TotalMilliseconds;
+            var savedVersion = BomSummaryProjection.Fingerprint(baseline);
+            rows[2] = rows[2] with {SourceQuantityState = new(4,0,6,"Keep","保留现场数量")};
+            await repository.ReplaceBomAsync(projectId,BomKind.Standard,rows,default,savedVersion);
+            var savedRows=await repository.GetBomItemsForUpdateAsync(projectId,BomKind.Standard,default);
+            Assert.Equal(rows[2].SourceQuantityState,savedRows[2].SourceQuantityState);
+            await Assert.ThrowsAsync<PdmConflictException>(()=>repository.ReplaceBomAsync(projectId, BomKind.Standard,rows,default,"outdated"));
             Assert.All(baseline, item => Assert.Null(item.InventoryReplacementOriginalMaterialCode));
 
             rows[0] = BomInventoryReplacement.WithOriginals(rows[0] with { InventoryReplacementMaterialCode = rows[0].DrawingNumber }, ["ORIGINAL-A", "ORIGINAL-B"]);
@@ -93,8 +105,174 @@ public sealed class BomInventoryReplacementMySqlTests(ITestOutputHelper output)
                 SELECT COUNT(*) FROM bom_item WHERE id=@id AND (inventory_replacement_material_code IS NOT NULL
                     OR inventory_replacement_original_material_codes IS NOT NULL)
                 """, new { id = rows[0].Id }));
+            await CheckMaterialCopyAsync(repository, db, projectId);
         }
         finally { await server.ExecuteAsync($"DROP DATABASE `{schema}`"); }
+    }
+
+    private async Task CheckMaterialCopyAsync(MySqlPdmRepository repository, MySqlConnection db, Guid projectId)
+    {
+        var rows = Enumerable.Range(1, 185).Select(i => new BomItem(Guid.NewGuid(), projectId, BomKind.NonStandard, i,
+            $"MAT-{i}", "安装板", 2, "001", "6061", $"MODEL-{i}", "B", true)
+            { Source = "SolidWorks", SourceDocumentId = Guid.NewGuid(), SourceConfiguration = "默认", SurfaceTreatment = "氧化" }).ToArray();
+        var original = rows[0];
+        var id = Guid.NewGuid();
+        var copy = original with
+        {
+            Id = id, ReleaseTrackingId = id, Source = "MaterialCopy", SourceInstancePath = $"material-copy/{id:N}",
+            DrawingNumber = "", HeatTreatment = "时效", CopiedFromBomItemId = original.Id, CopiedFromReleasePackageId = Guid.NewGuid()
+        };
+        await repository.ReplaceBomAsync(projectId, BomKind.NonStandard, rows, default);
+        var timer = Stopwatch.StartNew();
+        var added = await repository.AppendMaterialCopyAsync(copy, original, "qa", default);
+        var appendMs = timer.Elapsed.TotalMilliseconds;
+        Assert.Equal(186, added.Sequence);
+        Assert.Equal(added.Id, (await repository.AppendMaterialCopyAsync(copy, original, "qa", default)).Id);
+        await Assert.ThrowsAsync<PdmConflictException>(() => repository.ReplaceBomAsync(projectId, BomKind.NonStandard, rows, default));
+        var all = rows.Append(added).ToArray();
+        timer.Restart();
+        await repository.ApplyBomBatchAsync(projectId, [], all, [], [], [], [], [], [], default, affectedKinds: new HashSet<BomKind> { BomKind.NonStandard });
+        var applyMs = timer.Elapsed.TotalMilliseconds;
+        var updated = await repository.UpdateBomMaterialCodeAsync(projectId, id, "COPY-1", default);
+        Assert.NotEqual(CadPropertyWritebackStatus.Pending, updated.PropertyWritebackStatus);
+        await Assert.ThrowsAsync<PdmConflictException>(() => repository.UpdateBomMaterialCodeAsync(projectId, id, "OTHER", default));
+        all[^1] = updated with { Quantity = 4 };
+        timer.Restart();
+        await repository.ReplaceBomAsync(projectId, BomKind.NonStandard, all, default);
+        var saveMs = timer.Elapsed.TotalMilliseconds;
+        timer.Restart();
+        var actual = (await repository.GetBomAsync(projectId, BomKind.NonStandard, default)).Last();
+        output.WriteLine($"隔离 MySQL 8.4，185 行追加 {appendMs:F1} ms，186 行整批更新 {applyMs:F1} ms，单行变更保存/读取 {saveMs:F1}/{timer.Elapsed.TotalMilliseconds:F1} ms");
+        Assert.Equal(copy.CopiedFromBomItemId, actual.CopiedFromBomItemId);
+        Assert.Equal(copy.CopiedFromReleasePackageId, actual.CopiedFromReleasePackageId);
+        Assert.Equal(copy.SourceInstancePath, actual.SourceInstancePath);
+        Assert.Equal(copy.Source, actual.Source);
+        Assert.Equal(copy.Id, actual.ReleaseTrackingId);
+        Assert.Equal("COPY-1", actual.DrawingNumber);
+        Assert.Equal(4, actual.Quantity);
+        var drawing = Guid.NewGuid();
+        var version = Guid.NewGuid();
+        var hash = new string('a', 64);
+        var package = new ReleasePackage(actual.CopiedFromReleasePackageId!.Value, projectId, "RP-COPY-1", ReleasePackageState.Published,
+            null, "B", "B", [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "release")
+        {
+            Scope = ReleaseScope.NonStandardWithDrawing,
+            VersionBindings = [new(drawing, version, "B", hash, true, RequiresPromotion: false, DrawingModelDocumentId: original.SourceDocumentId)],
+            NonStandardBomSnapshot = [original], SelectedBomItemIds = [original.Id]
+        };
+        await repository.CreateReleasePackageAsync(package, default);
+        var supplement = package with
+        {
+            Id = Guid.NewGuid(), Number = "RP-COPY-2", Scope = ReleaseScope.NonStandardSupplement,
+            NonStandardBomSnapshot = [original, actual], SelectedBomItemIds = [id], PublishedAt = DateTimeOffset.UtcNow.AddMinutes(1)
+        };
+        await repository.CreateReleasePackageAsync(supplement, default);
+        var snapshot = new PdfTitleBlockSnapshot([], new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
+        {
+            [drawing] = new(version, hash, new Dictionary<string, string> { ["materialCode"] = actual.DrawingNumber }, [id]) { StrictMaterialCopy = true }
+        }, true);
+        await db.ExecuteAsync("""
+            UPDATE release_package SET pdf_title_block_snapshot_json=@snapshot WHERE id=@supplement;
+            INSERT INTO document(id,project_id,drawing_number,name,file_name,kind,lifecycle_state,revision_label,created_at,updated_at)
+            VALUES(@drawing,@projectId,'DRW','安装板','DRW.SLDDRW','Drawing','Released','B',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6));
+            INSERT INTO document_version(id,document_id,revision_label,version_status,storage_relative_path,file_length,sha256,
+                property_snapshot_json,reference_snapshot_json,mechanical_bom_snapshot_json,electrical_bom_snapshot_json,
+                release_package_id,created_by,created_at)
+            VALUES(@version,@drawing,'B','Released','DRW.SLDDRW',1,@hash,'{}','{}','[]','[]',@origin,'qa',UTC_TIMESTAMP(6));
+            """, new { version, drawing, projectId, hash, origin = package.Id, supplement = supplement.Id,
+                snapshot = System.Text.Json.JsonSerializer.Serialize(snapshot, System.Text.Json.JsonSerializerOptions.Web) });
+        var loaded = Assert.Single(await repository.ListProductionDrawingPackagesAsync(projectId, default), p => p.Id == supplement.Id);
+        Assert.Equal(id, Assert.Single(loaded.SelectedBomItemIds));
+        Assert.Equal(id, MaterialCopyDelivery.CopyId(loaded, drawing));
+        var company = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.First(item => item.IsActive).Id;
+        await db.ExecuteAsync("UPDATE project SET organization_id=@company WHERE id=@projectId", new { company, projectId });
+        await repository.CreateUserAsync(new(Guid.NewGuid(), "qa", "测试人员", "unused", UserRole.Administrator, true, CompanyId: company), default);
+        await repository.SetRolePermissionsAsync("Administrator", [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView,
+            ProductionCenterPermissions.DrawingView, PermissionCodes.ProductionDrawingManage], default);
+        var index = await repository.ListProductionDrawingIndexAsync("qa", UserRole.Administrator, false, default);
+        Assert.Equal(2, index.Count);
+        Assert.Equal("COPY-1", Assert.Single(index, row => row.MaterialCopyBomItemId == id).DrawingNumber);
+        Assert.Equal("DRW", Assert.Single(index, row => row.MaterialCopyBomItemId == null).DrawingNumber);
+
+        var variant = MaterialCopyDelivery.VariantId(drawing, id);
+        var linkedSnapshot = snapshot with { Drawings = new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
+        {
+            [drawing] = new(version, hash, new Dictionary<string, string> { ["materialCode"] = original.DrawingNumber },
+                [original.Id]) { LinkedOriginal = true },
+            [variant] = snapshot.Drawings[drawing] with { DrawingDocumentId = drawing }
+        } };
+        await db.ExecuteAsync("""
+            UPDATE release_package SET pdf_title_block_snapshot_json=@snapshot, selected_bom_item_ids_json=@selected WHERE id=@supplement
+            """, new { supplement = supplement.Id,
+                snapshot = System.Text.Json.JsonSerializer.Serialize(linkedSnapshot, System.Text.Json.JsonSerializerOptions.Web),
+                selected = System.Text.Json.JsonSerializer.Serialize(new[] { original.Id, id }) });
+        var linked = await repository.ListProductionDrawingIndexAsync("qa", UserRole.Administrator, false, default);
+        Assert.Equal(2, linked.Count);
+        Assert.All(linked, item => Assert.Equal(supplement.Id, item.ReleasePackageId));
+        Assert.Equal(variant, Assert.Single(linked, item => item.MaterialCopyBomItemId == id).DeliveryId);
+        Assert.Equal(drawing, Assert.Single(linked, item => item.MaterialCopyBomItemId == null).DeliveryId);
+        var history = await repository.ListProductionDrawingIndexAsync("qa", UserRole.Administrator, true, default);
+        Assert.Equal(3, history.Count);
+        Assert.Equal(drawing, Assert.Single(history, item => item.ReleasePackageId == package.Id).DeliveryId);
+        await CheckReviewReconciliationAsync(repository, db, projectId, drawing);
+    }
+
+    private async Task CheckReviewReconciliationAsync(MySqlPdmRepository repository, MySqlConnection db, Guid projectId, Guid drawing)
+    {
+        var snapshot = Guid.NewGuid();
+        await db.ExecuteAsync("""
+            INSERT INTO reference_snapshot(id,project_id,root_document_id,captured_at,captured_by,sha256,root_json)
+            VALUES(@snapshot,@projectId,@drawing,UTC_TIMESTAMP(6),'qa',@hash,'{}');
+            INSERT INTO project_reference_root(project_id,reference_snapshot_id,updated_at)
+            VALUES(@projectId,@snapshot,UTC_TIMESTAMP(6))
+            """, new { projectId, drawing, snapshot, hash = new string('e', 64) });
+        var initial = await repository.ReadArchiveBomSourceAsync(projectId, default);
+        var standard = initial.Items.Where(row => row.Kind == BomKind.Standard).ToArray();
+        var nonStandard = initial.Items.Where(row => row.Kind == BomKind.NonStandard).ToArray();
+        var held = standard[3];
+        var other = standard[4];
+        var package = new ReleasePackage(Guid.NewGuid(), projectId, "RP-ACTIVE", ReleasePackageState.Approval,
+            null, "C", "C", [], DateTimeOffset.UtcNow, null, null)
+        {
+            Scope = ReleaseScope.StandardSupplement,
+            StandardBomSnapshot = standard, NonStandardBomSnapshot = nonStandard, SelectedBomItemIds = [held.Id]
+        };
+        var timer = Stopwatch.StartNew();
+        await repository.ApplyBomBatchAsync(projectId, standard, nonStandard, [], [], [], [], [], [], default,
+            archive: new(snapshot, initial, "qa", []));
+        var baseline = timer.Elapsed.TotalMilliseconds;
+        var source = await repository.ReadArchiveBomSourceAsync(projectId, default);
+        await repository.CreateReleasePackageAsync(package, default);
+        var active = Assert.Single(await repository.ListActiveBomLocksAsync(projectId, default));
+        Assert.Equal(package.Id, active.PackageId);
+        Assert.True(active.Contains(held));
+        Assert.False(active.Contains(other));
+        Assert.False(active.Contains(nonStandard[0]));
+        const string message = "审批行已保留原值，等待自动重新对账。";
+        var work = new ArchiveBatchFollowup(new(Guid.NewGuid(), projectId, "qa", "", [])
+            { FollowupPending = true, BomUpdateError = message }, [])
+            { ReconciliationOnly = true, HandoffsComplete = true, ReleaseWait = new([package.Id], message) };
+        var write = new ArchiveBomWrite(snapshot, source, "qa", []) { DeferredFollowup = work };
+        standard[3] = held with { Quantity = 8 };
+        standard[4] = other with { Quantity = 9 };
+        await Assert.ThrowsAsync<ArchiveBomDeferredException>(() =>
+            repository.ApplyBomBatchAsync(projectId, standard, nonStandard, [], [], [], [], [], [], default, archive: write));
+        Assert.Null(await repository.FindArchiveBomWarningAsync(projectId, default));
+        Assert.Equal(other.Quantity, (await repository.FindBomItemAsync(projectId, other.Id, default))!.Quantity);
+        standard[3] = held;
+        timer.Restart();
+        await repository.ApplyBomBatchAsync(projectId, standard, nonStandard, [], [], [], [], [], [], default, archive: write);
+        output.WriteLine($"隔离 MySQL 8.4，{initial.Items.Length} 行，无审批提交 {baseline:F1} ms，保留审批行并排队 {timer.Elapsed.TotalMilliseconds:F1} ms");
+        Assert.Equal(held.Quantity, (await repository.FindBomItemAsync(projectId, held.Id, default))!.Quantity);
+        Assert.Equal(9, (await repository.FindBomItemAsync(projectId, other.Id, default))!.Quantity);
+        Assert.Equal(message, await repository.FindArchiveBomWarningAsync(projectId, default));
+        Assert.Empty(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        await db.ExecuteAsync("UPDATE release_package SET state='Rejected' WHERE id=@id", new { id = package.Id });
+        var ready = Assert.Single(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        Assert.True(ready.ReconciliationOnly);
+        Assert.Equal(work.Receipt.BatchId, ready.Receipt.BatchId);
+        await repository.FinishArchiveBomFollowupsAsync([ready], null, default);
+        Assert.Null(await repository.FindArchiveBomWarningAsync(projectId, default));
     }
 }
 

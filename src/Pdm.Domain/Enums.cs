@@ -247,7 +247,8 @@ public enum ReleaseScope
     NonStandardSupplement,
     ElectricalLongLead,
     Nameplate,
-    ElectricalDrawing
+    ElectricalDrawing,
+    PlannedOutsidePurchase
 }
 
 public enum ApprovalDecision

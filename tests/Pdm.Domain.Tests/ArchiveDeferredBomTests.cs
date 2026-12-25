@@ -25,7 +25,7 @@ public sealed class ArchiveDeferredBomTests
         workflow = new PdmWorkflowService(repository, null!, null!, clock);
     }
 
-    private async Task<ArchiveBatchReceipt> ArchiveAsync(string name, string unit = "件")
+    private async Task<ArchiveBatchReceipt> ArchiveAsync(string name, string unit = "件", bool secondPart = false)
     {
         var project = await repository.CreateProjectAsync(
             new("DEFER-" + name, "存档后更新物料清单", "admin", "vault", "release"), "admin", default);
@@ -41,8 +41,22 @@ public sealed class ArchiveDeferredBomTests
             }
         };
         var root = Node(assembly) with { Children = [Node(part) with { Quantity = 3 }] };
-        var receipt = await repository.CheckInBatchVersionsAsync(Guid.NewGuid(), name, "admin", session,
-            [new(part.Id, partCommit), new(assembly.Id, Commit(project, assembly, root, 'B', true))], default);
+        var files = new List<ArchiveBatchFile> { new(part.Id, partCommit) };
+        if (secondPart)
+        {
+            var other = await Register(repository, project, name + "-OTHER", DocumentKind.Part, session);
+            var commit = Commit(project, other, Node(other), 'C') with
+            {
+                Properties = new Dictionary<string, string?>
+                {
+                    ["物料分类"] = "非标件", ["图号"] = other.DrawingNumber, ["名称"] = other.Name, ["单位"] = unit
+                }
+            };
+            files.Add(new(other.Id, commit));
+            root = root with { Children = [.. root.Children, Node(other) with { Quantity = 4 }] };
+        }
+        files.Add(new(assembly.Id, ComponentRoot(project, assembly, root, 'B')));
+        var receipt = await repository.CheckInBatchVersionsAsync(Guid.NewGuid(), name, "admin", session, files, default);
         Assert.True(receipt.FollowupPending);
         Assert.NotNull(await repository.GetLatestReferenceSnapshotAsync(project.Id, default));
         return receipt;
@@ -165,7 +179,8 @@ public sealed class ArchiveDeferredBomTests
             Assert.Null(receipt.BomUpdateError);
         }
         Assert.Null(await repository.FindArchiveBomUnitWaitAsync(project.Id, default));
-        Assert.Equal("002", Assert.Single((await repository.ReadArchiveBomSourceAsync(project.Id, default)).Items).Unit);
+        Assert.Equal("002", Assert.Single((await repository.ReadArchiveBomSourceAsync(project.Id, default)).Items,
+            item => item.SourceDocumentId == part.Id).Unit);
         var unchanged = Assert.Single(await repository.ListDocumentVersionsAsync(root.Document.Id, default));
         Assert.Equal(root.Version!.Id, unchanged.Id);
         Assert.Equal(source.Version.Revision, Assert.Single(unchanged.ReferenceSnapshot.Children).Revision);
@@ -175,13 +190,17 @@ public sealed class ArchiveDeferredBomTests
         Assert.Equal("台", versions.Single(version => version.Id != source.Version.Id).PropertySnapshot["单位"]);
     }
 
-    private async Task<ApprovalTask> LockAsync(Guid projectId, ReleaseScope scope)
+    private async Task<ApprovalTask> LockAsync(Guid projectId, ReleaseScope scope, BomItem? selected = null)
     {
         var packageId = Guid.NewGuid();
         var task = new ApprovalTask(Guid.NewGuid(), packageId, ApprovalStage.Approval, "admin", null, null, null, null);
         await repository.CreateReleasePackageAsync(new(packageId, projectId, "RP-" + scope,
             ReleasePackageState.Approval, null, "M1", "E1", [task], clock.GetUtcNow(), null, null)
-            { Scope = scope }, default);
+            {
+                Scope = scope,
+                SelectedBomItemIds = selected is null ? [] : [selected.Id],
+                NonStandardBomSnapshot = selected is null ? [] : [selected]
+            }, default);
         return task;
     }
 
@@ -287,6 +306,80 @@ public sealed class ArchiveDeferredBomTests
         Assert.True(saved.IsManuallyOverridden);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyChangedReviewInstancesWaitAndResumeAfterRejection(bool manual)
+    {
+        var receipt = await ArchiveAsync("SPLIT", secondPart: true);
+        var project = receipt.ProjectId;
+        var initial = await workflow.GenerateMechanicalBomAsync(project, true, "admin", UserRole.Administrator, default);
+        var held = Assert.Single(initial.NonStandardItems, row => row.Quantity == 3) with { Quantity = 1 };
+        var other = Assert.Single(initial.NonStandardItems, row => row.Quantity == 4) with { Quantity = 2 };
+        await repository.ReplaceBomAsync(project, BomKind.NonStandard, [held, other], default);
+        var task = await LockAsync(project, ReleaseScope.NonStandardLongLead, held);
+        var batch = Assert.Single(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        if (manual)
+        {
+            await repository.FinishArchiveBomFollowupsAsync([batch], null, default);
+            var preview = await workflow.GenerateMechanicalBomAsync(project, false, "admin", UserRole.Administrator, default);
+            Assert.Contains("预览", preview.DeferredMessage);
+            Assert.Null(await repository.FindArchiveBomWarningAsync(project, default));
+            var saved = await workflow.GenerateMechanicalBomAsync(project, true, "admin", UserRole.Administrator, default);
+            Assert.Contains("自动重新对账", saved.DeferredMessage);
+        }
+        else
+        {
+            var delayed = await workflow.CompleteArchiveBatchFollowupsAsync([batch], default);
+            Assert.Equal(task.ReleasePackageId, delayed?.PackageId);
+        }
+        var rows = await repository.GetBomAsync(project, BomKind.NonStandard, default);
+        Assert.Equal(1, Assert.Single(rows, row => row.Id == held.Id).Quantity);
+        Assert.Equal(4, Assert.Single(rows, row => row.Id == other.Id).Quantity);
+        Assert.Contains(held.DrawingNumber, await repository.FindArchiveBomWarningAsync(project, default));
+        Assert.Empty(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        await RejectAsync(task);
+        var ready = Assert.Single(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        Assert.Equal(manual, ready.ReconciliationOnly);
+        Assert.Null(await workflow.CompleteArchiveBatchFollowupsAsync([ready], default));
+        Assert.Null(await repository.FindArchiveBomWarningAsync(project, default));
+        Assert.False((await repository.FindArchiveBatchAsync(receipt.BatchId, default))!.FollowupPending);
+        var after = await repository.GetBomAsync(project, BomKind.NonStandard, default);
+        Assert.Equal(3, Assert.Single(after, row => row.Id == held.Id).Quantity);
+        Assert.Equal(4, Assert.Single(after, row => row.Id == other.Id).Quantity);
+        Assert.Empty(await repository.ListArchiveBatchFollowupsAsync(1, default));
+    }
+
+    [Fact]
+    public async Task ReleasingOneReviewWakesOnlyItsRowsAndKeepsTheOtherPending()
+    {
+        var receipt = await ArchiveAsync("MULTIPLE", secondPart: true);
+        var id = receipt.ProjectId;
+        var initial = await workflow.GenerateMechanicalBomAsync(id, true, "admin", UserRole.Administrator, default);
+        var first = Assert.Single(initial.NonStandardItems, row => row.Quantity == 3) with { Quantity = 1 };
+        var second = Assert.Single(initial.NonStandardItems, row => row.Quantity == 4) with { Quantity = 2 };
+        await repository.ReplaceBomAsync(id, BomKind.NonStandard, [first, second], default);
+        var a = await LockAsync(id, ReleaseScope.NonStandardLongLead, first);
+        var b = await LockAsync(id, ReleaseScope.NonStandardSupplement, second);
+        async Task<BomReleaseLock?> CompleteAsync()
+        {
+            var current = Assert.Single(await repository.ListArchiveBatchFollowupsAsync(1, default));
+            return await workflow.CompleteArchiveBatchFollowupsAsync([current], default);
+        }
+        Assert.NotNull(await CompleteAsync());
+        Assert.Empty(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        await RejectAsync(a);
+        Assert.Equal(b.ReleasePackageId, (await CompleteAsync())!.PackageId);
+        var intermediate = await repository.GetBomAsync(id, BomKind.NonStandard, default);
+        Assert.Equal(3, Assert.Single(intermediate, row => row.Id == first.Id).Quantity);
+        Assert.Equal(2, Assert.Single(intermediate, row => row.Id == second.Id).Quantity);
+        Assert.Empty(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        await RejectAsync(b);
+        Assert.Null(await CompleteAsync());
+        Assert.Null(await repository.FindArchiveBomWarningAsync(id, default));
+        Assert.Equal(7, (await repository.GetBomAsync(id, BomKind.NonStandard, default)).Sum(row => row.Quantity));
+    }
+
     [Fact]
     public async Task LockedProjectDoesNotConsumeTheQueueLimitAndResumesImmediatelyAfterRejection()
     {
@@ -294,6 +387,10 @@ public sealed class ArchiveDeferredBomTests
         var task = await LockAsync(first.ProjectId, ReleaseScope.NonStandardWithDrawing);
         var active = Assert.Single(await ((IPdmRepository)repository).ListActiveBomLocksAsync(first.ProjectId, default));
         Assert.True(PdmWorkflowService.BlocksMechanicalBom(active));
+        var pending = Assert.Single(await repository.ListArchiveBatchFollowupsAsync(1, default));
+        Assert.NotNull(await workflow.CompleteArchiveBatchFollowupsAsync([pending], default));
+        var queued = await repository.FindArchiveBatchAsync(first.BatchId, default);
+        Assert.Contains("自动重新对账", queued!.BomUpdateError);
         Assert.Empty(await repository.ListArchiveBatchFollowupsAsync(1, default));
         clock.Advance(TimeSpan.FromSeconds(1));
         var next = await ArchiveAsync("FREE");
@@ -310,7 +407,7 @@ public sealed class ArchiveDeferredBomTests
     {
         var receipt = await ArchiveAsync("RACE");
         var claimed = Assert.Single(await repository.ListArchiveBatchFollowupsAsync(1, default));
-        var task = await LockAsync(receipt.ProjectId, ReleaseScope.StandardFormal);
+        var task = await LockAsync(receipt.ProjectId, ReleaseScope.NonStandardWithDrawing);
         var blocked = await workflow.CompleteArchiveBatchFollowupsAsync([claimed], default);
         Assert.NotNull(blocked);
         Assert.Equal(receipt.ProjectId, blocked.ProjectId);
@@ -327,13 +424,13 @@ public sealed class ArchiveDeferredBomTests
     [InlineData(ReleaseScope.ElectricalSupplement)]
     [InlineData(ReleaseScope.ElectricalLongLead)]
     [InlineData(ReleaseScope.StandardLongLead)]
-    [InlineData(ReleaseScope.NonStandardLongLead)]
-    public async Task ElectricalAndLongLeadApprovalsDoNotDelayMechanicalBom(ReleaseScope scope)
+    [InlineData(ReleaseScope.StandardFormal)]
+    public async Task OtherDisciplineApprovalsDoNotDelayNonStandardBom(ReleaseScope scope)
     {
         var receipt = await ArchiveAsync("INDEPENDENT");
         var task = await LockAsync(receipt.ProjectId, scope);
         var active = Assert.Single(await ((IPdmRepository)repository).ListActiveBomLocksAsync(receipt.ProjectId, default));
-        Assert.False(PdmWorkflowService.BlocksMechanicalBom(active));
+        Assert.False(active.Covers(BomKind.NonStandard));
         await CompleteNextAsync(receipt);
         Assert.Equal(ReleasePackageState.Approval, (await repository.FindReleasePackageAsync(task.ReleasePackageId, default))!.State);
     }

@@ -37,7 +37,7 @@ public sealed record MaterialRelationChoice(
 public sealed record MaterialRelationAllocationCommand(Guid Id, string Name, decimal Quantity, IReadOnlyList<MaterialRelationChoice> Choices);
 
 public sealed record ApplyMaterialRelationsCommand(Guid MainBomItemId, IReadOnlyList<MaterialRelationChoice> Choices,
-    IReadOnlyList<MaterialRelationAllocationCommand>? Allocations = null);
+    IReadOnlyList<MaterialRelationAllocationCommand>? Allocations = null, string? ExpectedSelectionVersion = null);
 
 public sealed record MaterialRelationGroupCheck(
     Guid GroupId,
@@ -56,6 +56,8 @@ public sealed record MaterialRelationGroupCheck(
     DateTimeOffset? ReviewedAt,
     IReadOnlyList<MaterialRelationOption> Options)
 {
+    public bool AutoSelectUnique { get; init; }
+    public Guid? SuggestedOptionId { get; init; }
     public IReadOnlyDictionary<Guid,Guid> AccessoryBomItemIds { get; init; } = new Dictionary<Guid,Guid>();
 }
 
@@ -70,6 +72,7 @@ public sealed record MaterialRelationMainCheck(
     bool IsComplete,
     IReadOnlyList<MaterialRelationGroupCheck> Groups)
 {
+    public string SelectionVersion { get; init; } = "";
     public int BomSequence { get; init; }
     public bool IsArchived { get; init; }
     public IReadOnlyList<MaterialRelationAllocation> Allocations { get; init; } = [];
@@ -82,6 +85,7 @@ public sealed record MaterialRelationCompleteness(
     int IncompleteGroupCount,
     IReadOnlyList<MaterialRelationMainCheck> MainMaterials)
 {
+    public IReadOnlyList<string> IntegrityIssues { get; init; } = [];
     public IReadOnlyList<string>? PublishedMainCodes { get; init; }
 }
 

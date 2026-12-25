@@ -169,9 +169,12 @@ public sealed class ApprovalU9AutomationService(
                     var message = exception is PdmRuleException or PdmConflictException or UnauthorizedAccessException
                         ? exception.Message : "U9C BOM同步或回查未完成，请查看集成日志。";
                     outcomes.Add(new(project.Id, project.Code, kind, null, message, Failed: true));
-                    var ambiguous = exception is PdmRuleException && (message.Contains("回查不一致", StringComparison.Ordinal)
+                    var pendingReadback = await bomSync.HasPendingWriteAsync(project.Id, kind, cancellationToken);
+                    var ambiguous = exception is U9BomReviewRequiredException || pendingReadback ||
+                        exception is PdmRuleException && (message.Contains("回查不一致", StringComparison.Ordinal)
                         || message.Contains("人工复核", StringComparison.Ordinal) || message.Contains("无法确认成功", StringComparison.Ordinal));
-                    var shouldRetry = !ambiguous && attempt < 5 && exception is not UnauthorizedAccessException
+                    // A pending intent gates every automatic write. Retry only to read the outcome.
+                    var shouldRetry = (!ambiguous || pendingReadback) && attempt < 5 && exception is not UnauthorizedAccessException
                         && exception is not HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden };
                     if (shouldRetry)
                         await retries.ScheduleAsync(project.Id, kind, message, timeProvider.GetUtcNow(), cancellationToken);
@@ -189,7 +192,7 @@ public sealed class ApprovalU9AutomationService(
 
         if (outcomes.Any(outcome => outcome.Failed))
             return new(ApprovalU9AutomationStage.BomSyncFailed,
-                "U9C料品已同步，但至少一张BOM创建或追加失败；可在项目BOM总览中检查并重试。",
+                "U9C 料品已同步，部分 BOM 尚未核实。请在多级总览查看同步记录，先核对再操作。",
                 null,
                 outcomes);
         if (hasPendingHeaders)
@@ -197,7 +200,7 @@ public sealed class ApprovalU9AutomationService(
                 "BOM表头料号尚未完成自动审批；请在多级总览查看后台进度或失败原因，无需人工审批。", null, outcomes);
         if (outcomes.Any(outcome => outcome.State == ProjectBomU9AutomaticState.WaitingForDependencies))
             return new(ApprovalU9AutomationStage.WaitingForDependencies,
-                "U9C料品已同步；BOM正在等待其余正式料号，后续审批完成时会自动续跑。",
+                outcomes.First(outcome => outcome.State == ProjectBomU9AutomaticState.WaitingForDependencies).Message,
                 null,
                 outcomes);
         if (outcomes.Any(outcome => outcome.State == ProjectBomU9AutomaticState.AwaitingApproval))

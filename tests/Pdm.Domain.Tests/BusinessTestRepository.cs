@@ -7,6 +7,18 @@ namespace Upton.Pdm.Domain.Tests;
 /// <summary>业务回归使用真实账号；权限边界测试仍直接创建空仓库。</summary>
 internal static class BusinessTestRepository
 {
+    public static async Task ArchiveSeedComponentRootAsync(InMemoryPdmRepository repository)
+    {
+        var project = (await repository.ListProjectsAsync(default)).Single();
+        var snapshot = (await repository.GetLatestReferenceSnapshotAsync(project.Id, default))!;
+        var id = snapshot.RootDocumentId;
+        await repository.ForceReleaseCheckoutAsync(id, "admin", "测试准备", default);
+        await repository.CheckoutAsync(id, "admin", default);
+        await repository.CheckInVersionAsync(id, "admin", new DocumentVersionCommit(
+            new StoredFile("versions/seed-root.sldasm", 10, new string('E', 64), DateTimeOffset.UtcNow),
+            "测试总装按部件图展开", new Dictionary<string, string?> { ["物料分类"] = "部件图" }, snapshot, [], [], IsProjectRoot: true, ForceVersion: true), default);
+    }
+
     public static InMemoryPdmRepository CreateWithDeveloper(TimeProvider clock)
     {
         var repository = Create(clock);

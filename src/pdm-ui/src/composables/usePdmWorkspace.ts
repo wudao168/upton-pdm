@@ -734,11 +734,14 @@ export function usePdmWorkspace() {
     }
   }
 
-  async function importBomFile(kind: BomKind, file: File) {
+  async function importBomFile(kind: BomKind, file: File, confirmation: import('../api').BomImportConfirmation) {
+    const targetId = project.value.id
+    const session = accessToken
     operationPending.value = true
     operationError.value = ''
     try {
-      const imported = await importBom(project.value.id, kind, file, accessToken)
+      const imported = await importBom(targetId, kind, file, session, confirmation)
+      if (targetId !== project.value.id || session !== accessToken) return
       if (kind === 'Standard') standardBom.value = imported
       else if (kind === 'NonStandard') nonStandardBom.value = imported
       else electricalBom.value = imported
@@ -1130,6 +1133,7 @@ export function usePdmWorkspace() {
       if (project.value.id !== id || token !== accessToken) return
       releasePackages.value = releasePackages.value.map(item => item.id === submitted.id ? submitted : item)
       void refreshApprovalInbox()
+      if (submitted.scope === 'PlannedOutsidePurchase') return
       try {
         const versions = await listBomVersions(id, token)
         if (project.value.id === id && token === accessToken) bomVersions.value = versions
@@ -1177,9 +1181,9 @@ export function usePdmWorkspace() {
   }
 
   /** 发布前提醒：列出发布后无法自动同步到U9C的BOM子件（不拦截发布）。 */
-  async function listU9SyncBlockers() {
+  async function listU9SyncBlockers(releasePackageId: string) {
     if (!canReadGeneralReleases(bomAccess.value)) return []
-    return listU9SyncBlockersRequest(project.value.id, accessToken)
+    return listU9SyncBlockersRequest(project.value.id, accessToken, releasePackageId)
   }
 
   /** 转图与发布解耦：手动把该发布包的转图事项重新排队到后台，处理完会有站内消息反馈。 */

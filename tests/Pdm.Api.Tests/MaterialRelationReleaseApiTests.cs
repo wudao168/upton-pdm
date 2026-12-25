@@ -51,8 +51,10 @@ public sealed class MaterialRelationReleaseApiTests
         var applyUrl = $"/api/material-relations/projects/{project.Id}/apply";
         async Task<bool> Apply(bool noAccessory)
         {
-            var response = await client.PostAsJsonAsync(applyUrl, new { mainMaterials = new[] { new { mainBomItemId = main.Id,
-                choices = new[] { new { groupId = group.Id, optionIds = Array.Empty<Guid>(), confirmNoAccessory = noAccessory } } } } });
+            using var state = JsonDocument.Parse(await client.GetStringAsync($"/api/material-relations/projects/{project.Id}/completeness"));
+            var expectedSelectionVersion = state.RootElement.GetProperty("mainMaterials")[0].GetProperty("selectionVersion").GetString();
+            var response = await client.PostAsJsonAsync(applyUrl, new { mainMaterials = new[] { new { mainBomItemId = main.Id, expectedSelectionVersion,
+                choices = new[] { new { groupId = group.Id, optionIds = Array.Empty<Guid>(), confirmNoAccessory = noAccessory, noAccessoryReason = noAccessory && required ? "客户已自行提供附件" : null } } } } });
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             return body.RootElement.GetProperty("isComplete").GetBoolean();

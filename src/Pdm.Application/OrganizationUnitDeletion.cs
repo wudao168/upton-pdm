@@ -51,7 +51,7 @@ public static class OrganizationUnitDeletion
     public static IEnumerable<ApprovalWorkflowTemplate> Workflows(ReleaseApprovalSettings settings)
     {
         ApprovalWorkflowTemplate?[] workflows = [settings.Mechanical, settings.Electrical, settings.ValidationPlan,
-            settings.Standard, settings.NonStandard, settings.MaterialCodeApplication, settings.Expense,
+            settings.Standard, settings.NonStandard, settings.PlannedOutsidePurchase, settings.MaterialCodeApplication, settings.Expense,
             settings.ExpenseProcurement, settings.ExpenseSupplyChain];
         return workflows.OfType<ApprovalWorkflowTemplate>();
     }

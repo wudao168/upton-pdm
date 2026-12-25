@@ -475,7 +475,7 @@ public sealed partial class BomHeaderService(
         {
             var package = await repository.FindReleasePackageAsync(packageId, cancellationToken);
             if (package is null || package.State != ReleasePackageState.Published) continue;
-            var kinds = ReleasedHeaderKinds(package.Scope);
+            var kinds = ReleasedHeaderKinds(package);
             var actor = package.ApprovalTasks.OrderBy(task => task.StepOrder)
                 .FirstOrDefault(task => task.Decision == ApprovalDecision.Approved)?.DecisionBy ?? "system";
             foreach (var kind in kinds)
@@ -496,8 +496,13 @@ public sealed partial class BomHeaderService(
         }
     }
 
-    private static ProjectBomHeaderKind[] ReleasedHeaderKinds(ReleaseScope scope) => scope switch
+    internal static ProjectBomHeaderKind[] ReleasedHeaderKinds(ReleasePackage package) => package.Scope switch
     {
+        ReleaseScope.PlannedOutsidePurchase => OutsidePurchaseDetails.Rows(package).Select(row => row.Kind switch
+        {
+            BomKind.Standard => ProjectBomHeaderKind.Standard, BomKind.NonStandard => ProjectBomHeaderKind.NonStandard,
+            BomKind.Electrical => ProjectBomHeaderKind.Electrical, _ => throw new PdmRuleException("计划外购买物料分类异常。")
+        }).Distinct().ToArray(),
         ReleaseScope.StandardLongLead or ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement => [ProjectBomHeaderKind.Standard],
         ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardSupplement => [ProjectBomHeaderKind.NonStandard],
         ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalLongLead or ReleaseScope.ElectricalSupplement => [ProjectBomHeaderKind.Electrical],
@@ -515,14 +520,14 @@ public sealed partial class BomHeaderService(
 
         var newer = (await repository.ListReleasePackagesAsync(project.Id, ct))
             .Where(item => item.State == ReleasePackageState.Published && item.PublishedAt > publishedAt)
-            .SelectMany(item => ReleasedHeaderKinds(item.Scope)).ToHashSet();
+            .SelectMany(item => ReleasedHeaderKinds(item)).ToHashSet();
         var gate = AutomaticApplicationLocks.GetOrAdd(project.RootProjectId ?? project.Id, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct);
         try
         {
             var applications = await materials.ListMaterialCodeApplicationsAsync(project.Id, null, ct);
             var bindings = await repository.ListProjectBomHeaderBindingsAsync(project.Id, ct);
-            foreach (var kind in ReleasedHeaderKinds(package.Scope).Where(kind => !newer.Contains(kind)))
+            foreach (var kind in ReleasedHeaderKinds(package).Where(kind => !newer.Contains(kind)))
             {
                 var app = LatestHeaderApplication(applications, kind);
                 if (app is not { Status: MaterialCodeApplicationStatus.Approved, SyncTaskId: { } taskId }

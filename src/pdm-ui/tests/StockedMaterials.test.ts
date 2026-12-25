@@ -1,8 +1,10 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessageBox, ElSelect } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 import StockedMaterials from '../src/components/StockedMaterials.vue'
 import StockedMaterialSettings from '../src/components/StockedMaterialSettings.vue'
+import { pagePreferenceScopeKey } from '../src/pagePreference'
 
 const api = vi.hoisted(() => ({ listStandardLibraryCategories: vi.fn(), listStockedMaterials: vi.fn(), listMaterialPage: vi.fn(),
   addStockedMaterials: vi.fn(), removeStockedMaterial: vi.fn(), maintainStockedMaterial: vi.fn(), readStockedMaterialPlan: vi.fn(), refreshStockedMaterials: vi.fn(),
@@ -121,6 +123,38 @@ describe('常备件', () => {
     await reload()
     expect(api.listStockedMaterials).toHaveBeenLastCalledWith(expect.not.objectContaining({ categoryId: 'small' }), 'token')
     expect(view.get('.stocked-tree .standard-library__all').classes()).toContain('is-active')
+  })
+  it('按公司记忆常备件分类，已删除的分类恢复为全部并只读取一次列表', async () => {
+    const enter = async (company: string) => {
+      wrapper?.unmount()
+      api.listStockedMaterials.mockClear()
+      wrapper = mount(StockedMaterials, {
+        props: { token: 'token', active: true, canManage: false },
+        global: { plugins: [ElementPlus], provide: { [pagePreferenceScopeKey]: ref(JSON.stringify(['stock-preference-test', company])) } },
+      })
+      await flushPromises()
+      return wrapper
+    }
+    try {
+      const original = await enter('company-a')
+      await original.get('.stocked-tree .el-tree-node__content').trigger('click')
+      await flushPromises()
+      expect(api.listStockedMaterials).toHaveBeenLastCalledWith(expect.objectContaining({ categoryId: category.id }), 'token')
+      const other = await enter('company-b')
+      expect(other.get('.stocked-tree .standard-library__all').classes()).toContain('is-active')
+      await enter('company-a')
+      expect(api.listStockedMaterials).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ categoryId: category.id }), 'token')
+      api.listStandardLibraryCategories.mockResolvedValue([])
+      const withoutCategory = await enter('company-a')
+      expect(withoutCategory.get('.stocked-tree .standard-library__all').classes()).toContain('is-active')
+      expect(api.listStockedMaterials).toHaveBeenCalledExactlyOnceWith(expect.not.objectContaining({ categoryId: category.id }), 'token')
+    } finally {
+      for (const company of ['company-a', 'company-b']) {
+        const key = `upton-plm-category-navigation:v1:${JSON.stringify(['stock-preference-test', company])}:stocked-materials:selection`
+        sessionStorage.removeItem(key)
+        localStorage.removeItem(key)
+      }
+    }
   })
   it('cancels stock globally even from a selected category and refreshes the shared stock flags', async () => {
     const confirmation = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(vi.fn().mockResolvedValue('confirm'))

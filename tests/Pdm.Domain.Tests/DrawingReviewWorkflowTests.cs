@@ -1172,16 +1172,18 @@ public sealed class DrawingReviewWorkflowTests
         var documents = await repository.ListDocumentsAsync(ProjectId, default);
         var model = documents.Single(document => document.DrawingNumber == "A01-100" && document.Kind == DocumentKind.Assembly);
         var drawing = documents.Single(document => document.DrawingNumber == "A01-100" && document.Kind == DocumentKind.Drawing);
-        await CheckInAsync(repository, model.Id, "designer", new Dictionary<string, string?>(), 'A', true);
+        var modelVersion = await CheckInAsync(repository, model.Id, "designer",
+            new Dictionary<string, string?> { ["物料分类"] = "非标件" }, 'A');
         await CheckInAsync(repository, drawing.Id, "designer", new Dictionary<string, string?>(), 'B');
         var referenceRoot = await repository.RegisterDocumentAsync(
-            new RegisterDocumentCommand(ProjectId, "REVIEW-ROOT", "审核测试根节点", "REVIEW-ROOT.SLDPRT", DocumentKind.Part),
+            new RegisterDocumentCommand(ProjectId, "REVIEW-ROOT", "审核测试根节点", "REVIEW-ROOT.SLDASM", DocumentKind.Assembly),
             "designer",
             default);
         var modelNode = new DocumentReferenceNode(
             Guid.NewGuid(), model.Id, model.DrawingNumber, model.FileName, model.Name, model.Kind, "默认", 1,
-            ReferenceNodeStatus.Normal, model.Revision, "designer", []);
-        await CheckInAsync(repository, referenceRoot.Id, "designer", new Dictionary<string, string?>(), 'C', true, children: [modelNode]);
+            ReferenceNodeStatus.Normal, modelVersion.Version!.Revision, "designer", []);
+        await CheckInAsync(repository, referenceRoot.Id, "designer",
+            new Dictionary<string, string?> { ["物料分类"] = "部件图" }, 'C', true, children: [modelNode]);
         await repository.ReplaceBomAsync(ProjectId, BomKind.Standard, [], default);
         await repository.ReplaceBomAsync(ProjectId, BomKind.Electrical, [], default);
         await repository.ReplaceBomAsync(ProjectId, BomKind.Unclassified, [], default);

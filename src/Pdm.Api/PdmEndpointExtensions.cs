@@ -180,6 +180,7 @@ public static class PdmEndpointExtensions
         var api = app.MapGroup("/api").RequireAuthorization();
         api.MapElectricalApprovals();
         api.MapElectricalDrawingReleases();
+        api.MapBomFinalizations();
         api.MapAssignedApprovals();
         api.MapGet("/system-connections", async (SystemConnectionStatus status, CancellationToken cancellationToken) =>
             Results.Ok(await status.ReadAsync(cancellationToken)));
@@ -763,7 +764,7 @@ public static class PdmEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.ExecuteAsync(request.SourceProjectId, projectId,
                 new(request.CopyModels, request.CopyDrawings, request.CopyBom, request.CopyValidationItems, request.FolderIds,
-                    request.PlannedOutsideReviewToken, request.PlannedOutsideConfirmations),
+                    request.PlannedOutsideReviewToken, request.PlannedOutsideConfirmations, request.DesignReviewToken),
                 actor, role, cancellationToken));
         });
 
@@ -1124,16 +1125,16 @@ public static class PdmEndpointExtensions
             return Results.Ok(items);
         });
 
-        api.MapGet("/production-drawings/{versionId:guid}", async (Guid versionId, Guid? releasePackageId, HttpContext context, ProductionDrawingService drawings, CancellationToken cancellationToken) =>
+        api.MapGet("/production-drawings/{versionId:guid}", async (Guid versionId, Guid? releasePackageId, Guid? deliveryId, HttpContext context, ProductionDrawingService drawings, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var item = (await drawings.ListAsync(actor, role, true, null, cancellationToken))
-                .FirstOrDefault(value => value.VersionId == versionId && (!releasePackageId.HasValue || value.ReleasePackageId == releasePackageId));
+                .FirstOrDefault(value => value.VersionId == versionId && value.MatchesDelivery(releasePackageId, deliveryId));
             return item is null ? Results.NotFound() : Results.Ok(item);
         });
 
         api.MapGet("/production-drawings/{documentId:guid}/versions/{versionId:guid}/preview", async (
-            Guid documentId, Guid versionId, Guid? releasePackageId, Guid? modelDocumentId, Guid? modelVersionId, HttpContext context,
+            Guid documentId, Guid versionId, Guid? releasePackageId, Guid? deliveryId, Guid? modelDocumentId, Guid? modelVersionId, HttpContext context,
             ProductionDrawingService drawings, IPdmRepository repository, IFileStorage storage,
             PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
@@ -1147,10 +1148,13 @@ public static class PdmEndpointExtensions
             if (project is null) return Results.NotFound();
             var item = (await drawings.ListAsync(actor, role, true, project.Id, cancellationToken))
                 .FirstOrDefault(value => value.DocumentId == documentId && value.VersionId == versionId
-                    && (!releasePackageId.HasValue || value.ReleasePackageId == releasePackageId));
+                    && value.MatchesDelivery(releasePackageId, deliveryId));
             if (item is null) return Results.NotFound();
+            ProductionDrawingService.RequireHistoryAcknowledgement(item, releasePackageId.HasValue &&
+                context.Request.Query["historyConfirmed"] == "true");
             var deliveryPackage = await repository.FindReleasePackageAsync(item.ReleasePackageId, cancellationToken);
-            if (deliveryPackage is not null) version = PdfTitleBlockSnapshotBuilder.DeliveryVersion(deliveryPackage, version);
+            if (deliveryPackage is null) throw new PdmConflictException("生产图纸的发布包已不存在，已停止下载。");
+            version = ProductionDrawingService.DeliveryVersion(deliveryPackage, item, version);
             var expectedFormat = DocumentPreviewFormat.Pdf;
             if (modelDocumentId.HasValue || modelVersionId.HasValue)
             {
@@ -1171,6 +1175,7 @@ public static class PdmEndpointExtensions
             await drawings.EnsureProductionUseAllowedAsync(documentId, versionId, cancellationToken);
             if (modelDocumentId.HasValue)
                 await drawings.EnsureProductionModelAllowedAsync(item.ReleasePackageId, modelDocumentId.Value, modelVersionId!.Value, cancellationToken);
+            await drawings.RecheckDeliveryAsync([item], actor, role, project.Id, cancellationToken);
             var path = StorageLocationPolicy.ResolveUnder(project.VaultLocation, version.Preview.StorageRelativePath);
             var stream = await storage.OpenReadAsync(path, cancellationToken);
             context.Response.Headers.CacheControl = "no-store";
@@ -1194,11 +1199,15 @@ public static class PdmEndpointExtensions
             if (request.Format is not ("Pdf" or "Step")) return Results.BadRequest(new { detail = "下载格式只能是 PDF 或正式 STEP。" });
             var available = await drawings.ListAsync(actor, role, true, projectId, cancellationToken);
             var chosen = selections.Length > 0
-                ? selections.Select(selection => available.FirstOrDefault(item => item.ReleasePackageId == selection.ReleasePackageId
+                ? selections.Select(selection => available.FirstOrDefault(item => item.MatchesDelivery(selection.ReleasePackageId, selection.DeliveryId)
                     && item.DocumentId == selection.DocumentId && item.VersionId == selection.VersionId)).ToArray()
-                : ids.Select(id => available.FirstOrDefault(item => item.VersionId == id)).ToArray();
+                : ids.Select(id => available.FirstOrDefault(item => item.VersionId == id && !item.MaterialCopyBomItemId.HasValue)).ToArray();
             if (chosen.Any(item => item is null)) return Results.BadRequest(new { detail = "所选发布包图纸已作废、已删除或无法访问，不能用于生产。" });
             var items = chosen.Select(item => item!).ToArray();
+            for (var i = 0; i < items.Length; i++)
+                ProductionDrawingService.RequireHistoryAcknowledgement(items[i], selections.Length > 0 && selections[i].HistoryConfirmed);
+            static string ArchivePackage(ProductionDrawingItem row) =>
+                (row.IsCurrent ? "" : "历史版-") + SafeArchiveSegment(row.ReleasePackageNumber);
             var documentIds = items.Select(item => item.DocumentId);
             if (request.Format == "Step")
                 documentIds = documentIds.Concat(items.SelectMany(item => item.ModelFiles.Select(model => model.DocumentId)));
@@ -1231,7 +1240,10 @@ public static class PdmEndpointExtensions
                         var quantities = packageItems.SelectMany(item => item.BomQuantities).DistinctBy(item => item.MaterialKey).ToArray();
                         if (bomItems.Length == 0)
                             throw new PdmRuleException("所选图纸缺少发布包冻结的BOM数据，无法下载对应BOM，请刷新后重试。");
-                        var packageNumber = SafeArchiveSegment(packageItems.First().ReleasePackageNumber);
+                        var firstDrawing = packageItems.First();
+                        var packageNumber = packageItems.Any(row => row.IsCurrent != firstDrawing.IsCurrent)
+                            ? "含历史版-" + SafeArchiveSegment(firstDrawing.ReleasePackageNumber)
+                            : ArchivePackage(firstDrawing);
                         var bomEntry = archive.CreateEntry($"{packageNumber}/{packageNumber}-BOM.xlsx", CompressionLevel.Fastest);
                         await using var bomTarget = bomEntry.Open();
                         var packageProject = await repository.FindProjectAsync(packageItems.First().ProjectId, cancellationToken) ?? project;
@@ -1253,14 +1265,15 @@ public static class PdmEndpointExtensions
                         {
                             var version = await drawings.EnsureProductionUseAllowedAsync(item.DocumentId, item.VersionId, cancellationToken);
                             var deliveryPackage = await repository.FindReleasePackageAsync(item.ReleasePackageId, cancellationToken);
-                            if (deliveryPackage is not null) version = PdfTitleBlockSnapshotBuilder.DeliveryVersion(deliveryPackage, version);
+                            if (deliveryPackage is null) throw new PdmConflictException("生产图纸的发布包已不存在，已停止下载。");
+                            version = ProductionDrawingService.DeliveryVersion(deliveryPackage, item, version);
                             var preview = version.Preview;
                             if (preview?.Format != DocumentPreviewFormat.Pdf)
                                 throw new PdmRuleException("所选图纸中有 PDF 待转换，不能用旧版替代。");
                             await workflow.AuditVersionReadAsync(item.DocumentId, item.VersionId, actor, role, "document.production.download", cancellationToken);
                             await storage.VerifyPreviewFileAsync(project, preview, cancellationToken);
-                            var entryName = archiveEntries.Add(item.ReleasePackageId, item.DocumentId, item.VersionId,
-                                $"{SafeArchiveSegment(item.ReleasePackageNumber)}/{SafeArchiveSegment(item.DrawingNumber)}", ".pdf");
+                            var entryName = archiveEntries.Add(item.ReleasePackageId, item.DeliveryId, item.VersionId,
+                                $"{ArchivePackage(item)}/{SafeArchiveSegment(item.DrawingNumber)}", ".pdf");
                             if (entryName is null) continue;
                             var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
                             await using var target = entry.Open();
@@ -1286,7 +1299,7 @@ public static class PdmEndpointExtensions
                             await workflow.AuditVersionReadAsync(model.DocumentId, model.VersionId!.Value, actor, role, "document.production.download", cancellationToken);
                             await storage.VerifyPreviewFileAsync(project, preview, cancellationToken);
                             var entryName = archiveEntries.Add(item.ReleasePackageId, model.DocumentId, model.VersionId.Value,
-                                $"{SafeArchiveSegment(item.ReleasePackageNumber)}/{SafeArchiveSegment(model.DrawingNumber)}", ".step");
+                                $"{ArchivePackage(item)}/{SafeArchiveSegment(model.DrawingNumber)}", ".step");
                             if (entryName is null) continue;
                             var entry = archive.CreateEntry(entryName, CompressionLevel.Fastest);
                             await using var target = entry.Open();
@@ -1296,6 +1309,7 @@ public static class PdmEndpointExtensions
                     }
                 }
                 await drawings.RequireDownloadAsync(projectId, actor, cancellationToken);
+                await drawings.RecheckDeliveryAsync(items, actor, role, projectId, cancellationToken);
                 // 打包期间可能有人作废图纸；交付前重新核对，避免发送已失效的整包。
                 foreach (var item in items)
                 {
@@ -1459,6 +1473,13 @@ public static class PdmEndpointExtensions
             return Results.Ok(summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical) ? BomSummaryProjection.Group(items) : items);
         });
 
+        api.MapPost("/projects/{projectId:guid}/boms/non-standard/copies", async (Guid projectId, CreateBomMaterialCopyRequest request,
+            HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.CopyNonStandardMaterialAsync(projectId, request, actor, role, ct));
+        });
+
         api.MapGet("/projects/{projectId:guid}/release-packages/formal-issues/{kind}", async (Guid projectId, BomKind kind, Guid? draftId, bool? longLead,
             HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
@@ -1490,6 +1511,18 @@ public static class PdmEndpointExtensions
             await repository.AppendAuditAsync(new(Guid.NewGuid(), DateTimeOffset.UtcNow, actor, "bom.entry-options.update",
                 "BomEntryOptions", companyId.ToString(), $"更新BOM属性候选项，配置版本 {saved.Revision}"), ct);
             return Results.Ok(saved);
+        });
+
+        api.MapGet("/projects/{projectId:guid}/bom-release-locks", async (Guid projectId, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            return await BomReviewAccess.ReadAsync(repository, projectId, actor, ct);
+        });
+
+        api.MapGet("/projects/{projectId:guid}/bom-classification-check", async (Guid projectId, Guid? rootDocumentId, HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.CheckMechanicalClassificationAsync(projectId, rootDocumentId, actor, role, ct));
         });
 
         api.MapGet("/projects/{projectId:guid}/bom-source-data", async (Guid projectId, Guid? rootDocumentId, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
@@ -1551,16 +1584,26 @@ public static class PdmEndpointExtensions
             });
         });
 
-        api.MapPost("/projects/{projectId:guid}/boms/{kind}/import", async (Guid projectId, string kind, bool? summary, IFormFile file, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        api.MapPost("/projects/{projectId:guid}/boms/{kind}/import", async (Guid projectId, string kind, bool? summary, bool? preview, bool? replace, string? version, IFormFile file, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             if (!Enum.TryParse<BomKind>(kind, true, out var bomKind) || bomKind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical)) return Results.BadRequest(new { message = "BOM类型必须是Standard、NonStandard或Electrical。" });
             var (actor, role) = CurrentUser(context.User);
             var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            access.Require(bomKind, "view");
             access.Require(bomKind, "import");
             if (!string.Equals(Path.GetExtension(file.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { message = "只支持标准XLSX格式的BOM文件。" });
             await using var input = file.OpenReadStream();
-            var items = BomWorkbook.Read(input);
-            var saved = await workflow.ReplaceBomAsync(projectId, bomKind, items, actor, role, cancellationToken);
+            var items = BomWorkbook.Read(input, out var columns);
+            var existing = await repository.GetBomItemsForUpdateAsync(projectId, bomKind, cancellationToken);
+            var plan = BomImportPlan.Create(projectId, bomKind, existing, items, columns, replace == true);
+            if (preview == true) return Results.Ok(new { plan.Version, plan.Rows, plan.HasConflicts });
+            if (version != plan.Version) throw new PdmConflictException("请先预览当前文件，确认变更后再导入。");
+            if (plan.HasConflicts) throw new PdmRuleException("有冲突项，请处理后再导入。");
+            if (plan.Rows.Any(row => row.Action == "删除")) access.Require(bomKind, "delete");
+            if (plan.Rows.Any(row => row.Action == "修改")) access.Require(bomKind, "update");
+            if (plan.Rows.Any(row => row.Action == "新增")) access.Require(bomKind, "create");
+            var saved = await workflow.ReplaceBomAsync(projectId, bomKind, plan.Items, actor, role, cancellationToken,
+                expectedFingerprint: plan.SourceVersion);
             if (summary == true) saved = await BomDrawingRevision.CurrentAsync(repository, saved, cancellationToken);
             return Results.Ok(summary == true ? BomSummaryProjection.Group(saved) : saved);
         }).DisableAntiforgery();
@@ -1673,7 +1716,7 @@ public static class PdmEndpointExtensions
         api.MapPost("/projects/{projectId:guid}/boms/items/{itemId:guid}/resolve", async (Guid projectId, Guid itemId, ResolveBomItemRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.ResolveBomItemAsync(projectId, itemId, new ResolveBomItemCommand(request.Action, request.TargetKind), actor, role, cancellationToken));
+            return Results.Ok(await workflow.ResolveBomItemAsync(projectId, itemId, new ResolveBomItemCommand(request.Action, request.TargetKind, request.Reason, request.ExpectedToken), actor, role, cancellationToken));
         });
 
         api.MapPatch("/projects/{projectId:guid}/boms/items/batch", async (Guid projectId, BatchUpdateBomItemsRequest request, HttpContext context, PdmWorkflowService workflow, MaterialService materials, CancellationToken cancellationToken) =>
@@ -2107,6 +2150,19 @@ public static class PdmEndpointExtensions
             });
         });
 
+        api.MapPost("/projects/{projectId:guid}/planned-outside-purchases", async (Guid projectId, OutsidePurchaseInput request,
+            HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.SaveOutsidePurchaseAsync(projectId, null, request, actor, role, ct));
+        });
+        api.MapPut("/projects/{projectId:guid}/planned-outside-purchases/{packageId:guid}", async (Guid projectId, Guid packageId,
+            OutsidePurchaseInput request, HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.SaveOutsidePurchaseAsync(projectId, packageId, request, actor, role, ct));
+        });
+
         api.MapPost("/release-packages", async (CreateReleasePackageRequest request, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -2165,11 +2221,19 @@ public static class PdmEndpointExtensions
             return Results.Ok(await workflow.RetryLongLeadU9Async(releasePackageId, actor, role, cancellationToken));
         });
 
-        api.MapGet("/projects/{projectId:guid}/u9-sync-blockers", async (Guid projectId, HttpContext context, IPdmRepository repository, ProjectBomU9SyncService service, CancellationToken cancellationToken) =>
+        api.MapGet("/projects/{projectId:guid}/u9-sync-blockers", async (Guid projectId, Guid? releasePackageId, HttpContext context, IPdmRepository repository, ProjectBomU9SyncService service, CancellationToken cancellationToken) =>
         {
-            var (actor, role) = CurrentUser(context.User);
-            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
-            return Results.Ok(await service.ListU9SyncBlockersAsync(projectId, cancellationToken));
+            var (actor, _) = CurrentUser(context.User);
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            if (!access.CanView(BomKind.Standard) && !access.CanView(BomKind.Electrical)) return Results.Forbid();
+            return Results.Ok(await service.ListU9SyncBlockersAsync(projectId, cancellationToken, releasePackageId, access.CanView, access.CanReadRelease));
+        });
+        api.MapGet("/projects/{projectId:guid}/u9-sync-history", async (Guid projectId, HttpContext context, IPdmRepository repository, ProjectBomU9SyncService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
+            if (!access.CanView(BomKind.Standard) && !access.CanView(BomKind.Electrical)) return Results.Forbid();
+            return Results.Ok(await service.ReadHistoryAsync(projectId, access.CanView, cancellationToken));
         });
 
         api.MapPost("/release-packages/{releasePackageId:guid}/preview/retry", async (Guid releasePackageId, HttpContext context, PdmWorkflowService workflow, ReleasePreviewCoordinator coordinator, ReleasePublishingCoordinator publishingCoordinator, CancellationToken cancellationToken) =>
@@ -2430,7 +2494,9 @@ public static class PdmEndpointExtensions
                         task.Stage, task.PackageState, task.CreatedAt, canDecide)
                     {
                         Submitter = task.SubmittedBy,
-                        AssignedKind = canDecide && (!regular || !WorkflowApprovalPolicy.Allows(grant!.Permissions, PermissionCodes.ReleaseNodeApprove))
+                        AssignedKind = canDecide && (!regular || !WorkflowApprovalPolicy.Allows(grant!.Permissions, PermissionCodes.ReleaseNodeApprove)
+                            || task.Scope == ReleaseScope.PlannedOutsidePurchase && (!grant.Allows("bom.mechanical.row.view")
+                                || !grant.Allows("bom.electrical.row.view")))
                             ? "release" : null
                     });
                 }

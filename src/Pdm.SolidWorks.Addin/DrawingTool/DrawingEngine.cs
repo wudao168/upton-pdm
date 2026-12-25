@@ -98,12 +98,19 @@ internal sealed partial class DrawingEngine
         var path = model?.GetPathName();
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
             throw new DrawingToolException("请先打开已保存的零件、装配体或工程图。");
-        if (DrawingToolProtocol.IsDrawing(path)) return new DrawingToolModel { Path = path };
+        if (DrawingToolProtocol.IsDrawing(path))
+            return new DrawingToolModel
+            {
+                Path = path,
+                ReferencedClassifications = model is IDrawingDoc drawing
+                    ? ReadDrawingClassifications(drawing) : Array.Empty<DrawingPartClassification>()
+            };
         if (!DrawingToolProtocol.IsPart(path) && !DrawingToolProtocol.IsAssembly(path))
             throw new DrawingToolException("请切换到 SOLIDWORKS 零件、装配体或工程图。");
         var active = model.ConfigurationManager.ActiveConfiguration;
         var result = new DrawingToolModel { Path = path, Configuration = active?.Name };
         (result.Configuration,result.Classification)=DrawingChoice(model,active?.Name);
+        result.ClassificationRead = result.Classification != DrawingPartClassification.Unreadable;
         if (DrawingToolProtocol.IsAssembly(path))
         {
             var chain = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { OccurrenceKey(path, active?.Name) };
@@ -125,10 +132,17 @@ internal sealed partial class DrawingEngine
             var path = native?.GetPathName();
             if (string.IsNullOrWhiteSpace(path)) path = component.GetPathName();
             var config = component.ReferencedConfiguration;
-            if (component.IsVirtual || string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path) || native == null && !File.Exists(path))
+            var isVirtual = component.IsVirtual;
+            if (isVirtual || string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path) || native == null && !File.Exists(path))
             {
-                children.Add(new DrawingToolModel { Path = string.IsNullOrWhiteSpace(path) ? component.Name2 : path, Configuration = config,
-                    Warning = "引用文件未找到或属于虚拟零件，已跳过。" });
+                children.Add(new DrawingToolModel
+                {
+                    Path = string.IsNullOrWhiteSpace(path) ? component.Name2 : path, Configuration = config,
+                    Classification = isVirtual ? DrawingPartClassification.Virtual : DrawingPartClassification.Unclassified,
+                    ClassificationRead = isVirtual,
+                    NativeFileType = native is IPartDoc ? DrawingFileType.Part : native is IAssemblyDoc ? DrawingFileType.Assembly : null,
+                    Warning = "引用文件未找到或属于虚拟零件，已跳过。"
+                });
                 continue;
             }
             if (!DrawingToolProtocol.IsAssembly(path) && !DrawingToolProtocol.IsPart(path)) continue;
@@ -143,6 +157,7 @@ internal sealed partial class DrawingEngine
                     if(!classifications.TryGetValue(key,out var kind))
                         classifications.Add(key,kind=DrawingSourcePolicy.Read(native,config));
                     item.Classification=kind;
+                    item.ClassificationRead = kind != DrawingPartClassification.Unreadable;
                 }
                 if (DrawingToolProtocol.IsAssembly(path))
                 {
@@ -154,6 +169,24 @@ internal sealed partial class DrawingEngine
             finally { chain.Remove(key); }
         }
         return children.ToArray();
+    }
+
+    private static DrawingPartClassification[] ReadDrawingClassifications(IDrawingDoc drawing)
+    {
+        try
+        {
+            return Views(drawing).Select(view => (Model: view.ReferencedDocument as IModelDoc2, Configuration: view.ReferencedConfiguration))
+                .Where(reference => reference.Model is IPartDoc or IAssemblyDoc && !string.IsNullOrWhiteSpace(reference.Configuration))
+                .Distinct()
+                .Select(reference => DrawingSourcePolicy.Read(reference.Model, reference.Configuration))
+                .Where(category => category != DrawingPartClassification.Unreadable)
+                .Distinct().ToArray();
+        }
+        catch (COMException error) when (!DrawingAnnotationRules.IsDraftDisconnect(error.ErrorCode))
+        {
+            PluginDiagnosticLog.Record("选择图档分类", error.ToString());
+            return Array.Empty<DrawingPartClassification>();
+        }
     }
 
     private static (string Configuration,DrawingPartClassification Classification) DrawingChoice(IModelDoc2 model,string cfg)

@@ -9,6 +9,7 @@ import MaterialRelationEditor from './MaterialRelationEditor.vue'
 import MaterialRelationDetails from './MaterialRelationDetails.vue'
 import StandardCategoryFilter from './StandardCategoryFilter.vue'
 import { matchesStandardCategory, isUncategorized } from '../standardLibraryCategories'
+import { hasStandardCategorySelection, useRememberedStandardCategory } from '../standardCategoryPreference'
 import { relationMains } from '../materialRelationMains'
 import { copyText } from '../copyText'
 import { userErrorMessage } from '../userErrorMessage'
@@ -25,7 +26,7 @@ const emit = defineEmits<{ refresh: [] }>()
 
 const query = ref('')
 const categories = ref<StandardLibraryCategory[]>([])
-const categoryFilter = ref('')
+const categoryFilter = useRememberedStandardCategory('material-relations')
 const expandedIds = ref<string[]>([])
 const brandFilter = ref('')
 const editorOpen = ref(false)
@@ -33,6 +34,7 @@ const selectedRelation = ref<MaterialRelationTemplate | null>(null)
 const directoryMaterials = ref<PdmMaterial[]>([])
 const directoryLoading = ref(false)
 const pendingRelationId = ref('')
+let catalogLoadSequence = 0
 
 const materialById = computed(() => new Map(directoryMaterials.value.map(item => [item.id, item])))
 const brandOptions = computed(() => [...new Set(props.relations.flatMap(item => displayMains(item).map(main => main.brand?.trim())).filter((value): value is string => Boolean(value)))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
@@ -56,17 +58,22 @@ const filteredRelations = computed(() => {
 watch(() => props.relations.map(item => `${item.id}:${item.updatedAt}`).join('|'), () => { void loadDirectoryMaterials() }, { immediate: true })
 
 async function loadDirectoryMaterials() {
+  const request = ++catalogLoadSequence
+  const token = props.token
+  const isCurrent = () => request === catalogLoadSequence && token === props.token
   const relations = [...props.relations]
   directoryLoading.value = true
   try {
-    const [catalog, batches] = await Promise.all([listMaterialRelationCategories(props.token), Promise.all(relations.filter(item => !item.mainMaterials?.length && !item.draftRevision?.mainMaterials?.length && !item.publishedRevision?.mainMaterials?.length).map(item => listMaterials(props.token, item.mainMaterialCode, true, 20)))])
+    const [catalog, batches] = await Promise.all([listMaterialRelationCategories(token), Promise.all(relations.filter(item => !item.mainMaterials?.length && !item.draftRevision?.mainMaterials?.length && !item.publishedRevision?.mainMaterials?.length).map(item => listMaterials(token, item.mainMaterialCode, true, 20)))])
+    if (!isCurrent()) return
     categories.value = catalog
+    if (!hasStandardCategorySelection(categoryFilter.value, catalog, false, true)) categoryFilter.value = ''
     directoryMaterials.value = [...new Map(batches.flat().filter(item => relations.some(relation => relation.mainMaterialId === item.id)).map(item => [item.id, item])).values()]
     if (brandFilter.value && !brandOptions.value.includes(brandFilter.value)) brandFilter.value = ''
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '关联配置料品信息加载失败')
+    if (isCurrent()) ElMessage.error(error instanceof Error ? error.message : '关联配置料品信息加载失败')
   } finally {
-    directoryLoading.value = false
+    if (isCurrent()) directoryLoading.value = false
   }
 }
 

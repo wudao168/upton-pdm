@@ -29,7 +29,17 @@ const activeTab = ref('standard-release')
 const isExpense = (flow: ApprovalWorkflowTemplate) => flow.code.startsWith('expense-')
 const isTwoStepElectrical = (flow: ApprovalWorkflowTemplate) => flow.code === 'electrical-drawing-release'
   || flow.code === 'electrical-release' && flow.steps.length === 2
-const isRelease = (flow: ApprovalWorkflowTemplate) => ['standard-release', 'nonstandard-release', 'electrical-release', 'electrical-drawing-release'].includes(flow.code)
+const releaseSubjects: Record<string, string> = {
+  'standard-release': '标准件BOM', 'nonstandard-release': '非标件BOM与图纸', 'electrical-release': '电气件BOM',
+  'electrical-drawing-release': '电气图纸', 'planned-outside-purchase': '计划外购买',
+}
+const workflowKeys = {
+  'standard-release': 'standard', 'nonstandard-release': 'nonStandard', 'electrical-release': 'electrical',
+  'electrical-drawing-release': 'electricalDrawing', 'planned-outside-purchase': 'plannedOutsidePurchase',
+  'validation-plan': 'validationPlan', 'material-code-application': 'materialCodeApplication', 'expense-approval': 'expense',
+} as const
+const isRelease = (flow: ApprovalWorkflowTemplate) => !!releaseSubjects[flow.code]
+const hasLegacyEmergency = (flow: ApprovalWorkflowTemplate) => flow.emergencyRoleCodes == null && isRelease(flow) && flow.code !== 'electrical-drawing-release'
 const selectedNodes = reactive<Record<string, string>>({})
 
 function selectedNode(flow: ApprovalWorkflowTemplate) {
@@ -75,7 +85,7 @@ const roleOptions = computed(() => props.roles?.length ? props.roles : [
 ])
 const roleName = (code: string) => roleOptions.value.find(role => role.role === code)?.name ?? code
 function emergencyValue(flow: ApprovalWorkflowTemplate) {
-  return flow.emergencyRoleCodes == null ? ['standard-release', 'nonstandard-release', 'electrical-release'].includes(flow.code) ? '__legacy__' : '' : flow.emergencyRoleCodes[0] || ''
+  return hasLegacyEmergency(flow) ? '__legacy__' : flow.emergencyRoleCodes?.[0] || ''
 }
 function changeEmergency(flow: ApprovalWorkflowTemplate, value: string) { flow.emergencyRoleCodes = value === '__legacy__' ? null : value ? [value] : [] }
 function fallback(): ReleaseApprovalSettings {
@@ -104,7 +114,7 @@ const saving = ref(false)
 const validationError = ref('')
 const activeUsers = computed(() => (props.directory?.users ?? []).filter(user => user.isActive))
 const activeUnits = computed(() => (props.directory?.units ?? []).filter(unit => unit.isActive))
-const flows = computed(() => [draft.standard!, draft.nonStandard!, draft.electrical, draft.electricalDrawing!, draft.validationPlan!, draft.materialCodeApplication!, draft.expense!])
+const flows = computed(() => Object.values(workflowKeys).map(key => draft[key]!))
 const nodeDefaults: ApprovalWorkflowStepTemplate[] = [
   { stage: 'MainDesigner', name: '主设计审核', assigneeSource: 'ProjectDesignLead' },
   { stage: 'MechanicalSupervisor', name: '机械主管批准', assigneeSource: 'PrimaryUnitManager' },
@@ -201,12 +211,14 @@ function cloneStep(step: ApprovalWorkflowStepTemplate): ApprovalWorkflowStepTemp
 function cloneSettings(settings: ReleaseApprovalSettings): ReleaseApprovalSettings {
   const standard = settings.standard ?? { ...settings.mechanical, code: 'standard-release', name: '标准件BOM审批' }
   const nonStandard = settings.nonStandard ?? { ...settings.mechanical, code: 'nonstandard-release', name: '非标件BOM与图纸审批' }
+  const plannedOutside = settings.plannedOutsidePurchase ?? { ...standard, code: 'planned-outside-purchase', name: '计划外购买审批', version: 1 }
   const expense = unifiedExpense(settings)
   const electricalDrawing = settings.electricalDrawing ?? { ...fallback().electrical, code: 'electrical-drawing-release', name: '电气图纸发布审批' }
   const result: ReleaseApprovalSettings = {
     mechanical: { ...settings.mechanical, steps: settings.mechanical.steps.map(cloneStep) },
     standard: { ...standard, steps: standard.steps.map(cloneStep) },
     nonStandard: { ...nonStandard, steps: nonStandard.steps.map(cloneStep) },
+    plannedOutsidePurchase: { ...plannedOutside, steps: plannedOutside.steps.map(cloneStep) },
     electrical: { ...settings.electrical, steps: settings.electrical.steps.map(cloneStep) },
     electricalDrawing: { ...electricalDrawing, steps: electricalDrawing.steps.map(cloneStep) },
     validationPlan: { ...(settings.validationPlan ?? fallback().validationPlan!), steps: (settings.validationPlan ?? fallback().validationPlan!).steps.map(cloneStep) },
@@ -214,7 +226,7 @@ function cloneSettings(settings: ReleaseApprovalSettings): ReleaseApprovalSettin
     expense: { ...expense, steps: expense.steps.map(cloneStep) },
     emergencySubstituteRoleCode: settings.emergencySubstituteRoleCode,
   }
-  for (const key of ['standard','nonStandard','electrical','electricalDrawing','validationPlan','materialCodeApplication','expense'] as const) result[key] = normalizeGraph(result[key]!)
+  for (const key of Object.values(workflowKeys)) result[key] = normalizeGraph(result[key]!)
   return result
 }
 function copyFrom(settings?: ReleaseApprovalSettings) {
@@ -309,7 +321,7 @@ async function save(code: string) {
   }
   saving.value = true
   try {
-    const workflowKey = ({ 'standard-release': 'standard', 'nonstandard-release': 'nonStandard', 'electrical-release': 'electrical', 'electrical-drawing-release': 'electricalDrawing', 'validation-plan': 'validationPlan', 'material-code-application': 'materialCodeApplication', 'expense-approval': 'expense' } as Record<string, 'standard' | 'nonStandard' | 'electrical' | 'electricalDrawing' | 'validationPlan' | 'materialCodeApplication' | 'expense'>)[code]
+    const workflowKey = workflowKeys[code as keyof typeof workflowKeys]
     const settings = { ...props.settings }
     if (workflowKey) {
       settings.approvalWorkflows = { ...(props.settings.approvalWorkflows ?? fallback()), [workflowKey]: cloneSettings(draft)[workflowKey] }
@@ -382,8 +394,9 @@ function reasonCategoryLabel(category: string) {
           <div><h2>{{ flow.name }}</h2><p>当前模板 v{{ flow.version }}</p></div>
           <button v-if="token && companyId" type="button" class="pdm-secondary-action completion-copy-action" :aria-pressed="selectedNode(flow)==='notification'" @click="selectedNodes[flow.code]='notification'">完成时抄送</button>
           <button type="button" class="pdm-primary-action" :disabled="pending || saving" @click="save(flow.code)">保存审批设置</button>
-          <span>{{ isExpense(flow) ? '现场采购 / 维修补订' : flow.code === 'standard-release' ? '标准件BOM' : flow.code === 'nonstandard-release' ? '非标件BOM与图纸' : flow.code === 'electrical-release' ? '电气件BOM' : flow.code === 'electrical-drawing-release' ? '电气图纸' : flow.code === 'material-code-application' ? '物料料号申请' : '项目验证计划' }}</span>
+          <span>{{ isExpense(flow) ? '现场采购 / 维修补订' : releaseSubjects[flow.code] || (flow.code === 'material-code-application' ? '物料料号申请' : '项目验证计划') }}</span>
         </div>
+        <p v-if="flow.code === 'planned-outside-purchase'" class="workflow-material-note">所有计划外购买共用此流程。首次沿用标准件BOM审批设置，后续可单独调整。</p>
         <p v-if="flow.code === 'material-code-application'" class="workflow-material-note">用于标准件和电气件BOM物料申请，末节点通过后才生成料号并进入同步；角色节点由该节点任一指定角色的人员处理。</p>
         <div class="designer-body">
         <ApprovalFlowCanvas :flow="flow" :selected="selectedNode(flow)" :descriptions="flow.steps.map(describeStep)" :role-name="roleName"
@@ -508,7 +521,7 @@ function reasonCategoryLabel(category: string) {
         <p v-if="usesPeerReview(flow)" class="workflow-emergency">主管审核和终审仅在“我的待办”办理，只能通过或退回，不能转交或紧急代批。</p>
         <div v-else-if="!isExpense(flow)" class="workflow-emergency">
           <label>紧急代批角色<select :value="emergencyValue(flow)" :aria-label="`${flow.name}紧急代批角色`" :disabled="pending || saving" @change="changeEmergency(flow, ($event.target as HTMLSelectElement).value)">
-            <option value="">未启用</option><option v-if="flow.emergencyRoleCodes == null && ['standard-release','nonstandard-release','electrical-release'].includes(flow.code)" value="__legacy__">默认（事业部经理）</option>
+            <option value="">未启用</option><option v-if="hasLegacyEmergency(flow)" value="__legacy__">默认（事业部经理）</option>
             <option v-for="role in roleOptions" :key="role.role" :value="role.role">{{ role.name }}</option>
           </select></label><small>只处理当前节点，必须填写原因。</small>
         </div>

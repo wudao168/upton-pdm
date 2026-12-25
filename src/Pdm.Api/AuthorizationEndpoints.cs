@@ -234,7 +234,10 @@ public static class AuthorizationEndpoints
                     throw new PdmRuleException($"角色「{template.Name}」只可配置按自动关系匹配的立项预算权限。");
                 if (!applicationBudget && grant.Scopes.Contains(AuthorizationActions.CompanyDivisionManager))
                     throw new PdmRuleException($"角色「{template.Name}」的「{permission.Name}」不支持当前公司的事业部负责人关系。");
+                // A company-level grant can target a single company. ValidateFixedCompanyScopes
+                // still restricts edits to the active company and prevents implicit widening.
                 if (permission.Scope != "project" && grant.Scopes.Any(scope => scope != "company"
+                    && !(permission.Scope == "company" && AuthorizationActions.TryGetCompanyScope(scope, out _))
                     && !(applicationBudget && scope == AuthorizationActions.CompanyDivisionManager)))
                     throw new PdmRuleException($"角色「{template.Name}」的「{permission.Name}」是公司级操作，请选择公司范围。");
                 if (grant.Scopes.Contains(AuthorizationRoleProjectScope.AssignedProjects) && grant.Scopes.Count != 1)

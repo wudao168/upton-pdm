@@ -2,7 +2,7 @@
 import StandardLibrarySpreadsheetDialog from './StandardLibrarySpreadsheetDialog.vue'
 import SearchField from './SearchField.vue'
 import { ElMessage } from '../statusMessage'
-import { Box, Folder } from '@lucide/vue'
+import { Box, Files } from '@lucide/vue'
 import StandardCategoryManager from './StandardCategoryManager.vue'
 import { ElMessageBox } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -40,10 +40,11 @@ import {
 import type { EngineeringKit, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, PdmMaterial, SaveMaterialInput, StandardLibraryCategory, StandardLibraryMaterial, StandardLibraryImportResult } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
 import { standardCategoryRevision } from '../standardLibraryCategories'
+import { useRememberedStandardCategory } from '../standardCategoryPreference'
 import { u9UnitOptions } from '../u9Units'
 import MaterialImageAdd from './MaterialImageAdd.vue'
 import { materialImageAccept, materialImageLimit } from '../materialImages'
-import { formatMaterialReferencePrice } from '../materialPrice'
+import { formatPurchaseCost, purchaseCostHint } from '../materialPrice'
 import MaterialAttachmentPreview from './MaterialAttachmentPreview.vue'
 import { materialAttachmentPreviewKind, materialAttachmentPreviewTableHeight, materialAttachmentPreviewWidth } from '../materialAttachmentPreview'
 import { useUserDisplayName } from '../userDisplay'
@@ -60,6 +61,7 @@ const categories = ref<StandardLibraryCategory[]>([])
 const navigationCategories = computed(() => categories.value.filter(category => !category.isHidden && !category.isHiddenInNavigation))
 const materialCategories = ref<MaterialCategory[]>([])
 const rows = ref<StandardLibraryMaterial[]>([])
+const canViewPurchaseCost = ref(false)
 const drawingMaterial = ref<{ id: string; code: string; kind: 'Drawing2D' | 'Model3D' } | null>(null)
 const assetKit = ref<EngineeringKit | null>(null)
 const detailKit = ref<EngineeringKit | null>(null)
@@ -70,7 +72,7 @@ const movingCategory = ref(false)
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(50)
-const selectedCategoryId = ref('')
+const selectedCategoryId = useRememberedStandardCategory('standard-library')
 const query = ref('')
 const brand = ref('')
 const recommendedOnly = ref(false)
@@ -88,8 +90,6 @@ const batchSaving = ref(false)
 const batchRecommendation = ref<'Keep' | 'Recommended' | 'NotRecommended'>('Keep')
 const batchSelectionAdviceEnabled = ref(false)
 const batchSelectionAdvice = ref('')
-const batchReferencePriceEnabled = ref(false)
-const batchReferencePrice = ref<number | null>(null)
 const batchImages = ref<Array<{ file: File; url: string }>>([])
 const batchImagesEnabled = ref(false)
 const batchCoverFile = ref<File | null>(null)
@@ -240,7 +240,7 @@ const removeDisabledReason = computed(() => !props.canManage ? '需要标准物�
   : selectedRows.value.some(row => row.kit) ? '套件由发布自动收录，请通过维护停用或调整分类'
   : selectedRows.value.some(row => !row.categories.length) ? '物料分类信息已变化，请刷新后重试' : '')
 const batchCanUploadImages = computed(() => props.canEdit && selectedRows.value.every(row => !row.material.isArchived))
-const batchHasChanges = computed(() => (props.canManage && batchRecommendation.value !== 'Keep') || (props.canEdit && (batchSelectionAdviceEnabled.value || batchReferencePriceEnabled.value)) || (batchCanUploadImages.value && batchImagesEnabled.value))
+const batchHasChanges = computed(() => (props.canManage && batchRecommendation.value !== 'Keep') || (props.canEdit && batchSelectionAdviceEnabled.value) || (batchCanUploadImages.value && batchImagesEnabled.value))
 
 async function load(refreshCategories = true) {
   if (disposed) return
@@ -263,6 +263,7 @@ async function load(refreshCategories = true) {
     if (!isCurrentListLoad(sequence, token)) return
     clearCoverUrls()
     rows.value = result.items
+    canViewPurchaseCost.value = result.canViewPurchaseCost === true
     total.value = result.total
     void loadCoverUrls(result.items, sequence, token)
   } catch (error) {
@@ -402,8 +403,6 @@ function openSelectedMaintenance() {
   batchRecommendation.value = 'Keep'
   batchSelectionAdviceEnabled.value = false
   batchSelectionAdvice.value = ''
-  batchReferencePriceEnabled.value = false
-  batchReferencePrice.value = null
   clearBatchImages()
   batchError.value = ''; batchProgress.value = ''
   batchEditorOpen.value = true
@@ -500,10 +499,9 @@ async function saveBatchMaintenance() {
         if (current.isRecommended !== isRecommended) current = await setStandardLibraryRecommendation(current.id, isRecommended, current.rowVersion, props.token)
         row.material = current
       }
-      if (props.canEdit && (batchSelectionAdviceEnabled.value || batchReferencePriceEnabled.value)) {
+      if (props.canEdit && batchSelectionAdviceEnabled.value) {
         const input = materialInput(current)
-        if (batchSelectionAdviceEnabled.value) input.selectionAdvice = batchSelectionAdvice.value
-        if (batchReferencePriceEnabled.value) input.referencePrice = batchReferencePrice.value
+        input.selectionAdvice = batchSelectionAdvice.value
         const result = current.approvalStatus === 'Approved'
           ? await changeApprovedMaterial(current.id, input, props.token)
           : { material: await updateMaterial(current.id, input, props.token), task: null }
@@ -702,7 +700,8 @@ onBeforeUnmount(() => {
 <template>
   <section class="standard-library" aria-label="标准库">
     <div class="standard-library__body pdm-project-list-layout">
-      <StandardCategoryFilter :categories="navigationCategories" :model-value="selectedCategoryId" include-inactive @update:model-value="selectCategory(navigationCategories.find(category => category.id === $event))"><template v-if="canManage" #actions><el-button size="small" type="primary" @click="categoryManagerOpen = true">分类维护</el-button></template></StandardCategoryFilter>
+      <StandardCategoryFilter :categories="navigationCategories" :model-value="selectedCategoryId" include-inactive
+        @update:model-value="selectCategory(navigationCategories.find(category => category.id === $event))"><template v-if="canManage" #actions><el-button size="small" type="primary" @click="categoryManagerOpen = true">分类维护</el-button></template></StandardCategoryFilter>
       <main class="standard-library__content pdm-panel pdm-project-table-panel">
         <div class="standard-library__toolbar pdm-toolbar">
           <el-button :loading="loading" @click="load(true)">刷新</el-button>
@@ -722,10 +721,13 @@ onBeforeUnmount(() => {
           <el-table-column label="品牌" min-width="78" show-overflow-tooltip><template #default="{ row }">{{ row.material.brand || '—' }}</template></el-table-column>
           <el-table-column label="备注" min-width="100" show-overflow-tooltip><template #default="{ row }">{{ row.libraryRemark || row.material.remark || '—' }}</template></el-table-column>
           <el-table-column label="选型建议" min-width="115" show-overflow-tooltip><template #default="{ row }">{{ row.material.selectionAdvice || '—' }}</template></el-table-column>
-          <el-table-column label="参考价格" min-width="88" show-overflow-tooltip><template #default="{ row }">{{ formatMaterialReferencePrice(row.material.referencePrice) }}</template></el-table-column>
+          <el-table-column v-if="canViewPurchaseCost" label="未税成本" min-width="110"><template #default="{ row }">
+            <span :title="purchaseCostHint(row.purchaseCost)">{{ formatPurchaseCost(row.purchaseCost) }}</span>
+            <small v-if="row.purchaseCost && row.purchaseCost.status !== '已同步'" class="standard-library__cost-status" :title="purchaseCostHint(row.purchaseCost)">{{ row.purchaseCost.status }}</small>
+          </template></el-table-column>
           <el-table-column label="2D图纸" width="92"><template #default="{ row }"><el-button v-if="!row.kit && (canManage || row.material.drawing2DAttachmentCount)" link type="primary" :aria-label="`${row.material.materialCode} · 2D图纸版本`" @click="drawingMaterial = { id: row.material.id, code: row.material.materialCode, kind: 'Drawing2D' }">{{ row.material.enabledDrawing2DVersion ? fileVersion(row.material.enabledDrawing2DVersion) : row.material.drawing2DAttachmentCount ? '未启用' : '维护' }}</el-button><span v-else>—</span></template></el-table-column>
           <el-table-column label="3D" width="82"><template #default="{ row }"><el-button v-if="row.kit && row.material.model3DAttachmentCount > 0" link type="primary" :aria-label="`${row.material.materialCode} · ${row.material.model3DAttachmentCount} 个3D文件`" @click="openAttachments(row, 'Model3D')"><Box :size="16" aria-hidden="true" /></el-button><el-button v-else-if="!row.kit && (canManage || row.material.model3DAttachmentCount)" link type="primary" :aria-label="`${row.material.materialCode} · 3D模型版本`" @click="drawingMaterial = { id: row.material.id, code: row.material.materialCode, kind: 'Model3D' }">{{ row.material.enabledModel3DVersion ? fileVersion(row.material.enabledModel3DVersion) : row.material.model3DAttachmentCount ? '未启用' : '维护' }}</el-button><span v-else>—</span></template></el-table-column>
-          <el-table-column label="资料" width="48"><template #default="{ row }"><el-button v-if="row.material.documentAttachmentCount > 0" link type="primary" :aria-label="`${row.material.materialCode} · ${row.material.documentAttachmentCount} 份资料`" :title="`${row.material.documentAttachmentCount} 份资料，点击查看`" @click="openAttachments(row, 'Document')"><Folder :size="16" aria-hidden="true" /></el-button></template></el-table-column>
+          <el-table-column label="资料" width="48"><template #default="{ row }"><el-button v-if="row.material.documentAttachmentCount > 0" link type="primary" :aria-label="`${row.material.materialCode} · ${row.material.documentAttachmentCount} 份资料`" :title="`${row.material.documentAttachmentCount} 份资料，点击查看`" @click="openAttachments(row, 'Document')"><Files :size="16" aria-hidden="true" /></el-button></template></el-table-column>
           <el-table-column label="引用" width="54"><template #default="{ row }">{{ row.material.referenceCount }}</template></el-table-column>
           <el-table-column label="U9同步" width="78"><template #default="{ row }"><span v-if="row.kit">—</span><span v-else-if="row.material.syncStatus === 'Succeeded'" class="material-sync-consistent">已一致</span><el-tag v-else :type="row.material.syncStatus === 'NeedsReview' ? 'danger' : 'warning'">{{ row.material.syncStatus === 'NeedsReview' ? '待复核' : '待同步' }}</el-tag></template></el-table-column>
         </el-table>
@@ -751,7 +753,7 @@ onBeforeUnmount(() => {
       <template #footer><el-button :disabled="importing" @click="importDialogOpen = false">关闭</el-button><el-button type="primary" :disabled="!canManage || !importCodes.length" :loading="importing" @click="importMaterials">从ERP导入</el-button></template>
     </el-dialog>
 
-    <EngineeringKitAssets v-if="assetKit" :kit="assetKit" :token="token" :can-edit="canEdit || canManage" :can-manage="canManage" @close="assetKit = null" @changed="load(false)" @details="detailKit = assetKit" @category="openKitCategory(assetKit)" @activity-changed="applyKitActivity" />
+    <EngineeringKitAssets v-if="assetKit" hide-reference-price :kit="assetKit" :token="token" :can-edit="canEdit || canManage" :can-manage="canManage" @close="assetKit = null" @changed="load(false)" @details="detailKit = assetKit" @category="openKitCategory(assetKit)" @activity-changed="applyKitActivity" />
     <EngineeringKitDetails :kit="detailKit" @close="detailKit = null" />
     <el-dialog :model-value="Boolean(detailRelation)" title="已生效关联配置" width="min(1180px, calc(100vw - 32px))" destroy-on-close @close="detailRelation = null"><MaterialRelationDetails v-if="detailRelation" :relation="detailRelation" /></el-dialog>
     <StandardMaterialDrawings v-if="drawingMaterial" :key="`${drawingMaterial.id}:${drawingMaterial.kind}`" :material-id="drawingMaterial.id" :material-code="drawingMaterial.code" :kind="drawingMaterial.kind" :token="token" :can-manage="canManage" @close="drawingMaterial = null" @changed="load(false)" />
@@ -822,7 +824,6 @@ onBeforeUnmount(() => {
       </template>
       <template #fields>
         <el-form-item v-for="field in batchReadonlyFields" :key="field.key" :label="field.label"><el-input :model-value="batchValue(field.key)" :title="batchValue(field.key)" disabled /></el-form-item>
-        <el-form-item label="参考价格"><template #label><el-checkbox v-model="batchReferencePriceEnabled" :disabled="!canEdit">修改参考价格</el-checkbox></template><el-input-number v-if="batchReferencePriceEnabled && canEdit" v-model="batchReferencePrice" :min="0" :precision="2" :step="10" controls-position="right" placeholder="留空表示清除" /><el-input v-else :model-value="batchValue('referencePrice')" disabled /></el-form-item>
         <el-form-item label="推荐属性"><el-select v-if="canManage" v-model="batchRecommendation" :disabled="batchSaving"><el-option label="保持不变" value="Keep" /><el-option label="设为推荐" value="Recommended" /><el-option label="取消推荐" value="NotRecommended" /></el-select><el-input v-else :model-value="batchValue('isRecommended')" disabled /></el-form-item>
         <el-form-item label="料品采购链接"><el-input :model-value="batchValue('purchaseLink')" disabled /></el-form-item>
         <el-form-item class="material-editor-grid__wide" label="备注"><el-input :model-value="batchValue('remark')" disabled /></el-form-item>
@@ -844,7 +845,7 @@ onBeforeUnmount(() => {
       <MaterialAttachmentPreview v-if="attachmentPreview" :key="attachmentPreview.id" :material-id="attachmentMaterialId" :file="attachmentPreview" :token="token" @close="attachmentPreview = null" @download="downloadAttachment(attachmentPreview)" />
     </el-dialog>
 
-    <MaterialEditorDialog :token="token" v-model="editorOpen" :editing-id="editingMaterial?.id" :form="editorForm" :categories="creatableMaterialCategories" material-code-placeholder="" :attachments="editorAttachments" :saving="saving || materialActivityPending || changingEditorCover" :uploading-kind="uploadingKind" :upload-progress="uploadProgress" :cover-url="editorCoverUrl" :cover-attachment-id="editingMaterial?.coverImageAttachmentId" :changing-cover="changingEditorCover" :u9-fields-locked="Boolean(editingMaterial && ['Pending', 'NeedsReview'].includes(editingMaterial.syncStatus))" :can-edit="canEdit && !editingMaterial?.isArchived && !materialActivityPending" @category-change="applyMaterialCategory" @attachment-files="handleEditorFiles" :can-delete-attachments="canEdit && !editingMaterial?.isArchived" :can-manage-drawings="canManage && !editingMaterial?.isArchived && !materialActivityPending" @attachments-changed="editorAttachments = $event; load(false)" @attachment-deleted="editorAttachmentDeleted" @download-attachment="attachment => downloadAttachment(attachment, editingMaterial?.id)" @clear-cover="changeEditorCover(null)" @set-cover="changeEditorCover" @save="saveEditor">
+    <MaterialEditorDialog :token="token" v-model="editorOpen" hide-reference-price :purchase-cost="canViewPurchaseCost ? rows.find(row => row.material.id === editingMaterial?.id)?.purchaseCost : null" :editing-id="editingMaterial?.id" :form="editorForm" :categories="creatableMaterialCategories" material-code-placeholder="" :attachments="editorAttachments" :saving="saving || materialActivityPending || changingEditorCover" :uploading-kind="uploadingKind" :upload-progress="uploadProgress" :cover-url="editorCoverUrl" :cover-attachment-id="editingMaterial?.coverImageAttachmentId" :changing-cover="changingEditorCover" :u9-fields-locked="Boolean(editingMaterial && ['Pending', 'NeedsReview'].includes(editingMaterial.syncStatus))" :can-edit="canEdit && !editingMaterial?.isArchived && !materialActivityPending" @category-change="applyMaterialCategory" @attachment-files="handleEditorFiles" :can-delete-attachments="canEdit && !editingMaterial?.isArchived" :can-manage-drawings="canManage && !editingMaterial?.isArchived && !materialActivityPending" @attachments-changed="editorAttachments = $event; load(false)" @attachment-deleted="editorAttachmentDeleted" @download-attachment="attachment => downloadAttachment(attachment, editingMaterial?.id)" @clear-cover="changeEditorCover(null)" @set-cover="changeEditorCover" @save="saveEditor">
       <template #actions><el-button v-if="editingMaterial && canEdit" class="standard-material-activity" :type="editingMaterial.isArchived ? 'primary' : 'danger'" :loading="materialActivityPending" :disabled="saving || !!uploadingKind || materialActivityPending" @click="toggleMaterialActive">{{ editingMaterial.isArchived ? '恢复启用' : '停用' }}</el-button></template>
     </MaterialEditorDialog>
   </section>
@@ -868,4 +869,5 @@ onBeforeUnmount(() => {
 @media(max-width:1520px){.standard-library__toolbar{flex-wrap:wrap}.standard-library__toolbar>.filters{flex-basis:100%;order:2}}
 @media(max-width:700px){.standard-library-import__file>span{flex-basis:100%}}
 @media(max-width:700px){.standard-library .standard-library__tree{max-height:190px}}
+.standard-library__cost-status { display: block; color: var(--pdm-muted); font-size: var(--pdm-font-size-caption); }
 </style>

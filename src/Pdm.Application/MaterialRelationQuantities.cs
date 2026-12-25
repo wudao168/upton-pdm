@@ -21,9 +21,6 @@ public sealed partial class MaterialRelationService
         if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, ct))
             throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
         var packages = await repository.ListReleasePackagesAsync(projectId, ct);
-        if (packages.Any(package => package.State is
-                ReleasePackageState.ProcessReview or ReleasePackageState.Approval or ReleasePackageState.Publishing))
-            throw new PdmConflictException("项目正在审批或发布，暂时不能修改BOM数量。");
         if (commands.Count == 0 || commands.Any(command => command.Members.Count == 0 || command.Quantity < 0
                 || decimal.Round(command.Quantity, 4) != command.Quantity || !previewOnly && !command.Confirmed))
             throw new PdmRuleException("请先核对主料与配件的数量变化，再确认同步修改。");
@@ -164,6 +161,9 @@ public sealed partial class MaterialRelationService
         {
             if (!handled.Add(id) || removedOwners.Contains(id)) continue;
             var main = mains[id]; var quantity = desiredTotals[id];
+            var integrity = IntegrityIssues(items, selections, new HashSet<Guid> { id },
+                rules.For(main)?.PublishedRevision?.Groups.SelectMany(group => group.Options) ?? []);
+            if (integrity.Length > 0) throw new PdmConflictException(string.Join("；", integrity));
             var kitMain = main.EngineeringKitReferenceId == id;
             var kitRevision=kitMain?await KitRevisionAsync(main):null;
             var owned = byKind.Values.SelectMany(rows => rows).Where(item => kitMain ? item.EngineeringKitReferenceId == id : item.Id == id).ToArray();
@@ -230,8 +230,8 @@ public sealed partial class MaterialRelationService
             }
             var oldForMain=selections.Where(selection=>selection.MainBomItemId==id).ToArray();
             var wanted=resolved.SelectMany(allocation=>allocation.Groups.SelectMany(group=>group.OptionIds.Select(option=>(group.GroupId,Option:option)))).ToHashSet();
-            var removedParts=oldForMain.Where(selection=>!wanted.Contains((selection.GroupId,selection.OptionId))).Select(selection=>selection.AccessoryBomItemId)
-                .Concat(byKind.Values.SelectMany(rows=>rows).Where(row=>row.RelationMainBomItemId==id && row.Source=="MaterialRelation" && !oldForMain.Any(selection=>selection.AccessoryBomItemId==row.Id)).Select(row=>row.Id)).ToArray();
+            var removedParts = oldForMain.Where(selection => !wanted.Contains((selection.GroupId, selection.OptionId)))
+                .Select(selection => selection.AccessoryBomItemId).ToArray();
             RemoveDerivedScope(removedParts);
             foreach (var rows in byKind.Values)
                 for (var index = 0; index < rows.Count; index++)
@@ -277,6 +277,9 @@ public sealed partial class MaterialRelationService
         }
         var afterById = byKind.Values.SelectMany(rows => rows).ToDictionary(item => item.Id);
         var beforeById=original.Values.SelectMany(rows=>rows).ToDictionary(item=>item.Id);
+        // The preview includes the real linked accessory/kit changes, even across disciplines.
+        BomReleaseLock.EnsureUnchanged(packages.Where(package => BomReleaseLock.ActiveStates.Contains(package.State))
+            .Select(BomReleaseLock.From), beforeById.Values, afterById.Values);
         var differences=beforeById.Keys.Concat(afterById.Keys).Distinct().Select(id=>{
             var before=beforeById.GetValueOrDefault(id);var after=afterById.GetValueOrDefault(id);var item=after??before!;
             var oldQuantity=before is not null && QuantityActive(before)?before.Quantity:0;
@@ -304,7 +307,7 @@ public sealed partial class MaterialRelationService
             await ProjectPermissionPolicy.RequireAsync(repository,projectId,actor,role,$"bom.{(kind==BomKind.Electrical?"electrical":"mechanical")}.row.update",ct);
         static object Allocations(IReadOnlyList<MaterialRelationAllocation> values)=>values.Select(allocation=>new {
             allocation.Id,allocation.Quantity,allocation.RevisionId,Groups=allocation.Groups.Select(group=>new {
-                group.GroupId,group.OptionIds,group.ConfirmNoAccessory,Options=group.Options.Select(option=>new {
+                group.GroupId,group.OptionIds,group.ConfirmNoAccessory,group.NoAccessoryReason,Options=group.Options.Select(option=>new {
                     option.OptionId,option.MaterialCode,option.UnitCode,option.QuantityMode,option.QuantityPerSet,option.Quantity
                 }).ToArray()
             }).ToArray()
@@ -336,12 +339,13 @@ public sealed partial class MaterialRelationService
         {
             var audit = new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "bom.configuration-quantity", nameof(BomItem), projectId.ToString(),
                 System.Text.Json.JsonSerializer.Serialize(differences));
-            await repository.ApplyBomBatchAsync(projectId, byKind[BomKind.Standard], byKind[BomKind.NonStandard], byKind[BomKind.Unclassified], byKind[BomKind.Electrical], byKind[BomKind.Virtual], byKind[BomKind.ComponentDrawing], [], [audit], ct, affectedKinds: affectedKinds.ToHashSet());
-            foreach (var id in removedOwners) { await relations.ReplaceSelectionsAsync(projectId, id, [], ct); await relations.ReplaceReviewsAsync(projectId, id, [], ct); }
-            foreach(var entry in selectionPlans)await relations.ReplaceSelectionsAsync(projectId,entry.Key,entry.Value,ct);
-            foreach(var entry in reviewPlans)await relations.ReplaceReviewsAsync(projectId,entry.Key,entry.Value,ct);
-            foreach(var kind in affectedKinds.Where(kind=>kind is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
-                await repository.SaveBomDraftAsync(projectId,kind,byKind[kind].Where(QuantityActive).ToArray(),actor,ct);
+            foreach (var id in removedOwners)
+            {
+                selectionPlans[id] = [];
+                reviewPlans[id] = [];
+            }
+            await SaveRelationBatchAsync(projectId, actor, audit, affectedKinds.ToHashSet(), byKind, beforeById.Values, selections, reviews,
+                selectionPlans, reviewPlans, confirmationScope.Where(mains.ContainsKey).Select(id => rules.For(mains[id])), ct);
         }
         return new(differences, afterById.Values.Where(QuantityActive).Select(item => {
             var publication=BomDrawingRevision.PublishedBomVersion(item,packages,releasedVersions);

@@ -28,7 +28,7 @@ internal static partial class Program
         // message loop runs here to dispatch an automatically installed context.
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(null);
-        if (args.Length != 2 && !(args.Length == 3 && (args[2] == "--archive-state-only" || args[2] == "--reference-cache-only" || args[2] == "--snapshot-only" || args[2] == "--tree-health-only"))) return 2;
+        if (args.Length != 2 && !(args.Length == 3 && (args[2] == "--archive-state-only" || args[2] == "--reference-cache-only" || args[2] == "--snapshot-only" || args[2] == "--tree-health-only" || args[2] == "--bom-performance"))) return 2;
         directory = Path.GetFullPath(args[1]);
         Directory.CreateDirectory(directory);
         AppDomain.CurrentDomain.AssemblyResolve += (_, e) =>
@@ -48,6 +48,12 @@ internal static partial class Program
             Console.WriteLine($"Passed={passed}; Failed={failed}; actual isolated files, no SolidWorks COM or production API calls.");
             return failed == 0 ? 0 : 1;
         }
+        if (args.Length == 3 && args[2] == "--bom-performance")
+        {
+            MeasureBomSnapshot();
+            return 0;
+        }
+        if (args.Length == 2 || args[2] == "--snapshot-only") RunMechanicalBomChecks();
         if (args.Length == 3 && args[2] == "--snapshot-only")
         {
             Test("modified display state uses recorded root revision without guessing latest", TestRootRevisionDisplay);

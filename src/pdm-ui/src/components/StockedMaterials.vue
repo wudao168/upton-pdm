@@ -3,6 +3,7 @@ import { u9UnitName } from '../u9Units'
 import StockCycleDialog from './StockCycleDialog.vue'
 import { cycleAdvice, cycleFilters, cycleInsufficientReason, cycleLabels, daysLabel } from '../stockCycle'
 import SearchField from './SearchField.vue'
+import { hasStandardCategorySelection, useRememberedStandardCategory } from '../standardCategoryPreference'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { addStockedMaterials, listMaterialPage, listMaterialStockPlans, listStandardLibraryCategories, listStockedMaterials,
@@ -22,7 +23,8 @@ type SelectionTable = { clearSelection: () => void; toggleRowSelection: (row: Pd
 const cycleDialog = ref<InstanceType<typeof StockCycleDialog>>()
 const cycleFilter = ref('')
 const categories = ref<StandardLibraryCategory[]>([]), result = ref<StockedMaterialPage | null>(null)
-const loading = ref(false), refreshing = ref(false), error = ref(''), categoryId = ref(''), query = ref(''), brand = ref('')
+const loading = ref(false), refreshing = ref(false), error = ref(''), query = ref(''), brand = ref('')
+const categoryId = useRememberedStandardCategory('stocked-materials')
 const page = ref(1), pageSize = ref(50), selected = ref<StockedMaterialRow[]>([]), removing = ref(false)
 const table = ref<{ clearSelection: () => void } | null>(null)
 const coverUrls = reactive<Record<string, string>>({}), preview = ref<{ materialId: string; initialId: string } | null>(null)
@@ -61,19 +63,19 @@ async function load(refreshCategories = true) {
   const revision = standardCategoryRevision.value
   const filters = { query: query.value, brand: brand.value, cycle: cycleFilter.value || undefined, page: page.value, pageSize: pageSize.value }
   try {
-    let [categoryRows, data] = await Promise.all([
-      refreshCategories || loadedCategoryRevision !== revision
-        ? listStandardLibraryCategories(token, props.includeInactiveCategories || undefined)
-        : categories.value,
-      listStockedMaterials({ ...filters, categoryId: category }, token),
-    ])
-    if (version !== loadVersion) return
-    if (category && !categoryRows.some(item => item.id === category)) {
-      categoryId.value = ''
-      page.value = 1
-      data = await listStockedMaterials({ ...filters, page: 1 }, token)
+    const catalog = refreshCategories || loadedCategoryRevision !== revision
+      ? listStandardLibraryCategories(token, props.includeInactiveCategories || undefined)
+      : Promise.resolve(categories.value)
+    const rowsRequest = category ? catalog.then(categoryRows => {
       if (version !== loadVersion) return
-    }
+      if (!hasStandardCategorySelection(category, categoryRows, props.includeInactiveCategories)) {
+        categoryId.value = ''
+        page.value = 1
+      }
+      return listStockedMaterials({ ...filters, categoryId: categoryId.value, page: page.value }, token)
+    }) : listStockedMaterials(filters, token)
+    const [categoryRows, data] = await Promise.all([catalog, rowsRequest])
+    if (!data || version !== loadVersion) return
     categories.value = categoryRows
     loadedCategoryRevision = revision
     result.value = data; selected.value = []; table.value?.clearSelection(); releaseCovers()
@@ -242,7 +244,6 @@ async function savePlan() {
 watch(() => [props.token, props.includeInactiveCategories], () => {
   loadedCategoryRevision = -1
   categories.value = []
-  categoryId.value = ''
   loadVersion++; cycleDialog.value?.reset(); cycleFilter.value = ''; result.value = null; selected.value = []; page.value = 1
   editorOpen.value = false; editing.value = null; releaseCovers()
 })

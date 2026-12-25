@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
+import { ElMessageBox } from 'element-plus'
 import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import ReleaseOverview from '../src/components/ReleaseOverview.vue'
 import { releaseFailureMessage } from '../src/releaseFailureMessage'
@@ -30,6 +31,106 @@ function publishedRelease(overrides: Partial<ReleasePackageSummary> = {}): Relea
 
 describe('ReleaseOverview', () => {
   beforeEach(() => { vi.clearAllMocks() })
+
+  it('sets a design revision without a new order, and excludes early and unplanned orders', async () => {
+    const permissions = ref([projectCenterSchema, 'project.tab.release.view', 'release.view', 'project.content.write', 'project.tab.bom.view', 'bom.mechanical.row.view'])
+    const original = publishedRelease({ nonStandardBomSnapshot: [{ id: 'material' } as BomItem] })
+    const outside = { ...original, id: 'outside', scope: 'NonStandardSupplement' as const, changeReason: '计划外 / 更换' }
+    const early = { ...original, id: 'early', scope: 'NonStandardLongLead' as const }
+    const newOutside = { ...original, id: 'separate', scope: 'PlannedOutsidePurchase' as const }
+    const final = { projectId: 'p', id: 'f', kind: 'NonStandard', releasePackageId: original.id, number: original.number }
+    api.requestJson.mockResolvedValueOnce([]).mockResolvedValueOnce(final)
+    const wrapper = mount(ReleaseOverview, { props: { projectId: 'p', token: 't',
+      releasePackages: [original, outside, early, newOutside], versions: [], baselines: [] },
+      global: { provide: { [projectCenterAccessKey as symbol]: permissions } } })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    try {
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('设为定版')
+      permissions.value = [...permissions.value, 'release.finalize']
+      await flushPromises()
+      const actions = wrapper.findAll('button').filter(button => button.text() === '设为定版')
+      expect(actions).toHaveLength(1)
+      await actions[0].trigger('click')
+      await flushPromises()
+      expect(api.requestJson).toHaveBeenCalledWith('/api/projects/p/bom-finalizations', {
+        method: 'POST', body: JSON.stringify({ kind: 'NonStandard', releasePackageId: original.id, expectedId: null }),
+      }, 't')
+      expect(wrapper.get('.pdm-final-badge').text()).toBe('已定版')
+      expect(wrapper.text()).not.toContain('设为定版')
+    } finally { confirm.mockRestore(); wrapper.unmount() }
+  })
+
+  it('允许改定为五次发布之前的历史版本，收起历史和新增发布后仍固定原定版', async () => {
+    const permissions = ref([projectCenterSchema, 'project.tab.release.view', 'release.view', 'project.content.write',
+      'project.tab.bom.view', 'bom.mechanical.row.view', 'release.finalize'])
+    const releases = Array.from({ length: 8 }, (_, index) => publishedRelease({
+      id: 'v' + index, number: 'S' + index, scope: 'StandardFormal', createdAt: '2026-12-0' + (index + 1),
+      previewState: 'None', standardBomSnapshot: [{ id: 'material' } as BomItem],
+    }))
+    const previous = { projectId: 'p', id: 'previous', kind: 'Standard', releasePackageId: 'v7', number: 'S7' }
+    const saved = { ...previous, id: 'saved', releasePackageId: 'v0', number: 'S0' }
+    api.requestJson.mockResolvedValueOnce([previous]).mockResolvedValueOnce(saved).mockResolvedValueOnce([saved])
+    const wrapper = mount(ReleaseOverview, { props: { projectId: 'p', token: 't',
+      releasePackages: releases, versions: [], baselines: [] },
+      global: { provide: { [projectCenterAccessKey as symbol]: permissions } } })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    try {
+      await flushPromises()
+      expect(wrapper.findAll('.pdm-release-published-package')).toHaveLength(5)
+      expect(wrapper.find('[data-release-package-id="v0"]').exists()).toBe(false)
+      await wrapper.findAll('button').find(b => b.text() === '全部记录')!.trigger('click')
+      expect(wrapper.findAll('.pdm-release-published-package')).toHaveLength(8)
+      await wrapper.get('[data-release-package-id="v0"] .pdm-primary-action').trigger('click')
+      await flushPromises()
+      expect(confirm.mock.calls[0][0]).toContain('替换「S7」')
+      expect(api.requestJson).toHaveBeenNthCalledWith(2, '/api/projects/p/bom-finalizations', {
+        method: 'POST', body: JSON.stringify({ kind: 'Standard', releasePackageId: 'v0', expectedId: 'previous' }),
+      }, 't')
+      await wrapper.findAll('button').find(b => b.text() === '收起历史')!.trigger('click')
+      await wrapper.setProps({ releasePackages: [...releases, { ...releases[7], id: 'v8', number: 'S8', createdAt: '2026-12-09' }] })
+      await flushPromises()
+      expect(wrapper.findAll('.pdm-release-published-package')).toHaveLength(6)
+      expect(wrapper.get('[data-release-package-id="v0"] .pdm-final-badge').text()).toBe('已定版')
+      expect(wrapper.findAll('.pdm-final-badge')).toHaveLength(1)
+      expect(wrapper.get('[data-release-package-id="v8"] .pdm-primary-action').text()).toBe('设为定版')
+      expect(api.requestJson).toHaveBeenCalledTimes(3)
+    } finally { confirm.mockRestore(); wrapper.unmount() }
+  })
+
+  it('电气定版取消不提交，并发冲突后重读最新定版，确认时撤权不会发送旧请求', async () => {
+    const permissions = ref([projectCenterSchema, 'project.tab.release.view', 'release.view', 'project.content.write',
+      'project.tab.bom.view', 'bom.electrical.row.view', 'release.finalize'])
+    const electric = publishedRelease({ id: 'e', number: 'E-001', scope: 'ElectricalFormal', previewState: 'None',
+      electricalBomSnapshot: [{ id: 'switch' } as BomItem] })
+    const changed = { projectId: 'p', id: 'someone-else', kind: 'Electrical', releasePackageId: 'other', number: 'E-002' }
+    api.requestJson.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('定版记录已更新，请重新核对。')).mockResolvedValueOnce([changed])
+    const wrapper = mount(ReleaseOverview, { props: { projectId: 'p', token: 't',
+      releasePackages: [electric, { ...electric, id: 'other', number: 'E-002' }], versions: [], baselines: [] },
+      global: { provide: { [projectCenterAccessKey as symbol]: permissions } } })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValue('confirm' as never)
+    try {
+      await flushPromises()
+      const request = () => wrapper.get('[data-release-package-id="e"] .pdm-primary-action').trigger('click')
+      await request()
+      await flushPromises()
+      expect(api.requestJson).toHaveBeenCalledTimes(1)
+      await request()
+      await flushPromises()
+      expect(api.requestJson).toHaveBeenNthCalledWith(2, '/api/projects/p/bom-finalizations', {
+        method: 'POST', body: JSON.stringify({ kind: 'Electrical', releasePackageId: 'e', expectedId: null }),
+      }, 't')
+      expect(api.requestJson).toHaveBeenNthCalledWith(3, '/api/projects/p/bom-finalizations', {}, 't')
+      expect(wrapper.get('[data-release-package-id="other"] .pdm-final-badge').text()).toBe('已定版')
+      const opening = request()
+      permissions.value = permissions.value.filter(p => p !== 'release.finalize')
+      await opening
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledTimes(3)
+      expect(api.requestJson).toHaveBeenCalledTimes(3)
+      expect(wrapper.text()).not.toContain('设为定版')
+    } finally { confirm.mockRestore(); wrapper.unmount() }
+  })
 
   it('电气专属发布仅展示电气卡片，不读取机械转图，也不保留上一项目的发布记录', async () => {
     const permissions = ref([projectCenterSchema, 'project.content.view', 'project.tab.release.view', 'project.tab.bom.view',

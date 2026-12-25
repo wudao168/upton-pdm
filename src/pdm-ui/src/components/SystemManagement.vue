@@ -11,6 +11,7 @@ import StorageSettings from './StorageSettings.vue'
 import AiProviderSettings from './AiProviderSettings.vue'
 import DingTalkSettings from './DingTalkSettings.vue'
 import StockedMaterialSettings from './StockedMaterialSettings.vue'
+import PurchaseCostSettings from './PurchaseCostSettings.vue'
 import ApprovalWorkflowSettings from './ApprovalWorkflowSettings.vue'
 import FolderTemplateSettings from './FolderTemplateSettings.vue'
 import UserSettings from './UserSettings.vue'
@@ -113,6 +114,9 @@ defineExpose({ canLeave })
     >
       <template v-if="hasPermission('stock.settings.manage')" #stocked-materials>
         <StockedMaterialSettings :key="activeOrganizationId" :token="token" :can-synchronize="hasPermission('stock.synchronize')" />
+      </template>
+      <template v-if="hasPermission('settings.purchase-cost.manage')" #purchase-cost="{ visible }">
+        <PurchaseCostSettings :key="activeOrganizationId" :token="token" :active="visible && active" />
       </template>
       <template #dingtalk>
         <DingTalkSettings :key="activeOrganizationId" :token="token" />

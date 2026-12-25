@@ -103,8 +103,7 @@ public static class WorkingReferenceTree
                             && string.IsNullOrWhiteSpace(child.Configuration)
                             && string.Equals(child.InstancePath.Replace('\\', '/').TrimEnd('/').Split('/').Last(),
                                 Path.GetFileNameWithoutExtension(child.FileName), StringComparison.OrdinalIgnoreCase);
-                        children = source.Children.Where(child => !LegacyParentContext(child))
-                            .Select(child => Rebase(child, source.InstancePath, occurrence.InstancePath)).ToArray();
+                        children = MapChildren(source, occurrence, source.Children.Where(child => !LegacyParentContext(child)));
                         indexPending = source.StructureIndexPending;
                     }
                     if (nativeInventories.TryGetValue(key, out var inventory)
@@ -140,14 +139,71 @@ public static class WorkingReferenceTree
         IReadOnlyList<DocumentReferenceNode> nativeIndexes)
     {
         var root = Resolve(snapshot.Root, current, nativeIndexes);
-        if (root.Revision == snapshot.Root.Revision && ArchiveSafety.SameReferences(snapshot.Root, root)) return snapshot;
+        if (root.Revision == snapshot.Root.Revision && ArchiveSafety.SameReferences(snapshot.Root, root)
+            && ComponentPaths(snapshot.Root).SequenceEqual(ComponentPaths(root), StringComparer.OrdinalIgnoreCase)) return snapshot;
         var json = JsonSerializer.Serialize(root, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         return snapshot with { SnapshotId = Guid.NewGuid(), Root = root, CapturedAt = at, CapturedBy = actor,
             Sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json))) };
     }
 
+    // Version equivalence intentionally ignores the occurrence address. The working
+    // tree also serves as the selection index and must retain corrected addresses.
+    private static IEnumerable<string> ComponentPaths(DocumentReferenceNode parent)
+    {
+        foreach (var child in parent.Children)
+        {
+            if (child.Role != ReferenceRole.Component || child.Kind is not (DocumentKind.Part or DocumentKind.Assembly)) continue;
+            yield return child.InstancePath;
+            if (child.Children.Count > 0)
+                foreach (var path in ComponentPaths(child)) yield return path;
+        }
+    }
+
+    private static DocumentReferenceNode[] MapChildren(DocumentReferenceNode source, DocumentReferenceNode occurrence,
+        IEnumerable<DocumentReferenceNode> children)
+    {
+        // SOLIDWORKS Name2 includes the ancestor chain. Substituting only the first
+        // path prefix can leave another assembly instance's name and node ID inside.
+        // Reuse only a unique address captured under this exact parent and revision.
+        // Embedded virtual components have no independent document or revision.
+        // Their identity is local to the enclosing verified assembly instance.
+        var embedded = source.Status == ReferenceNodeStatus.Virtual && occurrence.Status == ReferenceNodeStatus.Virtual;
+        if (source.Kind != DocumentKind.Assembly || (!embedded && source.Revision is null) || source.Revision != occurrence.Revision
+            || source.Configuration != occurrence.Configuration || occurrence.Children.Count == 0
+            || string.Equals(source.InstancePath, occurrence.InstancePath, StringComparison.OrdinalIgnoreCase))
+            return children.Select(child => Rebase(child, source.InstancePath, occurrence.InstancePath)).ToArray();
+
+        static bool Component(DocumentReferenceNode node) => node.Role == ReferenceRole.Component
+            && (node.DocumentId.HasValue || node.Status == ReferenceNodeStatus.Virtual && !string.IsNullOrWhiteSpace(node.FileName))
+            && node.Kind is DocumentKind.Part or DocumentKind.Assembly;
+        static (Guid?, DocumentKind, string, string, string) Key(DocumentReferenceNode node) =>
+            (node.DocumentId, node.Kind, node.Configuration, node.DocumentId.HasValue ? "" : node.FileName,
+                node.InstancePath[(node.InstancePath.LastIndexOf('/') + 1)..]);
+        var prefix = occurrence.InstancePath.TrimEnd('/') + "/";
+        var captured = occurrence.Children.Where(child => Component(child)
+            && child.InstancePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToLookup(Key);
+        var originals = source.Children.Where(Component).ToLookup(Key);
+        return children.Select(child =>
+        {
+            if (Component(child))
+            {
+                var key = Key(child);
+                if (captured[key].Count() == 1 && originals[key].Count() == 1)
+                {
+                    var match = captured[key].Single();
+                    return child with { NodeId = match.NodeId, InstancePath = match.InstancePath,
+                        Children = MapChildren(child, match, child.Children) };
+                }
+            }
+            return Rebase(child, source.InstancePath, occurrence.InstancePath);
+        }).ToArray();
+    }
+
     private static DocumentReferenceNode Rebase(DocumentReferenceNode node, string? oldRoot, string newRoot)
     {
+        // Legacy entries may use a relative address (e.g. part/1). Mounting
+        // the same tree in place must not change those existing BOM source keys.
+        if (string.Equals(oldRoot, newRoot, StringComparison.OrdinalIgnoreCase)) return node;
         var prefix = (oldRoot ?? "").TrimEnd('/') + "/";
         var relative = node.InstancePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
             ? node.InstancePath[prefix.Length..] : node.InstancePath.Split('/').Last();

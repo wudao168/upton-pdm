@@ -68,8 +68,7 @@ type TimelineRow = {
   isMilestone?: boolean
   isLagging?: boolean
   isAtRisk?: boolean
-  isInherited?: boolean
-  stageOwnerPlan?: ProjectPlan
+  followingCount?: number
   plan?: ProjectPlan
   task?: ProjectPlanTask
   isStage?: boolean
@@ -87,28 +86,107 @@ const inheritedParentPlan = ref(false)
 const portfolio = ref<ProjectPlanPortfolio | null>(null)
 const templates = ref<ProjectPlanTemplate[]>([])
 const versions = ref<ProjectPlanVersion[]>([])
-const zoom = ref<Zoom>('day')
+const zoom = ref<Zoom>('week')
 const ganttShell = ref<HTMLElement | null>(null)
-const timelineWidth = ref(720)
-const infoColumnsCollapsed = ref(false)
-const expandedInfoWidth = 708
-const collapsedInfoWidth = 382
-const ganttActionColumnWidth = 36
-const updateTimelineWidth = () => {
-  if (ganttShell.value) timelineWidth.value = Math.max(1, ganttShell.value.clientWidth - (infoColumnsCollapsed.value ? collapsedInfoWidth : expandedInfoWidth) - (showGanttTaskActions.value ? ganttActionColumnWidth : 0))
+const infoHead = ref<HTMLElement | null>(null)
+const infoColumnsCollapsed = ref(true)
+const summaryOpen = ref(false)
+const planToolbar = ref<HTMLElement | null>(null)
+const toolbarPopup = ref<'filters' | 'actions' | null>(null)
+function toggleToolbarPopup(name: 'filters' | 'actions') {
+  toolbarPopup.value = toolbarPopup.value === name ? null : name
 }
-const resizeObserver = new ResizeObserver(() => {
-  updateTimelineWidth()
-})
-watch(ganttShell, element => {
-  resizeObserver.disconnect()
-  if (element) {
-    updateTimelineWidth()
-    resizeObserver.observe(element)
+function closeToolbarPopup() {
+  toolbarPopup.value = null
+}
+watch(toolbarPopup, (popup, _, cleanup) => {
+  if (!popup) return
+  function outside(event: Event) {
+    const target = event.target
+    if (!(target instanceof Element) || target.closest('.el-popper') || planToolbar.value?.contains(target)) return
+    closeToolbarPopup()
   }
+  // 表头列宽调整在 document 捕获阶段拦截按下事件，先收起浮层。
+  window.addEventListener('pointerdown', outside, true)
+  window.addEventListener('focusin', outside, true)
+  window.addEventListener('resize', closeToolbarPopup)
+  cleanup(() => {
+    window.removeEventListener('pointerdown', outside, true)
+    window.removeEventListener('focusin', outside, true)
+    window.removeEventListener('resize', closeToolbarPopup)
+  })
+})
+watch(planToolbar, closeToolbarPopup)
+const fullscreen = ref(false)
+const focusToday = ref(false)
+const shellWidth = ref(1024)
+const resizedInfoWidth = ref(0)
+const ganttActionColumnWidth = 36
+const narrowInfo = computed(() => infoColumnsCollapsed.value && shellWidth.value < 830)
+const infoLayout = computed(() => !infoColumnsCollapsed.value ? 'detail' : narrowInfo.value ? 'narrow' : 'default')
+const defaultInfoWidth = computed(() => {
+  if (narrowInfo.value) return Math.min(176, Math.max(115, Math.floor(shellWidth.value * 0.39)))
+  return (infoColumnsCollapsed.value ? 294 : 708) + (showGanttTaskActions.value ? ganttActionColumnWidth : 0)
+})
+const infoWidth = computed(() => resizedInfoWidth.value || defaultInfoWidth.value)
+const availableWidth = computed(() => Math.max(150, shellWidth.value - infoWidth.value))
+const updateTimelineWidth = () => {
+  const shell = ganttShell.value
+  if (!shell) return
+  if (shell.clientWidth) shellWidth.value = shell.clientWidth
+  const head = infoHead.value
+  resizedInfoWidth.value = head?.parentElement?.classList.contains('pdm-columns-resized') ? head.offsetWidth : 0
+}
+const resizeObserver = new ResizeObserver(updateTimelineWidth)
+watch([ganttShell, infoHead], ([shell, head]) => {
+  resizeObserver.disconnect()
+  if (!shell) return
+  updateTimelineWidth()
+  resizeObserver.observe(shell)
+  if (head) resizeObserver.observe(head)
 }, { flush: 'post' })
-watch(infoColumnsCollapsed, updateTimelineWidth, { flush: 'post' })
-onBeforeUnmount(() => resizeObserver.disconnect())
+function onToolbarAction(event: MouseEvent) {
+  // 下拉菜单和复选框有自己的交互，保持操作面板打开。
+  const button = event.target instanceof Element ? event.target.closest('button') : null
+  if (button && !button.closest('.el-dropdown')) closeToolbarPopup()
+}
+function closeToolbarOnEscape(event: KeyboardEvent) {
+  if (!toolbarPopup.value || event.defaultPrevented || event.isComposing || document.querySelector('.el-popper[aria-hidden="false"]')) return
+  event.stopPropagation()
+  planToolbar.value?.querySelector<HTMLButtonElement>('.pdm-plan-toolbar-toggle[aria-expanded="true"]')?.focus()
+  closeToolbarPopup()
+}
+function onPlanEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !fullscreen.value || event.defaultPrevented || event.isComposing) return
+  // 让正在编辑的单元格、弹窗、选择框和菜单先处理 Esc。
+  if (document.querySelector('.el-overlay:not([style*="display: none"]), .el-popper[aria-hidden="false"]')) return
+  if (inlineEdit.value) {
+    if (!saving.value) inlineEdit.value = null
+    return
+  }
+  fullscreen.value = false
+}
+watch(fullscreen, enabled => {
+  if (enabled) window.addEventListener('keydown', onPlanEscape)
+  else window.removeEventListener('keydown', onPlanEscape)
+})
+onBeforeUnmount(() => {
+  resizeObserver.disconnect()
+  window.removeEventListener('keydown', onPlanEscape)
+})
+function changeScale(value: Zoom, today = false) {
+  zoom.value = value
+  focusToday.value = today
+  if (!today && ganttShell.value) ganttShell.value.scrollLeft = 0
+  else centerToday()
+}
+function centerToday() {
+  const shell = ganttShell.value
+  if (focusToday.value && shell) {
+    const offset = infoWidth.value > shellWidth.value - 130 ? infoWidth.value - shellWidth.value / 2 : -availableWidth.value / 2
+    shell.scrollLeft = Math.max(0, todayLeft.value + offset)
+  }
+}
 const showBaseline = ref(true)
 const showNonWorkingDays = ref(false)
 const holidayDialogOpen = ref(false)
@@ -255,7 +333,7 @@ const canGenerateTarget = computed(() => generateTargetProjectId.value === props
 const canSubmitPlan = computed(() => ownsDisplayedPlan.value && !isEffective(plan.value)
   && plan.value?.approvalStatus !== 'Pending' && canManageProject(props.project.id, 'submit'))
 const showGanttTaskActions = computed(() => Boolean(!portfolioMode.value && plan.value && canEditSchedule(plan.value)))
-watch(showGanttTaskActions, updateTimelineWidth, { flush: 'post' })
+
 const unapprovedPortfolioPlans = computed(() => portfolioMode.value
   ? (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.plan && !isEffective(item.plan))
   : [])
@@ -294,7 +372,10 @@ const deleteTargetProject = computed(() => props.projects.find(item => item.id =
 const pendingChildPlans = computed(() => deleteTarget.value?.projectId === rootProject.value.id
   ? (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.plan && !isEffective(item.plan))
   : [])
-const followerChildPlans = computed(() => pendingChildPlans.value.filter(item => item.plan?.followsParentPlan && item.plan.parentPlanId === deleteTarget.value?.id))
+function followsPlan(child: ProjectPlan | undefined, parent: ProjectPlan | null | undefined) {
+  return Boolean(parent && child?.followsParentPlan && child.parentPlanId === parent.id && !isEffective(child))
+}
+const followerChildPlans = computed(() => pendingChildPlans.value.filter(item => followsPlan(item.plan, deleteTarget.value)))
 const independentChildPlans = computed(() => pendingChildPlans.value.filter(item => !followerChildPlans.value.includes(item)))
 
 const hasProtectedFollower = computed(() => followerChildPlans.value.some(item => !canManageProject(item.projectId, 'delete')))
@@ -537,9 +618,28 @@ async function saveInlineEdit() {
   } finally { saving.value = false }
 }
 const hasEffectivePlans = computed(() => portfolioMode.value ? portfolio.value?.projects.some(item => isEffective(item.plan)) : isEffective(plan.value))
-const displayedPlans = computed(() => portfolioMode.value ? (portfolio.value?.projects ?? []).flatMap(item => item.plan ? [item.plan] : []) : plan.value ? [plan.value] : [])
-const hasVisibleBaseline = computed(() => displayedPlans.value.some(item => item.baselineVersion > 0))
 const rootPortfolioItem = computed(() => portfolio.value?.projects.find(item => item.isRoot))
+// 只合并甘特图中的跟随项。编辑、导出和同步仍使用完整的授权项目列表。
+const ganttProjects = computed(() => {
+  const projects = portfolio.value?.projects ?? []
+  const master = rootPortfolioItem.value?.plan
+  if (!master) return projects
+  return projects.filter(item => {
+    if (item.isRoot) return true
+    const child = item.plan
+    if (!child) return item.hasPlan
+    if (!followsPlan(child, master)) return true
+    // 主计划更新时可能因权限或实际记录跳过同步，保留排期已不同的旧副本。
+    if (child.parentPlanRowVersion === master.rowVersion) return false
+    return child.tasks.length !== master.tasks.length || child.tasks.some((task, index) => {
+      const source = master.tasks[index]
+      return !source || task.stage !== source.stage || task.plannedStart !== source.plannedStart || task.plannedFinish !== source.plannedFinish
+    })
+  })
+})
+const followingCount = computed(() => (portfolio.value?.projects.length ?? 0) - ganttProjects.value.length)
+const displayedPlans = computed(() => portfolioMode.value ? ganttProjects.value.flatMap(item => item.plan ? [item.plan] : []) : plan.value ? [plan.value] : [])
+const hasVisibleBaseline = computed(() => displayedPlans.value.some(item => item.baselineVersion > 0))
 const rootExportPlan = computed(() => rootPortfolioItem.value?.plan ?? (plan.value?.projectId === rootProject.value.id ? plan.value : null))
 function planExportItem(project: ProjectSummary, owner: ProjectPlan, inherited = false): ProjectPlanExportItem {
   return {
@@ -636,10 +736,6 @@ function stageWindows(owner: ProjectPlan): StageWindow[] {
   })
 }
 
-function stageWindow(owner: ProjectPlan, stage: ProjectPlanStage) {
-  return stageWindows(owner).find(window => window.stage === stage)
-}
-
 function redistributeTasksToStageWindows(owner: ProjectPlan, windows: StageWindow[]) {
   const windowByStage = new Map(windows.map(window => [window.stage, window]))
   const proposed = new Map<string, ProjectPlanTask>()
@@ -687,12 +783,11 @@ function redistributeTasksToStageWindows(owner: ProjectPlan, windows: StageWindo
 function stageRows(owner: ProjectPlan, level: number): TimelineRow[] {
   return planStageGroups(owner).flatMap(stage => {
     const key = `stage-${owner.projectId}-${stage.code}`
-    const window = stageWindow(owner, stage.code)
     const rows: TimelineRow[] = [{
       key, name: stage.name, level, stage: stage.code, isStage: true, taskCount: stage.tasks.length,
       projectId: owner.projectId, plan: owner, completion: stage.progress,
-      start: window?.startDate ?? stage.tasks.map(task => task.plannedStart).sort()[0],
-      finish: window ? addDays(window.startDate, window.durationDays - 1) : stage.tasks.map(task => task.plannedFinish).sort().slice(-1)[0],
+      start: stage.tasks.map(task => task.plannedStart).sort()[0],
+      finish: stage.tasks.map(task => task.plannedFinish).sort().slice(-1)[0],
       actualFinish: stage.tasks.every(task => task.completionPercent === 100 && task.actualFinish)
         ? stage.tasks.map(task => task.actualFinish!).sort().slice(-1)[0] : undefined,
       baselineStart: stage.tasks.flatMap(task => task.baselineStart ? [task.baselineStart] : []).sort()[0],
@@ -715,9 +810,8 @@ const stageProgressGroups = computed(() => displayedPlans.value.map(owner => {
 const stageCount = computed(() => stageProgressGroups.value.reduce((total, group) => total + group.stages.length, 0))
 const completedStageCount = computed(() => stageProgressGroups.value.reduce((total, group) => total + group.stages.filter(stage => stage.progress === 100 && stage.tasks.every(task => !task.isRequired || task.completionPercent === 100)).length, 0))
 const stageKeys = computed(() => stageProgressGroups.value.flatMap(group => group.stages.map(stage => `stage-${group.projectId}-${stage.code}`)))
-const expandedPlanProjectIds = computed(() => new Set([...expanded.value].filter(projectId => displayedPlans.value.some(owner => owner.projectId === projectId))))
 const allStagesCollapsed = computed(() => portfolioMode.value
-  ? stageKeys.value.length > 0 && expandedPlanProjectIds.value.size === 0
+  ? stageKeys.value.length > 0 && !displayedPlans.value.some(owner => expanded.value.has(owner.projectId))
   : stageKeys.value.length > 0 && stageKeys.value.every(key => collapsedStages.value.has(key)))
 function toggleStage(key: string) {
   const next = new Set(collapsedStages.value)
@@ -738,15 +832,12 @@ const timelineRows = computed<TimelineRow[]>(() => {
   if (!portfolioMode.value) return plan.value ? stageRows(plan.value, 0) : []
   if (!displayedPlans.value.length) return []
   const rows: TimelineRow[] = []
-  const rootItem = portfolio.value?.projects.find(item => item.isRoot)
-  for (const item of portfolio.value?.projects ?? []) {
-    const isInherited = !item.isRoot && !item.hasPlan && Boolean(rootItem?.plan)
-    const summary = isInherited ? rootItem! : item
+  for (const item of ganttProjects.value) {
     rows.push({
       key: `project-${item.projectId}`, name: item.projectName, code: item.projectCode, level: 0,
-      stage: summary.currentStage, start: summary.plannedStart, finish: summary.plannedFinish,
-      completion: summary.completionPercent, isLagging: summary.isLagging, isAtRisk: summary.isAtRisk,
-      isInherited, stageOwnerPlan: summary.plan, plan: item.plan, projectId: item.projectId,
+      stage: item.currentStage, start: item.plannedStart, finish: item.plannedFinish,
+      completion: item.completionPercent, isLagging: item.isLagging, isAtRisk: item.isAtRisk,
+      followingCount: item.isRoot ? followingCount.value : 0, plan: item.plan, projectId: item.projectId,
     })
     if (expanded.value.has(item.projectId) && item.plan) rows.push(...stageRows(item.plan, 1))
   }
@@ -754,7 +845,7 @@ const timelineRows = computed<TimelineRow[]>(() => {
 })
 
 const planTaskEntries = computed(() => displayedPlans.value.flatMap(owner => owner.tasks.map(task => ({ owner, task }))))
-const timelineStageOptions = computed(() => [...new Set(displayedPlans.value.flatMap(owner => planStageGroups(owner).map(stage => stage.name)))])
+const timelineStageOptions = computed(() => [...new Set(stageProgressGroups.value.flatMap(group => group.stages.map(stage => stage.name)))])
 const timelineAssigneeOptions = computed(() => [...new Set(planTaskEntries.value.map(({ task }) => task.assignee?.trim() || ''))]
   .map(username => ({ value: username || unassignedFilter, label: displayUserName(username, '待分配') }))
   .sort((left, right) => left.label.localeCompare(right.label, 'zh-CN')))
@@ -781,24 +872,50 @@ watch([timelineStageFilter, timelineAssigneeFilter], () => {
   collapsedStages.value = new Set()
 })
 
-const timelineBounds = computed(() => {
-  // Hidden task baselines still participate so folding a group never changes the time scale.
-  const rows = [...timelineRows.value, ...displayedPlans.value.flatMap(owner => owner.tasks.map(task => taskRow(task, owner, owner.projectId, 0)))]
-  const values = rows.flatMap(row => [row.start, row.finish, row.baselineStart, row.baselineFinish].filter((item): item is string => Boolean(item)))
-  const today = isoDate(new Date())
-  if (!values.length) {
-    const start = isoWeekStart(addDays(today, -7))
-    const end = addDays(isoWeekStart(addDays(today, 28)), 6)
-    return { start, end, days: dayDiff(start, end) + 1 }
+const todayDate = ref(isoDate(new Date()))
+// 折叠、筛选和拖动预览都不应改变排期的日期坐标。
+const planRange = computed(() => {
+  let first = ''
+  let last = ''
+  function include(value?: string) {
+    if (!value) return
+    if (!first || value < first) first = value
+    if (!last || value > last) last = value
   }
-  const first = values.sort()[0]!
-  const last = values.sort().slice(-1)[0]!
-  const paddedStart = addDays(first, -2)
-  const paddedEnd = addDays(last, 2)
-  const start = zoom.value === 'day' ? paddedStart : isoWeekStart(paddedStart)
-  const end = zoom.value === 'day' ? paddedEnd : addDays(isoWeekStart(paddedEnd), 6)
+  if (portfolioMode.value) for (const item of ganttProjects.value) {
+    include(item.plannedStart)
+    include(item.plannedFinish)
+  }
+  for (const owner of displayedPlans.value) for (const task of owner.tasks) {
+    include(task.plannedStart)
+    include(task.plannedFinish)
+    include(task.baselineStart)
+    include(task.baselineFinish)
+  }
+  return { first, last }
+})
+const timelineBounds = computed(() => {
+  const { first, last } = planRange.value
+  let start = first ? addDays(first, -2) : addDays(todayDate.value, -7)
+  let end = last ? addDays(last, 2) : addDays(todayDate.value, 28)
+  if (focusToday.value) {
+    const left = addDays(todayDate.value, -14)
+    const right = addDays(todayDate.value, 14)
+    if (start > left) start = left
+    if (end < right) end = right
+  }
+  if (zoom.value !== 'day' || !first) {
+    start = isoWeekStart(start)
+    end = addDays(isoWeekStart(end), 6)
+  }
   return { start, end, days: dayDiff(start, end) + 1 }
 })
+const timelineWidth = computed(() => {
+  const days = timelineBounds.value.days
+  const minDay = focusToday.value ? Math.max(16, availableWidth.value / 28) : zoom.value === 'day' ? 18 : 0
+  return Math.max(availableWidth.value, Math.round(days * minDay))
+})
+watch([ganttShell, timelineWidth, availableWidth, focusToday, infoWidth], centerToday, { flush: 'post' })
 const dayWidth = computed(() => timelineWidth.value / timelineBounds.value.days)
 type TimelineBand = { key: string; label: string; left: number; width: number }
 function buildTimelineBands(part: 'year' | 'month') {
@@ -842,7 +959,7 @@ const calendarMarkers = computed(() => {
   return markers
 })
 const tickStep = computed(() => {
-  if (zoom.value === 'week') return 7
+  if (zoom.value === 'week') return 7 * Math.max(1, Math.ceil(56 / (7 * dayWidth.value)))
   const minimumStep = zoom.value === 'month' ? 14 : 1
   const minimumSpacing = zoom.value === 'month' ? 72 : 14
   const requiredStep = Math.max(minimumStep, Math.ceil(minimumSpacing / dayWidth.value))
@@ -852,7 +969,7 @@ const tickStep = computed(() => {
 const ticks = computed(() => {
   const result: Array<{ date: string; endDate: string; left: number; width: number }> = []
   for (let index = 0; index < timelineBounds.value.days; index += tickStep.value) {
-    if (index > 0 && index * dayWidth.value + 12 > timelineWidth.value) break
+    if (index > 0 && index * dayWidth.value + (zoom.value === 'week' ? 48 : 14) > timelineWidth.value) break
     const date = addDays(timelineBounds.value.start, index)
     const days = Math.min(tickStep.value, timelineBounds.value.days - index)
     const endDate = addDays(date, days - 1)
@@ -860,9 +977,8 @@ const ticks = computed(() => {
   }
   return result
 })
-const todayDate = computed(() => isoDate(new Date()))
+
 const todayLeft = computed(() => dayDiff(timelineBounds.value.start, todayDate.value) * dayWidth.value)
-const todayLabel = computed(() => '今天')
 function deliveryFinish(owner: ProjectPlan) {
   const deliveryStages = new Set((owner.stages ?? []).filter(stage => stage.participatesInDelivery !== false).map(stage => stage.code))
   const finishes = owner.tasks
@@ -874,6 +990,16 @@ function deliveryFinish(owner: ProjectPlan) {
 }
 const shippingDate = computed(() => displayedPlans.value.map(deliveryFinish).filter(Boolean).sort().slice(-1)[0] ?? '')
 const shippingDateLeft = computed(() => shippingDate.value ? dayDiff(timelineBounds.value.start, shippingDate.value) * dayWidth.value : -1)
+function markerOffset(left: number, other: number, shipping = false) {
+  const limit = (value: number) => Math.min(timelineWidth.value - 19, Math.max(19, value))
+  let center = limit(left)
+  // 同日或相邻时，日期线保持原位，两个文字标签并排放置。
+  if (other >= 0 && other <= timelineWidth.value && Math.abs(center - limit(other)) < 38) {
+    const middle = Math.max(38, Math.min(timelineWidth.value - 38, (center + limit(other)) / 2))
+    center = middle + (left < other || (left === other && !shipping) ? -19 : 19)
+  }
+  return { marginLeft: `${center - left}px` }
+}
 const shippingCountdownDays = computed(() => shippingDate.value ? dayDiff(todayDate.value, shippingDate.value) : null)
 const shippingCountdown = computed(() => {
   if (shippingCountdownDays.value === null) return ''
@@ -883,9 +1009,8 @@ const shippingCountdown = computed(() => {
 })
 const overallProgress = computed(() => portfolioMode.value ? portfolio.value?.completionPercent ?? 0 : isEffective(plan.value) ? planProgress(plan.value?.tasks ?? [], plan.value?.stages) : 0)
 const progressLabel = computed(() => {
-  const visiblePlans = portfolioMode.value ? (portfolio.value?.projects ?? []).flatMap(item => item.plan ? [item.plan] : []) : plan.value ? [plan.value] : []
-  const allocated = visiblePlans.filter(item => hasStageAllocation(item.stages)).length
-  return allocated === 0 ? '总体进度（原规则）' : allocated === visiblePlans.length ? '交付进度' : '进度（含原规则计划）'
+  const allocated = displayedPlans.value.filter(item => hasStageAllocation(item.stages)).length
+  return allocated === 0 ? '总体进度（原规则）' : allocated === displayedPlans.value.length ? '交付进度' : '进度（含原规则计划）'
 })
 const resourceConflicts = computed(() => {
   const visiblePlans = portfolioMode.value ? (portfolio.value?.projects ?? []).flatMap(item => item.plan ? [item.plan] : []) : plan.value ? [plan.value] : []
@@ -911,8 +1036,48 @@ const activeStageCountdown = computed(() => {
   if (activeStageCountdownDays.value === 0) return '当前节点到期'
   return `当前节点已超期 ${Math.abs(activeStageCountdownDays.value)} 天`
 })
+// 项目行沿用服务端汇总结果，任务按项目计划的同一到期口径显示。
+function taskRisk(task: ProjectPlanTask, owner: ProjectPlan) {
+  if (!isEffective(owner) || owner.changeDraftSource || ['Paused', 'Cancelled', 'Terminated'].includes(owner.currentStage)
+    || task.status === 'Completed' || !task.plannedFinish) return ''
+  if (task.plannedFinish < todayDate.value) return '滞后'
+  return task.plannedFinish <= riskDeadline.value ? '风险' : ''
+}
+const riskDeadline = computed(() => addDays(todayDate.value, 7))
+const riskSummary = computed(() => {
+  if (portfolioMode.value) return `${portfolio.value?.laggingProjectCount ?? 0} 滞后 / ${portfolio.value?.riskProjectCount ?? 0} 风险`
+  const owner = plan.value
+  if (!owner || !isEffective(owner)) return '待审批生效'
+  if (owner.changeDraftSource) return '变更草稿'
+  if (['Paused', 'Cancelled', 'Terminated'].includes(owner.currentStage)) return stageLabel(owner.currentStage, owner)
+  const risks = owner.tasks.map(task => taskRisk(task, owner))
+  return `${risks.filter(item => item === '滞后').length} 项逾期 / ${risks.filter(item => item === '风险').length} 风险`
+})
+const inspectedRow = shallowRef<TimelineRow | null>(null)
+watch(visibleTimelineRows, () => { inspectedRow.value = null })
+function inspectRow(row: TimelineRow) {
+  if (!barDrag.value && !inlineEdit.value) inspectedRow.value = row
+}
+function inspectStatus(row: TimelineRow) {
+  if (!row.plan) return '未排程'
+  if (!isEffective(row.plan)) return approvalLabel(row.plan)
+  if (row.plan.changeDraftSource) return '变更草稿'
+  if (row.isLagging) return row.task && row.finish ? `滞后 ${dayDiff(row.finish, todayDate.value)} 天` : '滞后'
+  if (row.isAtRisk) return '风险'
+  if (row.completion === 100) return '已完成'
+  return rowStageLabel(row)
+}
+let suppressBarClick = false
+function selectBar(row: TimelineRow, event: MouseEvent) {
+  if (suppressBarClick || event.detail > 1) return
+  if (row.task) openTask(row)
+  else if (row.isStage) toggleStage(row.key)
+  else toggleExpanded(row.projectId)
+}
 function taskRow(task: ProjectPlanTask, taskPlan: ProjectPlan, projectId: string, level: number): TimelineRow {
+  const risk = taskRisk(task, taskPlan)
   return {
+    isLagging: risk === '滞后', isAtRisk: risk === '风险',
     key: `task-${projectId}-${task.id}`, name: task.name, level, stage: task.stage, start: task.plannedStart, finish: task.plannedFinish,
     actualFinish: task.actualFinish,
     baselineStart: task.baselineStart, baselineFinish: task.baselineFinish, completion: task.completionPercent,
@@ -935,16 +1100,15 @@ function stageTone(stage?: ProjectPlanStage) {
 
 function rowStageLabel(row: TimelineRow) {
   if (row.task || row.isStage) return stageLabel(row.stage, row.plan)
-  const owner = row.plan ?? row.stageOwnerPlan
+  const owner = row.plan
   if (!owner) return '未排程'
-  if (!isEffective(owner)) return row.isInherited ? '待计划生效（跟随）' : '待计划生效'
-  const label = stageLabel(owner.manualStage ?? row.stage, owner)
-  return row.isInherited ? `${label}（跟随）` : label
+  if (!isEffective(owner)) return '待计划生效'
+  return stageLabel(owner.manualStage ?? row.stage, owner)
 }
 
 function rowStageIsCurrent(row: TimelineRow) {
   if (!row.stage) return false
-  if (!row.task && !row.isStage) return isEffective(row.plan ?? row.stageOwnerPlan)
+  if (!row.task && !row.isStage) return isEffective(row.plan)
   return isEffective(row.plan) && row.plan?.currentStage === row.stage
 }
 
@@ -992,6 +1156,7 @@ function clampBarDragDays(row: TimelineRow, mode: BarDragMode, days: number) {
   return mode === 'resize-start' ? Math.min(days, durationDays - 1) : Math.max(days, 1 - durationDays)
 }
 function startBarDrag(event: PointerEvent, row: TimelineRow, mode: BarDragMode = 'move') {
+  suppressBarClick = false
   if (event.button !== 0 || !row.plan || saving.value) return
   if (row.isStage ? mode === 'move' ? !canResizeStage(row.plan) : !canResizeStageEdge(row, mode) : !row.task || !canEditSchedule(row.plan) || (mode !== 'move' && row.isMilestone)) return
   const element = event.currentTarget as HTMLElement
@@ -1007,6 +1172,7 @@ async function finishBarDrag(event: PointerEvent) {
   const drag = barDrag.value
   if (!drag || drag.pointerId !== event.pointerId) return
   barDrag.value = null
+  suppressBarClick = drag.days !== 0 || drag.mode !== 'move'
   drag.element.releasePointerCapture(event.pointerId)
   const owner = drag.row.plan!
   if (!drag.days) return
@@ -1053,20 +1219,17 @@ function rowBarStyle(row: TimelineRow) {
   const widthDays = dayDiff(start, finish) + 1 + (drag?.mode === 'resize-start' ? -drag.days : drag?.mode === 'resize-finish' ? drag.days : 0)
   const left = leftDays * dayWidth.value
   const width = row.isMilestone ? 12 : Math.max(8, widthDays * dayWidth.value)
-  const shortBar = !row.isMilestone && (row.isStage || Boolean(row.task)) && width < 28
+  const labelSpace = 40
+  const after = left + width + labelSpace <= timelineWidth.value
+  const before = !after && left >= labelSpace
   return {
-    left: `${left}px`,
+    left: `${row.isMilestone ? Math.max(0, Math.min(timelineWidth.value - width, left + dayWidth.value / 2 - 6)) : left}px`,
     width: `${width}px`,
     '--progress': `${row.completion}%`,
-    '--gantt-inline-progress': shortBar ? 'none' : 'grid',
-    '--gantt-adjacent-progress': shortBar ? `"${row.completion}%"` : 'none',
+    '--progress-left': after ? '100%' : 'auto',
+    '--progress-right': after ? 'auto' : before ? '100%' : '3px',
+    '--progress-bg': after || before ? 'transparent' : 'var(--pdm-surface)',
   }
-}
-
-function rowBarLabelStyle(row: TimelineRow) {
-  const style = rowBarStyle(row)
-  if (style.display === 'none') return style
-  return { left: `calc(${style.left} + ${style.width} + 6px)`, '--gantt-adjacent-progress': style['--gantt-adjacent-progress'] }
 }
 
 function baselineStyle(row: TimelineRow) {
@@ -1149,6 +1312,7 @@ function updateProjectPlanTaskProgress(projectId: string, taskId: string, input:
 }
 
 async function load() {
+  todayDate.value = isoDate(new Date())
   const revision = ++planLoadRevision
   const groupRevision = ++portfolioRevision
   const { id, parentProjectId } = props.project
@@ -1743,9 +1907,19 @@ function formatIsoWeek(value: string) {
 }
 
 watch(() => props.singlePlan, singlePlan => { masterPlanMode.value = singlePlan === true })
-watch(() => [props.project.id, props.token], () => {
-})
-watch(() => props.project.id, () => { clearTaskSortDrag(); taskSortPreview.value = null; holidayDialogOpen.value = false; clearTimelineFilters(); masterPlanMode.value = props.singlePlan === true; return load() }, { immediate: true })
+watch(() => props.project.id, projectId => {
+  clearTaskSortDrag()
+  closeToolbarPopup()
+  fullscreen.value = false
+  focusToday.value = false
+  taskSortPreview.value = null
+  holidayDialogOpen.value = false
+  clearTimelineFilters()
+  expanded.value = new Set([projectId])
+  collapsedStages.value = new Set()
+  masterPlanMode.value = props.singlePlan === true
+  return load()
+}, { immediate: true })
 function refreshAfterWorkControl(event: Event) {
   if ((event as CustomEvent<string>).detail === props.project.id) void load()
 }
@@ -1754,11 +1928,20 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
 </script>
 
 <template>
-  <section class="pdm-plan-page" :aria-busy="loading">
+  <section class="pdm-plan-page" :class="{ 'is-plan-fullscreen': fullscreen }" :aria-busy="loading">
+    <button v-if="fullscreen && (error || loading)" type="button" class="pdm-secondary-action" @click="fullscreen = false">退出全屏</button>
     <div v-if="error" class="pdm-plan-state is-error"><strong>计划加载失败</strong><span>{{ error }}</span><button type="button" class="pdm-secondary-action" @click="load">重试</button></div>
     <div v-else-if="loading" class="pdm-plan-state pdm-loading-page"><SquareLoader label="正在加载项目计划" /><span class="pdm-loading-copy">正在加载项目计划…</span></div>
     <template v-else>
-      <section class="pdm-plan-summary">
+      <div class="pdm-plan-compact" :class="{ 'is-fullscreen': fullscreen }">
+        <strong v-if="fullscreen">{{ project.code }} · {{ project.name }}</strong>
+        <span>发货 <b>{{ shippingDate || '未排程' }}</b></span>
+        <span>{{ activeStageSummary }}</span>
+        <span>{{ progressLabel }} <b>{{ overallProgress }}%</b></span>
+        <span>{{ riskSummary }}</span>
+        <button v-if="!fullscreen" type="button" class="pdm-text-action" :aria-expanded="summaryOpen" @click="summaryOpen = !summaryOpen">{{ summaryOpen ? '收起指标' : '展开指标' }}</button>
+      </div>
+      <section v-if="!fullscreen" class="pdm-plan-summary" :class="{ 'is-revealed': summaryOpen }">
         <article class="pdm-plan-shipping-card">
           <div class="pdm-budget__card-heading"><span>项目发货日期</span></div>
           <div class="pdm-budget__card-value"><strong>{{ shippingDate || '未排程' }}</strong></div>
@@ -1786,7 +1969,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
         </article>
         <article>
           <div class="pdm-budget__card-heading"><span>计划风险</span></div>
-          <div class="pdm-budget__card-value"><strong>{{ portfolioMode ? `${portfolio?.laggingProjectCount ?? 0} 滞后 / ${portfolio?.riskProjectCount ?? 0} 风险` : !isEffective(plan) ? '待审批生效' : `${plan?.tasks.filter(item => item.status !== 'Completed' && item.plannedFinish < isoDate(new Date())).length ?? 0} 项逾期` }}</strong></div>
+          <div class="pdm-budget__card-value"><strong>{{ riskSummary }}</strong></div>
         </article>
         <article>
           <div class="pdm-budget__card-heading"><span>计划基线</span></div>
@@ -1799,72 +1982,95 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
       </section>
 
       <section class="pdm-plan-panel">
-        <header class="pdm-plan-toolbar">
-          <div v-if="portfolioMode" class="pdm-plan-view-tabs"><strong>全部子项目（{{ visibleTimelineRows.length }}）</strong></div>
-          <div v-if="displayedPlans.length" class="pdm-plan-filters" role="group" aria-label="甘特图任务筛选">
-            <label>阶段<el-select v-model="timelineStageFilter" aria-label="筛选阶段" placeholder="全部阶段" multiple filterable clearable collapse-tags collapse-tags-tooltip><el-option v-for="name in timelineStageOptions" :key="name" :label="name" :value="name" /></el-select></label>
-            <label>责任人<UserSelect v-model="timelineAssigneeFilter" aria-label="筛选责任人" placeholder="全部责任人" multiple filterable clearable><el-option v-for="person in timelineAssigneeOptions" :key="person.value" :label="person.label" :value="person.value" /></UserSelect></label>
-            <button type="button" class="pdm-secondary-action" :disabled="!hasTimelineFilters" @click="clearTimelineFilters">清空筛选</button>
-            <small role="status"><template v-if="taskSortPreview">正在保存任务顺序…</template><template v-else>匹配 {{ matchingPlanTasks.length }} / {{ planTaskEntries.length }} 项任务</template></small>
+        <header ref="planToolbar" class="pdm-plan-toolbar" @keydown.esc="closeToolbarOnEscape">
+          <div v-if="portfolioMode" class="pdm-plan-view-tabs"><strong>项目计划（{{ displayedPlans.length }}）</strong></div>
+          <div v-if="displayedPlans.length" class="pdm-plan-filter-group">
+            <button type="button" class="pdm-secondary-action pdm-plan-toolbar-toggle" :aria-expanded="toolbarPopup === 'filters'" @click="toggleToolbarPopup('filters')">
+              {{ toolbarPopup === 'filters' ? '收起筛选' : hasTimelineFilters ? '已筛选' : '筛选' }}<ChevronDown :size="13" />
+            </button>
+            <div class="pdm-plan-filters" :class="{ 'is-revealed': toolbarPopup === 'filters' }" role="group" aria-label="甘特图任务筛选">
+              <el-select v-model="timelineStageFilter" aria-label="筛选阶段" placeholder="全部阶段" multiple filterable clearable collapse-tags collapse-tags-tooltip><el-option v-for="name in timelineStageOptions" :key="name" :label="name" :value="name" /></el-select>
+              <UserSelect v-model="timelineAssigneeFilter" aria-label="筛选责任人" placeholder="全部责任人" multiple filterable clearable><el-option v-for="person in timelineAssigneeOptions" :key="person.value" :label="person.label" :value="person.value" /></UserSelect>
+              <button v-if="hasTimelineFilters" type="button" class="pdm-secondary-action" @click="clearTimelineFilters">清空筛选</button>
+              <small role="status"><template v-if="taskSortPreview">正在保存任务顺序…</template><template v-else-if="hasTimelineFilters">匹配 {{ matchingPlanTasks.length }} / {{ planTaskEntries.length }} 项任务</template><template v-else>{{ planTaskEntries.length }} 项任务</template></small>
+            </div>
           </div>
-          <div class="pdm-plan-toolbar__actions">
-            <template v-if="canApprove"><button type="button" class="pdm-primary-action" :disabled="saving" @click="decideApproval(true)">批准生效</button><button type="button" class="pdm-secondary-action" :disabled="saving" @click="decideApproval(false)">退回</button></template>
-            <button v-if="!portfolioMode && canStartChange" type="button" class="pdm-secondary-action pdm-danger-action" :disabled="saving" @click="openChangeRequest">变更计划</button>
-            <button v-if="!portfolioMode && ownsDisplayedPlan && plan?.changeRequest" type="button" class="pdm-secondary-action" @click="changeReviewOpen = true">{{ pendingChange ? '权限待审批' : '变更申请记录' }}</button>
-            <button v-if="!portfolioMode && canCompleteChange" type="button" class="pdm-primary-action" :disabled="saving" @click="completeChangeDraft">完成变更并生效</button>
-            <button v-if="!portfolioMode && canAbandonChange" type="button" class="pdm-secondary-action" :disabled="saving" @click="abandonChangeDraft">放弃变更</button>
-            <button v-if="!portfolioMode && canSubmitPlan" type="button" class="pdm-primary-action" :disabled="saving" @click="submitApproval">提交审批</button>
-            <button v-if="portfolioMode && isMasterWithChildren" type="button" class="pdm-primary-action" data-pdm-primary @click="masterPlanMode = true">编辑主计划</button>
-            <button v-if="portfolioMode && (managedChildPlans.length || plan?.childSyncResults?.length || canEditSchedule(plan))" type="button" class="pdm-secondary-action" @click="manageDialogOpen = true">编辑子计划</button>
-            <ElDropdown trigger="click">
-              <button type="button" class="pdm-secondary-action">更多操作</button>
-              <template #dropdown>
-                <ElDropdownMenu>
-                  <ElDropdownItem :disabled="saving || !canDeleteDisplayedPlan" :title="deleteDisabledReason || (isEffective(plan) ? '删除现行计划和变更草稿' : '删除未审批计划')" @click="openToolbarDelete">删除计划</ElDropdownItem>
-                  <ElDropdownItem v-if="canReusePlan" :disabled="sourceProjectOptions.length === 0" @click="openReuse">复制计划</ElDropdownItem>
-                  <ElDropdownItem v-if="canManageTemplates" @click="templatesDrawerOpen = true"><Settings :size="14" />计划模板</ElDropdownItem>
-                  <ElDropdownItem :disabled="!rootExportPlan && !childExportOptions.length" v-if="projectExport" @click="openExportDialog"><Download :size="14" />导出计划</ElDropdownItem>
-                  <ElDropdownItem @click="openHolidays">假期</ElDropdownItem>
-                </ElDropdownMenu>
-              </template>
-            </ElDropdown>
-            <button type="button" class="pdm-secondary-action" :disabled="loading || saving || savingHolidays" @click="load"><RefreshCw :size="14" />刷新</button>
-            <button v-if="!portfolioMode && isMasterWithChildren" type="button" class="pdm-secondary-action" @click="masterPlanMode = false">查看子项目汇总</button>
-            <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" :data-pdm-primary="plan ? null : true" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
-            <label v-if="hasVisibleBaseline" class="pdm-plan-switch"><input v-model="showBaseline" type="checkbox">显示基线</label>
-            <label class="pdm-plan-switch"><input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">显示假期</label>
-            <div class="pdm-plan-zoom pdm-tabs" aria-label="甘特图缩放"><button v-for="item in ([['month','月'],['week','周'],['day','日']] as const)" :key="item[0]" :class="{ 'is-active': zoom === item[0] }" @click="zoom = item[0]">{{ item[1] }}</button></div>
-            <button v-if="!portfolioMode && canEditSchedule(plan)" type="button" class="pdm-secondary-action" @click="shiftPlan">批量调整</button>
-            <button v-if="!portfolioMode && plan && canEditSchedule(plan) && !hasStageAllocation(plan.stages)" type="button" class="pdm-secondary-action" @click="openStageConfiguration">阶段配置</button>
-            <button v-if="!portfolioMode && ownsDisplayedPlan" type="button" class="pdm-secondary-action" @click="openVersions"><History :size="14" />版本对比</button>
+          <div class="pdm-plan-action-group">
+            <button type="button" class="pdm-secondary-action pdm-plan-toolbar-toggle" :aria-expanded="toolbarPopup === 'actions'" @click="toggleToolbarPopup('actions')">
+              计划操作<ChevronDown :size="13" />
+            </button>
+            <div class="pdm-plan-toolbar__actions" :class="{ 'is-revealed': toolbarPopup === 'actions' }" @click="onToolbarAction">
+              <template v-if="canApprove"><button type="button" class="pdm-primary-action" :disabled="saving" @click="decideApproval(true)">批准生效</button><button type="button" class="pdm-secondary-action" :disabled="saving" @click="decideApproval(false)">退回</button></template>
+              <button v-if="!portfolioMode && canStartChange" type="button" class="pdm-secondary-action pdm-danger-action" :disabled="saving" @click="openChangeRequest">变更计划</button>
+              <button v-if="!portfolioMode && ownsDisplayedPlan && plan?.changeRequest" type="button" class="pdm-secondary-action" @click="changeReviewOpen = true">{{ pendingChange ? '权限待审批' : '变更申请记录' }}</button>
+              <button v-if="!portfolioMode && canCompleteChange" type="button" class="pdm-primary-action" :disabled="saving" @click="completeChangeDraft">完成变更并生效</button>
+              <button v-if="!portfolioMode && canAbandonChange" type="button" class="pdm-secondary-action" :disabled="saving" @click="abandonChangeDraft">放弃变更</button>
+              <button v-if="!portfolioMode && canSubmitPlan" type="button" class="pdm-primary-action" :disabled="saving" @click="submitApproval">提交审批</button>
+              <button v-if="portfolioMode && isMasterWithChildren" type="button" class="pdm-primary-action" data-pdm-primary @click="masterPlanMode = true">编辑主计划</button>
+              <button v-if="portfolioMode && (managedChildPlans.length || plan?.childSyncResults?.length || canEditSchedule(plan))" type="button" class="pdm-secondary-action" @click="manageDialogOpen = true">编辑子计划</button>
+              <ElDropdown trigger="click" @command="closeToolbarPopup">
+                <button type="button" class="pdm-secondary-action">更多操作</button>
+                <template #dropdown>
+                  <ElDropdownMenu>
+                    <ElDropdownItem :disabled="saving || !canDeleteDisplayedPlan" :title="deleteDisabledReason || (isEffective(plan) ? '删除现行计划和变更草稿' : '删除未审批计划')" @click="openToolbarDelete">删除计划</ElDropdownItem>
+                    <ElDropdownItem v-if="canReusePlan" :disabled="sourceProjectOptions.length === 0" @click="openReuse">复制计划</ElDropdownItem>
+                    <ElDropdownItem v-if="canManageTemplates" @click="templatesDrawerOpen = true"><Settings :size="14" />计划模板</ElDropdownItem>
+                    <ElDropdownItem :disabled="!rootExportPlan && !childExportOptions.length" v-if="projectExport" @click="openExportDialog"><Download :size="14" />导出计划</ElDropdownItem>
+                    <ElDropdownItem @click="openHolidays">假期</ElDropdownItem>
+                  </ElDropdownMenu>
+                </template>
+              </ElDropdown>
+              <button type="button" class="pdm-secondary-action" :disabled="loading || saving || savingHolidays" @click="load"><RefreshCw :size="14" />刷新</button>
+              <button v-if="!portfolioMode && isMasterWithChildren" type="button" class="pdm-secondary-action" @click="masterPlanMode = false">查看子项目汇总</button>
+              <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" :data-pdm-primary="plan ? null : true" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
+              <label v-if="hasVisibleBaseline" class="pdm-plan-switch"><input v-model="showBaseline" type="checkbox">显示基线</label>
+              <label class="pdm-plan-switch"><input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">显示假期</label>
+              <div v-if="displayedPlans.length" class="pdm-plan-scale">
+                <button type="button" class="pdm-secondary-action" @click="changeScale('week')">全计划</button>
+                <button type="button" class="pdm-secondary-action" :aria-pressed="focusToday" @click="changeScale('day', true)">定位今天</button>
+              </div>
+              <button v-if="!portfolioMode && canEditSchedule(plan)" type="button" class="pdm-secondary-action" @click="shiftPlan">批量调整</button>
+              <button v-if="!portfolioMode && plan && canEditSchedule(plan) && !hasStageAllocation(plan.stages)" type="button" class="pdm-secondary-action" @click="openStageConfiguration">阶段配置</button>
+              <button v-if="!portfolioMode && ownsDisplayedPlan" type="button" class="pdm-secondary-action" @click="openVersions"><History :size="14" />版本对比</button>
+            </div>
+          </div>
+          <div class="pdm-plan-view-actions" @click="closeToolbarPopup">
+            <div class="pdm-plan-zoom pdm-tabs" aria-label="甘特图缩放"><button v-for="item in ([['month','月'],['week','周'],['day','日']] as const)" :key="item[0]" :class="{ 'is-active': zoom === item[0] }" :aria-pressed="zoom === item[0]" @click="changeScale(item[0])">{{ item[1] }}</button></div>
+            <button type="button" class="pdm-secondary-action pdm-plan-fullscreen" :aria-pressed="fullscreen" :title="fullscreen ? '退出全屏（Esc）' : '全屏显示甘特图'" @click="fullscreen = !fullscreen">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path :d="fullscreen ? 'M2 7h5V2M18 7h-5V2M2 13h5v5M18 13h-5v5' : 'M2 7V2h5M18 7V2h-5M2 13v5h5M18 13v5h-5'" /></svg>
+              {{ fullscreen ? '退出全屏' : '全屏' }}
+            </button>
           </div>
         </header>
 
         <div v-if="inheritedParentPlan" class="pdm-plan-edit-hint is-inherited">当前子项目未建立独立计划，正在只读使用主项目 {{ rootProject.code }} · {{ rootProject.name }} 的计划；如需单独排期，请由项目经理在主项目“子项目计划”中设置。</div>
         <div v-if="!portfolioMode && editingChangeDraft" class="pdm-plan-edit-hint is-change-draft"><strong>正在编辑变更草稿</strong>：原计划继续用于生产、提醒和进度统计；可多次保存，完成变更并生效后才会替换。已完成任务不可改排期。</div>
-        <div v-if="project.parentProjectId && plan && !inheritedParentPlan" class="pdm-plan-edit-hint">{{ plan.followsParentPlan ? '跟随主项目计划：单独修改计划日期后转为独立计划；修改责任人不解除跟随。' : '独立计划：主项目调整不会覆盖此计划。' }}</div>
+        <div v-if="project.parentProjectId && plan && !inheritedParentPlan" class="pdm-plan-edit-hint">{{ followsPlan(plan, rootPortfolioItem?.plan) ? '跟随主项目计划，单独修改计划日期后转为独立计划，修改责任人不解除跟随。' : '独立计划，主项目调整不会覆盖此计划。' }}</div>
 
-        <div v-if="visibleTimelineRows.length" ref="ganttShell" class="pdm-gantt-shell" @dragleave="leaveTaskSortArea">
-          <div class="pdm-gantt-table" :class="{ 'is-info-collapsed': infoColumnsCollapsed, 'has-task-actions': showGanttTaskActions }">
-            <div class="pdm-gantt-head pdm-gantt-info-head">
+        <div v-if="visibleTimelineRows.length" ref="ganttShell" class="pdm-gantt-shell" @scroll="inspectedRow = null" @dragleave="leaveTaskSortArea">
+          <div :key="infoLayout + showGanttTaskActions" class="pdm-gantt-table"
+            :class="{ 'is-info-collapsed': infoColumnsCollapsed, 'is-narrow': narrowInfo, 'has-task-actions': showGanttTaskActions, 'is-wide-detail': infoWidth > shellWidth - 130 }"
+            :style="{ '--info-width': defaultInfoWidth + 'px', '--action-width': ganttActionColumnWidth + 'px', minWidth: (infoWidth + timelineWidth) + 'px' }"
+            @mouseleave="inspectedRow = null">
+            <div ref="infoHead" class="pdm-gantt-head pdm-gantt-info-head" @mouseenter="inspectedRow = null">
               <span v-if="showGanttTaskActions" class="pdm-gantt-action-head" aria-label="任务操作"><Settings :size="14" /></span>
               <span class="pdm-gantt-head-primary"><button v-if="stageKeys.length" type="button" class="pdm-gantt-head-icon" :aria-label="allStagesCollapsed ? '展开全部阶段' : '收起全部阶段'" :title="allStagesCollapsed ? '展开全部阶段' : '收起全部阶段'" @click.stop="toggleAllStages"><component :is="allStagesCollapsed ? ListTree : ListCollapse" :size="15" /></button>项目 / 任务</span>
-              <span v-if="!infoColumnsCollapsed">阶段</span><span v-if="!infoColumnsCollapsed">责任人</span><span v-if="!infoColumnsCollapsed">进度</span><span>计划日期</span><span>工期</span><span v-if="!infoColumnsCollapsed">完成日期</span>
+              <span v-if="!infoColumnsCollapsed">阶段</span><span v-if="!narrowInfo">责任人</span><span v-if="!narrowInfo">进度</span><span v-if="!infoColumnsCollapsed">计划日期</span><span v-if="!infoColumnsCollapsed">工期</span><span v-if="!infoColumnsCollapsed">完成日期</span>
               <button type="button" class="pdm-gantt-head-icon" :aria-label="infoColumnsCollapsed ? '展开信息列' : '折叠信息列'" :title="infoColumnsCollapsed ? '展开信息列' : '折叠信息列'" :aria-pressed="infoColumnsCollapsed" @click.stop="infoColumnsCollapsed = !infoColumnsCollapsed"><component :is="infoColumnsCollapsed ? PanelLeftOpen : PanelLeftClose" :size="15" /></button>
             </div>
-            <div class="pdm-gantt-head pdm-gantt-timeline-head" :style="{ width: `${timelineWidth}px` }">
+            <div class="pdm-gantt-head pdm-gantt-timeline-head" @mouseenter="inspectedRow = null" :style="{ width: `${timelineWidth}px` }">
               <span v-for="marker in showNonWorkingDays ? calendarMarkers : []" :key="`head-${marker.date}`" class="pdm-gantt-calendar-shade is-header" :class="`is-${marker.tone}`" :title="marker.title" :style="{ left: `${marker.left}px`, width: `${Math.max(marker.width, 1)}px` }" />
-              <span v-for="band in yearBands" :key="band.key" class="pdm-gantt-calendar-band is-year" :style="{ left: `${band.left}px`, width: `${band.width}px` }">{{ band.label }}</span>
-              <span v-for="band in monthBands" :key="band.key" class="pdm-gantt-calendar-band is-month" :style="{ left: `${band.left}px`, width: `${band.width}px` }">{{ band.label }}</span>
+              <span v-for="band in yearBands" :key="band.key" class="pdm-gantt-calendar-band is-year" :title="band.label" :style="{ left: `${band.left}px`, width: `${band.width}px` }"><span>{{ band.label }}</span></span>
+              <span v-for="band in monthBands" :key="band.key" class="pdm-gantt-calendar-band is-month" :title="band.label" :style="{ left: `${band.left}px`, width: `${band.width}px` }"><span>{{ band.label }}</span></span>
               <span v-for="tick in ticks" :key="tick.date" class="pdm-gantt-tick" :class="{ 'is-first': tick.left === 0, 'is-week': zoom === 'week' }" :title="`${tick.date} ～ ${tick.endDate}`" :style="{ left: `${tick.left}px`, width: `${tick.width}px` }">
                 <template v-if="zoom === 'week'"><span class="pdm-gantt-tick__week">{{ formatIsoWeek(tick.date) }}</span><time class="pdm-gantt-tick__week-start" :datetime="tick.date">{{ formatDayNumber(tick.date) }}</time></template>
                 <time v-else class="pdm-gantt-tick__date" :datetime="tick.date">{{ formatDayNumber(tick.date) }}</time>
               </span>
-              <span v-if="todayLeft >= 0 && todayLeft <= timelineWidth" class="pdm-gantt-today is-header" :title="todayDate" :style="{ left: `${todayLeft}px` }"><b class="pdm-gantt-today__label">{{ todayLabel }}</b></span>
-              <span v-if="shippingDateLeft >= 0 && shippingDateLeft <= timelineWidth" class="pdm-gantt-shipping is-header" :title="`项目发货日期：${shippingDate}`" :style="{ left: `${shippingDateLeft}px` }"><b class="pdm-gantt-shipping__label">发货</b></span>
+              <span v-if="todayLeft >= 0 && todayLeft <= timelineWidth" class="pdm-gantt-today is-header" :title="todayDate" :style="{ left: `${todayLeft}px` }"><b class="pdm-gantt-today__label" :style="markerOffset(todayLeft, shippingDateLeft)">今天</b></span>
+              <span v-if="shippingDateLeft >= 0 && shippingDateLeft <= timelineWidth" class="pdm-gantt-shipping is-header" :title="`项目发货日期：${shippingDate}`" :style="{ left: `${shippingDateLeft}px` }"><b class="pdm-gantt-shipping__label" :style="markerOffset(shippingDateLeft, todayLeft, true)">发货</b></span>
             </div>
             <template v-for="row in visibleTimelineRows" :key="row.key">
-              <div role="button" tabindex="0" class="pdm-gantt-info-row" :class="{ 'is-project': !row.task && !row.isStage, 'is-stage': row.isStage, 'is-task': Boolean(row.task), 'is-sortable': canDragTaskRow(row), 'is-child': row.level > 0, 'is-inherited-plan': row.isInherited }" :style="{ '--gantt-indent': `${10 + row.level * 16}px` }" :title="row.isInherited ? '默认跟随主计划' : undefined" :aria-expanded="row.isStage ? !collapsedStages.has(row.key) : !row.task && row.plan ? expanded.has(row.projectId) : undefined" :draggable="canDragTaskRow(row)" @dragstart="startTaskSortDrag($event, row)" @dragend="clearTaskSortDrag" @dragover="dragOverTaskRow($event, row)" @drop="dropTaskRow($event, row)" @keydown.enter.self.prevent="row.isStage ? toggleStage(row.key) : row.task ? openTask(row) : toggleExpanded(row.projectId)" @keydown.space.self.prevent="row.isStage ? toggleStage(row.key) : row.task ? openTask(row) : toggleExpanded(row.projectId)" @click="row.isStage ? toggleStage(row.key) : row.task ? openTask(row) : toggleExpanded(row.projectId)">
+              <div role="button" tabindex="0" class="pdm-gantt-info-row" @mouseenter="inspectRow(row)" @focusin="inspectRow(row)" :class="{ 'is-project': !row.task && !row.isStage, 'is-stage': row.isStage, 'is-task': Boolean(row.task), 'is-sortable': canDragTaskRow(row), 'is-child': row.level > 0 }" :style="{ '--gantt-indent': `${6 + row.level * (narrowInfo ? 5 : 12)}px` }" :aria-expanded="row.isStage ? !collapsedStages.has(row.key) : !row.task && row.plan ? expanded.has(row.projectId) : undefined" :draggable="canDragTaskRow(row)" @dragstart="startTaskSortDrag($event, row)" @dragend="clearTaskSortDrag" @dragover="dragOverTaskRow($event, row)" @drop="dropTaskRow($event, row)" @keydown.enter.self.prevent="row.isStage ? toggleStage(row.key) : row.task ? openTask(row) : toggleExpanded(row.projectId)" @keydown.space.self.prevent="row.isStage ? toggleStage(row.key) : row.task ? openTask(row) : toggleExpanded(row.projectId)" @click="row.isStage ? toggleStage(row.key) : row.task ? openTask(row) : toggleExpanded(row.projectId)">
                 <span v-if="showGanttTaskActions" class="pdm-gantt-action-cell">
                   <button v-if="row.isStage && canEditSchedule(row.plan)" type="button" :aria-label="`在${row.name}新增自定义任务`" :title="`在${row.name}新增自定义任务`" @click.stop="addCustomTask(row)"><Plus :size="14" /></button>
                   <button v-else-if="row.task && canEditSchedule(row.plan)" type="button" class="pdm-gantt-delete-task" :aria-label="`删除任务${row.name}`" title="删除任务" :disabled="saving || !canDeleteTimelineTask(row)" @click.stop="deleteTimelineTask(row)"><Trash2 :size="12" /></button>
@@ -1874,39 +2080,47 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
                   <i v-else class="pdm-gantt-indent" />
                   <span v-if="!row.task && !row.isStage"><strong :title="row.code">{{ row.code }}</strong><small :title="row.name">{{ row.name }}</small></span>
                   <span v-else><strong :title="row.name">{{ row.name }}</strong><small v-if="row.isStage">{{ row.taskCount }} 项任务</small></span>
+                  <em v-if="row.isLagging || row.isAtRisk" :class="row.isLagging ? 'is-lagging' : 'is-risk'">{{ row.isLagging ? '滞后' : '风险' }}</em>
                 </span>
-                <span v-if="!infoColumnsCollapsed"><span class="pdm-gantt-stage-cell" :class="{ 'is-current': rowStageIsCurrent(row) }" :title="rowStageLabel(row)">{{ rowStageLabel(row) }}</span></span>
-                <span v-if="!infoColumnsCollapsed" @click.stop>
-                  <button v-if="row.task && canEditSchedule(row.plan)" type="button" class="pdm-gantt-cell-edit" :aria-label="`编辑${row.name}责任人`" :disabled="saving" @click="beginInlineEdit(row, 'assignee')"><PersonName :name="displayUserName(row.task.assignee, '待分配')" /></button>
+                <span v-if="!infoColumnsCollapsed">
+                  <span class="pdm-gantt-stage-cell" :class="{ 'is-current': rowStageIsCurrent(row) }" :title="rowStageLabel(row)">{{ rowStageLabel(row) }}</span>
+                  <small v-if="row.followingCount" class="pdm-gantt-followers" title="可在「编辑子计划」中查看跟随的子项目">{{ row.followingCount }} 个子项目跟随</small>
+                </span>
+                <span v-if="!narrowInfo">
+                  <template v-if="infoColumnsCollapsed && !row.task && !row.isStage">
+                    <span class="pdm-gantt-stage-cell" :class="{ 'is-current': rowStageIsCurrent(row) }" :title="rowStageLabel(row)">{{ rowStageLabel(row) }}</span>
+                    <small v-if="row.followingCount" class="pdm-gantt-followers">{{ row.followingCount }} 个子项目跟随</small>
+                  </template>
+                  <button v-else-if="row.task && canEditSchedule(row.plan)" type="button" class="pdm-gantt-cell-edit" :aria-label="`编辑${row.name}责任人`" :disabled="saving" @click.stop="beginInlineEdit(row, 'assignee')"><PersonName :name="displayUserName(row.task.assignee, '待分配')" /></button>
                   <span v-else><PersonName :name="row.task ? displayUserName(row.task.assignee, '待分配') : '—'" /></span>
-                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'assignee'" class="pdm-gantt-inline-editor" @keydown.stop>
+                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'assignee'" class="pdm-gantt-inline-editor" @click.stop @keydown.stop>
                     <UserSelect v-model="inlineEdit.assignee" aria-label="行内责任人" filterable clearable :loading="assigneesLoading"><el-option v-for="person in assigneeOptions(inlineEdit.assignee)" :key="person.username" :label="person.displayName" :value="person.username" :disabled="person.disabled" /></UserSelect>
                     <div><button type="button" :disabled="saving" @click="inlineEdit = null">取消</button><button type="button" :disabled="saving" @click="saveInlineEdit">保存责任人</button></div>
                   </div>
                 </span>
-                <span v-if="!infoColumnsCollapsed" :class="{ 'is-lagging': row.isLagging, 'is-risk': row.isAtRisk }">{{ row.completion }}%</span>
-                <span @click.stop>
-                  <button v-if="row.task && canEditSchedule(row.plan)" type="button" class="pdm-gantt-cell-edit pdm-gantt-date-lines" :aria-label="`编辑${row.name}计划日期`" :disabled="saving" @click="beginInlineEdit(row, 'dates')"><time :datetime="row.start">{{ row.start }}</time> ~ <time :datetime="row.finish">{{ row.finish }}</time></button>
+                <span v-if="!narrowInfo" :class="{ 'is-lagging': row.isLagging, 'is-risk': row.isAtRisk }">{{ row.completion }}%</span>
+                <span v-if="!infoColumnsCollapsed">
+                  <button v-if="row.task && canEditSchedule(row.plan)" type="button" class="pdm-gantt-cell-edit pdm-gantt-date-lines" :aria-label="`编辑${row.name}计划日期`" :disabled="saving" @click.stop="beginInlineEdit(row, 'dates')"><time :datetime="row.start">{{ row.start }}</time> ~ <time :datetime="row.finish">{{ row.finish }}</time></button>
                   <span v-else-if="row.start" class="pdm-gantt-date-lines"><time :datetime="row.start">{{ row.start }}</time> ~ <time :datetime="row.finish">{{ row.finish }}</time></span><span v-else>—</span>
-                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'dates'" class="pdm-gantt-inline-editor is-dates" @keydown.stop>
+                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'dates'" class="pdm-gantt-inline-editor is-dates" @click.stop @keydown.stop>
                     <el-date-picker v-model="inlineEdit.dates" aria-label="行内计划日期区间" type="daterange" value-format="YYYY-MM-DD" range-separator="-" start-placeholder="开始日期" end-placeholder="完成日期" :clearable="false" />
                     <div><button type="button" :disabled="saving" @click="inlineEdit = null">取消</button><button type="button" :disabled="saving" @click="saveInlineEdit">保存日期</button></div>
                   </div>
                 </span>
-                <span @click.stop>
-                  <button v-if="row.task && !row.isMilestone && canEditSchedule(row.plan)" type="button" class="pdm-gantt-cell-edit" :aria-label="`编辑${row.name}工期`" :disabled="saving" @click="beginInlineEdit(row, 'duration')">{{ rowDuration(row) }}天</button>
+                <span v-if="!infoColumnsCollapsed">
+                  <button v-if="row.task && !row.isMilestone && canEditSchedule(row.plan)" type="button" class="pdm-gantt-cell-edit" :aria-label="`编辑${row.name}工期`" :disabled="saving" @click.stop="beginInlineEdit(row, 'duration')">{{ rowDuration(row) }}天</button>
                   <span v-else>{{ rowDuration(row) === null ? '—' : `${rowDuration(row)}天` }}</span>
-                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'duration'" class="pdm-gantt-inline-editor is-duration" @keydown.stop>
+                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'duration'" class="pdm-gantt-inline-editor is-duration" @click.stop @keydown.stop>
                     <label>工期（自然日）<el-input-number v-model="inlineEdit.duration" aria-label="行内工期" :min="1" :max="3650" :precision="0" /></label>
                     <small>开始日期不变，结束日期按工期自动调整。</small>
                     <div><button type="button" :disabled="saving" @click="inlineEdit = null">取消</button><button type="button" :disabled="saving" @click="saveInlineEdit">保存工期</button></div>
                   </div>
                 </span>
-                <span v-if="!infoColumnsCollapsed" @click.stop>
-                  <button v-if="canReportProgress(row) && row.actualFinish" type="button" class="pdm-gantt-cell-edit" :aria-label="`编辑${row.name}完成日期`" :disabled="saving" @click="beginInlineEdit(row, 'actualFinish')">{{ row.actualFinish }}</button>
-                  <button v-else-if="canReportProgress(row)" type="button" class="pdm-gantt-cell-edit is-complete" :aria-label="`完成${row.name}`" :title="`完成日期未填写：点击按今天（${todayDate}）记录并标记100%完成`" :disabled="saving" @click="completeTaskToday(row)">完成</button>
+                <span v-if="!infoColumnsCollapsed">
+                  <button v-if="canReportProgress(row) && row.actualFinish" type="button" class="pdm-gantt-cell-edit" :aria-label="`编辑${row.name}完成日期`" :disabled="saving" @click.stop="beginInlineEdit(row, 'actualFinish')">{{ row.actualFinish }}</button>
+                  <button v-else-if="canReportProgress(row)" type="button" class="pdm-gantt-cell-edit is-complete" :aria-label="`完成${row.name}`" :title="`完成日期未填写：点击按今天（${todayDate}）记录并标记100%完成`" :disabled="saving" @click.stop="completeTaskToday(row)">完成</button>
                   <span v-else :title="row.isStage ? '全部子任务完成后，显示最晚的实际完成日期' : ''">{{ row.actualFinish || '—' }}</span>
-                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'actualFinish'" class="pdm-gantt-inline-editor is-actual-finish" @keydown.stop>
+                  <div v-if="inlineEdit?.row.key === row.key && inlineEdit.field === 'actualFinish'" class="pdm-gantt-inline-editor is-actual-finish" @click.stop @keydown.stop>
                     <label>实际开始<el-date-picker v-model="inlineEdit.actualStart" :disabled-date="futureActualDate" aria-label="行内实际开始日期" type="date" value-format="YYYY-MM-DD" /></label>
                     <label>完成日期<el-date-picker v-model="inlineEdit.actualFinish" :disabled-date="futureActualDate" aria-label="行内完成日期" type="date" value-format="YYYY-MM-DD" :clearable="false" /></label>
                     <small>保存即标记100%完成。未填写实际开始时，按完成当天记录；可在上方调整。</small>
@@ -1915,21 +2129,20 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
                 </span>
                 <span class="pdm-gantt-row-control" aria-hidden="true" />
               </div>
-              <div class="pdm-gantt-timeline-row" :class="{ 'is-project': !row.task && !row.isStage, 'is-stage': row.isStage, 'is-inherited-plan': row.isInherited }" :title="row.isInherited ? '默认跟随主计划' : undefined" :style="{ width: `${timelineWidth}px` }" @dragover="dragOverTaskRow($event, row)" @drop="dropTaskRow($event, row)" @dblclick="row.isStage ? toggleStage(row.key) : openTask(row)">
+              <div class="pdm-gantt-timeline-row" role="group" :aria-label="row.name" @pointerdown.self="suppressBarClick = false" @mouseenter="inspectRow(row)" :class="{ 'is-project': !row.task && !row.isStage, 'is-stage': row.isStage }" :style="{ width: `${timelineWidth}px` }" @dragover="dragOverTaskRow($event, row)" @drop="dropTaskRow($event, row)" @click="selectBar(row, $event)">
                 <span v-for="marker in showNonWorkingDays ? calendarMarkers : []" :key="`${row.key}-calendar-${marker.date}`" aria-hidden="true" class="pdm-gantt-calendar-shade" :class="`is-${marker.tone}`" :style="{ left: `${marker.left}px`, width: `${Math.max(marker.width, 1)}px` }" />
                 <span v-for="tick in ticks" :key="`${row.key}-${tick.date}`" class="pdm-gantt-gridline" :style="{ left: `${tick.left}px` }" />
                 <span v-if="todayLeft >= 0 && todayLeft <= timelineWidth" class="pdm-gantt-today" :style="{ left: `${todayLeft}px` }" />
                 <span v-if="shippingDateLeft >= 0 && shippingDateLeft <= timelineWidth" class="pdm-gantt-shipping" :title="`项目发货日期：${shippingDate}`" :style="{ left: `${shippingDateLeft}px` }" />
                 <span v-if="showBaseline" class="pdm-gantt-baseline" :style="baselineStyle(row)" />
-                <span class="pdm-gantt-bar" :class="{ 'is-draggable': row.task && canEditSchedule(row.plan) && !saving, 'is-stage-adjustable': row.isStage && canResizeStage(row.plan) && !saving, 'is-dragging': barDrag?.row.key === row.key, 'is-project': !row.task && !row.isStage, 'is-milestone': row.isMilestone, 'is-lagging': row.isLagging, 'is-neutral': !isEffective(row.plan) }" :style="rowBarStyle(row)" @pointerdown.stop="startBarDrag($event, row)" @pointermove="moveBarDrag" @pointerup="finishBarDrag" @pointercancel="cancelBarDrag" @lostpointercapture="cancelBarDrag">
-                  <button v-if="row.isStage ? canResizeStageEdge(row, 'resize-start') && !saving : row.task && !row.isMilestone && canEditSchedule(row.plan) && !saving" type="button" class="pdm-gantt-resize-handle is-start" :class="{ 'is-stage-handle': row.isStage }" :aria-label="row.isStage ? `拖动调整${row.name}阶段开始边界` : `拖动调整${row.name}开始日期`" @pointerdown.stop="startBarDrag($event, row, 'resize-start')" @dblclick.stop />
+                <span class="pdm-gantt-bar" :class="{ 'is-draggable': row.task && canEditSchedule(row.plan) && !saving, 'is-stage': row.isStage, 'is-stage-adjustable': row.isStage && canResizeStage(row.plan) && !saving, 'is-dragging': barDrag?.row.key === row.key, 'is-project': !row.task && !row.isStage, 'is-milestone': row.isMilestone, 'is-lagging': row.isLagging, 'is-risk': row.isAtRisk, 'is-neutral': !isEffective(row.plan) || row.plan?.changeDraftSource }" :style="rowBarStyle(row)" @pointerdown.stop="startBarDrag($event, row)" @pointermove="moveBarDrag" @pointerup="finishBarDrag" @pointercancel="cancelBarDrag" @lostpointercapture="cancelBarDrag">
+                  <button v-if="row.isStage ? canResizeStageEdge(row, 'resize-start') && !saving : row.task && !row.isMilestone && canEditSchedule(row.plan) && !saving" type="button" class="pdm-gantt-resize-handle is-start" :class="{ 'is-stage-handle': row.isStage }" :aria-label="row.isStage ? `拖动调整${row.name}阶段开始边界` : `拖动调整${row.name}开始日期`" @click.stop @pointerdown.stop="startBarDrag($event, row, 'resize-start')" @dblclick.stop />
                   <template v-if="!row.isMilestone">
                     <i class="pdm-gantt-bar__fill" aria-hidden="true" />
                     <b>{{ row.completion }}%</b>
                   </template>
-                  <button v-if="row.isStage ? canResizeStageEdge(row, 'resize-finish') && !saving : row.task && !row.isMilestone && canEditSchedule(row.plan) && !saving" type="button" class="pdm-gantt-resize-handle is-finish" :class="{ 'is-stage-handle': row.isStage }" :aria-label="row.isStage ? `拖动调整${row.name}阶段结束边界` : `拖动调整${row.name}结束日期`" @pointerdown.stop="startBarDrag($event, row, 'resize-finish')" @dblclick.stop />
+                  <button v-if="row.isStage ? canResizeStageEdge(row, 'resize-finish') && !saving : row.task && !row.isMilestone && canEditSchedule(row.plan) && !saving" type="button" class="pdm-gantt-resize-handle is-finish" :class="{ 'is-stage-handle': row.isStage }" :aria-label="row.isStage ? `拖动调整${row.name}阶段结束边界` : `拖动调整${row.name}结束日期`" @click.stop @pointerdown.stop="startBarDrag($event, row, 'resize-finish')" @dblclick.stop />
                 </span>
-                <span v-if="row.isStage || row.task" aria-hidden="true" class="pdm-gantt-bar-label" :class="{ 'is-stage': row.isStage }" :style="rowBarLabelStyle(row)">{{ row.name }}</span>
               </div>
             </template>
           </div>
@@ -1941,7 +2154,22 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
           <p>{{ project.parentProjectId ? '子项目不单独创建初始计划，请返回主项目建立计划；建立后本页默认只读使用主项目计划。' : portfolioMode ? '请先编辑并建立主项目计划；子项目默认跟随主计划，特殊子项目可在“子项目计划”中单独设置。' : '按模板比例和前置关系生成初始计划，之后可持续调整并保留版本。' }}</p>
           <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" data-pdm-primary @click="openGenerate()">生成初始计划</button>
         </div>
-        <footer class="pdm-plan-legend"><span><i class="is-plan" />当前计划</span><span><i class="is-baseline" />冻结基线</span><span><i class="is-progress" />实际完成</span><span><i class="is-today" />今天</span><span><i class="is-shipping" />发货日</span><small>工期按自然日计算；初始阶段连续，后续调整允许阶段交叉，仅显式前置关系联动。</small></footer>
+        <footer class="pdm-plan-legend">
+          <template v-if="inspectedRow">
+            <strong>{{ inspectedRow.name }}</strong>
+            <span v-if="inspectedRow.task">{{ displayUserName(inspectedRow.task.assignee, '待分配') }}</span>
+            <span v-if="inspectedRow.start">计划 {{ inspectedRow.start }} 至 {{ inspectedRow.finish }}</span>
+            <span>{{ inspectedRow.completion }}%</span>
+            <b :class="{ 'is-lagging': inspectedRow.isLagging, 'is-risk': inspectedRow.isAtRisk }">{{ inspectStatus(inspectedRow) }}</b>
+            <span v-if="inspectedRow.actualFinish">完成 {{ inspectedRow.actualFinish }}</span>
+            <span v-if="showBaseline && inspectedRow.baselineStart">基线 {{ inspectedRow.baselineStart }} 至 {{ inspectedRow.baselineFinish }}</span>
+            <span v-if="inspectedRow.followingCount">{{ inspectedRow.followingCount }} 个子项目跟随</span>
+          </template>
+          <template v-else>
+            <span><i class="is-plan" />当前计划</span><span v-if="showBaseline && hasVisibleBaseline"><i class="is-baseline" />冻结基线</span><span><i class="is-progress" />实际完成</span><span><i class="is-today" />今天</span><span><i class="is-shipping" />发货日</span>
+            <small>工期按自然日计算，阶段允许交叉，显式前置关系联动。</small>
+          </template>
+        </footer>
       </section>
     </template>
 
@@ -2075,8 +2303,8 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
         <p>全部子项目默认使用主项目计划；只有需要特殊排期时，项目经理才单独建立子项目计划。未批准的独立计划可修改或删除，已生效计划只能申请变更。</p>
         <div class="pdm-plan-management-list">
           <article v-for="item in managedChildPlans" :key="item.projectId">
-            <div><strong>{{ item.projectCode }} · {{ item.projectName }}</strong><small v-if="item.plan">{{ item.plan.followsParentPlan ? '跟随主项目计划' : approvalLabel(item.plan) }} · {{ item.plan.tasks.length }} 项任务</small><small v-else>{{ plan ? '默认跟随主项目计划 · 未单独建立' : '等待主项目建立计划' }}</small></div>
-            <button v-if="item.plan" type="button" class="pdm-secondary-action" @click="editChildPlan(item.projectId)">{{ canEditSchedule(item.plan) ? (item.plan.followsParentPlan ? '单独调整' : '修改计划') : '查看计划' }}</button>
+            <div><strong>{{ item.projectCode }} · {{ item.projectName }}</strong><small v-if="item.plan">{{ followsPlan(item.plan, rootPortfolioItem?.plan) ? '跟随主项目计划' : approvalLabel(item.plan) }} · {{ item.plan.tasks.length }} 项任务</small><small v-else>{{ plan ? '默认跟随主项目计划 · 未单独建立' : '等待主项目建立计划' }}</small></div>
+            <button v-if="item.plan" type="button" class="pdm-secondary-action" @click="editChildPlan(item.projectId)">{{ canEditSchedule(item.plan) ? (followsPlan(item.plan, rootPortfolioItem?.plan) ? '单独调整' : '修改计划') : '查看计划' }}</button>
             <button v-else-if="plan && canManageProject(item.projectId, 'create')" type="button" class="pdm-primary-action" :disabled="saving" @click="openChildGenerate(item)">单独设置计划</button>
             <button v-if="item.plan && canManageProject(item.projectId, 'delete') && !isEffective(item.plan)" type="button" class="pdm-secondary-action" :disabled="saving" @click="openDelete(item.plan)">删除计划</button>
           </article>
@@ -2191,7 +2419,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
 .pdm-plan-sync-management{display:flex;align-items:center;gap:8px;padding-top:10px;border-top:1px solid var(--pdm-border)}.pdm-plan-sync-management>div{display:flex;flex:1;min-width:0;flex-direction:column;gap:3px}.pdm-plan-sync-management strong{font-size:12px}.pdm-plan-sync-management small{color:var(--pdm-muted);font-size:11px}.pdm-plan-sync-management button{flex-shrink:0}
 .pdm-plan-approval-strip{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--plan-accent-border);border-radius:6px;background:var(--plan-accent-soft);font-size:12px}.pdm-plan-approval-strip span{flex:1}.pdm-plan-targets{border:1px solid var(--pdm-border);border-radius:6px;overflow:hidden}.pdm-plan-targets__header{display:flex;align-items:center;gap:12px;padding:8px 10px;background:var(--pdm-surface-muted);font-size:12px}.pdm-plan-targets__header>span{flex:1;color:var(--pdm-muted)}.pdm-plan-targets__list{display:flex;flex-direction:column;max-height:340px;overflow:auto;padding:4px 10px}.pdm-plan-targets__list :deep(.el-checkbox){margin:0;min-height:38px;flex-shrink:0;display:flex;flex-direction:row;align-items:center;border-bottom:1px solid var(--pdm-border)}.pdm-plan-targets__list :deep(.el-checkbox__label){display:flex;flex:1;justify-content:space-between;gap:12px;white-space:normal}.pdm-plan-targets__list small{color:var(--pdm-muted);white-space:nowrap}.pdm-plan-stage-list{max-height:280px;overflow:auto;margin:8px 0}.pdm-plan-stage-editor{display:flex;gap:6px;align-items:center;margin:6px 0}.pdm-plan-stage-editor>.el-input{flex:1}.pdm-plan-stage-editor>span{width:22px}.pdm-plan-stage-editor>button{white-space:nowrap;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface); color:var(--pdm-text);padding:6px}.pdm-plan-stage-editor>button:disabled{opacity:.4}
 .pdm-plan-page { --plan-accent: var(--shell-accent, var(--pdm-blue)); --plan-accent-hover: var(--shell-accent-hover, var(--pdm-blue)); --plan-accent-soft: var(--shell-accent-soft, var(--pdm-blue-soft)); --plan-accent-border: var(--shell-accent-border, var(--pdm-border)); min-width: 0; height: 100%; display: flex; flex-direction: column; gap: var(--pdm-container-gap); padding: 0; overflow: auto; color: var(--pdm-text); background: var(--pdm-bg); }
-.pdm-plan-toolbar__actions { margin-inline-start:auto; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:var(--pdm-control-gap); white-space:nowrap; }.pdm-plan-toolbar__actions > .pdm-primary-action,.pdm-plan-toolbar__actions > .pdm-secondary-action,.pdm-plan-toolbar__actions > .pdm-plan-delete-action{box-sizing:border-box;width:auto;min-width:80px;height:var(--pdm-button-large);min-height:var(--pdm-button-large);padding:0 4px;font-size:11px}.pdm-plan-delete-action{border:1px solid var(--pdm-danger);border-radius:5px;background:var(--pdm-danger);color:#fff;cursor:pointer}.pdm-plan-delete-action:not(:disabled):hover,.pdm-plan-delete-action:not(:disabled):focus-visible{filter:brightness(.92);outline:2px solid color-mix(in srgb,var(--pdm-danger) 25%,transparent);outline-offset:1px}.pdm-plan-delete-action:disabled{border-color:var(--pdm-border);background:var(--pdm-surface-muted);color:var(--pdm-muted);cursor:not-allowed;opacity:1}
+.pdm-plan-toolbar__actions > .pdm-primary-action,.pdm-plan-toolbar__actions > .pdm-secondary-action,.pdm-plan-toolbar__actions > .pdm-plan-delete-action{box-sizing:border-box;width:auto;min-width:80px;height:var(--pdm-button-large);min-height:var(--pdm-button-large);padding:0 4px;font-size:11px}.pdm-plan-delete-action{border:1px solid var(--pdm-danger);border-radius:5px;background:var(--pdm-danger);color:#fff;cursor:pointer}.pdm-plan-delete-action:not(:disabled):hover,.pdm-plan-delete-action:not(:disabled):focus-visible{filter:brightness(.92);outline:2px solid color-mix(in srgb,var(--pdm-danger) 25%,transparent);outline-offset:1px}.pdm-plan-delete-action:disabled{border-color:var(--pdm-border);background:var(--pdm-surface-muted);color:var(--pdm-muted);cursor:not-allowed;opacity:1}
 .pdm-plan-delete-task{border:1px solid var(--pdm-danger);border-radius:5px;background:transparent;color:var(--pdm-danger);padding:7px 12px}.pdm-plan-delete-task:disabled{border-color:var(--pdm-border);color:var(--pdm-muted);cursor:not-allowed}.pdm-plan-dialog-spacer{flex:1}.pdm-plan-workflow-lock{padding:8px 10px;border:1px solid var(--plan-accent-border);border-radius:5px;background:var(--plan-accent-soft); color:var(--pdm-text) !important}
 /* Plan cards use the budget card rows within the existing plan strip height. */
 .pdm-plan-page .pdm-plan-summary > article {
@@ -2241,86 +2469,90 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
 .pdm-plan-stage-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--plan-accent); box-shadow: 0 0 0 4px var(--plan-accent-soft); }.pdm-plan-stage-dot.is-warning{background:var(--pdm-orange)}.pdm-plan-stage-dot.is-danger{background:var(--pdm-danger)}.pdm-plan-stage-dot.is-complete{background:var(--pdm-green)}
 .pdm-plan-progress { height: 10px; margin-top: 8px; overflow: hidden; border-radius: 5px; background: var(--pdm-surface-muted); }.pdm-plan-progress i { display: block; height: 100%; border-radius: inherit; background: var(--plan-accent); }
 .pdm-plan-panel { min-height: 420px; display: flex; flex: 1; flex-direction: column; overflow: hidden; border: 1px solid var(--pdm-border); border-radius: 8px; background: var(--pdm-surface); box-shadow: var(--pdm-shadow-sm); }
-.pdm-plan-toolbar { min-height:44px; display:flex; flex-wrap:wrap; align-items:center; gap:var(--pdm-control-gap); padding:5px 12px; border-bottom:1px solid var(--pdm-border); }
-.pdm-plan-view-tabs { font-size:12px; white-space:nowrap; }
-.pdm-plan-switch { display: flex; align-items: center; gap: 5px; color: var(--pdm-muted); font-size: 11px; }.pdm-plan-switch input{accent-color:var(--plan-accent)}
-.pdm-plan-zoom { display: inline-flex; padding: 2px; border: 1px solid var(--pdm-border); border-radius: 6px; background: var(--pdm-surface-muted); }.pdm-plan-zoom button { min-height: var(--pdm-tab-secondary); padding: 3px 9px; border: 0; border-radius: 4px; color: var(--pdm-muted); background: transparent; }.pdm-plan-zoom button.is-active { color:var(--pdm-text); background: var(--pdm-surface); box-shadow: var(--pdm-shadow-sm); }
-.pdm-gantt-shell { min-height: 0; flex: 1; overflow: auto; }.pdm-gantt-table { min-width: 0; width: 100%; display: grid; grid-template-columns: 708px minmax(0,1fr); align-content: start; }.pdm-gantt-table.is-info-collapsed{grid-template-columns:382px minmax(0,1fr)}
-.pdm-gantt-head { position: sticky; top: 0; z-index: 6; height: 60px; border-bottom: 1px solid var(--pdm-border); background: var(--pdm-surface-muted); }.pdm-gantt-info-head { left: 0; z-index: 8; display: grid; grid-template-columns: 150px 86px 80px 80px 120px 60px 100px 32px; align-items:center;padding:0;color:var(--pdm-muted);font-size:11px;font-weight:600}.pdm-gantt-timeline-head { position: sticky; overflow:hidden; }.pdm-gantt-tick { position:absolute;top:40px;height:20px;display:flex;align-items:center;color:var(--pdm-muted);font-size:11px; }
-.pdm-gantt-info-row { position: sticky; left: 0; z-index: 3; height: 40px; display:grid;grid-template-columns:150px 86px 80px 80px 120px 60px 100px 32px;align-items:center;padding:0;border:0;border-bottom:1px solid var(--pdm-border);color:var(--pdm-text);background:var(--pdm-surface);text-align:left;font-size:11px}.pdm-gantt-info-row:hover{background:var(--plan-accent-soft)}.pdm-gantt-info-row.is-project{height:40px;background:var(--pdm-surface-muted)}.pdm-gantt-info-row.is-child .pdm-gantt-name{padding-left:26px}.pdm-gantt-name{min-width:0;padding:0 10px;display:flex;align-items:center;gap:5px}.pdm-gantt-name>span{min-width:0;display:flex;flex-direction:column}.pdm-gantt-name strong,.pdm-gantt-name small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pdm-gantt-name strong{font-size:11px}.pdm-gantt-name small{margin-top:2px;color:var(--pdm-muted);font-size:11px}.pdm-gantt-indent{width:13px}.pdm-gantt-info-row span.is-lagging{color:var(--pdm-danger);font-weight:600}.pdm-gantt-info-row span.is-risk{color:var(--pdm-orange);font-weight:600}.pdm-gantt-stage-cell{display:inline-flex;max-width:78px;overflow:hidden;padding:2px 7px;border-radius:9px;color:var(--pdm-muted);background:var(--pdm-surface-muted);font-size:11px;line-height:16px;text-overflow:ellipsis;white-space:nowrap}.pdm-gantt-stage-cell.is-current{ color:var(--pdm-text);background:var(--plan-accent-soft);font-weight:600}.pdm-gantt-row-control{height:100%}
-.pdm-gantt-timeline-row{position:relative;height:40px;overflow:hidden;border-bottom:1px solid var(--pdm-border);background:var(--pdm-surface)}.pdm-gantt-timeline-row.is-project{height:40px;background:color-mix(in srgb,var(--pdm-surface-muted) 65%,var(--pdm-surface))}.pdm-gantt-gridline{position:absolute;z-index:1;top:0;bottom:0;border-left:1px solid color-mix(in srgb,var(--pdm-border) 70%,transparent)}.pdm-gantt-calendar-shade{position:absolute;z-index:0;top:0;bottom:0;pointer-events:none}.pdm-gantt-calendar-shade.is-sunday{background:color-mix(in srgb,#9db7d5 18%,transparent)}.pdm-gantt-calendar-shade.is-holiday{background:color-mix(in srgb,#f2a65a 22%,transparent)}.pdm-gantt-calendar-shade.is-workday{background:transparent}.pdm-gantt-calendar-shade.is-header{z-index:1;top:40px;pointer-events:auto}.pdm-gantt-calendar-band{position:absolute;z-index:2;height:20px;display:flex;align-items:center;justify-content:center;overflow:hidden;border-right:1px solid var(--pdm-border);border-bottom:1px solid var(--pdm-border);color:var(--pdm-text);font-size:11px;font-weight:600;white-space:nowrap}.pdm-gantt-calendar-band.is-year{top:0}.pdm-gantt-calendar-band.is-month{top:20px;color:var(--pdm-muted);font-weight:600}.pdm-gantt-today,.pdm-gantt-shipping{position:absolute;z-index:2;top:0;bottom:0;border-left:1px solid var(--pdm-danger)}.pdm-gantt-shipping{border-left:2px solid var(--pdm-green)}.pdm-gantt-today.is-header,.pdm-gantt-shipping.is-header{z-index:9;top:40px}.pdm-gantt-today.is-header::before,.pdm-gantt-shipping.is-header::before{content:'';position:absolute;top:0;left:-3px;border:3px solid transparent;border-top-color:var(--pdm-danger)}.pdm-gantt-shipping.is-header::before{left:-4px;border-width:4px;border-top-color:var(--pdm-green)}.pdm-gantt-today__label,.pdm-gantt-shipping__label{position:absolute;left:0;bottom:2px;transform:translateX(-50%);padding:0 4px;border:1px solid color-mix(in srgb,var(--pdm-danger) 40%,var(--pdm-border));border-radius:4px;background:var(--pdm-surface);color:var(--pdm-danger);font-size:11px;font-weight:600;line-height:14px;white-space:nowrap}.pdm-gantt-shipping__label{border-color:color-mix(in srgb,var(--pdm-green) 45%,var(--pdm-border));color:var(--pdm-green)}
-.pdm-gantt-baseline{position:absolute;z-index:1;bottom:5px;height:4px;border-radius:3px;background:var(--pdm-muted);opacity:.58}
-.pdm-gantt-bar {
-  --progress:0%;
-  --gantt-progress-tone:var(--plan-accent);
-  --gantt-progress-ink:light-dark(var(--gantt-progress-tone), color-mix(in srgb,var(--gantt-progress-tone) 54%,var(--pdm-surface)));
+.pdm-plan-toolbar {
+  position:relative;
+  display:flex;
+  flex:none;
+  align-items:center;
+  gap:var(--pdm-control-gap);
+  padding:2px 5px;
+  border-bottom:1px solid var(--pdm-border);
+}
+.pdm-plan-action-group { margin-inline-start:auto; }
+.pdm-plan-toolbar__actions, .pdm-plan-filters, .pdm-plan-scale, .pdm-plan-view-actions {
+  display:grid;
+  grid-auto-flow:column;
+  grid-auto-columns:max-content;
+  align-items:center;
+  gap:var(--pdm-control-gap);
+  white-space:nowrap;
+}
+.pdm-plan-filters .el-select { width:120px; }
+.pdm-plan-filters > small { color:var(--pdm-muted); font-size:var(--pdm-font-size-body); }
+.pdm-plan-page .pdm-plan-toolbar-toggle { display:var(--plan-popup-button, none) !important; }
+.pdm-plan-toolbar-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
+.pdm-plan-filters:not(.is-revealed), .pdm-plan-toolbar__actions:not(.is-revealed) {
+  display:var(--plan-inline-group, grid);
+}
+.pdm-plan-filters.is-revealed, .pdm-plan-toolbar__actions.is-revealed {
   position:absolute;
-  z-index:3;
-  top:9px;
-  height:20px;
-  overflow:hidden;
-  border-radius:999px;
-  background:color-mix(in srgb,var(--pdm-text) 9%,var(--pdm-surface));
+  top:100%;
+  z-index:30;
+  box-sizing:border-box;
+  display:flex;
+  flex-wrap:wrap;
+  max-width:100%;
+  padding:10px;
+  border:1px solid var(--pdm-border);
+  border-radius:8px;
+  background:var(--pdm-surface);
+  box-shadow:var(--pdm-stat-card-shadow);
 }
-.pdm-gantt-bar__fill {
-  position:absolute;
-  inset:0 auto 0 0;
-  width:var(--progress);
-  border-radius:inherit;
-  background:var(--gantt-progress-ink);
-  pointer-events:none;
-}
-.pdm-gantt-bar b {
-  position:absolute;
-  z-index:2;
-  inset:0;
-  display:var(--gantt-inline-progress,grid);
-  place-items:center;
-  color:var(--pdm-text);
-  font-size:11px;
-  font-weight:600;
-  font-variant-numeric:tabular-nums;
-  pointer-events:none;
-}
-.pdm-gantt-bar.is-project{height:22px}
-.pdm-gantt-bar.is-lagging {
-  --gantt-progress-tone:light-dark(color-mix(in srgb,var(--pdm-danger) 46%,var(--pdm-surface)),var(--pdm-danger));
-  background:color-mix(in srgb,var(--pdm-danger) 13%,var(--pdm-surface));
-}
-.pdm-gantt-bar.is-milestone{width:12px!important;height:12px;top:14px;border-radius:2px;background:var(--plan-accent);transform:rotate(45deg)}
-@media (prefers-reduced-motion:no-preference) {
-  .pdm-gantt-bar__fill {
-    animation:pdm-gantt-progress-enter 680ms cubic-bezier(.22,1,.36,1) backwards;
-    transition:opacity 180ms ease-out,filter 180ms ease-out;
+.pdm-plan-filters.is-revealed { left:0; }
+.pdm-plan-filters.is-revealed .el-select { flex:1 1 130px; min-width:0; }
+.pdm-plan-toolbar__actions.is-revealed { right:0; width:min(100%,540px); max-height:50vh; overflow:auto; }
+/* 编辑、变更或审批模式的操作较多，提前收起筛选和操作组，仍使用同一组控件。 */
+@container plan-view (max-width:1680px) {
+  .pdm-plan-toolbar:has(.pdm-plan-toolbar__actions > button:nth-of-type(5)) .pdm-plan-filter-group {
+    --plan-popup-button:inline-flex;
+    --plan-inline-group:none;
   }
 }
-@keyframes pdm-gantt-progress-enter {
-  from { width:0; }
-  to { width:var(--progress); }
+@container plan-view (max-width:1380px) {
+  .pdm-plan-filter-group, .pdm-plan-action-group:has(.pdm-plan-toolbar__actions > button:nth-of-type(5)) {
+    --plan-popup-button:inline-flex;
+    --plan-inline-group:none;
+  }
 }
-@media (hover:hover) {
-  .pdm-gantt-bar:hover > .pdm-gantt-bar__fill { filter:brightness(.95); }
-  .pdm-gantt-table:has(.pdm-gantt-bar:not(.is-milestone):hover) .pdm-gantt-bar:not(:hover) > .pdm-gantt-bar__fill { opacity:.55; }
+@container plan-view (max-width:1130px) {
+  .pdm-plan-action-group { --plan-popup-button:inline-flex; --plan-inline-group:none; }
 }
-.pdm-gantt-bar-label{position:absolute;z-index:4;top:10px;max-width:150px;overflow:hidden;color:var(--pdm-text);font-size:11px;line-height:18px;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}.pdm-gantt-bar-label.is-stage{font-weight:600}
-.pdm-gantt-bar-label::before {
-  content:var(--gantt-adjacent-progress,none);
-  margin-inline-end:4px;
-  font-weight:600;
-  font-variant-numeric:tabular-nums;
+@container plan-view (max-width:520px) {
+  .pdm-plan-view-tabs { display:none; }
 }
+@container plan-view (max-width:405px) {
+  .pdm-plan-page .pdm-plan-zoom button { min-width:28px !important; width:28px !important; padding-inline:0 !important; }
+}
+.pdm-plan-view-tabs { font-size:var(--pdm-font-size-heading); white-space:nowrap; }
+.pdm-gantt-followers { display:block; font-size:var(--pdm-font-size-caption); line-height:14px; color:var(--pdm-muted); }
+.pdm-plan-switch { display: flex; align-items: center; gap: 5px; color: var(--pdm-muted); font-size: 11px; }.pdm-plan-switch input{accent-color:var(--plan-accent)}
+.pdm-plan-zoom { display: inline-flex; padding: 2px; border: 1px solid var(--pdm-border); border-radius: 6px; background: var(--pdm-surface-muted); }.pdm-plan-zoom button { min-height: var(--pdm-tab-secondary); padding: 3px 9px; border: 0; border-radius: 4px; color: var(--pdm-muted); background: transparent; }.pdm-plan-zoom button.is-active { color:var(--pdm-text); background: var(--pdm-surface); box-shadow: var(--pdm-shadow-sm); }
+.pdm-gantt-shell { min-height: 0; flex: 1; overflow: auto; }
+.pdm-gantt-head { position: sticky; top: 0; z-index: 6; border-bottom: 1px solid var(--pdm-border); background: var(--pdm-surface-muted); }.pdm-gantt-info-head { left: 0; z-index: 8; display: grid; align-items:center;padding:0;color:var(--pdm-muted);font-size:11px;font-weight:600}.pdm-gantt-timeline-head { position: sticky; overflow:clip; }.pdm-gantt-tick { position:absolute;top:40px;height:20px;display:flex;align-items:center;color:var(--pdm-muted);font-size:11px; }
+.pdm-gantt-info-row { position: sticky; left: 0; z-index: 3; display:grid;align-items:center;padding:0;border:0;border-bottom:1px solid var(--pdm-border);color:var(--pdm-text);background:var(--pdm-surface);text-align:left;font-size:11px}.pdm-gantt-info-row:hover{background:var(--plan-accent-soft)}.pdm-gantt-name{min-width:0;padding:0 10px;display:flex;align-items:center;gap:5px}.pdm-gantt-name>span{min-width:0;display:flex;flex-direction:column}.pdm-gantt-name strong,.pdm-gantt-name small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pdm-gantt-name strong{font-size:11px}.pdm-gantt-name small{margin-top:2px;color:var(--pdm-muted);font-size:11px}.pdm-gantt-indent{width:13px}.pdm-gantt-info-row span.is-lagging{color:var(--pdm-danger);font-weight:600}.pdm-gantt-info-row span.is-risk{color:var(--pdm-orange);font-weight:600}.pdm-gantt-stage-cell{display:inline-flex;max-width:78px;overflow:hidden;padding:2px 7px;border-radius:9px;color:var(--pdm-muted);background:var(--pdm-surface-muted);font-size:11px;line-height:16px;text-overflow:ellipsis;white-space:nowrap}.pdm-gantt-stage-cell.is-current{ color:var(--pdm-text);background:var(--plan-accent-soft);font-weight:600}.pdm-gantt-row-control{height:100%}
+.pdm-gantt-timeline-row{position:relative;overflow:hidden;border-bottom:1px solid var(--pdm-border);background:var(--pdm-surface)}.pdm-gantt-gridline{position:absolute;z-index:1;top:0;bottom:0;border-left:1px solid color-mix(in srgb,var(--pdm-border) 70%,transparent)}.pdm-gantt-calendar-shade{position:absolute;z-index:0;top:0;bottom:0;pointer-events:none}.pdm-gantt-calendar-shade.is-sunday{background:color-mix(in srgb,#9db7d5 18%,transparent)}.pdm-gantt-calendar-shade.is-holiday{background:color-mix(in srgb,#f2a65a 22%,transparent)}.pdm-gantt-calendar-shade.is-workday{background:transparent}.pdm-gantt-calendar-shade.is-header{z-index:1;top:40px;pointer-events:auto}.pdm-gantt-calendar-band{position:absolute;z-index:2;height:20px;display:flex;align-items:center;justify-content:center;overflow:hidden;border-right:1px solid var(--pdm-border);border-bottom:1px solid var(--pdm-border);color:var(--pdm-text);font-size:11px;font-weight:600;white-space:nowrap}.pdm-gantt-calendar-band.is-year{top:0}.pdm-gantt-calendar-band.is-month{top:20px;color:var(--pdm-muted);font-weight:600}.pdm-gantt-today,.pdm-gantt-shipping{position:absolute;z-index:2;top:0;bottom:0;border-left:1px solid var(--pdm-danger)}.pdm-gantt-shipping{border-left:2px solid var(--pdm-green)}.pdm-gantt-today.is-header,.pdm-gantt-shipping.is-header{z-index:9;top:40px}.pdm-gantt-today.is-header::before,.pdm-gantt-shipping.is-header::before{content:'';position:absolute;top:0;left:-3px;border:3px solid transparent;border-top-color:var(--pdm-danger)}.pdm-gantt-shipping.is-header::before{left:-4px;border-width:4px;border-top-color:var(--pdm-green)}.pdm-gantt-today__label,.pdm-gantt-shipping__label{position:absolute;left:0;bottom:2px;transform:translateX(-50%);padding:0 4px;border:1px solid color-mix(in srgb,var(--pdm-danger) 40%,var(--pdm-border));border-radius:4px;background:var(--pdm-surface);color:var(--pdm-danger);font-size:11px;font-weight:600;line-height:14px;white-space:nowrap}.pdm-gantt-shipping__label{border-color:color-mix(in srgb,var(--pdm-green) 45%,var(--pdm-border));color:var(--pdm-green)}
+.pdm-gantt-baseline{position:absolute;z-index:1;bottom:5px;height:4px;border-radius:3px;background:var(--pdm-muted);opacity:.58}
+
 .pdm-plan-legend{min-height:38px;display:flex;align-items:center;gap:16px;padding:7px 12px;border-top:1px solid var(--pdm-border);color:var(--pdm-muted);font-size:11px}.pdm-plan-legend span{display:flex;align-items:center;gap:5px}.pdm-plan-legend i{width:18px;height:5px;border-radius:3px;background:var(--plan-accent)}.pdm-plan-legend i.is-baseline{height:3px;background:var(--pdm-muted)}.pdm-plan-legend i.is-progress{background:linear-gradient(90deg,var(--plan-accent) 55%,var(--plan-accent-soft) 55%)}.pdm-plan-legend i.is-today{width:1px;height:12px;background:var(--pdm-danger)}.pdm-plan-legend i.is-shipping{width:2px;height:12px;background:var(--pdm-green)}.pdm-plan-legend small{margin-left:auto;font-size:11px}
 .pdm-plan-empty,.pdm-plan-state{min-height:310px;display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--pdm-muted);text-align:center}.pdm-plan-empty svg{color:var(--plan-accent)}.pdm-plan-empty h2{margin:0;color:var(--pdm-text);font-size:16px}.pdm-plan-empty p{max-width:540px;margin:0;font-size:12px;line-height:1.4}.pdm-plan-state.is-error{color:var(--pdm-danger)}
 .pdm-plan-form{display:flex;flex-direction:column;gap:14px}.pdm-plan-form label{display:flex;flex-direction:column;gap:6px;color:var(--pdm-text);font-size:12px}.pdm-plan-form__grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.pdm-plan-form p{margin:0;padding:9px;border-radius:6px;color:var(--pdm-muted);background:var(--pdm-surface-muted);font-size:11px;line-height:1.4}.pdm-plan-stage-duration-preview{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-surface-muted);font-size:11px}.pdm-plan-stage-duration-preview>header{display:flex;align-items:center;justify-content:space-between;gap:12px}.pdm-plan-stage-duration-preview>header small{color:var(--pdm-muted)}.pdm-plan-stage-duration-preview>div{display:flex;flex-wrap:wrap;gap:6px}.pdm-plan-stage-duration-preview>div>span{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface)}.pdm-plan-stage-duration-preview b{ color:var(--pdm-text);font-weight:600}.pdm-plan-progress-input{padding:0 8px}.pdm-plan-checkbox{justify-content:flex-end}.pdm-plan-version-list{display:flex;flex-direction:column;gap:8px}.pdm-plan-version-list article{display:grid;grid-template-columns:1fr auto;gap:4px 14px;padding:11px;border:1px solid var(--pdm-border);border-radius:6px}.pdm-plan-version-list span,.pdm-plan-version-list small{color:var(--pdm-muted);font-size:11px}.pdm-plan-version-list small{grid-column:1/-1}
 
-.pdm-gantt-info-row.is-project,.pdm-gantt-timeline-row.is-project{background:color-mix(in srgb,var(--pdm-border) 32%,var(--pdm-surface))}.pdm-gantt-info-row.is-stage,.pdm-gantt-timeline-row.is-stage{background:color-mix(in srgb,var(--plan-accent-soft) 82%,var(--pdm-surface))}.pdm-gantt-info-row.is-inherited-plan,.pdm-gantt-timeline-row.is-inherited-plan{background:color-mix(in srgb,var(--pdm-surface-muted) 72%,var(--pdm-surface))}.pdm-gantt-info-row .pdm-gantt-name{padding-left:var(--gantt-indent,10px)}
-.pdm-gantt-info-head,.pdm-gantt-info-row{grid-template-columns:150px 86px 80px 80px 120px 60px 100px 32px}.pdm-gantt-table.is-info-collapsed .pdm-gantt-info-head,.pdm-gantt-table.is-info-collapsed .pdm-gantt-info-row{grid-template-columns:170px 120px 60px 32px}
-.pdm-gantt-table.has-task-actions .pdm-gantt-info-head,.pdm-gantt-table.has-task-actions .pdm-gantt-info-row{grid-template-columns:36px 150px 86px 80px 80px 120px 60px 100px 32px}.pdm-gantt-table.has-task-actions.is-info-collapsed .pdm-gantt-info-head,.pdm-gantt-table.has-task-actions.is-info-collapsed .pdm-gantt-info-row{grid-template-columns:36px 170px 120px 60px 32px}.pdm-gantt-action-head,.pdm-gantt-action-cell{display:grid;place-items:center;height:100%}.pdm-gantt-action-head{color:var(--pdm-muted)}.pdm-gantt-action-cell>button{display:inline-grid;place-items:center;padding:0;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface); color:var(--pdm-text);cursor:pointer}.pdm-gantt-action-cell>button{width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact)}.pdm-gantt-action-cell>.pdm-gantt-delete-task{width:var(--pdm-symbol-small);height:var(--pdm-symbol-small)}.pdm-gantt-action-cell>button:hover:not(:disabled),.pdm-gantt-action-cell>button:focus-visible{border-color:var(--plan-accent);background:var(--plan-accent-soft);outline:0}.pdm-gantt-action-cell>button:disabled{cursor:not-allowed;color:var(--pdm-muted);opacity:.55}.pdm-gantt-info-row.is-sortable,.pdm-gantt-timeline-row.is-sortable{cursor:grab}.pdm-gantt-info-row.is-sortable:active,.pdm-gantt-timeline-row.is-sortable:active{cursor:grabbing}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{content:'';position:absolute;z-index:10;left:0;right:0;height:3px;background:var(--plan-accent);pointer-events:none}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after{top:0}.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{bottom:-1px}
+
+.pdm-gantt-action-head,.pdm-gantt-action-cell{display:grid;place-items:center;height:100%}.pdm-gantt-action-head{color:var(--pdm-muted)}.pdm-gantt-action-cell>button{display:inline-grid;place-items:center;padding:0;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface); color:var(--pdm-text);cursor:pointer}.pdm-gantt-action-cell>button{width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact)}.pdm-gantt-action-cell>.pdm-gantt-delete-task{width:var(--pdm-symbol-small);height:var(--pdm-symbol-small)}.pdm-gantt-action-cell>button:hover:not(:disabled),.pdm-gantt-action-cell>button:focus-visible{border-color:var(--plan-accent);background:var(--plan-accent-soft);outline:0}.pdm-gantt-action-cell>button:disabled{cursor:not-allowed;color:var(--pdm-muted);opacity:.55}.pdm-gantt-info-row.is-sortable,.pdm-gantt-timeline-row.is-sortable{cursor:grab}.pdm-gantt-info-row.is-sortable:active,.pdm-gantt-timeline-row.is-sortable:active{cursor:grabbing}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{content:'';position:absolute;z-index:10;left:0;right:0;height:3px;background:var(--plan-accent);pointer-events:none}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after{top:0}.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{bottom:-1px}
 .pdm-gantt-date-lines{display:block;font-size:0!important;line-height:0}.pdm-gantt-date-lines time{display:block;font-size:11px;line-height:16px}.pdm-gantt-inline-editor.is-duration{left:396px;width:250px}
-.pdm-gantt-info-row>span{text-align:center}.pdm-gantt-info-row>span:not(.pdm-gantt-name){padding-left:0!important}.pdm-gantt-info-row .pdm-gantt-name{position:relative;justify-content:center;padding:0 18px}.pdm-gantt-name>svg{position:absolute;left:6px}.pdm-gantt-name>.pdm-gantt-indent{display:none}
+.pdm-gantt-info-row>span{text-align:center}.pdm-gantt-name>.pdm-gantt-indent{display:none}
 .pdm-gantt-cell-edit{text-align:center!important}.pdm-gantt-inline-editor{text-align:left;white-space:normal}.pdm-gantt-inline-editor.is-actual-finish{left:376px;width:290px}.pdm-gantt-inline-editor label{display:block;margin-bottom:8px}.pdm-gantt-inline-editor small{display:block;line-height:1.4}
-.pdm-gantt-table.is-info-collapsed .pdm-gantt-inline-editor.is-dates{left:0;width:340px}.pdm-gantt-table.is-info-collapsed .pdm-gantt-inline-editor.is-duration{left:95px;width:250px}
-.pdm-gantt-info-head>span{text-align:center;padding:0}.pdm-gantt-head-primary{position:relative;display:flex;align-items:center;justify-content:center;height:100%}.pdm-gantt-head-icon{display:inline-flex;align-items:center;justify-content:center;width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact);padding:0;border:1px solid var(--pdm-border);border-radius:5px;background:var(--pdm-surface);color:var(--pdm-muted);cursor:pointer}.pdm-gantt-head-primary>.pdm-gantt-head-icon{position:absolute;left:5px}.pdm-gantt-head-icon:hover,.pdm-gantt-head-icon:focus-visible{border-color:var(--plan-accent);color:var(--plan-accent);background:var(--plan-accent-soft);outline:0}.pdm-gantt-tick{z-index:3;box-sizing:border-box;border-left:1px solid var(--pdm-border)}.pdm-gantt-tick__date{position:absolute;left:0;top:50%;z-index:2;transform:translate(-50%,-50%);padding:0 2px;background:var(--pdm-surface-muted);font-size:11px;line-height:16px;white-space:nowrap}.pdm-gantt-tick.is-first .pdm-gantt-tick__date{transform:translateY(-50%)}.pdm-gantt-info-row>span:not(.pdm-gantt-name){padding-left:10px;min-width:0;white-space:nowrap}
+.pdm-gantt-info-head>span{text-align:center}.pdm-gantt-head-primary{position:relative;display:flex;align-items:center;justify-content:center;height:100%}.pdm-gantt-head-icon{display:inline-flex;align-items:center;justify-content:center;width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact);padding:0;border:1px solid var(--pdm-border);border-radius:5px;background:var(--pdm-surface);color:var(--pdm-muted);cursor:pointer}.pdm-gantt-head-primary>.pdm-gantt-head-icon{position:absolute;left:5px}.pdm-gantt-head-icon:hover,.pdm-gantt-head-icon:focus-visible{border-color:var(--plan-accent);color:var(--plan-accent);background:var(--plan-accent-soft);outline:0}.pdm-gantt-tick{z-index:3;box-sizing:border-box;border-left:1px solid var(--pdm-border)}.pdm-gantt-tick__date{position:absolute;left:0;top:50%;z-index:2;transform:translate(-50%,-50%);padding:0 2px;background:var(--pdm-surface-muted);font-size:11px;line-height:16px;white-space:nowrap}.pdm-gantt-tick.is-first .pdm-gantt-tick__date{transform:translateY(-50%)}.pdm-gantt-info-row>span:not(.pdm-gantt-name){min-width:0;white-space:nowrap}
 .pdm-gantt-tick.is-week{justify-content:center}.pdm-gantt-tick__week{color:var(--pdm-text);font-size:11px;font-weight:600;white-space:nowrap}.pdm-gantt-tick__week-start{position:absolute;left:0;top:50%;z-index:4;transform:translate(-50%,-50%);padding:0 2px;background:var(--pdm-surface-muted);color:var(--pdm-muted);font-size:11px;line-height:16px;white-space:nowrap}.pdm-gantt-tick.is-first .pdm-gantt-tick__week-start{transform:translateY(-50%)}
 .pdm-gantt-info-row{cursor:pointer}.pdm-gantt-info-row:has(.pdm-gantt-inline-editor){z-index:9}
 .pdm-gantt-cell-edit{display:block;width:100%;padding:4px 0;overflow:hidden;text-overflow:ellipsis;border:0;background:transparent;color:inherit;text-align:left;font:inherit;cursor:pointer}.pdm-gantt-cell-edit:hover{text-decoration:underline}
@@ -2328,10 +2560,207 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
 .pdm-gantt-inline-editor{position:absolute;top:100%;left:236px;width:260px;padding:10px;background:var(--pdm-surface);border:1px solid var(--pdm-border);border-radius:6px;box-shadow:0 4px 14px var(--pdm-shadow);cursor:default}.pdm-gantt-inline-editor.is-dates{left:216px;width:350px}.pdm-gantt-inline-editor>div:last-child{display:flex;justify-content:flex-end;gap:8px;margin-top:8px}.pdm-gantt-inline-editor button{border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface);color:var(--pdm-text);padding:5px 9px;cursor:pointer}
 .pdm-plan-date-range.el-date-editor,.pdm-gantt-inline-editor .el-date-editor{width:100%;min-width:0;box-sizing:border-box}
 .pdm-plan-stage-dot.is-neutral{background:var(--pdm-muted);box-shadow:none}
-.pdm-gantt-bar.is-neutral{--gantt-progress-tone:light-dark(color-mix(in srgb,var(--pdm-muted) 55%,var(--pdm-surface)),var(--pdm-muted))}
-.pdm-gantt-bar.is-neutral.is-milestone{background:var(--pdm-muted)}
-.pdm-plan-filters { display:flex; flex:0 1 auto; min-width:0; max-width:100%; flex-wrap:wrap; align-items:center; gap:var(--pdm-control-gap); }
-.pdm-plan-filters > label { display:flex; align-items:center; gap:var(--pdm-control-gap); font-size:12px; white-space:nowrap; }
-.pdm-plan-filters .el-select { width:140px; } .pdm-plan-filters > small { color:var(--pdm-muted); font-size:12px; white-space:nowrap; }
-@media(max-width:700px){.pdm-plan-filters>label{flex:1 1 220px;min-width:0}.pdm-plan-filters .el-select{flex:1;width:auto;min-width:0}}
+
+.pdm-plan-page {
+  container: plan-view / inline-size;
+  --gantt-row: 35px;
+  --gantt-head: 72px;
+  --gantt-track: color-mix(in srgb, var(--plan-accent) 20%, var(--pdm-surface));
+}
+.pdm-plan-page.is-plan-fullscreen {
+  position:fixed;
+  inset:0;
+  z-index:1500;
+  box-sizing:border-box;
+  padding-block:8px;
+  height:100%;
+  background:var(--pdm-bg);
+}
+.pdm-plan-panel { min-width:0; min-height:min(380px, 80%); }
+.pdm-plan-compact { display:none; }
+.pdm-plan-compact {
+  flex:none;
+  flex-wrap:wrap;
+  gap:5px 14px;
+  padding:6px;
+  align-items:center;
+  font-size:var(--pdm-font-size-body);
+  color:var(--pdm-muted);
+}
+.pdm-plan-compact.is-fullscreen { display:flex; }
+.pdm-plan-compact strong, .pdm-plan-compact b { color:var(--pdm-text); overflow-wrap:anywhere; }
+.pdm-plan-compact button { margin-left:auto; }
+.pdm-plan-scale button[aria-pressed=true] { color:var(--plan-accent); border-color:var(--plan-accent); }
+.pdm-plan-page .pdm-plan-zoom, .pdm-plan-page .pdm-plan-zoom button { border-radius:999px; }
+.pdm-plan-view-actions .pdm-plan-fullscreen { display:inline-flex; gap:4px; align-items:center; justify-content:center; }
+.pdm-gantt-table {
+  display:grid;
+  grid-template-columns:var(--info-width) minmax(0,1fr);
+  align-content:start;
+  --info-columns:150px 86px 80px 80px 120px 60px 100px 32px;
+  font-variant-numeric:tabular-nums;
+}
+.pdm-gantt-table.is-info-collapsed { --info-columns:minmax(0,1fr) 86px 46px 28px; }
+.pdm-gantt-table.is-narrow { --info-columns:minmax(0,1fr) 25px; }
+.pdm-gantt-table .pdm-gantt-info-head, .pdm-gantt-table .pdm-gantt-info-row {
+  grid-template-columns:var(--info-columns);
+  box-shadow:inset -1px 0 var(--pdm-border);
+  z-index:5;
+  font-size:var(--pdm-font-size-body);
+}
+.pdm-gantt-table.has-task-actions :is(.pdm-gantt-info-head,.pdm-gantt-info-row) {
+  grid-template-columns:var(--action-width) var(--info-columns);
+}
+.pdm-gantt-table.is-wide-detail :is(.pdm-gantt-info-head,.pdm-gantt-info-row) { left:auto; }
+.pdm-gantt-table .pdm-gantt-info-head { z-index:8; font-size:var(--pdm-font-size-heading); }
+.pdm-gantt-table .pdm-gantt-head { height:var(--gantt-head); background:var(--pdm-surface-muted); }
+.pdm-gantt-table .pdm-gantt-info-row, .pdm-gantt-table .pdm-gantt-timeline-row {
+  box-sizing:border-box;
+  height:var(--gantt-row);
+  font-size:var(--pdm-font-size-body);
+}
+.pdm-gantt-table .pdm-gantt-info-row .pdm-gantt-name {
+  justify-content:flex-start;
+  padding:0 4px 0 var(--gantt-indent);
+  text-align:left;
+  gap:4px;
+}
+.pdm-gantt-name > svg { flex:none; }
+.pdm-gantt-name strong { font-size:var(--pdm-font-size-body); }
+.is-task .pdm-gantt-name strong { font-weight:400; }
+.pdm-gantt-table .pdm-gantt-name small, .pdm-gantt-stage-cell { line-height:14px; margin:0; }
+.pdm-gantt-table .pdm-gantt-stage-cell { vertical-align:middle; padding:0 4px; }
+.pdm-gantt-table .pdm-gantt-info-row > span { min-width:0; }
+.pdm-gantt-table .pdm-gantt-info-row > .pdm-gantt-name > em {
+  flex:none;
+  font-size:var(--pdm-font-size-caption);
+  font-style:normal;
+  font-weight:600;
+}
+.pdm-plan-page .is-lagging:not(.pdm-gantt-bar) { color:var(--pdm-danger); }
+.pdm-plan-page .is-risk:not(.pdm-gantt-bar) { color:var(--pdm-orange); }
+.pdm-gantt-table :is(.pdm-gantt-info-row,.pdm-gantt-timeline-row).is-stage { background:var(--pdm-surface-muted); }
+.pdm-gantt-table :is(.pdm-gantt-info-row,.pdm-gantt-timeline-row).is-project { background:color-mix(in srgb,var(--plan-accent) 7%,var(--pdm-surface)); }
+.pdm-gantt-info-row:is(:hover,:focus-within), .pdm-gantt-info-row:is(:hover,:focus-within) + .pdm-gantt-timeline-row,
+.pdm-gantt-info-row:has(+ .pdm-gantt-timeline-row:hover), .pdm-gantt-table .pdm-gantt-timeline-row:hover {
+  background:var(--plan-accent-soft);
+}
+.pdm-gantt-info-row:has(+ .pdm-gantt-timeline-row:hover), .pdm-gantt-info-row:is(:hover,:focus-within) {
+  box-shadow:inset 3px 0 var(--plan-accent),inset -1px 0 var(--pdm-border);
+}
+.pdm-gantt-table .pdm-gantt-inline-editor { max-width:calc(100vw - 48px); }
+.pdm-gantt-table.is-info-collapsed .pdm-gantt-inline-editor { left:25px; }
+.pdm-gantt-table.is-wide-detail .pdm-gantt-inline-editor { left:0; }
+.pdm-gantt-head-primary { padding-left:23px; white-space:nowrap; }
+.is-narrow .pdm-gantt-head-primary { font-size:var(--pdm-font-size-caption); white-space:normal; line-height:1.2; }
+.pdm-gantt-timeline-row { cursor:pointer; }
+.pdm-gantt-table .pdm-gantt-gridline { opacity:.68; }
+.pdm-gantt-calendar-band { white-space:nowrap; overflow:clip; }
+.pdm-gantt-calendar-band > span {
+  position:sticky;
+  left:var(--info-width);
+  right:0;
+  padding-inline:3px;
+}
+.pdm-gantt-table.is-wide-detail .pdm-gantt-calendar-band > span { left:0; }
+.pdm-gantt-table .pdm-gantt-tick { top:52px; }
+.pdm-gantt-table .pdm-gantt-tick.is-first.is-week { padding-inline-start:12px; }
+.pdm-gantt-table .pdm-gantt-tick.is-first .pdm-gantt-tick__week-start { left:1px; }
+.pdm-gantt-table .pdm-gantt-calendar-shade.is-header { top:52px; }
+.pdm-gantt-table :is(.pdm-gantt-today,.pdm-gantt-shipping).is-header { top:36px; }
+.pdm-gantt-table .pdm-gantt-today, .pdm-gantt-table .pdm-gantt-shipping { border-left-width:1px; border-left-style:dashed; pointer-events:none; }
+.pdm-gantt-table .is-header:is(.pdm-gantt-today,.pdm-gantt-shipping) { pointer-events:auto; }
+.pdm-gantt-table .pdm-gantt-calendar-band.is-year { height:18px; }
+.pdm-gantt-table .pdm-gantt-calendar-band.is-month { top:18px; height:18px; }
+.pdm-gantt-table .is-header .pdm-gantt-today__label, .pdm-gantt-table .is-header .pdm-gantt-shipping__label {
+  top:0;
+  bottom:auto;
+  border:0;
+  border-radius:4px;
+  font-weight:600;
+}
+.pdm-gantt-table .pdm-gantt-today__label { background:color-mix(in srgb,var(--pdm-danger) 9%,var(--pdm-surface)); }
+.pdm-gantt-table .pdm-gantt-shipping__label { background:color-mix(in srgb,var(--pdm-green) 10%,var(--pdm-surface)); }
+.pdm-gantt-table .is-header::before { display:none; }
+.pdm-gantt-table .pdm-gantt-baseline { height:3px; bottom:5px; }
+.pdm-gantt-bar {
+  --progress:0%;
+  --gantt-progress-tone:var(--plan-accent);
+  position:absolute;
+  z-index:3;
+  top:calc(50% - 8px);
+  height:14px;
+  border-radius:5px;
+  background:color-mix(in srgb,var(--gantt-progress-tone) 21%,var(--pdm-surface));
+}
+.pdm-gantt-bar__fill {
+  position:absolute;
+  inset:0 auto 0 0;
+  width:var(--progress);
+  border-radius:inherit;
+  background:var(--gantt-progress-tone);
+  pointer-events:none;
+}
+.pdm-gantt-bar.is-project { height:16px; }
+.pdm-gantt-bar.is-stage { height:8px; top:calc(50% - 5px); --gantt-progress-tone:var(--pdm-muted); }
+.pdm-gantt-bar.is-risk { --gantt-progress-tone:var(--pdm-orange); }
+.pdm-gantt-bar.is-lagging { --gantt-progress-tone:var(--pdm-danger); }
+.pdm-gantt-table .pdm-gantt-bar.is-neutral { --gantt-progress-tone:var(--pdm-muted); }
+.pdm-gantt-bar.is-milestone {
+  height:12px;
+  top:calc(50% - 6px);
+  border-radius:2px;
+  background:var(--gantt-progress-tone);
+  transform:rotate(45deg);
+}
+.pdm-gantt-table .pdm-gantt-bar .pdm-gantt-resize-handle { top:50%; height:22px; transform:translateY(-50%); opacity:0; }
+.pdm-gantt-bar:is(:hover,:focus-within) .pdm-gantt-resize-handle { opacity:1; }
+.pdm-gantt-bar b { display:none; }
+.pdm-gantt-table.is-narrow .pdm-gantt-bar:not(.is-stage) b {
+  position:absolute;
+  left:var(--progress-left);
+  right:var(--progress-right);
+  top:50%;
+  transform:translateY(-50%);
+  display:block;
+  padding-inline:4px;
+  border-radius:4px;
+  background:var(--progress-bg);
+  font-size:var(--pdm-font-size-caption);
+  font-weight:500;
+  pointer-events:none;
+}
+.pdm-gantt-table.is-narrow .pdm-gantt-bar.is-milestone b { display:none; }
+.pdm-plan-page .pdm-plan-legend {
+  flex:none;
+  min-width:0;
+  flex-wrap:wrap;
+  align-content:center;
+  gap:4px 16px;
+  min-height:36px;
+  font-size:var(--pdm-font-size-caption);
+}
+.pdm-plan-legend > span { white-space:nowrap; }
+.pdm-plan-legend > strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px; color:var(--pdm-text); }
+.pdm-plan-legend i.is-plan { background:var(--gantt-track); }
+.pdm-plan-legend i.is-progress { background:var(--plan-accent); }
+@container plan-view (max-width:1040px) {
+  .pdm-plan-page .pdm-plan-summary:not(.is-revealed) { display:none !important; }
+  .pdm-plan-compact { display:flex; }
+  .pdm-plan-legend > small { display:none; }
+  .pdm-plan-page .pdm-plan-summary.is-revealed { grid-template-columns:repeat(auto-fit,minmax(min(100%,165px),1fr)) !important; }
+}
+@container plan-view (max-width:740px) {
+  .pdm-plan-page .pdm-plan-legend { gap:4px 9px; min-height:62px; padding:5px 8px; }
+  .pdm-plan-compact { gap:4px 9px; }
+  .pdm-plan-panel { min-height:435px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .pdm-gantt-table .pdm-gantt-bar__fill { transition:width .25s ease; }
+  .pdm-gantt-table:not(:has(.is-dragging)) .pdm-gantt-bar, .pdm-gantt-baseline {
+    transition:left .16s ease,width .16s ease;
+  }
+  .pdm-gantt-table .pdm-gantt-timeline-row, .pdm-gantt-table .pdm-gantt-info-row { animation:plan-row-in .15s ease-out; }
+  @keyframes plan-row-in { from { opacity:.35; } to { opacity:1; } }
+}
 </style>

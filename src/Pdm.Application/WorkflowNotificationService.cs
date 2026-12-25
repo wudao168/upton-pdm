@@ -77,14 +77,24 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
         return await store.ListJobsAsync(catalog.CompanyId, flowCode, ct);
     }
 
+    private static string[] ReleaseFlows(ReleaseScope scope) => scope switch
+    {
+        ReleaseScope.PlannedOutsidePurchase => [ReleaseApprovalSettings.PlannedOutsidePurchaseCode],
+        ReleaseScope.ElectricalDrawing => [ElectricalReleaseWorkflow.DrawingCode],
+        _ => ReleaseDeliveryService.Kind(scope) switch
+        {
+            "Standard" => ["standard-release"],
+            "Electrical" => ["electrical-release"],
+            "NonStandard" => ["nonstandard-release"],
+            _ => ["standard-release", "nonstandard-release", "electrical-release"]
+        }
+    };
+
     public async Task CaptureReleaseAsync(ReleasePackage package, CancellationToken ct, bool restart = false)
     {
         var first = package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault();
         if (first is null) return;
-        var kind = ReleaseDeliveryService.Kind(package.Scope);
-        var flows = kind == "All" ? new[] { "standard-release", "nonstandard-release", "electrical-release" }
-            : new[] { kind == "Standard" ? "standard-release" : kind == "Electrical" ? "electrical-release" : "nonstandard-release" };
-        foreach (var flow in flows) await CaptureAsync("Release", package.Id, package.ProjectId, first.Assignee, first.Id.ToString("N"), flow, ct, restart);
+        foreach (var flow in ReleaseFlows(package.Scope)) await CaptureAsync("Release", package.Id, package.ProjectId, first.Assignee, first.Id.ToString("N"), flow, ct, restart);
     }
 
     public async Task<IReadOnlyList<WorkflowNoticeJob>> ReleaseRecordsAsync(ReleasePackage package, CancellationToken ct)
@@ -93,7 +103,7 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
         var first = package.ApprovalTasks.OrderBy(task => task.StepOrder).FirstOrDefault();
         if (project?.OrganizationId is not Guid company || first is null) return [];
         var jobs = new List<WorkflowNoticeJob>();
-        foreach (var flow in new[] { "standard-release", "nonstandard-release", "electrical-release" })
+        foreach (var flow in ReleaseFlows(package.Scope))
         {
             var job = await store.FindSourceAsync(company, $"workflow-notice:{flow}:{package.Id:N}:{first.Id:N}", ct);
             if (job is not null) jobs.Add(job);
@@ -208,8 +218,10 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
             if (package.State == ReleasePackageState.Rejected) return next with { State = "Cancelled", Message = "本轮审批已退回" };
             if (package.State != ReleasePackageState.Published) return next;
             var changed = package.Scope is ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement;
-            title = changed ? "BOM增补/变更已发布" : "BOM已正式发布";
-            content = $"{project.Code} · {package.Number} · {WorkflowNotificationFlows.Names[job.Rule.FlowCode]}已发布，请查看发布内容并处理后续U9C操作。";
+            var outside = package.Scope == ReleaseScope.PlannedOutsidePurchase;
+            title = outside ? "计划外购买已批准" : changed ? "BOM增补/变更已发布" : "BOM已正式发布";
+            content = outside ? $"{project.Code} · {package.Number} · 计划外购买已批准，请核对购买明细。"
+                : $"{project.Code} · {package.Number} · {WorkflowNotificationFlows.Names[job.Rule.FlowCode]}已发布，请查看发布内容并处理后续U9C操作。";
             sourceKey = WorkflowNotificationFlows.ReleaseSourceKey(package.Id, changed ? "Changed" : "Published");
         }
         else if (job.BusinessKind == "ValidationPlan")

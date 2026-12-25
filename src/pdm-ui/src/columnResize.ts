@@ -62,6 +62,17 @@ export function readableColumnWidths(widths: number[], minimums: number[], space
   return result.map((width, index) => fixed[index] || !flexible ? width : width + extra * width / flexible)
 }
 
+// 旧偏好按原表格宽度保存。仅在显式提供下限的表格中，保留各列高于下限的空间比例。
+export function restoredColumnWidths(values: number[], floors: number[], space: number, compact: number[] = []) {
+  if (floors.length !== values.length || floors.some(x => !Number.isFinite(x) || x < 0)) return null
+  const fixed = compact.reduce((sum, value) => sum + value, 0)
+  const desired = compact.concat(fitColumnWidths(values.slice(compact.length), Math.max(0, space - fixed)))
+  const free = Math.max(0, space - floors.reduce((sum, value) => sum + value, 0))
+  const surplus = desired.map((width, i) => Math.max(0, width - floors[i]!))
+  const total = surplus.reduce((sum, value) => sum + value, 0)
+  return floors.map((minimum, i) => minimum + (total > 0 ? free * surplus[i]! / total : 0))
+}
+
 /** Keep headed-table styles independent of changes inside body cells. */
 export function syncTableHeaderStyle(table: HTMLElement) {
   if (table instanceof HTMLTableElement) table.toggleAttribute('data-pdm-headed', table.tHead !== null)
@@ -122,7 +133,11 @@ export function installColumnResize(app: App, owner: Document = document) {
     const fixed = compact.reduce((sum, value) => sum + value, 0)
     const readableWidth = Math.max(0, Number(table.dataset.pdmMinWidth) || 0)
     const flexibleSpace = Math.max(0, Math.max(availableWidth(table.parentElement!), readableWidth) - fixed)
+    const fitted = table.dataset.pdmColumnMinimums
+      ? restoredColumnWidths(values, table.dataset.pdmColumnMinimums.split(',').map(Number), flexibleSpace + fixed, compact)
+      : null
     const width = (start: number, span: number) => {
+      if (fitted) return fitted.slice(start, start + span).reduce((sum, value) => sum + value, 0) + 'px'
       const pixels = compact.slice(start, start + span).reduce((sum, value) => sum + value, 0)
       const ratio = values.slice(start, start + span).reduce((sum, value, offset) => sum + (start + offset < compact.length ? 0 : value), 0) / total
       return compact.length ? `${pixels + ratio * flexibleSpace}px` : `${ratio * 100}%`

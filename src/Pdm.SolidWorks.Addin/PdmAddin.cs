@@ -10757,6 +10757,9 @@ public sealed partial class PdmAddin : ISwAddin
             Role = (CadReferenceRole)source.Role,
             IsContextReference = source.IsContextReference,
             ReferenceTypeUnverified = source.ReferenceTypeUnverified,
+            IsSuppressed = source.IsSuppressed,
+            IsExcludedFromBom = source.IsExcludedFromBom,
+            BomExclusionPending = source.BomExclusionPending,
             Revision = displayedRevision,
             CurrentRevision = displayedRevision,
             LatestRevision = document?.Revision?.Display ?? source.Revision?.Display ?? string.Empty,
@@ -11778,6 +11781,8 @@ public sealed partial class PdmAddin : ISwAddin
                 && candidate.Kind == (CadDocumentKind)child.Kind
                 && string.Equals(candidate.FileName, child.FileName, StringComparison.OrdinalIgnoreCase)
                 && candidate.Configuration == child.Configuration && candidate.Quantity == child.Quantity
+                && candidate.IsExcludedFromBom == child.IsExcludedFromBom
+                && candidate.BomExclusionPending == child.BomExclusionPending
                 && NormalizeReferenceStatus((int)candidate.Status) == NormalizeReferenceStatus(child.Status));
             if (index < 0) return false;
             after.RemoveAt(index);
@@ -11835,6 +11840,8 @@ public sealed partial class PdmAddin : ISwAddin
         if ((!isRoot || current.Kind != CadDocumentKind.Part)
                 && !string.Equals(archived.Configuration ?? string.Empty, current.Configuration ?? string.Empty, StringComparison.OrdinalIgnoreCase)
             || !isRoot && archived.Quantity != current.Quantity
+            || !isRoot && (archived.IsExcludedFromBom != current.IsExcludedFromBom
+                || archived.BomExclusionPending != current.BomExclusionPending)
             || NormalizeReferenceStatus(archived.Status, isRoot) != NormalizeReferenceStatus((int)current.Status, isRoot))
         {
             return false;

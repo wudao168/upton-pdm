@@ -16,6 +16,10 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         var projectResource = Regex.Match(path, @"^/api/projects/[0-9a-f-]{36}/(.*)$");
         var resource = projectResource.Success ? projectResource.Groups[1].Value : "";
         var tab = projectResource.Success ? TabFor(resource) : TabForGlobal(path, read);
+        // Release preflight is scoped to the requested package. The overview
+        // and its independent read-only history remain under the BOM tab.
+        if (resource.TrimEnd('/') == "u9-sync-blockers"
+            && Guid.TryParse(context.Request.Query["releasePackageId"], out _)) tab = "release";
         var projectApi = projectResource.Success || tab is not null || path is "/api/release-packages" or "/api/documents/version-verifications"
             || path.StartsWith("/api/uploads/") || path.StartsWith("/api/project-file-uploads/");
         if (!projectApi || context.User.Identity?.IsAuthenticated != true) { await next(context); return; }
@@ -106,8 +110,8 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
             "plan" => "project-plan", "opl" => "opl", "budget" => "budget", ProjectCenterPermissions.GalleryKey => ProjectCenterPermissions.GalleryKey,
             "validation-plan" or "quality-acceptance" or "quality-inspections" or "quality-upload-access" or "quality-inspection-uploads" => "validation-plan",
             "documents" or "folder-documents" or "document-relations" or "reference-tree" or "drawing-reviews" or "release-drawing-reviews" => "documents",
-            "boms" or "bom-files" or "bom-source-data" or "bom-versions" or "bom-headers" => "bom",
-            "release-packages" or "release-preview-items" or "manufacturing-bom-baselines" or "electrical-drawing-releases" => "release",
+            "boms" or "bom-release-locks" or "bom-files" or "bom-source-data" or "bom-classification-check" or "bom-versions" or "bom-headers" or "u9-sync-blockers" or "u9-sync-history" => "bom",
+            "release-packages" or "planned-outside-purchases" or "bom-finalizations" or "release-preview-items" or "manufacturing-bom-baselines" or "electrical-drawing-releases" => "release",
             "procurement-tracking" or "procurement-files" => "procurement",
             "audit" or "overview-records" or "record-audits" => "records",
             _ => null

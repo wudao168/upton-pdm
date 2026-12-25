@@ -53,6 +53,7 @@ public static class WorkflowNotificationFlows
     public static readonly IReadOnlyDictionary<string, string> Names = new Dictionary<string, string>
     {
         ["standard-release"] = "标准件BOM", ["nonstandard-release"] = "非标件BOM",
+        [ReleaseApprovalSettings.PlannedOutsidePurchaseCode] = "计划外购买",
         ["electrical-release"] = "电气件BOM", ["electrical-drawing-release"] = "电气图纸发布", ["validation-plan"] = "验证计划",
         ["material-code-application"] = "料号申请", ["expense-approval"] = "费用申请"
     };

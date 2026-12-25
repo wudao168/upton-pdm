@@ -7,9 +7,10 @@ public sealed record DrawingModelPair(Guid DrawingDocumentId, Guid? ModelDocumen
 /// <summary>工程图发布对象与加载依赖分开；装配图中的子模型不是独立发布对象。</summary>
 public static class DrawingModelPairing
 {
-    public static async Task<IReadOnlyList<DrawingModelPair>> ReadAsync(IPdmRepository repository, Guid projectId, CancellationToken ct)
+    public static async Task<IReadOnlyList<DrawingModelPair>> ReadAsync(IPdmRepository repository, Guid projectId, CancellationToken ct,
+        IReadOnlyDictionary<Guid, PdmDocument>? documents = null)
     {
-        var documents = (await repository.ListDocumentsAsync(projectId, ct)).ToDictionary(item => item.Id);
+        documents ??= (await repository.ListDocumentsAsync(projectId, ct)).ToDictionary(item => item.Id);
         var relations = await repository.ListDocumentRelationsAsync(projectId, ct);
         var result = new List<DrawingModelPair>();
         foreach (var group in relations.GroupBy(item => item.DrawingDocumentId))

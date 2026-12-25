@@ -48,6 +48,7 @@ public sealed class BomWorkbookTests
                 Remark = "常开型",
                 Brand = "SICK",
                 SurfaceTreatment = "本色",
+                HeatTreatment = "HRC 28-32",
                 Weight = "0.25 kg",
                 ParentDrawingNumber = "ASM-001"
             },
@@ -65,6 +66,7 @@ public sealed class BomWorkbookTests
         Assert.Equal("SICK", imported[0].Brand);
         Assert.Equal("不锈钢", imported[0].Material);
         Assert.Equal("本色", imported[0].SurfaceTreatment);
+        Assert.Equal("HRC 28-32", imported[0].HeatTreatment);
         Assert.Equal("0.25 kg", imported[0].Weight);
         Assert.Equal("ASM-001", imported[0].ParentDrawingNumber);
         Assert.Equal("750W", imported[1].Specification);

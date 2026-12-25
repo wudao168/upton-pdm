@@ -195,6 +195,50 @@ describe('ProductionDrawingCenter', () => {  it('shows progress and blocks repea
     wrapper.unmount()
   })
 
+  it('同包同版次原件与副本分别扫码、勾选和下载', async () => {
+    const releasePackageId = '12345678-1111-2222-3333-123456789abc'
+    const deliveryId = '98765432-aaaa-bbbb-cccc-123456789abc'
+    const qrContent = 'UPLM-BATCH|M-100|B|' + releasePackageId.replaceAll('-', '')
+    const primary = { ...current, releasePackageId, qrContent, deliveryId: current.documentId, pdfReady: true }
+    const copy = { ...primary, deliveryId, drawingNumber: 'COPY-2', materialCopyBomItemId: 'copy',
+      qrContent: qrContent + '|' + deliveryId.replaceAll('-', '') }
+    vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([primary, copy])
+    const download = vi.spyOn(api, 'downloadProductionDrawingArchive').mockResolvedValue(undefined)
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
+    await flushPromises()
+    for (const item of [primary, copy]) {
+      await wrapper.get('input[aria-label="扫描图纸二维码"]').setValue(item.qrContent)
+      await wrapper.get('.production-drawings__filters form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.findAll('tbody tr.is-selected')).toHaveLength(1)
+      expect(wrapper.get('tbody tr.is-selected').text()).toContain(item.drawingNumber)
+      await wrapper.get(`[aria-label="选择 ${item.drawingNumber} B"]`).setValue(true)
+      expect(wrapper.findAll('tbody input:checked')).toHaveLength(1)
+      await wrapper.findAll('button').find(button => button.text() === '下载PDF')!.trigger('click')
+      await flushPromises()
+      expect(download).toHaveBeenLastCalledWith('project', ['current'], 'Pdf', 'token', 'RP-2', expect.any(Function),
+        [expect.objectContaining({ deliveryId: item.deliveryId })])
+    }
+    wrapper.unmount()
+  })
+  it('同一图号同一版次的副本扫码按发布包定位，旧码遇到多包提示核对', async () => {
+    const id = '12345678-1111-2222-3333-123456789abc'
+    const qrContent = 'UPLM-BATCH|M-100|B|' + id.replaceAll('-', '')
+    const copy = { ...current, releasePackageId: id, releasePackageNumber: 'RP-COPY', qrContent, materialCopyBomItemId: 'copy' }
+    vi.spyOn(api, 'listProductionDrawings').mockResolvedValue([current, copy])
+    const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })
+    await flushPromises()
+    await wrapper.get('input[aria-label="扫描图纸二维码"]').setValue(qrContent)
+    await wrapper.get('.production-drawings__filters form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('.production-drawings__package.is-selected').text()).toContain('RP-COPY')
+    await wrapper.get('input[aria-label="扫描图纸二维码"]').setValue('UPLM-DRAWING|M-100|B|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+    await wrapper.get('.production-drawings__filters form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('该二维码对应多份生产图纸')
+    wrapper.unmount()
+  })
+
   it('resolves a scanned model and revision to the immutable historical version', async () => {
     vi.spyOn(api, 'listProductionDrawings').mockImplementation(async (_token, includeHistory) => includeHistory ? [current, old] : [current])
     const wrapper = mount(ProductionDrawingCenter, { props: { token: 'token', canManage: false, canDownload: true } })

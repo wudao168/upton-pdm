@@ -13,6 +13,7 @@ public static class BomSummaryProjection
     private static string Normalize(string? value) => value?.Trim().ToUpperInvariant() ?? string.Empty;
 
     private static string AttributeKey(BomItem item) => item.SourceDocumentId.HasValue ? JsonSerializer.Serialize(new {
+        Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null, Heat = Normalize(item.HeatTreatment),
         item.SourceDocumentId, Configuration = Normalize(item.SourceConfiguration), item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval,
         Name = Normalize(item.Name), Model = Normalize(item.Specification), Brand = Normalize(item.Brand), Material = Normalize(item.Material),
         Unit = Normalize(item.Unit), Surface = Normalize(item.SurfaceTreatment), Weight = Normalize(item.Weight), Remark = Normalize(item.Remark), Revision = Normalize(item.Revision)
@@ -28,6 +29,7 @@ public static class BomSummaryProjection
         return items
         .GroupBy(item => JsonSerializer.Serialize(new {
             item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval, item.EngineeringKitReferenceId, item.RelationMainBomItemId,
+            Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null,
             ConfiguredMain = item.RelationAllocations.Count > 0 && !item.EngineeringKitReferenceId.HasValue ? item.Id : (Guid?)null,
             DeletedSource = item.IsManuallyExcluded && item.SourceDocumentId.HasValue,
             Code = Code(item), Unit = Normalize(item.Unit), Revision = Normalize(item.Revision),
@@ -82,9 +84,9 @@ public static class BomSummaryProjection
             totals.TryGetValue(item.Id, out var quantity) ? item with { Quantity = quantity } : item).ToArray();
     }
 
-    private static string Fingerprint(IEnumerable<BomItem> items) => Convert.ToHexString(SHA256.HashData(
+    public static string Fingerprint(IEnumerable<BomItem> items) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(items.OrderBy(item => item.Id).Select(item => new {
-            Values = Input(item), item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
+            Values = Input(item), item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
             item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded
         })))));
 
@@ -197,7 +199,7 @@ public static class BomSummaryProjection
             .Select((item, index) => item with { Sequence = index + 1 }).ToArray();
     }
 
-    private static BomItemInput Input(BomItem item) => new(item.Sequence, item.DrawingNumber, item.Name, item.Quantity,
+    public static BomItemInput Input(BomItem item) => new(item.Sequence, item.DrawingNumber, item.Name, item.Quantity,
         item.Unit, item.Material, item.Specification, item.Revision, item.IsComplete, item.SourceDocumentId,
         item.SourceConfiguration, item.Remark, item.Brand, item.SurfaceTreatment, item.Weight, item.IsPendingClassification,
         item.IsManualUnmatched, item.IsManuallyRetained, item.Id, item.SourceInstancePath, item.ParentDrawingNumber,

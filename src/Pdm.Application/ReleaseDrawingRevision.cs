@@ -99,18 +99,19 @@ public static class ReleaseDrawingRevision
         string deliveryRevision, string? designerName)
     {
         if (snapshot is null || !snapshot.Drawings.TryGetValue(version.DocumentId, out var drawing)) return snapshot;
-        var values = new Dictionary<string, string>(drawing.Values);
         var name = string.IsNullOrWhiteSpace(designerName) || string.Equals(designerName, version.CreatedBy, StringComparison.OrdinalIgnoreCase)
             ? "姓名待补充" : designerName.Trim();
-        foreach (var field in new[] { "designer", "drafter" })
-            if (values.ContainsKey(field)) values[field] = name;
-        if (values.ContainsKey("designedOn")) values["designedOn"] = version.CreatedAt.ToOffset(TimeSpan.FromHours(8))
-            .ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
-        if (values.ContainsKey("revision")) values["revision"] = deliveryRevision;
-        var drawings = new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>(snapshot.Drawings)
+        var drawings = snapshot.Drawings.ToDictionary();
+        foreach (var (key, item) in snapshot.Drawings.Where(pair => pair.Key == version.DocumentId || pair.Value.DrawingDocumentId == version.DocumentId))
         {
-            [version.DocumentId] = drawing with { SourceVersionId = version.Id, SourceSha256 = version.Sha256, Values = values }
-        };
+            var values = new Dictionary<string, string>(item.Values);
+            foreach (var field in new[] { "designer", "drafter" })
+                if (values.ContainsKey(field)) values[field] = name;
+            if (values.ContainsKey("designedOn")) values["designedOn"] = version.CreatedAt.ToOffset(TimeSpan.FromHours(8))
+                .ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            if (values.ContainsKey("revision")) values["revision"] = deliveryRevision;
+            drawings[key] = item with { SourceVersionId = version.Id, SourceSha256 = version.Sha256, Values = values };
+        }
         return snapshot with { Drawings = drawings };
     }
 }

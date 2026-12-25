@@ -331,13 +331,16 @@ public sealed record StandardLibraryMaterial(
     IReadOnlyList<StandardLibraryCategory> Categories,
     MaterialAttachment? CoverImage,
     EngineeringKit? Kit = null,
-    MaterialRelationTemplate? Relation = null, string? LibraryRemark = null);
+    MaterialRelationTemplate? Relation = null, string? LibraryRemark = null, PurchaseCostDetail? PurchaseCost = null);
 
 public sealed record StandardLibraryMaterialPage(
     IReadOnlyList<StandardLibraryMaterial> Items,
     int Total,
     int Page,
-    int PageSize);
+    int PageSize)
+{
+    public bool CanViewPurchaseCost { get; init; }
+}
 
 public sealed record MaterialRemovalResult(
     PdmMaterial Material,

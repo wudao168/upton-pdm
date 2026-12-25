@@ -122,18 +122,22 @@ public sealed partial class InMemoryPdmRepository
     private static void RestoreArchiveState<TKey, TValue>(IDictionary<TKey, TValue> target, IDictionary<TKey, TValue> source) where TKey : notnull
     { target.Clear(); foreach (var pair in source) target[pair.Key] = pair.Value; }
 
+    private void QueueDeferredBom(ArchiveBatchFollowup item) =>
+        archiveBatchFollowups[item.Receipt.BatchId] = (item, timeProvider.GetUtcNow());
+
     public Task<IReadOnlyList<ArchiveBatchFollowup>> ListArchiveBatchFollowupsAsync(int limit, CancellationToken cancellationToken)
     {
         lock (gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var blocked = packages.Values.Where(p => BomReleaseLock.ActiveStates.Contains(p.State))
-                .Select(BomReleaseLock.From).Where(PdmWorkflowService.BlocksMechanicalBom).Select(p => p.ProjectId).ToHashSet();
+            bool Waiting(ArchiveBatchFollowup item) => item.ReleaseWait is { PackageIds.Length: > 0 } wait
+                && wait.PackageIds.All(id => packages.TryGetValue(id, out var package)
+                    && package.ProjectId == item.Receipt.ProjectId && BomReleaseLock.ActiveStates.Contains(package.State));
             var now = timeProvider.GetUtcNow();
             var claimedUntil = now.AddMinutes(5);
             var pending = archiveBatchFollowups.Values.Where(item => (item.NextAttempt <= now
                 || item.NextAttempt == DateTimeOffset.MaxValue && !SameUnitInputs(item.Work))
-                && (!item.Work.HandoffsComplete || !blocked.Contains(item.Work.Receipt.ProjectId)
+                && (!item.Work.HandoffsComplete || !Waiting(item.Work)
                     || !referenceSnapshots.ContainsKey(item.Work.Receipt.ProjectId)))
                 .OrderBy(item => item.NextAttempt).Take(Math.Clamp(limit, 1, 20))
                 .Select(item => item.Work with { ClaimedUntil = claimedUntil }).ToArray();
@@ -157,23 +161,37 @@ public sealed partial class InMemoryPdmRepository
                 .Select(x => x.Work.UnitWait).FirstOrDefault(wait => wait is not null));
     }
 
-    public Task FinishArchiveBomFollowupsAsync(IReadOnlyList<ArchiveBatchFollowup> work, ArchiveBomUnitWait? wait, CancellationToken ct)
+    public Task<string?> FindArchiveBomWarningAsync(Guid projectId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate)
+            return Task.FromResult(archiveBatchFollowups.Values.Where(x => x.Work.Receipt.ProjectId == projectId)
+                .OrderByDescending(x => x.Work.UnitWait is not null)
+                .Select(x => x.Work.UnitWait?.Message ?? x.Work.ReleaseWait?.Message).FirstOrDefault(value => value is not null));
+    }
+
+    public Task FinishArchiveBomFollowupsAsync(IReadOnlyList<ArchiveBatchFollowup> work, ArchiveBomUnitWait? wait, CancellationToken ct,
+        ArchiveBomReleaseWait? releaseWait = null)
     {
         lock (gate)
         {
             ct.ThrowIfCancellationRequested();
             var active = work.Where(item => archiveBatchFollowups.TryGetValue(item.Receipt.BatchId, out var stored)
                 && (item.ClaimedUntil is null || item.ClaimedUntil == stored.NextAttempt)).ToArray();
-            if (active.Any(item => !archiveBatchReceipts.ContainsKey(item.Receipt.BatchId)))
+            if (active.Any(item => !item.ReconciliationOnly && !archiveBatchReceipts.ContainsKey(item.Receipt.BatchId)))
                 throw new PdmConflictException("存档回执待核对，已保留后续任务。");
             foreach (var item in active)
             {
                 var id = item.Receipt.BatchId;
-                var receipt = archiveBatchReceipts[id] with { FollowupPending = wait is not null, BomUpdateError = wait?.Message };
-                archiveBatchReceipts[id] = receipt;
-                if (wait is null) archiveBatchFollowups.Remove(id);
-                else archiveBatchFollowups[id] = (archiveBatchFollowups[id].Work with
-                    { UnitWait = wait, Receipt = receipt, ClaimedUntil = null }, DateTimeOffset.MaxValue);
+                var next = archiveBatchFollowups[id].Work;
+                var pending = wait is not null || releaseWait is not null;
+                var receipt = (next.ReconciliationOnly ? next.Receipt : archiveBatchReceipts[id]) with
+                    { FollowupPending = pending, BomUpdateError = wait?.Message ?? releaseWait?.Message };
+                if (!next.ReconciliationOnly) archiveBatchReceipts[id] = receipt;
+                if (!pending) archiveBatchFollowups.Remove(id);
+                else archiveBatchFollowups[id] = (next with
+                    { UnitWait = wait, ReleaseWait = releaseWait, Receipt = receipt, ClaimedUntil = null },
+                    wait is not null ? DateTimeOffset.MaxValue : timeProvider.GetUtcNow());
             }
         }
         return Task.CompletedTask;

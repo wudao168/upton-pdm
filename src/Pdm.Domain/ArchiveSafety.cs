@@ -73,6 +73,8 @@ public static class ArchiveSafety
             || !string.Equals(previous.Configuration, current.Configuration, StringComparison.Ordinal)
             || previous.Quantity != current.Quantity
             || NormalizeStatus(previous.Status) != NormalizeStatus(current.Status)
+            || previous.IsExcludedFromBom != current.IsExcludedFromBom
+            || previous.BomExclusionPending != current.BomExclusionPending
             || previous.StructureIndexPending != current.StructureIndexPending
             || root && previous.UsesNativeFileInventory != current.UsesNativeFileInventory
             || (previous.IsSuppressed || previous.Status == ReferenceNodeStatus.Suppressed)
@@ -109,7 +111,7 @@ public static class ArchiveSafety
             // Keep every child occurrence intact and preserve real missing/virtual states.
             DocumentReferenceNode FileRoot(DocumentReferenceNode node) => node with
             {
-                Quantity = 1, IsSuppressed = false,
+                Quantity = 1, IsSuppressed = false, IsExcludedFromBom = false, BomExclusionPending = false,
                 Status = node.Status is ReferenceNodeStatus.Suppressed or ReferenceNodeStatus.Hidden or ReferenceNodeStatus.Lightweight
                     ? ReferenceNodeStatus.Normal : node.Status,
                 Configuration = node.Kind == DocumentKind.Part ? "" : node.Configuration

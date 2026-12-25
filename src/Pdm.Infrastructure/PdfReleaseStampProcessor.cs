@@ -18,10 +18,11 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
     private const string Schema = "4";
     private const double FontSize = 7.8;
     private sealed record Stamp(Guid PackageId, Guid SourceId, string SourceSha, string Model, string Project,
-        string Revision, DateTimeOffset PublishedAt)
+        string Revision, DateTimeOffset PublishedAt, Guid? DeliveryId)
     {
         public string Identity => PdfReleaseIdentity.Encode(PackageId, SourceId);
-        public string Code => PdfReleaseIdentity.Display(Model, Revision, PackageId);
+        public string Code => DeliveryId is Guid key ? PdfReleaseIdentity.Display(Model, Revision, PackageId, key)
+            : PdfReleaseIdentity.Display(Model, Revision, PackageId);
         public string Time => PublishedAt.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
     }
 
@@ -32,12 +33,15 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
             try
             {
                 using var document = PdfReader.Open(path, PdfDocumentOpenMode.Import);
-                return document.Info.Elements.GetString("/UPLMStampVersion") == Schema
-                    && document.Info.Elements.GetString("/UPLMReleaseIdentity") == PdfReleaseIdentity.Encode(packageId, sourceVersionId);
+                return MatchesStamp(document, packageId, sourceVersionId);
             }
             catch (Exception error) when (error is IOException or PdfReaderException) { return false; }
         }
     }
+
+    private static bool MatchesStamp(PdfDocument document, Guid packageId, Guid sourceVersionId) =>
+        document.Info.Elements.GetString("/UPLMStampVersion") == Schema
+        && document.Info.Elements.GetString("/UPLMReleaseIdentity") == PdfReleaseIdentity.Encode(packageId, sourceVersionId);
 
     public Task ApplyAsync(ReleasePackage package, Project project, ReleasePreviewSource source, string pdfPath, CancellationToken cancellationToken)
         => ApplyCoreAsync(package, project, source, pdfPath, false, cancellationToken);
@@ -52,13 +56,42 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
     {
         lock (PdfReleasePageEditor.Gate)
         {
-            if (!IsStamped(path, package.Id, sourceVersionId)) return false;
-            using var document = PdfReader.Open(path, PdfDocumentOpenMode.Import);
-            var snapshot = package.PdfTitleBlockSnapshot;
-            var values = snapshot is { Enabled: true }
-                ? snapshot.Drawings.FirstOrDefault(pair => pair.Value.SourceVersionId == sourceVersionId).Value?.Values : null;
-            return document.Info.Elements.GetString("/UPLMTitleBlockFingerprint") == Fingerprint(values ?? new Dictionary<string, string>(), snapshot?.DrawingLabels);
+            try
+            {
+                using var document = PdfReader.Open(path, PdfDocumentOpenMode.Import);
+                if (!MatchesStamp(document, package.Id, sourceVersionId)) return false;
+                var snapshot = package.PdfTitleBlockSnapshot;
+                var frozen = snapshot?.Drawings.Values.FirstOrDefault(drawing => drawing.SourceVersionId == sourceVersionId
+                    && (drawing.DrawingDocumentId is null || snapshot.ActiveDeliveryId.HasValue));
+                if (frozen is { LinkedOriginal: true } || snapshot?.ActiveDeliveryId is not null)
+                {
+                    if (!PdfReleaseIdentity.TryDecodeBatch(document.Info.Elements.GetString("/UPLMQrContent"), out _, out var rev,
+                        out var batch, out var key) || batch != package.Id || key != snapshot!.ActiveDeliveryId
+                        || rev != frozen?.Values.GetValueOrDefault("revision")) return false;
+                }
+                var strict = frozen?.RequiresMaterialFields == true;
+                if (snapshot is not null && (snapshot.EnabledFields.Count > 0 || strict)
+                    && (!snapshot.QuantitiesFrozen || frozen is null || snapshot.EnabledFields.Any(key => !frozen.Values.ContainsKey(key))))
+                    return false;
+                var values = frozen is null ? new Dictionary<string, string>() : FieldsForDrawing(snapshot!, frozen);
+                if (document.Info.Elements.GetString("/UPLMTitleBlockFingerprint") != Fingerprint(values, snapshot?.DrawingLabels, strict))
+                    return false;
+                if (!strict) return true;
+                if (!string.Equals(document.Info.Elements.GetString("/UPLMSourceSha256"), frozen!.SourceSha256, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                PdfReleasePageEditor.VerifyMaterialCopy(path, values, snapshot!.DrawingLabels, requireRevision: frozen.LinkedOriginal || snapshot.ActiveDeliveryId.HasValue);
+                return true;
+            }
+            catch (Exception error) when (error is IOException or PdfReaderException or PdmRuleException) { return false; }
         }
+    }
+
+    private static IReadOnlyDictionary<string, string> FieldsForDrawing(PdfTitleBlockSnapshot snapshot, PdfDrawingTitleBlockSnapshot frozen)
+    {
+        // 同一包的普通图按配置填写，独立料号的副本另有必须覆盖的物料字段。
+        if (!frozen.RequiresMaterialFields) return snapshot.EnabledFields.ToDictionary(key => key, key => frozen.Values[key]);
+        PdfReleasePageEditor.ValidateMaterialCopyValues(frozen.Values);
+        return frozen.Values;
     }
 
     private async Task ApplyCoreAsync(ReleasePackage package, Project project, ReleasePreviewSource source, string pdfPath, bool reissue, CancellationToken cancellationToken)
@@ -83,7 +116,8 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
                 .Where(item => item.DrawingDocumentId == source.DocumentId).Select(item => item.ModelDocumentId));
             var model = ReleaseBoundSourceReader.DrawingModel(package, version, models, source.DrawingNumber);
             var stamp = new Stamp(package.Id, sourceId, source.Sha256, model, project.Code, revision,
-                package.PublishedAt ?? throw new PdmRuleException("发布信息尚未确定发布时间，请在发布面板重试PDF标识。"));
+                package.PublishedAt ?? throw new PdmRuleException("发布信息尚未确定发布时间，请在发布面板重试PDF标识。"),
+                package.PdfTitleBlockSnapshot?.ActiveDeliveryId);
             var cadCode = version.PropertySnapshot.FirstOrDefault(item => item.Key.Split('/').Last() == "UPLM_QR_CONTENT").Value;
             var cadRule = version.PropertySnapshot.FirstOrDefault(item => item.Key.Split('/').Last() == "UPLM_QR_RULE_VERSION").Value;
             var cadCodes = new HashSet<string>(StringComparer.Ordinal);
@@ -95,17 +129,21 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
                 && Guid.TryParseExact(legacy[3], "N", out var legacyDrawingId) && legacyDrawingId != Guid.Empty;
             if (!string.IsNullOrWhiteSpace(cadCode) && (!string.IsNullOrWhiteSpace(cadRule) || frozenFormalCode)) cadCodes.Add(cadCode);
             cancellationToken.ThrowIfCancellationRequested();
-            var values = new Dictionary<string, string>();
-            if (package.PdfTitleBlockSnapshot is { Enabled: true } snapshot)
+            var snapshot = package.PdfTitleBlockSnapshot;
+            var frozen = snapshot?.Drawings.GetValueOrDefault(source.DocumentId);
+            var strict = frozen?.RequiresMaterialFields == true;
+            IReadOnlyDictionary<string, string> values = new Dictionary<string, string>();
+            if (snapshot is not null && (snapshot.EnabledFields.Count > 0 || strict))
             {
-                if (!snapshot.QuantitiesFrozen || !snapshot.Drawings.TryGetValue(source.DocumentId, out var frozen)
+                if (!snapshot.QuantitiesFrozen || frozen is null
                     || frozen.SourceVersionId != sourceId || !string.Equals(frozen.SourceSha256, source.Sha256, StringComparison.OrdinalIgnoreCase)
                     || snapshot.EnabledFields.Any(key => !frozen.Values.ContainsKey(key)))
                     throw new PdmConflictException("PDF属性填写快照不完整或与本次冻结来源不一致，请核对发布记录。");
-                foreach (var key in snapshot.EnabledFields) values[key] = frozen.Values[key];
+                values = FieldsForDrawing(snapshot, frozen);
             }
-            lock (PdfReleasePageEditor.Gate) Apply(stamp, source.DocumentId, pdfPath, cadCodes, values, package.PdfTitleBlockSnapshot?.DrawingLabels,
-                reissue ? new HashSet<Guid>(new[] { version.Id, version.SourceVersionId ?? version.Id }) : null);
+            lock (PdfReleasePageEditor.Gate) Apply(stamp, source.DocumentId, pdfPath, cadCodes, values, snapshot?.DrawingLabels,
+                reissue || snapshot?.ActiveDeliveryId is not null ? new HashSet<Guid> { version.Id, version.SourceVersionId ?? version.Id } : null,
+                strict, cancellationToken, snapshot?.ReplacedMaterialCode, frozen?.LinkedOriginal == true || snapshot?.ActiveDeliveryId is not null);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception error) when (error is not PdmRuleException and not PdmConflictException)
@@ -115,21 +153,25 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
         }
     }
 
-    private static string Fingerprint(IReadOnlyDictionary<string, string> values, IReadOnlyDictionary<string, string>? drawingLabels)
+    private static string Fingerprint(IReadOnlyDictionary<string, string> values, IReadOnlyDictionary<string, string>? drawingLabels,
+        bool strictMaterialCopy)
     {
         if (values.Count == 0) return "";
         var sortedValues = values.OrderBy(pair => pair.Key, StringComparer.Ordinal);
         var labels = drawingLabels?.Where(pair => values.ContainsKey(pair.Key)).OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray();
-        var payload = labels is { Length: > 0 }
+        var payload = strictMaterialCopy ? JsonSerializer.Serialize(new { StrictMaterialCopy = true, Values = sortedValues, Labels = labels })
+            : labels is { Length: > 0 }
             ? JsonSerializer.Serialize(new { Values = sortedValues, Labels = labels })
             : JsonSerializer.Serialize(sortedValues);
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
     }
 
     private void Apply(Stamp stamp, Guid drawingId, string path, IReadOnlySet<string> cadCodes, IReadOnlyDictionary<string, string> values,
-        IReadOnlyDictionary<string, string>? drawingLabels, IReadOnlySet<Guid>? reuseSources)
+        IReadOnlyDictionary<string, string>? drawingLabels, IReadOnlySet<Guid>? reuseSources, bool strictMaterialCopy,
+        CancellationToken cancellationToken, string? replacedCode, bool requireRevision)
     {
-        var fingerprint = Fingerprint(values, drawingLabels);
+        cancellationToken.ThrowIfCancellationRequested();
+        var fingerprint = Fingerprint(values, drawingLabels, strictMaterialCopy);
         var reuse = false;
         using (var existing = PdfReader.Open(path, PdfDocumentOpenMode.Import))
         {
@@ -137,7 +179,12 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
             if (!string.IsNullOrEmpty(identity))
             {
                 if (identity == stamp.Identity && existing.Info.Elements.GetString("/UPLMSourceSha256") == stamp.SourceSha && existing.Info.Elements.GetString("/UPLMStampVersion") == Schema
-                    && existing.Info.Elements.GetString("/UPLMTitleBlockFingerprint") == fingerprint) return;
+                    && existing.Info.Elements.GetString("/UPLMTitleBlockFingerprint") == fingerprint
+                    && (!requireRevision || existing.Info.Elements.GetString("/UPLMQrContent") == stamp.Code))
+                {
+                    if (strictMaterialCopy) PdfReleasePageEditor.VerifyMaterialCopy(path, values, drawingLabels, cancellationToken, requireRevision);
+                    return;
+                }
                 if (reuseSources is not null && PdfReleaseIdentity.TryDecode(identity, out _, out var oldSource)
                     && reuseSources.Contains(oldSource) && existing.Info.Elements.GetString("/UPLMSourceSha256") == stamp.SourceSha
                     && existing.Info.Elements.GetString("/UPLMReleaseRevision") == stamp.Revision
@@ -169,12 +216,13 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
             GlobalFontSettings.FontResolver ??= new PdfReleaseFontResolver();
             var regular = new XFont("UPLM-YaHei", FontSize, XFontStyleEx.Regular);
             var bold = new XFont("UPLM-YaHei", FontSize, XFontStyleEx.Bold);
-            var missing = values.Count > 0 ? PdfReleasePageEditor.FillTitleBlock(prepared, filled, values, drawingLabels) : [];
+            var missing = values.Count > 0 ? PdfReleasePageEditor.FillTitleBlock(prepared, filled, values, drawingLabels, strictMaterialCopy, cancellationToken, reuse ? replacedCode : null, requireRevision) : [];
             using var document = PdfReader.Open(values.Count > 0 ? filled : prepared, PdfDocumentOpenMode.Modify);
             if (document.PageCount != layouts.Count) throw new PdmRuleException("PDF页数在标识处理时发生变化，请重新转换。");
             using var qr = QRCodeGenerator.GenerateQrCode(stamp.Code, QRCodeGenerator.ECCLevel.M);
             for (var i = 0; i < document.PageCount; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var layout = layouts[i];
                 using var graphics = XGraphics.FromPdfPage(document.Pages[i], XGraphicsPdfPageOptions.Append);
                 var textX = layout.Frame.Left + 3.5 + 18 * PdfReleasePageEditor.Mm + 6;
@@ -195,6 +243,8 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
             document.Info.Elements.SetString("/UPLMProject", stamp.Project);
             document.Info.Elements.SetString("/UPLMPublishedAt", stamp.PublishedAt.ToString("O", CultureInfo.InvariantCulture));
             document.Save(result);
+            if (strictMaterialCopy) PdfReleasePageEditor.VerifyMaterialCopy(result, values, drawingLabels, cancellationToken, requireRevision);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(result, path, true);
             if (missing.Count > 0)
                 logger.LogWarning("发布包 {PackageId} 图纸 {DrawingId} 跳过未找到图框标签的字段：{Fields}", stamp.PackageId, drawingId, string.Join("、", missing));

@@ -18,7 +18,8 @@ interface Part {
 interface Row {
   canFillMaterialCode?: boolean
   part: Part; project: Project; root: Project; cost?: number; price?: number | null; priceSource: string; costStatus: string
-  currency: string; purchasedAt?: string; synchronizedAt?: string; rawCost?: number; purchaseDocument?: string; categoryName: string
+  currency: string; costCurrency?: string; purchasedAt?: string; synchronizedAt?: string; rawCost?: number
+  originalPurchaseUnit?: string; purchaseDocument?: string; categoryName: string
 }
 interface Category { id: string; name: string; isActive: boolean }
 interface CategorySettings { rowVersion: number; categories: Category[] }
@@ -410,7 +411,7 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
                 </td>
                 <td>{{ row.part.quantityPerSet ?? '—' }}</td>
                 <td>{{ row.part.quantity }}</td>
-                <td v-if="pageData?.canSeeCost"><strong>{{ formatAmount(row.cost) }}</strong><small>{{ row.cost != null ? date(row.purchasedAt) : row.costStatus }}</small></td>
+                <td v-if="pageData?.canSeeCost" :title="row.costStatus"><strong>{{ formatAmount(row.cost) }}</strong><small>{{ row.cost != null && row.costStatus === '已同步' ? date(row.purchasedAt) : row.costStatus }}</small></td>
                 <td v-if="canViewPrice"><strong>{{ formatAmount(row.price) }}<small v-if="row.price != null"> {{ row.currency }}</small></strong><small>{{ row.priceSource }}</small></td>
                 <td><button type="button" class="spare-parts__link" @click="openDetail(row)">详情</button></td>
               </tr>
@@ -431,9 +432,9 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
       <p v-if="error" class="spare-parts__error" role="alert">{{ error }}</p>
       <p v-if="message" class="spare-parts__message" role="status">{{ message }}</p>
       <form v-if="panel === 'pricing' && pricing" class="spare-parts__form" @submit.prevent="savePricing">
-        <p>按显示成本匹配区间，自动售价为显示成本乘以该档报价倍率。每档含下限、不含上限。</p>
+        <p>按报价成本匹配区间，自动售价为报价成本乘以该档报价倍率。每档含下限、不含上限。</p>
         <div class="spare-parts__fields">
-          <label>成本倍率<input v-model.number="pricing.costMultiplier" type="number" min="0.0001" max="10000" step="any" required></label>
+          <label>报价成本倍率<input v-model.number="pricing.costMultiplier" type="number" min="0.0001" max="10000" step="any" required></label>
           <label>U9C 组织编码<input v-model.trim="pricing.u9OrganizationCode" maxlength="50" placeholder="填写当前公司对应的组织"></label>
           <label>计价本位币<input v-model.trim="pricing.currency" :readonly="pricing.rowVersion > 0" maxlength="3" required></label>
         </div>
@@ -514,10 +515,10 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
           <dt>最小起订量</dt><dd>{{ focused.part.quantity }}</dd>
           <dt>规格 / 品牌</dt><dd>{{ [focused.part.specification, focused.part.brand].filter(Boolean).join(' · ') || '—' }}</dd>
           <dt>材质 / 表面处理</dt><dd>{{ [focused.part.material, focused.part.surfaceTreatment].filter(Boolean).join(' · ') || '—' }}</dd>
-          <dt v-if="pageData?.canSeeCost">未税成本</dt><dd v-if="pageData?.canSeeCost">{{ formatAmount(focused.cost) }} {{ focused.currency }} · {{ focused.costStatus }}</dd>
+          <dt v-if="pageData?.canSeeCost">未税成本</dt><dd v-if="pageData?.canSeeCost">{{ formatAmount(focused.cost) }} {{ focused.costCurrency || focused.currency }} · {{ focused.costStatus }}</dd>
           <template v-if="canViewPrice"><dt>未税售价</dt><dd>{{ formatAmount(focused.price) }} {{ focused.currency }} · {{ focused.priceSource }}</dd></template>
           <dt v-if="pageData?.canSeeCost">采购 / 同步日期</dt><dd v-if="pageData?.canSeeCost">{{ date(focused.purchasedAt) }} / {{ date(focused.synchronizedAt) }}</dd>
-          <dt v-if="pageData?.canPrice">原始采购价 / 单号</dt><dd v-if="pageData?.canPrice">{{ formatAmount(focused.rawCost) }} / {{ focused.purchaseDocument || '—' }}</dd>
+          <dt v-if="pageData?.canPrice">U9C 原始未税单价</dt><dd v-if="pageData?.canPrice">{{ formatAmount(focused.rawCost) }} {{ focused.costCurrency || focused.currency }}{{ focused.originalPurchaseUnit ? ' / ' + focused.originalPurchaseUnit : '' }} · {{ focused.purchaseDocument || '—' }}</dd>
           <dt>备注</dt><dd>{{ focused.part.note || '—' }}</dd>
         </dl>
         <template v-if="pageData?.canPreview">

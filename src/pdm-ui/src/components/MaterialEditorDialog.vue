@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import MaterialValidationLinks from './MaterialValidationLinks.vue'
 import MaterialBrandSelect from './MaterialBrandSelect.vue'
-import type { MaterialAttachment, MaterialAttachmentKind, MaterialCategory, PdmMaterial, SaveMaterialInput } from '../types'
+import type { MaterialAttachment, MaterialAttachmentKind, MaterialCategory, PdmMaterial, PurchaseCostDetail, SaveMaterialInput } from '../types'
+import { formatPurchaseCost, purchaseCostHint } from '../materialPrice'
 import { u9UnitOptions } from '../u9Units'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { deleteMaterialAttachment, listMaterialAttachments, materialAttachmentObjectUrl } from '../api'
@@ -17,6 +18,8 @@ import { materialImageAccept, materialImageLimit } from '../materialImages'
 const props = withDefaults(defineProps<{
   token: string
   kitMode?: boolean
+  hideReferencePrice?: boolean
+  purchaseCost?: PurchaseCostDetail | null
   modelValue: boolean
   title?: string
   editingId?: string | null
@@ -196,7 +199,7 @@ async function refreshDrawingVersions() {
       </section>
       </slot>
     <el-alert v-if="u9ReviewRequired" type="warning" :closable="false" title="U9C同步待复核，可修正PLM字段后重新复核。系统保留同一料号，不会重复创建或覆盖U9C已有料品。" />
-    <el-alert v-if="u9FieldsLocked" type="warning" :closable="false" title="U9C任务结果尚未确认，名称、分类、单位、规格等U9字段暂不可修改；推荐、选型建议、参考价格、封面和附件仍可维护。" />
+    <el-alert v-if="u9FieldsLocked" type="warning" :closable="false" :title="`U9C任务结果尚未确认，名称、分类、单位、规格等U9字段暂不可修改；推荐、选型建议、${hideReferencePrice ? '' : '参考价格、'}封面和附件仍可维护。`" />
     <fieldset class="material-editor-fieldset" :disabled="!canEdit">
     <el-form label-position="top">
       <div class="material-editor-grid">
@@ -211,7 +214,8 @@ async function refreshDrawingVersions() {
         <el-form-item label="品牌"><el-input v-if="kitMode" v-model="form.brand" disabled /><MaterialBrandSelect v-else v-model="form.brand" :token="token" :disabled="u9FieldsLocked" /></el-form-item>
         <el-form-item v-if="!kitMode" label="表面处理"><el-input v-model="form.surfaceTreatment" :disabled="u9FieldsLocked" /></el-form-item>
         <el-form-item v-if="!kitMode" label="重量"><el-input-number v-model="form.weight" :disabled="u9FieldsLocked" :min="0" :precision="6" /></el-form-item>
-        <el-form-item label="参考价格"><el-input-number v-model="form.referencePrice" :min="0" :precision="2" :step="10" controls-position="right" /></el-form-item>
+        <el-form-item v-if="!hideReferencePrice" label="参考价格"><el-input-number v-model="form.referencePrice" :min="0" :precision="2" :step="10" controls-position="right" /></el-form-item>
+        <el-form-item v-else-if="purchaseCost" label="未税成本"><output :title="purchaseCostHint(purchaseCost)">{{ formatPurchaseCost(purchaseCost) }} · {{ purchaseCost.status }}</output></el-form-item>
         <el-form-item label="推荐属性"><el-button class="material-recommend-button" :type="form.isRecommended ? 'warning' : ''" :aria-pressed="form.isRecommended" @click="form.isRecommended = !form.isRecommended">{{ form.isRecommended ? '已推荐' : '推荐' }}</el-button></el-form-item>
         <el-form-item v-if="!kitMode" label="料品采购链接"><el-input v-model="form.purchaseLink" :disabled="u9FieldsLocked" type="url" placeholder="https://..." /></el-form-item>
         <el-form-item class="material-editor-grid__wide" label="备注"><el-input v-model="form.remark" :disabled="u9FieldsLocked" :maxlength="kitMode ? 500 : undefined" /></el-form-item>

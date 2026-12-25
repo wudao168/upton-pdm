@@ -23,6 +23,17 @@ public sealed class ElectricalBomAuthorizationTests
         var options = new ProjectCopyOptions(false, false, true, false, []);
         foreach (var kind in new[] { BomKind.Standard, BomKind.Electrical })
             await repo.ReplaceBomAsync(source.Id, kind, [new(Guid.NewGuid(), source.Id, kind, 1, "ABC", "ABC", 1, "001", null, null, "", true)], default);
+        var now = DateTimeOffset.UtcNow;
+        await repo.CreateReleasePackageAsync(new ReleasePackage(Guid.NewGuid(), source.Id, "MIXED-1", ReleasePackageState.Published,
+            null, "", "", [], now, now, null)
+        {
+            Scope = ReleaseScope.LegacyCombined,
+            StandardBomSnapshot = await repo.GetBomAsync(source.Id, BomKind.Standard, default),
+            ElectricalBomSnapshot = await repo.GetBomAsync(source.Id, BomKind.Electrical, default)
+        }, default);
+        var preview = await service.PreviewAsync(source.Id, target.Id, options, Actor, Role, default);
+        Assert.Equal(2, preview.BomItemCount);
+        options = options with { DesignReviewToken = preview.DesignReviewToken };
         await PermissionTestUsers.Revoke(repo, "Administrator", "bom.electrical.row.create");
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ExecuteAsync(source.Id, target.Id, options, Actor, Role, default));
         Assert.Empty(await repo.GetBomAsync(target.Id, BomKind.Standard, default));

@@ -45,7 +45,7 @@ describe('右侧正式图纸二维码', () => {
     const wrapper = mount(ProductionDrawingQr, { props: { token: 'token', state, line } })
     await flushPromises()
     expect(createProductionDrawingQr).not.toHaveBeenCalled()
-    await wrapper.get('select').setValue('back'); await flushPromises()
+    await wrapper.get('select').setValue(wrapper.findAll('option')[2]!.attributes('value')); await flushPromises()
     expect(createProductionDrawingQr).toHaveBeenCalledWith('BACK\nB')
     wrapper.unmount()
   })

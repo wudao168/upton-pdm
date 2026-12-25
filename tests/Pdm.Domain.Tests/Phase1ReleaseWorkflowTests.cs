@@ -257,7 +257,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         Assert.Equal(1, package.DrawingDocumentCount);
         var drawing = Assert.Single(package.VersionBindings!, binding => binding.Publish);
         var modelId = package.NonStandardBomSnapshot.Single().SourceDocumentId!.Value;
-        await CheckInAsync(repository, modelId, "designer", new Dictionary<string, string?>(), 'F');
+        await CheckInAsync(repository, modelId, "designer", new Dictionary<string, string?> { ["物料分类"] = "非标件" }, 'F');
         var candidate = Assert.Single(await workflow.ListDrawingReviewCandidatesAsync(ProjectId, "admin", UserRole.Administrator, default),
             item => item.DrawingDocumentId == drawing.DocumentId);
         Assert.True(candidate.CurrentDrawingApproved);
@@ -1495,6 +1495,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task SavingSameCodeManualBomItem_AutomaticallyFlagsConflictAndMergesToLatestSource()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        await BusinessTestRepository.ArchiveSeedComponentRootAsync(repository);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         var sourceDocument = await repository.FindDocumentAsync(Guid.Parse("22222222-2222-2222-2222-222222222223"), default)
             ?? throw new InvalidOperationException();
@@ -1561,6 +1562,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task MechanicalBomSource_PreservesEmptyCardFieldsWithoutLegacyNamesOrConfigurationFallback()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        await BusinessTestRepository.ArchiveSeedComponentRootAsync(repository);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         var sourceDocument = await repository.FindDocumentAsync(
             Guid.Parse("22222222-2222-2222-2222-222222222223"), default) ?? throw new InvalidOperationException();
@@ -1631,6 +1633,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task MechanicalBom_SourceOnlyClassificationRemainsOnlyInSourceData(BomKind kind)
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        await BusinessTestRepository.ArchiveSeedComponentRootAsync(repository);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         var generated = await workflow.GenerateMechanicalBomAsync(ProjectId, true, "admin", UserRole.Administrator, default);
         var pending = generated.UnclassifiedItems.First(item => item.IsPendingClassification && item.SourceDocumentId.HasValue);
@@ -1673,6 +1676,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task MechanicalBom_ComponentDrawingMigratesPendingItemAndPreservesChildHierarchy()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        await BusinessTestRepository.ArchiveSeedComponentRootAsync(repository);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         var before = await workflow.GenerateMechanicalBomAsync(ProjectId, true, "admin", UserRole.Administrator, default);
         var assemblyId = Guid.Parse("22222222-2222-2222-2222-222222222223");
@@ -1689,10 +1693,11 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
                 ["全局/物料编码"] = "COMPONENT-001"
             }, snapshot, [], [], ForceVersion: true), default);
         var generated = await workflow.GenerateMechanicalBomAsync(ProjectId, true, "admin", UserRole.Administrator, default);
-        var component = Assert.Single(generated.ComponentDrawingItems);
+        var component = Assert.Single(generated.ComponentDrawingItems, item => item.SourceDocumentId == assemblyId);
         Assert.Equal(pending.Id, component.Id);
         Assert.False(component.IsPendingClassification);
-        Assert.Equal(before.UnclassifiedCount - 1, generated.UnclassifiedCount);
+        Assert.DoesNotContain(generated.UnclassifiedItems, item => item.SourceDocumentId == assemblyId);
+        Assert.Contains(generated.UnclassifiedItems, item => item.SourceDocumentId == Guid.Parse("22222222-2222-2222-2222-222222222224"));
         Assert.DoesNotContain(generated.StandardItems.Concat(generated.NonStandardItems).Concat(generated.ElectricalItems), item => item.Id == component.Id);
         var source = await workflow.GetBomSourceDataAsync(ProjectId, "admin", UserRole.Administrator, default);
         Assert.Contains(source, item => item.Id == component.Id && item.Kind == BomKind.ComponentDrawing && !item.IsPendingClassification);
@@ -1703,7 +1708,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     }
 
     [Fact]
-    public async Task DrawingSource_CanOnlyBeClassifiedAsStandardOrNonStandard()
+    public async Task DrawingSource_AllowsOnlyFourMechanicalCategories()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
@@ -1716,6 +1721,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             "admin", UserRole.Administrator, default));
 
         Assert.Contains("只能归入标准件或非标件BOM", exception.Message);
+        Assert.Contains("虚拟件和部件图", exception.Message);
         Assert.Contains(await repository.GetBomAsync(ProjectId, BomKind.Unclassified, default), item => item.Id == pending.Id);
         Assert.DoesNotContain(await repository.GetBomAsync(ProjectId, BomKind.Electrical, default), item => item.Id == pending.Id);
     }
@@ -2314,7 +2320,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     }
 
     [Fact]
-    public async Task EcnReview_LocksAllThreeBomsUntilWithdrawn()
+    public async Task EcnReview_LocksSubmittedRowsAcrossThreeKindsUntilWithdrawn()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
@@ -2333,7 +2339,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             ProjectId, BomKind.Electrical,
             [new BomItemInput(1, "EL-LOCK", "锁定测试电气件", 2, "个", null, "M18", "W1", true)],
             "admin", UserRole.Administrator, default));
-        Assert.Contains("三个BOM已锁定", exception.Message);
+        Assert.Contains("未锁定物料", exception.Message);
 
         await workflow.WithdrawReleasePackageAsync(package.Id, "admin", UserRole.Administrator, "继续修改", default);
         var changed = await workflow.ReplaceBomAsync(ProjectId, BomKind.Electrical,
@@ -2370,7 +2376,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     }
 
     [Fact]
-    public async Task ScopedStandardReview_UsesVersionedStandardChainAndLocksOnlyStandardBom()
+    public async Task ScopedStandardReview_UsesVersionedStandardChainAndLocksOnlySubmittedStandardRows()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
         await ConfigureApprovalWorkflowsAsync(repository);
@@ -2402,7 +2408,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         var locked = await Assert.ThrowsAsync<PdmConflictException>(() => workflow.ReplaceBomAsync(
             ProjectId, BomKind.Standard, standard.Select(item => new BomItemInput(item.Sequence, item.DrawingNumber, item.Name, item.Quantity, item.Unit, item.Material, item.Specification, item.Revision, true)).ToArray(),
             "admin", UserRole.Administrator, default));
-        Assert.Contains("标准件BOM已锁定", locked.Message);
+        Assert.Contains("未锁定物料", locked.Message);
 
         var mainDesigner = package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.MainDesigner);
         package = await workflow.EmergencyDecideAsync(mainDesigner.Id, "admin", UserRole.Administrator, ApprovalDecision.Approved, "长交期采购窗口即将关闭", default);
@@ -3706,7 +3712,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         var documents = await repository.ListDocumentsAsync(ProjectId, default);
         var model = documents.Single(document => document.DrawingNumber == "A01-100" && document.Kind == DocumentKind.Assembly);
         var drawing = documents.Single(document => document.DrawingNumber == "A01-100" && document.Kind == DocumentKind.Drawing);
-        await CheckInAsync(repository, model.Id, "designer", new Dictionary<string, string?>(), 'A', children: modelChildren);
+        await CheckInAsync(repository, model.Id, "designer", new Dictionary<string, string?> { ["物料分类"] = "非标件" }, 'A', children: modelChildren);
         var frozenModel = (await repository.ListDocumentVersionsAsync(model.Id, default)).First();
         await CheckInAsync(repository, drawing.Id, "designer", new Dictionary<string, string?>(), 'B', children: [frozenModel.ReferenceSnapshot with { Revision = frozenModel.Revision }]);
         // The fixture's design tree must pin the version actually archived above,
@@ -3718,7 +3724,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
             Revision = node.DocumentId == model.Id ? modelVersion.Revision : node.Revision,
             Children = node.Children.Select(PinModel).ToArray()
         };
-        await CheckInAsync(repository, currentSnapshot.RootDocumentId, "designer", new Dictionary<string, string?>(), 'F',
+        await CheckInAsync(repository, currentSnapshot.RootDocumentId, "designer", new Dictionary<string, string?> { ["物料分类"] = "部件图" }, 'F',
             isProjectRoot: true, children: currentSnapshot.Root.Children.Select(PinModel).ToArray());
         await repository.ReplaceBomAsync(ProjectId, BomKind.NonStandard,
         [
@@ -4005,6 +4011,9 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         }
         var workingBom = await repository.GetBomAsync(ProjectId, BomKind.NonStandard, default);
         await repository.ReplaceBomAsync(ProjectId, BomKind.NonStandard, workingBom.Select(item => item with { Quantity = item.Quantity + 1 }).ToArray(), default);
+        await Assert.ThrowsAsync<PdmConflictException>(() => workflow.DemandReleasePreviewRetryAsync(failed.Id, "admin", UserRole.Administrator, default));
+        Assert.Equal(ReleasePackageState.PublishFailed, (await repository.FindReleasePackageAsync(failed.Id, default))!.State);
+        await repository.ReplaceBomAsync(ProjectId, BomKind.NonStandard, workingBom, default);
 
         var requeued = await workflow.DemandReleasePreviewRetryAsync(failed.Id, "admin", UserRole.Administrator, default);
         Assert.Equal(ReleasePackageState.Publishing, requeued.State);

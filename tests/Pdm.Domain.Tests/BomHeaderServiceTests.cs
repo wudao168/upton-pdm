@@ -984,6 +984,9 @@ public sealed class BomHeaderServiceTests
         await repository.CreateReleasePackageAsync(new ReleasePackage(Guid.NewGuid(), ProjectId, "RP-12", ReleasePackageState.Published,
             Guid.NewGuid(), "BOM", "BOM", [], time.GetUtcNow().AddHours(-2), time.GetUtcNow().AddHours(-2), "C:\\PDM\\Release")
             { Scope = ReleaseScope.StandardFormal, StandardBomSnapshot = [item] }, default);
+        var prior = new ProjectBomU9SyncService(repository, materials, writer, time);
+        Assert.Equal(ProjectBomU9AutomaticState.UpToDate,
+            (await prior.SynchronizeApprovedAsync(ProjectId, ProjectBomHeaderKind.Standard, "admin", default)).State);
         await repository.CreateReleasePackageAsync(new ReleasePackage(Guid.NewGuid(), ProjectId, $"RP-{releasedQuantity}", ReleasePackageState.Published,
             Guid.NewGuid(), "BOM", "BOM", [], time.GetUtcNow().AddHours(-1), time.GetUtcNow().AddHours(-1), "C:\\PDM\\Release")
             { Scope = ReleaseScope.StandardSupplement, StandardBomSnapshot = releasedQuantity == 0 ? [] : [item with { Quantity = releasedQuantity }] }, default);
@@ -1012,6 +1015,95 @@ public sealed class BomHeaderServiceTests
         await service.ExecuteAsync(command, preview.RequestSha256, preview.RequiredConfirmation, "admin", UserRole.Administrator, default);
         Assert.Equal(3, state.Components.Single(row => row.ItemCode == "01021000007").UsageQty);
         Assert.Contains(state.Components, row => row.ItemCode == "MANUAL");
+    }
+
+    [Fact]
+    public async Task U9Preflight_UsesOnlyDraftScopeAndFrozenCodeAndSeparatesConfiguration()
+    {
+        var time = TimeProvider.System;
+        var (writer, _, repository) = await ControlledService();
+        var materials = new InMemoryMaterialRepository(time);
+        var service = new ProjectBomU9SyncService(repository, materials, writer, time);
+        const string code = "01021000007", missing = "01021000008";
+        var ready = await AddMaterial(materials, MaterialKind.Standard, MaterialApprovalStatus.Approved, "0102", code, code, true);
+        await AddMaterial(materials, MaterialKind.Standard, MaterialApprovalStatus.Approved, "0102", missing, null, false);
+        var item = new BomItem(Guid.NewGuid(), ProjectId, BomKind.Standard, 1, missing, "待同步", 2, "001", null, null, "W1", true);
+        await materials.LinkBomItemsAsync([item.Id], ready.Id, "admin", time.GetUtcNow(), default);
+        var draft = new ReleasePackage(Guid.NewGuid(), ProjectId, "DRAFT-1", ReleasePackageState.Draft,
+            Guid.NewGuid(), "BOM", "BOM", [], time.GetUtcNow(), null, null)
+            { Scope = ReleaseScope.StandardLongLead, StandardBomSnapshot = [item], ElectricalBomSnapshot = [item with { Kind = BomKind.Electrical }] };
+        await repository.CreateReleasePackageAsync(draft, default);
+        var issues = await service.ListU9SyncBlockersAsync(ProjectId, default, draft.Id);
+        Assert.Equal(2, issues.Count);
+        Assert.Equal("Configuration", issues[0].Kind);
+        Assert.Equal(missing, issues[1].MaterialCode);
+        Assert.Equal(item.Id, issues[1].BomItemId);
+        Assert.Equal(draft.Id, issues[1].ReleasePackageId);
+        Assert.Equal("Standard", issues[1].Kind);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ListU9SyncBlockersAsync(ProjectId, default, draft.Id, _ => false));
+        await Assert.ThrowsAsync<PdmNotFoundException>(() => service.ListU9SyncBlockersAsync(Guid.NewGuid(), default, draft.Id));
+        var next = draft with { Id = Guid.NewGuid(), Number = "DRAFT-2", Scope = ReleaseScope.StandardSupplement,
+            StandardBomSnapshot = [item, item with { Id = Guid.NewGuid(), DrawingNumber = code }], ConfirmedRemovedBomItemIds = [item.Id] };
+        await repository.CreateReleasePackageAsync(next, default);
+        Assert.Equal("Configuration", Assert.Single(await service.ListU9SyncBlockersAsync(ProjectId, default, next.Id)).Kind);
+    }
+
+    [Fact]
+    public async Task U9ProjectSync_PreservesFailedDeletionAcrossNewerReleaseAndRestart()
+    {
+        var time = TimeProvider.System;
+        var (writer, state, repository) = await ControlledService();
+        var materials = new InMemoryMaterialRepository(time);
+        var header = await AddMaterial(materials, MaterialKind.Product, MaterialApprovalStatus.Approved, "0201", "02010000101", "02010000101", true);
+        const string a = "01021000007", b = "01021000008", c = "01021000009";
+        foreach (var code in new[] { a, b, c })
+            await AddMaterial(materials, MaterialKind.Standard, MaterialApprovalStatus.Approved, "0102", code, code, true);
+        const ProjectBomHeaderKind kind = ProjectBomHeaderKind.Standard;
+        await repository.SaveProjectBomHeaderBindingAsync(ProjectId, kind, header.Id, 0, "admin", default);
+        ProjectBomU9SyncService Service() => new(repository, materials, writer, time);
+        BomItem Row(string code, int sequence, int quantity) => new(Guid.NewGuid(), ProjectId, BomKind.Standard, sequence,
+            code, code, quantity, "001", null, null, "W1", true);
+        async Task Publish(int version, params BomItem[] rows)
+        {
+            var date = time.GetUtcNow().AddHours(version - 4);
+            await repository.CreateReleasePackageAsync(new ReleasePackage(Guid.NewGuid(), ProjectId, $"RP-{version}",
+                ReleasePackageState.Published, Guid.NewGuid(), "BOM", "BOM", [], date, date, "test")
+            { Scope = version == 1 ? ReleaseScope.StandardFormal : ReleaseScope.StandardSupplement, StandardBomSnapshot = rows }, default);
+        }
+        var item = Row(a, 1, 12);
+        state.Components = [state.Components[0], state.Components[0] with { Sequence = 30, ItemCode = b, UsageQty = 3 }, state.Components[1]];
+        await Publish(1, item, Row(b, 2, 3));
+        Assert.Equal(ProjectBomU9AutomaticState.UpToDate, (await Service().SynchronizeApprovedAsync(ProjectId, kind, "admin", default)).State);
+        var original = state.Components;
+        state.Components = [.. original, original[0] with { Sequence = 40, UsageQty = 1 }];
+        await Assert.ThrowsAsync<U9BomReviewRequiredException>(() => Service().SynchronizeApprovedAsync(ProjectId, kind, "admin", default));
+        Assert.Equal(0, state.WriteCount);
+        state.Components = original;
+        await Publish(2, item);
+        state.IgnoreControlledChanges = true;
+        await Assert.ThrowsAsync<PdmRuleException>(() => Service().SynchronizeApprovedAsync(ProjectId, kind, "admin", default));
+        await Publish(3, item, Row(c, 3, 5));
+        state.IgnoreControlledChanges = false;
+        await Assert.ThrowsAsync<U9BomReviewRequiredException>(() => Service().SynchronizeApprovedAsync(ProjectId, kind, "admin", default));
+        await Assert.ThrowsAsync<U9BomReviewRequiredException>(() => Service().PreviewAsync(ProjectId, kind, "admin", UserRole.Administrator, default));
+        var persisted = Assert.Single(await repository.ReadBomLedgersAsync(ProjectId, default));
+        var saved = JsonSerializer.Deserialize<U9BomLedger>(JsonSerializer.Serialize(persisted))!;
+        Assert.Equal(2, saved.Rows.Count);
+        Assert.Equal(b, Assert.Single(saved.Pending!.Changes.Components).ItemCode);
+        await repository.SaveBomLedgerAsync(saved with { Revision = saved.Revision + 1 }, saved.Revision, default);
+        var report = await Service().ReadHistoryAsync(ProjectId, _ => true, default);
+        Assert.Contains(report, r => r.Status == "Unknown" && r.PendingReleasePackageIds.Count == 1);
+        Assert.Empty(await Service().ReadHistoryAsync(ProjectId, _ => false, default));
+        Assert.Equal(1, state.WriteCount);
+        Assert.Contains(state.Components, r => r.ItemCode == b && r.UsageQty == 3);
+        Assert.Contains(state.Components, r => r.ItemCode == "MANUAL" && r.UsageQty == 9);
+        Assert.DoesNotContain(state.Components, r => r.ItemCode == c);
+        // A delayed successful deletion must be read back before C can be appended.
+        state.Components = state.Components.Where(r => r.ItemCode != b).ToArray();
+        Assert.Equal(ProjectBomU9AutomaticState.Modified, (await Service().SynchronizeApprovedAsync(ProjectId, kind, "admin", default)).State);
+        Assert.Equal(ProjectBomU9AutomaticState.UpToDate, (await Service().SynchronizeApprovedAsync(ProjectId, kind, "admin", default)).State);
+        Assert.Equal(2, state.WriteCount);
+        Assert.Contains(state.Components, r => r.ItemCode == c && r.UsageQty == 5);
     }
 
     [Fact]
@@ -1434,6 +1526,7 @@ public sealed class BomHeaderServiceTests
         Assert.Equal(ApprovalU9AutomationStage.WaitingForDependencies, repeated.Stage);
         Assert.Equal(ProjectBomU9AutomaticState.WaitingForDependencies, Assert.Single(repeated.Boms).State);
         Assert.Equal(0, client.BomWriteCount);
+        Assert.Equal(0, client.BomQueryCount);
 
         var released = await repository.SaveBomDraftAsync(ProjectId, BomKind.Standard, [workingItem], "reviewer", default);
         await repository.SetBomVersionStateAsync([released.Id], BomVersionState.Released, "reviewer", time.GetUtcNow(), default);
@@ -1480,6 +1573,42 @@ public sealed class BomHeaderServiceTests
         Assert.Equal(ProjectBomU9AutomaticState.WaitingForDependencies, result.State);
         Assert.Contains("尚未取得U9C正式料号", result.Message);
         Assert.Equal(0, client.BomWriteCount);
+    }
+
+    [Theory]
+    [InlineData(false, true, true, "PLM 已停用")]
+    [InlineData(false, false, false, "U9C 已停用")]
+    [InlineData(false, true, false, "PLM 和 U9C 均已停用")]
+    [InlineData(true, false, false, "U9C 已停用")]
+    public async Task U9InactiveHeaderAndComponent_StopBeforeLookupAndExplainOwner(
+        bool onHeader, bool archived, bool effective, string expected)
+    {
+        var time = TimeProvider.System;
+        var repository = BusinessTestRepository.Create(time);
+        var materials = new InMemoryMaterialRepository(time);
+        await materials.SaveIntegrationConfigurationAsync(new(
+            "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:test-secret",
+            U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, true, "admin", time.GetUtcNow()), default);
+        var header = await AddMaterial(materials, MaterialKind.Product, MaterialApprovalStatus.Approved,
+            "0201", "02010000101", "02010000101", true);
+        var component = await AddMaterial(materials, MaterialKind.Standard, MaterialApprovalStatus.Approved,
+            "0102", "01020000057", "01020000057", true);
+        await repository.SaveProjectBomHeaderBindingAsync(ProjectId, ProjectBomHeaderKind.Standard, header.Id, 0, "engineer", default);
+        await ReleaseCategoryAsync(repository, ProjectId, BomKind.Standard, component.MaterialCode, time);
+        var inactive = onHeader ? header : component;
+        await materials.UpdateMaterialAsync(inactive with { IsArchived = archived, U9IsEffective = effective }, inactive.RowVersion, default);
+        var client = new ApprovalAutomationClient();
+        var service = new ProjectBomU9SyncService(repository, materials,
+            new U9BomWriteService(materials, repository, client, client, new TestProtector(), time), time);
+        var result = await service.SynchronizeApprovedAsync(ProjectId, ProjectBomHeaderKind.Standard, "admin", default);
+        Assert.Equal(ProjectBomU9AutomaticState.WaitingForDependencies, result.State);
+        Assert.Contains(expected, result.Message);
+        Assert.Contains(inactive.MaterialCode, result.Message);
+        Assert.Equal(0, client.BomWriteCount);
+        Assert.Equal(0, client.BomQueryCount);
+        Assert.Contains(await service.ListU9SyncBlockersAsync(ProjectId, default),
+            issue => issue.MaterialCode == inactive.MaterialCode && issue.Reason.Contains(expected, StringComparison.Ordinal));
+        Assert.Empty(await service.ListU9SyncBlockersAsync(ProjectId, default, canView: _ => false));
     }
 
     private static async Task ReleaseCategoryAsync(
@@ -1673,6 +1802,7 @@ public sealed class BomHeaderServiceTests
         private U9BomReference? bom;
         private U9ItemReference? createdItem;
 
+        public int BomQueryCount { get; private set; }
         public int ItemWriteCount { get; private set; }
         public int BomWriteCount { get; private set; }
         public string? LastBomEffectiveDate { get; private set; }
@@ -1758,6 +1888,7 @@ public sealed class BomHeaderServiceTests
         {
             using var payload = JsonDocument.Parse(payloadJson);
             var code = payload.RootElement[0].GetProperty("ItemMaster").GetProperty("Code").GetString();
+            BomQueryCount++;
             var found = RootBom?.ItemCode == code ? RootBom : bom?.ItemCode == code ? bom : null;
             return Task.FromResult(new U9BomQueryResult(0, null, found is null ? [] : [found]));
         }

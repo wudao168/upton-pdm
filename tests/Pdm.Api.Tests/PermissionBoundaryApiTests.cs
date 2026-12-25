@@ -36,7 +36,8 @@ public sealed class PermissionBoundaryApiTests
         var item = new BomItem(Guid.NewGuid(), project.Id, BomKind.Electrical, 1, "", material.Name, 1, "001", null, material.Specification, "W1", true) { Brand = material.Brand };
         await repository.ReplaceBomAsync(project.Id, BomKind.Electrical, [item], default);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token("engineer", "Engineer"));
-        var read = await client.PostAsJsonAsync("/api/material-code/resolve", new { projectId = project.Id, bomItemIds = new[] { item.Id } });
+        var apply = new { projectId = project.Id, bomItemIds = new[] { item.Id }, applyMatches = true };
+        var read = await client.PostAsJsonAsync("/api/material-code/resolve", apply);
         Assert.Equal(HttpStatusCode.OK, read.StatusCode);
         Assert.Contains("Matched", await read.Content.ReadAsStringAsync());
         Assert.Null(await materials.FindMaterialBySourceBomItemAsync(item.Id, default));
@@ -44,7 +45,12 @@ public sealed class PermissionBoundaryApiTests
         var write = await client.PostAsJsonAsync("/api/material-code/applications", new { projectId = project.Id, bomItemIds = new[] { item.Id } });
         Assert.Equal(HttpStatusCode.Forbidden, write.StatusCode);
         await repository.SetRolePermissionsAsync("Engineer", [PermissionCodes.ProjectContentView, PermissionCodes.BomEdit, PermissionCodes.BomElectricalEdit], default);
-        var allowed = await client.PostAsJsonAsync("/api/material-code/resolve", new { projectId = project.Id, bomItemIds = new[] { item.Id } });
+        var preview = await client.PostAsJsonAsync("/api/material-code/resolve", new { projectId = project.Id, bomItemIds = new[] { item.Id } });
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        Assert.Contains("Matched", await preview.Content.ReadAsStringAsync());
+        Assert.Null(await materials.FindMaterialBySourceBomItemAsync(item.Id, default));
+        Assert.Empty((await repository.FindBomItemAsync(project.Id, item.Id, default))!.DrawingNumber);
+        var allowed = await client.PostAsJsonAsync("/api/material-code/resolve", apply);
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
         Assert.Equal(material.Id, (await materials.FindMaterialBySourceBomItemAsync(item.Id, default))!.Id);
         Assert.Equal(material.MaterialCode, (await repository.FindBomItemAsync(project.Id, item.Id, default))!.DrawingNumber);

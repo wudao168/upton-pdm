@@ -39,7 +39,7 @@ public static class BomSupplementSnapshot
         {
             foreach (var item in current.Where(item => !matches.ContainsKey(item.Id)))
             {
-                var old = remaining.FirstOrDefault(candidate => predicate(item, candidate));
+                var old = remaining.FirstOrDefault(candidate => (item.Id == candidate.Id || !item.CopiedFromBomItemId.HasValue && !candidate.CopiedFromBomItemId.HasValue) && predicate(item, candidate));
                 if (old is null) continue;
                 matches[item.Id] = old;
                 remaining.Remove(old);

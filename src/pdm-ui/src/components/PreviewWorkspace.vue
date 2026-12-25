@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { useProjectCenterAccess } from '../projectCenterAccess'
 const { write: projectWritable, download: projectDownload, print: projectPrint } = useProjectCenterAccess()
-import { documentVersionSummary, documentDrawingVersion, documentPublishedVersion } from '../drawingRevision'
+import { documentVersionSummary } from '../drawingRevision'
 import { findPreviewComponent } from '../previewComponent'
-import { FileSearch, Maximize2, Minimize2, Rotate3D } from '@lucide/vue'
+import { ChevronDown, ChevronUp, FileSearch, Maximize2, Minimize2, Rotate3D } from '@lucide/vue'
 import { ElMessage } from '../statusMessage'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listDocumentVersions, postDesktopMessage, readDocumentPreviewFile } from '../api'
@@ -143,7 +143,7 @@ const formatArchiveDate = (value?: string | null) => {
 }
 const propertiesExpanded = ref(true)
 watch(() => props.selected.documentId, () => { propertiesExpanded.value = true })
-const corePropertyLabels = new Set(['物料编码', '名称', '图纸版本', '发布版本'])
+const corePropertyLabels = new Set(['物料编码', '名称'])
 const previewProperties = computed(() => [
   { label: '物料编码', value: previewPropertyValue(propertyBomItem.value?.drawingNumber || propertyNode.value?.drawingNumber) },
   { label: '名称', value: previewPropertyValue(propertyBomItem.value?.name || meaningfulSelectedName.value) },
@@ -152,11 +152,7 @@ const previewProperties = computed(() => [
   { label: '材质', value: previewPropertyValue(propertyBomItem.value?.material) },
   { label: '表面处理', value: previewPropertyValue(propertyBomItem.value?.surfaceTreatment) },
   { label: '热处理', value: previewPropertyValue(propertyBomItem.value?.heatTreatment) },
-  { label: '图纸版本', value: documentDrawingVersion(activeVersionMetadata.value) },
-  ...(props.nativeOnlyReview ? [] : [
-    { label: '发布版本', value: documentPublishedVersion(activeVersionMetadata.value) },
-    { label: '最近存档', value: formatArchiveDate(lastArchivedAt.value) },
-  ]),
+  ...(props.nativeOnlyReview ? [] : [{ label: '最近存档', value: formatArchiveDate(lastArchivedAt.value) }]),
 ])
 
 async function loadLastArchivedAt() {
@@ -598,9 +594,8 @@ onBeforeUnmount(() => {
 <template>
   <section class="pdm-preview-panel" :class="{ 'is-maximized': previewMaximized }" aria-label="图档预览">
     <section class="pdm-panel pdm-preview-control-panel" aria-label="图档查看与操作">
-      <header class="pdm-preview-toolbar">
+      <header class="pdm-preview-toolbar pdm-preview-toolbar--document">
         <section class="pdm-preview-properties-bar" aria-label="图档信息">
-          <span v-if="componentSelection" class="pdm-preview-properties-bar__title">选中零件属性</span>
           <span v-if="selected.kind === 'Drawing' && /(?:^|-)W\d+$/i.test(displayedRevision)" class="pdm-preview-work-badge">设计工作版 · 不供生产</span>
           <span v-if="componentSelection && !componentNode" class="pdm-preview-component-unavailable">所选零件暂无可查看的关联图档</span>
           <dl v-else class="pdm-preview-properties" aria-label="图档属性">
@@ -609,13 +604,24 @@ onBeforeUnmount(() => {
               <dd :title="property.value">{{ property.value }}</dd>
             </div>
           </dl>
-          <button v-if="!componentSelection || componentNode" type="button" class="pdm-inspect-link pdm-text-action" :aria-expanded="propertiesExpanded" @click="propertiesExpanded = !propertiesExpanded">{{ propertiesExpanded ? '收起属性' : '更多属性' }}</button>
-          <template v-if="canUseComponentActions">
-            <button v-if="projectDownload" type="button" class="pdm-preview-command" :disabled="!canOpenComponent" @click="openSelectedComponent">只读打开最新受控版</button>
-            <button v-if="canLocateComponent" type="button" class="pdm-preview-command" @click="locateSelectedComponent">转到 BOM</button>
-          </template>
+          <button
+            v-if="!componentSelection || componentNode"
+            type="button"
+            class="pdm-icon-button pdm-preview-properties-chevron"
+            :aria-expanded="propertiesExpanded"
+            :aria-label="propertiesExpanded ? '收起图档属性' : '展开图档属性'"
+            :title="propertiesExpanded ? '收起图档属性' : '展开图档属性'"
+            @click="propertiesExpanded = !propertiesExpanded"
+          >
+            <ChevronUp v-if="propertiesExpanded" :size="16" aria-hidden="true" />
+            <ChevronDown v-else :size="16" aria-hidden="true" />
+          </button>
         </section>
         <div class="pdm-solidworks-actions">
+          <template v-if="canUseComponentActions">
+            <button v-if="projectDownload" type="button" class="pdm-preview-command" :disabled="!canOpenComponent" title="只读打开所选图档的最新受控版本" @click="openSelectedComponent">打开图纸</button>
+            <button v-if="canLocateComponent" type="button" class="pdm-preview-command" @click="locateSelectedComponent">转到BOM</button>
+          </template>
           <button type="button" class="pdm-preview-command pdm-preview-maximize" :aria-label="previewMaximized ? '还原预览' : '全屏预览'" :aria-pressed="previewMaximized" :title="previewMaximized ? '还原预览（Esc）' : '全屏显示预览区'" @click="togglePreviewMaximized"><Minimize2 v-if="previewMaximized" :size="15" /><Maximize2 v-else :size="15" />{{ previewMaximized ? '还原' : '全屏' }}</button>
           <button
             v-if="projectDownload"
@@ -728,6 +734,12 @@ onBeforeUnmount(() => {
 :global(.pdm-document-workspace > .pdm-workspace:has(.pdm-preview-panel.is-maximized) > .pdm-tree-panel){grid-area:1 / 1}
 :global(.pdm-document-workspace > .pdm-workspace:has(.pdm-preview-panel.is-maximized) > .pdm-stage){grid-area:1 / 2}
 .pdm-preview-component-unavailable{color:var(--pdm-muted)}
+.pdm-preview-properties-chevron { flex: none; display: inline-grid; place-items: center; padding: 0; }
+.pdm-preview-toolbar--document .pdm-solidworks-actions { align-items: center; justify-content: flex-end; max-width: 100%; flex-wrap: wrap; }
+@container pdm-preview-controls (max-width: 540px) {
+  .pdm-preview-toolbar--document { flex-wrap: wrap; }
+  .pdm-preview-toolbar--document .pdm-preview-properties-bar { flex-basis: 100%; }
+}
 .pdm-preview-maximize{white-space:nowrap}
 .pdm-solidworks-actions .pdm-preview-maximize > svg { display: inline-block !important; flex: none; }
 @layer pdm-button-sizing {

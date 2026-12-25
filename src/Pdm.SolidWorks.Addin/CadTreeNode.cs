@@ -130,6 +130,8 @@ internal sealed class CadTreeNode
 
     public CadReferenceStatus Status { get; set; }
     public bool IsSuppressed { get; set; }
+    public bool IsExcludedFromBom { get; set; }
+    public bool BomExclusionPending { get; set; }
 
     public string Revision { get; set; } = string.Empty;
 

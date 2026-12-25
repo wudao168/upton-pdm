@@ -19,6 +19,7 @@ const target: ProjectSummary = {
 }
 const source: ProjectSummary = { ...target, id: 'source-project', code: 'P700001', name: '现有源项目', vaultName: 'P700001' }
 const copyStubs = {
+  ElAlert: { props: ['title', 'description'], template: '<div>{{ title }} {{ description }}<slot /></div>' },
   ElDrawer: { props: ['modelValue', 'title'], emits: ['update:modelValue'], template: '<section role="dialog"><h2>{{ title }}</h2><slot /><footer><slot name="footer" /></footer></section>' },
   ElInput: { props: ['modelValue'], template: '<input :value="modelValue" disabled>' },
   ElSelect: { name: 'ElSelect', props: ['modelValue', 'placeholder'], emits: ['update:modelValue', 'change'], template: '<div><slot /></div>' },
@@ -42,6 +43,7 @@ describe('ProjectSettingsDrawer', () => {
     const preview = vi.fn().mockResolvedValue({
       sourceProjectId: source.id, targetProjectId: target.id,
       modelCount: 2, drawingCount: 2, bomItemCount: 8, validationItemCount: 3, projectFileCount: 1, totalBytes: 2048,
+      designReviewToken: 'frozen-preview', designSources: ['标准件 · 已定版 · S1', '非标件 · 未定版，采用最新正式版 · N2'], requiresDesignConfirmation: true,
       folders: [
         { id: 'gas-folder', name: '气路时序', path: '机械设计 / 气路时序', templateKey: 'mechanical.air-sequence', fileCount: 1, totalBytes: 512, defaultSelected: true },
         { id: 'other-folder', name: '其他资料', path: '机械设计 / 其他资料', templateKey: 'mechanical.other', fileCount: 2, totalBytes: 1024, defaultSelected: false },
@@ -85,10 +87,50 @@ describe('ProjectSettingsDrawer', () => {
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     await wrapper.findAll('button').find(item => item.text() === '确认复制')!.trigger('click')
     await flushPromises()
-    expect(copy).toHaveBeenCalledWith(target.id, expect.objectContaining({ folderIds: ['gas-folder'] }))
+    expect(ElMessageBox.confirm).toHaveBeenCalledWith(expect.stringContaining('标准件 · 已定版 · S1'), '确认复制项目内容',
+      expect.objectContaining({ confirmButtonText: '确认采用最新正式版并复制' }))
+    expect(copy).toHaveBeenCalledWith(target.id, expect.objectContaining({ folderIds: ['gas-folder'], designReviewToken: 'frozen-preview' }))
     expect(copy.mock.calls[0][1]).not.toHaveProperty('plannedOutsideConfirmations')
     expect(wrapper.emitted('update:modelValue')).toContainEqual([false])
     wrapper.unmount()
+  })
+
+  it('切换源项目后忽略迟到的旧预检，取消不复制，重试只发送新来源的定版凭据', async () => {
+    const next = { ...source, id: 'new-source', code: 'P700003' }
+    const base = { sourceProjectId: source.id, targetProjectId: target.id, modelCount: 0, drawingCount: 0,
+      bomItemCount: 1, validationItemCount: 0, projectFileCount: 0, totalBytes: 0, folders: [], blockingReasons: [],
+      warnings: [], canExecute: true, plannedOutsideRows: [], designReviewToken: 'old-token',
+      designSources: ['电气件 · 已定版 · E1'], requiresDesignConfirmation: false }
+    let finish!: (preview: typeof base) => void
+    const preview = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue({ ...base, sourceProjectId: next.id, designReviewToken: 'new-token', designSources: ['标准件 · 已定版 · S2'] })
+    const copy = vi.fn().mockResolvedValue({ ...base, sourceProjectId: next.id, documentCount: 0 })
+    const wrapper = mount(ProjectSettingsDrawer, {
+      props: { modelValue: true, project: target, projects: [target, source, next], canCopyContent: true,
+        pending: false, onPreviewProjectCopy: preview, onCopyProjectContent: copy }, global: { stubs: copyStubs } })
+    try {
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '项目复制')!.trigger('click')
+      const select = wrapper.findComponent({ name: 'ElSelect' })
+      for (const id of [source.id, next.id]) {
+        select.vm.$emit('update:modelValue', id)
+        select.vm.$emit('change', id)
+        await flushPromises()
+      }
+      finish(base)
+      await flushPromises()
+      expect(preview).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('标准件 · 已定版 · S2')
+      expect(wrapper.text()).not.toContain('电气件 · 已定版 · E1')
+      vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as never)
+      const submit = () => wrapper.findAll('button').find(item => item.text() === '确认复制')!.trigger('click')
+      await submit()
+      await flushPromises()
+      expect(copy).not.toHaveBeenCalled()
+      await submit()
+      await flushPromises()
+      expect(copy).toHaveBeenCalledTimes(1)
+      expect(copy).toHaveBeenCalledWith(target.id, expect.objectContaining({ sourceProjectId: next.id, designReviewToken: 'new-token' }))
+    } finally { wrapper.unmount() }
   })
 
   it('仅在操作人逐项核对有效数量后提交当前预检凭据和明确确认值', async () => {
@@ -149,6 +191,7 @@ describe('ProjectSettingsDrawer', () => {
     const wrapper = mount(ProjectSettingsDrawer, {
       props: { modelValue: true, project: target, projects: [target, source], token: 'token', canCopyContent: true, canResetContent: true, pending: false, onContentResetComplete: vi.fn() },
       global: { provide: { [userDisplayNameKey as symbol]: (username?: string | null) => username === 'admin' ? '系统管理员' : username ?? '—' }, stubs: {
+        ...copyStubs,
         ElDrawer: { props: ['modelValue', 'title'], emits: ['update:modelValue'], template: '<section role="dialog"><h2>{{ title }}</h2><slot /><footer><slot name="footer" /></footer></section>' },
         ElInput: { props: ['modelValue'], template: '<input :value="modelValue">' }, ElAlert: { props: ['title', 'description'], template: '<div>{{ title }} {{ description }}<slot /></div>' },
         ElCheckbox: { props: ['modelValue'], emits: ['update:modelValue', 'change'], template: '<label><slot /></label>' },
@@ -194,6 +237,7 @@ describe('ProjectSettingsDrawer', () => {
     const wrapper = mount(ProjectSettingsDrawer, {
       props: { modelValue: true, project: target, projects: [target], token: 'token', canCopyContent: false, canResetContent: true, pending: false },
       global: { stubs: {
+        ...copyStubs,
         ElDrawer: { template: '<section><slot /><slot name="footer" /></section>' },
         ElAlert: { props: ['title'], template: '<div>{{ title }}<slot /></div>' },
         ElInput: { props: ['modelValue'], emits: ['update:modelValue'], template: '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' },

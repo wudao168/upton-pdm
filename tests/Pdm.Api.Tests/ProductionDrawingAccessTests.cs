@@ -20,6 +20,70 @@ namespace Upton.Pdm.Api.Tests;
 public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClassFixture<PdmApiFactory>
 {
     [Fact]
+    public async Task LinkedDrawingDeliveriesAddressSeparatePdfsWithinOnePackageAndRejectForeignKeys()
+    {
+        using var f = await CreateFixtureAsync();
+        var original = f.Package.NonStandardBomSnapshot.Single();
+        var copyId = Guid.NewGuid();
+        var variant = MaterialCopyDelivery.VariantId(f.Drawing.Id, copyId);
+        var copy = original with { Id = copyId, ReleaseTrackingId = copyId, Sequence = 2, DrawingNumber = "COPY-2",
+            Material = "40Cr", CopiedFromBomItemId = original.Id, CopiedFromReleasePackageId = Guid.NewGuid() };
+        var version = f.DrawingVersion;
+        var primary = (await ReleasedVersionAsync(f.Drawing, Guid.NewGuid(), f.Root, DocumentPreviewFormat.Pdf, "关联原件PDF")).Preview!
+            with { SourceSha256 = version.Sha256 };
+        var artifact = (await ReleasedVersionAsync(f.Drawing, Guid.NewGuid(), f.Root, DocumentPreviewFormat.Pdf, "副本PDF")).Preview!
+            with { SourceSha256 = version.Sha256 };
+        var package = f.Package with
+        {
+            NonStandardBomSnapshot = [original, copy], SelectedBomItemIds = [original.Id, copy.Id],
+            PdfTitleBlockSnapshot = new([], new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
+            {
+                [f.Drawing.Id] = new(version.Id, version.Sha256, new Dictionary<string, string>
+                    { ["materialCode"] = original.DrawingNumber }, [original.Id]) { LinkedOriginal = true },
+                [variant] = new(version.Id, version.Sha256, new Dictionary<string, string>
+                    { ["materialCode"] = copy.DrawingNumber }, [copy.Id]) { DrawingDocumentId = f.Drawing.Id, StrictMaterialCopy = true }
+            }, true),
+            PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [f.Drawing.Id] = primary, [variant] = artifact }
+        };
+        Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package;
+        var url = f.PreviewUrl(false) + $"?releasePackageId={package.Id}";
+        Assert.Equal("关联原件PDF", await f.Client.GetStringAsync(url));
+        Assert.Equal("副本PDF", await f.Client.GetStringAsync(url + $"&deliveryId={variant}"));
+        using var foreign = await f.Client.GetAsync(url + $"&deliveryId={Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        using var noPackage = await f.Client.GetAsync(f.PreviewUrl(false) + $"?deliveryId={variant}");
+        Assert.Equal(HttpStatusCode.NotFound, noPackage.StatusCode);
+        var detail = await f.Client.GetFromJsonAsync<ProductionDrawingItem>(
+            $"/api/production-drawings/{version.Id}?releasePackageId={package.Id}&deliveryId={variant}");
+        Assert.Equal(copy.Id, Assert.Single(detail!.BomItems).Id);
+        Task<HttpResponseMessage> Download(Guid key) => f.Client.PostAsJsonAsync($"/api/projects/{f.Project.Id}/production-drawings/archive", new
+        {
+            versionIds = new[] { version.Id }, format = "Pdf", items = new[] { f.Drawing.Id, key }
+                .Select(deliveryId => new { releasePackageId = package.Id, documentId = f.Drawing.Id, versionId = version.Id, deliveryId })
+        });
+        using var invalid = await Download(Guid.NewGuid());
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var response = await Download(variant);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        using var archive = new ZipArchive(await response.Content.ReadAsStreamAsync());
+        var pdfs = archive.Entries.Where(entry => entry.Name.EndsWith(".pdf")).ToArray();
+        Assert.Equal(2, pdfs.Length);
+        foreach (var entry in pdfs)
+        {
+            using var reader = new StreamReader(entry.Open());
+            Assert.Equal(entry.Name == "COPY-2.pdf" ? "副本PDF" : "关联原件PDF", await reader.ReadToEndAsync());
+        }
+        Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package with
+            { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [f.Drawing.Id] = version.Preview! } };
+        using var missing = await f.Client.GetAsync(url + $"&deliveryId={variant}");
+        Assert.Equal(HttpStatusCode.Conflict, missing.StatusCode);
+        Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package with
+            { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [variant] = artifact } };
+        using var missingPrimary = await f.Client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Conflict, missingPrimary.StatusCode);
+    }
+
+    [Fact]
     public async Task FrozenWorkingModelStepIsDeliveredOnlyThroughItsPublishedPackage()
     {
         using var fixture = await CreateFixtureAsync();
@@ -71,18 +135,23 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
                 row.GetProperty("isCurrent").GetBoolean())));
         Assert.Single(list, drawing => drawing.ReleasePackageId == first.Id && !drawing.IsCurrent);
         Assert.Single(list, drawing => drawing.ReleasePackageId == second.Id && drawing.IsCurrent);
-        using var original = await fixture.Client.GetAsync(fixture.PreviewUrl(false) + $"?releasePackageId={first.Id}");
+        using var unconfirmed = await fixture.Client.GetAsync(fixture.PreviewUrl(false) + $"?releasePackageId={first.Id}");
+        Assert.Equal(HttpStatusCode.Conflict, unconfirmed.StatusCode);
+        Assert.Contains("历史版本", await unconfirmed.Content.ReadAsStringAsync());
+        using var original = await fixture.Client.GetAsync(fixture.PreviewUrl(false) + $"?releasePackageId={first.Id}&historyConfirmed=true");
         using var increment = await fixture.Client.GetAsync(fixture.PreviewUrl(false) + $"?releasePackageId={second.Id}");
         Assert.Equal("正式PDF", await original.Content.ReadAsStringAsync());
         Assert.Equal("增补PDF2", await increment.Content.ReadAsStringAsync());
         using var archiveResponse = await fixture.Client.PostAsJsonAsync($"/api/projects/{fixture.Project.Id}/production-drawings/archive", new {
             versionIds = new[] { fixture.DrawingVersion.Id }, format = "Pdf", items = new[] {
-                new { releasePackageId = first.Id, documentId = fixture.Drawing.Id, versionId = fixture.DrawingVersion.Id },
-                new { releasePackageId = second.Id, documentId = fixture.Drawing.Id, versionId = fixture.DrawingVersion.Id } } });
+                new { releasePackageId = first.Id, documentId = fixture.Drawing.Id, versionId = fixture.DrawingVersion.Id, historyConfirmed = true },
+                new { releasePackageId = second.Id, documentId = fixture.Drawing.Id, versionId = fixture.DrawingVersion.Id, historyConfirmed = false } } });
         Assert.True(archiveResponse.IsSuccessStatusCode, await archiveResponse.Content.ReadAsStringAsync());
         using var archive = new ZipArchive(await archiveResponse.Content.ReadAsStreamAsync());
         Assert.Equal(2, archive.Entries.Count(entry => entry.FullName.EndsWith(".pdf", StringComparison.Ordinal)));
-        using var oldReader = new StreamReader(archive.Entries.Single(entry => entry.FullName.StartsWith(first.Number + "/", StringComparison.Ordinal) && entry.FullName.EndsWith(".pdf", StringComparison.Ordinal)).Open());
+        Assert.Contains(archive.Entries, entry => entry.FullName == $"历史版-{first.Number}/历史版-{first.Number}-BOM.xlsx");
+        Assert.Contains(archive.Entries, entry => entry.FullName == $"{second.Number}/{second.Number}-BOM.xlsx");
+        using var oldReader = new StreamReader(archive.Entries.Single(entry => entry.FullName.StartsWith("历史版-" + first.Number + "/", StringComparison.Ordinal) && entry.FullName.EndsWith(".pdf", StringComparison.Ordinal)).Open());
         using var newReader = new StreamReader(archive.Entries.Single(entry => entry.FullName.StartsWith(second.Number + "/", StringComparison.Ordinal) && entry.FullName.EndsWith(".pdf", StringComparison.Ordinal)).Open());
         Assert.Equal("正式PDF", await oldReader.ReadToEndAsync());
         Assert.Equal("增补PDF2", await newReader.ReadToEndAsync());

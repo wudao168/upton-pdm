@@ -37,7 +37,7 @@ public sealed partial class MaterialRelationServiceTests
         var pendingRemoval = await service.GetCompletenessAsync(project.Id, "admin", UserRole.Administrator, default, package.Id);
         Assert.False(pendingRemoval.IsComplete);
         Assert.Equal(main.Id, Assert.Single(pendingRemoval.MainMaterials).MainBomItemId);
-        await service.ApplyAsync(project.Id, [new(main.Id, [new(group.Id, [], true)])], "admin", UserRole.Administrator, default);
+        await service.ApplyAsync(project.Id, [new(main.Id, [new(group.Id, [], true, "客户已自行提供附件")])], "admin", UserRole.Administrator, default);
         Assert.True((await service.GetCompletenessAsync(project.Id, "admin", UserRole.Administrator, default, package.Id)).IsComplete);
     }
 
@@ -54,7 +54,7 @@ public sealed partial class MaterialRelationServiceTests
         var main = new BomItem(Guid.NewGuid(), project.Id, BomKind.Standard, 1, material.MaterialCode, material.Name, 1, "001", null, null, "W1", true);
         var other = main with { Id = Guid.NewGuid(), Sequence = 2 };
         await pdm.ReplaceBomAsync(project.Id, BomKind.Standard, [main, other], default);
-        await service.ApplyAsync(project.Id, [new(main.Id, [new(template.PublishedRevision!.Groups.Single().Id, [], true)])], "admin", UserRole.Administrator, default);
+        await service.ApplyAsync(project.Id, [new(main.Id, [new(template.PublishedRevision!.Groups.Single().Id, [], true, "客户已自行提供附件")])], "admin", UserRole.Administrator, default);
         await service.EnsureCompleteAsync(project.Id, [main.Id], default);
         var package = await pdm.CreateReleasePackageAsync(new(Guid.NewGuid(), project.Id, "RP-MAIN-SCOPE", ReleasePackageState.Draft,
             null, "", "", [], DateTimeOffset.UtcNow, null, "") { Scope = ReleaseScope.StandardFormal, SelectedBomItemIds = [main.Id] }, default);
@@ -100,7 +100,9 @@ public sealed partial class MaterialRelationServiceTests
         Assert.Contains(group.Name, error.Message);
         await service.ApplyAsync(project.Id, [new(main.Id, [new(group.Id, [group.Options.Single().Id])])], "admin", UserRole.Administrator, default);
         await service.EnsureCompleteAsync(project.Id, default);
-        var noAccessory = await service.ApplyAsync(project.Id, [new(main.Id, [new(group.Id, [], true)])], "admin", UserRole.Administrator, default);
+        if (required)
+            await Assert.ThrowsAsync<PdmRuleException>(() => service.ApplyAsync(project.Id, [new(main.Id, [new(group.Id, [], true)])], "admin", UserRole.Administrator, default));
+        var noAccessory = await service.ApplyAsync(project.Id, [new(main.Id, [new(group.Id, [], true, required ? "客户已自行提供附件" : null)])], "admin", UserRole.Administrator, default);
         Assert.True(noAccessory.IsComplete);
         Assert.Equal(MaterialRelationReviewDecision.NoAccessory, Assert.Single(await store.ListReviewsAsync(project.Id, default)).Decision);
         await service.EnsureCompleteAsync(project.Id, default);

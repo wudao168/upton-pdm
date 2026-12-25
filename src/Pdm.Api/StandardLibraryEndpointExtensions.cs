@@ -85,11 +85,13 @@ public static class StandardLibraryEndpointExtensions
                     item.LibraryRemark,
                     item.Kit,
                     item.Relation,
+                    item.PurchaseCost,
                     CoverImage = item.CoverImage is null ? null : MaterialEndpointExtensions.MapAttachment(item.CoverImage)
                 }),
                 result.Total,
                 result.Page,
-                result.PageSize
+                result.PageSize,
+                result.CanViewPurchaseCost
             });
         });
 

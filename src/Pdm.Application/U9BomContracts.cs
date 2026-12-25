@@ -118,6 +118,8 @@ public sealed record U9BomWriteCommand(
     public IReadOnlyList<U9BomComponentCommand>? PreviousApprovedComponents { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool InheritEffectiveDateForNewRows { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal U9BomSyncSession? Session { get; init; }
 }
 
 public sealed record U9BomComponentChange(int Sequence, string ItemCode, string Change, decimal PreviousQuantity, decimal Quantity);

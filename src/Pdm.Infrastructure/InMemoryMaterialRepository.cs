@@ -534,6 +534,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         lock (gate)
         {
             if (string.IsNullOrWhiteSpace(material.MaterialCode)) throw new PdmRuleException("物料编码尚未预留。");
+            if (materials.ContainsKey(material.Id)) throw new PdmConflictException("该物料主档已存在，请刷新后重试。");
             if (materials.Values.Any(item => item.MaterialCode.Equals(material.MaterialCode, StringComparison.OrdinalIgnoreCase)))
                 throw new PdmConflictException("预留的PLM物料编码已被占用，请重试。");
             var saved = material with { CategoryCode = category.Code };

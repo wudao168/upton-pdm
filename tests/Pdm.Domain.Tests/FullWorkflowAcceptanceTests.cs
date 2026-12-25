@@ -244,7 +244,11 @@ public sealed class FullWorkflowAcceptanceTests
         var snapshot = new CadReferenceSnapshot(Guid.NewGuid(), checkedOut.ProjectId, checkedOut.Id, now, actor, root, new string('F', 64));
         return await workflow.CheckInAsync(checkedOut.Id, actor, UserRole.Engineer, sessionId,
             new StoredFile($".versions/{checkedOut.Id:N}/{checkedOut.FileName}", 128, new string(hashCharacter, 64), now),
-            "QA自动存档", new Dictionary<string, string?>(), snapshot, isProjectRoot, false, default,
+            "QA自动存档", checkedOut.Kind switch
+            {
+                DocumentKind.Assembly => new Dictionary<string, string?> { ["物料分类"] = "部件图" },
+                _ => new Dictionary<string, string?>()
+            }, snapshot, isProjectRoot, false, default,
             drawingReviewWritebackId: writebackId);
     }
 

@@ -69,15 +69,13 @@ describe('StandardLibrary', () => {
     api.listStandardLibraryMaterials.mockResolvedValue({ items: [{ material, categories: [{ id: 'child', name: '真空元器件', parentId: 'root', sortOrder: 1, isActive: true, createdBy: 'admin', createdAt: '', updatedBy: 'admin', updatedAt: '', rowVersion: 1 }], coverImage: null }], total: 1, page: 1, pageSize: 50 })
   })
 
-  it('只读标准物料列表显示参考价格并区分零值和空值', async () => {
-    const priced = [
-      { ...material, referencePrice: 1234.5 },
-      { ...secondMaterial, referencePrice: 0 },
-      { ...material, id: 'material-3', referencePrice: null },
-    ]
+  it('标准物料未税成本按服务器授权展示，并区分零价和无记录', async () => {
+    const materials = [material, secondMaterial, { ...material, id: 'material-3' }]
+    const costs = [1234.5, 0, null]
     api.listStandardLibraryMaterials.mockResolvedValue({
-      items: priced.map(value => ({ material: value, categories: [], coverImage: null })),
-      total: priced.length, page: 1, pageSize: 50,
+      items: materials.map((value, index) => ({ material: { ...value, referencePrice: 999 }, categories: [], coverImage: null,
+        purchaseCost: { amount: costs[index], currency: 'CNY', status: costs[index] === null ? '无采购记录' : '已同步' } })),
+      total: materials.length, page: 1, pageSize: 50, canViewPurchaseCost: true,
     })
     const wrapper = mount(StandardLibrary, {
       props: { token: 'token', canManage: false, canEdit: false },
@@ -86,10 +84,12 @@ describe('StandardLibrary', () => {
     try {
       await flushPromises()
       const table = wrapper.get('.material-list-table')
-      const priceIndex = table.findAll('.el-table__header-wrapper th').findIndex(cell => cell.text() === '参考价格')
+      const priceIndex = table.findAll('.el-table__header-wrapper th').findIndex(cell => cell.text() === '未税成本')
       expect(priceIndex).toBeGreaterThan(-1)
-      const cells = table.findAll('.el-table__body-wrapper tbody tr').map(row => row.findAll('td')[priceIndex].text())
-      expect(cells).toEqual(['1,234.50', '0.00', '—'])
+      const cells = table.findAll('.el-table__body-wrapper tbody tr').map(row => row.findAll('td')[priceIndex])
+      expect(cells.map(cell => cell.get('span').text())).toEqual(['1,234.50 CNY', '0.00 CNY', '—'])
+      expect(cells[2].text()).toContain('无采购记录')
+      expect(table.text()).not.toContain('999')
       expect(api.listStandardLibraryMaterials).toHaveBeenCalledTimes(1)
     } finally { wrapper.unmount() }
   })

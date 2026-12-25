@@ -10,7 +10,7 @@ const api = vi.hoisted(() => ({
   listBom: vi.fn(), listBomVersions: vi.fn(), listProjectBomHeaders: vi.fn(), listReleasePackages: vi.fn(),
   previewProjectBomU9Sync: vi.fn(), executeProjectBomU9Sync: vi.fn(),
   retryProjectBomHeaderAutomatic: vi.fn(), listU9SyncBlockers: vi.fn(),
-  readBomHierarchyOverview: vi.fn(),
+  readBomHierarchyOverview: vi.fn(), listProjectBomU9History: vi.fn(),
 }))
 
 vi.mock('../src/api', async importOriginal => ({ ...await importOriginal<typeof import('../src/api')>(), ...api }))
@@ -29,6 +29,26 @@ function item(drawingNumber: string, name: string): BomItem {
 }
 
 describe('BomHierarchyOverview', () => {
+  it('按需加载同步记录，展示待核对删除，切换账号立即清空', async () => {
+    const root = project({ id: 'ledger', code: 'P-01', name: '历史核对', organizationName: '测试公司' })
+    api.readBomHierarchyOverview.mockResolvedValue([{ projectId: root.id, categories: [], headers: [] }])
+    api.listProjectBomU9History.mockResolvedValue([{ kind: 'Standard', status: 'Unknown', itemCode: 'H-01',
+      packageNumbers: ['RP-01'], managedRows: [], pendingChanges: [{ sequence: 30, itemCode: 'B-01', isDelete: true, unit: '001', quantity: 0 }] }])
+    const wrapper = mount(BomHierarchyOverview, { props: { project: root, projects: [root], token: 'one' },
+      global: { stubs: { ElDrawer: { template: '<div><slot /></div>' }, ElSelect: true, ElOption: true, U9SyncBlockerDrawer: true } } })
+    try {
+      await flushPromises()
+      expect(api.listProjectBomU9History).not.toHaveBeenCalled()
+      await wrapper.findAll('button').find(button => button.text() === '同步记录')!.trigger('click')
+      await flushPromises()
+      expect(api.listProjectBomU9History).toHaveBeenCalledWith(root.id, 'one')
+      for (const text of ['测试公司', 'RP-01', 'B-01', '待复核', '删除']) expect(wrapper.text()).toContain(text)
+      await wrapper.setProps({ token: 'two' })
+      expect(wrapper.text()).not.toContain('RP-01')
+      expect(api.executeProjectBomU9Sync).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('批量摘要保持各类数量和版本，隐藏时不加载，不预检查未显示的行', async () => {
     vi.useFakeTimers()
     const root = project({ id: 'batch', code: 'BATCH', name: '批量汇总' })
@@ -211,6 +231,7 @@ describe('BomHierarchyOverview', () => {
     await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(12)
     expect(wrapper.findAll('.is-master-row')).toHaveLength(3)
+    expect(wrapper.get('[aria-label="折叠CHILD的三类BOM"] .pdm-bom-structure-arrow').attributes('aria-hidden')).toBe('true')
     expect(wrapper.text()).toContain('待BOM发布后自动生成并同步 9 个BOM料号')
     expect(wrapper.find('[aria-label="进入CHILD的标准件BOM"]').exists()).toBe(true)
     await wrapper.get('[aria-label="折叠CHILD的三类BOM"]').trigger('click')
@@ -396,7 +417,8 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.find('.bom-overview__header').exists()).toBe(false)
     expect(wrapper.find('input[type="search"]').exists()).toBe(false)
     expect(wrapper.findAll('.bom-overview__link')).toHaveLength(6)
-    expect(wrapper.findAll('button')).toHaveLength(9)
+    expect(wrapper.findAll('button')).toHaveLength(10)
+    expect(wrapper.findAll('button').some(button => button.text() === '同步记录')).toBe(true)
     expect(wrapper.get('button[aria-label="刷新多级BOM"]').text()).toBe('刷新')
   })
 
@@ -470,7 +492,7 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.text()).toContain('自动流程')
     expect(wrapper.findAll('tbody tr')[0].text()).toContain('设备 0302')
     expect(wrapper.findAll('tbody tr')[1].text()).toContain('0201')
-    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['折叠', '刷新'])
+    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['同步记录', '折叠', '刷新'])
   })
 
   it('excludes the main project category BOMs when child projects exist', async () => {
@@ -494,7 +516,7 @@ describe('BomHierarchyOverview', () => {
     const rootRows = wrapper.findAll('tbody tr').slice(0, 4)
     expect(rootRows[0].text()).toContain('待BOM发布')
     expect(rootRows.slice(1).every(row => row.text().includes('不生成'))).toBe(true)
-    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['折叠', '刷新'])
+    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['同步记录', '折叠', '刷新'])
   })
 
   it('shows an unfinished automatic empty-BOM creation without requiring a second manual operation', async () => {
@@ -680,8 +702,8 @@ describe('BomHierarchyOverview', () => {
     expect(rows[0].text()).toContain('气缸')
     expect(rows[0].text()).toContain('尚未完成分类或料号确认')
     expect(drawer.text()).not.toContain('导杆立柱')
-    expect(drawer.text()).toContain('处理路径')
-    expect(drawer.text()).toContain('重新发布这张')
+    expect(drawer.text()).toContain('多级总览查看同步记录')
+    expect(drawer.text()).not.toContain('重新发布这张')
     wrapper.unmount()
   })
 })

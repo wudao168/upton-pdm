@@ -4,6 +4,9 @@ public sealed record PdfTitleBlockField(string Key, string Name, string[] Labels
 
 public static class PdfTitleBlockFields
 {
+    public static IReadOnlyList<string> MaterialCopyRequired { get; } =
+        ["material", "surfaceTreatment", "heatTreatment", "materialCode", "quantity"];
+
     public static IReadOnlyList<PdfTitleBlockField> All { get; } =
     [
         new("designer", "设计人员", ["设计", "设计人"]),
@@ -46,13 +49,25 @@ public sealed record PdfTitleBlockFillSettings
 }
 
 public sealed record PdfDrawingTitleBlockSnapshot(Guid SourceVersionId, string SourceSha256,
-    IReadOnlyDictionary<string, string> Values, IReadOnlyList<Guid> SourceBomItemIds);
+    IReadOnlyDictionary<string, string> Values, IReadOnlyList<Guid> SourceBomItemIds)
+{
+    public bool StrictMaterialCopy { get; init; }
+    // 额外交付键指回工程图，同一设计只升一次版。
+    public Guid? DrawingDocumentId { get; init; }
+    public bool LinkedOriginal { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool RequiresMaterialFields => StrictMaterialCopy || LinkedOriginal;
+}
 
 /// <summary>随发布包冻结，重转不得读取当前配置或当前物料属性。</summary>
 public sealed record PdfTitleBlockSnapshot(IReadOnlyList<string> EnabledFields,
     IReadOnlyDictionary<Guid, PdfDrawingTitleBlockSnapshot> Drawings, bool QuantitiesFrozen = false)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid? ActiveDeliveryId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ReplacedMaterialCode { get; init; }
     public bool UseReleaseApproval { get; init; }
     public IReadOnlyDictionary<string, string>? DrawingLabels { get; init; }
-    public bool Enabled => EnabledFields.Count > 0;
+    public bool Enabled => EnabledFields.Count > 0 || Drawings.Values.Any(drawing => drawing.RequiresMaterialFields);
 }

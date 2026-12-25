@@ -18,6 +18,12 @@ public sealed class U9BomWriteService(
         U9BomWriteCommand Command,
         IReadOnlyList<U9BomQuantityReconciliation> Quantities);
 
+    internal async Task<U9BomLedgerKey> LedgerKeyAsync(Guid projectId, ProjectBomHeaderKind kind, string code, CancellationToken ct)
+    {
+        var context = await LoadContextAsync(ct);
+        return new(projectId, kind, context.EnterpriseCode, context.OrganizationCode, code, "A1");
+    }
+
     internal async Task<DateOnly?> GetEffectiveDateAsync(string itemCode, CancellationToken cancellationToken)
     {
         var context = await LoadContextAsync(cancellationToken);
@@ -46,10 +52,12 @@ public sealed class U9BomWriteService(
         var normalized = Normalize(command with { Operation = U9BomWriteOperation.Create });
         var context = await LoadContextAsync(cancellationToken);
         var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        normalized.Session?.ReadCurrent(current);
         var operation = FindMatching(current, normalized) is null
             ? U9BomWriteOperation.Create
             : U9BomWriteOperation.Modify;
         normalized = normalized with { Operation = operation };
+        normalized = WithLedgerBaseline(normalized, context, current);
         var reconciliation = ReconcileComponentTotals(normalized, current);
         normalized = reconciliation.Command;
         ValidateCurrent(normalized, current);
@@ -63,6 +71,7 @@ public sealed class U9BomWriteService(
         var normalized = Normalize(command);
         var context = await LoadContextAsync(cancellationToken);
         var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        normalized = WithLedgerBaseline(normalized, context, current);
         var reconciliation = ReconcileComponentTotals(normalized, current);
         normalized = reconciliation.Command;
         ValidateCurrent(normalized, current);
@@ -115,6 +124,7 @@ public sealed class U9BomWriteService(
         var current = normalized.Operation == U9BomWriteOperation.Create
             ? new U9BomQueryResult(0, null, [])
             : await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        normalized = WithLedgerBaseline(normalized, context, current);
         normalized = ReconcileComponentTotals(normalized, current).Command;
         if (normalized.Operation != U9BomWriteOperation.Create
             && !string.Equals(Fingerprint(current), preview.BaselineSha256, StringComparison.OrdinalIgnoreCase))
@@ -123,6 +133,8 @@ public sealed class U9BomWriteService(
             await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
                 "u9.bom.before-change", nameof(U9BomReference), $"{normalized.ItemCode}/{normalized.BomVersionCode}",
                 JsonSerializer.Serialize(new { Before = current, Changes = preview.ComponentChanges, preview.RequestSha256 })), cancellationToken);
+        if (command.Session is { } session)
+            await session.BeginAsync(normalized, current, preview.RequestSha256, cancellationToken);
         U9BusinessBatchResult write;
         U9BomQueryResult verification;
         if (preview.ModifiedComponentCount > 0 || preview.DeletedComponentCount > 0)
@@ -135,6 +147,8 @@ public sealed class U9BomWriteService(
             verification = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
         }
         VerifyResult(normalized, current, verification);
+        if (command.Session is not null)
+            await command.Session.ConfirmAsync(verification, cancellationToken);
         var executedAt = timeProvider.GetUtcNow();
         await repository.AppendAuditAsync(new AuditEntry(
             Guid.NewGuid(), executedAt, actor, $"u9.bom.{command.Operation.ToString().ToLowerInvariant()}",
@@ -256,7 +270,16 @@ public sealed class U9BomWriteService(
         var result = await queryClient.QueryBomsAsync(context.BaseUrl, context.BomQueryPath, authentication.Token, payload, cancellationToken);
         if (result.ResponseCode != 0)
             throw new PdmRuleException($"U9C BOM前置查询失败（ResCode={result.ResponseCode}）：{result.ResponseMessage ?? "未返回错误说明"}。");
+        if (result.Boms.Any(bom => !string.Equals(bom.OrganizationCode?.Trim(), context.OrganizationCode, StringComparison.OrdinalIgnoreCase)))
+            throw new U9BomReviewRequiredException("U9C 返回的 BOM 组织缺失或与当前组织不一致，已停止同步，请人工复核。");
         return result;
+    }
+
+    private static U9BomWriteCommand WithLedgerBaseline(U9BomWriteCommand command, WriteContext context, U9BomQueryResult current)
+    {
+        if (command.Session is not { } session) return command;
+        session.ValidateRows(current, context.EnterpriseCode, context.OrganizationCode);
+        return command with { PreviousApprovedComponents = session.Previous };
     }
 
     private static U9BomWriteCommand Normalize(U9BomWriteCommand command)
@@ -359,7 +382,7 @@ public sealed class U9BomWriteService(
             if (existingTotal > total)
             {
                 if (!previousTotals.TryGetValue(key, out var previousTotal) || previousTotal != existingTotal)
-                    throw new PdmRuleException($"U9C BOM中子件{template.ItemCode}现有总用量{FormatQuantity(existingTotal)}大于PLM审核总量{FormatQuantity(total)}；与上一审核版本不一致或缺少归属依据，不能安全减量/删除，请人工复核。");
+                    throw new PdmRuleException($"U9C BOM中子件{template.ItemCode}现有总用量{FormatQuantity(existingTotal)}大于PLM审核总量{FormatQuantity(total)}；与已核实的管理行不一致或缺少归属依据，不能安全减量/删除，请人工复核。");
                 var remaining = existingTotal - total;
                 foreach (var row in existing.Where(component => string.Equals(component.ItemCode?.Trim(), template.ItemCode.Trim(), StringComparison.OrdinalIgnoreCase)).OrderByDescending(component => component.Sequence))
                 {
@@ -411,7 +434,7 @@ public sealed class U9BomWriteService(
             throw new PdmRuleException($"U9C BOM{action}失败：{row.ErrorMessage ?? "未返回错误说明"}。");
     }
 
-    private static void VerifyResult(U9BomWriteCommand command, U9BomQueryResult beforeWrite, U9BomQueryResult verification)
+    internal static void VerifyResult(U9BomWriteCommand command, U9BomQueryResult beforeWrite, U9BomQueryResult verification)
     {
         var matching = FindMatching(verification, command);
         if (matching is null) throw new PdmRuleException("U9C已返回写入成功，但自动回查未找到该BOM版本。");
@@ -511,14 +534,14 @@ public sealed class U9BomWriteService(
     private static bool SameEffectiveDate(U9BomComponentCommand expected, U9BomComponentReference actual) =>
         expected.EffectiveDate?.ToDateTime(TimeOnly.MinValue) == actual.EffectiveDate?.Date;
 
-    private static bool SameCore(U9BomComponentReference expected, U9BomComponentReference actual) =>
+    internal static bool SameCore(U9BomComponentReference expected, U9BomComponentReference actual) =>
         expected.Sequence == actual.Sequence
         && string.Equals(expected.ItemCode, actual.ItemCode, StringComparison.OrdinalIgnoreCase)
         && expected.UsageQty == actual.UsageQty
         && expected.ParentQty == actual.ParentQty
         && string.Equals(expected.IssueUomCode, actual.IssueUomCode, StringComparison.OrdinalIgnoreCase);
 
-    private static bool SameAttributes(U9BomComponentReference expected, U9BomComponentReference actual) =>
+    internal static bool SameAttributes(U9BomComponentReference expected, U9BomComponentReference actual) =>
         expected.IsEffective == actual.IsEffective
         && (expected.OperationNum ?? "") == (actual.OperationNum ?? "")
         && expected.ComponentType == actual.ComponentType
@@ -682,7 +705,7 @@ public sealed class U9BomWriteService(
         ["PropValue"] = value
     };
 
-    private static string Fingerprint(U9BomQueryResult result)
+    internal static string Fingerprint(U9BomQueryResult result)
     {
         var normalized = result.Boms
             .OrderBy(bom => bom.ItemCode, StringComparer.OrdinalIgnoreCase)
@@ -691,6 +714,7 @@ public sealed class U9BomWriteService(
             {
                 bom.ItemCode,
                 bom.BomVersionCode,
+                bom.OrganizationCode,
                 bom.OtherId,
                 bom.Lot,
                 bom.ProductUomCode,

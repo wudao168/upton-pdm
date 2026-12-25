@@ -144,10 +144,12 @@ public sealed record MaterialRelationChoiceRequest(
 public sealed record MaterialRelationAllocationRequest(Guid Id, string Name, decimal Quantity, IReadOnlyList<MaterialRelationChoiceRequest> Choices);
 
 public sealed record ApplyMaterialRelationRequest(Guid MainBomItemId, IReadOnlyList<MaterialRelationChoiceRequest> Choices,
-    IReadOnlyList<MaterialRelationAllocationRequest>? Allocations = null)
+    IReadOnlyList<MaterialRelationAllocationRequest>? Allocations = null, string? ExpectedSelectionVersion = null)
 {
     public ApplyMaterialRelationsCommand ToCommand() => new(MainBomItemId, Choices.Select(item => item.ToCommand()).ToArray(),
         Allocations?.Select(item => new MaterialRelationAllocationCommand(item.Id, item.Name, item.Quantity,
-            item.Choices.Select(choice => choice.ToCommand()).ToArray())).ToArray());
+            item.Choices.Select(choice => choice.ToCommand()).ToArray())).ToArray(),
+        !string.IsNullOrWhiteSpace(ExpectedSelectionVersion) ? ExpectedSelectionVersion
+            : throw new PdmConflictException("选配页面缺少原版本，请刷新后重新核对。"));
 }
 public sealed record ApplyMaterialRelationsRequest(IReadOnlyList<ApplyMaterialRelationRequest> MainMaterials);

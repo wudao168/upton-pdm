@@ -200,7 +200,7 @@ describe('API JSON response handling', () => {
     const unchanged: BomItem = { ...edited, id: 'c', summaryItemIds: ['c'], summaryFingerprint: 'unchanged-fingerprint', editedFields: [], sequence: 2 }
     const added: BomItem = { sequence: 3, drawingNumber: '', name: '新增物料', quantity: 1, unit: '001', revision: 'W1', complete: false }
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      items: [{ ...edited, isComplete: true }],
+      items: [{ ...edited, masterFilledFields: 6, isComplete: true }],
       draft: { id: 'draft', kind: 'Standard', state: 'Draft', items: [{ ...edited, name: '草稿快照名称', isComplete: false }] },
     }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
@@ -211,7 +211,7 @@ describe('API JSON response handling', () => {
       items: [{ ...added, isComplete: false }], summaryOrder: ['a', 'c'],
       summaryRows: [{ itemIds: ['a', 'b'], fingerprint: 'current-fingerprint', fields: ['name'], values: { ...edited, isComplete: true } }],
     })
-    expect(result.items[0]).toMatchObject({ name: '修改后的名称', complete: true, summaryItemIds: ['a', 'b'] })
+    expect(result.items[0]).toMatchObject({ name: '修改后的名称', masterFilledFields: 6, complete: true, summaryItemIds: ['a', 'b'] })
     expect(result.draftVersion?.items[0]).toMatchObject({ name: '草稿快照名称', complete: false, summaryItemIds: ['a', 'b'] })
     expect(result.draftVersion?.items[0]).not.toBe(result.items[0])
   })

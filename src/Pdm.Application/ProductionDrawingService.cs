@@ -39,7 +39,7 @@ public sealed record ProductionDrawingItem(
     // Export and download endpoints retain the full, freshly authorized frozen BOM.
     public object ForTable() => new
     {
-        ProjectId, ProjectCode, ProjectName, DocumentId, VersionId, ReleasePackageId, ReleasePackageNumber,
+        ProjectId, ProjectCode, ProjectName, DocumentId, DeliveryId, VersionId, ReleasePackageId, ReleasePackageNumber, MaterialCopyBomItemId,
         DrawingNumber, Model, Name, Revision, PublishedAt, Priority, RequiredOn, IsCurrent, PdfReady,
         LegacyUnverified, SupersededAt, BomQuantities, ModelFiles, PublishedBy, QrContent, Division, ProjectManager,
         BomItems = BomItems.Select(item => new
@@ -52,6 +52,12 @@ public sealed record ProductionDrawingItem(
         })
     };
 
+    // 物理图纸仍负责权限与版本校验，交付键负责区分同一包、同一张图的各份 PDF。
+    public Guid DeliveryId { get; init; } = DocumentId;
+    public Guid? MaterialCopyBomItemId { get; init; }
+    public bool MatchesDelivery(Guid? packageId, Guid? deliveryId) =>
+        packageId.HasValue ? ReleasePackageId == packageId && DeliveryId == (deliveryId ?? DocumentId)
+            : !deliveryId.HasValue && !MaterialCopyBomItemId.HasValue;
     public IReadOnlyList<BomItem> BomItems { get; init; } = [];
     public IReadOnlyList<ProductionDrawingBomQuantity> BomQuantities { get; init; } = [];
     public IReadOnlyList<ProductionDrawingModelFile> ModelFiles { get; init; } = [];
@@ -64,6 +70,26 @@ public sealed record ProductionDrawingItem(
 /// <summary>按不可变正式版本列出生产图纸；工作版永远不影响当前正式版的选择。</summary>
 public sealed class ProductionDrawingService(IPdmRepository repository)
 {
+    public static void RequireHistoryAcknowledgement(ProductionDrawingItem item, bool confirmed)
+    {
+        if (!item.IsCurrent && !confirmed)
+            throw new PdmConflictException($"图纸 {item.DrawingNumber} {item.Revision} 已是历史版本，请刷新后核对新版；需要历史资料时请明确确认。");
+    }
+
+    public async Task RecheckDeliveryAsync(IEnumerable<ProductionDrawingItem> chosen, string actor, UserRole role, Guid projectId, CancellationToken ct)
+    {
+        var latest = (await ListAsync(actor, role, true, projectId, ct))
+            .ToDictionary(row => (row.DocumentId, row.VersionId, row.ReleasePackageId, row.DeliveryId));
+        foreach (var row in chosen)
+        {
+            if (latest.TryGetValue((row.DocumentId, row.VersionId, row.ReleasePackageId, row.DeliveryId), out var current)
+                && current.IsCurrent == row.IsCurrent) continue;
+            // 作废图纸不再出现在交付清单中，先给出具体失效原因。
+            if (current is null) await EnsureProductionUseAllowedAsync(row.DocumentId, row.VersionId, ct);
+            throw new PdmConflictException("下载期间生产图纸版本或发布状态已变化，请刷新并重新确认。");
+        }
+    }
+
     public async Task RequireDownloadAsync(Guid projectId, string actor, CancellationToken ct)
     {
         if (!await AuthorizationPolicy.CanAsync(repository, projectId, actor, ProductionCenterPermissions.DrawingDownload, ct))
@@ -95,6 +121,9 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                 .GroupBy(relation => relation.DrawingDocumentId)
                 .ToDictionary(group => group.Key, group => group.Select(relation => relation.ModelDocumentId).ToHashSet());
             var frozenBomItems = packages.ToDictionary(entry => entry.Key, entry => ProductionDrawingQuantities.FrozenItems(entry.Value));
+            // 删料可能不再出图。按同一根模型的后续已发布增补识别失效来源，不用最新工作版覆盖历史版本。
+            var removals = packages.Values.Where(p => p.Scope == ReleaseScope.NonStandardSupplement && p.ConfirmedRemovedBomItemIds.Count > 0)
+                .SelectMany(p => p.ConfirmedRemovedBomItemIds.Select(id => (Id: id, Package: p))).ToLookup(x => x.Id, x => x.Package);
             var packageQuantities = packages.ToDictionary(entry => entry.Key, entry => ProductionDrawingQuantities.Build(entry.Value, packageHistory));
             var packageBomItems = packages.ToDictionary(entry => entry.Key, entry => frozenBomItems[entry.Key]
                 .Where(item => item.SourceDocumentId.HasValue)
@@ -133,7 +162,10 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                     { Preview = package.ModelDeliveryArtifacts.GetValueOrDefault(model.Id) };
             }
             var versions = uses.Where(entry => documents.ContainsKey(entry.Value.DocumentId))
-                .Select(entry => (Package: packages[entry.Key.PackageId], Version: entry.Value)).GroupBy(entry => entry.Version.DocumentId);
+                .Select(entry => (Package: packages[entry.Key.PackageId], Version: entry.Value))
+                .SelectMany(entry => MaterialCopyDelivery.DeliveryIds(entry.Package, entry.Version.DocumentId)
+                    .Select(id => (entry.Package, entry.Version, DeliveryId: id)))
+                .GroupBy(entry => (entry.Version.DocumentId, CopyId: MaterialCopyDelivery.CopyId(entry.Package, entry.DeliveryId)));
             foreach (var group in versions)
             {
                 var ordered = group.OrderByDescending(entry => entry.Version.Revision.BaseRevision)
@@ -144,7 +176,7 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                 {
                     var version = use.Version;
                     var document = documents[version.DocumentId];
-                    var package = use.Package;
+                    var package = MaterialCopyDelivery.ForDelivery(use.Package, use.DeliveryId);
                     version = PdfTitleBlockSnapshotBuilder.DeliveryVersion(package, version);
                     package.DrawingDeliveryOverrides.TryGetValue(document.Id, out var delivery);
                     var source = version.SourceVersionId.HasValue
@@ -162,6 +194,13 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                         bomItems = frozenBomItems[package.Id]
                             .Where(item => string.Equals(item.DrawingNumber, document.DrawingNumber, StringComparison.OrdinalIgnoreCase))
                             .OrderBy(item => item.Sequence).ToArray();
+                    bomItems = MaterialCopyDelivery.ForModel(package, bomItems);
+                    var copy = group.Key.CopyId == Guid.Empty ? null : bomItems.SingleOrDefault(row => row.Id == group.Key.CopyId);
+                    if (group.Key.CopyId != Guid.Empty && copy is null || group.Key.CopyId == Guid.Empty && bomItems.Any(row => row.CopiedFromBomItemId.HasValue))
+                        throw new PdmConflictException("生产图纸与非标件副本的冻结明细不一致，请核对发布包。");
+                    var retired = bomItems.Length > 0 && bomItems.All(item => removals[item.Id]
+                        .Any(change => ReleaseQuantityComparison.PreviousPublishedPackages(change, [package]).Any()));
+                    if (retired && !includeHistory) continue;
                     var modelFiles = modelIds
                             .Where(modelId => packageBomItems[package.Id].ContainsKey(modelId)
                                 && allDocuments.TryGetValue(modelId, out var modelDocument)
@@ -180,19 +219,25 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                     var qrSource = source ?? version;
                     var qrModels = ReleaseBoundSourceReader.ModelDocumentIds(package, document.Id, qrSource.ReferenceSnapshot).ToHashSet();
                     if (qrModels.Count == 0 && relatedModels.TryGetValue(document.Id, out var qrRelatedModels)) qrModels.UnionWith(qrRelatedModels);
+                    var qrModel = ReleaseBoundSourceReader.DrawingModel(package, qrSource, qrModels, document.DrawingNumber);
                     results.Add(new ProductionDrawingItem(
                         project.Id, project.Code, project.Name, document.Id, version.Id, package.Id, package.Number,
-                        document.DrawingNumber, Model(version.PropertySnapshot, document), document.Name, version.Revision.Display,
+                        copy?.DrawingNumber ?? document.DrawingNumber, copy?.Specification ?? Model(version.PropertySnapshot, document),
+                        copy?.Name ?? document.Name, version.Revision.Display,
                         package.PublishedAt ?? version.CreatedAt,
                         delivery?.Priority ?? package.DrawingPriority,
                         delivery?.RequiredOn ?? package.DrawingRequiredOn,
-                        version.Id == current.Version.Id && package.Id == current.Package.Id,
+                        !retired && version.Id == current.Version.Id && package.Id == current.Package.Id,
                         version.Preview?.Format == DocumentPreviewFormat.Pdf
                             && (legacy || string.Equals(version.Preview.SourceSha256, version.Sha256, StringComparison.OrdinalIgnoreCase)),
                         legacy,
                         version.Id == current.Version.Id && package.Id == current.Package.Id ? null : current.Package.PublishedAt ?? current.Version.CreatedAt)
                     {
-                        QrContent = PdfReleaseIdentity.Display(ReleaseBoundSourceReader.DrawingModel(package, qrSource, qrModels, document.DrawingNumber), version.Revision.Display, package.Id),
+                        DeliveryId = use.DeliveryId,
+                        QrContent = use.DeliveryId == document.Id
+                            ? PdfReleaseIdentity.Display(qrModel, version.Revision.Display, package.Id)
+                            : PdfReleaseIdentity.Display(qrModel, version.Revision.Display, package.Id, use.DeliveryId),
+                        MaterialCopyBomItemId = copy?.Id,
                         BomItems = bomItems,
                         BomQuantities = packageQuantities[package.Id].Where(quantity =>
                             bomItems.Any(item => quantity.SourceBomItemIds.Contains(item.Id))).ToArray(),
@@ -209,6 +254,16 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
             .ThenBy(item => item.RequiredOn ?? DateOnly.MaxValue)
             .ThenByDescending(item => item.PublishedAt)
             .ToArray();
+    }
+
+    public static DocumentVersion DeliveryVersion(ReleasePackage package, ProductionDrawingItem item, DocumentVersion version)
+    {
+        if (package.Id != item.ReleasePackageId || package.ProjectId != item.ProjectId
+            || package.State != ReleasePackageState.Published || item.DocumentId != version.DocumentId || item.VersionId != version.Id
+            || !MaterialCopyDelivery.DeliveryIds(package, item.DocumentId).Contains(item.DeliveryId)
+            || MaterialCopyDelivery.CopyId(package, item.DeliveryId) != item.MaterialCopyBomItemId.GetValueOrDefault())
+            throw new PdmConflictException("所选交付件与发布包的冻结图纸不一致，请刷新后重试。");
+        return PdfTitleBlockSnapshotBuilder.DeliveryVersion(MaterialCopyDelivery.ForDelivery(package, item.DeliveryId), version);
     }
 
     /// <summary>生产取用时重新检查当前作废状态，不影响工程历史版本的查阅。</summary>

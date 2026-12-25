@@ -5,7 +5,7 @@ using MySqlConnector;
 
 namespace Upton.Pdm.Infrastructure;
 
-public enum U9ScheduledSyncKind { Materials, Inventory, Procurement }
+public enum U9ScheduledSyncKind { Materials, Inventory, Procurement, PurchaseCosts }
 
 public sealed class U9ScheduledSyncRuns(IOptions<PdmDatabaseOptions> options, TimeProvider clock,
     ILogger<U9ScheduledSyncRuns> logger)
@@ -80,6 +80,7 @@ public sealed class U9ScheduledSyncRuns(IOptions<PdmDatabaseOptions> options, Ti
         U9ScheduledSyncKind.Materials => "u9_material_full_sync_run",
         U9ScheduledSyncKind.Inventory => "u9_inventory_sync_run",
         U9ScheduledSyncKind.Procurement => "u9_procurement_sync_run",
+        U9ScheduledSyncKind.PurchaseCosts => "purchase_cost_sync_run",
         _ => throw new ArgumentOutOfRangeException(nameof(kind))
     };
 }

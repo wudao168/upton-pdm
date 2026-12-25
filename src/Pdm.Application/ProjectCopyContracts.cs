@@ -10,7 +10,8 @@ public sealed record ProjectCopyOptions(
     bool CopyValidationItems = true,
     IReadOnlyList<Guid>? FolderIds = null,
     string? PlannedOutsideReviewToken = null,
-    IReadOnlyList<ProjectCopyBomConfirmation?>? PlannedOutsideConfirmations = null);
+    IReadOnlyList<ProjectCopyBomConfirmation?>? PlannedOutsideConfirmations = null,
+    string? DesignReviewToken = null);
 
 public sealed record ProjectCopyBomConfirmation(Guid SourceBomItemId, decimal? Quantity);
 
@@ -52,6 +53,9 @@ public sealed record ProjectCopyPreview(
     IReadOnlyList<string> BlockingReasons,
     IReadOnlyList<string> Warnings)
 {
+    public IReadOnlyList<string> DesignSources { get; init; } = [];
+    public bool RequiresDesignConfirmation { get; init; }
+    public string? DesignReviewToken { get; init; }
     public bool CanExecute => BlockingReasons.Count == 0;
     public IReadOnlyList<ProjectCopyPlannedOutsideRow> PlannedOutsideRows { get; init; } = [];
     public string? PlannedOutsideReviewToken { get; init; }

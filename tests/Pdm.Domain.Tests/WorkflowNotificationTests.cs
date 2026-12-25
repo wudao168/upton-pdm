@@ -233,12 +233,17 @@ public sealed class WorkflowNotificationTests
     [InlineData(ReleaseScope.NonStandardWithDrawing, "nonstandard-release")]
     [InlineData(ReleaseScope.ElectricalFormal, "electrical-release")]
     [InlineData(ReleaseScope.StandardSupplement, "standard-release")]
+    [InlineData(ReleaseScope.PlannedOutsidePurchase, ReleaseApprovalSettings.PlannedOutsidePurchaseCode)]
     public async Task BomNotificationsWaitForPublicationInheritOriginalSubmitterDepartmentAndDeduplicate(ReleaseScope scope, string code)
     {
         using var f = await Fixture.Create(); f.SetCompany(f.Company); await f.Rule(code);
         var package = await f.Release(scope, code);
         await f.Service.CaptureReleaseAsync(package, default); await f.Service.CaptureReleaseAsync(package, default);
         var job = await f.Job(code); Assert.Equal(f.First, job.SubmitterDepartmentId);
+        Assert.Equal(code, Assert.Single(await f.Service.ReleaseRecordsAsync(package, default)).Rule.FlowCode);
+        if (scope == ReleaseScope.PlannedOutsidePurchase)
+            foreach (var other in new[] { "standard-release", "nonstandard-release", "electrical-release" })
+                Assert.Empty(await f.Store.ListJobsAsync(f.Company, other, default));
         await f.Service.ProcessAsync(job.Id, default); Assert.Equal(0, await f.Notices("assistant-a"));
         await f.Repository.SetOrganizationMembershipsAsync("submitter", [f.Second], f.Second, default);
         await f.Rule(code, false, []); // 已发起流程保留原配置。

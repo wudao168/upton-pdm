@@ -129,7 +129,49 @@ public sealed class PdfTitleBlockSnapshotTests
         var current = old with { StorageRelativePath = "batch2.pdf" };
         var package = f.Package with { PdfTitleBlockSnapshot = snapshot, PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [f.DrawingId] = current } };
         Assert.Same(current, PdfTitleBlockSnapshotBuilder.DeliveryVersion(package, version).Preview);
+        // 混包中未启用填写的普通图也必须使用本包已生成的生产文件。
+        var mixed = package with { PdfTitleBlockSnapshot = snapshot with { Drawings = new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>() } };
+        Assert.Same(current, PdfTitleBlockSnapshotBuilder.DeliveryVersion(mixed, version).Preview);
         Assert.Same(old, version.Preview);
+    }
+
+    [Fact]
+    public async Task ReissuingLinkedOriginalRefreshesQuantityWhenTitleBlockSettingsAreOff()
+    {
+        var f = new Fixture();
+        var previous = f.Package with
+        {
+            State = ReleasePackageState.Published, WholeSetMultiplier = 1,
+            NonStandardBomVersionId = Guid.NewGuid(),
+            PdfTitleBlockSnapshot = new([], new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
+            {
+                [f.DrawingId] = new(f.DrawingVersionId, f.Sha, new Dictionary<string, string> { ["quantity"] = "0" }, [f.Item.Id])
+                    { LinkedOriginal = true }
+            }, true)
+        };
+        f.State.History = [previous];
+        f.State.Versions[f.DrawingVersionId] = f.State.Versions[f.DrawingVersionId] with
+        {
+            Status = DocumentVersionStatus.Released, Revision = RevisionLabel.Released('B'), ReleasePackageId = previous.Id
+        };
+        var next = previous with
+        {
+            Id = Guid.NewGuid(), Number = "RP-2", State = ReleasePackageState.Draft, PublishedAt = null,
+            Scope = ReleaseScope.NonStandardSupplement, NonStandardBomSnapshot = [f.Item with { Quantity = 4 }],
+            SelectedBomItemIds = [f.Item.Id], PdfTitleBlockSnapshot = null, NonStandardBomVersionId = Guid.NewGuid(),
+            VersionBindings = [previous.VersionBindings![0] with
+                { RequiresPromotion = false, DrawingModelDocumentId = f.Item.SourceDocumentId, Revision = "B" }]
+        };
+        var snapshot = await PdfTitleBlockSnapshotBuilder.BuildAsync(f.Repository, next, f.Project,
+            f.Settings with { PdfTitleBlockFill = new() }, default);
+        Assert.True(snapshot.Enabled);
+        Assert.False(snapshot.QuantitiesFrozen);
+        var frozen = PdfTitleBlockSnapshotBuilder.FreezeQuantities(next with { PdfTitleBlockSnapshot = snapshot }, [previous]);
+        var title = frozen.Drawings[f.DrawingId];
+        Assert.True(title.LinkedOriginal);
+        Assert.Equal("B", title.Values["revision"]);
+        Assert.Equal("2", title.Values["quantity"]);
+        Assert.Equal("0", previous.PdfTitleBlockSnapshot!.Drawings[f.DrawingId].Values["quantity"]);
     }
 
     [Fact]
@@ -237,6 +279,7 @@ public sealed class PdfTitleBlockSnapshotTests
             nameof(IPdmRepository.ListDrawingReviewPackagesAsync) => Task.FromResult(Reviews),
             nameof(IPdmRepository.FindUserAsync) => Task.FromResult<UserAccount?>(new(Guid.NewGuid(), (string)args![0]!,
                 (string)args[0]! == "original" ? EngineerName : "其他人员", "", UserRole.Engineer, true)),
+            nameof(IPdmRepository.FindReleasePackageAsync) => Task.FromResult(History.FirstOrDefault(p => p.Id == (Guid)args![0]!)),
             nameof(IPdmRepository.ListReleasePackagesAsync) => Task.FromResult(History),
             _ => throw new InvalidOperationException("不应读取非冻结数据：" + method.Name)
         };

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, useSlots, watch } from 'vue'
 import { getU9InventorySyncStatus, getU9MaterialFullSyncStatus, getU9MaterialIntegration, getU9ProcurementSyncStatus, requestJson, startU9InventoryFullSync, startU9MaterialFullSync, startU9ProcurementFullSync, testU9MaterialIntegration, updateU9InventorySyncSettings, updateU9MaterialFullSyncSettings, updateU9MaterialIntegration, updateU9ProcurementSyncSettings } from '../api'
 import type { PurchaseSettings } from '../purchaseAnalysis'
 import type {
@@ -39,7 +39,9 @@ const props = defineProps<{
 type U9Tab = 'base' | 'interfaces' | 'customers' | 'material-sync' | 'purchase-collection' | 'dingtalk'
 
 const purchaseSettingsTitle = '采购采集设置'
-const activeTab = ref<U9Tab | 'stocked-materials'>(props.canViewU9 === false ? 'stocked-materials' : 'base')
+const slots = useSlots()
+const independentTab = () => slots['stocked-materials'] ? 'stocked-materials' : 'purchase-cost'
+const activeTab = ref<U9Tab | 'stocked-materials' | 'purchase-cost'>(props.canViewU9 === false ? independentTab() : 'base')
 const loading = ref(false)
 const savingBase = ref(false)
 const savingInterfaces = ref(false)
@@ -704,6 +706,9 @@ onMounted(() => {
       </el-tab-pane>
       <el-tab-pane v-if="$slots['stocked-materials']" label="常备件设置" name="stocked-materials" lazy>
         <slot name="stocked-materials" />
+      </el-tab-pane>
+      <el-tab-pane v-if="$slots['purchase-cost']" label="未税成本同步" name="purchase-cost" lazy>
+        <slot name="purchase-cost" :visible="activeTab === 'purchase-cost'" />
       </el-tab-pane>
     </el-tabs>
   </section>

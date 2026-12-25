@@ -46,8 +46,10 @@ public sealed class AuthorizationCompanyScopeTests
         Assert.False(AuthorizationPolicy.Decide(settings, new(actor with { RoleCode = "other-role" }, own, own, directory), Permission).Allowed);
     }
 
-    [Fact]
-    public async Task OnlyActiveCompanyAdministratorCanChangeFixedScopeAndUnrelatedUpdatesPreserveIt()
+    [Theory]
+    [InlineData(RoleCode, Permission)]
+    [InlineData("StandardizationAssistant", PermissionCodes.StockPurchaseCycleView)]
+    public async Task OnlyActiveCompanyAdministratorCanChangeFixedScopeAndUnrelatedUpdatesPreserveIt(string roleCode, string permission)
     {
         await using var factory = new PdmApiFactory();
         using var client = factory.CreateClient();
@@ -67,10 +69,10 @@ public sealed class AuthorizationCompanyScopeTests
         }
         AuthorizationSettings Change(AuthorizationSettings settings, params string[] scopes) => settings with
         {
-            Templates = settings.Templates.Select(role => role.RoleCode == RoleCode ? role with
+            Templates = settings.Templates.Select(role => role.RoleCode == roleCode ? role with
             {
-                Grants = role.Grants.Where(grant => grant.Permission != Permission)
-                    .Concat(scopes.Length == 0 ? [] : [new AuthorizationGrant(Permission, scopes)]).ToArray()
+                Grants = role.Grants.Where(grant => grant.Permission != permission)
+                    .Concat(scopes.Length == 0 ? [] : [new AuthorizationGrant(permission, scopes)]).ToArray()
             } : role).ToArray()
         };
 
@@ -80,6 +82,13 @@ public sealed class AuthorizationCompanyScopeTests
         var (original, ownDirectory) = await ReadAsync();
         Assert.Equal(primaryScope, ownDirectory.GetProperty("editableCompanyScope").GetString());
         Assert.False(ownDirectory.GetProperty("scopes").TryGetProperty(otherScope, out _));
+        using var invalidScope = await client.PutAsJsonAsync(Endpoint, Change(original, $"company:{Guid.Empty:D}"));
+        Assert.Equal(HttpStatusCode.BadRequest, invalidScope.StatusCode);
+        if (permission == PermissionCodes.StockPurchaseCycleView)
+        {
+            using var projectScope = await client.PutAsJsonAsync(Endpoint, Change(original, "current-designer"));
+            Assert.Equal(HttpStatusCode.BadRequest, projectScope.StatusCode);
+        }
         using var foreignGrant = await client.PutAsJsonAsync(Endpoint, Change(original, otherScope));
         Assert.Equal(HttpStatusCode.Forbidden, foreignGrant.StatusCode);
         using var mixedScope = await client.PutAsJsonAsync(Endpoint, Change(original, primaryScope, "company"));
@@ -93,22 +102,22 @@ public sealed class AuthorizationCompanyScopeTests
         Assert.Equal("已保留的其他公司范围", foreignDirectory.GetProperty("scopes").GetProperty(primaryScope).GetString());
         using var foreignRevoke = await client.PutAsJsonAsync(Endpoint, Change(foreignView));
         Assert.Equal(HttpStatusCode.Forbidden, foreignRevoke.StatusCode);
-        var unrelated = foreignView with { Templates = foreignView.Templates.Select(role => role.RoleCode == RoleCode
+        var unrelated = foreignView with { Templates = foreignView.Templates.Select(role => role.RoleCode == roleCode
             ? role with { Description = "其他公司可保存无关说明" } : role).ToArray() };
         using var unrelatedUpdate = await client.PutAsJsonAsync(Endpoint, unrelated);
         Assert.Equal(HttpStatusCode.OK, unrelatedUpdate.StatusCode);
 
         Authenticate(primaryAdmin);
         var (latest, _) = await ReadAsync();
-        var activeRole = latest.Templates.Single(item => item.RoleCode == RoleCode);
-        var originalGrants = original.Templates.Single(item => item.RoleCode == RoleCode).Grants;
-        Assert.Equal(originalGrants.Select(grant => grant.Permission), activeRole.Grants.Where(grant => grant.Permission != Permission).Select(grant => grant.Permission));
-        Assert.Equal(new[] { primaryScope }, activeRole.Grants.Single(grant => grant.Permission == Permission).Scopes);
+        var activeRole = latest.Templates.Single(item => item.RoleCode == roleCode);
+        var originalGrants = original.Templates.Single(item => item.RoleCode == roleCode).Grants;
+        Assert.Equal(originalGrants.Select(grant => grant.Permission), activeRole.Grants.Where(grant => grant.Permission != permission).Select(grant => grant.Permission));
+        Assert.Equal(new[] { primaryScope }, activeRole.Grants.Single(grant => grant.Permission == permission).Scopes);
         using var broadReplacement = await client.PutAsJsonAsync(Endpoint, Change(latest, "company"));
         Assert.Equal(HttpStatusCode.BadRequest, broadReplacement.StatusCode);
         using var revoke = await client.PutAsJsonAsync(Endpoint, Change(latest));
         Assert.Equal(HttpStatusCode.OK, revoke.StatusCode);
         var (revoked, _) = await ReadAsync();
-        Assert.DoesNotContain(revoked.Templates.Single(item => item.RoleCode == RoleCode).Grants, grant => grant.Permission == Permission);
+        Assert.DoesNotContain(revoked.Templates.Single(item => item.RoleCode == roleCode).Grants, grant => grant.Permission == permission);
     }
 }
