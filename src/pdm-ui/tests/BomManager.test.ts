@@ -4289,6 +4289,45 @@ describe('BomManager', () => {
     expect(wrapper.emitted('batchDelete')).toEqual([[['manual-unmatched'], '确认删除无来源人工项']])
   })
 
+  it.each([
+    ['Standard', '标准件', 'mechanical'],
+    ['NonStandard', '非标件', 'mechanical'],
+    ['Electrical', '电气件', 'electrical'],
+  ] as const)('requires the matching delete grant through confirmation for %s manual rows', async (kind, label, scope) => {
+    const permissions = ['project.tab.bom.view', 'project.content.write', `bom.${scope}.row.view`, `bom.${scope}.row.update`,
+      `bom.${scope === 'mechanical' ? 'electrical' : 'mechanical'}.row.delete`]
+    const project = { id: 'project', permissionSchemaVersion: 2, effectiveProjectPermissions: permissions } as ProjectSummary
+    const manual: BomItem = { id: 'manual', kind, sequence: 1, drawingNumber: 'M-1', name: '人工维护项', quantity: 1,
+      unit: '件', revision: 'W1', complete: false, source: 'Manual', manualUnmatched: true }
+    const rows: BomItem[] = [manual, { ...manual, sequence: 2, id: 'dup', drawingNumber: 'M-2', reconciliationStatus: 'DuplicateSourcePending' }]
+    const wrapper = mount(BomManager, { props: {
+      project, projectId: project.id, standard: kind === 'Standard' ? rows : [],
+      nonStandard: kind === 'NonStandard' ? rows : [], electrical: kind === 'Electrical' ? rows : [],
+      declarations: [], pending: false, editable: true,
+    } })
+    let finish!: () => void
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve('confirm' as never)
+    }))
+    try {
+      await wrapper.findAll('button[role="tab"]').find(tab => tab.text().startsWith(label))!.trigger('click')
+      const buttons = () => wrapper.findAll('.pdm-bom-reconciliation-actions button').map(item => item.text())
+      expect(buttons()).toEqual(['保留', '保留人工维护'])
+      await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: [...permissions, `bom.${scope}.row.delete`] } })
+      expect(buttons()).toEqual(['保留', '删除', '合并到源数据', '保留人工维护'])
+      await wrapper.get('button[aria-label="合并人工BOM项到源数据 M-2"]').trigger('click')
+      expect(confirm).toHaveBeenCalledOnce()
+      await wrapper.setProps({ project })
+      finish()
+      await flushPromises()
+      expect(wrapper.emitted('resolve')).toBeUndefined()
+      expect(buttons()).toEqual(['保留', '保留人工维护'])
+    } finally {
+      confirm.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('offers merge or retain for a manual row matching a source material code', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const wrapper = mount(BomManager, {

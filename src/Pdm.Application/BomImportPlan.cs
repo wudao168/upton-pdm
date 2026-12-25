@@ -15,7 +15,7 @@ public sealed record BomImportPlan(string Version, string SourceVersion, IReadOn
     public static void VerifyCurrent(string? expected, IEnumerable<BomItem> existing)
     {
         if (expected is not null && expected != BomSummaryProjection.Fingerprint(existing))
-            throw new PdmConflictException("预览后 BOM 已被修改，请重新预览后再导入。");
+            throw new PdmConflictException("BOM 已被其他操作修改，请刷新后重试。导入时请重新预览。");
     }
 
     public static BomImportPlan Create(Guid projectId, BomKind kind, IReadOnlyList<BomItem> existing,

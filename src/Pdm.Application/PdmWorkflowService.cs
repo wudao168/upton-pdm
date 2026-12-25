@@ -3526,13 +3526,28 @@ public sealed partial class PdmWorkflowService(
         CancellationToken cancellationToken,
         bool preserveNewIds = false,
         IReadOnlySet<Guid>? pendingQuantitySources = null,
-        string? expectedFingerprint = null)
+        string? expectedFingerprint = null,
+        BomSummarySave? summarySave = null)
     {
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, BomEditPermission(kind), cancellationToken);
         if (kind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
             throw new PdmRuleException("BOM类型必须是标准件、非标件或电气。");
         _ = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
+        if (summarySave is not null && !await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
+            throw new UnauthorizedAccessException("当前用户没有该项目的读取权限。");
+        var existing = await repository.GetBomItemsForUpdateAsync(projectId, kind, cancellationToken);
+        BomImportPlan.VerifyCurrent(expectedFingerprint, existing);
+        var saveSettings = await repository.GetSystemSettingsAsync(cancellationToken);
+        var validationRules = saveSettings.ValidationRules;
+        if (summarySave is not null)
+        {
+            // Expand edits and guard the write from the same snapshot. A second read can make stale rows look current.
+            var displayed = await BomDrawingRevision.CurrentAsync(repository,
+                await ReadCurrentBomAsync(projectId, kind, cancellationToken, existing), cancellationToken);
+            inputs = BomSummaryProjection.Expand(WithCurrentCompleteness(displayed, kind, validationRules),
+                summarySave.Edits, inputs, summarySave.Order, summarySave.ConfigurationSources);
+        }
         var duplicateSequence = inputs.GroupBy(item => item.Sequence).FirstOrDefault(group => group.Count() > 1);
         if (duplicateSequence is not null)
         {
@@ -3560,8 +3575,6 @@ public sealed partial class PdmWorkflowService(
             }).Distinct().Count() > 1);
         if (inconsistentKitReference is not null) throw new PdmRuleException("同一套件引用必须固定为同一个已发布版本。");
 
-        var existing = await repository.GetBomItemsForUpdateAsync(projectId, kind, cancellationToken);
-        BomImportPlan.VerifyCurrent(expectedFingerprint, existing);
         var existingById = existing.ToDictionary(item => item.Id);
         var consolidatedSourceIds = new HashSet<Guid>();
         var consolidatedQuantities = new Dictionary<Guid,decimal>();
@@ -3602,8 +3615,6 @@ public sealed partial class PdmWorkflowService(
             && !inputIds.Contains(existingItem.Id));
         if (omittedRequiredKitItem is not null)
             throw new PdmRuleException($"套件“{omittedRequiredKitItem.EngineeringKitCode}”的必选子料“{omittedRequiredKitItem.DrawingNumber}”不能删除；请删除整个套件引用后重新选择。");
-        var saveSettings = await repository.GetSystemSettingsAsync(cancellationToken);
-        var validationRules = saveSettings.ValidationRules;
         if (kind == BomKind.NonStandard
             && validationRules.NonStandard.Contains(BomValidationFieldCatalog.Material, StringComparer.OrdinalIgnoreCase))
         {
@@ -3805,7 +3816,8 @@ public sealed partial class PdmWorkflowService(
         items = items.Select(item => writebackIds.Contains(item.Id)
             ? item with { PropertyWritebackStatus = CadPropertyWritebackStatus.Pending }
             : item).ToArray();
-        var saved = await repository.ReplaceBomAsync(projectId, kind, items, cancellationToken, expectedFingerprint);
+        var saved = await repository.ReplaceBomAsync(projectId, kind, items, cancellationToken,
+            expectedFingerprint ?? BomSummaryProjection.Fingerprint(existing));
         var writebacks = new List<CadPropertyWriteback>();
         var writebackAudits = new List<AuditEntry>();
         var writebackDocuments = saved.Where(item => writebackIds.Contains(item.Id))
@@ -3939,6 +3951,9 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<IReadOnlyList<BomItem>> ResolveBomItemAsync(Guid projectId, Guid itemId, ResolveBomItemCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
+        var action = command.Action?.Trim().ToLowerInvariant();
+        if (action == "remove")
+            return await DeleteBomItemsAsync(projectId, new([itemId], command.Reason ?? ""), actor, role, cancellationToken, command);
         await RequireAnyBomEditPermissionAsync(projectId, actor, role, cancellationToken);
         if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的操作权限。");
@@ -3952,24 +3967,25 @@ public sealed partial class PdmWorkflowService(
         var item = standard.Concat(nonStandard).Concat(unclassified).Concat(electrical).FirstOrDefault(candidate => candidate.Id == itemId)
             ?? throw new PdmNotFoundException("BOM物料不存在。");
         await RequireBomEditPermissionAsync(projectId, actor, role, new[] { item.Kind, command.TargetKind ?? item.Kind }, cancellationToken);
+        if (action == "merge-source")
+            await RequireBomEditPermissionAsync(projectId, actor, role, item.Kind, cancellationToken, "delete");
         await EnsureBomRowsAvailableAsync(projectId, [item], cancellationToken);
         var now = timeProvider.GetUtcNow();
         if (item.CopiedFromBomItemId.HasValue)
             throw new PdmRuleException("独立复制件不能与图档源数据合并或重新归类。");
-        if (IsBlockedAssemblyRow(item) && !string.Equals(command.Action.Trim(), "remove", StringComparison.OrdinalIgnoreCase))
+        if (IsBlockedAssemblyRow(item))
             throw new PdmRuleException("此实例的上级装配体已停止展开，请先核对上级分类并重新生成 BOM。");
-        if (string.Equals(command.Action, "merge-source", StringComparison.OrdinalIgnoreCase))
+        if (action == "merge-source")
             return await MergeManualDuplicateIntoSourceAsync(projectId, item, standard, nonStandard, unclassified, electrical, actor, validationRules, now, cancellationToken);
 
+        BomItem[] before = [.. standard, .. nonStandard, .. unclassified, .. electrical];
         standard.RemoveAll(candidate => candidate.Id == itemId);
         nonStandard.RemoveAll(candidate => candidate.Id == itemId);
         unclassified.RemoveAll(candidate => candidate.Id == itemId);
         electrical.RemoveAll(candidate => candidate.Id == itemId);
-        BomItem? resolved = null;
-        switch (command.Action.Trim().ToLowerInvariant())
+        BomItem resolved;
+        switch (action)
         {
-            case "remove":
-                break;
             case "retain":
                 resolved = item with
                 {
@@ -4014,29 +4030,24 @@ public sealed partial class PdmWorkflowService(
             default:
                 throw new PdmRuleException("不支持的BOM处理操作。");
         }
-        if (resolved is not null)
-        {
-            if (resolved.Kind == BomKind.Standard) standard.Add(resolved);
-            else if (resolved.Kind == BomKind.NonStandard) nonStandard.Add(resolved);
-            else if (resolved.Kind == BomKind.Electrical) electrical.Add(resolved);
-            else unclassified.Add(resolved);
-        }
+        if (resolved.Kind == BomKind.Standard) standard.Add(resolved);
+        else if (resolved.Kind == BomKind.NonStandard) nonStandard.Add(resolved);
+        else if (resolved.Kind == BomKind.Electrical) electrical.Add(resolved);
+        else unclassified.Add(resolved);
         static BomItem[] Resequence(IEnumerable<BomItem> items) => items.OrderBy(candidate => candidate.DrawingNumber, StringComparer.OrdinalIgnoreCase)
             .Select((candidate, index) => candidate with { Sequence = index + 1 }).ToArray();
-        var affectedKinds = new HashSet<BomKind> { item.Kind, resolved?.Kind ?? item.Kind };
-        if (resolved is null || !await TryApplyAssemblyClassificationAsync(projectId, null, new Dictionary<Guid, BomItem> { [item.Id] = item },
+        var affectedKinds = new HashSet<BomKind> { item.Kind, resolved.Kind };
+        if (!await TryApplyAssemblyClassificationAsync(projectId, null, new Dictionary<Guid, BomItem> { [item.Id] = item },
                 [resolved], actor, role, [], [], cancellationToken))
         {
             await repository.ApplyBomBatchAsync(projectId, Resequence(standard), Resequence(nonStandard), Resequence(unclassified),
-                Resequence(electrical), [], [], [], [], cancellationToken, affectedKinds: affectedKinds);
-            foreach (var changedKind in new[] { item.Kind, resolved?.Kind }.Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
-                await SyncBomDraftAsync(projectId, changedKind!.Value, actor, cancellationToken);
+                Resequence(electrical), [], [], [], [], cancellationToken, affectedKinds: affectedKinds, expectedRows: before);
+            foreach (var changedKind in affectedKinds.Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
+                await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         }
-        var auditDetail = command.Action.Equals("remove", StringComparison.OrdinalIgnoreCase)
-            ? $"确认删除：{item.DrawingNumber}；原状态：{item.ReconciliationStatus ?? "未记录"}"
-            : $"{command.Action}:{command.TargetKind}；{resolved?.ReconciliationNote}";
+        var auditDetail = $"{command.Action}:{command.TargetKind}；{resolved.ReconciliationNote}";
         await AuditAsync(actor, "bom.reconcile", nameof(BomItem), itemId.ToString(), auditDetail, cancellationToken);
-        return (await repository.GetBomAsync(projectId, resolved?.Kind ?? item.Kind, cancellationToken));
+        return (await repository.GetBomAsync(projectId, resolved.Kind, cancellationToken));
     }
 
     public async Task<IReadOnlyList<BomItem>> BatchUpdateBomItemsAsync(Guid projectId, BatchUpdateBomItemsCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -4171,6 +4182,7 @@ public sealed partial class PdmWorkflowService(
             }
         }
 
+        BomItem[] before = [.. standard, .. nonStandard, .. unclassified, .. electrical, .. virtualItems, .. componentDrawingItems];
         standard.RemoveAll(item => itemIds.Contains(item.Id));
         nonStandard.RemoveAll(item => itemIds.Contains(item.Id));
         unclassified.RemoveAll(item => itemIds.Contains(item.Id));
@@ -4226,7 +4238,7 @@ public sealed partial class PdmWorkflowService(
             actor, role, componentWritebacks, audits, cancellationToken, changedAssemblies);
         if (!regrouped)
             await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, updatedVirtual, updatedComponentDrawing, componentWritebacks, audits, cancellationToken,
-                affectedKinds: affectedKinds);
+                affectedKinds: affectedKinds, expectedRows: before);
         if (affectsRelease && !regrouped)
         {
             foreach (var changedKind in originals.Values.Select(item => item.Kind).Concat(updatedById.Values.Select(item => item.Kind))
@@ -4318,7 +4330,7 @@ public sealed partial class PdmWorkflowService(
         var updatedElectrical = electrical.OrderBy(item => item.Sequence).ToArray();
         var audit = new AuditEntry(Guid.NewGuid(), now, actor, "bom.restore-source", nameof(BomItem), projectId.ToString(), $"恢复图档源数据{itemIds.Length}条；保留BOM分类与排序");
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
-            affectedKinds: originals.Values.Select(item => item.Kind).ToHashSet());
+            affectedKinds: originals.Values.Select(item => item.Kind).ToHashSet(), expectedRows: [.. standard, .. nonStandard]);
         foreach (var changedKind in restoredById.Values.Select(item => item.Kind).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return restoredById.Values.ToArray();
@@ -4352,7 +4364,8 @@ public sealed partial class PdmWorkflowService(
                 actor, role, [], [audit], cancellationToken))
             return plan.UpdatedById.Values.ToArray();
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, updatedVirtual, updatedComponentDrawing, [], [audit], cancellationToken,
-            affectedKinds: plan.Originals.Values.Select(item => item.Kind).Append(command.TargetKind).ToHashSet());
+            affectedKinds: plan.Originals.Values.Select(item => item.Kind).Append(command.TargetKind).ToHashSet(),
+            expectedRows: [.. plan.Standard, .. plan.NonStandard, .. plan.Unclassified, .. plan.VirtualItems, .. plan.ComponentDrawingItems]);
         foreach (var changedKind in plan.Originals.Values.Select(item => item.Kind).Append(command.TargetKind)
                      .Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
@@ -4547,13 +4560,17 @@ public sealed partial class PdmWorkflowService(
             + (command.Excluded ? $"；原因：{reason}" : string.Empty);
         var audit = new AuditEntry(Guid.NewGuid(), changedAt, actor, action, nameof(BomItem), projectId.ToString(), detail);
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, unclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
-            affectedKinds: selected.Select(item => item.Kind).ToHashSet());
+            affectedKinds: selected.Select(item => item.Kind).ToHashSet(), expectedRows: all);
         foreach (var changedKind in selected.Select(item => item.Kind).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedElectrical).ToArray();
     }
 
-    public async Task<IReadOnlyList<BomItem>> BatchDeleteBomItemsAsync(Guid projectId, BatchDeleteBomItemsCommand command, string actor, UserRole role, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<BomItem>> BatchDeleteBomItemsAsync(Guid projectId, BatchDeleteBomItemsCommand command, string actor, UserRole role, CancellationToken cancellationToken) =>
+        DeleteBomItemsAsync(projectId, command, actor, role, cancellationToken, null);
+
+    private async Task<IReadOnlyList<BomItem>> DeleteBomItemsAsync(Guid projectId, BatchDeleteBomItemsCommand command,
+        string actor, UserRole role, CancellationToken cancellationToken, ResolveBomItemCommand? singleRemoval)
     {
         await RequireAnyBomEditPermissionAsync(projectId, actor, role, cancellationToken);
         if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
@@ -4561,7 +4578,8 @@ public sealed partial class PdmWorkflowService(
         var itemIds = command.ItemIds.Distinct().ToHashSet();
         if (itemIds.Count == 0) throw new PdmRuleException("请至少选择一条BOM物料。");
         if (itemIds.Count > 500) throw new PdmRuleException("单次最多删除500条BOM物料。");
-        var reason = string.IsNullOrWhiteSpace(command.Reason) ? "未填写删除原因" : command.Reason.Trim();
+        var reason = command.Reason?.Trim() ?? "";
+        if (reason.Length == 0 && singleRemoval is null) reason = "未填写删除原因";
         if (reason.Length > 500) throw new PdmRuleException("删除原因不能超过500个字符。");
         var standard = (await repository.GetBomAsync(projectId, BomKind.Standard, cancellationToken)).ToList();
         var nonStandard = (await repository.GetBomAsync(projectId, BomKind.NonStandard, cancellationToken)).ToList();
@@ -4573,6 +4591,15 @@ public sealed partial class PdmWorkflowService(
         var selected = all.Where(item => itemIds.Contains(item.Id)).ToArray();
         if (selected.Length != itemIds.Count) throw new PdmNotFoundException("选中的BOM物料已变化，请刷新后重新选择。");
         await RequireBomEditPermissionAsync(projectId, actor, role, selected.Select(item => item.Kind), cancellationToken, "delete");
+        if (singleRemoval is not null)
+        {
+            // The legacy resolve endpoint also requires edit access. Never physically remove a working row here.
+            var item = selected.Single();
+            await RequireBomEditPermissionAsync(projectId, actor, role, new[] { item.Kind, singleRemoval.TargetKind ?? item.Kind }, cancellationToken);
+            if (item.CopiedFromBomItemId.HasValue)
+                throw new PdmRuleException("请使用BOM明细中的删除操作处理独立复制件。");
+            if (reason.Length == 0) throw new PdmRuleException("请填写删除原因后重试。");
+        }
         await EnsureBomRowsAvailableAsync(projectId, selected, cancellationToken);
         if (selected.Any(item => item.IsManuallyExcluded)) throw new PdmRuleException("选中的BOM物料已在回收站中，请刷新后重试。");
 
@@ -4607,9 +4634,11 @@ public sealed partial class PdmWorkflowService(
         var removedDetails = string.Join('、', selected.Select(item => item.DrawingNumber));
         var audit = new AuditEntry(Guid.NewGuid(), deletedAt, actor, "bom.batch-delete", nameof(BomItem), projectId.ToString(), $"移入回收站{itemIds.Count}条；有源{sourceCount}条；人工{manualCount}条；原因：{reason}；物料：{removedDetails}");
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
-            explicitlyRemovedItems: itemIds, affectedKinds: selected.Select(item => item.Kind).ToHashSet());
+            explicitlyRemovedItems: itemIds, affectedKinds: selected.Select(item => item.Kind).ToHashSet(), expectedRows: all);
         foreach (var changedKind in selected.Select(item => item.Kind).Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
+        if (singleRemoval is not null)
+            return await repository.GetBomAsync(projectId, selected[0].Kind, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedUnclassified).Concat(updatedElectrical).ToArray();
     }
 
@@ -4692,7 +4721,7 @@ public sealed partial class PdmWorkflowService(
         var updatedElectrical = Apply(electrical);
         var audit = new AuditEntry(Guid.NewGuid(), restoredAt, actor, "bom.batch-restore", nameof(BomItem), projectId.ToString(), $"恢复{itemIds.Count}条；方式：{mode}；物料：{string.Join('、', selected.Select(item => item.DrawingNumber))}");
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
-            affectedKinds: selected.Select(item => item.Kind).ToHashSet());
+            affectedKinds: selected.Select(item => item.Kind).ToHashSet(), expectedRows: all);
         foreach (var changedKind in selected.Select(item => item.Kind).Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedUnclassified).Concat(updatedElectrical).ToArray();
@@ -4735,7 +4764,7 @@ public sealed partial class PdmWorkflowService(
         var deletedAt = timeProvider.GetUtcNow();
         var audit = new AuditEntry(Guid.NewGuid(), deletedAt, actor, "bom.permanent-delete-manual", nameof(BomItem), projectId.ToString(), $"彻底删除人工来源BOM物料{selected.Length}条；物料：{string.Join('、', selected.Select(item => item.DrawingNumber))}");
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [audit], cancellationToken,
-            affectedKinds: selected.Select(item => item.Kind).ToHashSet());
+            affectedKinds: selected.Select(item => item.Kind).ToHashSet(), expectedRows: all);
         foreach (var changedKind in selected.Select(item => item.Kind).Where(candidate => candidate is BomKind.Standard or BomKind.NonStandard or BomKind.Electrical).Distinct())
             await SyncBomDraftAsync(projectId, changedKind, actor, cancellationToken);
         return updatedStandard.Concat(updatedNonStandard).Concat(updatedUnclassified).Concat(updatedElectrical).ToArray();
@@ -6855,7 +6884,8 @@ public sealed partial class PdmWorkflowService(
         if (!standardChanged && !nonStandardChanged && !unclassifiedChanged) return;
 
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, electrical, virtualItems, componentDrawingItems, [], [], cancellationToken,
-            affectedKinds: new HashSet<BomKind> { BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified });
+            affectedKinds: new HashSet<BomKind> { BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified },
+            expectedRows: [.. standard, .. nonStandard, .. unclassified]);
         if (standardChanged) await SyncBomDraftAsync(projectId, BomKind.Standard, actor, cancellationToken);
         if (nonStandardChanged) await SyncBomDraftAsync(projectId, BomKind.NonStandard, actor, cancellationToken);
         await AuditAsync(actor, "bom.duplicate-source.detect", nameof(BomItem), projectId.ToString(),
@@ -6896,6 +6926,7 @@ public sealed partial class PdmWorkflowService(
             BomKind.Unclassified => unclassified,
             _ => throw new PdmRuleException("该BOM类型不支持合并图档源数据。")
         };
+        BomItem[] before = [.. standard, .. nonStandard, .. unclassified];
         target.RemoveAll(item => item.Id == manualItem.Id);
         foreach (var sourceItem in sourceItems)
         {
@@ -6966,7 +6997,7 @@ public sealed partial class PdmWorkflowService(
         var virtualItems = await repository.GetBomAsync(projectId, BomKind.Virtual, cancellationToken);
         var componentDrawingItems = await repository.GetBomAsync(projectId, BomKind.ComponentDrawing, cancellationToken);
         await repository.ApplyBomBatchAsync(projectId, updatedStandard, updatedNonStandard, updatedUnclassified, updatedElectrical, virtualItems, componentDrawingItems, [], [], cancellationToken,
-            affectedKinds: new HashSet<BomKind> { BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified });
+            affectedKinds: new HashSet<BomKind> { BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified }, expectedRows: before);
         await SyncBomDraftAsync(projectId, manualItem.Kind, actor, cancellationToken);
         await AuditAsync(actor, "bom.duplicate-source.merge", nameof(BomItem), manualItem.Id.ToString(),
             $"{manualItem.DrawingNumber}；源实例{sourceItems.Length}；人工备注/影响/易损标记保留，数量以最新源数据为准", cancellationToken);

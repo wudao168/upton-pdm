@@ -3,7 +3,7 @@ import DepartmentSelectField from './DepartmentSelectField.vue'
 import DepartmentName from './DepartmentName.vue'
 import PersonName from './PersonName.vue'
 import ParallelApprovalStatus from './ParallelApprovalStatus.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { getExpenseRequests, saveExpenseRequest, previewExpenseRequest, decideExpenseRequest, withdrawExpenseRequest } from '../api'
 import { createClientUuid } from '../clientId'
@@ -35,28 +35,38 @@ const total = computed(() => {
 const money = (value: number | null) => value == null ? '待填写' : value.toLocaleString('zh-CN', { style: 'currency', currency: 'CNY' })
 const blankLine = (): ExpenseLine => ({ kind: 'Material', materialCode: '', name: '', specification: '', brand: '', unit: '个', quantity: null, unitPrice: null, note: '' })
 let loadSequence = 0
+onBeforeUnmount(() => { loadSequence++ })
 
-async function load() {
+async function load(savedId?: string) {
   const sequence = ++loadSequence
-  if (!props.token) return
+  if (!props.token) { busy.value = false; return }
   busy.value = true
   error.value = ''
   try {
     const result = await getExpenseRequests(props.projectId, props.token)
     if (sequence !== loadSequence) return
     directory.value = result
-    const targetId = props.requestedId || selected.value?.request.id
+    const targetId = savedId || props.requestedId || selected.value?.request.id
     const target = result.requests.find(item => item.request.id.replaceAll('-', '') === targetId?.replaceAll('-', ''))
-    if (target && !draft.value) select(target)
-  } catch (cause) { if (sequence === loadSequence) error.value = userErrorMessage(cause instanceof Error ? cause.message : '费用申请加载失败，请刷新后重试。') }
+    // 详情与金额权限只取当前目录，已不可见的申请不能继续显示或审批。
+    if (!draft.value) select(target ?? null)
+  } catch (cause) {
+    if (sequence !== loadSequence) return
+    directory.value = null
+    if (!draft.value) select(null)
+    error.value = savedId
+      ? '操作已完成，费用申请列表暂时无法读取。请点击刷新，无需重复提交。'
+      : userErrorMessage(cause instanceof Error ? cause.message : '费用申请加载失败，请刷新后重试。')
+  }
   finally { if (sequence === loadSequence) busy.value = false }
+  if (savedId && sequence === loadSequence) emit('updated')
 }
-function select(view: ExpenseView) {
+function select(view: ExpenseView | null) {
   selected.value = view
   draft.value = null
   route.value = []
   comment.value = ''
-  businessNote.value = view.request.reason
+  businessNote.value = view?.request.reason ?? ''
   error.value = ''
 }
 function edit(view?: ExpenseView) {
@@ -70,11 +80,12 @@ function edit(view?: ExpenseView) {
   error.value = ''
 }
 async function closeDraft() {
+  const current = draft.value
   if (dirty.value) {
     try { await ElMessageBox.confirm('本次填写尚未保存，确认关闭申请单？', '关闭申请', { confirmButtonText: '关闭', cancelButtonText: '继续填写' }) }
     catch { return }
   }
-  draft.value = null
+  if (draft.value === current) draft.value = null
 }
 async function save(submit: boolean) {
   if (!draft.value || !props.token || busy.value) return
@@ -86,10 +97,9 @@ async function save(submit: boolean) {
     const saved = await saveExpenseRequest(projectId, draftId.value, { ...draft.value, submit }, props.token)
     if (sequence !== loadSequence) return
     select(saved)
-    await load()
-    emit('updated')
+    await load(saved.request.id)
   } catch (cause) { if (sequence === loadSequence) error.value = userErrorMessage(cause instanceof Error ? cause.message : '费用申请保存失败，请刷新后重试。') }
-  finally { if (sequence === loadSequence || projectId === props.projectId) busy.value = false }
+  finally { if (sequence === loadSequence) busy.value = false }
 }
 async function preview() {
   if (!draft.value || !props.token || busy.value) return
@@ -113,10 +123,9 @@ async function decide(approve: boolean) {
       businessNote: request.currentStep?.participants.policy?.editBusinessNote ? businessNote.value : undefined }, props.token)
     if (sequence !== loadSequence) return
     select(saved)
-    await load()
-    emit('updated')
+    await load(saved.request.id)
   } catch (cause) { if (sequence === loadSequence) error.value = userErrorMessage(cause instanceof Error ? cause.message : '审批操作失败，请刷新后重试。') }
-  finally { busy.value = false }
+  finally { if (sequence === loadSequence) busy.value = false }
 }
 async function withdraw() {
   if (!selected.value?.canWithdraw || !props.token || busy.value) return
@@ -128,14 +137,20 @@ async function withdraw() {
   try {
     const saved=await withdrawExpenseRequest(projectId,request.id,request.rowVersion,props.token)
     if(sequence !== loadSequence)return
-    select(saved);await load();emit('updated')
+    select(saved)
+    await load(saved.request.id)
   } catch(cause) { if(sequence === loadSequence)error.value=userErrorMessage(cause instanceof Error ? cause.message : '撤回失败，请刷新后重试。') }
-  finally { if(projectId === props.projectId)busy.value=false }
+  finally { if (sequence === loadSequence) busy.value = false }
 }
 watch(dirty, value => emit('dirty', value))
 watch(draft, () => { route.value = [] }, { deep: true })
-watch([() => props.projectId, () => Boolean(props.token)], () => { directory.value = null; selected.value = null; draft.value = null; void load() }, { immediate: true })
-watch(() => props.requestedId, () => { if (!draft.value) void load() })
+watch([() => props.projectId, () => Boolean(props.token), () => props.requestedId], ([id, signedIn], [oldId, wasSignedIn]) => {
+  if (id !== oldId || signedIn !== wasSignedIn) {
+    directory.value = null
+    select(null)
+  }
+  if (!draft.value) void load()
+}, { immediate: true })
 </script>
 
 <template>
@@ -143,7 +158,7 @@ watch(() => props.requestedId, () => { if (!draft.value) void load() })
     <header class="expense-toolbar">
       <strong>{{ directory?.projectCode }} {{ directory?.projectName }}</strong>
       <div><button v-if="directory?.canCreate && !draft" type="button" class="pdm-primary-action" :disabled="busy" data-pdm-primary @click="edit()">费用申请</button>
-      <button type="button" class="pdm-secondary-action" :disabled="busy || !!draft" @click="load">刷新</button></div>
+      <button type="button" class="pdm-secondary-action" :disabled="busy || !!draft" @click="load()">刷新</button></div>
     </header>
     <p v-if="error" role="alert" class="pdm-inline-error">{{ error }}</p>
     <form v-if="draft" class="pdm-panel expense-form" @submit.prevent="save(true)">

@@ -13,11 +13,14 @@ public sealed partial class MaterialRelationServiceTests
         public bool Interrupt = true;
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            if (Interrupt && method!.Name == nameof(IPdmRepository.ApplyBomBatchAsync)
-                && args![^1] is MaterialRelationBomWrite write)
+            if (Interrupt && method!.Name == nameof(IPdmRepository.ApplyBomBatchAsync) && args is not null)
             {
-                Interrupt = false;
-                args[^1] = write with { Drafts = [.. write.Drafts, new(BomKind.Virtual, [], false)] };
+                var index = Array.FindIndex(args, value => value is MaterialRelationBomWrite);
+                if (index >= 0 && args[index] is MaterialRelationBomWrite write)
+                {
+                    Interrupt = false;
+                    args[index] = write with { Drafts = [.. write.Drafts, new(BomKind.Virtual, [], false)] };
+                }
             }
             return method!.Invoke(Target, args);
         }

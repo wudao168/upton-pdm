@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RotateCw as RefreshCw, Save } from '@lucide/vue'
 import { getProjectBudget, saveProjectBudget, getBudgetAssessments } from '../api'
 import { assessmentItemTotal, assessmentLineTotal, assessmentSum, budgetCategories, calculateBudgetRow, uppercaseMoney } from '../projectBudget'
@@ -30,6 +30,7 @@ const orderCategories = ref<Record<string, string>>({})
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
+const assessmentWarning = ref('')
 const noteCategory = ref<string | null>(null)
 const noteSaving = ref(false)
 const settlementSaving = ref(false)
@@ -46,6 +47,7 @@ function notesAdded(result: ProjectBudget) {
   if (sheet) { sheet.rowVersion = result.rowVersion; sheet.canAddNote = result.canAddNote; sheet.notes = result.notes?.filter(note => note.category === 'Assessment') ?? [] }
 }
 let loadSequence = 0
+onBeforeUnmount(() => { loadSequence++ })
 const rows = computed(() => {
   const originalAmounts = new Map(budget.value?.rows.map(row => [row.input.category, row.originalBudgetAmount]))
   return draft.value.map(input => {
@@ -123,6 +125,8 @@ function assessmentsSaved(result: AssessmentDirectory) {
 }
 async function load() {
   const sequence = ++loadSequence
+  saving.value = false
+  assessmentWarning.value = ''
   budget.value = null
   draft.value = []
   assessments.value = { sheets: [], amounts: {} }
@@ -135,16 +139,32 @@ async function load() {
   finally { if (sequence === loadSequence) loading.value = false }
 }
 async function save() {
-  if (!props.token || !budget.value || saving.value) return
+  const token = props.token
+  if (!token || !budget.value || saving.value || !changed.value) return
   const projectId = props.project.id
   const sequence = loadSequence
   saving.value = true
   try {
-    const result = await saveProjectBudget(projectId, { lines: draft.value, expectedRowVersion: budget.value.rowVersion, orderCategories: orderCategories.value }, props.token)
-    const evaluation = await getBudgetAssessments(projectId, props.token)
-    if (sequence === loadSequence) { accept(result); assessments.value = evaluation; ElMessage.success('预算已保存') }
-  } catch (cause) { ElMessage.error(cause instanceof Error ? cause.message : '预算保存失败') }
-  finally { saving.value = false }
+    const result = await saveProjectBudget(projectId, { lines: draft.value, expectedRowVersion: budget.value.rowVersion, orderCategories: orderCategories.value }, token)
+    if (sequence !== loadSequence) return
+    // 汇总已提交。评估目录可能涉及其他项目，重读失败不能继续用旧版本，也不能让用户重复保存。
+    accept(result)
+    try {
+      const evaluation = await getBudgetAssessments(projectId, token)
+      if (sequence !== loadSequence) return
+      assessments.value = evaluation
+      assessmentWarning.value = ''
+      ElMessage.success('预算已保存')
+    } catch {
+      if (sequence !== loadSequence) return
+      assessments.value = { sheets: [], amounts: {} }
+      assessmentWarning.value = '预算已保存，预算评估暂时无法读取。请点击刷新重试，无需重复保存。'
+    }
+  } catch (cause) {
+    if (sequence === loadSequence) ElMessage.error(cause instanceof Error ? cause.message : '预算保存失败')
+  } finally {
+    if (sequence === loadSequence) saving.value = false
+  }
 }
 // 同一项目的后台更新和登录续期不能重置页签或未保存内容。
 watch([() => props.project.id, () => Boolean(props.token)], () => {
@@ -168,7 +188,7 @@ watch([canViewBudget, canViewExpenses, canViewBonus], ([summary, expenses, bonus
   <section class="pdm-budget" v-loading="loading">
     <nav class="pdm-budget__tabs pdm-project-subtabs pdm-segmented" aria-label="预算页面" role="tablist">
       <button v-if="canViewBudget" role="tab" :aria-selected="subTab === 'summary'" :class="{ 'is-active': subTab === 'summary' }" :disabled="assessmentDirty || expenseDirty || bonusDirty" @click="subTab = 'summary'">预算汇总</button>
-      <button v-if="canViewBudget" role="tab" :aria-selected="subTab === 'assessment'" :class="{ 'is-active': subTab === 'assessment' }" :disabled="changed || expenseDirty || bonusDirty" @click="subTab = 'assessment'">预算评估</button>
+      <button v-if="canViewBudget" role="tab" :aria-selected="subTab === 'assessment'" :class="{ 'is-active': subTab === 'assessment' }" :disabled="saving || !!assessmentWarning || changed || expenseDirty || bonusDirty" @click="subTab = 'assessment'">预算评估</button>
       <button v-if="canViewExpenses" role="tab" :aria-selected="subTab === 'expenses'" :class="{ 'is-active': subTab === 'expenses' }" :disabled="changed || assessmentDirty || bonusDirty" @click="subTab = 'expenses'">费用申请</button>
       <button v-if="canViewBonus" role="tab" :aria-selected="subTab === 'bonus'" :class="{ 'is-active': subTab === 'bonus' }" :disabled="changed || assessmentDirty || expenseDirty" @click="subTab = 'bonus'">项目奖金</button>
     </nav>
@@ -177,6 +197,7 @@ watch([canViewBudget, canViewExpenses, canViewBonus], ([summary, expenses, bonus
     <ExpenseRequests v-if="subTab === 'expenses'" :key="project.id" :project-id="project.id" :token="token" @dirty="expenseDirty = $event" />
     <BudgetNotesDialog v-if="budget" :model-value="noteCategory !== null" :project-id="project.id" :category="noteCategory ?? ''" :title="`${noteCategory ? name(noteCategory) : ''}备注`" :notes="budget.notes ?? []" :row-version="budget.rowVersion" :can-add-note="budget.canAddNote" :token="token" :busy="saving" @update:model-value="value => { if (!value) noteCategory = null }" @added="notesAdded" @saving="noteSaving = $event" />
     <el-alert v-if="error && (subTab === 'summary' || subTab === 'assessment')" :title="error" type="error" :closable="false" />
+    <el-alert v-if="assessmentWarning && subTab === 'summary'" :title="assessmentWarning" type="warning" :closable="false" />
     <template v-if="budget && (subTab === 'summary' || subTab === 'assessment')">
       <p v-if="budget.isDepartmentScoped" class="pdm-inline-info">仅显示明确归属本部门的预算和实际金额，合计仅包含本部门数据。</p>
 

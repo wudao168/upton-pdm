@@ -8,6 +8,9 @@ namespace Upton.Pdm.Application;
 public sealed record BomSummaryEdit(IReadOnlyList<Guid> ItemIds, string Fingerprint, IReadOnlyList<string> Fields, BomItemInput Values,
     IReadOnlyDictionary<Guid, decimal>? QuantityAllocations = null);
 
+public sealed record BomSummarySave(IReadOnlyList<BomSummaryEdit> Edits, IReadOnlyList<Guid>? Order = null,
+    IReadOnlySet<Guid>? ConfigurationSources = null);
+
 public static class BomSummaryProjection
 {
     private static string Normalize(string? value) => value?.Trim().ToUpperInvariant() ?? string.Empty;
@@ -84,9 +87,20 @@ public static class BomSummaryProjection
             totals.TryGetValue(item.Id, out var quantity) ? item with { Quantity = quantity } : item).ToArray();
     }
 
+    public static void VerifyBatch(IReadOnlyList<BomItem> expectedRows, IReadOnlySet<BomKind>? affectedKinds,
+        IEnumerable<BomItem> current)
+    {
+        // A batch rewrites whole categories, including unselected rows. Ignore unrelated categories.
+        var expected = affectedKinds is null ? expectedRows : expectedRows.Where(item => affectedKinds.Contains(item.Kind));
+        if (Fingerprint(expected) != Fingerprint(current))
+            throw new PdmConflictException("BOM 已被其他操作修改，请刷新后重新选择物料。");
+    }
+
     public static string Fingerprint(IEnumerable<BomItem> items) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(items.OrderBy(item => item.Id).Select(item => new {
-            Values = Input(item), item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
+            Values = Input(item), item.Kind, item.PropertyWritebackStatus, item.ReconciliationStatus,
+            item.ReconciliationNote, item.ReconciliationUpdatedBy, item.ReconciliationUpdatedAt,
+            item.DeletedAt, item.DeletedBy, item.DeleteReason, item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
             item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded
         })))));
 

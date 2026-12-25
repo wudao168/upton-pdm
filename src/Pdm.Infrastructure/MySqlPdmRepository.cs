@@ -1154,7 +1154,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return items.OrderBy(item => item.Sequence).ToArray();
     }
 
-    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null, MaterialRelationBomWrite? relationWrite = null)
+    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null, MaterialRelationBomWrite? relationWrite = null, IReadOnlyList<BomItem>? expectedRows = null)
     {
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         await using var connection = await OpenAsync(cancellationToken);
@@ -1167,9 +1167,14 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         var kinds = archive is not null ? MechanicalKinds
             : affectedKinds is null ? WorkingKinds : affectedKinds.Select(kind => kind.ToString()).ToArray();
         var locks = await ReadBomLocksAsync(connection, [projectId], cancellationToken, transaction);
+        var lockedRows = expectedRows is not null || relationWrite is not null || locks.Count > 0
+            ? (await ReadBomRowsAsync(connection, projectId, kinds, cancellationToken, transaction)).Select(MapBomItem).ToArray()
+            : null;
+        if (expectedRows is not null)
+            BomSummaryProjection.VerifyBatch(expectedRows, affectedKinds, lockedRows!);
         if (relationWrite is not null)
         {
-            relationWrite.CheckBom((await ReadBomRowsAsync(connection, projectId, kinds, cancellationToken, transaction)).Select(MapBomItem));
+            relationWrite.CheckBom(lockedRows!);
             var templates = relationWrite.Templates.Count == 0 ? new Dictionary<Guid,long>() :
                 (await connection.QueryAsync<(Guid Id, long Version)>(new CommandDefinition(
                     "SELECT id,row_version FROM material_relation_template WHERE id IN @Ids ORDER BY id FOR UPDATE",
@@ -1198,16 +1203,13 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         if (allItems.Select(item => item.Id).Distinct().Count() != allItems.Length)
             throw new PdmConflictException("同一BOM对账批次中存在重复物料标识，已取消更新。");
         var copies = kinds.Contains(nameof(BomKind.NonStandard))
-            ? (await connection.QueryAsync<BomRow>(new CommandDefinition(
+            ? lockedRows?.Where(row => row.CopiedFromBomItemId.HasValue) ?? (await connection.QueryAsync<BomRow>(new CommandDefinition(
                 "SELECT * FROM bom_item WHERE project_id=@ProjectId AND copied_from_bom_item_id IS NOT NULL FOR UPDATE",
                 new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken))).Select(MapBomItem)
             : Enumerable.Empty<BomItem>();
         if (locks.Count > 0)
         {
-            var before = (await connection.QueryAsync<BomRow>(new CommandDefinition(
-                "SELECT * FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds FOR UPDATE",
-                new { ProjectId = projectId, Kinds = kinds }, transaction, cancellationToken: cancellationToken))).Select(MapBomItem);
-            var conflict = BomReleaseLock.FirstConflict(locks, before, allItems);
+            var conflict = BomReleaseLock.FirstConflict(locks, lockedRows!, allItems);
             if (conflict is not null)
             {
                 if (archive is not null) throw new ArchiveBomDeferredException(conflict);

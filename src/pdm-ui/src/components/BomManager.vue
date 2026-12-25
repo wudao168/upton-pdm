@@ -5795,6 +5795,8 @@ function removeDraftRow(index: number) {
 async function deleteItems(itemIds: string[]) {
   if (!hasBomOperation('delete')) return
   if (itemIds.length === 0 || (isSourceView.value && !canConfirmDeleteSelected.value)) return
+  const projectId = props.projectId
+  const view = kind.value
   try {
     const deletingRows = rows.value.filter(row => row.id && itemIds.includes(row.id))
     const sourceCount = deletingRows.filter(row => row.sourceDocumentId).length
@@ -5809,6 +5811,7 @@ async function deleteItems(itemIds: string[]) {
         inputPlaceholder: '请输入删除原因（选填）',
       },
     )
+    if (projectId !== props.projectId || view !== kind.value || props.pending || !hasBomOperation('delete')) return
     emit('batchDelete', itemIds, (response.value ?? '').trim())
     selectedIds.value = []
   } catch {
@@ -5958,15 +5961,20 @@ async function restoreLegacyExclusion() {
   } catch { /* 用户取消，不修改状态。 */ }
 }
 
-async function confirmManualMerge(row: BomItem) {
-  if (!row.id || row.reconciliationStatus !== 'DuplicateSourcePending' || !row.manualUnmatched || !canEditCurrentView.value || props.pending) return
+async function confirmManualMerge(row: EditableBomRow) {
+  const projectId = props.projectId
+  const view = kind.value
+  const allowed = () => projectId === props.projectId && view === kind.value && !props.pending
+    && row.reconciliationStatus === 'DuplicateSourcePending' && row.manualUnmatched
+    && canEditRow(row) && hasBomOperation('delete')
+  if (!row.id || !allowed()) return
   try {
     await ElMessageBox.confirm(
       `确认将“${row.drawingNumber || row.name}”合并到最新图档源数据吗？合并后数量和源属性以当前3D存档为准，人工备注、影响阶段和易损标记会保留，原人工行移入回收站。`,
       '合并到源数据',
       { confirmButtonText: '确认合并', cancelButtonText: '取消', type: 'warning' },
     )
-    emit('resolve', row.id, 'merge-source')
+    if (allowed()) emit('resolve', row.id, 'merge-source')
   } catch {
     // 用户取消时不修改BOM。
   }
@@ -7015,12 +7023,12 @@ async function submitBatchUpdate() {
                   @click.stop="openIssueDetails(row)">{{ bomRowStatuses(row)[0]!.label }}</button>
                 <div v-if="row.manualUnmatched && (canEditRow(row) && !row._configurationChild)" class="pdm-bom-reconciliation-actions">
                   <template v-if="row.reconciliationStatus === 'DuplicateSourcePending'">
-                    <button type="button" class="is-retain" :disabled="pending" :aria-label="`合并人工BOM项到源数据 ${row.drawingNumber || row.name}`" @click="confirmManualMerge(row)">合并到源数据</button>
+                    <button v-if="hasBomOperation('delete')" type="button" class="is-retain" :disabled="pending" :aria-label="`合并人工BOM项到源数据 ${row.drawingNumber || row.name}`" @click="confirmManualMerge(row)">合并到源数据</button>
                     <button type="button" class="is-retain" :disabled="pending" :aria-label="`保留人工维护BOM项 ${row.drawingNumber || row.name}`" @click="confirmManualRetain(row)">保留人工维护</button>
                   </template>
                   <template v-else>
                     <button type="button" class="is-retain" :disabled="pending" :aria-label="`确认保留人工BOM项 ${row.drawingNumber || row.name}`" @click="confirmManualRetain(row)">保留</button>
-                    <button type="button" class="is-delete" :disabled="pending" :aria-label="`确认删除人工BOM项 ${row.drawingNumber || row.name}`" @click="confirmManualDelete(row)">删除</button>
+                    <button v-if="hasBomOperation('delete')" type="button" class="is-delete" :disabled="pending" :aria-label="`确认删除人工BOM项 ${row.drawingNumber || row.name}`" @click="confirmManualDelete(row)">删除</button>
                   </template>
                 </div>
               </div>

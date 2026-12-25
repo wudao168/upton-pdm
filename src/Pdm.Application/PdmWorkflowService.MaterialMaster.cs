@@ -12,9 +12,10 @@ public sealed partial class PdmWorkflowService
         return await BomDrawingRevision.CurrentAsync(repository, await ReadCurrentBomAsync(projectId, kind, ct), ct);
     }
 
-    private async Task<IReadOnlyList<BomItem>> ReadCurrentBomAsync(Guid projectId, BomKind kind, CancellationToken ct)
+    private async Task<IReadOnlyList<BomItem>> ReadCurrentBomAsync(Guid projectId, BomKind kind, CancellationToken ct,
+        IReadOnlyList<BomItem>? source = null)
     {
-        var items = await repository.GetBomAsync(projectId, kind, ct);
+        var items = source ?? await repository.GetBomAsync(projectId, kind, ct);
         if (materialRepository is null || kind is not (BomKind.Standard or BomKind.Electrical)) return items;
 
         // 料品引用使用当前已批准主档；CAD身份仍由图档对账处理，发布快照不走此入口。

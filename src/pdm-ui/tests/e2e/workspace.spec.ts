@@ -5356,6 +5356,144 @@ test('project budget compares costs and saves manual amounts', async ({ page }, 
   expectNoRuntimeErrors(errors)
 })
 
+test('project budget retains the committed version when the assessment refresh fails', async ({ page }, testInfo) => {
+  const versions: number[] = []
+  let version = 1, savedAmount = 10000
+  await page.route('**/api/projects/*/budget/assessments', route => {
+    if (version === 2) return route.fulfill({ status: 503, json: { message: '模拟评估暂时无法读取' } })
+    return route.fulfill({ json: { sheets: [], amounts: { Standard: 200 } } })
+  })
+  await page.route('**/api/projects/*/budget', route => {
+    if (route.request().method() === 'PUT') {
+      const input = route.request().postDataJSON()
+      versions.push(input.expectedRowVersion)
+      if (input.expectedRowVersion !== version) return route.fulfill({ status: 409, json: { message: '预算版本不一致' } })
+      savedAmount = input.lines.find((line: { category: string }) => line.category === 'Standard').budgetAmount
+      version++
+    }
+    const rows = budgetCategories.filter(category => category.key !== 'RiskReserve').map(category => calculateBudgetRow({
+      category: category.key, budgetAmount: category.key === 'Standard' ? savedAmount : 10000, actualAmount: 1000, remainingAmount: 0,
+      plannedHours: 100, hourlyRate: 100, actualHours: 10, actualHourlyRate: 100, remainingHours: 0, note: null,
+    }, null))
+    return route.fulfill({ json: { projectId, rows, rowVersion: version, orders: [], canEdit: true, canViewReserve: false, updatedAt: null, updatedBy: null } })
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('navigation', { name: '项目功能' }).getByRole('button', { name: '预算', exact: true }).click()
+  const budget = page.locator('.pdm-budget')
+  const save = budget.getByRole('button', { name: '保存预算', exact: true })
+  const amount = budget.getByLabel('预算金额', { exact: true }).first()
+  const tab = budget.getByRole('tab', { name: '预算评估', exact: true })
+  await amount.fill('14500')
+  await amount.blur()
+  await save.click()
+  await expect(budget).toContainText('预算已保存，预算评估暂时无法读取')
+  await expect(save).toBeDisabled()
+  await expect(tab).toBeDisabled()
+  await expect(amount).toHaveValue('14500.00')
+  await page.screenshot({ path: testInfo.outputPath('first-save.png') })
+  await amount.fill('15000')
+  await amount.blur()
+  await save.click()
+  await expect(tab).toBeEnabled()
+  await expect(save).toBeDisabled()
+  await expect(amount).toHaveValue('15000.00')
+  await expect(budget).not.toContainText('预算评估暂时无法读取')
+  expect(versions).toEqual([1, 2])
+})
+
+test('expense application previews approval, saves a draft, submits and withdraws with the same request id', async ({ page }, testInfo) => {
+  const project = { id: projectId, code: 'PRJ-REAL-001', name: '费用申请测试', owner: 'engineer', stage: '进行中',
+    vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', quantity: 1, serialNumbers: [], canReadContent: true,
+    effectiveProjectPermissions: ['project.view', 'project.tab.budget.view', 'project.content.view', 'project.expense.view', 'project.expense.submit'] }
+  const changes: Array<{ id: string; version: number; status: string }> = []
+  let saved: Record<string, unknown> | undefined
+  let hideAmount = false
+  let removeRequest = false
+  const view = () => ({ request: saved, canEdit: !hideAmount && saved?.status !== 'Pending', canApprove: false, canWithdraw: saved?.status === 'Pending', canViewAmount: !hideAmount })
+  await page.route('**/api/projects', route => route.fulfill({ json: [project] }))
+  await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: project }))
+  await page.route(`**/api/projects/${projectId}/expense-requests**`, route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET') return route.fulfill({ json: {
+      projectId, projectCode: project.code, projectName: project.name, canCreate: !hideAmount,
+      requests: saved && !removeRequest ? [view()] : [],
+      departments: [{ code: 'Procurement', name: '采购部', configured: true }, { code: 'SupplyChain', name: '供应链', configured: false }],
+    } })
+    const data = request.postDataJSON()
+    if (path.endsWith('/preview')) return route.fulfill({ json: { steps: ['项目经理复核', '采购审核'], totalAmount: 2469 } })
+    const withdrawal = path.endsWith('/withdraw')
+    const status = withdrawal ? 'Withdrawn' : data.submit ? 'Pending' : 'Draft'
+    const id = path.split('/')[5]!
+    changes.push({ id, status, version: data.expectedRowVersion })
+    saved = { ...saved, ...data, id, status, projectId, projectCode: project.code, projectName: project.name, applicant: 'engineer',
+      steps: [], totalAmount: 2469, rowVersion: changes.length }
+    return route.fulfill({ json: view() })
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('navigation', { name: '项目功能' }).getByRole('button', { name: '预算', exact: true }).click()
+  const panel = page.locator('.expense-requests')
+  const button = (name: string) => panel.getByRole('button', { name, exact: true })
+  const field = (name: string) => panel.getByLabel(name, { exact: true })
+  await expect(panel).toContainText('暂无费用申请')
+  await expect(page.getByRole('tab', { name: '预算汇总' })).toHaveCount(0)
+  await button('费用申请').click()
+  await expect(button('删除')).toBeDisabled()
+  await button('新增明细').click()
+  await expect(button('删除')).toHaveCount(2)
+  await button('删除').last().click()
+  await field('审批部门').selectOption('SupplyChain')
+  await expect(panel).toContainText('尚未配置费用审批流程')
+  await field('审批部门').selectOption('Procurement')
+  await field('需求日期').fill('2027-01-22')
+  await field('申请原因').fill('紧急备料')
+  await field('第1行名称').fill('夹具套件')
+  await panel.locator('.el-input-number input').first().fill('2')
+  await field('第1行预计单价').fill('1234.50')
+  await field('第1行预计单价').blur()
+  await expect(panel).toContainText('2,469.00')
+  await button('预览审批流程').click()
+  await expect(field('审批路径')).toContainText('项目经理复核')
+  await field('第1行备注').fill('列入本周采购')
+  await expect(field('审批路径')).toHaveCount(0)
+  await button('关闭').click()
+  await page.getByRole('button', { name: '继续填写', exact: true }).click()
+  await expect(field('申请原因')).toHaveValue('紧急备料')
+  await button('暂存').click()
+  await expect(panel.locator('.expense-list')).toContainText('草稿')
+  expect(saved?.lines).toMatchObject([{ quantity: 2, unitPrice: 1234.5, name: '夹具套件' }])
+  await button('编辑申请').click()
+  await expect(field('第1行备注')).toHaveValue('列入本周采购')
+  await button('提交审批').click()
+  await expect(panel.locator('.expense-list')).toContainText('审批中')
+  await page.screenshot({ path: testInfo.outputPath('expense-pending.png'), animations: 'disabled' })
+  await button('撤回申请').click()
+  await page.getByRole('button', { name: '确认撤回', exact: true }).click()
+  await expect(panel.locator('.expense-list')).toContainText('已撤回')
+  expect(changes.map(item => [item.status, item.version])).toEqual([['Draft', 0], ['Pending', 1], ['Withdrawn', 2]])
+  expect(changes[0]?.id).toMatch(/^[a-f\d-]{36}$/i)
+  expect(new Set(changes.map(item => item.id)).size).toBe(1)
+  hideAmount = true
+  await button('刷新').click()
+  await expect(panel.locator('.expense-detail')).toContainText('无权查看')
+  await expect(panel).not.toContainText(/1,234|2,469/)
+  await expect(button('编辑申请')).toHaveCount(0)
+  removeRequest = true
+  await button('刷新').click()
+  await expect(panel).toContainText('暂无费用申请')
+  await expect(panel.locator('.expense-detail')).toHaveCount(0)
+})
+
 test('project budget applies a tax-exclusive procurement correction and restores the original price', async ({ page }) => {
   const code = 'PRJ-REAL-001'
   const item = { id: 'assessment-item', name: '气缸', model: null, brand: null, note: null, quantity: 10, unitPrice: 100 }
@@ -6755,7 +6893,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     ...(/drawing review select all/.test(testInfo.title) ? ['drawing-review.submit'] : []),
   ]
   const scenarioProjectPermissions = [
-    ...(/project budget|budget viewers/.test(testInfo.title) ? ['project.budget.view'] : []),
+    ...(/project budget|budget viewers|assessment labor rates|approved settlement details/.test(testInfo.title) ? ['project.budget.view'] : []),
     ...(/release/.test(testInfo.title) ? ['release.manage', 'release.mechanical'] : []),
     ...(/drawing review/.test(testInfo.title) ? ['drawing-review.decide'] : []),
   ]
@@ -6807,6 +6945,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     if (path === '/api/validation-plan-approval-tasks/mine') return fulfill([])
     if (path === '/api/quality/validation-plan-approval-tasks/mine') return fulfill([])
     if (/^\/api(?:\/quality)?\/validation-plan-summaries$/.test(path)) return fulfill({ plans: [], deniedProjectIds: [] })
+    if (route.request().method() === 'GET' && /^\/api\/projects\/[^/]+\/quality-acceptance\/gage-records$/.test(path)) return fulfill({ items: [], more: false })
     if (path === '/api/notifications/mine') return fulfill([])
     if (/^\/api\/projects\/[^/]+\/cad-property-writeback-versions$/.test(path)) return fulfill([])
     if (/^\/api\/projects\/[^/]+\/drawing-reviewers$/.test(path)) return fulfill([])
@@ -7280,7 +7419,7 @@ test('project information shows family members and persists independent nameplat
     return route.fulfill({ json: { information: contactInformation, customerName: '自动带出客户公司', canEdit: contactCanEdit } })
   })
   const childId = '22222222-2222-2222-2222-222222222222'
-  const root = { id: projectId, code: 'PRJ-REAL-001', canManageMainStaffing: true, canAssignDesigners: true, executionUnitId: 'ks-division', name: '真实装配项目', owner: 'engineer', stage: '进行中', vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', quantity: 1, deviceModel: 'AK-ROOT-001', serialNumbers: ['70000001'], organizationId: 'org-ks', executionUnitName: '自动化事业部', primaryProjectManager: 'admin', collaborativeProjectManagers: [], designLeads: ['engineer'], designers: [], phaseOwners: { StandardProcurement: 'engineer' }, canReadContent: true, effectiveProjectPermissions: ['project.edit', 'project.plan.edit'] }
+  const root = { id: projectId, code: 'PRJ-REAL-001', canManageMainStaffing: true, canAssignDesigners: true, canManagePhaseOwners: true, executionUnitId: 'ks-division', name: '真实装配项目', owner: 'engineer', stage: '进行中', vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', quantity: 1, deviceModel: 'AK-ROOT-001', serialNumbers: ['70000001'], organizationId: 'org-ks', executionUnitName: '自动化事业部', primaryProjectManager: 'admin', collaborativeProjectManagers: [], designLeads: ['engineer'], designers: [], phaseOwners: { StandardProcurement: 'engineer' }, canReadContent: true, effectiveProjectPermissions: ['project.edit', 'project.plan.edit', 'project.content.write', 'project.phase-owners.manage'] }
   const child = { ...root, id: childId, code: 'PRJ-REAL-001-1', name: '子项目设备', parentProjectId: projectId, rootProjectId: projectId, childSequence: 1, deviceModel: 'AK-CHILD-001', serialNumbers: ['70000002'], designers: ['engineer'] }
   await page.route('**/api/projects', route => route.fulfill({ json: [root, child] }))
   await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: root }))
@@ -7322,7 +7461,14 @@ test('project information shows family members and persists independent nameplat
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(`${message.text()} ${message.location().url}`) })
   await page.setViewportSize({ width: 1518, height: 855 })
-  await page.route('**/api/organization-directory', route => route.fulfill({ json: { ...organizationDirectory, users: organizationDirectory.users.map(user => user.username === 'engineer' ? { ...user, roles: ['Engineer', 'HardwareEngineer'] } : user), memberships: [...organizationDirectory.memberships, { unitId: 'ks-department', username: 'new-user', isPrimary: true }] } }))
+  await page.route('**/api/organization-directory', route => route.fulfill({ json: {
+    ...organizationDirectory,
+    users: organizationDirectory.users.map(user => ({
+      ...user,
+      companyId: ['engineer', 'new-user'].includes(user.username) ? 'org-ks' : 'org-gz',
+    })),
+    memberships: [...organizationDirectory.memberships, { unitId: 'ks-department', username: 'new-user', isPrimary: true }],
+  } }))
   await page.goto('/')
   const login = page.getByLabel('登录PLM')
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
@@ -7381,8 +7527,8 @@ test('project information shows family members and persists independent nameplat
   const hardware = page.getByRole('combobox', { name: '硬件工程师', exact: true })
   await team.locator('.el-select').filter({ has: hardware }).click()
   const hardwareOptions = page.locator('#' + await hardware.getAttribute('aria-controls'))
-  await expect(hardwareOptions.getByRole('option')).toHaveText(['真实工程师', '待分配人员'])
-  await hardwareOptions.getByRole('option', { name: '真实工程师', exact: true }).click()
+  await expect(hardwareOptions.getByRole('option')).toHaveText(['真实工程师 · 昆山自动化事业部', '待分配人员 · 昆山自动化事业部'])
+  await hardwareOptions.getByRole('option', { name: '真实工程师 · 昆山自动化事业部', exact: true }).click()
   await team.getByText('分配项目团队', { exact: true }).click()
   await expect(team.getByRole('combobox', { name: '项目经理', exact: true })).toBeDisabled()
   await expect(team.getByRole('combobox', { name: '主设计', exact: true })).toBeEnabled()
@@ -7399,9 +7545,14 @@ test('project information shows family members and persists independent nameplat
   await team.getByRole('combobox', { name: '质量', exact: true }).click()
   await page.locator('#' + await team.getByRole('combobox', { name: '质量', exact: true }).getAttribute('aria-controls')).getByRole('option', { name: '待分配人员', exact: true }).click()
   await team.getByText('分配项目团队', { exact: true }).click()
+  const collaborative = page.getByRole('combobox', { name: '协同项目经理', exact: true })
+  await team.locator('.el-select').filter({ has: collaborative }).click()
+  await page.locator('#' + await collaborative.getAttribute('aria-controls')).getByRole('option', { name: '待分配人员 · 昆山自动化事业部', exact: true }).click()
+  await team.getByText('分配项目团队', { exact: true }).click()
   await team.getByRole('button', { name: '保存人员分配', exact: true }).click()
   await expect(team).not.toBeVisible()
   expect(staffingWrites).toBe(1)
+  expect(root.collaborativeProjectManagers).toEqual(['new-user'])
   expect(contactInformation.presalesPeople).toBe('')
   expect(phaseWrites).toBe(1)
   await expect(personnel.locator('thead th').nth(4)).toHaveText('硬件工程师')
@@ -7410,7 +7561,7 @@ test('project information shows family members and persists independent nameplat
   await info.getByRole('button', { name: '分配设计人员 PRJ-REAL-001', exact: true }).click()
   const engineerDialog = page.getByRole('dialog', { name: '分配设计人员 · PRJ-REAL-001', exact: true })
   await engineerDialog.locator('.el-select').filter({ has: page.getByRole('combobox', { name: '设计人员', exact: true }) }).click()
-  await page.locator('#' + await engineerDialog.getByRole('combobox', { name: '设计人员', exact: true }).getAttribute('aria-controls')).getByRole('option', { name: '真实工程师', exact: true }).click()
+  await page.locator('#' + await engineerDialog.getByRole('combobox', { name: '设计人员', exact: true }).getAttribute('aria-controls')).getByRole('option', { name: '真实工程师 · 昆山自动化事业部', exact: true }).click()
   await engineerDialog.getByText('分配设计人员 · PRJ-REAL-001', { exact: true }).click()
   root.primaryProjectManager = 'engineer'
   await engineerDialog.getByRole('button', { name: '保存人员分配', exact: true }).click()
@@ -8449,8 +8600,8 @@ test('project settings keeps the confirmed project-copy scope', async ({ page },
   await expect(dialog).toContainText('目标项目')
   await dialog.getByRole('combobox').click()
   await page.getByRole('option', { name: 'P700001 · 现有源项目' }).click()
-  await expect(dialog.getByRole('checkbox', { name: '最新 3D 图档' })).toBeChecked()
-  await expect(dialog.getByRole('checkbox', { name: '最新 2D 图档' })).toBeChecked()
+  await expect(dialog.getByRole('checkbox', { name: '3D 图档' })).toBeChecked()
+  await expect(dialog.getByRole('checkbox', { name: '2D 图档' })).toBeChecked()
   await expect(dialog.getByRole('checkbox', { name: 'BOM' })).toBeChecked()
   await expect(dialog.getByRole('checkbox', { name: '验证计划检查项目' })).toBeChecked()
   await expect(dialog.getByRole('checkbox', { name: /气路时序/ })).toBeChecked()
@@ -9304,7 +9455,7 @@ test('project settings controls an unplanned project and previews affected child
     effectiveProjectPermissions: ['project.view', 'project.content.view', 'project.content.write', 'project.tab.overview.view', 'project.tab.information.view', 'project.plan.stage'] }
   await page.route('**/api/projects', route => route.fulfill({ json: [project] }))
   await page.route('**/api/projects/' + projectId, route => route.fulfill({ json: project }))
-  await page.route('**/api/projects/*/dingtalk', route => route.fulfill({ json: { canView: false, canManage: false } }))
+  await page.route('**/api/projects/*/dingtalk', route => route.fulfill({ json: { canView: false, canManage: false, groups: [] } }))
   let stage: string | null = null
   let revision = 0
   let planRequests = 0
@@ -10372,7 +10523,7 @@ test('BOM archived master permits confirmed model and brand fill', async ({ page
   await enterProject(page)
   await page.getByRole('button', { name: 'BOM', exact: true }).click()
   await page.getByRole('tab', { name: '标准件' }).click()
-  await page.getByRole('button', { name: '查看问题详情：物料编码等3项不一致', exact: true }).click()
+  await page.getByRole('button', { name: '查看问题详情：料品已停用', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '问题详情' })
   await expect(dialog).toContainText('西霸士')
   await expect(dialog.getByRole('button', { name: '填入主档信息', exact: true })).toBeVisible()
@@ -10382,7 +10533,7 @@ test('BOM archived master permits confirmed model and brand fill', async ({ page
   await expect(dialog).toContainText('料品主档已归档')
   await expect(dialog).not.toContainText('图档品牌缺失')
   await expect(dialog).not.toContainText('型号与料品主档不一致')
-  await expect(page.getByRole('button', { name: '查看问题详情：物料编码不一致', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '查看问题详情：料品已停用', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '查看问题详情：品牌不一致', exact: true })).toHaveCount(0)
   const row = page.locator('.pdm-edit-table tbody tr:not(.is-quick-entry)').first()
   await expect(row.getByRole('button', { name: '编辑品牌', exact: true })).toHaveText('西霸士')
@@ -10392,6 +10543,7 @@ test('BOM archived master permits confirmed model and brand fill', async ({ page
 })
 
 test('BOM inline brand searches existing brands and accepts a suggestion', async ({ page }, testInfo) => {
+  await mockReleaseBomReads(page)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
@@ -10441,7 +10593,15 @@ test('BOM inline brand searches existing brands and accepts a suggestion', async
   expectNoRuntimeErrors(errors)
 })
 
+async function mockReleaseBomReads(page: Page) {
+  await page.route('**/api/projects/*/u9-sync-blockers**', route => route.fulfill({ json: [] }))
+  await page.route('**/api/projects/*/bom-release-locks', route => route.fulfill({ json: [] }))
+  await page.route('**/api/projects/*/boms/planned-outside', route => route.fulfill({ json: [] }))
+  await page.route(`**/api/bom-entry-options/${projectId}`, route => route.fulfill({ json: { options: { revision: 1, material: [] }, canManage: false } }))
+}
+
 test('release overview displays failure details and published status', async ({ page }, testInfo) => {
+  await mockReleaseBomReads(page)
   const releaseProject = { id: projectId, code: 'PRJ-REAL-001', name: '真实装配项目', owner: 'admin',
     vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release', isActive: true, quantity: 1, serialNumbers: ['70000001'],
     designers: [], canReadContent: true, effectiveProjectPermissions: ['project.edit', 'bom.mechanical.edit', 'release.manage', 'release.mechanical'] }
@@ -10479,6 +10639,16 @@ test('release overview displays failure details and published status', async ({ 
     drawingNumber: 'D-002', fileName: 'D-002.SLDPRT', kind: 'Part', format: 'Step', succeeded: true,
     fileLength: 1024, error: null,
   }] }))
+  await page.route('**/api/release-packages/*/item-comments', route => route.fulfill({ json: [] }))
+  await page.route('**/api/release-packages/*/execution', route => route.fulfill({ json: {
+    id: 'execution', state: route.request().url().includes('/failed-release/') ? 'PublishFailed' : 'Published',
+    ready: false, acknowledgementIds: [], confirmedRemovedBomItemIds: [],
+  } }))
+  await page.route(`**/api/projects/${projectId}/release-preview-items/published-release/progress`, route => route.fulfill({ json: {
+    id: 'published-release', projectId, number: 'RP-SUCCESS', previewState: 'Running', previewAttempts: 1, maxAttempts: 3, canRetry: true,
+    entries: [{ id: 'dispatch', started: new Date().toISOString(), server: '测试主机', message: '处理中',
+      documents: ['preview-doc', 'preview-ready'], progress: { 'preview-doc': '处理中', 'preview-ready': '成功' } }],
+  } }))
   await page.goto('/')
   const login = page.getByLabel('登录PLM')
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
@@ -10490,24 +10660,36 @@ test('release overview displays failure details and published status', async ({ 
   await expect(overview.locator('.pdm-release-failure-reason')).toHaveText('失败原因：数据库事务发生死锁，本次发布被中止。请稍后重试；如反复出现，请联系管理员排查。')
   await expect(overview.locator('.pdm-release-published-state')).toHaveText('已发布')
   await expect(overview.locator('.pdm-release-published-state')).toBeVisible()
-  await expect(overview.locator('.pdm-release-preview-table').getByText('转换中', { exact: true })).toBeVisible()
-  await expect(overview.locator('.pdm-release-preview-progress')).toContainText('1 / 2（50%）')
-  await expect(overview.locator('.pdm-release-preview-progress').locator('..')).toHaveAttribute('title', '成功 1、转换中 1、排队中 0、失败 0')
-  await expect(overview.locator('.pdm-release-preview-table').getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+  const published = overview.locator('[data-release-package-id="published-release"]')
+  await expect(published.getByText('转换中', { exact: true })).toBeVisible()
+  await expect(published.getByRole('button', { name: /重试/ })).toHaveCount(0)
+  await published.getByRole('button', { name: /RP-SUCCESS/ }).click()
+  const publishedDrawer = page.locator('.pdm-bom-release-drawer:not([data-pdm-genie-layer] *)')
+  await publishedDrawer.getByRole('button', { name: '转图详情', exact: true }).click()
+  const progress = page.getByRole('dialog', { name: '转图详情' })
+  await expect(progress.getByRole('progressbar', { name: '交付进度' })).toHaveAttribute('value', '1')
+  await expect(progress.getByRole('progressbar', { name: '交付进度' })).toHaveAttribute('max', '2')
+  await expect(progress).toContainText('交付 1 / 2')
+  await expect(progress.getByRole('row', { name: /D-001/ })).toContainText('转换中')
+  await expect(progress.getByRole('row', { name: /D-002/ })).toContainText('已交付')
+  await expect(progress.getByRole('button', { name: /重试/ })).toHaveCount(0)
+  await progress.getByRole('button', { name: '关闭', exact: true }).click()
+  await publishedDrawer.locator('.el-drawer__close-btn').click()
+  await expect(publishedDrawer).toBeHidden()
+  await page.getByRole('navigation', { name: '项目功能' }).getByRole('button', { name: '发布', exact: true }).click()
   await expect(overview.locator('.pdm-release-publishing-reason')).toContainText('当前环节：等待图纸转换')
   await expect(overview.locator('.pdm-release-publishing-reason')).toContainText('转图服务器无法启动 SolidWorks（错误码 80080005）')
-  await expect(overview.getByRole('progressbar', { name: 'RP-SUCCESS 转出进度' })).toHaveAttribute('value', '1')
   await expect(overview.getByRole('combobox', { name: '按最新BOM筛选' })).toHaveCount(0)
-  const conversionHeader = overview.getByRole('region', { name: '图纸转出' }).locator('header')
-  const electricalHeader = overview.locator('.pdm-release-stream-card > header').filter({ hasText: '电气件BOM' })
+  const headers = overview.locator('.pdm-release-stream-card > header')
+  await expect(headers).toHaveCount(3)
   for (const width of [1703, 1200, 994]) {
     await page.setViewportSize({ width, height: 963 })
-    const electrical = (await electricalHeader.boundingBox())!
-    const conversion = (await conversionHeader.boundingBox())!
-    const actions = (await conversionHeader.locator('.pdm-release-preview-actions').boundingBox())!
-    expect(conversion.height).toBe(electrical.height)
-    if (width > 1000) expect(conversion.y).toBe(electrical.y)
-    expect(actions.x + actions.width).toBeLessThanOrEqual(conversion.x + conversion.width)
+    await expect.poll(() => headers.evaluateAll(elements => {
+      const boxes = elements.map(element => element.getBoundingClientRect())
+      return boxes.every((box, index) => box.width > 0 && box.right <= window.innerWidth + 1
+        && boxes.every(other => Math.abs(other.y - box.y) > 1 || Math.abs(other.height - box.height) < 1)
+        && elements[index]!.scrollWidth <= elements[index]!.clientWidth + 1)
+    })).toBe(true)
   }
   await page.setViewportSize({ width: 994, height: 855 })
   await expect(overview.locator('.pdm-release-publishing-reason')).toBeVisible()
@@ -10521,9 +10703,9 @@ test('release overview displays failure details and published status', async ({ 
   await expect(page.locator('.pdm-bom-release-drawer:not([data-pdm-genie-layer] *)')).toBeVisible()
   const failedDrawer = page.locator('.pdm-bom-release-drawer:not([data-pdm-genie-layer] *)')
   await expect(failedDrawer).toContainText('数据库事务发生死锁，本次发布被中止')
-  await expect(failedDrawer.locator('.pdm-release-preview-state')).toContainText('发布已中断，可重试转图并继续发布')
+  await expect(failedDrawer.locator('.pdm-release-preview-state')).toContainText('数据库事务发生死锁，本次发布被中止')
   await expect(failedDrawer.getByRole('button', { name: '提交审批', exact: true })).toHaveCount(0)
-  await failedDrawer.getByRole('button', { name: '重试转图', exact: true }).click()
+  await failedDrawer.getByRole('button', { name: '续跑发布', exact: true }).click()
   await expect.poll(() => failedRetryRequests).toBe(1)
   expectNoRuntimeErrors(errors)
 })
@@ -13188,7 +13370,7 @@ test('quality lists use two batched reads and keep saved validation plans visibl
 
 test('validation plan selector keeps selections across categories and skips completed category', async ({ page }) => {
   const categories = [
-    { id: 'validation-category-complete', name: '定位工装', sortOrder: 10, isActive: true, itemCount: 1, referenceCount: 1, createdBy: 'system', createdAt: '2026-09-09T00:00:00Z', updatedBy: 'system', updatedAt: '2026-09-09T00:00:00Z', rowVersion: 1 },
+    { id: 'validation-category-complete', name: 'A定位工装', sortOrder: 10, isActive: true, itemCount: 1, referenceCount: 1, createdBy: 'system', createdAt: '2026-09-09T00:00:00Z', updatedBy: 'system', updatedAt: '2026-09-09T00:00:00Z', rowVersion: 1 },
     { id: 'validation-category-second', name: '独立工装', sortOrder: 20, isActive: true, itemCount: 1, referenceCount: 0, createdBy: 'system', createdAt: '2026-09-09T00:00:00Z', updatedBy: 'system', updatedAt: '2026-09-09T00:00:00Z', rowVersion: 1 },
     { id: 'validation-category-third', name: '安全相关', sortOrder: 30, isActive: true, itemCount: 1, referenceCount: 0, createdBy: 'system', createdAt: '2026-09-09T00:00:00Z', updatedBy: 'system', updatedAt: '2026-09-09T00:00:00Z', rowVersion: 1 },
   ]
@@ -13246,6 +13428,9 @@ test('validation plan selector keeps selections across categories and skips comp
   const thirdCategory = dialog.getByRole('button', { name: /安全相关/ })
   await expect(completeCategory).toContainText('0')
   await expect(completeCategory).toHaveClass(/is-complete/)
+  await expect(completeCategory).toHaveAttribute('aria-pressed', 'false')
+  await expect(thirdCategory).toHaveClass(/is-active/)
+  await secondCategory.click()
   await expect(secondCategory).toHaveClass(/is-active/)
   await dialog.getByText('独立工装装配确认').click()
   await thirdCategory.click()
@@ -14143,10 +14328,13 @@ test('standard BOM removes confirmed uncoded summaries before release history re
 })
 
 test('uncoded long lead release combines repeated model instances and keeps quantities and configurations separate', async ({ page }) => {
+  await mockReleaseBomReads(page)
   await page.route(`**/api/projects/${projectId}`,route=>route.fulfill({json:{id:projectId,code:'PRJ-REAL-001',name:'长交期汇总验证',owner:'engineer',vaultLocation:'D:/PDM',releaseLocation:'D:/Release',isActive:true,quantity:1,serialNumbers:[],designers:['engineer'],canReadContent:true,effectiveProjectPermissions:['project.edit','bom.mechanical.edit','bom.nonstandard.edit','release.manage', 'release.mechanical']}}))
   const repeated=Array.from({length:4},(_,index)=>({id:`row-${index}`,projectId,kind:'NonStandard',sequence:index+1,drawingNumber:'',name:'70006186.01.05-01',specification:'70006186.01.05-01',quantity:1,unit:'件',material:'钢',revision:'W1',isComplete:true,sourceDocumentId:'model',sourceConfiguration:'默认',sourceInstancePath:`root/instance-${index}`,source:'Auto'}))
   const rows=[...repeated,{...repeated[0]!,id:'other-model',sourceDocumentId:'other-model'}, {...repeated[0]!,id:'other-config',sourceConfiguration:'备用'}]
   await page.route('**/api/projects/*/boms/NonStandard**',route=>route.fulfill({json:rows}))
+  await page.route('**/api/projects/*/release-packages/formal-issues/NonStandard**', route =>
+    route.fulfill({ json: Object.fromEntries(rows.map(row => [row.id, []])) }))
   await page.route('**/api/projects/*/bom-versions**',route=>route.fulfill({json:[]}))
   await page.route('**/api/projects/*/release-packages',route=>route.fulfill({json:[]}))
   await page.route('**/api/projects/*/drawing-review-candidates',route=>route.fulfill({json:rows.map(row=>({candidateId:row.id,bomItemId:row.id,modelDocumentId:row.sourceDocumentId,drawingDocumentId:`drawing-${row.sourceDocumentId}`,drawingNumber:row.name,name:row.name,bomKinds:['NonStandard'],modelRevision:'W1',state:'ApprovedCurrent',selectable:false}))}))
@@ -14171,13 +14359,14 @@ test('uncoded long lead release combines repeated model instances and keeps quan
 })
 
 test('drawing release selects primary models and keeps assembly references out of formal publication', async ({ page }) => {
-  await page.route('**/api/projects/*/boms/planned-outside', route => route.fulfill({ json: [] }))
+  await mockReleaseBomReads(page)
   const models=['assembly','reference','part']
   await page.route(`**/api/projects/${projectId}`,route=>route.fulfill({json:{id:projectId,code:'PRJ-REAL-001',name:'图模对应发布验证',owner:'engineer',vaultLocation:'D:/PDM',releaseLocation:'D:/Release',isActive:true,quantity:1,serialNumbers:[],designers:['engineer'],canReadContent:true,effectiveProjectPermissions:['project.edit','bom.mechanical.edit','bom.nonstandard.edit','release.manage', 'release.mechanical']}}))
   const rows=models.map((model,index)=>({id:`bom-${model}`,projectId,kind:'NonStandard',sequence:index+1,drawingNumber:model,name:model,quantity:1,unit:'件',material:'钢',specification:model,revision:'W1',isComplete:true,sourceDocumentId:model,source:'Auto'}))
   const unclassified = { ...rows[0], id: 'pending-source', kind: 'Unclassified', name: '源数据待分类', drawingNumber: 'PENDING', sourceDocumentId: 'pending-model', isPendingClassification: true }
-  await page.route(`**/api/bom-entry-options/${projectId}`, route => route.fulfill({ json: { options: { revision: 1, material: [] }, canManage: false } }))
   await page.route('**/api/projects/*/boms/NonStandard**',route=>route.fulfill({json:rows}))
+  await page.route('**/api/projects/*/release-packages/formal-issues/NonStandard**', route =>
+    route.fulfill({ json: Object.fromEntries(rows.map(row => [row.id, []])) }))
   await page.route('**/api/projects/*/boms/Unclassified', route => route.fulfill({ json: [unclassified] }))
   await page.route('**/api/projects/*/bom-source-data', route => route.fulfill({ json: [...rows, unclassified] }))
   await page.route('**/api/projects/*/bom-versions**',route=>route.fulfill({json:[]}))
@@ -14212,7 +14401,13 @@ test('drawing release selects primary models and keeps assembly references out o
   await drawer.locator('input[aria-label^="本次发布物料"]').last().uncheck()
   await expect(drawer.locator('input[aria-label^="本次发布物料"]').last()).not.toBeChecked()
   await drawer.getByRole('combobox',{name:'发布类型',exact:true}).selectOption('NonStandardLongLead')
+  const reference = drawer.getByRole('checkbox', { name: '选择长交期物料 reference', exact: true })
+  await expect(drawer.locator('input[aria-label^="选择长交期物料"]')).toHaveCount(2)
+  await expect(reference).toHaveCount(0)
+  await drawer.getByRole('button', { name: /^显示不可发布/ }).click()
   await expect(drawer.locator('input[aria-label^="选择长交期物料"]')).toHaveCount(3)
+  await expect(reference).toBeDisabled()
+  await drawer.getByRole('button', { name: /^隐藏不可发布/ }).click()
   await drawer.getByRole('combobox',{name:'发布类型',exact:true}).selectOption('NonStandardWithDrawing')
   await expect(drawer.locator('input[aria-label^="本次发布物料"]')).toHaveCount(2)
   await drawer.screenshot({path:join(tmpdir(),'pdm-drawing-primary-release.png'),animations:'disabled'})
@@ -14231,7 +14426,10 @@ test('drawing release selects primary models and keeps assembly references out o
   await expect(drawer.getByText('源数据中仍有待分类或待核对的物料', { exact: false })).toHaveCount(0)
   await expect(drawer.getByRole('checkbox', { name: '选择长交期物料 part', exact: true })).toBeChecked()
   await expect(drawer.getByRole('checkbox', { name: '选择长交期物料 assembly', exact: true })).not.toBeChecked()
-  await expect(drawer.getByRole('checkbox', { name: '选择长交期物料 reference', exact: true })).toBeDisabled()
+  await expect(reference).toHaveCount(0)
+  await drawer.getByRole('button', { name: /^显示不可发布/ }).click()
+  await expect(reference).toBeDisabled()
+  await expect(reference).not.toBeChecked()
   await expect(drawer.getByRole('button', { name: '创建草稿', exact: true })).toBeEnabled()
   await drawer.screenshot({ path: join(tmpdir(), 'pdm-bom-release-selection-warning.png'), animations: 'disabled' })
   const draftResponse = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/api/release-packages') && response.request().method() === 'POST')
@@ -14402,6 +14600,7 @@ test('drawing review actions exclude confirmed versions and drawings without a m
 
 
 test('all release pages collapse workflow and package information and omit execution notes over LAN HTTP', async ({ page }) => {
+  await mockReleaseBomReads(page)
   test.setTimeout(120_000)
   await mockPlanCompanionPanels(page)
   await page.route('**/api/material-code/resolve', route => route.fulfill({ json: [] }))
@@ -14418,18 +14617,18 @@ test('all release pages collapse workflow and package information and omit execu
   await page.route('**/api/release-packages/*/item-comments', route => route.fulfill({ json: [] }))
   await page.route('**/api/release-packages/*/execution', route => route.fulfill({ json: { id: 'execution', state: 'Published', ready: true, acknowledgementIds: [], confirmedRemovedBomItemIds: [],
     workflowNotifications: [{ enabled: true, state: 'Sent', message: '应删除的通知说明' }],
-    progress: { u9: { Standard: { state: 'Succeeded', message: '应删除的U9说明' } }, previewRequired: false, previewState: 'Succeeded', notificationRules: [], departments: [], deliveries: [] } } }))
+    progress: { u9: { Standard: { state: 'Succeeded', message: '本发布版本已回查一致' } }, previewRequired: false, previewState: 'Succeeded', notificationRules: [], departments: [], deliveries: [] } } }))
   await page.goto('/')
   const login = page.getByLabel('登录PLM')
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await enterProject(page)
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('navigation', { name: '项目功能' }).getByRole('button', { name: '发布', exact: true }).click()
   const overview = page.getByRole('region', { name: '发布总览' })
   const drawer = page.locator('.pdm-bom-release-drawer:not([data-pdm-genie-layer] *)')
   for (const release of releases) {
-    await page.getByRole('button', { name: '发布', exact: true }).click()
+    await page.getByRole('navigation', { name: '项目功能' }).getByRole('button', { name: '发布', exact: true }).click()
     await overview.getByRole('button', { name: new RegExp(`^${release.number} `) }).click()
     await expect(drawer).toBeVisible()
     const workflow = drawer.locator('details[aria-label="审批流程"]')
@@ -14438,7 +14637,14 @@ test('all release pages collapse workflow and package information and omit execu
     await expect(drawer.locator('.pdm-release-summary')).toBeHidden()
     await expect(drawer.locator('.execution-statuses')).toContainText('已回查确认')
     await expect(drawer).not.toContainText('应删除的通知说明')
-    await expect(drawer).not.toContainText('应删除的U9说明')
+    const execution = drawer.locator('details[aria-label="发布执行与部门回执"]')
+    await expect(execution.locator('.execution-statuses')).not.toContainText('本发布版本已回查一致')
+    const confirmation = execution.locator('li').filter({ hasText: '标准件 BOM · 已回查确认 · 本发布版本已回查一致' })
+    await expect(confirmation).toBeHidden()
+    await execution.locator('summary').first().click()
+    await expect(confirmation).toBeVisible()
+    await execution.locator('summary').first().click()
+    await expect(confirmation).toBeHidden()
     await expect(drawer).not.toContainText('本发布版本的U9同步和所需生产图纸已齐套')
     if (release === releases[0]) await drawer.screenshot({ path: join(tmpdir(), 'pdm-release-default-collapsed.png'), animations: 'disabled' })
     await workflow.locator('summary').click()

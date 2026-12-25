@@ -13,6 +13,13 @@ using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
 using Upton.Pdm.Infrastructure;
 namespace Upton.Pdm.Api.Tests;
+
+// Keep the report's own concurrent requests and deadlines, but don't race other
+// test hosts for the thread pool while waiting for the snapshot barriers.
+[CollectionDefinition(nameof(ProjectReportingApiTests), DisableParallelization = true)]
+public sealed class ReportTimingCollection { }
+
+[Collection(nameof(ProjectReportingApiTests))]
 public sealed partial class ProjectReportingApiTests
 {
  [Fact] public async Task ReportRequiresAuthenticationAndProvidesScopedContract()

@@ -1654,7 +1654,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         lock (gate) return Task.FromResult(new ArchiveBomSource(ArchiveBomItems(projectId).ToArray()));
     }
 
-    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null, MaterialRelationBomWrite? relationWrite = null)
+    public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null, MaterialRelationBomWrite? relationWrite = null, IReadOnlyList<BomItem>? expectedRows = null)
     {
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         lock (gate)
@@ -1670,6 +1670,8 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             }
             bool Affected(BomItem item) => archive is not null ? ArchiveBomSource.Kinds.Contains(item.Kind)
                 : affectedKinds?.Contains(item.Kind) ?? (ArchiveBomSource.Kinds.Contains(item.Kind) || item.Kind == BomKind.Electrical);
+            if (expectedRows is not null)
+                BomSummaryProjection.VerifyBatch(expectedRows, affectedKinds, bomItems.Where(item => item.ProjectId == projectId && Affected(item)));
             var incoming = standardItems.Concat(nonStandardItems).Concat(unclassifiedItems).Concat(electricalItems)
                 .Concat(virtualItems).Concat(componentDrawingItems).Where(Affected).Select(BomInventoryReplacement.Normalize).ToArray();
             var conflict = BomReleaseLock.FirstConflict(ActiveBomLocks(projectId),

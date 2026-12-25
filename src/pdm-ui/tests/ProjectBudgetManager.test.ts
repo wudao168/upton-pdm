@@ -19,6 +19,50 @@ beforeEach(() => { vi.clearAllMocks(); api.getBudgetAssessments.mockResolvedValu
 
 const budgetProject = (id: string) => ({ id, effectiveProjectPermissions: ['project.budget.view'] })
 describe('project budget', () => {
+  it('预算已保存而评估重读失败时，保留新版本并提示单独刷新评估', async () => {
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      const save = () => wrapper.findAll('button').find(button => button.text() === '保存预算')!
+      const updated = { ...response(), rowVersion: 2 }
+      updated.rows[0]!.input.budgetAmount = 1600
+      api.saveProjectBudget.mockResolvedValueOnce(updated)
+      api.getBudgetAssessments.mockRejectedValueOnce(new Error('temporary failure'))
+      await wrapper.get('input[aria-label="预算金额"]').setValue('1600')
+      await save().trigger('click')
+      await flushPromises()
+      expect(save().attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).toContain('预算已保存')
+      expect(wrapper.text()).toContain('预算评估暂时无法读取')
+      expect(wrapper.text()).not.toContain('temporary failure')
+      expect(wrapper.findAll('button').find(button => button.text() === '预算评估')!.attributes('disabled')).toBeDefined()
+      await wrapper.get('input[aria-label="预算金额"]').setValue('1650')
+      await save().trigger('click')
+      await flushPromises()
+      expect(api.saveProjectBudget).toHaveBeenCalledTimes(2)
+      expect(api.saveProjectBudget.mock.calls[1]?.[1].expectedRowVersion).toBe(2)
+      expect(wrapper.text()).not.toContain('预算评估暂时无法读取')
+      expect(wrapper.findAll('button').find(button => button.text() === '预算评估')!.attributes('disabled')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
+  it('保存预算期间切换项目，忽略旧项目返回值且不再读取旧项目评估', async () => {
+    const wrapper = mount(ProjectBudgetManager, { props: { project: budgetProject('p1'), token: 'token' }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      let finish!: (value: ReturnType<typeof response>) => void
+      api.saveProjectBudget.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      await wrapper.get('input[aria-label="预算金额"]').setValue('1600')
+      await wrapper.findAll('button').find(button => button.text() === '保存预算')!.trigger('click')
+      api.getProjectBudget.mockResolvedValueOnce({ ...response(), projectId: 'p2' })
+      await wrapper.setProps({ project: budgetProject('p2') })
+      await flushPromises()
+      expect(wrapper.get('input[aria-label="预算金额"]').attributes('disabled')).toBeUndefined()
+      finish(response())
+      await flushPromises()
+      expect(api.getBudgetAssessments.mock.calls.map(args => args[0])).toEqual(['p1', 'p2'])
+    } finally { wrapper.unmount() }
+  })
   it('建项后空结算可补录，成功后金额和奖金同步刷新并锁定明细', async () => {
     api.getProjectBudget.mockResolvedValueOnce({ ...response(), canEditSettlement: true })
     const lines = [{ content: '设备', unit: '套', quantity: 2, unitPrice: 150000, note: null }]

@@ -13,6 +13,71 @@ beforeEach(() => {
 })
 
 describe('费用申请', () => {
+  const selectedRequest = {
+    request: { id: 'expense', projectCode: 'P1', applicant: 'manager', purpose: 'SitePurchase', department: 'Procurement',
+      reason: '旧申请信息', status: 'Pending', totalAmount: 2469, rowVersion: 4, steps: [], lines: [] },
+    canEdit: false, canApprove: true, canViewAmount: true, canWithdraw: false,
+  }
+  const source = { projectId: 'project', canCreate: false, requests: [selectedRequest], departments: [] }
+  const selectedProps = { projectId: 'project', token: 'token', requestedId: 'expense' }
+
+  it.each(['empty', 'denied'])('刷新后不再显示失效申请的详情、金额和审批入口 %s', async mode => {
+    api.getExpenseRequests.mockResolvedValueOnce(source)
+    if (mode === 'denied') api.getExpenseRequests.mockRejectedValueOnce(new Error('无权查看该申请'))
+    const wrapper = mount(ExpenseRequests, { props: selectedProps, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('旧申请信息')
+      expect(wrapper.text()).toContain('2,469.00')
+      await wrapper.findAll('button').find(item => item.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain(mode === 'empty' ? '暂无费用申请' : '无权查看该申请')
+      expect(wrapper.find('.expense-detail').exists()).toBe(false)
+      expect(wrapper.text()).not.toMatch(/旧申请信息|2,469|同意/)
+    } finally { wrapper.unmount() }
+  })
+
+  it('旧项目审批延迟返回不解除新项目加载，切换项目和申请只查一次', async () => {
+    let finishDecision!: (value: typeof selectedRequest) => void
+    let finishLoad!: (value: typeof source) => void
+    api.getExpenseRequests.mockResolvedValueOnce(source).mockReturnValueOnce(new Promise(resolve => { finishLoad = resolve }))
+    api.decideExpenseRequest.mockReturnValueOnce(new Promise(resolve => { finishDecision = resolve }))
+    const wrapper = mount(ExpenseRequests, { props: selectedProps, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      await wrapper.get('.expense-detail form').trigger('submit')
+      expect(api.decideExpenseRequest).toHaveBeenCalledTimes(1)
+      await wrapper.setProps({ projectId: 'project2', requestedId: 'other' })
+      finishDecision(selectedRequest)
+      await flushPromises()
+      expect(wrapper.findAll('button').find(item => item.text() === '刷新')!.attributes('disabled')).toBeDefined()
+      expect(wrapper.text()).not.toContain('旧申请信息')
+      expect(wrapper.emitted('updated')).toBeUndefined()
+      expect(api.getExpenseRequests).toHaveBeenCalledTimes(2)
+      finishLoad({ ...source, projectId: 'project2', requests: [{
+        ...selectedRequest, request: { ...selectedRequest.request, id: 'other', projectCode: 'P2', reason: '新项目申请' },
+      }] })
+      await flushPromises()
+      expect(wrapper.text()).toContain('新项目申请')
+      expect(wrapper.text()).not.toContain('旧申请信息')
+    } finally { wrapper.unmount() }
+  })
+
+  it('审批成功后目录读取失败时提示刷新，禁止重复审批', async () => {
+    api.getExpenseRequests.mockResolvedValueOnce(source).mockRejectedValueOnce(new Error('Failed to fetch'))
+    api.decideExpenseRequest.mockResolvedValueOnce(selectedRequest)
+    const wrapper = mount(ExpenseRequests, { props: selectedProps, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      await wrapper.get('.expense-detail form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.text()).toContain('无需重复提交')
+      expect(wrapper.text()).not.toMatch(/旧申请信息|2,469|同意|Failed to fetch/)
+      expect(wrapper.emitted('updated')).toHaveLength(1)
+      expect(api.decideExpenseRequest).toHaveBeenCalledTimes(1)
+    } finally { wrapper.unmount() }
+  })
+
   it('masks every amount for an approver without financial access', async () => {
     const view = { request: { id:'expense', projectCode:'P1', applicant:'manager', purpose:'SitePurchase', department:'Procurement', requiredOn:'2026-12-01', reason:'采购', status:'Pending', totalAmount:123456, rowVersion:4, steps:[], lines:[{kind:'Material', name:'配件', unit:'个', quantity:2, unitPrice:61728}] }, canEdit:false, canApprove:true, canViewAmount:false, canWithdraw:false }
     api.getExpenseRequests.mockResolvedValue({projectId:'project', canCreate:false, requests:[view], departments:[]})

@@ -39,8 +39,10 @@ public sealed class ElectricalApprovalApiTests
             g=>ElectricalApprovalPermissions.Codes.Contains(g.Permission));
     }
 
-    [Fact]
-    public async Task Peers_share_only_current_electrical_task_then_lose_access_and_final_approver_can_return()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Peers_share_only_current_electrical_task_then_lose_access_and_final_approver_can_return(bool selectedLineExists)
     {
         await using var factory = new PdmApiFactory();
         using var bootstrap = factory.CreateClient();
@@ -86,6 +88,8 @@ public sealed class ElectricalApprovalApiTests
             Participants=new([last],false,[]){ElectricalApproval=new(submitter,[hardware],false)}
         };
         var line=new BomItem(Guid.NewGuid(),project.Id,BomKind.Electrical,1,"E01","电源",1,"件",null,null,"A",true);
+        if (selectedLineExists)
+            await repository.ReplaceBomAsync(project.Id, BomKind.Electrical, [line], default);
         await repository.CreateReleasePackageAsync(new(packageId,project.Id,"QA-EC",ReleasePackageState.Approval,null,"","E0",
             [self,review,final],now,null,null)
         {
@@ -130,6 +134,16 @@ public sealed class ElectricalApprovalApiTests
         Assert.Equal(HttpStatusCode.Forbidden,(await z.GetAsync(terminal)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,(await a.PostAsJsonAsync(url+"/decision",new{comment="未选择意见"})).StatusCode);
         var signed=await b.PostAsJsonAsync(url+"/decision",approve);
+        if (!selectedLineExists)
+        {
+            Assert.Equal(HttpStatusCode.Conflict, signed.StatusCode);
+            Assert.Contains("E01", await signed.Content.ReadAsStringAsync());
+            var unchanged = await repository.FindReleasePackageAsync(packageId, default);
+            Assert.Equal(ReleasePackageState.Approval, unchanged!.State);
+            Assert.Null(unchanged.ApprovalTasks.Single(t => t.Id == review.Id).DecisionBy);
+            Assert.Equal(HttpStatusCode.Forbidden, (await z.GetAsync(terminal)).StatusCode);
+            return;
+        }
         Assert.True(signed.StatusCode==HttpStatusCode.NoContent,await signed.Content.ReadAsStringAsync());
         foreach(var client in new[]{a,b})
         {

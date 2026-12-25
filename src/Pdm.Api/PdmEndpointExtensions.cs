@@ -1547,12 +1547,12 @@ public static class PdmEndpointExtensions
                     throw new PdmConflictException("请先保存料号、分类或单位变更，再重新确认配件数量联动。");
                 confirmedQuantityPreview=await relations.ChangeQuantitiesAsync(projectId, request.ConfigurationQuantities, actor, role, cancellationToken, previewOnly: true,validateConfirmation:true);
             }
-            var inputs = request.SummaryRows is null ? request.Items : BomSummaryProjection.Expand(
-                await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken, includeFiles: false),
-                request.SummaryRows, request.Items, request.SummaryOrder,
+            var summarySave = request.SummaryRows is null ? null : new BomSummarySave(
+                request.SummaryRows, request.SummaryOrder,
                 request.ConfigurationQuantities?.SelectMany(change => change.Members.Select(member => member.MainBomItemId)).ToHashSet());
-            var saved = await workflow.ReplaceBomAsync(projectId, bomKind, inputs, actor, role, cancellationToken,
-                pendingQuantitySources:confirmedQuantityPreview?.Changes.Where(change=>change.BomItemId.HasValue).Select(change=>change.BomItemId!.Value).ToHashSet());
+            var saved = await workflow.ReplaceBomAsync(projectId, bomKind, request.Items, actor, role, cancellationToken,
+                pendingQuantitySources:confirmedQuantityPreview?.Changes.Where(change=>change.BomItemId.HasValue).Select(change=>change.BomItemId!.Value).ToHashSet(),
+                summarySave: summarySave);
             if (request.ConfigurationQuantities is { Count: > 0 })
             {
                 await relations.ChangeQuantitiesAsync(projectId, request.ConfigurationQuantities, actor, role, cancellationToken,validateConfirmation:true);

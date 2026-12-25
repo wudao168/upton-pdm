@@ -41,7 +41,10 @@ it('separates publication from U9, drawing and notification completion and shows
   const wrapper = mount(ReleaseExecutionPanel, { props: { packageId: 'release', token: 'fixture', canManage: true } }); await flushPromises()
   expect(wrapper.text()).toContain('等待同步回查'); expect(wrapper.text()).toContain('发送结果待核对')
   expect(wrapper.text()).not.toContain('未齐套不代表生产资料已全部可用')
-  expect(wrapper.text()).not.toContain('等待本发布版本回查')
+  const execution = wrapper.get('details[aria-label="发布执行与部门回执"]')
+  expect(execution.attributes('open')).toBeUndefined()
+  expect(execution.get('.execution-statuses').text()).not.toContain('等待本发布版本回查')
+  expect(execution.get('ul.execution-hint li').text()).toContain('非标件 BOM · 等待同步回查 · 等待本发布版本回查')
   expect(wrapper.text()).toContain('保留引用，不随本次升版')
   expect(wrapper.text()).not.toContain('本发布版本的U9同步和所需生产图纸已齐套')
   const retry = wrapper.findAll('button').find(button => button.text() === '重试此通知')!
