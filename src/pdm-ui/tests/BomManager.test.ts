@@ -3294,11 +3294,14 @@ describe('BomManager', () => {
       await form.get('[aria-label="单套数量"]').setValue('0.5')
       expect(form.get('button[type=submit]').attributes('disabled')).toBeDefined()
       await form.get('[aria-label="单套数量"]').setValue('1')
+      expect(form.get('button[type=submit]').attributes('disabled')).toBeDefined()
+      await form.get('.process-confirmation input').setValue(true)
+      expect(form.get('button[type=submit]').attributes('disabled')).toBeUndefined()
       await form.trigger('submit')
       await flushPromises()
       expect(materialApi.copyNonStandardBomItem).toHaveBeenCalledWith('project', {
         requestId: expect.any(String), sourceBomItemId: 'source', name: '底板', specification: '板-01',
-        material: '铝', surfaceTreatment: '发黑', heatTreatment: '无', quantity: 1,
+        material: '铝', surfaceTreatment: '发黑', heatTreatment: '无', quantity: 1, processConfirmed: true,
       }, 'token')
       expect(wrapper.emitted('materialCodeChanged')).toHaveLength(1)
       await wrapper.setProps({ nonStandard: [original, copy] })

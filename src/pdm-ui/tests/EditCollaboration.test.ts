@@ -14,7 +14,7 @@ async function mountTasks(locks: EditLockSummary[], onEmergencyRelease = vi.fn()
     props: { tasks: [], locks, materialCodeTasks: [], passwordResetTasks: [], pending: false, onRequestRelease: vi.fn(), onForceRelease: vi.fn(), onResetPassword: vi.fn(), onEmergencyRelease },
     global: { stubs: { ElDialog: { props: ['modelValue', 'title'], template: '<div v-if="modelValue" role="dialog"><h2>{{ title }}</h2><slot/><slot name="footer"/></div>' } } },
   })
-  await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('编辑权限'))!.trigger('click')
+  await wrapper.get('button.task-reference').trigger('click')
   return { onEmergencyRelease, wrapper }
 }
 describe('图档协作接管', () => {
