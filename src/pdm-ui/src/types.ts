@@ -2510,7 +2510,7 @@ export interface U9BomWriteExecution {
   executedAt: string
 }
 
-export type ProjectBomU9SyncState = 'Empty' | 'CreateRequired' | 'AwaitingApproval' | 'ModifyRequired' | 'UpToDate'
+export type ProjectBomU9SyncState = 'Empty' | 'CreateRequired' | 'AwaitingApproval' | 'ModifyRequired' | 'UpToDate' | 'HistoricalReadOnly'
 
 export interface ProjectBomU9SyncPreview {
   projectId: string
@@ -2518,6 +2518,7 @@ export interface ProjectBomU9SyncPreview {
   itemCode: string
   componentCount: number
   state: ProjectBomU9SyncState
+  message?: string | null
   writePreview?: U9BomWritePreview | null
 }
 

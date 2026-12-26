@@ -61,6 +61,7 @@ public sealed partial class PdmWorkflowService
             ElectricalBomSnapshot = rows.Where(item => item.Kind == BomKind.Electrical).ToArray(),
             SelectedBomItemIds = rows.Select(item => item.Id).ToArray()
         };
+        if (historyProtection is not null) await historyProtection.CheckReleaseAsync(draft, ct);
         var saved = prior is null ? await repository.CreateReleasePackageAsync(draft, ct)
             : await repository.UpdateDraftReleasePackageAsync(draft, ct);
         await AuditAsync(actor, prior is null ? "outside-purchase.create" : "outside-purchase.edit",

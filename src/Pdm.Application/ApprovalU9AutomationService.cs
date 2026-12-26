@@ -213,6 +213,8 @@ public sealed class ApprovalU9AutomationService(
                 "U9C料品和空A1 BOM档案已自动创建；未写入工作区子件，等待BOM审核发布后自动同步。",
                 null,
                 outcomes);
+        if (outcomes.Any(o => o.State == ProjectBomU9AutomaticState.HistoricalReadOnly))
+            return new(ApprovalU9AutomationStage.Completed, HistoricalBomProtectionService.ReadOnlyMessage, null, outcomes);
         return new(ApprovalU9AutomationStage.Completed,
             outcomes.Count == 0
                 ? "U9C料品已同步；当前没有已批准且需要同步的BOM。"

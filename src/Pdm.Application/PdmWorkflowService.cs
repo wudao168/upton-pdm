@@ -30,7 +30,8 @@ public sealed partial class PdmWorkflowService(
     BomFileService? bomFiles = null,
     ProjectFileService? projectFileService = null,
     ProjectWorkGate? projectWorkGate = null,
-    ReleaseReviewService? releaseReviews = null)
+    ReleaseReviewService? releaseReviews = null,
+    HistoricalBomProtectionService? historyProtection = null)
 {
     private Task RequireProjectWorkAsync(Guid projectId, CancellationToken ct) =>
         projectWorkGate?.RequireRunningAsync(projectId, ct) ?? Task.CompletedTask;
@@ -3032,6 +3033,7 @@ public sealed partial class PdmWorkflowService(
         };
 
         package = await CaptureReleaseVersionsAsync(package, cancellationToken);
+        if (historyProtection is not null) await historyProtection.CheckReleaseAsync(package, cancellationToken);
         var created = await repository.CreateReleasePackageAsync(package, cancellationToken);
         if (workflowNotifications is not null) await workflowNotifications.CaptureReleaseAsync(created, cancellationToken);
         await publisher.PrepareAsync(created, project, cancellationToken);
@@ -3212,6 +3214,7 @@ public sealed partial class PdmWorkflowService(
             BomItemDeliveryOverrides = itemOverrides
         };
         package = await CaptureReleaseVersionsAsync(package, cancellationToken);
+        if (historyProtection is not null) await historyProtection.CheckReleaseAsync(package, cancellationToken);
         var created = await repository.CreateReleasePackageAsync(package, cancellationToken);
         if (workflowNotifications is not null) await workflowNotifications.CaptureReleaseAsync(created, cancellationToken);
         await publisher.PrepareAsync(created, project, cancellationToken);
@@ -5559,6 +5562,7 @@ public sealed partial class PdmWorkflowService(
             throw new PdmConflictException("只有草稿、已退回或发布失败的发布包可以提交。");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。");
+        if (historyProtection is not null) await historyProtection.CheckReleaseAsync(package, cancellationToken);
         if (package.Scope == ReleaseScope.PlannedOutsidePurchase)
             return await SubmitOutsidePurchaseAsync(package, project, actor, role, access, cancellationToken);
         // 草稿创建人可能不是本次实际提交人。保留原审批模板和任务标识，在提交事务中重新冻结办理人。
@@ -5923,6 +5927,7 @@ public sealed partial class PdmWorkflowService(
             ReleaseDrawingReviewService.RequireComplete(pendingPackage, activeNode, actor);
             if (pendingPackage.ApprovalTasks.All(task => task.Id == activeNode.Id || task.Decision == ApprovalDecision.Approved))
             {
+                if (historyProtection is not null) await historyProtection.CheckReleaseAsync(pendingPackage, cancellationToken);
                 if (pendingPackage.Scope == ReleaseScope.PlannedOutsidePurchase)
                     await CheckOutsideMasterStatusAsync(pendingPackage, cancellationToken);
                 else
@@ -5991,6 +5996,11 @@ public sealed partial class PdmWorkflowService(
         IReadOnlyList<ReleasePreviewSource> previewSources = [];
         try
         {
+            if (historyProtection is not null)
+            {
+                ReleasePublishingProgress.Set(package.Id, "核对历史项目 BOM 料号与 U9C 明细");
+                await historyProtection.CheckReleaseAsync(package, cancellationToken);
+            }
             await CheckFrozenWorkingRowsAsync(package, cancellationToken);
             MaterialCopyDelivery.RequireCoverage(package, package.PdfTitleBlockSnapshot, false);
             await EnsureReleaseMaterialRelationsAsync(package, cancellationToken);

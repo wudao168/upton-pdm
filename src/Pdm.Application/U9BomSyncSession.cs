@@ -17,6 +17,14 @@ internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger init
             && string.Equals(b.BomVersionCode, ledger.Key.Version, StringComparison.OrdinalIgnoreCase))
             .SelectMany(b => b.Components).Where(row => row.IsDelete != true).ToArray();
 
+    internal void ValidateHistoricalTarget(BomHeaderMaterialLink binding, U9BomQueryResult read)
+    {
+        if (ledger.Key.ProjectId != binding.ProjectId || ledger.Key.Kind != binding.Kind)
+            throw new U9BomReviewRequiredException("历史 BOM 表头与本次发布项目不一致。");
+        if (read.Boms.Count != 0 && !ledger.VerifiedAt.HasValue)
+            throw new U9BomReviewRequiredException("历史 A1 缺少本系统受控回执，已暂停接管原有明细。");
+    }
+
     public void ReadCurrent(U9BomQueryResult read)
     {
         current = read;

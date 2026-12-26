@@ -10,7 +10,8 @@ public enum ProjectBomU9SyncState
     CreateRequired,
     AwaitingApproval,
     ModifyRequired,
-    UpToDate
+    UpToDate,
+    HistoricalReadOnly
 }
 
 public sealed record ProjectBomU9SyncPreview(
@@ -19,7 +20,8 @@ public sealed record ProjectBomU9SyncPreview(
     string ItemCode,
     int ComponentCount,
     [property: JsonConverter(typeof(JsonStringEnumConverter))] ProjectBomU9SyncState State,
-    U9BomWritePreview? WritePreview);
+    U9BomWritePreview? WritePreview,
+    string? Message = null);
 
 public sealed record ProjectBomU9SyncExecution(
     ProjectBomU9SyncPreview Preview,
@@ -32,7 +34,8 @@ public enum ProjectBomU9AutomaticState
     Empty,
     UpToDate,
     Created,
-    Modified
+    Modified,
+    HistoricalReadOnly
 }
 
 public sealed record ProjectBomU9AutomaticResult(
@@ -58,7 +61,8 @@ public sealed partial class ProjectBomU9SyncService(
     IReleaseDeliveryObserver? releaseDeliveryObserver = null,
     IBomU9AutomationRetryStore? retryStore = null,
     IReleaseDeliveryStore? deliveryStore = null,
-    U9RuntimePolicy? u9Policy = null)
+    U9RuntimePolicy? u9Policy = null,
+    HistoricalBomProtectionService? historyProtection = null)
 {
     internal static readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), SemaphoreSlim> AutomationLocks = new();
     private sealed record CommandBuild(U9BomWriteCommand Command, bool ComponentsApproved, U9ReleaseScope? SourceScope);
@@ -77,6 +81,8 @@ public sealed partial class ProjectBomU9SyncService(
         CancellationToken cancellationToken)
     {
         await DemandAccessAsync(projectId, kind, actor, role, cancellationToken);
+        if (historyProtection is not null && await historyProtection.ReadOnlyCodeAsync(projectId, kind, cancellationToken) is string historicalCode)
+            return new(projectId, kind, historicalCode, 0, ProjectBomU9SyncState.HistoricalReadOnly, null, HistoricalBomProtectionService.ReadOnlyMessage);
         var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true);
         var command = build.Command;
         var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
@@ -115,6 +121,7 @@ public sealed partial class ProjectBomU9SyncService(
     private async Task<ProjectBomU9SyncExecution> ExecuteLockedAsync(Guid projectId, ProjectBomHeaderKind kind,
         string requestSha256, string confirmation, string actor, CancellationToken cancellationToken)
     {
+        if (historyProtection is not null && await historyProtection.ReadOnlyCodeAsync(projectId, kind, cancellationToken) is not null) throw new PdmRuleException(HistoricalBomProtectionService.ReadOnlyMessage);
         var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true);
         var command = build.Command;
         var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
@@ -161,6 +168,8 @@ public sealed partial class ProjectBomU9SyncService(
             return new(projectId, kind, ProjectBomU9AutomaticState.UpToDate, null,
                 "主项目已有子项目，本级三类BOM不纳入U9C层级同步。");
 
+        if (historyProtection is not null && await historyProtection.ReadOnlyCodeAsync(projectId, kind, cancellationToken) is string historicalCode)
+            return new(projectId, kind, ProjectBomU9AutomaticState.HistoricalReadOnly, historicalCode, HistoricalBomProtectionService.ReadOnlyMessage);
         var syncLock = AutomationLocks.GetOrAdd((projectId, kind), _ => new SemaphoreSlim(1, 1));
         await syncLock.WaitAsync(cancellationToken);
         try
@@ -427,7 +436,7 @@ public sealed partial class ProjectBomU9SyncService(
         _ => false
     };
 
-    private static IReadOnlyList<BomItem> CategorySnapshot(ReleasePackage package, ProjectBomHeaderKind kind) => kind switch
+    internal static IReadOnlyList<BomItem> CategorySnapshot(ReleasePackage package, ProjectBomHeaderKind kind) => kind switch
     {
         ProjectBomHeaderKind.Standard => package.StandardBomSnapshot,
         ProjectBomHeaderKind.NonStandard => package.NonStandardBomSnapshot,
@@ -477,7 +486,7 @@ public sealed partial class ProjectBomU9SyncService(
         }
     }
 
-    private static IEnumerable<BomItem> EffectiveItems(IEnumerable<BomItem> items) =>
+    internal static IEnumerable<BomItem> EffectiveItems(IEnumerable<BomItem> items) =>
         items.Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval);
 
     private static U9BomComponentCommand Component(int sequence, PdmMaterial material, decimal quantity, string remark) =>

@@ -12,7 +12,8 @@ public sealed class U9BomWriteService(
     IU9OpenApiClient writeClient,
     IU9BomQueryClient queryClient,
     IU9SecretProtector secretProtector,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    HistoricalBomProtectionService? historyProtection = null)
 {
     private sealed record ReconciledCommand(
         U9BomWriteCommand Command,
@@ -53,6 +54,7 @@ public sealed class U9BomWriteService(
         var context = await LoadContextAsync(cancellationToken);
         var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
         normalized.Session?.ReadCurrent(current);
+        if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
         var operation = FindMatching(current, normalized) is null
             ? U9BomWriteOperation.Create
             : U9BomWriteOperation.Modify;
@@ -71,6 +73,7 @@ public sealed class U9BomWriteService(
         var normalized = Normalize(command);
         var context = await LoadContextAsync(cancellationToken);
         var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
         normalized = WithLedgerBaseline(normalized, context, current);
         var reconciliation = ReconcileComponentTotals(normalized, current);
         normalized = reconciliation.Command;

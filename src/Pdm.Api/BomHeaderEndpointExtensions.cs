@@ -68,7 +68,7 @@ public static class BomHeaderEndpointExtensions
         });
     }
 
-    private static (string Actor, UserRole Role) CurrentUser(ClaimsPrincipal principal)
+    internal static (string Actor, UserRole Role) CurrentUser(ClaimsPrincipal principal)
     {
         var actor = principal.Identity?.Name ?? throw new UnauthorizedAccessException("未登录。");
         var roleText = principal.FindFirst(ClaimTypes.Role)?.Value ?? principal.FindFirst("role")?.Value;

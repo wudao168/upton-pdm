@@ -19,7 +19,8 @@ public sealed class U9MaterialIntegrationService(
     IPdmRepository repository,
     IU9SecretProtector secretProtector,
     IU9OpenApiClient client,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    HistoricalBomProtectionService? historyProtection = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private static readonly HashSet<string> SampleCategoryCodes = new(StringComparer.OrdinalIgnoreCase) { "0101", "0102", "0204" };
@@ -433,6 +434,8 @@ public sealed class U9MaterialIntegrationService(
                 await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
                     "u9.material.attributes.confirm", nameof(PdmMaterial), sourceMaterial.Id.ToString(),
                     JsonSerializer.Serialize(new { before = existingItem, confirmedUpdate = task.PayloadJson })), cancellationToken);
+            if (task.Operation == MaterialSyncOperation.Create && historyProtection is not null)
+                await historyProtection.CheckMaterialAsync(sourceMaterial, cancellationToken, configuration);
             writeAttempted = true;
             var write = await PostBatchWithTokenRefreshAsync(
                 session,

@@ -12,6 +12,7 @@ import { executeProjectBomU9Sync, listBom, listBomVersions, listProjectBomHeader
 import type { U9SyncBlocker, U9BomHistoryRow } from '../api'
 import type { BomHeaderKind, BomItem, BomKind, BomVersion, ProjectBomHeader, ProjectSummary, ReleasePackageSummary, ReleaseScope } from '../types'
 import { useUserDisplayName } from '../userDisplay'
+import { userErrorMessage } from '../userErrorMessage'
 import { PdmApiError, readBomHierarchyOverview, type BomHierarchyMetric } from '../api'
 
 const displayUserName = useUserDisplayName()
@@ -91,8 +92,15 @@ async function retryAutomatic(header: ProjectBomHeader) {
     }
   } finally { retryingApplicationId.value = '' }
 }
-type U9BomViewState = 'checking' | 'synced' | 'empty' | 'approval-pending' | 'waiting-components' | 'create-pending' | 'modify-pending' | 'blocked' | 'failed'
+type U9BomViewState = 'checking' | 'synced' | 'empty' | 'approval-pending' | 'waiting-components' | 'create-pending' | 'modify-pending' | 'blocked' | 'failed' | 'historical'
 const u9BomStates = ref<Record<string, U9BomViewState>>({})
+const u9Reasons = ref<Record<string, string>>({})
+const historicalNotice = '已关联历史料号，仅供查阅，不自动写入或接管 U9C 原 BOM。'
+let u9Scope = 0
+function u9Failure(reason: unknown) {
+  return reason instanceof Error && /[\u3400-\u9fff]/.test(reason.message)
+    ? userErrorMessage(reason.message) : '无法确认 U9C 状态，请检查接口后刷新。'
+}
 /** 各BOM流被 U9C 拦下的子件（取自"已发布版本"，与U9C同步使用的口径一致）。 */
 const u9Blockers = ref<Record<string, U9SyncBlocker[]>>({})
 const u9BlockerDrawerOpen = ref(false)
@@ -179,6 +187,10 @@ watch(() => [props.active, props.project.id, props.project.organizationId, props
   hierarchyProjects.value.map(p => p.id + p.effectiveProjectPermissions?.join(',')).join('|')].join('/'), () => {
   closeHistory()
   u9BlockerDrawerOpen.value = false
+  u9Scope++
+  u9Reasons.value = {}
+  checkedU9Rows.clear()
+  deniedU9Rows.clear()
   u9Blockers.value = {}
   u9BomStates.value = {}
 })
@@ -315,6 +327,7 @@ function u9BomStateText(row: (typeof overviewRows.value)[number]) {
     return `${blockers.every(item => item.reason.includes('料号')) ? '待补料号' : '待核对'}（${blockers.length}）`
   }
   if (state === 'checking') return '检查中…'
+  if (state === 'historical') return '历史只读'
   if (state === 'synced') return '已同步'
   if (state === 'empty') return '空BOM'
   if (state === 'approval-pending') return '待BOM审核'
@@ -339,11 +352,13 @@ function showU9Blockers(blockers: U9SyncBlocker[]) {
 }
 
 function viewStateFromPreview(preview: Awaited<ReturnType<typeof previewProjectBomU9Sync>>): U9BomViewState {
+  if (preview.state === 'HistoricalReadOnly') return 'historical'
   if (preview.state === 'Empty') return 'empty'
   if (preview.state === 'AwaitingApproval') return 'approval-pending'
   if (preview.state === 'UpToDate') return 'synced'
   if (preview.state === 'CreateRequired') return preview.componentCount === 0 ? 'waiting-components' : 'create-pending'
-  return 'modify-pending'
+  if (preview.state === 'ModifyRequired' && preview.writePreview) return 'modify-pending'
+  throw new Error('未取得完整的 U9C 核对结果，请刷新重试。')
 }
 
 function scheduleVisibleU9Check() {
@@ -365,23 +380,30 @@ async function refreshU9BomStates(viewportOnly = false) {
     && (!viewportOnly || visibleKeys.has(row.key) && (!checkedU9Rows.has(row.key) || Date.now() - checkedU9Rows.get(row.key)!.at > 30000 || checkedU9Rows.get(row.key)!.fingerprint !== fingerprint(row))))
   if (!rows.length) return
   checkingU9 = true
+  const scope = u9Scope
   try {
   const updates: Array<readonly [string, U9BomViewState]> = []
   let cursor = 0
   const check = async () => {
-    while (cursor < rows.length && props.active !== false && !document.hidden) {
+    while (cursor < rows.length && props.active !== false && !document.hidden && scope === u9Scope && !disposed) {
       const row = rows[cursor++]!
       const update = await (async () => {
     try {
       const preview = await previewProjectBomU9Sync(row.project.id, row.headerKind, props.token)
+      if (scope !== u9Scope) return
+      u9Reasons.value[row.key] = preview.state === 'HistoricalReadOnly' ? historicalNotice : ''
       u9Blockers.value = { ...u9Blockers.value, [row.key]: [] }
       return [row.key, viewStateFromPreview(preview)] as const
     } catch (error) {
+      if (scope !== u9Scope) return
+      u9Reasons.value[row.key] = u9Failure(error)
       if (error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403)) {
         deniedU9Rows.add(row.key)
         return [row.key, 'failed'] as const
       }
+      if (error instanceof PdmApiError && (!error.status || error.status >= 500)) return [row.key, 'failed'] as const
       const blockers = await findU9Blockers(row.project.id, row.headerKind)
+      if (scope !== u9Scope) return
       if (blockers.length) {
         u9Blockers.value = { ...u9Blockers.value, [row.key]: blockers }
         return [row.key, 'blocked'] as const
@@ -389,27 +411,38 @@ async function refreshU9BomStates(viewportOnly = false) {
       return [row.key, 'failed'] as const
     }
       })()
+      if (!update || scope !== u9Scope) return
       updates.push(update)
       checkedU9Rows.set(row.key, { at: Date.now(), fingerprint: fingerprint(row) })
     }
   }
   await Promise.all(Array.from({ length: Math.min(3, rows.length) }, check))
+  if (scope !== u9Scope) return
   u9BomStates.value = { ...u9BomStates.value, ...Object.fromEntries(updates) }
   } finally { checkingU9 = false; if (rescanU9) { rescanU9 = false; scheduleVisibleU9Check() } }
 }
 
 async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
-  if (!canEditRow(row.project, row.headerKind) || !isHeaderEligible(row) || !row.header?.materialCode || syncingRowKey.value || deniedU9Rows.has(row.key)) return
+  if (!canEditRow(row.project, row.headerKind) || !isHeaderEligible(row) || !row.header?.materialCode || syncingRowKey.value || deniedU9Rows.has(row.key) || u9BomStates.value[row.key] === 'historical') return
+  const scope = u9Scope
   syncingRowKey.value = row.key
   try {
     const preview = await previewProjectBomU9Sync(row.project.id, row.headerKind, props.token)
+    if (scope !== u9Scope || disposed) return
+    u9Reasons.value[row.key] = ''
     u9Blockers.value = { ...u9Blockers.value, [row.key]: [] }
+    if (preview.state === 'HistoricalReadOnly') {
+      u9BomStates.value[row.key] = 'historical'
+      u9Reasons.value[row.key] = historicalNotice
+      ElMessage.info(historicalNotice)
+      return
+    }
     if (preview.state === 'Empty') {
       u9BomStates.value = { ...u9BomStates.value, [row.key]: 'empty' }
       ElMessage.info('当前BOM没有正式子件，无需在U9C创建空BOM')
       return
     }
-    if (preview.state === 'UpToDate' || !preview.writePreview) {
+    if (preview.state === 'UpToDate' || preview.state === 'AwaitingApproval') {
       if (preview.state === 'AwaitingApproval') {
         u9BomStates.value = { ...u9BomStates.value, [row.key]: 'approval-pending' }
         ElMessage.info('U9C A1 BOM档案已创建；当前BOM尚未审核发布，未写入工作区子件')
@@ -419,6 +452,8 @@ async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
       ElMessage.success('U9C BOM已存在，PLM当前没有需要同步的子件变更')
       return
     }
+    if (!preview.writePreview || !['CreateRequired', 'ModifyRequired'].includes(preview.state))
+      throw new Error('缺少可核实的同步预览，请刷新后重试。')
     u9BomStates.value = {
       ...u9BomStates.value,
       [row.key]: preview.state === 'CreateRequired' ? 'create-pending' : 'modify-pending',
@@ -440,20 +475,25 @@ async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
     } catch {
       return
     }
+    if (scope !== u9Scope || disposed) return
     await executeProjectBomU9Sync(
       row.project.id, row.headerKind, preview.writePreview.requestSha256,
       required, props.token,
     )
+    if (scope !== u9Scope || disposed) return
     u9BomStates.value = { ...u9BomStates.value, [row.key]: 'synced' }
     ElMessage.success(`U9C BOM${operation}成功，自动回查通过`)
   } catch (reason) {
+    if (scope !== u9Scope || disposed) return
+    u9Reasons.value[row.key] = u9Failure(reason)
     if (reason instanceof Error && 'status' in reason && (reason.status === 401 || reason.status === 403)) {
       deniedU9Rows.add(row.key)
       u9BomStates.value = { ...u9BomStates.value, [row.key]: 'failed' }
       ElMessage.error('当前账号没有检查此项目U9C同步状态的权限，请联系项目管理员。')
       return
     }
-    const blockers = await findU9Blockers(row.project.id, row.headerKind)
+    const blockers = reason instanceof PdmApiError && (!reason.status || reason.status >= 500) ? [] : await findU9Blockers(row.project.id, row.headerKind)
+    if (scope !== u9Scope || disposed) return
     if (blockers.length) {
       u9Blockers.value = { ...u9Blockers.value, [row.key]: blockers }
       u9BomStates.value = { ...u9BomStates.value, [row.key]: 'blocked' }
@@ -461,8 +501,7 @@ async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
       return
     }
     u9BomStates.value = { ...u9BomStates.value, [row.key]: 'failed' }
-    ElMessage.error(reason instanceof PdmApiError && /[\u4e00-\u9fff]/.test(reason.message)
-      ? reason.message : 'U9C 同步结果未确认，请先查看同步记录，核实后再操作。')
+    ElMessage.error(u9Reasons.value[row.key])
   } finally {
     syncingRowKey.value = ''
   }
@@ -481,7 +520,7 @@ function headerCodeText(header?: ProjectBomHeader, eligible = true) {
 
 function headerCodeTitle(header?: ProjectBomHeader) {
   if (header?.automaticMessage) return header.automaticMessage
-  if (!header?.materialId) return 'BOM审核发布后由系统自动生成料号并同步U9C'
+  if (!header?.materialId) return '历史项目请先同步 U9C 既有料号，确认无旧料号后才允许发布时新建。'
   if (header.materialCode) return `U9C正式料号：${header.materialCode}`
   const applicant = header.requestedBy ? `触发人：${displayUserName(header.requestedBy)}` : '自动流程触发人待补充'
   const requestedAt = header.requestedAt ? `，申请时间：${formatDate(header.requestedAt)}` : ''
@@ -589,8 +628,8 @@ watch(() => props.active, (active, previous) => {
     <div v-if="error" class="bom-overview__error" role="alert">{{ error }}</div>
     <div v-if="Object.keys(detailErrors).length" class="bom-overview__error" role="alert">部分项目BOM读取失败：{{ hierarchyProjects.filter(project => detailErrors[project.id]).map(project => project.code).join('、') }}。其他项目仍可查看，请刷新重试。</div>
     <div class="bom-overview__generation">
-      <span v-if="editable">{{ Object.keys(detailErrors).length && !eligibleHeaderRows.length ? '项目BOM读取失败，暂无法统计自动流程' : missingHeaderCount ? `待BOM发布后自动生成并同步 ${missingHeaderCount} 个BOM料号` : pendingHeaderCount ? `${pendingHeaderCount} 个BOM料号尚未完成自动处理，请查看各行状态` : '全部 BOM 料号已就绪' }}</span>
-      <HistoricalBomSync v-if="project.effectiveProjectPermissions?.includes('bom.edit')" :token="token" :project-id="project.id" @updated="refreshOverview" />
+      <span v-if="editable">{{ Object.keys(detailErrors).length && !eligibleHeaderRows.length ? '项目BOM读取失败，暂无法统计自动流程' : missingHeaderCount ? `缺少 ${missingHeaderCount} 个 BOM 料号，历史项目请先核对 U9C` : pendingHeaderCount ? `${pendingHeaderCount} 个BOM料号尚未完成自动处理，请查看各行状态` : '全部 BOM 料号已就绪' }}</span>
+      <HistoricalBomSync v-if="['project.view', 'project.content.view', 'bom.edit'].every(code => project.effectiveProjectPermissions?.includes(code))" :token="token" :project-id="project.id" @updated="refreshOverview" />
       <button v-if="historyProjects.length" type="button" class="pdm-secondary-action" :disabled="!token"
         @click="loadHistory(historyProjects.find(item => item.id === project.id)?.id ?? historyProjects[0]!.id)">同步记录</button>
       <button type="button" class="pdm-secondary-action pdm-capsule-action" :aria-label="categoryRowsCollapsed ? '展开全部三类BOM' : '折叠全部三类BOM'"
@@ -628,8 +667,11 @@ watch(() => props.active, (active, previous) => {
               <span v-else :class="row.header?.materialCode ? 'is-success' : row.header?.applicationId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : automaticText(row.header) }}</span>
             </td>
             <td :title="headerCodeTitle(row.header)"><span :class="row.header?.materialCode ? 'is-success' : row.header?.materialId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : row.header?.materialCode ? '已回写' : row.header?.automaticStatus === 'Failed' || row.header?.automaticStatus === 'WaitingRetry' ? '未同步' : row.header?.materialId ? '待同步' : '待生成' }}</span></td>
-            <td>
-              <button v-if="canEditRow(row.project, row.headerKind) && isHeaderEligible(row) && row.header?.materialCode" type="button" class="bom-overview__sync" :class="{ 'is-warning': u9BomStates[row.key] === 'blocked' }" :disabled="!!syncingRowKey" @click="syncU9Bom(row)">{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }}</button>
+            <td :title="u9Reasons[row.key]">
+              <span v-if="row.header?.materialCode && u9BomStates[row.key] === 'historical'" class="is-muted">历史只读</span>
+              <button v-else-if="row.header?.materialCode && u9BomStates[row.key] === 'failed'" type="button" class="bom-overview__reason"
+                @click="ElMessage.error(u9Reasons[row.key])">{{ u9BomStateText(row) }}<small>{{ u9Reasons[row.key] }}</small></button>
+              <button v-else-if="canEditRow(row.project, row.headerKind) && isHeaderEligible(row) && row.header?.materialCode" type="button" class="bom-overview__sync" :class="{ 'is-warning': u9BomStates[row.key] === 'blocked' }" :disabled="!!syncingRowKey" @click="syncU9Bom(row)">{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }}</button>
               <span v-else :class="row.header?.materialCode ? 'is-muted' : 'is-warning'">{{ u9BomStateText(row) }}</span>
             </td>
             </template>
@@ -676,6 +718,9 @@ watch(() => props.active, (active, previous) => {
 </template>
 
 <style scoped>
+.bom-overview__reason { border:0; padding:0; background:transparent; color:var(--pdm-danger); cursor:help; max-width:100%; font:inherit }
+.bom-overview__reason small { display:block; font-size:var(--pdm-font-size-caption); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.bom-overview__generation { flex-wrap:wrap }
 .bom-history { font-size: var(--pdm-font-size-body); overflow-wrap: anywhere; }
 .bom-history p { margin: 6px 0; color: var(--pdm-text-soft); }
 .bom-history .el-select { flex: 1; min-width: 150px; }

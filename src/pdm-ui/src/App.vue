@@ -131,6 +131,10 @@ async function refreshCurrentBom() {
 }
 const displayUserName = useDirectoryDisplayName(() => workspace.users.value === workspace.organizationDirectory.value.users
   ? workspace.users.value : [...workspace.users.value, ...workspace.organizationDirectory.value.users])
+provide('historicalBomExportContext', computed(() => ({
+  company: workspace.activeCompanyName.value || workspace.accessibleCompanies.value.find(c => c.id === workspace.activeCompanyId.value)?.name || '当前公司',
+  exportedBy: displayUserName(workspace.currentUsername.value),
+})))
 provide(userDisplayNameKey, (username, emptyText) => {
   const name = displayUserName(username, emptyText)
   if (name === '姓名待补充' && username?.trim() && username.trim().toLowerCase() === workspace.currentUsername.value.toLowerCase())

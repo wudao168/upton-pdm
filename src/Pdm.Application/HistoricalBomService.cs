@@ -6,11 +6,23 @@ namespace Upton.Pdm.Application;
 
 public sealed record HistoricalBomEdge(string Master, string BomId, string Component, bool Approved);
 public sealed record HistoricalBomSnapshot(IReadOnlyList<U9ItemReference> Items, IReadOnlyList<HistoricalBomEdge> Edges);
-public sealed record HistoricalBomTarget(Guid ProjectId, string ProjectCode);
-public sealed record HistoricalBomSelection(Guid ProjectId, string? Stamp = null);
+public sealed record HistoricalBomTarget(Guid ProjectId, string ProjectCode)
+{
+    public string Name { get; init; } = "";
+    public string Division { get; init; } = "";
+    public DateOnly? Date { get; init; }
+    public DateOnly? OrderDate { get; init; }
+    public Guid? ParentProjectId { get; init; }
+    public bool HasChildren { get; init; }
+}
+public sealed record HistoricalBomSelection(Guid ProjectId, string? Stamp = null, Dictionary<string, string>? Choices = null);
 public sealed record HistoricalBomRequest(Guid CompanyId, HistoricalBomSelection[] Projects);
 public sealed record HistoricalBomRow(Guid ProjectId, string ProjectCode, string Name, string State, string Message,
-    Dictionary<string,string> Codes, Dictionary<string,string> Current, int Count, string? Stamp);
+    Dictionary<string,string> Codes, Dictionary<string,string> Current, int Count, string? Stamp)
+{
+    public Dictionary<string, string[]> Candidates { get; init; } = [];
+    public string[] MissingKinds { get; init; } = [];
+}
 public sealed record HistoricalBomState(Guid ProjectId, string Code, string? Category, bool Parent, bool Blocked,
     Dictionary<ProjectBomHeaderKind,string> Current);
 public sealed record HistoricalBomLink(ProjectBomHeaderKind Kind, PdmMaterial Material, bool Insert);
@@ -22,7 +34,7 @@ public interface IHistoricalBomStore
     Task SaveHistoricalBomAsync(Guid company, HistoricalBomChange[] batch, IMaterialRepository materials, CancellationToken ct);
 }
 
-public sealed class HistoricalBomService(IPdmRepository repository, IMaterialRepository materials, IU9OpenApiClient client,
+public sealed partial class HistoricalBomService(IPdmRepository repository, IMaterialRepository materials, IU9OpenApiClient client,
     IU9SecretProtector protector, TimeProvider clock)
 {
     public const int BatchSize = 60;
@@ -30,19 +42,52 @@ public sealed class HistoricalBomService(IPdmRepository repository, IMaterialRep
     public static bool ValidKey(string value) => value.Length is > 0 and <= 100 &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
-    private async Task<Project[]> AllowedAsync(Guid company, string actor, UserRole role, Guid[]? selected, CancellationToken ct)
+    internal async Task<Project[]> AllowedAsync(Guid company, string actor, UserRole role, Guid[]? selected, CancellationToken ct)
     {
-        if (company == Guid.Empty || TenantContext.CompanyId != company)
+        var tenant = TenantContext.Current;
+        if (company == Guid.Empty || tenant?.CompanyId != company || !string.Equals(tenant.Username, actor, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("当前公司已切换，请重新核对历史项目。");
-        foreach (var permission in new[] { PermissionCodes.HistoricalBomSync, PermissionCodes.MaterialView, PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.BomEdit })
-            if (!await repository.HasUserPermissionAsync(actor, role, permission, ct))
+        // 每次（含 U9C 返回后提交前）只读取一次最新授权，不复用跨越网络等待的请求快照。
+        TenantContext.Set(tenant with { Authorization = null, ReadResourceAuthorization = null, ResourceAuthorizationComputedForRead = false });
+        try
+        {
+            var user = await repository.FindUserAsync(actor, ct);
+            if (user is not { IsActive: true } || user.RequiresPasswordChangeAtSignIn)
+                throw new UnauthorizedAccessException("账号已失效或需重新登录，请核对账号状态。");
+            var settings = await repository.GetAuthorizationSettingsAsync(ct);
+            var permissions = AuthorizationPolicy.PotentialPermissions(settings, user, company);
+            if (!new[] { PermissionCodes.HistoricalBomSync, PermissionCodes.MaterialView, PermissionCodes.ProjectView,
+                    PermissionCodes.ProjectContentView, PermissionCodes.BomEdit }.All(p => FunctionPermissionCatalog.Contains(permissions, p)))
                 throw new UnauthorizedAccessException("当前账号没有同步历史项目 BOM 料号的权限。");
+            if (user.CompanyId != company && !AuthorizationPolicy.GlobalAllows(settings, user, user.CompanyId, AuthorizationActions.PlatformManage))
+            {
+                var scope = await repository.GetUserCompanyScopeAsync(actor, ct);
+                if (scope?.PrimaryCompanyId != company && (scope?.CrossCompanyView != true || !scope.AccessibleCompanyIds.Contains(company)))
+                    throw new UnauthorizedAccessException("当前账号无权访问所选公司。");
+            }
+            TenantContext.Set(TenantContext.Current! with { Authorization = settings, Permissions = permissions });
+            return await AllowedProjectsAsync(company, actor, selected, ct);
+        }
+        finally { TenantContext.Set(tenant); }
+    }
+
+    private async Task<Project[]> AllowedProjectsAsync(Guid company, string actor, Guid[]? selected, CancellationToken ct)
+    {
+        // 与授权器批量取联系人保持同样的查询规模，跨批次只计算一次项目授权。
+        async Task<IReadOnlyList<Project>> LoadAsync(Guid[] keys)
+        {
+            const int pageSize = 500;
+            if (keys.Length <= pageSize) return await repository.FindProjectsAsync(keys, ct);
+            var all = new List<Project>(keys.Length);
+            foreach (var part in keys.Chunk(pageSize)) all.AddRange(await repository.FindProjectsAsync(part, ct));
+            return all;
+        }
         var ids = selected ?? await Store.HistoricalProjectIdsAsync(company, ct);
-        var projects = await repository.FindProjectsAsync(ids, ct);
+        var projects = await LoadAsync(ids);
         var missingRoots = projects.Where(p => p.ParentProjectId.HasValue).Select(p => p.RootProjectId ?? p.ParentProjectId!.Value)
             .Except(projects.Select(p => p.Id)).ToArray();
         var resources = missingRoots.Length == 0 ? projects :
-            projects.Concat(await repository.FindProjectsAsync(missingRoots, ct)).ToArray();
+            projects.Concat(await LoadAsync(missingRoots)).ToArray();
         var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, ids, resources, actor, ct);
         var allowed = projects.Where(p => p.IsActive && p.OrganizationId == company && grants.TryGetValue(p.Id, out var g)
             && g.Allows(PermissionCodes.ProjectView) && g.Allows(PermissionCodes.ProjectContentView) && g.Allows(PermissionCodes.BomEdit)).ToArray();
@@ -55,8 +100,20 @@ public sealed class HistoricalBomService(IPdmRepository repository, IMaterialRep
     {
         var allowed = await AllowedAsync(company, actor, role, null, ct);
         if (projectId.HasValue && !allowed.Any(p => p.Id == projectId)) return [];
-        return allowed.Where(p => projectId is null || p.Id == projectId || p.RootProjectId == projectId)
-            .OrderBy(p => p.Code, StringComparer.OrdinalIgnoreCase).Select(p => new HistoricalBomTarget(p.Id, p.Code)).ToArray();
+        var parents = allowed.Where(p => p.ParentProjectId.HasValue).Select(p => p.ParentProjectId!.Value).ToHashSet();
+        var roots = allowed.Where(p => !p.ParentProjectId.HasValue).ToDictionary(p => p.Id);
+        return allowed.Where(p => projectId is null || p.Id == projectId || p.RootProjectId == projectId || p.ParentProjectId == projectId)
+            .OrderBy(p => p.Code, StringComparer.OrdinalIgnoreCase).Select(p =>
+            {
+                var root = roots.GetValueOrDefault(p.RootProjectId ?? p.ParentProjectId ?? p.Id);
+                return new HistoricalBomTarget(p.Id, p.Code)
+                {
+                    Name = p.Name, Division = p.ExecutionUnitName ?? root?.ExecutionUnitName ?? "",
+                    ParentProjectId = p.ParentProjectId, HasChildren = parents.Contains(p.Id),
+                    Date = p.CreatedAt is { } created ? DateOnly.FromDateTime(created.ToOffset(TimeSpan.FromHours(8)).DateTime) : null,
+                    OrderDate = p.SignedDate ?? root?.SignedDate
+                };
+            }).ToArray();
     }
 
     public async Task<HistoricalBomRow[]> RunAsync(HistoricalBomRequest request, bool confirm, string actor, UserRole role, CancellationToken ct)
@@ -100,49 +157,23 @@ public sealed class HistoricalBomService(IPdmRepository repository, IMaterialRep
             var state = states[selection.ProjectId];
             var project = projects[selection.ProjectId];
             var candidates = byProject[state.Code].OrderBy(i => i.U9ItemCode).ToArray();
-            var proposed = new Dictionary<string,string>();
+            var match = MatchSource(state, candidates, edges, selection.Choices);
             var current = state.Current.ToDictionary(x => x.Key.ToString(), x => x.Value);
+            var missingKinds = state.Parent || match.Conflict is not null || match.MissingMaster ? []
+                : CollectionKinds.Except(match.Mapped.Keys).Select(x => x.ToString()).ToArray();
             HistoricalBomRow Result(string status, string message, int count = 0, string? stamp = null) =>
-                new(project.Id, state.Code, project.Name, status, message, proposed, current, count, stamp);
+                new(project.Id, state.Code, project.Name, status, message, match.Codes, current, count, stamp)
+                { Candidates = match.Candidates, MissingKinds = missingKinds };
             HistoricalBomRow Match()
             {
-                if (!ValidKey(state.Code)) return Result("conflict", "项目号格式需人工核对");
-                var masters = candidates.Where(i => i.U9CategoryCode is "0301" or "0302").ToArray();
-                proposed["Master"] = string.Join("、", masters.Select(i => i.U9ItemCode));
-                if (masters.Length == 0) return Result(state.Blocked || current.Count > 0 ? "conflict" : "missing", "未找到规格等于项目号的 U9C 主料号");
-                if (masters.Length != 1 || masters[0].U9CategoryCode != state.Category) return Result("conflict", "主料号不唯一或分类与项目不符");
-                var master = masters[0];
-                var contents = edges[master.U9ItemCode!].ToArray();
-                if (contents.Any(e => string.IsNullOrWhiteSpace(e.Component) || string.IsNullOrWhiteSpace(e.BomId)))
-                    return Result("conflict", "主 BOM 关系不完整，请核对 U9C");
-                if (contents.Length == 0 || contents.Any(e => !e.Approved) || contents.DistinctBy(e => e.BomId).Count() != 1)
-                    return Result("conflict", "缺少唯一、已核准且有有效子件的 A1 主 BOM");
-                var mapped = new Dictionary<ProjectBomHeaderKind,U9ItemReference> { [ProjectBomHeaderKind.Master] = master };
-                if (!state.Parent)
-                {
-                    var children = candidates.Where(i => i.U9CategoryCode == "0201").ToArray();
-                    foreach (var group in children.GroupBy(i => Classify(i.U9ItemName)))
-                    {
-                        if (group.Key is not { } kind) return Result("conflict", $"请核对合集 {group.First().U9ItemCode} 的用途或追加关系");
-                        proposed[kind.ToString()] = string.Join("、", group.Select(i => i.U9ItemCode));
-                        if (group.Count() != 1) return Result("conflict", "同一 BOM 类型存在多个料号");
-                        mapped.Add(kind, group.Single());
-                    }
-                    var attached = contents.Select(e => e.Component).ToHashSet();
-                    if (children.Any(i => !attached.Contains(i.U9ItemCode!)) ||
-                        attached.Any(c => c.StartsWith("0201", StringComparison.Ordinal) && !children.Any(i => i.U9ItemCode == c)))
-                        return Result("conflict", "主 BOM 的合集与项目号匹配结果不一致");
-                }
-                if (state.Blocked) return Result("conflict", "已有发布、料号申请、版本或 U9C 同步记录，请先核对");
-                if (current.Any(kv => proposed.GetValueOrDefault(kv.Key) != kv.Value)) return Result("conflict", "现有绑定不同，不覆盖");
+                if (match.Conflict is { } conflict) return Result("conflict", conflict);
+                if (match.MissingMaster) return Result(state.Blocked ? "conflict" : "missing", "未找到规格等于项目号的 U9C 主料号");
                 var links = new List<HistoricalBomLink>();
-                foreach (var (kind, item) in mapped)
+                foreach (var (kind, item) in match.Mapped)
                 {
                     var code = item.U9ItemCode!;
-                    if (U9MaterialContract.EffectiveState(item) != true || string.IsNullOrWhiteSpace(item.U9ItemName)
-                        || string.IsNullOrWhiteSpace(item.U9UnitCode) || string.IsNullOrWhiteSpace(item.U9ItemId)
-                        || !categories.TryGetValue(item.U9CategoryCode!, out var category))
-                        return Result("conflict", $"{code} 已停用、分类不可用或资料不完整");
+                    if (!categories.TryGetValue(item.U9CategoryCode!, out var category))
+                        return Result("conflict", $"{code} 对应的本地分类不可用");
                     var found = local.TryGetValue(code, out var material);
                     if (material is not null && (material.IsArchived || material.U9IsEffective == false || !material.U9SyncConfirmed
                         || material.Kind != MaterialKind.Product || material.ApprovalStatus != MaterialApprovalStatus.Approved
@@ -155,19 +186,22 @@ public sealed class HistoricalBomService(IPdmRepository repository, IMaterialRep
                         links.Add(new(kind, material ?? U9MaterialFullSyncService.FromU9(item, category, actor, now), !found));
                 }
                 if (links.Count == 0) return Result("same", "已关联，无需重复同步");
+                if (state.Blocked) return Result("conflict", "已有发布、料号申请、版本或 U9C 同步记录，请先核对");
                 var stamp = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     company, actor, config.EnterpriseCode, config.OrganizationCode, config.BaseUrl, state, candidates,
-                    edges = contents.OrderBy(e => e.Component), versions = links.Select(l => l.Insert ? null : new { l.Material.Id, l.Material.RowVersion })
+                    selected = match.Codes.OrderBy(pair => pair.Key), edges = match.Contents.OrderBy(e => e.Component), versions = links.Select(l => l.Insert ? null : new { l.Material.Id, l.Material.RowVersion })
                 })));
                 if (confirm)
                 {
                     if (selection.Stamp != stamp) throw new PdmConflictException($"{state.Code} 的本地资料或 U9C 数据已变化，请重新核对。");
                     var detail = string.Join("、", links.Select(l => $"{l.Kind}={l.Material.MaterialCode}"));
                     batch.Add(new(state, links, new(Guid.NewGuid(), now, actor, "bom.header.history.sync", nameof(Project),
-                        project.Id.ToString(), $"{state.Code} 关联 U9C 组织 {config.OrganizationCode} 已核准主 BOM {contents[0].BomId}，{detail}")));
+                        project.Id.ToString(), $"{state.Code} 关联 U9C 组织 {config.OrganizationCode} 已核准主 BOM {match.Contents[0].BomId}，{detail}")));
                     return Result("done", $"已关联 {links.Count} 个料号", links.Count);
                 }
+                if (missingKinds.Length > 0)
+                    return Result("partial", $"仅匹配 {match.Mapped.Count} 个料号，可补齐 {links.Count} 个，缺失项保留空白", links.Count, stamp);
                 return Result("ready", state.Parent ? "有子项目，仅关联主料号" : $"补齐 {links.Count} 个料号，缺失项保留空白", links.Count, stamp);
             }
             rows.Add(Match());
@@ -187,7 +221,7 @@ public sealed class HistoricalBomService(IPdmRepository repository, IMaterialRep
         return rows.ToArray();
     }
 
-    private static bool SameSource(U9MaterialIntegrationConfiguration a, U9MaterialIntegrationConfiguration b) =>
+    internal static bool SameSource(U9MaterialIntegrationConfiguration a, U9MaterialIntegrationConfiguration b) =>
         a.BaseUrl == b.BaseUrl && a.EnterpriseCode == b.EnterpriseCode && a.OrganizationCode == b.OrganizationCode
         && a.ClientId == b.ClientId && a.UserCode == b.UserCode && a.ClientSecretCiphertext == b.ClientSecretCiphertext;
 

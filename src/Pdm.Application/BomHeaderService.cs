@@ -40,7 +40,8 @@ public sealed partial class BomHeaderService(
     MaterialService materialService,
     MaterialSyncBatchService syncBatches,
     TimeProvider timeProvider,
-    WorkflowNotificationService? workflowNotifications = null)
+    WorkflowNotificationService? workflowNotifications = null,
+    HistoricalBomProtectionService? historyProtection = null)
 {
     private const string ChildBomCategoryCode = "0201";
     private static readonly ProjectBomHeaderKind[] AllKinds =
@@ -110,6 +111,8 @@ public sealed partial class BomHeaderService(
             throw new UnauthorizedAccessException("当前用户没有项目查看权限。");
         var material = await materials.FindMaterialAsync(materialId, cancellationToken) ?? throw new PdmNotFoundException("料品主档不存在。");
         ValidateMaterial(project, kind, material);
+        if (historyProtection is not null)
+            await historyProtection.RequireOrdinaryBindingAsync(project.Id, cancellationToken);
 
         var saved = await repository.SaveProjectBomHeaderBindingAsync(projectId, kind, materialId, expectedRowVersion, actor, cancellationToken);
         await repository.AppendAuditAsync(new AuditEntry(
@@ -147,6 +150,8 @@ public sealed partial class BomHeaderService(
         var existingCount = 0;
         var applicationsToApprove = new List<MaterialCodeApplication>();
         var rootHasChildren = projects.Any(project => project.ParentProjectId == rootProjectId);
+        if (historyProtection is not null)
+            await historyProtection.CheckGenerationAsync(projects, AllKinds, cancellationToken);
         foreach (var project in projects)
         {
             var existingBindings = (await repository.ListProjectBomHeaderBindingsAsync(project.Id, cancellationToken))
@@ -224,6 +229,9 @@ public sealed partial class BomHeaderService(
         await gate.WaitAsync(cancellationToken);
         try
         {
+            if (historyProtection is not null)
+                await historyProtection.CheckGenerationAsync(hierarchy, [ProjectBomHeaderKind.Master, approvedKind],
+                    cancellationToken, projectId);
             var generatedCount = 0;
             var existingCount = 0;
             var expectedCount = 0;
@@ -442,6 +450,8 @@ public sealed partial class BomHeaderService(
                 throw new PdmConflictException("料号申请或绑定已经变化，请刷新后重试。");
             var header = (await ListAsync(projectId, actor, role, cancellationToken)).Single(item => item.Kind == kind);
             if (!header.CanRetryAutomatic) throw new PdmRuleException("当前申请不需要重试或正在同步，请刷新后核对。");
+            if (historyProtection is not null)
+                await historyProtection.CheckGenerationAsync([project], [kind], cancellationToken);
             await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
                 "bom.header.application.retry", nameof(MaterialCodeApplication), application.Id.ToString(),
                 "确认重试原BOM料号申请；复用原草稿和同步任务，不重新生成申请。"), cancellationToken);
@@ -771,7 +781,7 @@ public sealed partial class BomHeaderService(
         _ => throw new PdmRuleException("当前发布范围没有独立BOM料号。")
     };
 
-    private static string KindLabel(ProjectBomHeaderKind kind) => kind switch
+    internal static string KindLabel(ProjectBomHeaderKind kind) => kind switch
     {
         ProjectBomHeaderKind.Master => "项目主BOM",
         ProjectBomHeaderKind.Standard => "标准件BOM",

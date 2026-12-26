@@ -155,11 +155,19 @@ public static class FunctionPermissionCatalog
             Routes = [Route("PUT", "/material-relations/templates/{templateId}/active")]
         });
         result.Add(new(PermissionCodes.HistoricalBomSync, "同步历史项目 BOM 料号", "料品管理",
-            "在当前公司核对 U9C 原有料号，仅补齐有表头维护权限的历史项目。不修改 U9C、BOM 明细和发布记录。", Sensitive: true)
+            "在当前公司和有表头维护权限的项目内批量核对、关联 U9C 既有料号，管理本人批次，逐类确认无旧号后允许后续取号。关联不修改 U9C、BOM 明细和发布记录。", Sensitive: true)
         {
             Scope = "company", Action = "edit", Dependencies = [PermissionCodes.MaterialView, PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.BomEdit],
             Routes = [Route("POST", "/materials/bom-headers/history/targets"), Route("POST", "/materials/bom-headers/history/preview"),
-                Route("POST", "/materials/bom-headers/history/confirm")]
+                Route("POST", "/materials/bom-headers/history/confirm"),
+                Route("POST", "/materials/bom-headers/history/jobs"),
+                Route("POST", "/materials/bom-headers/history/jobs/latest"),
+                Route("POST", "/materials/bom-headers/history/jobs/{id}"),
+                Route("POST", "/materials/bom-headers/history/jobs/{id}/pause"),
+                Route("POST", "/materials/bom-headers/history/jobs/{id}/resume"),
+                Route("POST", "/materials/bom-headers/history/jobs/{id}/retry"),
+                Route("POST", "/materials/bom-headers/history/protection/preview"),
+                Route("POST", "/materials/bom-headers/history/protection/confirm")]
         });
         result.Add(new(PermissionCodes.MaterialValidationManage, "维护料品验证关联", "料品管理", "维护当前公司的料品与验证检查项关联。", Sensitive: true)
         {

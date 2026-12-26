@@ -950,23 +950,85 @@ export function listPendingMasterMaterials(token: string): Promise<PdmMaterial[]
   return requestJson<PdmMaterial[]>('/api/materials/pending-approval', {}, token)
 }
 
-export interface HistoryBomTarget { projectId: string; projectCode: string }
-export interface HistoryBomRow extends HistoryBomTarget {
+export type HistoryBomKind = BomHeaderKind
+export type HistoryBomSelection = {
+  projectId: string
+  stamp?: string | null
+  choices?: Partial<Record<HistoryBomKind, string>>
+}
+export interface HistoryBomTarget {
+  projectId: string
+  projectCode: string
   name: string
-  state: 'ready' | 'same' | 'conflict' | 'missing' | 'done'
+  division: string
+  date: string | null
+  orderDate: string | null
+  parentProjectId: string | null
+  hasChildren: boolean
+}
+export interface HistoryBomRow {
+  projectId: string
+  projectCode: string
+  name: string
+  state: 'ready' | 'partial' | 'same' | 'conflict' | 'missing' | 'done' | 'failed'
   message: string
   codes: Record<string, string>
   current: Record<string, string>
+  candidates?: Partial<Record<HistoryBomKind, string[]>>
+  missingKinds?: HistoryBomKind[]
   count: number
-  stamp?: string
+  stamp?: string | null
+}
+export type HistoryBomScope = { companyId: string; projectId?: string | null }
+export interface HistoryBomJob extends HistoryBomScope {
+  id: string
+  action: 'preview' | 'confirm'
+  batchSize: number
+  status: 'queued' | 'running' | 'pausing' | 'paused' | 'completed' | 'failed'
+  total: number
+  processed: number
+  succeeded: number
+  failed: number
+  version: number
+  message: string
+  updatedAt: string
+  incremental?: boolean
+  projectIds: string[] | null
+  rows: HistoryBomRow[] | null
+}
+export interface HistoryBomProtection {
+  kind: HistoryBomKind
+  state: 'missing' | 'conflict' | 'linked' | 'existing' | 'confirmed'
+  currentCode: string | null
+  sourceCode: string | null
+  message: string
+  stamp: string | null
+}
+function historyBomRequest<T>(operation: string, body: unknown, token: string, signal?: AbortSignal) {
+  return requestJson<T>('/api/materials/bom-headers/history/' + operation,
+    { method: 'POST', body: JSON.stringify(body), signal }, token)
 }
 export function historyBomTargets(companyId: string, projectId: string | undefined, token: string, signal: AbortSignal) {
-  return requestJson<{ batchSize: number; projects: HistoryBomTarget[] }>('/api/materials/bom-headers/history/targets',
-    { method: 'POST', body: JSON.stringify({ companyId, projectId }), signal }, token)
+  return historyBomRequest<{ batchSize: number; projects: HistoryBomTarget[] }>('targets', { companyId, projectId }, token, signal)
 }
-export function historyBomBatch(companyId: string, action: 'preview' | 'confirm', projects: (HistoryBomTarget & { stamp?: string })[], token: string, signal?: AbortSignal) {
-  return requestJson<HistoryBomRow[]>('/api/materials/bom-headers/history/' + action,
-    { method: 'POST', body: JSON.stringify({ companyId, projects: projects.map(({ projectId, stamp }) => ({ projectId, stamp })) }), signal }, token)
+export function previewHistoryBomChoice(companyId: string, selection: HistoryBomSelection, token: string, signal: AbortSignal) {
+  return historyBomRequest<HistoryBomRow[]>('preview', { companyId, projects: [selection] }, token, signal)
+}
+export function startHistoryBomJob(scope: HistoryBomScope, action: HistoryBomJob['action'], batchSize: number,
+  projects: HistoryBomSelection[], token: string, signal: AbortSignal) {
+  return historyBomRequest<{ job: HistoryBomJob }>('jobs', { ...scope, action, batchSize, projects }, token, signal)
+}
+export function readHistoryBomJob(scope: HistoryBomScope, token: string, signal: AbortSignal, id?: string, knownVersion?: number) {
+  return historyBomRequest<{ job: HistoryBomJob | null }>('jobs/' + (id ? encodeURIComponent(id) : 'latest'),
+    knownVersion === undefined ? scope : { ...scope, knownVersion, incremental: true }, token, signal)
+}
+export function controlHistoryBomJob(scope: HistoryBomScope, id: string, action: 'pause' | 'resume' | 'retry', token: string, signal: AbortSignal) {
+  return historyBomRequest<{ job: HistoryBomJob }>('jobs/' + encodeURIComponent(id) + '/' + action, scope, token, signal)
+}
+export function checkHistoryBomProtection(companyId: string, projectId: string, token: string, signal: AbortSignal,
+  confirmation?: { kind: HistoryBomKind; stamp: string }) {
+  return historyBomRequest<HistoryBomProtection[]>(confirmation ? 'protection/confirm' : 'protection/preview',
+    { companyId, projectId, ...(confirmation && { ...confirmation, confirmed: true }) }, token, signal)
 }
 
 export function listBomHeaderMaterialDirectory(token: string): Promise<import('./types').BomHeaderMaterialDirectoryItem[]> {

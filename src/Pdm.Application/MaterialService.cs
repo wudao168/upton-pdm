@@ -12,7 +12,8 @@ public sealed class MaterialService(
     IU9SecretProtector secretProtector,
     IU9OpenApiClient u9Client,
     TimeProvider timeProvider,
-    WorkflowNotificationService? workflowNotifications = null, MaterialBrandService? brandCatalog = null)
+    WorkflowNotificationService? workflowNotifications = null, MaterialBrandService? brandCatalog = null,
+    HistoricalBomProtectionService? historyProtection = null)
 {
     private const string PendingApplicationCodePrefix = "PDM-PENDING-";
     private const long DefaultMaterialCodeStartSequence = 1_000_000;
@@ -1553,6 +1554,7 @@ public sealed class MaterialService(
         if (material.IsArchived) throw new PdmRuleException("已归档料品不能批准。");
         if (material.ApprovalStatus != MaterialApprovalStatus.Draft) throw new PdmRuleException("物料主档已经批准。");
         var category = await RequireCreatableCategoryAsync(material.CategoryCode, material.Kind, cancellationToken);
+        if (historyProtection is not null) await historyProtection.CheckMaterialAsync(material, cancellationToken);
         var materialForApproval = material;
         if (reserveCodeAtApproval)
         {
@@ -2177,6 +2179,7 @@ public sealed class MaterialService(
         var category = await RequireCreatableCategoryAsync(material.CategoryCode, material.Kind, cancellationToken);
         var configuration = await RequireU9ConfigurationAsync(cancellationToken);
         var startSequence = await materials.GetMaterialCodeStartSequenceAsync(cancellationToken);
+        if (historyProtection is not null) await historyProtection.CheckMaterialAsync(material, cancellationToken, configuration);
         var replacementCode = await materials.ReserveNextMaterialCodeAsync(
             category, Math.Max(category.CurrentSequence, startSequence - 1), cancellationToken);
         var replacementMaterial = material with
