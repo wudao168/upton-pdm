@@ -16,12 +16,13 @@ public sealed partial class PdmWorkflowService
             try { candidates = await ReadElectricalDrawingSourceAsync(grant.Resource.Project, actor, role, ct); }
             catch (UnauthorizedAccessException) { canReadSource = false; }
         }
-        var packages = (await repository.ListReleasePackagesAsync(projectId, ct))
-            .Where(package => package.Scope == ReleaseScope.ElectricalDrawing)
-            .Select(package => new ElectricalDrawingReleaseSummary(package.Id, package.Number, package.State.ToString(),
+        var releases = (await repository.ListReleasePackagesAsync(projectId, ct))
+            .Where(package => package.Scope == ReleaseScope.ElectricalDrawing).ToArray();
+        var progress = await ElectricalReviewProgress.ReadAsync(repository, releases, actor, ct);
+        var packages = releases.Select(package => new ElectricalDrawingReleaseSummary(package.Id, package.Number, package.State.ToString(),
                 package.CreatedAt, package.PublishedAt, package.DrawingDocumentCount, package.ChangeReason,
                 package.ApprovalTasks.FirstOrDefault(task => task.Stage == ApprovalStage.HardwareEngineer)?.Assignee
-                    .Equals(actor, StringComparison.OrdinalIgnoreCase) == true)).ToArray();
+                    .Equals(actor, StringComparison.OrdinalIgnoreCase) == true) { ApprovalProgress = progress[package.Id] }).ToArray();
         return new(canSubmit, canReadSource, candidates, packages);
     }
 
@@ -165,4 +166,51 @@ public sealed record ElectricalDrawingReleasePanel(bool CanSubmit, bool CanReadS
     IReadOnlyList<ElectricalDrawingReleaseFile> Candidates, IReadOnlyList<ElectricalDrawingReleaseSummary> Packages);
 
 public sealed record ElectricalDrawingReleaseSummary(Guid Id, string Number, string State, DateTimeOffset CreatedAt,
-    DateTimeOffset? PublishedAt, int DrawingDocumentCount, string? ChangeReason, bool IsPublisher);
+    DateTimeOffset? PublishedAt, int DrawingDocumentCount, string? ChangeReason, bool IsPublisher)
+{
+    public IReadOnlyList<ElectricalReviewProgress> ApprovalProgress { get; init; } = [];
+}
+
+// 电气图纸的受限视图只返回展示所需的阶段和姓名，不携带其他节点的账号、任务标识或意见。
+public sealed record ElectricalReviewProgress(string Stage, string Status, string[] Names, bool SignedByMe,
+    bool MyTurn, bool RequireAll, int SignedCount, int MemberCount)
+{
+    public static async Task<Dictionary<Guid, ElectricalReviewProgress[]>> ReadAsync(IPdmRepository repository,
+        IReadOnlyList<ReleasePackage> releases, string actor, CancellationToken ct)
+    {
+        static IEnumerable<string> Members(ApprovalTask step) =>
+            step.Participants?.Members is { Count: > 0 } members ? members : [step.Assignee];
+        var accounts = releases.SelectMany(r => r.ApprovalTasks).SelectMany(t => Members(t).Append(t.DecisionBy ?? ""))
+            .Where(a => !string.IsNullOrWhiteSpace(a)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var names = accounts.Length == 0 ? null : await repository.ApprovalDisplayNamesAsync(accounts, ct);
+        string Display(string account) => names?.GetValueOrDefault(account) is { } name && !string.IsNullOrWhiteSpace(name)
+            && !name.Trim().Equals(account, StringComparison.OrdinalIgnoreCase) ? name.Trim() : "姓名待补充";
+        return releases.ToDictionary(r => r.Id, release =>
+        {
+            var tasks = release.ApprovalTasks.OrderBy(t => t.StepOrder).ToArray();
+            var active = release.State is ReleasePackageState.Approval or ReleasePackageState.ProcessReview
+                ? tasks.FirstOrDefault(t => t.Decision == null) : null;
+            return tasks.Select(step =>
+            {
+                var group = step.Participants;
+                var members = Members(step).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var status = step.Decision switch
+                {
+                    ApprovalDecision.Approved => "approved",
+                    ApprovalDecision.Rejected => "rejected",
+                    _ when step == active => "current",
+                    _ when release.State == ReleasePackageState.Rejected => "skipped",
+                    _ => "waiting"
+                };
+                var reviewers = !string.IsNullOrWhiteSpace(step.DecisionBy) ? [step.DecisionBy]
+                    : members.Where(m => step != active || group == null || group.CanSign(m)).ToArray();
+                var signed = step.Decision == ApprovalDecision.Approved && string.Equals(step.DecisionBy, actor, StringComparison.OrdinalIgnoreCase)
+                    || (status is "current" or "approved" && group?.Signatures.Any(s => s.Actor.Equals(actor, StringComparison.OrdinalIgnoreCase)) == true);
+                return new ElectricalReviewProgress(step.StepName?.Trim() is { Length: > 0 } stage ? stage : "审批节点（名称待补充）",
+                    status, reviewers.Select(Display).ToArray(), signed,
+                    step == active && reviewers.Contains(actor, StringComparer.OrdinalIgnoreCase),
+                    group?.RequireAll == true, group?.Signatures.Count ?? 0, members.Length);
+            }).ToArray();
+        });
+    }
+}

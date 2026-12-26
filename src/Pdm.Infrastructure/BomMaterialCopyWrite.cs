@@ -29,7 +29,7 @@ internal static class BomMaterialCopyWrite
             var key = (row.SourceDocumentId, row.SourceConfiguration);
             if (!active.TryGetValue(key, out var variants)) active[key] = variants = [];
             if (variants.Concat(byModel[key]).Any(other => MaterialService.SameManufacturingProcess(row, other)))
-                throw new PdmConflictException("该零件已有相同材质、表面处理和热处理的物料，请核对后重试。");
+                throw new PdmConflictException(MaterialService.DuplicateProcessMessage);
             variants.Add(row);
         }
         if (copies.Count > 0) throw new PdmConflictException("非标件BOM有新增或遗漏的副本，请刷新后重试。删除副本请移入回收站。");
@@ -68,11 +68,11 @@ internal static class BomMaterialCopyWrite
             || source.IsManualUnmatched || source.IsReleaseExcluded || !SameContent(source, original))
             throw new PdmConflictException("原非标件已变化，请刷新BOM后重新复制。");
         if (MaterialService.SameManufacturingProcess(source, copy))
-            throw new PdmRuleException("请至少修改材质、表面处理或热处理中的一项。");
+            throw new PdmRuleException(MaterialService.DuplicateProcessMessage);
         if (rows.Any(row => row.ProjectId == copy.ProjectId && row.CopiedFromBomItemId.HasValue
             && row.SourceDocumentId == copy.SourceDocumentId && row.SourceConfiguration == copy.SourceConfiguration
             && !BomMaterialCodeApplicationRules.IsRemoved(row) && MaterialService.SameManufacturingProcess(row, copy)))
-            throw new PdmConflictException("该零件已有相同材质、表面处理和热处理的副本，请核对已有物料。");
+            throw new PdmConflictException(MaterialService.DuplicateProcessMessage);
         return null;
     }
 

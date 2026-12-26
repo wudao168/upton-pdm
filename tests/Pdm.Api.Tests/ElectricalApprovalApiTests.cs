@@ -133,6 +133,11 @@ public sealed class ElectricalApprovalApiTests
         }
         Assert.Equal(HttpStatusCode.Forbidden,(await z.GetAsync(terminal)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,(await a.PostAsJsonAsync(url+"/decision",new{comment="未选择意见"})).StatusCode);
+        if (selectedLineExists)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await b.PostAsJsonAsync(url+"/decision",approve)).StatusCode);
+            await ReleaseReviewTestClient.ViewAsync(b,review.Id);
+        }
         var signed=await b.PostAsJsonAsync(url+"/decision",approve);
         if (!selectedLineExists)
         {

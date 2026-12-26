@@ -575,6 +575,20 @@ internal sealed partial class DrawingDimensioner
             }
             var overall=DrawingAnnotationRules.SameLinearExtent(s.Start,s.End,h?body.Left:body.Bottom,
                 h?body.Right:body.Top,WitnessTolerance);
+            // 在排版及图纸自检中按实绘位置复核，保持孔列整体，只尝试移动无独立控制的总长。
+            if(overall && !g.LinkedLocations && g.Circles.Count>=2)
+            {
+                var rows=rails.Where(r=>r!=s && r.Horizontal==h && r.Length<s.Length &&
+                    (audit?.Attached(r.Annotation)??r.Annotation.GetAttachedEntities3() as object[]) is {Length:2} refs &&
+                    g.Circles.Count(c=>refs.Contains(c.Entity) && g.InternalCircle(c))==2)
+                    .Select(r=>r.Side(body)).Distinct().ToArray();
+                if(rows.Length==1)
+                {
+                    if(s.Side(body)==rows[0] && Change(s,!rows[0]) && inspect)
+                        findings.Add(label+"LA08 请核对总长和孔列定位的分侧净空，保留原定位基准。");
+                    continue;
+                }
+            }
             if(!overall && ((audit?.Attached(s.Annotation)??s.Annotation.GetAttachedEntities3() as object[]) is not {Length:2} pair ||
                 pair.Any(e=>e is not (IVertex or IEdge) || e is IEdge straight && straight.GetCurve() is ICurve c && !c.IsLine()))) continue;
             // 仅用跨度两端实际可见的轮廓计算界线长度，不把图框或视图包围盒当作特征。

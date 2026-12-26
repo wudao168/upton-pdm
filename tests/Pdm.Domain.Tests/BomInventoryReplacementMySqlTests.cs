@@ -215,6 +215,38 @@ public sealed class BomInventoryReplacementMySqlTests(ITestOutputHelper output)
         Assert.Equal(3, history.Count);
         Assert.Equal(drawing, Assert.Single(history, item => item.ReleasePackageId == package.Id).DeliveryId);
         await CheckReviewReconciliationAsync(repository, db, projectId, drawing);
+        await CheckDraftCleanupAsync(repository, supplement);
+    }
+
+    private async Task CheckDraftCleanupAsync(MySqlPdmRepository repository, ReleasePackage source)
+    {
+        var rows = await repository.GetBomAsync(source.ProjectId, BomKind.NonStandard, default);
+        var draft = await repository.SaveBomDraftAsync(source.ProjectId, BomKind.NonStandard,
+            source.NonStandardBomSnapshot, "qa", default);
+        var version = await repository.UpdateBomVersionReleaseInfoAsync(draft.Id, draft.BaseVersionId,
+            "ECN-QA", "设计问题 / 设计变更", "SN", null, ["material"], default);
+        var package = source with
+        {
+            Id = Guid.NewGuid(), Number = "RP-DELETE", State = ReleasePackageState.Draft, PublishedAt = null,
+            PublishedPath = null, NonStandardBomVersionId = version.Id, ChangeNumber = version.ChangeNumber!,
+            ChangeReason = version.ChangeReason!
+        };
+        await repository.CreateReleasePackageAsync(package, default);
+        var restore = new ReleaseDraftRestore(version, rows, rows.ToArray(), "qa");
+        await Assert.ThrowsAsync<PdmConflictException>(() => repository.DeleteDraftReleasePackageAsync(
+            package.Id, default, [restore with { Source = rows.Skip(1).ToArray() }]));
+        Assert.NotNull(await repository.FindReleasePackageAsync(package.Id, default));
+        var watch = Stopwatch.StartNew();
+        await repository.DeleteDraftReleasePackageAsync(package.Id, default, [restore]);
+        watch.Stop();
+        Assert.Null(await repository.FindReleasePackageAsync(package.Id, default));
+        var result = (await repository.FindBomVersionAsync(source.ProjectId, version.Id, default))!;
+        Assert.Null(result.ChangeNumber);
+        Assert.Null(result.ChangeReason);
+        Assert.Null(result.EffectiveSerialFrom);
+        Assert.Empty(result.ValidationRequiredFields);
+        Assert.Equal(rows.Select(row => row.Id), result.Items.Select(row => row.Id));
+        output.WriteLine($"恢复工作版 {rows.Count} 行，清理事务 {watch.ElapsedMilliseconds} 毫秒。");
     }
 
     private async Task CheckReviewReconciliationAsync(MySqlPdmRepository repository, MySqlConnection db, Guid projectId, Guid drawing)

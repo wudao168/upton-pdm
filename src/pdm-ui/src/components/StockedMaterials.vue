@@ -17,10 +17,11 @@ import MaterialImagePreview from './MaterialImagePreview.vue'
 import StandardCategoryFilter from './StandardCategoryFilter.vue'
 import { standardCategoryRevision } from '../standardLibraryCategories'
 
-const props = defineProps<{ token: string; active?: boolean; canManage: boolean; includeInactiveCategories?: boolean }>()
+const props = defineProps<{ token: string; active?: boolean; canManage: boolean; includeInactiveCategories?: boolean; shortageRequest?: number }>()
 type TreeNode = StandardLibraryCategory & { children: TreeNode[]; disabled: boolean }
 type SelectionTable = { clearSelection: () => void; toggleRowSelection: (row: PdmMaterial, selected: boolean) => void }
 const cycleDialog = ref<InstanceType<typeof StockCycleDialog>>()
+const lowOnly = ref(false)
 const cycleFilter = ref('')
 const categories = ref<StandardLibraryCategory[]>([]), result = ref<StockedMaterialPage | null>(null)
 const loading = ref(false), refreshing = ref(false), error = ref(''), query = ref(''), brand = ref('')
@@ -61,7 +62,7 @@ async function load(refreshCategories = true) {
   const token = props.token
   const category = categoryId.value
   const revision = standardCategoryRevision.value
-  const filters = { query: query.value, brand: brand.value, cycle: cycleFilter.value || undefined, page: page.value, pageSize: pageSize.value }
+  const filters = { lowOnly: lowOnly.value || undefined, query: query.value, brand: brand.value, cycle: cycleFilter.value || undefined, page: page.value, pageSize: pageSize.value }
   try {
     const catalog = refreshCategories || loadedCategoryRevision !== revision
       ? listStandardLibraryCategories(token, props.includeInactiveCategories || undefined)
@@ -248,7 +249,13 @@ watch(() => [props.token, props.includeInactiveCategories], () => {
   editorOpen.value = false; editing.value = null; releaseCovers()
 })
 watch(() => props.canManage, () => cycleDialog.value?.reset())
-watch(() => [props.token, props.includeInactiveCategories, props.active], () => { if (props.active !== false) void load() }, { immediate: true })
+watch(() => props.shortageRequest, request => {
+  if (!request) return
+  lowOnly.value = true
+  query.value = brand.value = categoryId.value = cycleFilter.value = ''
+  page.value = 1
+}, { immediate: true })
+watch(() => [props.token, props.includeInactiveCategories, props.active, props.shortageRequest], () => { if (props.active !== false) void load() }, { immediate: true })
 onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
 </script>
 
@@ -258,7 +265,7 @@ onBeforeUnmount(() => { loadVersion++; cancelSearch(); releaseCovers() })
     <main class="stocked-content pdm-panel pdm-project-table-panel">
       <div class="stocked-toolbar"><el-button :loading="loading" :disabled="refreshing" @click="load()">刷新</el-button><el-button type="primary" :disabled="!canManage || refreshing" @click="openAdd">新增常备件</el-button><el-button :disabled="!canManage || selected.length !== 1 || refreshing || maintaining" :loading="maintaining" @click="maintain">维护</el-button><el-button type="danger" plain :disabled="!canManage || !selected.length || refreshing" :loading="removing" @click="remove">移除</el-button>
         <el-button v-if="canManage && result?.cycles" data-pdm-primary type="primary" :disabled="loading || refreshing" title="核算勾选项，未勾选时筛出待复核项并打开当前页" @click="optimize">库存参数优化</el-button>
-        <div class="stocked-filters"><el-select v-model="brand" aria-label="筛选常备件品牌" filterable clearable placeholder="品牌"><el-option v-for="item in brands" :key="item" :value="item" :label="item" /></el-select><SearchField @search="search"><input v-model="query" type="search" maxlength="128" aria-label="搜索常备件" placeholder="名称/料号/型号/品牌" @keydown.enter.prevent="search" /></SearchField><el-button type="primary" :loading="refreshing" :disabled="!result?.canSynchronize || loading" :title="result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限'" @click="refresh(true)">{{ refreshing ? '同步中…' : '立即同步' }}</el-button></div>
+        <div class="stocked-filters"><el-checkbox v-model="lowOnly" @change="search">仅低库存</el-checkbox><el-select v-model="brand" aria-label="筛选常备件品牌" filterable clearable placeholder="品牌"><el-option v-for="item in brands" :key="item" :value="item" :label="item" /></el-select><SearchField @search="search"><input v-model="query" type="search" maxlength="128" aria-label="搜索常备件" placeholder="名称/料号/型号/品牌" @keydown.enter.prevent="search" /></SearchField><el-button type="primary" :loading="refreshing" :disabled="!result?.canSynchronize || loading" :title="result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限'" @click="refresh(true)">{{ refreshing ? '同步中…' : '立即同步' }}</el-button></div>
       </div>
       <p v-if="error || result?.lastError" class="stocked-error" role="alert">{{ error || result?.lastError }}</p>
       <template v-if="result?.cycles">

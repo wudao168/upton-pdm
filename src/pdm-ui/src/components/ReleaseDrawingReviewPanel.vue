@@ -3,6 +3,10 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { decideReleaseDrawing, decideReleaseDrawingNode } from '../api'
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
 import ReleaseReviewBomTable from './ReleaseReviewBomTable.vue'
+import ReleaseReviewProgress from './ReleaseReviewProgress.vue'
+import ReleaseApprovalProgress from './ReleaseApprovalProgress.vue'
+import { canSignNode } from '../approvalParticipants'
+import { useProjectCenterAccess } from '../projectCenterAccess'
 import type { ReleaseDrawingReview, ReleasePackageSummary } from '../types'
 import { frozenBomChanges, frozenNetChange, previousReleaseBaseline, releaseInstanceIds } from '../frozenBomChanges'
 import { releaseEarlyCredits, releaseMaterialKey } from '../releaseEarlyCredits'
@@ -21,6 +25,11 @@ watch(() => [props.release.id, props.release.drawingReview] as const, ([id,value
 watch(() => props.selectedDocumentId, id => { if(props.embedded) selectedId.value=id ?? '' }, { immediate:true })
 watch(selectedId, id=>{if(props.embedded)emit('selectDocument',id)})
 const currentTask = computed(() => props.release.steps.find(s => s.status === 'current' && s.id !== 'production-release'))
+const nextTask = computed(() => props.release.steps.find(s => s.status === 'waiting' && s.id !== 'production-release'))
+const { write } = useProjectCenterAccess()
+const progress = ref<InstanceType<typeof ReleaseReviewProgress>>()
+// 同一审批节点发生退回重存时，冻结版本变化必须重新读取进度，单张确认则保留当前进度。
+const progressKey = computed(() => [review.value?.roundId, ...(review.value?.items ?? []).map(i => i.token)].join('|'))
 const businessNote = ref<string>(), notice = ref('')
 const all = computed(() => (review.value?.items ?? []).map(item => {
   const own = drawingReviewStatus(item, review.value, currentTask.value?.id, props.username)
@@ -44,28 +53,45 @@ const bomRows = computed(() => {
 })
 const linkedBom = computed(() => ['草稿','已退回'].includes(props.release.state) ? [] :
   bomRows.value.filter(({ item }) => releaseInstanceIds(item).some(id => selected.value?.bomItemIds.includes(id))))
-const counts = computed(() => ({ pending: all.value.filter(i => i.required && i.status === 'Pending').length,
+const counts = computed(() => ({ pending: all.value.filter(i => i.status === 'Pending').length,
   confirmed: all.value.filter(i => i.status === 'Confirmed').length, issues: all.value.filter(i => i.hasCurrentIssue).length }))
 const inReview = computed(() => ['审批中','工艺审核','待批准'].includes(props.release.state))
-const canDecide = computed(() => props.editable && inReview.value && !!currentTask.value && !pending.value)
+const showDecision = computed(() => props.editable && inReview.value && !!currentTask.value)
+const canDecide = computed(() => showDecision.value && !pending.value)
 const canUndo = computed(() => selected.value?.status === 'Issue')
 const canReturn = computed(() => canDecide.value && !!selected.value && (canUndo.value || !selected.value.hasIssue))
+const readOnlyReason = computed(() => {
+  const task = currentTask.value
+  if (!task || !inReview.value || props.editable) return ''
+  if (!props.username) return '未取得登录身份，请重新登录后查看。'
+  const actor = props.username
+  if (!canSignNode(task, actor)) {
+    if (nextTask.value && canSignNode(nextTask.value, actor))
+      return '您是下一节点的审核人。当前节点完成后，待办才会转给您。'
+    return ''
+  }
+  if (!write.value) return '当前账号仅有查看权限，无法办理审批，请联系管理员核对项目操作权限。'
+  return '当前账号无法办理发布审批，请联系管理员核对该项目的发布节点审批权限。'
+})
 const cannotApprove = computed(() => {
-  if (!canDecide.value) return '当前没有可处理的审批任务。'
-  if (!all.value.length) return ''
+  if (!canDecide.value) return readOnlyReason.value || '当前没有可处理的审批任务。'
+  const nodeReason = progress.value?.complete ? '' : '请完成本节点全部图纸、明细和审核时间要求。'
+  if (!all.value.length) return nodeReason
   if (!selected.value) return '请先选择图纸。'
   if (selected.value.hasIssue) return selected.value.status === 'Issue'
     ? '请等待设计修改并存档，或撤回本人的退回。' : '这张图纸正在等待设计修改并存档。'
   if (selected.value.status === 'Confirmed')
-    return counts.value.pending || counts.value.issues ? '当前图纸已确认，请继续处理尚未完成的图纸。' : ''
-  return canConfirmPreview.value ? '' : '请在 Windows 客户端使用 eDrawings 加载原图。'
+    return counts.value.pending || counts.value.issues ? '当前图纸已确认，请继续处理尚未完成的图纸。' : nodeReason
+  if (!canConfirmPreview.value) return '请在 Windows 客户端使用 eDrawings 加载原图。'
+  return progress.value?.drawingReady ? '' : '请查看本张图纸的全部图页并达到最低审核时长。'
 })
 watch([() => selected.value?.documentId, () => selected.value?.token], () => { if (!props.emergency) comment.value = '' })
+watch([() => props.release.id, () => currentTask.value?.id, () => selected.value?.token, () => props.username], () => {
+  notice.value = ''
+  error.value = ''
+})
 function receive(value: ReleasePackageSummary) {
-  const before = currentTask.value
-  if (value.state === '已退回') notice.value = '审核不通过，发布单已退回修改。'
-  else if (before && value.steps.find(s => s.id === before.id)?.status !== 'current') notice.value = value.state === '发布中' ? '批准已完成，系统正在继续转图和发布。' : '当前节点已完成，已自动流转至下一节点。'
-  else if (before && value.steps.find(s => s.id === before.id)?.participants?.signatures.some(s => s.actor.toLowerCase() === props.username?.toLowerCase())) notice.value = '您的审核已完成，等待本节点其他审批人。'
+  notice.value = ''
   review.value = value.drawingReview; emit('updated', value)
 }
 async function approve() {
@@ -88,7 +114,7 @@ async function approve() {
     // 同一节点继续审核尚未通过的必审图纸；节点流转及会签仍由服务端决定。
     if (currentTask.value?.id === taskId && selectedId.value === drawing.documentId) {
       const index = all.value.findIndex(i => i.documentId === drawing.documentId)
-      const next = [...all.value.slice(index + 1), ...all.value.slice(0, index)].find(i => i.required && i.status !== 'Confirmed' && !i.hasIssue)
+      const next = [...all.value.slice(index + 1), ...all.value.slice(0, index)].find(i => i.status !== 'Confirmed' && !i.hasIssue)
       if (next) { query.value = ''; filter.value = 'all'; selectedId.value = next.documentId; await nextTick() }
     }
   } catch (e) { error.value = userErrorMessage(e instanceof Error ? e.message : '') }
@@ -136,24 +162,33 @@ function move(offset: number) {
 </script>
 
 <template>
-  <section class="release-drawing-review" :class="{ 'is-embedded': embedded }" aria-label="图档审核" :aria-busy="pending">
+  <section class="release-drawing-review" data-review-scope :class="{ 'is-embedded': embedded }" aria-label="图档审核" :aria-busy="pending">
     <p v-if="['草稿','已退回'].includes(release.state)" class="review-hint">以下为上一轮冻结图纸及审核记录；重新提交时会更新审核范围，变更内容须重新确认。</p>
     <p v-if="release.state === '发布失败'" class="review-error" role="alert">{{ userErrorMessage(release.publishError || release.previewError || '发布未完成，请在发布记录中查看原因并重试。') }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
-    <p class="review-package-heading">
-      <span>发布包：{{ release.number }}</span>
-      <span v-if="currentTask && inReview">当前节点：{{ currentTask.stage }}</span>
-      <span v-else>状态：{{ release.state }}</span>
+    <ReleaseApprovalProgress :steps="release.steps" :state="release.state" :username="username" :emergency="emergency" :read-only="!editable" />
+    <p v-if="!release.steps.some(s => s.id !== 'production-release') || release.state === '草稿'" class="review-hint">{{ release.state }}</p>
+    <div class="review-package-heading">
       <strong aria-live="polite" aria-atomic="true" class="review-drawing-position">
         {{ selectedIndex < 0 ? '' : `第 ${selectedIndex + 1} 张 / ` }}共 {{ items.length }} 张
       </strong>
-    </p>
+      <span v-if="!showDecision" class="review-navigation">
+        <button type="button" :disabled="pending || !selected || selectedIndex >= items.length - 1" @click="move(1)">下一张</button>
+        <button type="button" :disabled="pending || !selected || selectedIndex <= 0" @click="move(-1)">上一张</button>
+      </span>
+    </div>
+    <p v-if="readOnlyReason" class="review-hint">{{ readOnlyReason }}</p>
+    <p v-else-if="inReview && canDecide && cannotApprove && (!canConfirmPreview || !canReturn || selected?.status === 'Confirmed')" class="review-hint">{{ cannotApprove }}</p>
+    <ReleaseReviewProgress v-if="showDecision && currentTask" :key="progressKey" ref="progress"
+      :task-id="currentTask.id" :token="token" :emergency="emergency"
+      :drawing="selected ? { documentId: selected.documentId, versionId: selected.versionId, ready: canConfirmPreview && !selected.hasIssue } : undefined"
+      @locate-drawing="id => { if (!pending) { query = ''; filter = 'all'; selectedId = id } }" />
     <ApprovalNoteEditor v-model="businessNote" label="发布备注" :identity="release.id + currentTask?.id" :nodes="release.steps.map(s => s.participants)" :editable="!!(editable && !emergency && currentTask?.participants?.policy?.editBusinessNote)" />
     <p v-if="error" class="review-error" role="alert">{{ error }}</p>
-    <div class="review-decision">
+    <div v-if="showDecision" class="review-decision">
       <textarea v-model="comment" rows="2" maxlength="500" :placeholder="emergency ? '紧急代批原因（必填），退回时请同时说明问题' : '审核意见（选填），退回时须填写原因'" :aria-label="emergency ? '紧急代批原因' : '图纸审核意见'" :disabled="!canDecide" />
       <div class="review-actions">
-        <button type="button" class="pdm-primary-action" :disabled="!!cannotApprove" :title="cannotApprove" @click="approve">{{ emergency ? '紧急代批' : '通过' }}</button>
+        <button type="button" class="pdm-primary-action" :disabled="!!cannotApprove" :title="cannotApprove" @click="approve">{{ emergency ? '紧急代批' : '通过' }}{{ canConfirmPreview && progress?.seconds ? ' (' + progress.seconds + 's)' : '' }}</button>
         <button type="button" :disabled="!canReturn" @click="returnDrawing">{{ canUndo ? '撤回退回' : emergency ? '代批退回' : '退回' }}</button>
         <span class="review-navigation">
           <button type="button" :disabled="pending || !selected || selectedIndex >= items.length - 1" @click="move(1)">下一张</button>
@@ -167,7 +202,7 @@ function move(offset: number) {
     <div v-if="all.length" class="review-workspace">
       <aside v-if="!embedded">
         <div class="review-filters"><input v-model="query" type="search" placeholder="图号/名称" aria-label="搜索审核图纸"><select v-model="filter" aria-label="图纸审核状态"><option value="all">全部图纸</option><option value="Pending">待确认</option><option value="Confirmed">已确认</option><option value="Issue">待修改</option></select></div>
-        <div class="review-drawing-list"><button v-for="item in items" :key="item.documentId" type="button" :class="{ active: selectedId === item.documentId }" :disabled="pending" @click="selectedId = item.documentId"><strong>{{ item.fileName }}</strong><span>{{ item.required ? '必审' : '已发布参照' }} · {{ labels[item.status] }} · {{ item.bomItemIds.length }} 项BOM</span></button><p v-if="!items.length">没有匹配的图纸。</p></div>
+        <div class="review-drawing-list"><button v-for="item in items" :key="item.documentId" type="button" :class="{ active: selectedId === item.documentId }" :disabled="pending" @click="selectedId = item.documentId"><strong>{{ item.fileName }}</strong><span>{{ item.required ? '必审' : '复用图纸' }} · {{ labels[item.status] }} · {{ item.bomItemIds.length }} 项BOM</span></button><p v-if="!items.length">没有匹配的图纸。</p></div>
         <div v-if="selected" class="review-linked-bom"><strong>对应冻结BOM</strong><ReleaseReviewBomTable :rows="linkedBom" :net-change="supplement" label="当前图纸对应BOM明细" /></div>
       </aside>
       <main v-if="selected">
@@ -189,7 +224,8 @@ function move(offset: number) {
 :global(:root body section.release-drawing-review){margin:12px 0;background:var(--pdm-surface);border:0!important;border-radius:var(--pdm-stat-card-radius)!important;padding:16px;box-shadow:var(--pdm-stat-card-shadow)!important}
 .release-drawing-review header,.review-preview-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .release-drawing-review header span,.review-hint{font-size:12px;color:var(--pdm-muted,#64748b)}.review-error{color:var(--pdm-danger,#d22)}
-.review-package-heading{display:grid;gap:4px;overflow-wrap:anywhere}
+.review-package-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;overflow-wrap:anywhere;margin:9px 0}
+.review-package-heading .review-navigation{display:flex;gap:4px}
 .review-drawing-position{font-variant-numeric:tabular-nums}
 .review-workspace{display:grid;grid-template-columns:minmax(240px,30%) minmax(0,1fr);gap:12px}.review-workspace aside,.review-workspace main{min-width:0}
 .review-filters{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:6px}.review-filters input,.review-filters select{width:100%;min-width:0;box-sizing:border-box;border:1px solid var(--pdm-border);background:var(--pdm-surface);color:var(--pdm-text);padding:0 8px;font:inherit}

@@ -10,6 +10,7 @@ public sealed record NotificationReminderSettings(Guid CompanyId, IReadOnlyList<
 public sealed record NotificationInboxWithPopups(IReadOnlyList<UserNotification> Notifications, IReadOnlyList<Guid> PopupNotificationIds,
     IReadOnlyList<NotificationPopupDetails>? PopupDetails = null)
 {
+    public IReadOnlyList<PlanTodoGroup>? PlanTodos { get; init; }
     public IReadOnlyList<StockAlertGroup>? StockAlertGroups { get; init; }
 }
 
@@ -54,7 +55,8 @@ public static class NotificationReminderRules
 
     public static bool IsPopupCandidate(UserNotification notice) =>
         notice.ReadAt is null && notice.ResolvedAt is null && !notice.IsSenderReceipt
-        && !notice.IsPlanOverdueReminder && notice.Category != "work-hours";
+        && !notice.IsPlanDeadlineReminder && notice.Category != "work-hours"
+        && InboxWork.AllowPopup(notice);
 
     internal static string MessageType(string category) => category switch
     {

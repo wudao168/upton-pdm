@@ -7,7 +7,7 @@ using SolidWorks.Interop.swconst;
 
 namespace Upton.Pdm.SolidWorks.Drawing;
 
-internal sealed class DrawingNativeDocuments : IDisposable
+internal sealed partial class DrawingNativeDocuments : IDisposable
 {
     private readonly ISldWorks application;
     private readonly IModelDoc2 active;
@@ -24,6 +24,12 @@ internal sealed class DrawingNativeDocuments : IDisposable
         active = application.ActiveDoc as IModelDoc2;
         workingDirectory = application.GetCurrentWorkingDirectory();
         original = Loaded().Select(model => (model, model.GetPathName(), model.GetTitle())).ToArray();
+        try { RememberEdits(original.Select(item=>item.Model)); }
+        catch(Exception e) when(e is System.Runtime.InteropServices.COMException or System.Runtime.InteropServices.InvalidComObjectException)
+        {
+            PluginDiagnosticLog.Record("工程图会话保护",e.ToString());
+            throw UnsafeSession("无法确认原有图档的保存状态，已暂停本批，请核对当前会话。");
+        }
     }
 
     private IModelDoc2 draftPart;
@@ -63,7 +69,12 @@ internal sealed class DrawingNativeDocuments : IDisposable
             throw new DrawingToolException("当前会话已打开另一目录下的同名同类型图档「" + name
                 + "」。请保存并关闭该窗口后重试。");
 
-        RequireSafeCleanup();
+        // 只读打开之前核对归属。不得把本次开始后由其他入口打开的文档纳入清理。
+        var before=Loaded();
+        VerifyPreserved(before);
+        if(before.Any(item=>DrawingEngine.SamePath(item.GetPathName(),path) ||
+            MatchesWindowName(item,item.GetPathName(),item.GetTitle(),name,(int)type)))
+            throw new DrawingToolException("图档「"+name+"」的打开状态已变化，本件未处理，请重新核对。");
         application.SetCurrentWorkingDirectory(Path.GetDirectoryName(path));
         var previousVisibility = application.GetDocumentVisible((int)type);
         try
@@ -74,38 +85,20 @@ internal sealed class DrawingNativeDocuments : IDisposable
             var document = application.OpenDoc6(path, (int)type,
                 (int)(swOpenDocOptions_e.swOpenDocOptions_Silent | swOpenDocOptions_e.swOpenDocOptions_ReadOnly),
                 configuration ?? string.Empty, ref errors, ref warnings) as IModelDoc2;
-            if (document == null || !DrawingEngine.SamePath(document.GetPathName(), path))
+            if (document == null)
                 throw new DrawingToolException("无法只读打开指定文件，请检查实际路径及引用。");
+            if (before.Contains(document) || !DrawingEngine.SamePath(document.GetPathName(), path) ||
+                document.GetType()!=(int)type || !document.IsOpenedReadOnly())
+                throw UnsafeSession("不能确认本次只读打开的图档归属，已保留窗口。");
             TrackCreated(document);
-            if (!document.IsOpenedReadOnly()) throw new DrawingToolException("文件未能以只读方式打开，已停止本件。");
+            readOnlyInputs.Add(document,path);
+            VerifyPreserved(Loaded(),false);
             return document;
         }
         finally { application.DocumentVisible(previousVisibility, (int)type); }
     }
 
     internal bool WasOpen(IModelDoc2 document) => original.Any(item => ReferenceEquals(item.Model, document));
-
-    private string protectedTitle;
-    private bool protectedChecked;
-
-    internal bool HasProtectedHiddenDocuments => ProtectedHiddenDocumentTitle() != null;
-
-    private string ProtectedHiddenDocumentTitle()
-    {
-        if (!protectedChecked)
-        {
-            protectedTitle = original.FirstOrDefault(item => !item.Model.Visible && item.Model.GetSaveFlag()).Title;
-            protectedChecked = true;
-        }
-        return protectedTitle;
-    }
-
-    internal void RequireSafeCleanup()
-    {
-        var name = ProtectedHiddenDocumentTitle();
-        if (name != null)
-            throw new DrawingSessionException("当前会话另有需要保护的隐藏图档「" + name + "」。请结束当前编辑后重试。");
-    }
 
     internal string OpenConfiguration(string path) =>
         original.FirstOrDefault(item=>DrawingEngine.SamePath(item.Path,path)).Model?.ConfigurationManager?.ActiveConfiguration?.Name;
@@ -129,7 +122,7 @@ internal sealed class DrawingNativeDocuments : IDisposable
     internal void TrackCreated(IModelDoc2 document)
     {
         if (document == null) return;
-        if (WasOpen(document)) throw new DrawingSessionException("无法确认本次新建图档的归属，原有窗口已保留。");
+        if (WasOpen(document) || opened.Contains(document)) throw UnsafeSession("无法确认本次新建图档的归属，原有窗口已保留。");
         opened.Add(document);
     }
 
@@ -146,16 +139,26 @@ internal sealed class DrawingNativeDocuments : IDisposable
 
     internal IModelDoc2 ReopenSavedDraft(IModelDoc2 document,string path)
     {
-        if(document is not IDrawingDoc || !opened.Contains(document) || WasOpen(document) ||
-            !DrawingEngine.SamePath(document.GetPathName(),path) || document.GetSaveFlag())
-            throw new DrawingToolException("无法核实已保存的临时图纸，已保留草稿。");
-        DrawingSheetLayout.FinishPlacement(document);
         try
         {
+            var before=Loaded();
+            VerifyPreserved(before);
+            if(document is not IDrawingDoc draft || !opened.Contains(document) || !before.Contains(document) ||
+                WasOpen(document) || !DrawingEngine.SamePath(document.GetPathName(),path) || document.GetSaveFlag())
+                throw UnsafeSession("无法核实已保存的临时图纸，已保留草稿。");
+            DrawingSheetLayout.VerifyPlacementDocument?.Invoke(document);
+            DrawingSheetLayout.VerifyPlacementInput?.Invoke();
+            // 原生快速重载可能卸载无关的隐藏图档。保护路径仅按本件的唯一暂存路径关闭并另行只读打开。
+            if(before.Any(m=>!ReferenceEquals(m,document) && !m.Visible))
+                return ReopenOneDraft(document,draft,path);
             // 使用原生重载保留已加载的模型引用，避免独立关闭和再打开重建临时引用图。
             var options=swCloseReopenOption_e.swCloseReopenOption_ReadOnly |
                 swCloseReopenOption_e.swCloseReopenOption_MatchSheet;
-            var error=application.CloseAndReopen2(document,(int)options,out var result);
+            object result;
+            int error;
+            using (DrawingBatchObservation.Measure("关闭并只读重载临时稿"))
+                error=application.CloseAndReopen2(document,(int)options,out result);
+            using var inspection=DrawingBatchObservation.Measure("复开窗口及只读状态核对");
             var reopened=result as IModelDoc2;
             var current=Loaded();
             var currentDocuments=new HashSet<IModelDoc2>(current);
@@ -170,36 +173,69 @@ internal sealed class DrawingNativeDocuments : IDisposable
             }
             opened.Remove(document);
             TrackCreated(reopened);
+            readOnlyInputs.Add(reopened,path);
+            VerifyPreserved(current,false);
             return reopened;
         }
-        catch
+        catch(Exception error)
         {
             // 原生复开失败后活动文档可能已替换，不重复关闭或清理磁盘暂存。
             CloseFailed=true;
-            throw;
+            SourceBatch?.PreserveWindows();
+            PluginDiagnosticLog.Record("工程图复开保护",path+" · "+error);
+            if(error is DrawingSessionException) throw;
+            throw new DrawingSessionException("无法安全完成工程图只读复开，已保留已有窗口和临时稿，暂停本批。");
         }
     }
 
-    internal void Close(IModelDoc2 document)
+    private IModelDoc2 ReopenOneDraft(IModelDoc2 document,IDrawingDoc draft,string path)
+    {
+        var sheet=(draft.GetCurrentSheet() as ISheet)?.GetName();
+        if(string.IsNullOrWhiteSpace(sheet) || active==null || ReferenceEquals(active,document))
+            throw UnsafeSession("无法确认原窗口或临时图页，已保留临时稿并停止本批。");
+        PluginDiagnosticLog.Record("工程图会话保护","另有隐藏图档，仅单独复开 "+Path.GetFileName(path));
+        using(DrawingBatchObservation.Measure("保护模式单独关闭临时稿"))
+            Close(document,path);
+        IModelDoc2 openedDraft;
+        using(DrawingBatchObservation.Measure("保护模式只读打开临时稿"))
+            openedDraft=OpenCore(path,swDocumentTypes_e.swDocDRAWING,string.Empty,true);
+        using var inspection=DrawingBatchObservation.Measure("复开窗口及只读状态核对");
+        if(openedDraft is not IDrawingDoc drawing || !opened.Contains(openedDraft) || WasOpen(openedDraft) ||
+            !openedDraft.IsOpenedReadOnly() ||
+            !DrawingEngine.SamePath(openedDraft.GetPathName(),path))
+            throw UnsafeSession("不能确认本次复开的只读工程图，已停止本批并保留临时稿。");
+        // 只允许从已核实的原活动图档切到本次新打开的只读稿，绝不替用户切换配置。
+        if(ReferenceEquals(application.IActiveDoc2,active)) RestoreActive(openedDraft);
+        if(!ReferenceEquals(application.IActiveDoc2,openedDraft))
+            throw UnsafeSession("复开后的活动文档已变化，已停止本批并保留临时稿。");
+        if((drawing.GetCurrentSheet() as ISheet)?.GetName()!=sheet &&
+            (!drawing.ActivateSheet(sheet) || (drawing.GetCurrentSheet() as ISheet)?.GetName()!=sheet))
+            throw UnsafeSession("复开后的图页与原稿不同，已停止本批并保留临时稿。");
+        VerifyPreserved(Loaded(),false);
+        return openedDraft;
+    }
+
+    internal void Close(IModelDoc2 document,string savedDraft=null)
     {
         if (!opened.Any(model => ReferenceEquals(model, document)) || CloseFailed) return;
         string path = null;
         var phase = "核实临时图档";
         try
         {
-            CloseTracked(document, ref phase, ref path);
+            CloseTracked(document, ref phase, ref path, savedDraft);
         }
         catch (Exception error)
         {
             // 恢复窗口、关闭或核验任何一步失败后，Dispose 都不能重试或删除暂存图。
             CloseFailed = true;
+            SourceBatch?.PreserveWindows();
             PluginDiagnosticLog.Record("工程图关闭", phase + " · " + path + " · " + error);
             if (error is DrawingSessionException) throw;
             throw new DrawingSessionException(phase + "失败，已停止本批，请先检查当前窗口和临时文件。");
         }
     }
 
-    private void CloseTracked(IModelDoc2 document, ref string phase, ref string path)
+    private void CloseTracked(IModelDoc2 document, ref string phase, ref string path,string savedDraft)
     {
         if (draftPart != null && !ReferenceEquals(document, draftPart))
         {
@@ -214,6 +250,9 @@ internal sealed class DrawingNativeDocuments : IDisposable
             BeforeDraftPartRelease?.Invoke();
         }
         var current = Loaded();
+        VerifyPreserved(current,false);
+        if(WasOpen(document) || !current.Contains(document))
+            throw UnsafeSession("本次临时图档的归属或窗口已变化，已保留现场。");
         if (current.Any(model => ReferenceEquals(model, document)))
         {
             path = document.GetPathName();
@@ -305,7 +344,18 @@ internal sealed class DrawingNativeDocuments : IDisposable
             }
             var closeSource=ReferenceEquals(document,ownedDraftSource) && document.IsOpenedReadOnly() &&
                 !document.GetSaveFlag();
-            var canClose=!closeSource && nativePath && current.All(m=>ReferenceEquals(m,document) || m.Visible);
+            // 切换活动文档、释放引用及窗口回调都可能改变清单，实际关闭前重新核实。
+            current=Loaded();
+            VerifyPreserved(current);
+            if(!current.Contains(document) || !opened.Contains(document) || WasOpen(document) ||
+                !string.Equals(document.GetPathName(),path,StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(GetNativeWindowName(document.GetPathName(),document.GetTitle()),name,StringComparison.OrdinalIgnoreCase) ||
+                current.Any(m=>!ReferenceEquals(m,document) && MatchesWindowName(m,m.GetPathName(),m.GetTitle(),name,type)) ||
+                (savedDraft!=null && (!drawing || !DrawingEngine.SamePath(path,savedDraft) || document.GetSaveFlag())) ||
+                (readOnlyInputs.TryGetValue(document,out var expected) &&
+                    (!document.IsOpenedReadOnly() || !DrawingEngine.SamePath(path,expected))))
+                throw UnsafeSession("关闭前无法确认本次图档及其路径，已保留当前窗口和临时稿。");
+            var canClose=savedDraft==null && !closeSource && nativePath && current.All(m=>ReferenceEquals(m,document) || m.Visible);
             PluginDiagnosticLog.Record("工程图关闭方式",name+" · "+(canClose?"CloseDoc":"QuitDoc")+" · 已跟踪只读来源显示 "+shown.Count);
             var nativeClosed=false;
             try
@@ -324,7 +374,9 @@ internal sealed class DrawingNativeDocuments : IDisposable
                 }
             }
             phase = "核实关闭结果";
-            var remaining = new HashSet<IModelDoc2>(Loaded());
+            var after=Loaded();
+            VerifyPreserved(after,false);
+            var remaining = new HashSet<IModelDoc2>(after);
             if (original.Any(item => !remaining.Contains(item.Model)) ||
                 (drawing && draftPart != null && !remaining.Contains(draftPart)))
                 throw new DrawingSessionException("临时图档关闭后，SOLIDWORKS 的已加载图档清单发生变化，批次已停止。");
@@ -332,12 +384,26 @@ internal sealed class DrawingNativeDocuments : IDisposable
                 throw new DrawingSessionException("SOLIDWORKS 没有关闭本次临时图档，批次已停止。");
         }
         opened.Remove(document);
+        readOnlyInputs.Remove(document);
     }
 
     internal void Restore()
     {
         if (restored || CloseFailed) return;
         restored = true;
+        try { RestoreTracked(); }
+        catch(Exception error)
+        {
+            CloseFailed=true;
+            SourceBatch?.PreserveWindows();
+            if(error is DrawingSessionException) throw;
+            PluginDiagnosticLog.Record("工程图恢复会话",error.ToString());
+            throw new DrawingSessionException("无法确认出图前的窗口状态，已保留现场并暂停本批。");
+        }
+    }
+
+    private void RestoreTracked()
+    {
         try
         {
             foreach (var document in opened.ToArray().Reverse())
@@ -358,7 +424,11 @@ internal sealed class DrawingNativeDocuments : IDisposable
             if (!CloseFailed && !string.IsNullOrWhiteSpace(workingDirectory)
                 && !string.Equals(application.GetCurrentWorkingDirectory(), workingDirectory, StringComparison.OrdinalIgnoreCase))
                 application.SetCurrentWorkingDirectory(workingDirectory);
-            if (!CloseFailed) RestoreActive(active);
+            if (!CloseFailed)
+            {
+                RestoreActive(active);
+                if(edits.Count!=0) VerifyPreserved(Loaded());
+            }
         }
     }
 
@@ -400,19 +470,31 @@ internal sealed class DrawingNativeDocuments : IDisposable
                 && MatchesWindowName(model, model.GetPathName(), model.GetTitle(), name, type)))
             throw new DrawingSessionException("原活动窗口无法安全定位，请在 SOLIDWORKS 手动切换。");
         var error = 0;
+        using var trace = DrawingBatchObservation.During("恢复 CAD 内部活动文档");
+        if (ReferenceEquals(application.ActiveDoc, previousActive)) return;
         var activated = application.ActivateDoc3(name, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref error);
         if (!ReferenceEquals(activated, previousActive))
             throw new DrawingSessionException("无法返回原活动窗口，请在 SOLIDWORKS 手动切换。");
     }
 
-    private IModelDoc2[] Loaded() => Loaded(application);
+    private IModelDoc2[] Loaded()
+    {
+        try { return Loaded(application); }
+        catch
+        {
+            CloseFailed=true;
+            SourceBatch?.PreserveWindows();
+            throw;
+        }
+    }
 
     private static IModelDoc2[] Loaded(ISldWorks application)
     {
         var snapshot = application.GetDocuments() as Array;
-        if (snapshot == null && application.GetDocumentCount() != 0)
+        var models=(snapshot ?? Array.Empty<object>()).OfType<IModelDoc2>().ToArray();
+        if (models.Length!=(snapshot?.Length??0) || models.Length==0 && application.GetDocumentCount()!=0)
             throw new DrawingSessionException("无法核对当前已打开图档，工程图操作已停止。");
-        return (snapshot ?? Array.Empty<object>()).OfType<IModelDoc2>().ToArray();
+        return models;
     }
 
     private static string GetNativeWindowName(string path, string title) =>
@@ -451,8 +533,23 @@ internal sealed class DrawingNativeDocuments : IDisposable
         {
             if(!retained.Contains(document)) retained.Add(document);
         }
+        private bool preserve;
+        internal void PreserveWindows() => preserve=true;
 
         internal void ReleaseCompleted(bool keepLatest)
+        {
+            if(preserve) return;
+            try { ReleaseTracked(keepLatest); }
+            catch(Exception error)
+            {
+                preserve=true;
+                if(error is DrawingSessionException) throw;
+                PluginDiagnosticLog.Record("工程图批次窗口保护",error.ToString());
+                throw new DrawingSessionException("无法安全释放本批只读来源，已保留窗口并暂停本批。");
+            }
+        }
+
+        private void ReleaseTracked(bool keepLatest)
         {
             var count=retained.Count-(keepLatest?1:0);
             if(count<=0 || owner==null || !ReferenceEquals(application.ActiveDoc,owner)) return;
@@ -476,6 +573,11 @@ internal sealed class DrawingNativeDocuments : IDisposable
                 var release=System.Diagnostics.Stopwatch.StartNew();
                 // 本件引擎及图形回调已退出，且完成了提交记录，再由原活动窗口释放上一件来源。
                 ArchiveNativeCopyWorkspace.DrainUnusedNativeObjects();
+                current=Loaded(application);
+                if(!ReferenceEquals(application.ActiveDoc,owner) || current.Any(m=>!m.Visible)) return;
+                if(!current.Contains(document) || !document.IsOpenedReadOnly() || document.GetSaveFlag() ||
+                    !DrawingEngine.SamePath(path,document.GetPathName()) ||
+                    current.Any(m=>!ReferenceEquals(m,document) && MatchesWindowName(m,m.GetPathName(),m.GetTitle(),name,type))) continue;
                 PluginDiagnosticLog.Record("C35 批次边界关闭来源",name);
                 application.CloseDoc(path);
                 var after=new HashSet<IModelDoc2>(Loaded(application));
@@ -491,7 +593,7 @@ internal sealed class DrawingNativeDocuments : IDisposable
 
         public void Dispose()
         {
-            if(retained.Count==0 || !ReferenceEquals(application.ActiveDoc,owner)) return;
+            if(preserve || retained.Count==0 || !ReferenceEquals(application.ActiveDoc,owner)) return;
             var documents=application.GetDocuments() as Array;
             var current=new HashSet<IModelDoc2>((documents ?? Array.Empty<object>()).OfType<IModelDoc2>());
             var hidden=0;

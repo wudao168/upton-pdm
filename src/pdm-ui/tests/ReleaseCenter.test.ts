@@ -4,6 +4,7 @@ import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCente
 import { describe, expect, it, vi } from 'vitest'
 import ReleaseCenter from '../src/components/ReleaseCenter.vue'
 import * as api from '../src/api'
+import { progress } from './reviewProgressFixture'
 import type { BomItem, CreateReleasePackageInput, DrawingReviewCandidate, ReleasePackageSummary } from '../src/types'
 
 describe('ReleaseCenter', () => {
@@ -140,7 +141,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemIds: [], confirmedRemovedBomItemIds: ['removed'] })
     wrapper.unmount()
   })
-  it('同一原图只允许分包增补，勾选副本只提交新物料的标识', async () => {
+  it('同一原图同版可一同增补，取消原件后只提交新物料的标识', async () => {
     const source: BomItem = { id: 'source', kind: 'NonStandard', sequence: 1, quantity: 1, unit: '001',
       drawingNumber: 'NS-01', name: '板', specification: '板-01', material: '钢', complete: true,
       sourceDocumentId: 'model', revision: 'A' }
@@ -153,15 +154,15 @@ describe('ReleaseCenter', () => {
         drawingNumber: 'NS-01', name: '板', modelRevision: 'A', bomKinds: ['NonStandard'], state: 'ApprovedCurrent',
         selectable: false, hasUnreleasedDrawingChanges: false }] } })
     try {
-      expect(wrapper.text()).toContain('分包提交')
+      expect(wrapper.text()).not.toContain('分包提交')
       expect(wrapper.text()).toContain('表面处理 阳极氧化')
       await wrapper.get('input[aria-label="变更原因 物料问题 / 交期不满足"]').setValue(true)
       await wrapper.get('form').trigger('submit')
-      expect(wrapper.emitted('create')).toBeUndefined()
+      expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemIds: ['source', 'copy'] })
       await wrapper.get('input[aria-label="本次纳入 NS-01"]').setValue(false)
       expect(wrapper.text()).not.toContain('分包提交')
       await wrapper.get('form').trigger('submit')
-      expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemIds: ['copy'] })
+      expect(wrapper.emitted('create')?.[1]?.[0]).toMatchObject({ selectedBomItemIds: ['copy'] })
     } finally { wrapper.unmount() }
   })
   it('does not reselect twenty formally promoted items when only one item is new', async () => {
@@ -649,6 +650,8 @@ describe('ReleaseCenter', () => {
   })
 
   it('requires a rejection reason and defaults blank approval comments to agreed', async () => {
+    const review = vi.spyOn(api, 'requestJson').mockResolvedValue(progress())
+    const emergency = vi.spyOn(api, 'getApprovalEmergencyCapability').mockResolvedValue({ canDecide: false })
     const releasePackage: ReleasePackageSummary = {
       id: 'release-current', number: 'RP-CURRENT-001', state: '审批中', scope: 'StandardFormal',
       workflowVersion: 1, selectedBomItemIds: [], createsManufacturingBaseline: false, locksDocuments: false,
@@ -657,7 +660,7 @@ describe('ReleaseCenter', () => {
     }
     const wrapper = mount(ReleaseCenter, {
       props: {
-        releasePackage, username: 'designer', pending: false, progress: 0, error: '', canManage: false, canDecide: true,
+        releasePackage, username: 'designer', token: 'test', pending: false, progress: 0, error: '', canManage: false, canDecide: true,
       },
     })
 
@@ -666,6 +669,9 @@ describe('ReleaseCenter', () => {
     expect(wrapper.emitted('decide')).toBeUndefined()
     await wrapper.findAll('.pdm-decision-box button').find(button => button.text() === '通过')!.trigger('click')
     expect(wrapper.emitted('decide')).toEqual([['task-current', 'Approved', '同意']])
+    wrapper.unmount()
+    review.mockRestore()
+    emergency.mockRestore()
   })
 
   it('creates a scoped release and delegates assignees to the configured workflow', async () => {

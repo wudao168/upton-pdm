@@ -761,6 +761,118 @@ public sealed class PdfReleaseStampTests(Xunit.Abstractions.ITestOutputHelper ou
         Assert.Throws<PdmConflictException>(() => MaterialCopyDelivery.AttachVariants(package, files, saved));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task SameRevisionCopies_PublishIndependentPdfsAndCheckEveryFileOnRetry(bool includeOriginal, bool missingRevision)
+    {
+        var repo = DispatchProxy.Create<IPdmRepository, FrozenRepository>();
+        var data = (FrozenRepository)(object)repo;
+        var (stamp, source, project, previous, originalPath) = Fixture(false, 2, titleBlock: true, alreadyReleased: true,
+            reservedCode: "", missingOnLastPage: missingRevision ? "revision" : null, repository: repo);
+        data.Version = data.Version with { ReleasePackageId = previous.Id };
+        data.Drawing = new(source.DocumentId, project.Id, source.DrawingNumber, "零件", source.FileName, DocumentKind.Drawing,
+            DocumentLifecycleState.Released, data.Version.Revision, null, data.Version.CreatedAt);
+        await stamp.ApplyAsync(previous, project, source, originalPath, default);
+        var before = await File.ReadAllBytesAsync(originalPath);
+        var originPdf = new DocumentPreviewArtifact(DocumentPreviewFormat.Pdf, Path.GetFileName(originalPath),
+            before.Length, Convert.ToHexString(SHA256.HashData(before)), source.Sha256);
+        data.Version = data.Version with { Preview = originPdf };
+        data.Previous = previous with { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [source.DocumentId] = originPdf } };
+        var main = previous.NonStandardBomSnapshot.Single() with { Quantity = includeOriginal ? 3 : 1, SurfaceTreatment = "发黑", HeatTreatment = "调质" };
+        var one = main with
+        {
+            Id = Guid.NewGuid(), Sequence = 3, Quantity = 4, DrawingNumber = "0204-002", Material = "SUS304",
+            SurfaceTreatment = "钝化", HeatTreatment = "无", CopiedFromBomItemId = main.Id, CopiedFromReleasePackageId = previous.Id
+        };
+        var two = one with { Id = Guid.NewGuid(), Sequence = 2, Quantity = 7, DrawingNumber = "0204-003", Material = "40Cr", HeatTreatment = "淬火" };
+        var batch = previous with
+        {
+            Id = Guid.NewGuid(), Number = "RP-SAME", Scope = ReleaseScope.NonStandardSupplement, State = ReleasePackageState.Publishing,
+            CreatedAt = previous.CreatedAt.AddDays(1), PublishedAt = previous.PublishedAt!.Value.AddDays(1), PublishedPath = null,
+            NonStandardBomSnapshot = [main, one, two], NonStandardBomVersionId = Guid.NewGuid(),
+            SelectedBomItemIds = includeOriginal ? [two.Id, main.Id, one.Id] : [two.Id, one.Id],
+            VersionBindings = [previous.VersionBindings!.Single() with { RequiresPromotion = false, DrawingModelDocumentId = main.SourceDocumentId }]
+        };
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var snapshot = await PdfTitleBlockSnapshotBuilder.BuildAsync(repo, batch, project, new(project.VaultLocation, project.ReleaseLocation), default);
+        batch = batch with { PdfTitleBlockSnapshot = snapshot };
+        snapshot = PdfTitleBlockSnapshotBuilder.FreezeQuantities(batch, [previous]);
+        batch = batch with { PdfTitleBlockSnapshot = snapshot };
+        var freeze = sw.ElapsedMilliseconds;
+        Assert.Equal(includeOriginal ? 3 : 2, snapshot.Drawings.Count);
+        Assert.Throws<PdmConflictException>(() => ReleasePreviewService.RequireMaterialCopySources(batch,
+            [source with { ExpectedFormalRevision = "A" }]));
+        Assert.Throws<PdmConflictException>(() => ReleasePreviewService.RequireMaterialCopySources(batch,
+            [source with { SourceVersionId = Guid.NewGuid() }]));
+        var publisher = new AtomicReleasePackagePublisher(TimeProvider.System, new NoCadConverter(), repo, stamp);
+        await publisher.PrepareAsync(batch, project, default);
+        var publication = await publisher.PublishAsync(batch, project, [source], default);
+        var publish = sw.ElapsedMilliseconds - freeze;
+        var directory = Path.Combine(project.ReleaseLocation, batch.Number);
+        var keys = MaterialCopyDelivery.DeliveryIds(batch, source.DocumentId).ToArray();
+        Assert.Equal(snapshot.Drawings.Count, keys.Length);
+        Assert.Equal(keys.Order(), publication.Previews.Keys.Order());
+        Assert.Equal(keys.Length, publication.Previews.Values.Select(p => p.Sha256).Distinct().Count());
+        var manifestFiles = await ReleaseDeliveryFiles.ManifestFilesAsync(directory, default);
+        foreach (var item in batch.NonStandardBomSnapshot.Where(item => batch.SelectedBomItemIds.Contains(item.Id)))
+        {
+            var mainDelivery = item == (includeOriginal ? main : one);
+            var key = mainDelivery ? source.DocumentId : MaterialCopyDelivery.VariantId(source.DocumentId, item.Id);
+            var drawing = snapshot.Drawings[key];
+            Assert.Equal(item.Id, Assert.Single(drawing.SourceBomItemIds));
+            Assert.Equal(item.DrawingNumber, drawing.Values["materialCode"]);
+            Assert.Equal("B", drawing.Values["revision"]);
+            Assert.Equal(item == main ? "2" : item == one ? "4" : "7", drawing.Values["quantity"]);
+            var file = publication.Previews[key];
+            var path = ReleaseDeliveryFiles.PreviewPath(directory, file);
+            Assert.Contains(path, manifestFiles);
+            if (item != main) Assert.EndsWith("_" + item.DrawingNumber + ".pdf", path);
+            var projected = MaterialCopyDelivery.ForDelivery(batch, key);
+            Assert.Equal(item.Id, Assert.Single(projected.SelectedBomItemIds));
+            Assert.True(stamp.IsCurrent(path, projected, source.SourceVersionId));
+            var expected = mainDelivery ? PdfReleaseIdentity.Display(item.Specification!, "B", batch.Id)
+                : PdfReleaseIdentity.Display(item.Specification!, "B", batch.Id, key);
+            lock (PdfReleasePageEditor.Gate)
+                for (var page = 0; page < 2; page++)
+                    Assert.Equal(expected, PdfReleasePageEditor.DecodePage(path, page));
+        }
+        Assert.Equal(before, await File.ReadAllBytesAsync(originalPath));
+        if (missingRevision)
+            await Assert.ThrowsAsync<PdmConflictException>(() => publisher.PublishAsync(batch with
+            {
+                PdfTitleBlockSnapshot = snapshot with { EnabledFields = ["revision"] }
+            }, project, [source], default));
+        sw.Restart();
+        var restored = await publisher.PublishAsync(batch, project, [source], default);
+        Assert.Equal(publication.Previews.OrderBy(p => p.Key), restored.Previews.OrderBy(p => p.Key));
+        output.WriteLine($"同版 {keys.Length} 份双页 PDF，原图 {before.Length} 字节，交付 {publication.Previews.Values.Sum(p => p.FileLength)} 字节，冻结 {freeze} ms，准备及发布 {publish} ms，重试 {sw.ElapsedMilliseconds} ms。");
+        data.PublishedProject = project;
+        data.Batch = batch with { State = ReleasePackageState.Published, PublishedPath = directory, PdfDeliveryArtifacts = publication.Previews };
+        data.Sources = [source];
+        var previews = new ReleasePreviewService(repo, new NoCadConverter(), TimeProvider.System, pdfReleaseStamp: stamp);
+        Assert.True(Assert.Single(await previews.ListItemsAsync(batch.Id, default)).Succeeded);
+        var files = new InMemoryProjectFileRepository(TimeProvider.System);
+        var archive = new ReleaseDeliveryArchiveService(repo, files, TimeProvider.System);
+        Assert.True(await archive.ArchiveAsync(batch.Id, "admin", default) >= keys.Length);
+        Assert.Equal(0, await archive.ArchiveAsync(batch.Id, "admin", default));
+        var archived = await files.ListAsync(project.Id, data.Folders["mechanical.release"].Id, false, default);
+        foreach (var preview in publication.Previews.Values)
+        {
+            var file = Assert.Single(archived, item => item.FileName == Path.GetFileName(preview.StorageRelativePath));
+            var fileVersion = Assert.Single(await files.ListVersionsAsync(file.Id, default));
+            Assert.True(await ReleaseDeliveryFiles.MatchesAsync(Path.Combine(fileVersion.StorageRoot, fileVersion.StorageRelativePath),
+                preview.FileLength, preview.Sha256, default));
+        }
+        var damaged = ReleaseDeliveryFiles.PreviewPath(directory, publication.Previews[MaterialCopyDelivery.VariantId(source.DocumentId, two.Id)]);
+        File.Copy(ReleaseDeliveryFiles.PreviewPath(directory, publication.Previews[source.DocumentId]), damaged, true);
+        Assert.False(Assert.Single(await previews.ListItemsAsync(batch.Id, default)).Succeeded);
+        await ReleaseDeliveryFiles.WriteChecksumsAsync(directory, default);
+        await Assert.ThrowsAsync<PdmConflictException>(() => publisher.PublishAsync(batch, project, [source], default));
+    }
+
     private sealed class NoCadConverter : IServerPreviewConverter
     {
         public Task<IReadOnlyDictionary<Guid, DocumentPreviewArtifact>> GenerateAsync(ReleasePackage package, Project project,
@@ -873,10 +985,27 @@ public sealed class PdfReleaseStampTests(Xunit.Abstractions.ITestOutputHelper ou
     {
         public DocumentVersion Version = null!;
         public ReleasePackage? Previous;
+        public PdmDocument? Drawing;
+        public Project? PublishedProject;
+        public ReleasePackage? Batch;
+        public IReadOnlyList<ReleasePreviewSource>? Sources;
+        public Dictionary<string, ProjectFolder> Folders = [];
+        private ProjectFolder GetFolder(string key)
+        {
+            if (!Folders.TryGetValue(key, out var folder))
+                Folders[key] = folder = new(Guid.NewGuid(), PublishedProject!.Id, null, null, key, key, key, ProjectFolderPurpose.Release, 0, true, true);
+            return folder;
+        }
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
+            nameof(IPdmRepository.FindDocumentAsync) when Drawing is not null => Task.FromResult<PdmDocument?>(Drawing),
+            nameof(IPdmRepository.ListDocumentVersionsAsync) when Drawing is not null => Task.FromResult<IReadOnlyList<DocumentVersion>>([Version]),
+            nameof(IPdmRepository.ListNativeReferenceIndexesAsync) when Drawing is not null => Task.FromResult<IReadOnlyList<DocumentReferenceNode>>([]),
             nameof(IPdmRepository.FindDocumentVersionAsync) => Task.FromResult<DocumentVersion?>(Version),
-            nameof(IPdmRepository.FindProjectAsync) => Task.FromResult<Project?>(null),
+            nameof(IPdmRepository.FindProjectAsync) => Task.FromResult(PublishedProject),
+            nameof(IPdmRepository.FindProjectFolderByKeyAsync) when PublishedProject is not null => Task.FromResult<ProjectFolder?>(GetFolder((string)args![1]!)),
+            nameof(IPdmRepository.ListReleasePreviewSourcesAsync) when Sources is not null => Task.FromResult(Sources),
+            nameof(IPdmRepository.FindReleasePackageAsync) when Batch?.Id == (Guid)args![0]! => Task.FromResult(Batch),
             nameof(IPdmRepository.GetOrganizationDirectoryAsync) => Task.FromResult(new OrganizationDirectory([], [], [], [], [])),
             nameof(IPdmRepository.FindReleasePackageAsync) when Previous?.Id == (Guid)args![0]! => Task.FromResult(Previous),
             nameof(IPdmRepository.ListReleasePackagesAsync) => Task.FromResult<IReadOnlyList<ReleasePackage>>([]),

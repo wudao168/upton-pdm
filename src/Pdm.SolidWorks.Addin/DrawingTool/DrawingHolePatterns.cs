@@ -121,25 +121,38 @@ internal sealed partial class DrawingDimensioner
             Math.Abs(a.Reverse.Value.Mouth.Diameter-b.Reverse.Value.Mouth.Diameter) <= DrawingAnnotationRules.StationTolerance &&
             ReferenceEquals(HoleOpeningFace(a.Reverse.Value.Mouth),HoleOpeningFace(b.Reverse.Value.Mouth)));
 
+    // 仅在本次读图内共用同一个贯通通道。正反两端须成对匹配，不能用同轴的独立加工抵扣。
+    private static bool PlainThrough(HoleProfile p) =>
+        p!=null && p.Wall!=null && p.End==End.Through && !p.Reverse.HasValue && !p.Independent &&
+        p.Control=="" && p.Extent==DrawingAnnotationRules.WallExtent.Through && !p.Diagonal &&
+        string.IsNullOrEmpty(p.Scope) && p.Rim.Axis?.Length>=7 && (p.OppositeRim??p.ExitCircle)?.Length>=7;
+
     private static bool SharedThroughCandidate(HoleProfile[] group) =>
-        group.Length>0 && group.All(p=>p.End==End.Through && !p.Reverse.HasValue && !p.Independent &&
-            p.Extent==DrawingAnnotationRules.WallExtent.Through && !p.Diagonal && string.IsNullOrEmpty(p.Scope));
+        group.Length>0 && group.All(PlainThrough);
+
+    private static bool SamePassage(HoleProfile a,HoleProfile b,bool reverse)
+    {
+        if(!PlainThrough(a) || !PlainThrough(b)) return false;
+        var endA=a.OppositeRim??a.ExitCircle;
+        var endB=b.OppositeRim??b.ExitCircle;
+        // 双耳的两段孔壁由 InspectWall 逐侧证实，中间通路和两端外圆须一致。
+        return (ReferenceEquals(a.Wall,b.Wall) || a.OppositeRim!=null && b.OppositeRim!=null) &&
+            DrawingAnnotationRules.SameOpening(a.Rim.Axis,reverse?endB:b.Rim.Axis) &&
+            DrawingAnnotationRules.SameOpening(endA,reverse?b.Rim.Axis:endB);
+    }
 
     private bool CoveredThrough(IModelDoc2 model,string config,HoleProfile[] group)
     {
         if(throughGroups.Count==0 || !SharedThroughCandidate(group)) return false;
-        var openings=group.Select(p=>p.Rim.Axis).ToArray();
-        var exits=group.Select(p=>p.OppositeRim??p.ExitCircle).ToArray();
+        bool Matched(HoleProfile[] saved,bool reverse)=>saved.Length==group.Length &&
+            saved.All(p=>group.Count(q=>SamePassage(p,q,reverse))==1) &&
+            group.All(q=>saved.Count(p=>SamePassage(p,q,reverse))==1);
         return throughGroups.Any(g=>ReferenceEquals(g.Model,model) && g.Config==config &&
-            (DrawingAnnotationRules.SameThroughOpenings(g.Exits,openings) &&
-                DrawingAnnotationRules.SameThroughOpenings(g.Entries,exits) ||
-             DrawingAnnotationRules.SameThroughOpenings(g.Entries,openings) &&
-                DrawingAnnotationRules.SameThroughOpenings(g.Exits,exits)));
+            (Matched(g.Paths,true) || Matched(g.Paths,false)));
     }
 
     private void RememberThrough(IModelDoc2 model,string config,HoleProfile[] group) =>
-        throughGroups.Add((model,config,group.Select(p=>p.OppositeRim??p.ExitCircle).ToArray(),
-            group.Select(p=>p.Rim.Axis).ToArray()));
+        throughGroups.Add((model,config,group));
 
     private IEnumerable<HoleProfile[]> HoleGroups(ViewGeometry view, Anchor[] holes)
     {
@@ -494,8 +507,7 @@ internal sealed partial class DrawingDimensioner
                 var name=view.View.GetName2();
                 var message=name+" · CL04 ⌀"+Millimetres(first.Rim.Diameter)+" "+first.Termination+" 的数量或终止标注需核实。";
                 PluginDiagnosticLog.Record("H30 分组",name+" · "+rims.Length+" · "+first.End+" · "+first.Extent+" · "+first.Scope);
-                if(Auxiliary(view.View) && first.End==End.Through && !first.Diagonal &&
-                    first.Extent==DrawingAnnotationRules.WallExtent.Through && string.IsNullOrEmpty(first.Scope) &&
+                if(Auxiliary(view.View) && SharedThroughCandidate(group) &&
                     view.View.ReferencedDocument is IModelDoc2 model && rims.Length>=3 && rims.All(r=>r.Axis!=null))
                 {
                     PendingRings.Add((name,model.GetPathName(),view.View.ReferencedConfiguration,

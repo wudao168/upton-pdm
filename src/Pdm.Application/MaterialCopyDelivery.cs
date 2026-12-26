@@ -26,12 +26,12 @@ public static class MaterialCopyDelivery
     {
         var snapshot = package.PdfTitleBlockSnapshot;
         if (snapshot is null || !snapshot.Drawings.TryGetValue(deliveryId, out var target)
-            || target.DrawingDocumentId is null && !target.LinkedOriginal) return package;
+            || !target.RequiresMaterialFields) return package;
         var documentId = target.DrawingDocumentId ?? deliveryId;
         var primary = snapshot.Drawings.GetValueOrDefault(documentId);
-        if (primary is not { LinkedOriginal: true } || primary.SourceVersionId != target.SourceVersionId
+        if (primary is not { RequiresMaterialFields: true, DrawingDocumentId: null } || primary.SourceVersionId != target.SourceVersionId
             || primary.SourceSha256 != target.SourceSha256)
-            throw new PdmConflictException("关联生产图与原图的版本不一致，请核对交付记录。");
+            throw new PdmConflictException("关联生产图的版本不一致，请核对交付记录。");
         var drawings = snapshot.Drawings.Where(x => x.Value.DrawingDocumentId is null).ToDictionary();
         drawings[documentId] = target;
         var artifacts = new Dictionary<Guid, DocumentPreviewArtifact>(package.PdfDeliveryArtifacts);
@@ -47,7 +47,7 @@ public static class MaterialCopyDelivery
             PdfTitleBlockSnapshot = snapshot with
             {
                 Drawings = drawings, ActiveDeliveryId = deliveryId == documentId ? null : deliveryId,
-                ReplacedMaterialCode = primary.Values.GetValueOrDefault("materialCode")
+                ReplacedMaterialCode = primary.LinkedOriginal ? primary.Values.GetValueOrDefault("materialCode") : null
             }
         };
     }
@@ -56,20 +56,25 @@ public static class MaterialCopyDelivery
         IDictionary<Guid, DocumentPreviewArtifact> target)
     {
         if (package.PdfTitleBlockSnapshot is not { } snapshot) return;
+        var hashes = new HashSet<(Guid DocumentId, string Sha256)>();
+        var verified = new Dictionary<Guid, DocumentPreviewArtifact>();
         foreach (var (key, drawing) in snapshot.Drawings)
         {
             if (drawing.DrawingDocumentId is not Guid doc || !previews.ContainsKey(doc) && !previews.ContainsKey(key)) continue;
             if (!previews.TryGetValue(doc, out var primary) || !previews.TryGetValue(key, out var file)
-                || file.Format != DocumentPreviewFormat.Pdf || file.Sha256 == primary.Sha256
+                || file.Format != DocumentPreviewFormat.Pdf || string.IsNullOrWhiteSpace(file.Sha256)
+                || file.Sha256.Equals(primary.Sha256, StringComparison.OrdinalIgnoreCase)
+                || !hashes.Add((doc, file.Sha256.ToUpperInvariant()))
                 || !string.Equals(file.SourceSha256, drawing.SourceSha256, StringComparison.OrdinalIgnoreCase))
                 throw new PdmConflictException("关联生产图不完整或来源不符，未挂接。");
-            target[key] = file;
+            verified.Add(key, file);
         }
+        foreach (var (key, file) in verified) target[key] = file;
     }
 
     // 保留最初复制来源。关联升版后再单独增补，使用同时交付过该副本的正式图纸和模型。
     public static async Task<ReleasePackage> EffectiveOriginAsync(IPdmRepository repository, ReleasePackage package,
-        BomItem copy, ReleasePackage origin, CancellationToken ct)
+        BomItem copy, ReleasePackage origin, CancellationToken ct, Dictionary<Guid, DocumentVersion>? versionCache = null)
     {
         if (copy.SourceDocumentId is not Guid model || origin.ProjectId != package.ProjectId || origin.State != ReleasePackageState.Published)
             throw new PdmConflictException("无法核实复制件的原始发布包。");
@@ -78,9 +83,13 @@ public static class MaterialCopyDelivery
         var versions = new Dictionary<Guid, DocumentVersion>();
         foreach (var b in bindings)
         {
-            var version = await repository.FindDocumentVersionAsync(b.DocumentId, b.VersionId, ct);
-            if (version is not { Status: DocumentVersionStatus.Released } || version.Sha256 != b.Sha256)
+            var version = versionCache?.GetValueOrDefault(b.DocumentId);
+            if (version?.Id != b.VersionId)
+                version = await repository.FindDocumentVersionAsync(b.DocumentId, b.VersionId, ct);
+            if (version is not { Status: DocumentVersionStatus.Released } || version.DocumentId != b.DocumentId
+                || version.Id != b.VersionId || version.Sha256 != b.Sha256)
                 throw new PdmConflictException("物料副本所选的正式版本与冻结图纸不一致。");
+            if (versionCache is not null) versionCache[b.DocumentId] = version;
             versions[b.DocumentId] = version;
         }
         bool Matches(ReleasePackage p)
@@ -101,7 +110,10 @@ public static class MaterialCopyDelivery
         {
             var saved = await repository.FindReleasePackageAsync(candidate.Id, ct);
             if (saved is { State: ReleasePackageState.Published } && saved.ProjectId == package.ProjectId && Matches(saved)
-                && bindings.All(b => CopyId(saved, VariantId(b.DocumentId, copy.Id)) == copy.Id
+                // 仅副本包的主交付物也是副本，不能拿它作为下一批的正式原图。
+                && bindings.All(b => saved.PdfTitleBlockSnapshot?.Drawings.GetValueOrDefault(b.DocumentId)
+                        is { LinkedOriginal: true, StrictMaterialCopy: false }
+                    && CopyId(saved, VariantId(b.DocumentId, copy.Id)) == copy.Id
                     && saved.PdfDeliveryArtifacts.ContainsKey(b.DocumentId))) return saved;
         }
         throw new PdmConflictException("原件已升版，请同时选择原件和对应副本进行关联发布。需要保留原尺寸时，请先分离设计并分配新图号。");
@@ -119,16 +131,19 @@ public static class MaterialCopyDelivery
     {
         var rows = items.ToArray();
         if (!rows.Any(row => row.CopiedFromBomItemId.HasValue)) return rows;
-        var selected = rows.Where(row => package.SelectedBomItemIds.Contains(row.Id)).ToArray();
+        var selectedIds = package.SelectedBomItemIds.ToHashSet();
+        var selected = rows.Where(row => selectedIds.Contains(row.Id)).ToArray();
         if (!selected.Any(row => row.CopiedFromBomItemId.HasValue))
             return rows.Where(row => !row.CopiedFromBomItemId.HasValue).ToArray();
-        if (selected.Length > 1 && selected.Any(row => !row.CopiedFromBomItemId.HasValue)
-            && package.PdfTitleBlockSnapshot?.Drawings.Values.Any(d => d.LinkedOriginal
-                && selected.Any(row => d.SourceBomItemIds.Contains(row.Id))) == true)
-            return selected.Where(row => !row.CopiedFromBomItemId.HasValue).ToArray();
-        if (selected.Length != 1)
-            throw new PdmRuleException("同一张原图的不同物料请分开发起增补/变更，每个发布包独立生成生产图纸。");
-        return selected;
+        if (selected.Length == 1) return selected;
+        // 有原件时沿用原图交付键。仅增补多个副本时，第一份使用原图键，其余按物料行派生交付键。
+        var originals = selected.Where(row => !row.CopiedFromBomItemId.HasValue).ToArray();
+        if (originals.Length > 0) return originals;
+        var ids = selected.Select(row => row.Id).ToHashSet();
+        var primary = package.PdfTitleBlockSnapshot?.Drawings.Values.FirstOrDefault(d =>
+            d is { DrawingDocumentId: null, StrictMaterialCopy: true } && ids.Contains(d.SourceBomItemIds.Single()));
+        var primaryId = primary?.SourceBomItemIds.Single() ?? package.NonStandardBomSnapshot.First(row => ids.Contains(row.Id)).Id;
+        return [selected.Single(row => row.Id == primaryId)];
     }
 
     public static Guid CopyId(ReleasePackage package, Guid drawingDocumentId) =>
@@ -137,17 +152,28 @@ public static class MaterialCopyDelivery
 
     public static void RequireCoverage(ReleasePackage package, PdfTitleBlockSnapshot? snapshot, bool final)
     {
-        foreach (var copy in Selected(package))
+        var copies = Selected(package);
+        if (copies.Length == 0) return;
+        var selected = package.SelectedBomItemIds.ToHashSet();
+        var originals = package.NonStandardBomSnapshot.Where(row => !row.CopiedFromBomItemId.HasValue && selected.Contains(row.Id))
+            .ToLookup(row => row.SourceDocumentId, row => row.Id);
+        var bindings = (package.VersionBindings ?? []).Where(b => b.Publish).ToLookup(b => b.DrawingModelDocumentId);
+        foreach (var copy in copies)
         {
-            var drawings = (package.VersionBindings ?? []).Where(b => b.Publish && b.DrawingModelDocumentId == copy.SourceDocumentId).ToArray();
-            if (copy.SourceDocumentId is null || drawings.Length == 0 || snapshot is null)
+            if (copy.SourceDocumentId is null || !bindings.Contains(copy.SourceDocumentId) || snapshot is null)
                 throw new PdmRuleException("复制件缺少绑定的工程图或图签快照，禁止下发。");
-            foreach (var binding in drawings)
+            foreach (var binding in bindings[copy.SourceDocumentId])
             {
-                var linked = snapshot.Drawings.GetValueOrDefault(binding.DocumentId)?.LinkedOriginal == true;
-                var key = linked ? VariantId(binding.DocumentId, copy.Id) : binding.DocumentId;
+                var primary = snapshot.Drawings.GetValueOrDefault(binding.DocumentId);
+                if (primary is not { RequiresMaterialFields: true, DrawingDocumentId: null }
+                    || primary.LinkedOriginal == primary.StrictMaterialCopy
+                    || primary.LinkedOriginal != originals.Contains(copy.SourceDocumentId)
+                    || primary.LinkedOriginal && !primary.SourceBomItemIds.ToHashSet().SetEquals(originals[copy.SourceDocumentId]))
+                    throw new PdmConflictException("生产图与本次选择的原件或复制件不一致，禁止下发。");
+                var extra = !primary.SourceBomItemIds.Contains(copy.Id);
+                var key = extra ? VariantId(binding.DocumentId, copy.Id) : binding.DocumentId;
                 if (!snapshot.Drawings.TryGetValue(key, out var drawing) || !drawing.StrictMaterialCopy
-                    || drawing.DrawingDocumentId != (linked ? binding.DocumentId : (Guid?)null)
+                    || drawing.DrawingDocumentId != (extra ? binding.DocumentId : (Guid?)null)
                     || drawing.SourceSha256 != binding.Sha256
                     || drawing.SourceVersionId != binding.VersionId || !drawing.SourceBomItemIds.SequenceEqual([copy.Id])
                     || final && (!snapshot.QuantitiesFrozen || PdfTitleBlockFields.MaterialCopyRequired.Any(key =>

@@ -37,9 +37,12 @@ internal static class ElectricalApprovalEndpoints
                     && removed.Contains(i.Id)).Select(Line).ToArray();
             }
             context.Response.Headers.CacheControl = "private, no-store";
+            var progress = package.Scope == ReleaseScope.ElectricalDrawing
+                ? (await ElectricalReviewProgress.ReadAsync(repository, [package], actor, ct))[package.Id] : null;
             return Results.Ok(new
             {
                 taskId, package.ProjectId, ProjectCode = project.Code, ProjectName = project.Name,
+                ApprovalProgress = progress,
                 PackageNumber = package.Number, Stage = task.Stage.ToString(), task.StepName,
                 SubmitterName = string.IsNullOrWhiteSpace(submitter?.DisplayName) ? "姓名待补充" : submitter.DisplayName,
                 package.CreatedAt, Scope = package.Scope.ToString(), package.ChangeReason, package.WholeSetMultiplier,

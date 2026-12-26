@@ -139,6 +139,20 @@ internal sealed class ThreadedEDrawingsPreview : IDisposable
     }
 
     internal Task SaveMarkupAsync(string path) => RunAsync(window => { window.Preview.SaveMarkup(path); return Task.CompletedTask; });
+    internal void EndReview() => Post(window => window.Preview.EndReview());
+    internal async Task<(int Page, int Count)> ReadReviewSheetAsync(int? requestedPage)
+    {
+        var request = Volatile.Read(ref generation);
+        if (!started || disposed || string.IsNullOrEmpty(CurrentDocumentPath)) return default;
+        (int Page, int Count) result = default;
+        await RunAsync(window => {
+            if (request == Volatile.Read(ref generation))
+                result = window.Preview.ReadReviewSheet(requestedPage);
+            return Task.CompletedTask;
+        });
+        return request == Volatile.Read(ref generation) ? result : default;
+    }
+
     internal void ApplyTheme(string value)
     {
         theme = value;

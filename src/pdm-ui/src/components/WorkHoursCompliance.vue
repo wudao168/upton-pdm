@@ -8,9 +8,9 @@ import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
 import { downloadProcurementWorkbook } from '../procurementWorkbook'
-import { complianceSummary, departmentPeople, validateHours } from '../workHours'
+import { complianceSummary, defaultWorkHourEntryHours, departmentPeople, validateHours } from '../workHours'
 import type { WorkHoursView, WorkHoursDayCheck, WorkHourInput, WorkHourRevision, WorkHoursProject, WorkHoursAdjustmentView } from '../workHours'
-import { readWorkHoursAdjustments, setWorkHoursException, removeWorkHoursException, readWorkHoursCorrection, correctWorkHours, remindWorkHours } from '../api'
+import { readWorkHoursAdjustments, setWorkHoursException, removeWorkHoursException, readWorkHoursCorrection, correctWorkHours, PdmApiError, remindWorkHours } from '../api'
 const props = defineProps<{ view: WorkHoursView; token: string; companyId: string; username: string; department: string }>()
 const emit = defineEmits<{ changed: [] }>()
 const busy = ref(false), error = ref(''), open = ref(false), selected = ref(''), selectedDate = ref('')
@@ -23,6 +23,8 @@ const exceptionDateRange = computed<string[] | null>({
 })
 watch(() => exception.kind, kind => { if (kind === 'mute' && exception.to < props.view.today) exception.to = props.view.today })
 const correctionRows = ref<Array<WorkHourInput & { key: number }>>([]), correctionProjects = ref<WorkHoursProject[]>([]), correctionVersion = ref(0), correctionReason = ref(''), revisions = ref<WorkHourRevision[]>([])
+const correctionBlock = ref('')
+const correctionDisabled = computed(() => busy.value || !!correctionBlock.value)
 let sequence = 0, generation = 0
 const canManage = (username: string) => props.view.canManage && props.view.manageableUsernames?.some(x => x.toLowerCase() === username.toLowerCase())
 const departmentMembers = computed(() => departmentPeople(props.view, props.department))
@@ -121,6 +123,7 @@ async function openCorrection() {
   await run(async () => {
     const value = await readWorkHoursCorrection(username,date.slice(0,7),token)
     if (request !== generation) return
+    correctionBlock.value = value.canSubmit ? '' : value.submissionBlockReason || '暂未确认该人员的工时填报资格，请刷新后重试。'
     correctionRows.value = value.sheet.entries.filter(x => x.date === date).map(x => ({date:x.date,projectId:x.projectId,location:x.location,hours:x.hours,key:++sequence}))
     const projects = new Map(value.projects.map(x => [x.id,x]))
     for (const e of value.sheet.entries) if (!projects.has(e.projectId)) projects.set(e.projectId,{ id:e.projectId,code:e.projectCode,name:e.projectName,rootProjectId:e.rootProjectId,rootProjectCode:e.rootProjectCode,rootProjectName:e.rootProjectName })
@@ -128,12 +131,19 @@ async function openCorrection() {
   })
 }
 async function saveCorrection() {
+  if (correctionDisabled.value) return
   const entries = correctionRows.value.map(({key,...entry}) => ({...entry,hours:Number(entry.hours)}))
   const invalid = validateHours(entries)
   if (invalid || !correctionReason.value.trim()) return ElMessage.warning(invalid || '请填写代更正原因。')
   const request = generation, token = props.token, username = selected.value, date = selectedDate.value
   await run(async () => {
-    await correctWorkHours({ username, reason:correctionReason.value, sheet:{from:date,to:date,entries,versions:[{month:date.slice(0,7),rowVersion:correctionVersion.value}]} },token)
+    try {
+      await correctWorkHours({ username, reason:correctionReason.value, sheet:{from:date,to:date,entries,versions:[{month:date.slice(0,7),rowVersion:correctionVersion.value}]} },token)
+    } catch (cause) {
+      if (request === generation && cause instanceof PdmApiError && cause.status === 403)
+        correctionBlock.value = userErrorMessage(cause.message)
+      throw cause
+    }
     if (request !== generation) return
     correctionOpen.value = false; emit('changed'); ElMessage.success('工时已更正，修改前后记录已保留，并已通知本人核对。')
   })
@@ -199,9 +209,10 @@ watch(() => [props.token,props.companyId],() => { generation++; open.value=false
       </details>
     </el-dialog>
     <el-dialog v-model="correctionOpen" :title="`${current?.person.displayName || ''} · ${selectedDate} · 代更正工时`" width="min(900px,96vw)" append-to-body :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy">
-      <p class="wh-check-help">保存会更新这一天的工时，保留修改前后内容及操作人，并通知本人核对。全部移除后保存表示删除当日记录。</p><p v-if="error" class="wh-check-error" role="alert">{{ error }}</p>
-      <div v-for="r in correctionRows" :key="r.key" class="wh-correction-row"><el-select v-model="r.projectId" filterable placeholder="项目或子项目" aria-label="代更正项目" :disabled="busy"><el-option v-for="p in correctionProjects" :key="p.id" :value="p.id" :label="`${p.code} · ${p.name}`" /></el-select><select v-model="r.location" aria-label="代更正所在地" :disabled="busy"><option>厂内</option><option>厂外</option></select><input v-model.number="r.hours" type="number" min="0.5" max="24" step="0.5" aria-label="代更正小时" :disabled="busy"><button :disabled="busy" @click="correctionRows = correctionRows.filter(x => x.key !== r.key)">移除</button></div>
-      <div class="wh-check-actions"><button :disabled="busy" @click="correctionRows.push({key:++sequence,date:selectedDate,projectId:'',location:'厂内',hours:4})">增加工时记录</button></div><form class="wh-check-form" @submit.prevent="saveCorrection"><label>代更正原因<textarea v-model="correctionReason" maxlength="500" required aria-label="代更正原因" :disabled="busy"></textarea></label><button class="pdm-primary-action" :disabled="busy">保存代更正</button></form>
+      <p v-if="correctionBlock" class="wh-check-help" role="status">{{ correctionBlock }}</p>
+      <p v-else class="wh-check-help">保存会更新这一天的工时，保留修改前后内容及操作人，并通知本人核对。全部移除后保存表示删除当日记录。</p><p v-if="error && error !== correctionBlock" class="wh-check-error" role="alert">{{ error }}</p>
+      <div v-for="r in correctionRows" :key="r.key" class="wh-correction-row"><el-select v-model="r.projectId" filterable placeholder="项目或子项目" aria-label="代更正项目" :disabled="correctionDisabled"><el-option v-for="p in correctionProjects" :key="p.id" :value="p.id" :label="`${p.code} · ${p.name}`" /></el-select><select v-model="r.location" aria-label="代更正所在地" :disabled="correctionDisabled"><option>厂内</option><option>厂外</option></select><input v-model.number="r.hours" type="number" min="0.5" max="24" step="0.5" aria-label="代更正小时" :disabled="correctionDisabled"><button :disabled="correctionDisabled" @click="correctionRows = correctionRows.filter(x => x.key !== r.key)">移除</button></div>
+      <div class="wh-check-actions"><button :disabled="correctionDisabled" @click="correctionRows.push({key:++sequence,date:selectedDate,projectId:'',location:'厂内',hours:defaultWorkHourEntryHours})">增加工时记录</button></div><form class="wh-check-form" @submit.prevent="saveCorrection"><label>代更正原因<textarea v-model="correctionReason" maxlength="500" required aria-label="代更正原因" :disabled="correctionDisabled"></textarea></label><button class="pdm-primary-action" :disabled="correctionDisabled">保存代更正</button></form>
       <details class="wh-check-history"><summary>本月修改历史（{{ revisions.length }}次）</summary><details v-for="h in revisions" :key="h.id"><summary>{{ new Date(h.at).toLocaleString('zh-CN',{hour12:false}) }} · <PersonName :name="displayUserName(h.actor)" /> · {{ h.dates.join('、') }}</summary><p v-if="h.reason">原因：{{ h.reason }}</p><div v-for="(list,index) in [h.before,h.after]" :key="index"><b>{{ index ? '修改后' : '修改前' }}</b><p v-if="!list.length">无记录</p><p v-for="e in list" :key="e.id">{{ e.date }} · {{ e.projectCode }} · {{ e.projectName }} · {{ e.location }} · {{ n(e.hours) }}小时</p></div></details></details>
     </el-dialog>
   </section>

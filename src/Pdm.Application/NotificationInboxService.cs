@@ -31,7 +31,8 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
             notices.Where(ProjectWorkGate.IsTaskNotice).Select(item => item.ProjectId!.Value), ct);
         var decisions = (await ReleaseManagementNotifications.ReviewLegacyAsync(repository,
             notices.Where(item => ReleaseCategories.Contains(item.Category) && item.ReleasePackageId is not null).ToArray(), ct)).ToDictionary(item => item.Notification.Id);
-        var directory = await repository.GetOrganizationDirectoryAsync(ct);
+        OrganizationDirectory? directory = null;
+        var receiving = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var drawingCache = new Dictionary<Guid, DrawingReviewPackage?>();
         var reworkPackages = new Dictionary<Guid, ReleasePackage?>();
         var planCache = new Dictionary<Guid, ProjectPlan?>();
@@ -50,7 +51,10 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
             if (decisions.ContainsKey(notice.Id)) continue;
             if (notice.IsSenderReceipt) { decisions[notice.Id] = new(notice, false, "发送回执属于发起记录"); continue; }
             if (!userCache.TryGetValue(notice.Recipient, out var user)) userCache[notice.Recipient] = user = await repository.FindUserAsync(notice.Recipient, ct);
-            if (user is null || !user.IsActive || !await NotificationRecipientPolicy.CanReceiveAsync(repository, user.Username, ct) && !NotificationRecipientPolicy.IsSystemMessage(notice))
+            if (!receiving.TryGetValue(notice.Recipient, out var canReceive))
+                receiving[notice.Recipient] = canReceive = user is { IsActive: true } &&
+                    AuthorizationPolicy.GlobalAllows(await repository.GetAuthorizationSettingsAsync(ct), user, user.CompanyId, AuthorizationActions.BusinessNotifications);
+            if (user is null || !user.IsActive || !canReceive && !NotificationRecipientPolicy.IsSystemMessage(notice))
             { decisions[notice.Id] = new(notice, false, "账号已停用或未获准接收业务消息"); continue; }
 
             var key = notice.SourceKey.Split(':');
@@ -114,18 +118,7 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
                     if (await repository.FindProjectAsync(projectId, ct) is not null) decisions[notice.Id] = new(notice, true, "本轮项目计划已不存在");
                     continue;
                 }
-                if (notice.SourceKey.Contains(":overdue:", StringComparison.Ordinal)) { decisions[notice.Id] = new(notice, true, "计划逾期在项目工作台集中展示"); continue; }
-                if (key[0] == "project-plan" && TryId(key, 1, out var taskId))
-                {
-                    var task = (plan.ChangeDraftSource ?? plan).Tasks.FirstOrDefault(item => item.Id == taskId);
-                    var outdatedDate = key.Length >= 4 && key[2].StartsWith('d') && int.TryParse(key[2].AsSpan(1), out var days)
-                        && DateOnly.TryParseExact(key[3], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var createdOn)
-                        && task is not null && task.PlannedFinish != createdOn.AddDays(days);
-                    if (plan.IsDeleted || plan.ApprovalStatus != ProjectPlanApprovalStatus.Approved || task is null || task.Status == ProjectPlanTaskStatus.Completed || outdatedDate)
-                        decisions[notice.Id] = new(notice, true, "任务已完成、排期已变更或本轮计划已结束");
-                    else if (!string.Equals(task.Assignee, notice.Recipient, StringComparison.OrdinalIgnoreCase)) decisions[notice.Id] = new(notice, false, "不是当前任务责任人");
-                }
-                else if (key[0] == "project-plan-approval")
+                if (key[0] == "project-plan-approval")
                 {
                     if (plan.IsDeleted || plan.ApprovalStatus != ProjectPlanApprovalStatus.Pending || !TryId(key, 1, out var planId) || plan.Id != planId)
                         decisions[notice.Id] = new(notice, true, "本轮首版计划审批已结束");
@@ -151,6 +144,7 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
             {
                 if (!applicationCache.TryGetValue(applicationId, out var application))
                 {
+                    directory ??= await repository.GetOrganizationDirectoryAsync(ct);
                     foreach (var company in directory.Organizations)
                     {
                         application = await applications.FindApplicationAsync(applicationId, company.Id, ct);

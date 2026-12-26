@@ -258,6 +258,19 @@ public sealed record ArchiveBomSource(BomItem[] Items, IReadOnlyDictionary<Guid,
         [BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified, BomKind.Virtual, BomKind.ComponentDrawing];
 }
 
+// A partial release temporarily substitutes its frozen selection for the work version.
+public sealed record ReleaseDraftRestore(BomVersion Expected, IReadOnlyList<BomItem> Source, BomItem[] Items, string Actor)
+{
+    public void Verify(ReleasePackage package, IEnumerable<BomItem> lockedRows)
+    {
+        if (package.ProjectId != Expected.ProjectId || Expected.State != BomVersionState.Draft
+            || string.IsNullOrWhiteSpace(package.ChangeNumber) || package.ChangeNumber != Expected.ChangeNumber
+            || !PdmWorkflowService.ReviewVersions(package).ContainsKey(Expected.Id))
+            throw new PdmConflictException("发布草稿绑定的BOM工作版本已变化，请刷新后重试。");
+        BomSummaryProjection.VerifyBatch(Source, null, lockedRows);
+    }
+}
+
 public sealed record ArchiveBomDraft(BomKind Kind, BomItem[] Items, bool ClearEmptyDeclaration);
 
 public sealed record ArchiveBomWrite(Guid SnapshotId, ArchiveBomSource Source, string Actor, IReadOnlyList<ArchiveBomDraft> Drafts)
@@ -1036,7 +1049,8 @@ public interface IPdmRepository : IGageRecords
     /// <summary>把转图结果补挂到发布包对应的正式版本上（发布时缺预览的版本后补 STEP/PDF）。</summary>
     Task<IReadOnlyList<DocumentVersion>> AttachReleasePreviewArtifactsAsync(Guid releasePackageId, IReadOnlyDictionary<Guid, DocumentPreviewArtifact> previews, CancellationToken cancellationToken);
     Task<ReleasePackage> UpdateDraftReleasePackageAsync(ReleasePackage package, CancellationToken cancellationToken);
-    Task DeleteDraftReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken);
+    Task DeleteDraftReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken,
+        IReadOnlyList<ReleaseDraftRestore>? restores = null);
     Task<ReleasePackage> UpdateReleasePackageBomVersionsAsync(Guid releasePackageId, BomVersion standard, BomVersion nonStandard, BomVersion electrical, CancellationToken cancellationToken);
     Task<ReleasePackage> ApplyReleasePackageMaterialCodesAsync(Guid releasePackageId, IReadOnlyDictionary<Guid, string> materialCodes, string actor, CancellationToken cancellationToken);
     Task<ReleasePackage> SubmitReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken,

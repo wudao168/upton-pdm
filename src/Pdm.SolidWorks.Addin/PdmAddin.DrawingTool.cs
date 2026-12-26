@@ -14,6 +14,7 @@ public sealed partial class PdmAddin
     private bool drawingToolNativeCall;
     private DrawingToolView drawingToolView;
     private bool openingDrawingTool;
+    private TaskCompletionSource<bool> drawingThemeResume;
 
     private void OnDrawingToolDocumentChanged(string document)
     {
@@ -46,6 +47,14 @@ public sealed partial class PdmAddin
             var runner = new DrawingToolRunner(application, work => RunDrawingToolNative(owner, work),
                 path => IsReadOnlyPreviewPath(path) || IsHistoricalDerivedPath(path), AuthorizeDrawingOutputAsync, taskPaneContext, owner,
                 OpenDrawingFromTool);
+            runner.GenerationActive = active =>
+            {
+                if (active)
+                    Interlocked.CompareExchange(ref drawingThemeResume,
+                        new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously), null);
+                else
+                    Interlocked.Exchange(ref drawingThemeResume, null)?.TrySetResult(true);
+            };
             runner.BatchScope = () => (apiClient?.EditJournalScope ?? "") + "\0" + (authenticatedUsername ?? "");
             runner.ReadTitleMapping = async stop =>
             {

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Dapper;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
 using Upton.Pdm.Application;
@@ -16,8 +17,13 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
     };
     private readonly string connectionString;
 
-    public MySqlProjectPlanningRepository(IOptions<PdmDatabaseOptions> options)
+    private readonly IMemoryCache? cache;
+    private readonly PdmDatabaseOptions database;
+
+    public MySqlProjectPlanningRepository(IOptions<PdmDatabaseOptions> options, IMemoryCache? cache = null)
     {
+        this.cache = cache;
+        database = options.Value;
         connectionString = options.Value.ConnectionString;
         DefaultTypeMap.MatchNamesWithUnderscores = true;
     }
@@ -84,6 +90,39 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
                 ? []
                 : await connection.QueryAsync<PayloadRow>(new CommandDefinition("SELECT payload_json,row_version FROM project_plan WHERE project_id IN @ProjectIds", new { ProjectIds = projectIds.ToArray() }, cancellationToken: cancellationToken));
         return rows.Select(row => Deserialize<ProjectPlan>(row) with { RowVersion = row.RowVersion }).Where(plan => !plan.IsDeleted).ToArray();
+    }
+
+    public async Task<IReadOnlyList<PlanTodoSource>> ListPlanTodoSourcesAsync(CancellationToken ct)
+    {
+        // 收件箱频繁刷新，只查版本清单。按库、计划和行版本复用解析结果，不缓存权限或个人待办。
+        await using var connection = await OpenAsync(ct);
+        var versions = await connection.QueryAsync<(Guid Id, Guid ProjectId, long Version)>(new CommandDefinition(
+            "SELECT id, project_id, row_version FROM project_plan", cancellationToken: ct));
+        var sources = new List<PlanTodoSource>();
+        var missing = new List<Guid>();
+        foreach (var (id, projectId, version) in versions)
+        {
+            if (cache?.Get<PlanTodoSource>((database, typeof(PlanTodoSource), id, version)) is { } hit && hit.ProjectId == projectId)
+            {
+                if (hit.Tasks.Count > 0) sources.Add(hit);
+            }
+            else missing.Add(projectId);
+        }
+        foreach (var batch in missing.Chunk(256))
+        {
+            var rows = await connection.QueryAsync<PayloadRow>(new CommandDefinition(
+                "SELECT payload_json,row_version FROM project_plan WHERE project_id IN @ProjectIds",
+                new { ProjectIds = batch }, cancellationToken: ct));
+            foreach (var row in rows)
+            {
+                var plan = Deserialize<ProjectPlan>(row);
+                var source = PlanTodoSource.From(plan);
+                cache?.Set((database, typeof(PlanTodoSource), plan.Id, row.RowVersion), source,
+                    new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(5), Size = 1 + source.Tasks.Count });
+                if (source.Tasks.Count > 0) sources.Add(source);
+            }
+        }
+        return sources;
     }
 
     public async Task<IReadOnlyDictionary<Guid, string>> ListStoppedStagesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)

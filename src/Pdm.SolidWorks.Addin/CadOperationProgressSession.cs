@@ -14,6 +14,8 @@ internal sealed class CadOperationProgressSession
     private readonly Rectangle initialBounds;
     private readonly Action cancelOperation;
     private volatile CadOperationProgressForm window;
+    // 在进度线程取得 HWND，出图采样不能跨线程访问窗体或触发句柄创建。
+    internal IntPtr DisplayHandle { get; private set; }
     private ProgressSnapshot pendingProgress;
     private TaskCompletionSource<bool> resume;
     private TaskCompletionSource<bool> pausedAtBoundary;
@@ -84,6 +86,7 @@ internal sealed class CadOperationProgressSession
                     form.CloseForHandoff();
                     return;
                 }
+                DisplayHandle = form.Handle;
                 RenderLatest();
                 form.Update();
                 timer.Start();

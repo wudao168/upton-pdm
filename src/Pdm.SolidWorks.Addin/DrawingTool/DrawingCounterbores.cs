@@ -231,7 +231,8 @@ internal sealed partial class DrawingDimensioner
                 (s.Horizontal ? (plate || swap) && DrawingAnnotationRules.SameLinearExtent(b.Left,b.Right,s.Start,s.End,EntityTolerance)
                 : DrawingAnnotationRules.SameLinearExtent(b.Bottom,b.Top,s.Start,s.End,EntityTolerance))).ToArray();
             if(dims.Length!=repeated.Length) return;
-            if(plate && dims.Length!=0 && !swap && layoutTop!=null && layoutTop.Lines.Count>4) return;
+        // 已通过 Plain 的重复轮廓及全厚度核对后，仅允许撤去无独立控制的等效投影。
+        if(plate && dims.Length!=0 && !swap && !Plain(top,topShape)) return;
             if(plate)
             {
                 var widthShown=ReadLinearSpans(front).Any(s=>s.Horizontal!=swap && !s.Dimension.GetOverride() &&
@@ -804,7 +805,9 @@ internal sealed partial class DrawingDimensioner
     private bool ReadSectionBore(ViewGeometry parent,IDrSection cut,IView section,Counterbore hole,out int quantity)
     {
         quantity=0;
-        if (!CutPasses(parent.View,cut,hole.Mouth.Axis)) return false;
+        if(!DrawingDerivedViews.SameSource(parent.View,section) ||
+            audit!=null && (!audit.ViewOnPaper(section) || audit.UnverifiedDerived.Contains(section)) ||
+            !CutPasses(parent.View,cut,hole.Mouth.Axis)) return false;
         var dims=audit?.Dimensions(section) ?? Dimensions(section).ToArray();
         if(SharedPilotWall(hole,out var back)==null)
             return HasSectionSizes(section,dims,hole.Mouth.Axis,hole.Floor,hole.Bore.Diameter,hole.Depth,false,out quantity,hole.PilotEnd,hole.PilotBottom,hole.Deeper,

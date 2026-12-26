@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, useId, watch } from 'vue'
+import ReleaseApprovalProgress from './ReleaseApprovalProgress.vue'
+import type { ElectricalReviewProgress } from '../types'
 import { downloadProjectFile, PdmApiError, requestJson } from '../api'
 import { useProjectCenterAccess } from '../projectCenterAccess'
 import { userErrorMessage } from '../userErrorMessage'
@@ -9,6 +11,7 @@ const props = defineProps<{ projectId: string; token: string }>()
 const emit = defineEmits<{ viewPublishedDrawings: [drawings: PublishedElectricalDrawings] }>()
 const { projectFiles, projectFileDownload } = useProjectCenterAccess()
 interface ReleaseRow {
+  approvalProgress?: ElectricalReviewProgress[]
   id: string
   number: string
   state: 'Draft' | 'Approval' | 'ProcessReview' | 'Publishing' | 'Published' | 'Rejected' | 'PublishFailed'
@@ -205,6 +208,8 @@ watch(() => [props.projectId, props.token], (_, __, onCleanup) => {
         </button>
         <button v-if="row.state === 'Published' && canDownloadDrawings" type="button" class="pdm-primary-action" data-pdm-primary
           :disabled="!!downloadingDrawingsId" @click="downloadDrawings(row)">{{ downloadingDrawingsId === row.id ? '正在下载…' : '下载' }}</button>
+        <ReleaseApprovalProgress v-if="row.approvalProgress?.length && ['Approval','ProcessReview'].includes(row.state)"
+          :steps="row.approvalProgress" :state="states[row.state]" compact />
       </div>
     </div>
   </section>
@@ -256,6 +261,7 @@ watch(() => [props.projectId, props.token], (_, __, onCleanup) => {
         </form>
         <section v-else-if="currentRelease" class="pdm-bom-release-pane drawing-result-detail" aria-label="发布详情">
           <h3>{{ currentRelease.number }}</h3>
+          <ReleaseApprovalProgress v-if="currentRelease.approvalProgress?.length" :steps="currentRelease.approvalProgress" :state="states[currentRelease.state]" />
           <p>{{ states[currentRelease.state] }} · {{ currentRelease.drawingDocumentCount }} 份图纸<template v-if="currentRelease.publishedAt"> · {{ currentRelease.publishedAt.slice(0, 10) }}</template></p>
           <p v-if="currentRelease.changeReason">备注 {{ currentRelease.changeReason }}</p>
           <div v-if="currentRelease.state === 'Published' && projectFiles" class="drawing-result-actions">
@@ -292,7 +298,8 @@ watch(() => [props.projectId, props.token], (_, __, onCleanup) => {
 .drawing-release-results p, .drawing-release-files p { margin: 0; color: var(--pdm-muted); }
 .drawing-release-error, .drawing-release-results p[role="alert"] { margin: 0 0 8px; color: var(--pdm-danger); }
 .drawing-release-label { display: grid; gap: 4px; }
-.drawing-release-entry { display: flex; align-items: center; gap: var(--pdm-control-gap, 8px); }
+.drawing-release-entry > .release-flow { flex: 1 0 100%; }
+.drawing-release-entry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--pdm-control-gap, 8px); }
 .drawing-release-entry > .pdm-release-package-row { flex: 1 1 0; }
 .drawing-release-files { display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 8px; }
 .drawing-release-files table { width: 100%; table-layout: fixed; }

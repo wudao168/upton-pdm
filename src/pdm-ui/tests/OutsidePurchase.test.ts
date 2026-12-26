@@ -347,7 +347,8 @@ it('桌面与移动共用的被指派审批页展示三类物料和受控版本�
     const reject = wrapper.findAll('button').find(b => b.text() === '退回')!
     await reject.trigger('click')
     expect(wrapper.text()).toContain('请填写退回原因')
-    expect(requestJson).not.toHaveBeenCalled()
+    expect(requestJson).toHaveBeenCalledOnce()
+    expect(requestJson).toHaveBeenCalledWith('/api/release-review-progress/approval', expect.anything(), 'test', 8000, expect.any(String))
     await wrapper.get('.pdm-decision-box textarea').setValue('请核对购买数量')
     await reject.trigger('click')
     await flushPromises()

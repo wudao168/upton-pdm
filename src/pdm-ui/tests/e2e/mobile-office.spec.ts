@@ -1,12 +1,13 @@
 import { expect, test, type Page } from '@playwright/test'
 import { join } from 'node:path'
 import { defaultMobileOfficeLayout } from '../../src/mobileOfficeLayout'
+import { entry as reviewEntry, progress as reviewProgress } from '../reviewProgressFixture'
 const company = '11111111-1111-1111-1111-111111111111', project = '22222222-2222-2222-2222-222222222222'
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date())
 const permissions = ['project.view', 'system.project-center-permissions.v1', 'project.tab.overview.view', 'project.tab.opl.view', 'project.tab.project-plan.view', 'project.content.write', 'project.content.download', 'project.content.export', 'approval.decide']
 const task = { id: 'approval-1', projectId: project, projectCode: 'P700014', projectName: '移动办公验证项目', releasePackageId: 'release-1', releasePackageNumber: 'REL-001', stage: '工程审核', packageState: 'PendingApproval', createdAt: today + 'T08:00:00Z' }
 const projectData = { id: project, code: 'P700014', name: '移动办公验证项目', stage: '设计中', owner: 'employee', primaryProjectManager: 'employee', collaborativeProjectManagers: [], designers: ['employee'], quantity: 1, serialNumbers: [], responsibleUsers: ['employee'], canReadContent: true, isActive: true, organizationId: company, customerName: '测试客户', documentCount: 0, vaultName: '图档库', vaultLocation: '', releaseLocation: '' }
-async function fixture(page: Page, settings: { unbound?: boolean; browser?: boolean; readonly?: boolean; noProjectView?: boolean; manageHours?: boolean; extraProjects?: boolean } = {}) {
+async function fixture(page: Page, settings: { unbound?: boolean; browser?: boolean; readonly?: boolean; noProjectView?: boolean; manageHours?: boolean; extraProjects?: boolean; hoursBlocked?: boolean } = {}) {
   const catalogue = [projectData, ...(settings.extraProjects ? [2, 3, 4].map(index => ({ ...projectData, id: `work-hours-project-${index}`, code: `P70001${4 + index}`, name: `工时测试项目${index}` })) : [])]
   const state = { entries: [] as Array<{ id: string; date: string; projectId: string; location: string; hours: number; projectCode: string; projectName: string; rootProjectId: string; rootProjectCode: string; rootProjectName: string }>, rows: [] as unknown[], decisions: [] as unknown[], saves: [] as unknown[], conflict: false, rowVersion: 0, projectRequests: 0 }
   await page.addInitScript(({ browser }) => {
@@ -23,7 +24,8 @@ async function fixture(page: Page, settings: { unbound?: boolean; browser?: bool
       if (settings.unbound) return route.fulfill({ status: 403, json: { message: '当前钉钉账号尚未绑定UPLM账号，请联系管理员。钉钉用户ID：employee-id' } })
       json = { accessToken: 'office-token', resumeToken: 'resume', expiresAt: today + 'T23:59:59Z', username: 'employee', displayName: '员工张工', role: 'Engineer', permissions: settings.noProjectView ? [] : settings.readonly ? permissions.filter(value => value !== 'project.content.write') : permissions, activeCompanyId: company, primaryCompanyId: company, activeCompanyName: '测试公司', accessibleCompanies: [] }
     } else if (path === '/api/projects') { state.projectRequests++; json = [projectData] }
-    else if (path === '/api/approval-tasks/mine') json = state.decisions.length ? [] : [task]
+    else if (path === '/api/approval-tasks/mine') json = state.decisions.length ? [] : [{ ...task, canDecide: !settings.readonly }]
+    else if (path === `/api/release-review-progress/${task.id}`) json = reviewProgress([reviewEntry('node', 'node')])
     else if (path === '/api/notifications/mine') json = [{ id: 'notification-1', category: 'ProjectTodo', title: '项目交付核对', content: '请检查项目计划。', projectId: project, recipient: 'employee', sourceKey: 'todo:1', createdAt: today + 'T08:00:00Z' }, { id: 'inventory-reminder', category: 'Inventory', title: '库存核对', content: '请核对库存数量。', dueDate: today, createdAt: today + 'T08:00:00Z' }, { id: 'hours-reminder', category: 'work-hours', title: '不应混入待办的工时提醒', content: '工时缺填', createdAt: today + 'T08:00:00Z' }]
     else if (path === '/api/work-hours') {
       if (method === 'PUT') {
@@ -31,7 +33,7 @@ async function fixture(page: Page, settings: { unbound?: boolean; browser?: bool
         if (state.conflict) return route.fulfill({ status: 409, json: { message: '工时已在其他页面修改，请刷新后重新填写；本次没有覆盖任何记录。' } })
         state.entries = input.entries.map((entry: object, index: number) => ({ ...entry, id: `hours-${index}`, projectCode: projectData.code, projectName: projectData.name, rootProjectId: project, rootProjectCode: projectData.code, rootProjectName: projectData.name })); state.rowVersion++
       }
-      json = { today, startDate: today, username: 'employee', displayName: '员工张工', scope: '本人', people: [{ username: 'employee', displayName: '员工张工', department: '设计部', isActive: true }], projects: catalogue.map(item => ({ ...item, rootProjectId: item.id, rootProjectCode: item.code, rootProjectName: item.name })), sheets: [{ companyId: company, username: 'employee', month: today.slice(0, 7), rowVersion: state.rowVersion, entries: state.entries, history: [] }], compliance: [{ username: 'employee', days: [], reminderEnabled: true }], canManage: !!settings.manageHours, canManageSettings: !!settings.manageHours }
+      json = { today, canSubmit: !settings.hoursBlocked, submissionBlockReason: settings.hoursBlocked ? '填报人员尚未被设为应填人员，请联系管理员。' : null, startDate: today, username: 'employee', displayName: '员工张工', scope: '本人', people: [{ username: 'employee', displayName: '员工张工', department: '设计部', isActive: true }], projects: catalogue.map(item => ({ ...item, rootProjectId: item.id, rootProjectCode: item.code, rootProjectName: item.name })), sheets: [{ companyId: company, username: 'employee', month: today.slice(0, 7), rowVersion: state.rowVersion, entries: state.entries, history: [] }], compliance: [{ username: 'employee', days: [], reminderEnabled: true }], canManage: !!settings.manageHours, canManageSettings: !!settings.manageHours }
     } else if (path === `/api/projects/${project}/project-plan`) json = null
     else if (path.endsWith('/plan')) json = null
     else if (path === `/api/projects/${project}/release-packages`) json = [{ id: 'release-1', number: 'REL-001', projectId: project, state: 'ProcessReview', scope: 'Standard', approvalTasks: [{ id: task.id, assignee: 'employee', stage: 0, stepName: '工程审核', stepOrder: 1, decision: null }], versionBindings: [{ documentId: 'drawing-1', versionId: 'bound-version', revision: 'A.2', sha256: 'abc', publish: true, fileName: '测试工程图.SLDDRW' }], standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [] }]
@@ -66,6 +68,7 @@ test('LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   await page.screenshot({ path: join(process.env.TEMP!, 'uplm-mobile-home-390.png'), fullPage: true })
   await page.getByRole('navigation').getByRole('button', { name: /待办/ }).click()
+  await page.getByRole('button', { name: '消息（1）', exact: true }).click()
   const inventory = page.locator('.mobile-record').filter({ hasText: '库存核对' })
   const date = await inventory.locator('small').boundingBox()
   const read = await inventory.getByRole('button', { name: '标记已读' }).boundingBox()
@@ -77,7 +80,7 @@ test('LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve 
   await page.getByRole('button', { name: 'OPL开口问题', exact: true }).click()
   await expect(page.getByRole('button', { name: '看板', exact: true })).toHaveCount(0)
   await page.setViewportSize({ width: 320, height: 640 })
-  const exportButton = page.getByRole('button', { name: '导出Excel', exact: true })
+  const exportButton = page.getByRole('button', { name: '导出', exact: true })
   const addButton = page.getByRole('button', { name: '新增问题', exact: true })
   await expect(exportButton).toBeVisible()
   expect((await exportButton.boundingBox())!.y).toBe((await addButton.boundingBox())!.y)
@@ -122,6 +125,22 @@ test('LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve 
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expect(errors).toEqual([])
 })
+test('mobile work hours keep the date available and block sending an unchecked entry', async ({ page }) => {
+  const state = await fixture(page, { hoursBlocked: true })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/?dingtalkOffice=1&companyId=${company}&view=work-hours`)
+  const entry = page.getByRole('region', { name: '填报工时', exact: true })
+  await expect(entry.getByText('填报人员尚未被设为应填人员，请联系管理员。')).toBeVisible()
+  await expect(entry.getByLabel('填报日期')).toBeEnabled()
+  await expect(entry.getByLabel('工时数', { exact: true })).toHaveValue('8')
+  await expect(entry.getByLabel('工时数', { exact: true })).toBeDisabled()
+  await expect(entry.getByRole('button', { name: '保存', exact: true })).toBeDisabled()
+  const date = await entry.locator('.wh-mobile-date-control').boundingBox()
+  const location = await entry.getByRole('radiogroup', { name: '所在地' }).boundingBox()
+  expect(date?.y).toBe(location?.y)
+  expect(state.saves).toHaveLength(0)
+})
+
 test('minimal mobile time entry has five fields, fits phone widths, and never requires saving to switch modules', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
   const state = await fixture(page, { manageHours: true })
@@ -251,6 +270,7 @@ test('approval detail binds the selected release and saves decisions through the
   const state = await fixture(page)
   await page.goto(`/?dingtalkOffice=1&companyId=${company}&view=tasks&taskId=${task.id}`)
   await expect(page.getByRole('region', { name: '审批详情' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '通过审批', exact: true })).toBeDisabled()
   await expect(page.getByText('版本 A.2')).toBeVisible()
   let previewVersion = ''
   await page.route('**/api/documents/drawing-1/versions/*/preview', route => { previewVersion = new URL(route.request().url()).pathname; return route.fulfill({ status: 404, json: { message: '本次审批版本尚未生成预览。' } }) })
@@ -264,7 +284,7 @@ test('approval detail binds the selected release and saves decisions through the
   await page.getByRole('button', { name: '退回修改', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('审批操作已保存')
   expect(state.decisions).toEqual([{ decision: 1, comment: '需要补充说明' }])
-  await expect(page.getByRole('heading', { name: '待审批（0）' })).toBeVisible()
+  await expect(page.getByRole('tab', { name: '待审批（0）', exact: true })).toBeVisible()
 })
 test('unbound identities and ordinary browsers never load employee business data', async ({ page }) => {
   const state = await fixture(page, { unbound: true })

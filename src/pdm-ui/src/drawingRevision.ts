@@ -68,10 +68,16 @@ export function packageRevisionHint(item: RevisionItem, release: ReleasePackageS
   return `${drawingRevisionHint(item.revision, label)}；存档版本：${item.revision}`
 }
 
+// 累计快照也含本次未下发的原件或复制件。共用图纸时按本次选中实例核对版次。
+function includedInDelivery(item: BomItem, release: ReleasePackageSummary) {
+  return !release.selectedBomItemIds?.length || !!item.id && release.selectedBomItemIds.includes(item.id)
+    || !!item.summaryItemIds?.some(id => release.selectedBomItemIds.includes(id))
+}
+
 export function bomRevisionLabel(item: RevisionItem, packages: ReleasePackageSummary[] = [], versions: BomVersion[] = []): string {
   if (isMaterialCopy(item)) {
     const release = packages.filter(row => ['已发布', 'Published'].includes(row.state)
-      && row.nonStandardBomSnapshot?.some(frozen => sameBomInstance(frozen, item)))
+      && row.nonStandardBomSnapshot?.some(frozen => sameBomInstance(frozen, item) && includedInDelivery(frozen, row)))
       .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''))[0]
     if (release) return packageRevisionLabel(item, release)
     return item.isPublishedInBom || versions.some(version => version.kind === 'NonStandard' && version.state === 'Released'
@@ -112,8 +118,9 @@ export function bomRevisionLabel(item: RevisionItem, packages: ReleasePackageSum
     const release = packages.filter(row => row.state === '已发布' || row.state === 'Published')
       .sort((a, b) => (Date.parse(b.publishedAt || '') || 0) - (Date.parse(a.publishedAt || '') || 0))
       .find(row => row.versionBindings?.some(binding => binding.documentId === item.sourceDocumentId && binding.publish)
-        && !row.nonStandardBomSnapshot?.some(frozen => isMaterialCopy(frozen) && frozen.sourceDocumentId === item.sourceDocumentId
-          && frozen.id && row.selectedBomItemIds?.includes(frozen.id)))
+        && (!row.nonStandardBomSnapshot?.some(frozen => isMaterialCopy(frozen) && frozen.sourceDocumentId === item.sourceDocumentId
+          && includedInDelivery(frozen, row))
+          || row.nonStandardBomSnapshot.some(frozen => sameBomInstance(frozen, item) && includedInDelivery(frozen, row))))
     if (release) return packageRevisionLabel(item, release)
     return '未发布'
   }

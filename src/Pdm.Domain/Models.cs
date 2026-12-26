@@ -349,6 +349,19 @@ public sealed record ApprovalWorkflowTemplate(
     public IReadOnlyList<ApprovalFlowNode>? Layout { get; init; }
 }
 
+public sealed record ReleaseReviewTiming(
+    int DrawingSeconds = 5,
+    int ItemSeconds = 2,
+    int NodeSeconds = 5,
+    int SheetSeconds = 2,
+    int IdleSeconds = 60)
+{
+    // 空闲窗口须长于正常的计时心跳及服务端允许的 2.5 秒网络抖动。
+    public const int MinimumIdleSeconds = 3;
+    public const int MaximumSeconds = 3600;
+    public static ReleaseReviewTiming Default { get; } = new();
+}
+
 public sealed record ReleaseApprovalSettings(
     ApprovalWorkflowTemplate Mechanical,
     ApprovalWorkflowTemplate Electrical,
@@ -358,6 +371,15 @@ public sealed record ReleaseApprovalSettings(
     ApprovalWorkflowTemplate? NonStandard = null,
     ApprovalWorkflowTemplate? MaterialCodeApplication = null)
 {
+    // 旧设置读取时提供默认值，旧客户端提交缺少此项的设置时保留已保存的时长。
+    private ReleaseReviewTiming? reviewTiming;
+    public ReleaseReviewTiming ReviewTiming
+    {
+        get => reviewTiming ?? ReleaseReviewTiming.Default;
+        init => reviewTiming = value;
+    }
+    public ReleaseReviewTiming ReviewTimingOr(ReleaseReviewTiming current) => reviewTiming ?? current;
+
     public ApprovalWorkflowTemplate? ExpenseProcurement { get; init; }
     public ApprovalWorkflowTemplate? ExpenseSupplyChain { get; init; }
     public ApprovalWorkflowTemplate? Expense { get; init; }

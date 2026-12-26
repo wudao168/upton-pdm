@@ -207,8 +207,7 @@ internal sealed partial class DrawingEngine
         PluginDiagnosticLog.Record("工程图本件开始",Path.GetFileName(source));
         var preferred = Path.Combine(outputDirectory, Path.ChangeExtension(Path.GetFileName(source), ".SLDDRW"));
         if (options.SkipSameName && (File.Exists(preferred) || documents.DrawingNameInUse(preferred))) return Skipped(source,preferred);
-        documents.RequireSavedSource(source);
-        // C36 只用调用插件的宿主。隐藏图档有未保存内容时遵守 RequireSafeCleanup，绝不另启进程。
+        // C36 只用调用插件的宿主。按本件的实体引用核对待保存内容，另行保护会话中的其他图档。
         try
         {
             return GenerateDraft(input, options, preferred);
@@ -348,7 +347,7 @@ internal sealed partial class DrawingEngine
         stop.ThrowIfCancellationRequested();
         var source = Path.GetFullPath(input.Path);
         var elapsed = Stopwatch.StartNew();
-        documents.RequireSafeCleanup();
+        documents.RequireSavedSource(source);
         ReportStage?.Invoke("正在打开模型并加载工程图模板");
         var originalConfiguration=documents.OpenConfiguration(source);
         var model = documents.OpenDraftPart(source, input.Configuration, DraftSession);
@@ -359,8 +358,10 @@ internal sealed partial class DrawingEngine
         void ProtectDraft(IModelDoc2 draft)
         {
             stop.ThrowIfCancellationRequested();
-            RequireHost?.Invoke(draft);
-            if(!ReferenceEquals(app.IActiveDoc2,draft) || !SamePath(model.GetPathName(),source) ||
+            // 批量入口的 RequireHost 已核实同一活动图档，同时检查账号及输入保护。
+            var verifyHost=RequireHost;
+            verifyHost?.Invoke(draft);
+            if((verifyHost==null && !ReferenceEquals(app.IActiveDoc2,draft)) || !SamePath(model.GetPathName(),source) ||
                 !string.Equals(model.ConfigurationManager.ActiveConfiguration?.Name,sourceConfig,StringComparison.OrdinalIgnoreCase))
                 throw new DrawingSessionException("Q40 活动图纸、源图档或配置已切换，已停止出图，原图保留。");
         }
@@ -369,6 +370,7 @@ internal sealed partial class DrawingEngine
             if(originalConfiguration!=null && !string.Equals(originalConfiguration,documents.OpenConfiguration(source),StringComparison.OrdinalIgnoreCase))
                 throw new DrawingSessionException("CF06 源模型活动配置已变化，已暂停出图。请核对原窗口，本件未提交。");
             documents.RequireSavedSource(source);
+            documents.VerifyInputEdits();
         }
         stop.ThrowIfCancellationRequested();
         var config = input.Configuration;
@@ -389,6 +391,7 @@ internal sealed partial class DrawingEngine
         var assembly=DrawingToolProtocol.IsAssembly(source);
         if(assembly!=(model is IAssemblyDoc)) throw new DrawingToolException("模型类型与所选图档不符，请确认当前引用。");
         var assemblyPlan=assembly?DrawingAssemblyPlan.Read(model,config,stop,true):null;
+        documents.CheckInputEdits(model,config,assemblyPlan,stop);
         var modelReady = elapsed.ElapsedMilliseconds;
         var inputFile=new FileInfo(source);
         var version=(inputFile.Length,inputFile.LastWriteTimeUtc);
@@ -450,7 +453,9 @@ internal sealed partial class DrawingEngine
                 throw new DrawingToolException("PG03 图页数量、名称或顺序偏离模板，未提交本张图纸，请检查模板和图页引用。");
         }
         using var ownBatch=FormatBatch==null ? new DrawingSheetFormats.Batch() : null;
-        var formats=(FormatBatch??ownBatch).ForDraft(drawing,sheet,options.Template);
+        DrawingSheetFormats formats;
+        using (DrawingBatchObservation.Measure("核对模板及图框静态资料"))
+            formats=(FormatBatch??ownBatch).ForDraft(drawing,sheet,options.Template);
         var templateFiles=TemplateFiles(options.Template,sheet,omissions);
         if(options.AnnotationsEnabled)
         {
@@ -496,18 +501,24 @@ internal sealed partial class DrawingEngine
         var stock=options.AutoDimension?DrawingStructuralMembers.Read(model,config,omissions):null;
         var orientation=freshProjection ?
             (assembly?assemblyPlan.Orientation(width,height):PlanOrientation(model,config,width,height,stock,drive,spring,parameterProperties)) : null;
-        if (orientation==null || (orientation.Face==3 && orientation.Turns==0 && firstAngle) ||
-            !TryPlateProjection(drawing,model,source,firstAngle,orientation))
-            CreateModelViews(drawing, source, firstAngle, differentProjection,model);
+        using (DrawingBatchObservation.Measure("建立基础投影"))
+        {
+            if (orientation==null || (orientation.Face==3 && orientation.Turns==0 && firstAngle) ||
+                !TryAutomaticProjection(drawing,model,source,firstAngle,orientation,ProtectDraft))
+                CreateModelViews(drawing, source, firstAngle, differentProjection,model);
+        }
         ProtectDraft(document);
-        var newIso=options.Isometric && !CurrentViews(drawing).Any(DrawingSheetLayout.Isometric);
-
-        foreach (var view in Views(drawing))
+        // 单页模板可共用刚创建的视图集合。多页仍分开读取当前页和全部图页。
+        var projected=Views(drawing).ToArray();
+        var newIso=options.Isometric && !(templateSheets.Length==1 && projected.Length>0
+            ? projected : CurrentViews(drawing)).Any(DrawingSheetLayout.Isometric);
+        foreach (var view in projected)
         {
             if (SamePath(Reference(view), source) && !string.Equals(view.ReferencedConfiguration, config, StringComparison.OrdinalIgnoreCase))
                 view.ReferencedConfiguration = config;
             ShowTangentEdges(view);
         }
+        projected=null;
         var projectionsReady = elapsed.ElapsedMilliseconds;
         stop.ThrowIfCancellationRequested();
         var fitScale = DrawingAnnotationRules.IsAutomaticScale(options.Scale);
@@ -519,8 +530,12 @@ internal sealed partial class DrawingEngine
         var viewsReady = elapsed.ElapsedMilliseconds;
         var stageTime = Stopwatch.StartNew();
         var pageViews = CurrentViews(drawing).ToArray();
-        var isometric = pageViews.FirstOrDefault(DrawingSheetLayout.Isometric);
-        var orthographic = DrawingOrthographicViews.Identify(pageViews.Where(view => !DrawingSheetLayout.Isometric(view) && !DrawingDimensioner.Auxiliary(view)).ToArray());
+        var baseViews = pageViews.Select(view => (View:view, Iso:DrawingSheetLayout.Isometric(view))).ToArray();
+        var isometric = baseViews.FirstOrDefault(item => item.Iso).View;
+        var projectionRead = new DrawingProjectionRead();
+        var orthographic = DrawingOrthographicViews.Identify(baseViews.Where(item => !item.Iso && !DrawingDimensioner.Auxiliary(item.View))
+            .Select(item => item.View).ToArray(), projectionRead);
+        baseViews=null;
         if(orientation!=null && orthographic!=null) orientation.ViewName=orthographic.Front.GetName2();
         var formatView=options.AutoLayout || options.AutoDimension || newIso ? drawing.GetFirstView() as IView : null;
         var formatNotes=formatView!=null ? Notes(formatView) : Array.Empty<INote>();
@@ -530,11 +545,12 @@ internal sealed partial class DrawingEngine
             DrawingSheetLayout.Frame(sheet,formatNotes,width,height,formatView,out reserved,omissions) : default;
         if (blankTemplate)
         {
-            if (orthographic == null || !ValidProjection(orthographic, source, width, height) ||
-                !StandardProjection(orthographic,firstAngle))
+            if (orthographic == null || !ValidProjection(orthographic, source, width, height,projectionRead) ||
+                !StandardProjection(orthographic,firstAngle,projectionRead))
                 throw new DrawingToolException("三视图的实际位置、投影关系或引用不完整，未提交本件。请检查模板和投影方向。");
             PluginDiagnosticLog.Record("C38 三视图",orthographic.Front.GetName2() + " · 已核实位置、轴向及模型引用");
         }
+        projectionRead=null;
         var primaryView=orthographic?.Front ?? pageViews.FirstOrDefault(v=>v!=isometric &&
             !DrawingDimensioner.Auxiliary(v) && v.GetBaseView()==null);
         void ReferenceView(IView[] current,IReadOnlyList<DrawingDimensionLabel> labels)
@@ -917,8 +933,11 @@ internal sealed partial class DrawingEngine
             DrawingSheetLayout.FinishPlacement(document);
             ProtectDraft(document);
             var saveStart = elapsed.ElapsedMilliseconds;
-            if (!document.Extension.SaveAs(stage, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                    (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, ref errors, ref warnings) || errors != 0 ||
+            bool written;
+            using (DrawingBatchObservation.Measure("原生保存临时稿"))
+                written=document.Extension.SaveAs(stage, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                    (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, ref errors, ref warnings);
+            if (!written || errors != 0 ||
                 !File.Exists(stage) || new FileInfo(stage).Length == 0)
                 throw new DrawingToolException("工程图保存失败，请检查输出目录写入权限。");
             var fileSaved = elapsed.ElapsedMilliseconds;
@@ -932,9 +951,10 @@ internal sealed partial class DrawingEngine
             isometric=null;
             canvas=null;
             tree=null;
-            var draftClosed = elapsed.ElapsedMilliseconds;
             ReportStage?.Invoke("正在复开草稿并核对引用");
-            var savedDocument = documents.ReopenSavedDraft(document,stage);
+            IModelDoc2 savedDocument;
+            using (DrawingBatchObservation.During("复开临时稿"))
+                savedDocument = documents.ReopenSavedDraft(document,stage);
             var saved = savedDocument as IDrawingDoc;
             if (saved == null) throw new DrawingToolException("已生成文件无法作为工程图重新打开。");
             var fileReopened = elapsed.ElapsedMilliseconds;
@@ -961,12 +981,16 @@ internal sealed partial class DrawingEngine
                 readback.RestoreSavedValues(proof.Values,proof.ChamferFeatures,proof.ModelParameters,proof.ChamferDimensions,proof.Features);
                 using var dimensionEvidence=new DrawingDimensioner.ReopenedDimensionScope(readback);
                 Mark("枚举视图");
-                RequireSource(saved,source,config,readback);
+                using (DrawingBatchObservation.During("复开核对模型引用"))
+                    RequireSource(saved,source,config,readback);
                 Mark("模型引用");
-                formats.VerifySaved(saved,readback,options.ExplicitProjection);
-                RequireTemplatePages(AuditTitles(saved,readback,options,findings,titleProof));
-                DrawingDerivedViews.Review(readback,findings,true);
+                using (DrawingBatchObservation.During("复开核对图框"))
+                    formats.VerifySaved(saved,readback,options.ExplicitProjection);
                 Mark("图框");
+                RequireTemplatePages(AuditTitles(saved,readback,options,findings,titleProof));
+                Mark("图签与图页");
+                DrawingDerivedViews.Review(readback,findings,true);
+                Mark("派生视图");
                 if(orientation!=null)
                 {
                     var main=readback.Views.FirstOrDefault(v=>v.GetName2()==orientation.ViewName);
@@ -1134,8 +1158,8 @@ internal sealed partial class DrawingEngine
             PluginDiagnosticLog.Record("工程图全阶段耗时", Path.GetFileName(output)
                 + " · 源模型 " + modelReady + " 毫秒 · 模板 " + (templateReady-modelReady)
                 + " 毫秒 · 创建投影 " + (projectionsReady-templateReady) + " 毫秒 · 投影比例和重建 " + (viewsReady-projectionsReady)
-                + " 毫秒 · 保存临时稿 " + (fileSaved-saveStart) + " 毫秒 · 关闭临时稿 " + (draftClosed-fileSaved)
-                + " 毫秒 · 打开临时稿 " + (fileReopened-draftClosed) + " 毫秒 · 打开后处理 " + (checksFinished-fileReopened)
+                + " 毫秒 · 保存临时稿 " + (fileSaved-saveStart) + " 毫秒 · 复开合计 " + (fileReopened-fileSaved)
+                + " 毫秒 · 打开后处理 " + (checksFinished-fileReopened)
                 + " 毫秒 · 恢复原窗口 " + (inputsReleased-checksFinished) + " 毫秒 · 提交文件 " + (elapsed.ElapsedMilliseconds-inputsReleased) + " 毫秒");
             PluginDiagnosticLog.Record("工程图分项耗时",Path.GetFileName(output)
                 + " · 补视图 "+openingMilliseconds+" 毫秒 · 标注整理 "+arrangeMilliseconds
@@ -1242,7 +1266,6 @@ internal sealed partial class DrawingEngine
 
     internal DrawingSheetFormats ReadFormats(DrawingToolOptions options)
     {
-        if (documents.HasProtectedHiddenDocuments) return null;
         var sample=NewTemplateDocument(options);
         if (sample==null)
         {
@@ -1395,14 +1418,15 @@ internal sealed partial class DrawingEngine
         return string.IsNullOrWhiteSpace(loadedPath) ? view.GetReferencedModelName() : loadedPath;
     }
 
-    private static bool StandardProjection(DrawingOrthographicViews group,bool firstAngle)
+    private static bool StandardProjection(DrawingOrthographicViews group,bool firstAngle,DrawingProjectionRead read=null)
     {
+        read ??= new DrawingProjectionRead();
         if(group.Front.ModelToViewTransform?.ArrayData is not double[] {Length:>=9} front ||
-            group.Front.Position is not double[] {Length:>=2} origin) return false;
+            read.Position(group.Front) is not double[] {Length:>=2} origin) return false;
         bool Matches(IView child,int axis,int normal)
         {
             if(child.ModelToViewTransform?.ArrayData is not double[] {Length:>=9} pose ||
-                child.Position is not double[] {Length:>=2} at) return false;
+                read.Position(child) is not double[] {Length:>=2} at) return false;
             var alignment=front[axis]*pose[2]+front[axis+3]*pose[5]+front[axis+6]*pose[8];
             var side=(firstAngle?1:-1)*(axis==0?1:-1);
             return normal*alignment>.9999999 && side*(at[axis]-origin[axis])>SheetTolerance &&
@@ -1411,14 +1435,15 @@ internal sealed partial class DrawingEngine
         return Matches(group.Side,0,-1) && Matches(group.Top,1,1);
     }
 
-    private static bool ValidProjection(DrawingOrthographicViews group,string source,double w,double h)
+    private static bool ValidProjection(DrawingOrthographicViews group,string source,double w,double h,DrawingProjectionRead read=null)
     {
-        if (group.Front.Position is not double[] {Length:>=2} p || !(p[0]>0 && p[0]<w && p[1]>0 && p[1]<h)) return false;
+        read ??= new DrawingProjectionRead();
+        if (read.Position(group.Front) is not double[] {Length:>=2} p || !(p[0]>0 && p[0]<w && p[1]>0 && p[1]<h)) return false;
         bool Child(IView v, bool side)
         {
-            if (v.Position is not double[] {Length:>=2} q || !(q[0]>0 && q[0]<w && q[1]>0 && q[1]<h) ||
+            if (read.Position(v) is not double[] {Length:>=2} q || !(q[0]>0 && q[0]<w && q[1]>0 && q[1]<h) ||
                 !SamePath(Reference(v),source)) return false;
-            if (v.GetBaseView() is IView parent && !ReferenceEquals(parent,group.Front)) return false;
+            if (read.Parent(v) is IView parent && !ReferenceEquals(parent,group.Front)) return false;
             var along = side ? 0 : 1;
             return Math.Abs(q[along]-p[along])>SheetTolerance &&
                 Math.Abs(q[1-along]-p[1-along])<=SheetTolerance;

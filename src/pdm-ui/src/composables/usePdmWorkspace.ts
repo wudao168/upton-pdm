@@ -17,7 +17,7 @@ import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCen
 import { copyProjectContent as copyProjectContentRequest, previewProjectCopy as previewProjectCopyRequest } from '../api'
 import { transferApproval } from '../api'
 import { useNotificationPopups } from '../notificationReminders'
-import { listStockAlertsForDay, listUserNotificationInbox, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markStockAlertsRead as markStockAlertsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
+import { completeUserTodo, listStockAlertsForDay, listUserNotificationInbox, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markStockAlertsRead as markStockAlertsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
 import { isStockAlert, stockAlertDay, updateStockAlertGroups, type StockAlertGroup } from '../stockAlertNotifications'
 import { abandonDrawingReviewWritebacks as abandonDrawingReviewWritebacksRequest, addDrawingReviewMarkup as addDrawingReviewMarkupRequest, createDrawingReview as createDrawingReviewRequest, decideDrawingReviewSupervisor as decideDrawingReviewSupervisorRequest, decideDrawingReviewTarget as decideDrawingReviewTargetRequest, listDrawingReviewCandidates, listDrawingReviewers, listDrawingReviews, resolveDrawingReviewMarkup as resolveDrawingReviewMarkupRequest, resubmitDrawingReviewItem as resubmitDrawingReviewItemRequest, withdrawDrawingReview as withdrawDrawingReviewRequest } from '../api'
 import { batchUpdateBomItems as batchUpdateBomItemsRequest, changeMyPassword as changeMyPasswordRequest, checkHealth, compareDocumentVersions, createProject as createProjectRequest, createRole as createRoleRequest, createSubproject as createSubprojectRequest, createReleasePackage, createUser as createUserRequest, decideApproval, deleteProject as deleteProjectRequest, deleteReleasePackageDraft as deleteReleasePackageDraftRequest, deleteRole as deleteRoleRequest, emergencyDecideApproval, exportBom, exportWearPartBom, forceReleaseEditLock as forceReleaseEditLockRequest, generateMechanicalBom, getBomValidationRules, getCrmIntegrationSettings, getMyProfile, getOrganizationDirectory, getProjectNumberingOptions, getRolePermissionDirectory, getStorageStatus, getSystemSettings, importBom, listAudit, listBomBaselines, listBomVersions, listCustomers, listDocumentVersions, listDocumentWhereUsed, listEditLocks, listEquipmentTypes, listFolderTemplate, listMaterialCodeApplications, listMaterialSyncTasks, listMyApprovalTasks, listPasswordResetTasks, listProgramTemplateTasks, listProjects, loadProjectDocumentWorkspace, loadProjectWorkspace, loadBomSourceData, login as apiLogin, obsoleteDocument as obsoleteDocumentRequest, PdmApiError, postDesktopMessage, readDocumentVersionFile, readProjectRecordAudits, requestEditLockRelease as requestEditLockReleaseRequest, resetRequestedPassword as resetRequestedPasswordRequest, resetUserPassword as resetUserPasswordRequest, resolveBomItem as resolveBomItemRequest, restoreDocumentVersion, resumeSession as apiResumeSession, retryLongLeadU9 as retryLongLeadU9Request, listU9SyncBlockers as listU9SyncBlockersRequest, retryReleasePreview as retryReleasePreviewRequest, saveBom, saveEquipmentType as saveEquipmentTypeRequest, saveFolderTemplate as saveFolderTemplateRequest, saveOrganizationUnit as saveOrganizationUnitRequest, saveProjectOrganization as saveProjectOrganizationRequest, setBomEmptyDeclaration as setBomEmptyDeclarationRequest, submitReleasePackage, syncCrmCustomers as syncCrmCustomersRequest, testCrmIntegration as testCrmIntegrationRequest, updateChildProjectDesigners as updateChildProjectDesignersRequest, updateChildProjectManager as updateChildProjectManagerRequest, updateCrmIntegrationSettings as updateCrmIntegrationSettingsRequest, updateMainProjectStaffing as updateMainProjectStaffingRequest, updateMyProfile as updateMyProfileRequest, updateOrganizationCounters as updateOrganizationCountersRequest, updateOrganizationMemberships as updateOrganizationMembershipsRequest, updateOrganizationUnitManagers as updateOrganizationUnitManagersRequest, updateProject as updateProjectRequest, updateProjectExecutionUnit as updateProjectExecutionUnitRequest, updateProjectFolderPermissions as updateProjectFolderPermissionsRequest, updateProjectPhaseOwners as updateProjectPhaseOwnersRequest, updateReleasePackageDraft as updateReleasePackageDraftRequest, updateRolePermissions as updateRolePermissionsRequest, updateSystemSettings as updateSystemSettingsRequest, updateUser as updateUserRequest, uploadReleaseFile, withdrawReleasePackage } from '../api'
@@ -324,6 +324,7 @@ export function usePdmWorkspace() {
   const auditEntries = ref<AuditEntry[]>([])
   const myApprovalTasks = ref<MyApprovalTask[]>([])
   const notifications = ref<UserNotification[]>([])
+  const planTodos = ref<import('../taskNotifications').PlanTodoGroup[]>([])
   const stockAlertGroups = ref<StockAlertGroup[] | null>(null)
   let stockAlertRevision = 0
   const notificationPopups = useNotificationPopups()
@@ -1281,6 +1282,14 @@ export function usePdmWorkspace() {
     auditEntries.value = await listAudit(accessToken)
   }
 
+  async function completeTodo(todo: UserNotification) {
+    const token = accessToken, company = activeCompanyId.value
+    await completeUserTodo(todo, token)
+    if (token !== accessToken || company !== activeCompanyId.value) return
+    notifications.value = notifications.value.filter(n => n.id !== todo.id || n.createdAt !== todo.createdAt)
+    await readApprovalInbox(false, true)
+  }
+
   async function markNotificationRead(notificationId: string) {
     const token = accessToken, company = activeCompanyId.value
     const notice = notifications.value.find(item => item.id === notificationId)
@@ -1348,6 +1357,7 @@ export function usePdmWorkspace() {
     extraInboxFailures.value = []
     myApprovalTasks.value = []
     notifications.value = []
+    planTodos.value = []
     stockAlertGroups.value = null
     stockAlertRevision++
     notificationPopups.reset()
@@ -1388,6 +1398,7 @@ export function usePdmWorkspace() {
       await Promise.all([
         update(myApprovalTasks, listMyApprovalTasks(scope.token, myApprovalTasks.value, unavailable)),
         read(notifications, '系统消息', listUserNotificationInbox(scope.token).then(snapshot => {
+          if (current()) planTodos.value = snapshot.planTodos ?? []
           if (current() && readingStockAlertRevision === stockAlertRevision) stockAlertGroups.value = snapshot.stockAlertGroups ?? null
           if (current() && !document.hidden && !desktopNotificationBackground) {
             notificationPopups.receive(snapshot)
@@ -1398,7 +1409,10 @@ export function usePdmWorkspace() {
           }
           return snapshot.notifications
         }, error => {
-          if (current() && error instanceof PdmApiError && (error.status === 403 || error.status === 404)) notificationPopups.reset()
+          if (current() && error instanceof PdmApiError && [401, 403, 404].includes(error.status)) {
+            planTodos.value = []
+            notificationPopups.reset()
+          }
           throw error
         })),
         read(materialCodeApprovalTasks, '料号审批待办', requestMaterialCodeApprovalTasks(eligibility, scope.token)),
@@ -1894,6 +1908,8 @@ export function usePdmWorkspace() {
   }
 
   function refreshOpenProjectOnFocus() {
+    // 即使没有打开项目，回到窗口时也需同步本人待办。与可见性事件复用进行中的读取。
+    if (!document.hidden) void refreshApprovalInbox()
     if (!authenticated.value || !project.value.id || loading.value) return
     void refreshProjectSummaries()
     if (projectPageActive && activeProjectTab === 'documents') {
@@ -2596,6 +2612,7 @@ export function usePdmWorkspace() {
     auditEntries,
     myApprovalTasks,
     notifications,
+    planTodos,
     notificationPopups,
     materialCodeApprovalTasks,
     materialSyncTasks,
@@ -2701,8 +2718,9 @@ export function usePdmWorkspace() {
     loadAuditEntries,
     loadMyApprovalTasks,
     refreshApprovalInbox,
+    refreshPlanTodos: () => readApprovalInbox(false, true),
     refreshNotificationReminders,
-    markNotificationRead,
+    markNotificationRead, completeTodo,
     stockAlertGroups,
     readStockAlertDay,
     markStockAlertDayRead,

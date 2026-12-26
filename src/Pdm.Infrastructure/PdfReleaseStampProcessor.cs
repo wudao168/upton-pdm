@@ -63,7 +63,8 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
                 var snapshot = package.PdfTitleBlockSnapshot;
                 var frozen = snapshot?.Drawings.Values.FirstOrDefault(drawing => drawing.SourceVersionId == sourceVersionId
                     && (drawing.DrawingDocumentId is null || snapshot.ActiveDeliveryId.HasValue));
-                if (frozen is { LinkedOriginal: true } || snapshot?.ActiveDeliveryId is not null)
+                if (frozen is { LinkedOriginal: true } || snapshot?.ActiveDeliveryId is not null
+                    || frozen is { StrictMaterialCopy: true } && frozen.Values.ContainsKey("revision"))
                 {
                     if (!PdfReleaseIdentity.TryDecodeBatch(document.Info.Elements.GetString("/UPLMQrContent"), out _, out var rev,
                         out var batch, out var key) || batch != package.Id || key != snapshot!.ActiveDeliveryId
@@ -79,11 +80,23 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
                 if (!strict) return true;
                 if (!string.Equals(document.Info.Elements.GetString("/UPLMSourceSha256"), frozen!.SourceSha256, StringComparison.OrdinalIgnoreCase))
                     return false;
-                PdfReleasePageEditor.VerifyMaterialCopy(path, values, snapshot!.DrawingLabels, requireRevision: frozen.LinkedOriginal || snapshot.ActiveDeliveryId.HasValue);
+                PdfReleasePageEditor.VerifyMaterialCopy(path, values, snapshot!.DrawingLabels, requireRevision: RequiresRevisionCell(package, frozen));
                 return true;
             }
             catch (Exception error) when (error is IOException or PdfReaderException or PdmRuleException) { return false; }
         }
+    }
+
+    // 同版复用固定正式图时，未配置版本格的旧模板仍按冻结版本、来源和二维码核验。
+    // 升版及显式启用版本填写的关联图，逐页要求版本格存在。
+    private static bool RequiresRevisionCell(ReleasePackage package, PdfDrawingTitleBlockSnapshot? frozen)
+    {
+        if (frozen is not { RequiresMaterialFields: true }) return false;
+        if (!frozen.Values.ContainsKey("revision"))
+            return frozen.LinkedOriginal || package.PdfTitleBlockSnapshot?.ActiveDeliveryId is not null;
+        return package.PdfTitleBlockSnapshot!.EnabledFields.Contains("revision")
+            || package.VersionBindings?.SingleOrDefault(b => b.VersionId == frozen.SourceVersionId)
+                is not { Publish: true, RequiresPromotion: false };
     }
 
     private static IReadOnlyDictionary<string, string> FieldsForDrawing(PdfTitleBlockSnapshot snapshot, PdfDrawingTitleBlockSnapshot frozen)
@@ -143,7 +156,7 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
             }
             lock (PdfReleasePageEditor.Gate) Apply(stamp, source.DocumentId, pdfPath, cadCodes, values, snapshot?.DrawingLabels,
                 reissue || snapshot?.ActiveDeliveryId is not null ? new HashSet<Guid> { version.Id, version.SourceVersionId ?? version.Id } : null,
-                strict, cancellationToken, snapshot?.ReplacedMaterialCode, frozen?.LinkedOriginal == true || snapshot?.ActiveDeliveryId is not null);
+                strict, cancellationToken, snapshot?.ReplacedMaterialCode, RequiresRevisionCell(package, frozen));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception error) when (error is not PdmRuleException and not PdmConflictException)
@@ -180,7 +193,7 @@ public sealed class PdfReleaseStampProcessor(IPdmRepository repository, ILogger<
             {
                 if (identity == stamp.Identity && existing.Info.Elements.GetString("/UPLMSourceSha256") == stamp.SourceSha && existing.Info.Elements.GetString("/UPLMStampVersion") == Schema
                     && existing.Info.Elements.GetString("/UPLMTitleBlockFingerprint") == fingerprint
-                    && (!requireRevision || existing.Info.Elements.GetString("/UPLMQrContent") == stamp.Code))
+                    && (!strictMaterialCopy || existing.Info.Elements.GetString("/UPLMQrContent") == stamp.Code))
                 {
                     if (strictMaterialCopy) PdfReleasePageEditor.VerifyMaterialCopy(path, values, drawingLabels, cancellationToken, requireRevision);
                     return;

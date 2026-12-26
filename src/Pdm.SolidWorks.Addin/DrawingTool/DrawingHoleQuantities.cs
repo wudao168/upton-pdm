@@ -988,7 +988,8 @@ internal sealed partial class DrawingDimensioner
             PluginDiagnosticLog.Record("H70 原生定义",view+" · "+original.Prefix+" → "+next);
             if(next==original.Prefix) return before;
             // 此时尚在试建。必须重新读出向导变量和实际深度，核实后才能隐藏原装饰尺寸。
-            d.SetText(TextPrefix,next);
+            using (DrawingBatchObservation.During("更新螺纹孔原生定义")) d.SetText(TextPrefix,next);
+            using var depthTrace = DrawingBatchObservation.During("回读螺纹孔深度及向导变量");
             var result=DisplayText(d);
             PluginDiagnosticLog.Record("H42 有效螺纹深度",view+" · "+before+" → "+result);
             return NativeParts(d)==(next,original.Suffix) && !a.IsDangling() &&
@@ -1069,14 +1070,15 @@ internal sealed partial class DrawingDimensioner
         if(position.HasValue) (x,y)=position.Value;
         if (!CanPlace(x, y)) x = geometry.Bounds.Left - Offset;
         if (!CanPlace(x, y)) return false;
-        document.ClearSelection2(true);
+        using var trace = DrawingBatchObservation.During("选择孔口及核实孔标注");
+        DrawingSheetLayout.ClearPlacementSelection(document);
         try
         {
             if (!geometry.View.SelectEntity(hole.Entity, false)) return false;
             var phase=System.Diagnostics.Stopwatch.StartNew();
             IDisplayDimension callout;
             try { callout=DrawingSheetLayout.PlaceNativeAnnotation(document,
-                ()=>((IDrawingDoc)document).AddHoleCallout2(x,y,0) as IDisplayDimension); }
+                ()=>((IDrawingDoc)document).AddHoleCallout2(x,y,0) as IDisplayDimension,"原生孔标注"); }
             catch(COMException error) { RecordNativeAnnotation("创建原生孔标注",geometry.View,error); return false; }
             PluginDiagnosticLog.Record("原生孔创建",phase.ElapsedMilliseconds+" 毫秒");
             if (callout == null) return false;
@@ -1102,14 +1104,15 @@ internal sealed partial class DrawingDimensioner
                 }
             }
             catch(COMException error) { RecordNativeAnnotation("核对原生孔标注",geometry.View,error); }
-            document.ClearSelection2(true);
+            using var removal = DrawingBatchObservation.During("撤除未通过核实的孔标注");
+            DrawingSheetLayout.ClearPlacementSelection(document);
             phase.Restart();
             if (callout.GetAnnotation() is not IAnnotation invalid || !invalid.Select3(false, null) ||
                 !document.Extension.DeleteSelection2(0)) throw new DrawingToolException("无法撤除未关联的孔标注，草稿未保存。");
             PluginDiagnosticLog.Record("原生孔撤除",phase.ElapsedMilliseconds+" 毫秒");
             return false;
         }
-        finally { document.ClearSelection2(true); }
+        finally { DrawingSheetLayout.ClearPlacementSelection(document); }
     }
 
 }

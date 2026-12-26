@@ -20,6 +20,8 @@ internal sealed class DrawingAssemblyPlan
     internal readonly double[] High=Enumerable.Repeat(double.NegativeInfinity,3).ToArray();
     internal readonly List<string> Reviews=new();
     internal readonly Dictionary<string,(long Length,long Stamp,string Version)> Inputs=new(StringComparer.OrdinalIgnoreCase);
+    // 包含轻化但有真实路径的实例，排除本次配置已压缩的组件。
+    internal readonly HashSet<string> ActiveComponentPaths=new(StringComparer.OrdinalIgnoreCase);
     internal readonly List<string> Requirements=new();
     internal readonly Dictionary<string,string> DesignValues=new(StringComparer.Ordinal);
     internal string SectionTarget;
@@ -80,8 +82,16 @@ internal sealed class DrawingAssemblyPlan
             if(entry is not IComponent2 component) {++unresolved;continue;}
             if(component.IsSuppressed()) continue;
             var file=component.GetPathName();
-            if(string.IsNullOrEmpty(file) || component.GetModelDoc2() is not IModelDoc2 child)
+            if(generating && !string.IsNullOrWhiteSpace(file)) plan.ActiveComponentPaths.Add(file);
+            if(component.GetModelDoc2() is not IModelDoc2 child)
             {++unresolved;continue;}
+            if(string.IsNullOrEmpty(file))
+            {
+                if(generating && child.GetSaveFlag())
+                    throw new DrawingToolException("装配组件「"+child.GetTitle()+"」有未保存修改，请保存后出图。");
+                ++unresolved;
+                continue;
+            }
             if(generating && !plan.Inputs.ContainsKey(file))
             {
                 if(child.GetSaveFlag()) throw new DrawingToolException("装配组件「"+child.GetTitle()+"」有未保存修改，请保存后出图。");
@@ -471,8 +481,6 @@ internal sealed partial class DrawingEngine
             if(note.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
                 throw new DrawingToolException("无法确认组件加工尺寸已从装配标注中排除，当前图未提交。");
         }
-        geometric?.PrepareInspections(drawing,source,plan.Config,findings,stop);
-        rules.FilterImportedSketches(views,findings);
         if(geometric!=null && (geometric.HasMatchedNotes || geometric.HasInspectionInstructions))
         {
             var targets=views.Where(v=>!DrawingSheetLayout.Isometric(v) && SamePath(Reference(v),plan.Source) &&
@@ -491,6 +499,9 @@ internal sealed partial class DrawingEngine
                 finally { document.ClearSelection2(true); }
             }
         }
+        // 独立等高说明也可能附着在装配级尺寸上，等原生说明导入后再记录和筛选。
+        geometric?.PrepareInspections(drawing,source,plan.Config,findings,stop);
+        rules.FilterImportedSketches(views,findings);
         if(!options.AutoDimension) return;
         if(plan.NeedsSection && rules.CheckTargetSection(views,plan.SectionTarget,"AS07",findings))
             views=CurrentViews(drawing).ToArray();

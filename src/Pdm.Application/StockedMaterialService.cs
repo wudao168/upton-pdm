@@ -18,6 +18,25 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
         return new(company, config.EnterpriseCode, config.OrganizationCode);
     }
 
+    public async Task<UserNotification?> ShortageWorkAsync(string actor, UserRole role, Guid company, CancellationToken ct)
+    {
+        if (TenantContext.CompanyId != company || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StockView, ct)
+            || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StockLowInventoryNotify, ct)) return null;
+        var catalog = await store.ReadAsync(await RequireScopeAsync(actor, role, false, ct), ct);
+        if (!catalog.Settings.NotifyLowStock || !ResolveRecipients(catalog.Settings, await RecipientOptionsAsync(company, ct))
+            .Contains(actor, StringComparer.OrdinalIgnoreCase)) return null;
+        var low = catalog.Snapshots.Where(s => s.IsLowStock).ToArray();
+        if (low.Length == 0) return null;
+        var transit = low.Count(s => s.PurchaseQuantity > s.ArrivedQuantity);
+        var requested = low.Count(s => s.HasPendingRequisition == true && !(s.PurchaseQuantity > s.ArrivedQuantity));
+        var warning = low.Any(s => !string.IsNullOrWhiteSpace(s.LastError)) || !string.IsNullOrWhiteSpace(catalog.LastError)
+            ? " · 同步异常，显示上次有效数据" : "";
+        var key = $"stock-low:{company:N}";
+        return new UserNotification(InboxWork.WorkId(key), actor, "StockShortage", $"常备件低库存 · {low.Length} 项",
+            $"待核对 {low.Length - transit - requested} · 已请购 {requested} · 采购在途 {transit}{warning}", null, null,
+            key, catalog.LastSuccessAt ?? DateTimeOffset.UnixEpoch, null) { WorkKind = "exception", WorkCount = low.Length };
+    }
+
     private async Task<StockPurchaseCycles?> PurchaseCyclesAsync(StockedMaterialCatalog catalog, string? actor, CancellationToken ct)
     {
         var scope = catalog.Scope;
@@ -39,7 +58,7 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
     }
 
     public async Task<StockedMaterialPage> ListAsync(StockedMaterialScope scope, Guid? categoryId, string? query,
-        string? brand, int page, int pageSize, CancellationToken ct, string? actor = null, string? cycleFilter = null)
+        string? brand, int page, int pageSize, CancellationToken ct, string? actor = null, string? cycleFilter = null, bool lowOnly = false)
     {
         var search = MaterialKeywordSearch.Parse(query);
         var catalog = await store.ReadAsync(scope, ct);
@@ -73,6 +92,7 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
             var rank = search.Rank(material);
             if (rank == MaterialKeywordSearch.NoMatch) continue;
             var snapshot = snapshots.GetValueOrDefault(group.Key) ?? new(group.Key);
+            if (lowOnly && !snapshot.IsLowStock) continue;
             if (cycles != null && snapshot.IsFormal)
                 metrics[group.Key] = cycles.Evaluate(material.MaterialCode, string.IsNullOrWhiteSpace(snapshot.Plan!.UnitCode)
                     ? material.UnitCode : snapshot.Plan.UnitCode);

@@ -29,36 +29,42 @@ public sealed partial class WorkHoursService
     private static bool DepartmentParticipates(WorkHoursCatalog catalog, Guid? unit, DateOnly date)
         => catalog.DepartmentScopeFrom is null || date < catalog.DepartmentScopeFrom
             || unit is Guid id && catalog.Departments.Any(x => x.UnitId == id && x.From <= date && (x.To is null || x.To >= date));
-    private bool DepartmentEnabled(WorkHoursCatalog catalog, Guid? unit, OrganizationDirectory directory)
-    {
-        if (unit is not Guid id) return false;
-        return catalog.DepartmentScopeFrom is not null
-            ? catalog.Departments.Any(x => x.UnitId == id && x.From <= Today && (x.To is null || x.To >= Today))
-            : catalog.Requirements.Any(x => RequiredNow(catalog, x.Username, Today) && PersonRoot(x.Username, directory, catalog.CompanyId) == id);
-    }
     private IReadOnlyList<OrganizationUnit> DepartmentRoots(OrganizationDirectory directory, Guid company)
     {
         var units = directory.Units.Where(x => x.OrganizationId == company && x.IsActive).ToArray();
         return units.Where(x => x.ParentUnitId is null || !units.Any(u => u.Id == x.ParentUnitId))
             .OrderBy(x => x.Code, StringComparer.Create(CultureInfo.GetCultureInfo("zh-CN"), false)).ToArray();
     }
+    private bool SubmissionDepartmentEnabled(WorkHoursCatalog catalog, Guid? root)
+        => catalog.DepartmentScopeFrom is not null && root is Guid id
+            && catalog.Departments.Any(x => x.UnitId == id && x.From <= Today && (x.To is null || x.To >= Today));
+
+    private string? SubmissionBlockReason(WorkHoursCatalog catalog, OrganizationDirectory directory, OrganizationDirectoryUser user)
+    {
+        if (!user.IsActive || !InCompany(user, catalog.CompanyId)) return "填报人员已停用或没有当前公司的填报资格，请联系管理员。";
+        var unit = PrimaryUnit(user.Username, directory, catalog.CompanyId);
+        if (unit is not { IsActive: true }) return "填报人员尚未分配有效部门，请联系管理员。";
+        var root = RootUnit(unit.Id, directory.Units.Where(x => x.OrganizationId == catalog.CompanyId).ToArray());
+        if (!directory.Units.Any(x => x.Id == root && x.IsActive) || !SubmissionDepartmentEnabled(catalog, root))
+            return "填报人员所在部门尚未启用工时填报，请联系管理员。";
+        return RequiredNow(catalog, user.Username, Today) ? null : "填报人员尚未被设为应填人员，请联系管理员。";
+    }
+
+    private void RequireSubmission(WorkHoursCatalog catalog, OrganizationDirectory directory, OrganizationDirectoryUser user)
+    {
+        if (SubmissionBlockReason(catalog, directory, user) is { } reason) throw new UnauthorizedAccessException(reason);
+    }
+
     private IReadOnlyList<WorkHoursDepartmentGroup> DepartmentGroups(OrganizationDirectory directory, WorkHoursCatalog catalog, ManagementAccess personnel)
     {
         var users = directory.Users.Where(x => InCompany(x, catalog.CompanyId) && x.IsActive).ToArray();
         var roots = users.ToDictionary(x => x.Username, x => PersonRoot(x.Username, directory, catalog.CompanyId), StringComparer.OrdinalIgnoreCase);
         return DepartmentRoots(directory, catalog.CompanyId).Select(unit => new WorkHoursDepartmentGroup(unit.Id, unit.Name,
-            DepartmentEnabled(catalog, unit.Id, directory), users.Where(x => roots[x.Username] == unit.Id)
+            SubmissionDepartmentEnabled(catalog, unit.Id), users.Where(x => roots[x.Username] == unit.Id)
                 .Select(x => new WorkHoursDepartmentPerson(x.Username, x.DisplayName, Person(x, directory, catalog.CompanyId).Department,
                     x.IsActive, RequiredNow(catalog, x.Username, Today), personnel.Names.Contains(x.Username)))
                 .OrderBy(x => x.Department).ThenBy(x => x.DisplayName).ToArray())).ToArray();
     }
-    private WorkHoursCatalog InitializeDepartmentScope(WorkHoursCatalog catalog, OrganizationDirectory directory)
-        => catalog.DepartmentScopeFrom is not null ? catalog : catalog with
-        {
-            DepartmentScopeFrom = Today,
-            Departments = DepartmentRoots(directory, catalog.CompanyId).Where(x => DepartmentEnabled(catalog, x.Id, directory))
-                .Select(x => new WorkHoursDepartmentPeriod(x.Id, Today, null)).ToArray()
-        };
     private IReadOnlyList<WorkHoursRequirement> ChangeRequired(IReadOnlyList<WorkHoursRequirement> source, string username, bool required)
     {
         var result = source.ToList();
@@ -90,7 +96,7 @@ public sealed partial class WorkHoursService
                 throw new PdmRuleException("所选人员尚未分配有效部门，请先在组织架构中分配部门。");
         }
         if (input.Departments.Count + input.People.Count == 0) return SettingsView(directory, catalog, access);
-        var after = InitializeDepartmentScope(catalog, directory);
+        var after = catalog with { DepartmentScopeFrom = catalog.DepartmentScopeFrom ?? Today };
         var periods = after.Departments.ToList();
         foreach (var change in input.Departments)
         {
@@ -106,13 +112,13 @@ public sealed partial class WorkHoursService
         after = after with { Departments = periods };
         foreach (var change in input.People)
         {
-            if (!DepartmentEnabled(after, PersonRoot(change.Username, directory, company), directory))
+            if (!SubmissionDepartmentEnabled(after, PersonRoot(change.Username, directory, company)))
                 throw new PdmRuleException("该人员所在部门尚未参与工时填报，请先由管理员启用部门。");
             if (RequiredNow(after, change.Username, Today) != change.Required)
                 after = after with { Requirements = ChangeRequired(after.Requirements, change.Username, change.Required) };
         }
         var saved = await SaveCatalog(catalog, after, input.RowVersion, actor, "调整部门及应填人员", "按部门分组勾选填报范围，保存当日起生效。", ct);
-        foreach (var user in directory.Users.Where(x => InCompany(x, company) && (!RequiredNow(after, x.Username, Today) || !DepartmentEnabled(after, PersonRoot(x.Username, directory, company), directory))))
+        foreach (var user in directory.Users.Where(x => InCompany(x, company) && SubmissionBlockReason(after, directory, x) is not null))
             await repository.ResolveWorkHoursNotificationsAsync(user.Username, company, clock.GetUtcNow(), ct);
         return SettingsView(directory, saved, access);
     }

@@ -1000,47 +1000,50 @@ public sealed class ProjectPlanningServiceTests
     }
 
     [Fact]
-    public async Task Due_tasks_create_idempotent_message_center_notifications_but_overdue_stays_out()
+    public async Task Plan_todos_come_from_effective_assignments_and_are_independent_of_read_receipts()
     {
-        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 9, 10, 1, 0, 0, TimeSpan.Zero));
+        var clock = new FixedTimeProvider(new DateTimeOffset(2026, 9, 10, 8, 0, 0, TimeSpan.Zero));
         var pdm = BusinessTestRepository.Create(clock);
         var planning = new InMemoryProjectPlanningRepository();
         var service = new ProjectPlanningService(planning, pdm, clock);
-        var project = await CreatePlanningRoot(pdm);
-        var template = Assert.Single(await service.ListTemplatesAsync(false, "admin", UserRole.Administrator, default));
-        var generated = await service.GenerateAsync(project.Id, new(template.Id, new DateOnly(2026, 9, 3), 10, false, null), "admin", UserRole.Administrator, default);
-        await ConfigureApprover(pdm, project.Id);
-        var pending = await service.SubmitApprovalAsync(project.Id, generated.RowVersion, "admin", UserRole.Administrator, default);
-        var approved = await service.DecideApprovalAsync(project.Id, pending.RowVersion, true, null, "division-gm", UserRole.BusinessUnitManager, default);
-
-        await pdm.ReplaceBomAsync(project.Id, BomKind.Standard,
-            [new BomItem(Guid.NewGuid(), project.Id, BomKind.Standard, 1, "STD-IMPACT", "装配关键件", 1, "001", null, "M8", "W1", true)
-            { ImpactStage = ProjectPlanStage.Assembly }], default);
-        var assemblyTask = approved.Tasks.First(item => item.Stage == ProjectPlanStage.Assembly);
-        var owner = assemblyTask.Assignee!;
-        await PermissionTestUsers.Grant(pdm, "Administrator", AuthorizationActions.BusinessNotifications);
-        var reminderClock = new FixedTimeProvider(new DateTimeOffset(assemblyTask.PlannedFinish.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
-        service = new ProjectPlanningService(planning, pdm, reminderClock);
-
-        await service.SendDueRemindersAsync(default);
-        await service.SendDueRemindersAsync(default);
-
-        var notifications = (await pdm.ListUserNotificationsAsync(owner, 200, default)).Where(item => item.Category == "project-plan").ToArray();
-        Assert.NotEmpty(notifications);
-        Assert.Equal(notifications.Length, notifications.Select(item => item.SourceKey).Distinct().Count());
-        Assert.All(notifications, item => Assert.Equal("project-plan", item.Category));
-        Assert.Contains(notifications, item => item.Content.Contains("STD-IMPACT") && item.Content.Contains("备料页"));
-
-        // 计划逾期只在项目计划与工作台体现，不再进入消息中心。
-        var overdueClock = new FixedTimeProvider(new DateTimeOffset(assemblyTask.PlannedFinish.AddDays(2).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero));
-        service = new ProjectPlanningService(planning, pdm, overdueClock);
-        await service.SendDueRemindersAsync(default);
-        var afterOverdue = (await pdm.ListUserNotificationsAsync(owner, 200, default)).Where(item => item.Category == "project-plan").ToArray();
-        Assert.DoesNotContain(afterOverdue, item => item.Title.Contains("逾期"));
+        var root = await CreatePlanningRoot(pdm);
+        var child = await pdm.CreateSubprojectAsync(new(root.Id, "独立设备", null, 1), default);
+        var follower = await pdm.CreateSubprojectAsync(new(root.Id, "跟随主计划", null, 1), default);
+        var today = new DateOnly(2026, 9, 10);
+        ProjectPlanTask TaskFor(int days) => new(Guid.NewGuid(), "机械设计", "Design", "admin", 7, today.AddDays(-5),
+            today.AddDays(days), null, null, null, null, 0, ProjectPlanTaskStatus.NotStarted, [], 1, false, true, 1);
+        var plan = new ProjectPlan(Guid.NewGuid(), root.Id, Guid.NewGuid(), "计划", "Design", null, null, today, today, today, 1,
+            [TaskFor(-2), TaskFor(0), TaskFor(3), TaskFor(7), TaskFor(8), TaskFor(2) with { Assignee = "other" },
+             TaskFor(1) with { Status = ProjectPlanTaskStatus.Completed }], "admin", clock.GetUtcNow(), "admin", clock.GetUtcNow(), 1)
+            { ApprovalStatus = ProjectPlanApprovalStatus.Approved };
+        var saved = await planning.SavePlanAsync(plan, null, null, default);
+        var shared = plan with { Id = Guid.NewGuid(), ProjectId = child.Id, Tasks = [TaskFor(0)] };
+        var independent = await planning.SavePlanAsync(shared, null, null, default);
+        await planning.SavePlanAsync(shared with { Id = Guid.NewGuid(), ProjectId = follower.Id, FollowsParentPlan = true,
+            ParentPlanId = saved.Id, ApprovalStatus = ProjectPlanApprovalStatus.Draft }, null, null, default);
+        Task<IReadOnlyList<PlanTodoGroup>> Read() => service.ListMyPlanTodosAsync("admin", root.OrganizationId, default);
+        var groups = await Read();
+        Assert.Equal(new[] { -2, 0, 3, 7 }, groups.Select(item => item.DaysLeft));
+        Assert.Equal(new[] { root.Id, child.Id }, groups[1].Items.Select(t => t.ProjectId));
+        Assert.Empty(await service.ListMyPlanTodosAsync("admin", Guid.NewGuid(), default));
+        Assert.Empty(await service.ListMyPlanTodosAsync("unknown", root.OrganizationId, default));
+        await pdm.MarkAllUserNotificationsReadAsync("admin", clock.GetUtcNow(), default);
+        Assert.Equal(4, (await Read()).Count);
+        independent = await planning.SavePlanAsync(independent with { ChangeDraftSource = independent,
+            Tasks = [TaskFor(6)] }, independent.RowVersion, null, default);
+        Assert.Equal(2, (await Read())[1].Items.Count);
+        await planning.SavePlanAsync(independent with { ChangeDraftSource = null, Tasks = [TaskFor(0) with { Status = ProjectPlanTaskStatus.Completed }] },
+            independent.RowVersion, null, default);
+        Assert.Single((await Read())[1].Items);
+        saved = await planning.SavePlanAsync(saved with { Tasks = [TaskFor(1) with { Assignee = "other" }, TaskFor(4)] }, saved.RowVersion, null, default);
+        Assert.Equal(4, Assert.Single(await Read()).DaysLeft);
+        await planning.SavePlanAsync(saved with { CurrentStage = ProjectPlanStage.Paused, ManualStage = ProjectPlanStage.Paused }, saved.RowVersion, null, default);
+        Assert.Empty(await Read());
+        Assert.Empty(await pdm.ListUserNotificationsAsync("admin", 200, default));
     }
 
     [Fact]
-    public async Task Latest_task_reminder_replaces_older_reminder_without_hiding_other_tasks_or_changes()
+    public async Task Historical_deadlines_never_hide_changes_or_consume_message_limits()
     {
         var pdm = BusinessTestRepository.Create(TimeProvider.System);
         var taskId = Guid.NewGuid();
@@ -1053,12 +1056,11 @@ public sealed class ProjectPlanningServiceTests
         await pdm.CreateUserNotificationsAsync([older, latest, otherTask, change], default);
         await pdm.CreateUserNotificationsAsync([latest with { Id = Guid.NewGuid() }], default);
         var visible = await pdm.ListUserNotificationsAsync("engineer", 200, default);
-        Assert.Equal(3, visible.Count);
-        Assert.DoesNotContain(visible, item => item.Id == older.Id);
-        Assert.Contains(visible, item => item.Id == latest.Id && item.ReadAt is null);
-        await pdm.MarkUserNotificationReadAsync(latest.Id, "engineer", now, default);
-        Assert.All(await pdm.ListUserNotificationsAsync("engineer", 200, default), item => Assert.NotNull(item.ReadAt));
-        Assert.Single(await pdm.ListUserNotificationsAsync("engineer", 1, default));
+        Assert.Equal(change.Id, Assert.Single(visible).Id);
+        Assert.Equal(change.Id, Assert.Single(await pdm.ListUserNotificationsAsync("engineer", 1, default)).Id);
+        Assert.Empty(await pdm.ListUnreadUserNotificationsAsync("engineer", default));
+        Assert.False(NotificationReminderRules.IsPopupCandidate(latest));
+        Assert.True(NotificationReminderRules.IsPopupCandidate(change with { ReadAt = null }));
     }
     [Fact]
     public async Task Legacy_plan_overdue_notification_is_hidden_from_message_center()
@@ -1078,8 +1080,7 @@ public sealed class ProjectPlanningServiceTests
 
         var visible = await pdm.ListUserNotificationsAsync("engineer", 50, default);
 
-        Assert.DoesNotContain(visible, item => item.IsPlanOverdueReminder);
-        Assert.Contains(visible, item => item.SourceKey == dueToday.SourceKey);
+        Assert.Empty(visible);
     }
 
     [Fact]
@@ -1194,7 +1195,7 @@ public sealed class ProjectPlanningServiceTests
         await Assert.ThrowsAsync<PdmRuleException>(() => service.SetBaselineAsync(project.Id, draft.RowVersion, "admin", UserRole.Administrator, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => service.UpdateProgressAsync(project.Id, draft.Tasks[0].Id, new(100, null, null, draft.RowVersion), "admin", UserRole.Administrator, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => service.SubmitApprovalAsync(project.Id, draft.RowVersion, "admin", UserRole.Administrator, default));
-        await service.SendDueRemindersAsync(default);
+        Assert.Empty(await service.ListMyPlanTodosAsync("admin", project.OrganizationId, default));
         Assert.Empty(await pdm.ListUserNotificationsAsync(draft.Tasks[0].Assignee!, 200, default));
         var portfolio = await service.GetPortfolioAsync(project.Id, "admin", UserRole.Administrator, default);
         Assert.Equal(0, portfolio.LaggingProjectCount);

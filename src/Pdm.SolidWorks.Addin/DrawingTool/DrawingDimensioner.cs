@@ -503,7 +503,12 @@ internal sealed partial class DrawingDimensioner
         foreach (var first in starts)
         foreach (var last in ends)
             if (AddLinear(geometry, first.Entity, last.Entity, (max-min)/geometry.Scale, horizontal, Offset, fromDatum: true,
-                verify:d=>!DrawingAnnotationRules.DiameterPrefix(d.GetText(TextPrefix)) && !d.GetOverride()))
+                verify:d=>!DrawingAnnotationRules.DiameterPrefix(d.GetText(TextPrefix)) && !d.GetOverride(),
+                    accepted:d=>
+                    {
+                        if(d.GetAnnotation() is IAnnotation note && note.GetPosition() is double[] {Length:>=2} p)
+                            overallSides[(geometry.View,horizontal)]=horizontal?p[1]>body.Y:p[0]>body.X;
+                    }))
                 return true;
         PluginDiagnosticLog.Record("工程图外形",geometry.View.GetName2()+" · 方向 "+axis+
             " · 原生关联未通过 "+min+"/"+max+" · 两端候选 "+starts.Length+"/"+ends.Length);
@@ -1057,6 +1062,7 @@ internal sealed partial class DrawingDimensioner
         Func<IDisplayDimension> add, Action<IDisplayDimension> accepted = null, Action<IDisplayDimension> prepare = null,
         Func<IDisplayDimension,bool> verify = null,bool allowRim=false)
     {
+        using var trace = DrawingBatchObservation.During("选择及核实尺寸 · " + type);
         DrawingSheetLayout.FinishPlacement(document);
         try
         {
@@ -1080,12 +1086,12 @@ internal sealed partial class DrawingDimensioner
                 return true;
             }
 
-            document.ClearSelection2(true);
+            DrawingSheetLayout.ClearPlacementSelection(document);
             if (annotation == null || !annotation.Select3(false, null) || !document.Extension.DeleteSelection2(0))
                 throw new DrawingToolException("自动标注无法核对测量值，且不能安全撤除该尺寸，草稿未保存。");
             return false;
         }
-        finally { document.ClearSelection2(true); }
+        finally { DrawingSheetLayout.ClearPlacementSelection(document); }
     }
 
     private static void UseArcCenters(IDisplayDimension displayed)

@@ -20,6 +20,13 @@ public sealed class WorkHoursTests
         var child = await repo.CreateSubprojectAsync(new(root.Id, "上料单元", null, 1), default);
         await repo.SetMainProjectStaffingAsync(root.Id, new("worker", [], ["worker"]), "admin", default);
         var store = new InMemoryWorkHoursStore();
+        var unit = await repo.SaveOrganizationUnitAsync(new(null, company.Id, null, "WH-ENABLED", "工时填报测试部门", OrganizationUnitKind.Department, true, 1), default);
+        await repo.SetOrganizationMembershipsAsync("worker", [unit.Id], unit.Id, default);
+        await store.SaveCatalogAsync(new(company.Id, 0, [new(Guid.NewGuid(), "worker", To, null, 8)], [], [], [])
+        {
+            DepartmentScopeFrom = To,
+            Departments = [new(unit.Id, To, null)]
+        }, default);
         return (repo, store, new(repo, store, clock), root, child);
     }
     private static SaveWorkHours Input(WorkHoursView view, params WorkHourInput[] entries) => new(From, To, entries,
@@ -94,9 +101,37 @@ public sealed class WorkHoursTests
     {
         public Task<DateOnly> StartDateAsync(Guid company,DateOnly date,CancellationToken ct)=>inner.StartDateAsync(company,date,ct);
         public Task<IReadOnlyList<WorkHoursMonth>> ReadAsync(Guid company,string from,string to,CancellationToken ct)=>inner.ReadAsync(company,from,to,ct);
-        public async Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> sheets,CancellationToken ct){await beforeSave();return await inner.SaveAsync(sheets,ct);}
+        public async Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> sheets, CancellationToken ct, long? requiredCatalogVersion = null)
+        {
+            await beforeSave();
+            return await inner.SaveAsync(sheets, ct, requiredCatalogVersion);
+        }
         public Task<WorkHoursCatalog> ReadCatalogAsync(Guid company,CancellationToken ct)=>inner.ReadCatalogAsync(company,ct);
         public Task<bool> SaveCatalogAsync(WorkHoursCatalog catalog,CancellationToken ct)=>inner.SaveCatalogAsync(catalog,ct);
+    }
+
+    [Fact]
+    public async Task RevokingRosterDuringSavePreventsBothSavingAndMovingHistory()
+    {
+        var (repo, store, service, root, child) = await Setup();
+        var company = root.OrganizationId!.Value;
+        var source = new DateOnly(2026, 10, 18);
+        var target = source.AddDays(1);
+        var original = new SaveWorkHours(source, source, [new(source, "厂内", 8, child.Id)], [new("2026-10", 0)]);
+        await service.SaveAsync(original, "worker", UserRole.Engineer, default);
+        var racing = new WorkHoursService(repo, new CalendarRaceStore(store, async () =>
+        {
+            var catalog = await store.ReadCatalogAsync(company, default);
+            Assert.True(await store.SaveCatalogAsync(catalog with { Requirements = [] }, default));
+        }), new Clock());
+        var move = new MoveWorkHoursDay(company, source, target, 1, 1);
+        await Assert.ThrowsAsync<PdmConflictException>(() => racing.MoveDayAsync(move, "worker", UserRole.Engineer, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.MoveDayAsync(move, "worker", UserRole.Engineer, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.SaveAsync(original with { Entries = [], Versions = [new("2026-10", 1)] }, "worker", UserRole.Engineer, default));
+        var result = await service.ReadAsync(source, target, false, "worker", UserRole.Engineer, default);
+        Assert.False(result.CanSubmit);
+        Assert.Equal(source, Assert.Single(Assert.Single(result.Sheets).Entries).Date);
+        Assert.Single(await service.HistoryAsync("2026-10", "worker", default));
     }
 
     [Fact]

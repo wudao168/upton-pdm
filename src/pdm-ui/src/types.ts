@@ -560,7 +560,8 @@ export interface ApprovalFlowNode { id: string; kind: 'Approval' | 'Condition'; 
 export interface ApprovalWorkflowTemplate { code: string; name: string; version: number; steps: ApprovalWorkflowStepTemplate[]; emergencyRoleCodes?: string[] | null; layout?: ApprovalFlowNode[] | null; expenseDepartmentId?: string | null; expenseDepartmentIds?: Record<string,string> | null }
 export interface ApprovalCopyRecipient { source: 'Role' | 'Department' | 'User' | 'Manager' | 'Submitter' | 'FixedManager' | 'SubmitterDepartment' | 'ParentDepartment' | 'SubmitterDivision' | 'ProjectRole' | 'ProjectMembers'; target: string; roleCode?: string | null; includeSubdepartments?: boolean }
 export interface ApprovalCopyRule { source: 'Role' | 'Department' | 'User' | 'Manager' | 'Submitter'; target: string; message: string; recipients?: ApprovalCopyRecipient[] | null }
-export interface ReleaseApprovalSettings { mechanical: ApprovalWorkflowTemplate; standard?: ApprovalWorkflowTemplate; nonStandard?: ApprovalWorkflowTemplate; electrical: ApprovalWorkflowTemplate; electricalDrawing?: ApprovalWorkflowTemplate; plannedOutsidePurchase?: ApprovalWorkflowTemplate; validationPlan?: ApprovalWorkflowTemplate; materialCodeApplication?: ApprovalWorkflowTemplate; expenseProcurement?: ApprovalWorkflowTemplate; expenseSupplyChain?: ApprovalWorkflowTemplate; expense?: ApprovalWorkflowTemplate; emergencySubstituteRoleCode: string }
+export interface ReleaseReviewTiming { drawingSeconds: number; itemSeconds: number; nodeSeconds: number; sheetSeconds: number; idleSeconds: number }
+export interface ReleaseApprovalSettings { reviewTiming?: ReleaseReviewTiming; mechanical: ApprovalWorkflowTemplate; standard?: ApprovalWorkflowTemplate; nonStandard?: ApprovalWorkflowTemplate; electrical: ApprovalWorkflowTemplate; electricalDrawing?: ApprovalWorkflowTemplate; plannedOutsidePurchase?: ApprovalWorkflowTemplate; validationPlan?: ApprovalWorkflowTemplate; materialCodeApplication?: ApprovalWorkflowTemplate; expenseProcurement?: ApprovalWorkflowTemplate; expenseSupplyChain?: ApprovalWorkflowTemplate; expense?: ApprovalWorkflowTemplate; emergencySubstituteRoleCode: string }
 export type BomValidationField = 'drawingNumber' | 'name' | 'unit' | 'specification' | 'brand' | 'material' | 'surfaceTreatment' | 'weight' | 'quantity' | 'revision' | 'remark'
 export interface BomValidationRules {
   standard: BomValidationField[]
@@ -1247,6 +1248,9 @@ export interface ApprovalStep {
 }
 
 export interface UserNotification {
+  workKind?: 'todo' | 'approval' | 'rework' | 'lock' | 'exception' | null
+  workCount?: number | null
+  members?: UserNotification[]
   id: string
   recipient: string
   category: string
@@ -1608,7 +1612,20 @@ export interface AuditEntry {
   projectId?: string
 }
 
+// 电气图纸待办只接收显示摘要，不可作为审批任务提交。
+export interface ElectricalReviewProgress {
+  stage: string
+  status: ApprovalStep['status']
+  names: string[]
+  signedByMe: boolean
+  myTurn: boolean
+  requireAll: boolean
+  signedCount: number
+  memberCount: number
+}
+
 export interface ElectricalApprovalDetail {
+  approvalProgress?: ElectricalReviewProgress[] | null
   taskId: string
   projectId: string
   projectCode: string

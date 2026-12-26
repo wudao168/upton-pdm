@@ -73,6 +73,7 @@ public static class PdfTitleBlockSnapshotBuilder
             }
             var primary = linked ? chosen.Where(row => !row.CopiedFromBomItemId.HasValue).ToArray()
                 : MaterialCopyDelivery.ForModel(package, related);
+            var additional = variants.Where(copy => !primary.Any(item => item.Id == copy.Id));
             if (!linked && variants.Length == 0 && fields.Length == 0) continue;
             var matches = reviews.Where(review => review.State == DrawingReviewPackageState.Approved)
                 .SelectMany(review => review.Items.Where(item => item.DrawingDocumentId == source.DocumentId
@@ -91,7 +92,7 @@ public static class PdfTitleBlockSnapshotBuilder
             var designer = fields.Any(key => key is "designer" or "drafter")
                 ? await PersonNameAsync(repository, designVersion.CreatedBy, null, ct) : null;
             var binding = package.VersionBindings!.Single(item => item.DocumentId == source.DocumentId);
-            foreach (var bom in new[] { primary }.Concat(linked ? variants.Select(copy => new[] { copy }) : []))
+            foreach (var (bom, extra) in additional.Select(copy => (new[] { copy }, true)).Prepend((primary, false)))
             {
                 var strict = bom.Any(row => row.CopiedFromBomItemId.HasValue);
                 var values = new Dictionary<string, string>();
@@ -106,7 +107,7 @@ public static class PdfTitleBlockSnapshotBuilder
                     var copy = bom.Single();
                     var original = items.FirstOrDefault(item => item.Id == copy.CopiedFromBomItemId);
                     var required = new HashSet<string>(copyFields);
-                    if (linked) required.Add("revision");
+                    if (extra || variants.Length > 1) required.Add("revision");
                     if (copy.Name.Trim() != original?.Name.Trim()) required.Add("name");
                     if (copy.Specification?.Trim() != original?.Specification?.Trim()) required.Add("specification");
                     labelsToFreeze.UnionWith(required);
@@ -139,11 +140,11 @@ public static class PdfTitleBlockSnapshotBuilder
                         throw new PdmRuleException($"图纸{source.FileName}缺少已启用的“{PdfTitleBlockFields.Get(key).Name}”，请补齐PLM中的{SourceDescription(key)}后重新提交发布。");
                     values[key] = value.Trim();
                 }
-                var keyId = linked && strict ? MaterialCopyDelivery.VariantId(source.DocumentId, bom[0].Id) : source.DocumentId;
+                var keyId = extra ? MaterialCopyDelivery.VariantId(source.DocumentId, bom[0].Id) : source.DocumentId;
                 drawings.Add(keyId, new(binding.VersionId, binding.Sha256, values, bom.Select(item => item.Id).ToArray())
                 {
                     StrictMaterialCopy = strict, LinkedOriginal = linked && !strict,
-                    DrawingDocumentId = linked && strict ? source.DocumentId : null
+                    DrawingDocumentId = extra ? source.DocumentId : null
                 });
             }
         }

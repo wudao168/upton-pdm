@@ -12,7 +12,7 @@ import ProjectBonusSettings from './ProjectBonusSettings.vue'
 import { incompleteCopy } from '../workflowNotifications'
 import { unifiedExpense, expenseNodeDefaults } from '../expenseWorkflow'
 import { normalizeGraph, graphNodes, findBranch, locateNode, makeCondition, graphId, moveGraphNode, removeGraphNode, syncGraphSteps } from '../approvalFlowGraph'
-import type { ApprovalFlowNode, ApprovalFlowBranch } from '../types'
+import type { ApprovalFlowNode, ApprovalFlowBranch, ReleaseReviewTiming } from '../types'
 import type { ApprovalAssigneeSource, ApprovalStage, ApprovalWorkflowStepTemplate, ApprovalWorkflowTemplate, FormalSupplementPolicies, OrganizationDirectory, OrganizationUnit, PdmSystemSettings, ReleaseApprovalSettings, RolePermissionSettings } from '../types'
 
 const props = defineProps<{
@@ -110,6 +110,17 @@ function fallback(): ReleaseApprovalSettings {
 }
 
 const draft = reactive<ReleaseApprovalSettings>(fallback())
+const timingDefaults: ReleaseReviewTiming = { drawingSeconds: 5, itemSeconds: 2, nodeSeconds: 5, sheetSeconds: 2, idleSeconds: 60 }
+const timingDraft = reactive({ ...timingDefaults })
+const timingLimit = 3600
+const minimumSeconds = (key: keyof ReleaseReviewTiming) => key === 'idleSeconds' ? 3 : 1
+const timingFields = [
+  { key: 'drawingSeconds', label: '每张图纸' },
+  { key: 'itemSeconds', label: '每条明细' },
+  { key: 'nodeSeconds', label: '每个节点最低时长' },
+  { key: 'sheetSeconds', label: '多图页每页' },
+  { key: 'idleSeconds', label: '无操作后暂停计时' },
+] as const
 const saving = ref(false)
 const validationError = ref('')
 const activeUsers = computed(() => (props.directory?.users ?? []).filter(user => user.isActive))
@@ -232,6 +243,7 @@ function cloneSettings(settings: ReleaseApprovalSettings): ReleaseApprovalSettin
 function copyFrom(settings?: ReleaseApprovalSettings) {
   if (saving.value) return
   validationError.value = ''
+  Object.assign(timingDraft, timingDefaults, settings?.reviewTiming)
   Object.assign(draft, cloneSettings(settings ?? fallback()))
 }
 watch(() => props.settings.approvalWorkflows, copyFrom, { immediate: true, deep: true })
@@ -323,7 +335,16 @@ async function save(code: string) {
   try {
     const workflowKey = workflowKeys[code as keyof typeof workflowKeys]
     const settings = { ...props.settings }
-    if (workflowKey) {
+    if (code === 'review-timing') {
+      for (const field of timingFields) {
+        const value = timingDraft[field.key]
+        if (!Number.isInteger(value) || value < minimumSeconds(field.key) || value > timingLimit) {
+          validationError.value = `“${field.label}”请填写 ${minimumSeconds(field.key)} 到 ${timingLimit} 之间的整数秒。`
+          return
+        }
+      }
+      settings.approvalWorkflows = { ...(props.settings.approvalWorkflows ?? fallback()), reviewTiming: { ...timingDraft } }
+    } else if (workflowKey) {
       settings.approvalWorkflows = { ...(props.settings.approvalWorkflows ?? fallback()), [workflowKey]: cloneSettings(draft)[workflowKey] }
     } else {
       if (Object.values(reasonLabels).some(label => !label.trim() || label.trim().length > 60)) {
@@ -336,7 +357,8 @@ async function save(code: string) {
       settings.formalSupplementPolicies = { standard: { ...formalSupplementPolicies.standard }, electrical: { ...formalSupplementPolicies.electrical } }
     }
     const saved = await props.onSave(settings)
-    if (workflowKey) draft[workflowKey] = cloneSettings(saved.approvalWorkflows ?? fallback())[workflowKey]!
+    if (code === 'review-timing') Object.assign(timingDraft, timingDefaults, saved.approvalWorkflows?.reviewTiming)
+    else if (workflowKey) draft[workflowKey] = cloneSettings(saved.approvalWorkflows ?? fallback())[workflowKey]!
     else applyAssessmentReasons(saved.releaseAssessmentReasonTypes)
 
   } finally { saving.value = false }
@@ -532,6 +554,25 @@ function reasonCategoryLabel(category: string) {
       </section>
       </div>
       </el-tab-pane>
+      <el-tab-pane name="review-timing" label="发布审核时长">
+        <section class="pdm-panel review-timing" aria-label="发布审核时长设置">
+          <header>
+            <h2>发布审核时长</h2>
+            <button type="button" class="pdm-primary-action" :disabled="pending || saving" @click="save('review-timing')">保存设置</button>
+          </header>
+          <p>每位审核人在各节点独立计时。图纸与明细分别累计，全部看完并达到最低时长后才能通过。退回不受时长限制。</p>
+          <div class="review-timing-fields">
+            <label v-for="field in timingFields" :key="field.key">
+              {{ field.label }}
+              <span>
+                <input v-model.number="timingDraft[field.key]" type="number" :min="minimumSeconds(field.key)" :max="timingLimit" step="1" required
+                  :aria-label="field.label + '（秒）'" :disabled="pending || saving" /> 秒
+              </span>
+            </label>
+          </div>
+          <p>多图页的每页查看时间计入该张图纸的审核时间。请填写 1 到 {{ timingLimit }} 之间的整数秒，空闲暂停时间至少 {{ minimumSeconds('idleSeconds') }} 秒。</p>
+        </section>
+      </el-tab-pane>
       <el-tab-pane name="change-rules" label="增补/变更规则">
     <section class="pdm-panel change-reason-settings">
       <header><div><h2>增补/变更原因与正式补充规则</h2><p>工程师必须选择到具体原因；“其他”必须填写说明。具体原因文字可编辑，保存后用于新操作的原因选择；业务编码和历史记录保持原值。</p></div><button type="button" class="pdm-primary-action" :disabled="pending || saving" @click="save('change-rules')">保存规则</button></header>
@@ -562,6 +603,14 @@ function reasonCategoryLabel(category: string) {
 <style scoped>
  .copy-options{display:grid;gap:12px;border:0;margin:12px 0 0;padding:0}.copy-options label{display:grid;gap:4px}.copy-options select,.copy-options textarea{max-width:100%;padding:6px;border:1px solid var(--pdm-border);background:var(--pdm-surface);color:var(--pdm-text);border-radius:5px}.copy-options legend{color:var(--pdm-muted);padding-bottom:8px}
 .approval-workflow-settings .workflow-layout{display:block}
+.review-timing { display:grid; gap:12px; padding:14px; font-size:var(--pdm-font-size-body) }
+.review-timing header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px }
+.review-timing h2 { margin:0; font-size:var(--pdm-font-size-heading) }
+.review-timing p { margin:0; color:var(--pdm-muted); line-height:1.6 }
+.review-timing-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); gap:16px; max-width:900px }
+.review-timing-fields label { display:grid; gap:6px; min-width:0 }
+.review-timing-fields span { display:flex; align-items:center; gap:6px }
+.review-timing-fields input { min-width:0; width:100%; box-sizing:border-box; height:28px; border:1px solid var(--pdm-container-border,var(--pdm-border)); border-radius:999px; background:var(--pdm-surface); color:var(--pdm-text); font:inherit; padding:0 10px }
 .designer-body{display:grid;grid-template-columns:minmax(220px,0.9fr) minmax(300px,1.1fr);gap:16px;margin-top:14px;align-items:start}
 .designer-inspector{min-width:0;padding:16px;border:1px solid var(--pdm-border);border-radius:8px;background:var(--pdm-surface)}
 .designer-inspector .policy-settings label{display:flex;align-items:center;gap:6px;margin-top:7px}.designer-inspector .policy-settings input{height:auto}.route-settings label{margin-top:8px}.designer-inspector h3{margin:0;font-size:14px}.designer-inspector .workflow-steps{margin-top:10px}

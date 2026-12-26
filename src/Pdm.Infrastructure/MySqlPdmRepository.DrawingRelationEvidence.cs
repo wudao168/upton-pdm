@@ -35,7 +35,8 @@ public sealed partial class MySqlPdmRepository
             foreach (var row in rows)
             {
                 var root = JsonSerializer.Deserialize<DocumentReferenceNode>(row.ReferenceSnapshotJson, jsonOptions);
-                if (root is null) continue;
+                // Old versions may only contain {}. Missing evidence must not invalidate known relations.
+                if (root?.Children is null) continue;
                 var compact = root with { Children = root.Children.Select(node => node with { Children = [] }).ToArray() };
                 var source = new PendingDrawingRelationSource(row.DocumentId, row.ProjectId, row.FileName, compact);
                 found[row.VersionId] = source;

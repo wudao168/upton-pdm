@@ -90,8 +90,10 @@ public sealed class ProductionDrawingValidityTests
         Assert.False(missing.Single(row => row.DeliveryId == key).PdfReady);
     }
 
-    [Fact]
-    public async Task MaterialCopy_PreservesOriginalAndSeparatesIssuedQuantityPdfAndScanByPackage()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MaterialCopy_PreservesOriginalAndSeparatesIssuedQuantityPdfAndScanByPackage(bool moreCopies)
     {
         var f = await CreateFixtureAsync();
         var original = f.Package.NonStandardBomSnapshot.Single() with { Specification = "MODEL-A", Material = "钢" };
@@ -105,6 +107,11 @@ public sealed class ProductionDrawingValidityTests
         };
         var pdf = f.DrawingVersion.Preview! with { StorageRelativePath = "independent.pdf" };
         var version = f.DrawingVersion;
+        var secondId = Guid.NewGuid();
+        var second = copy with { Id = secondId, ReleaseTrackingId = secondId, DrawingNumber = "COPY-2", Quantity = 8,
+            SourceInstancePath = $"material-copy/{secondId:N}", HeatTreatment = "调质", Specification = "MODEL-B" };
+        var key = MaterialCopyDelivery.VariantId(f.Drawing.Id, secondId);
+        var secondPdf = pdf with { StorageRelativePath = "another.pdf", Sha256 = new string('C', 64) };
         var package = f.Package with
         {
             Id = Guid.NewGuid(), Number = "RP-COPY", Scope = ReleaseScope.NonStandardSupplement,
@@ -122,11 +129,26 @@ public sealed class ProductionDrawingValidityTests
             }, true),
             PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [f.Drawing.Id] = pdf }
         };
+        if (moreCopies)
+        {
+            var snapshot = package.PdfTitleBlockSnapshot!;
+            package = package with
+            {
+                NonStandardBomSnapshot = [original, copy, second], SelectedBomItemIds = [secondId, id],
+                PdfTitleBlockSnapshot = snapshot with { Drawings = new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>(snapshot.Drawings)
+                {
+                    [key] = new(version.Id, version.Sha256, new Dictionary<string, string>
+                        { ["materialCode"] = second.DrawingNumber, ["quantity"] = "8", ["heatTreatment"] = "调质" },
+                        [secondId]) { DrawingDocumentId = f.Drawing.Id, StrictMaterialCopy = true }
+                }},
+                PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [f.Drawing.Id] = pdf, [key] = secondPdf }
+            };
+        }
         Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package;
         var current = await f.Service.ListAsync("admin", UserRole.Administrator, false, f.Drawing.ProjectId, default);
-        Assert.Equal(2, current.Count);
+        Assert.Equal(moreCopies ? 3 : 2, current.Count);
         var parent = current.Single(row => row.ReleasePackageId == f.Package.Id);
-        var variant = current.Single(row => row.ReleasePackageId == package.Id);
+        var variant = current.Single(row => row.MatchesDelivery(package.Id, null));
         Assert.Null(parent.MaterialCopyBomItemId);
         Assert.Equal(copy.Id, variant.MaterialCopyBomItemId);
         Assert.Equal(copy.DrawingNumber, variant.DrawingNumber);
@@ -141,9 +163,23 @@ public sealed class ProductionDrawingValidityTests
         var scan = Assert.Single(await tracking.ResolveScanAsync(variant.QrContent, "admin", UserRole.Administrator, default));
         Assert.Equal(package.Id, scan.ReleasePackageId);
         Assert.Equal(4, scan.RequiredQuantity);
+        if (moreCopies)
+        {
+            var other = current.Single(row => row.MatchesDelivery(package.Id, key));
+            Assert.Equal(second.Id, Assert.Single(other.BomItems).Id);
+            Assert.Equal(8, Assert.Single(other.BomQuantities).NetIssueQuantity);
+            Assert.Equal(secondPdf, ProductionDrawingService.DeliveryVersion(package, other, version).Preview);
+            Assert.Equal(pdf, ProductionDrawingService.DeliveryVersion(package, variant, version).Preview);
+            Assert.Equal(PdfReleaseIdentity.Display("MODEL-B", "B", package.Id, key), other.QrContent);
+            var secondScan = Assert.Single(await tracking.ResolveScanAsync(other.QrContent, "admin", UserRole.Administrator, default));
+            Assert.NotEqual(scan.LineId, secondScan.LineId);
+            Assert.Equal(8, secondScan.RequiredQuantity);
+            var mismatched = PdfReleaseIdentity.Display("MODEL-A", "B", package.Id, key);
+            Assert.Empty(await tracking.ResolveScanAsync(mismatched, "admin", UserRole.Administrator, default));
+        }
         Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package with { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact>() };
         var after = await f.Service.ListAsync("admin", UserRole.Administrator, false, f.Drawing.ProjectId, default);
-        Assert.False(after.Single(row => row.ReleasePackageId == package.Id).PdfReady);
+        Assert.All(after.Where(row => row.ReleasePackageId == package.Id), row => Assert.False(row.PdfReady));
         Assert.True(after.Single(row => row.ReleasePackageId == f.Package.Id).PdfReady);
     }
 

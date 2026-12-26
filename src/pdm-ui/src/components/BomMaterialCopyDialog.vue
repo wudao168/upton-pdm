@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { copyNonStandardBomItem } from '../api'
+import { existingProcessHint, isMaterialCopy, manufacturingProcessKey, normalizeProcessValue, originalProcessHint } from '../materialCopy'
 import { createClientUuid } from '../clientId'
 import { requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
 import type { BomItem } from '../types'
 
-const props = defineProps<{ source: BomItem; projectId: string; token: string; multiplier: number; pending: boolean }>()
+const props = defineProps<{ source: BomItem; materials?: BomItem[]; projectId: string; token: string; multiplier: number; pending: boolean }>()
 const emit = defineEmits<{ close: []; created: [row: BomItem] }>()
 const original = props.source
 const fields = [
@@ -21,6 +22,11 @@ const whole = requiresWholeQuantity(original.unit)
 const unit = u9UnitName(original.unit)
 const busy = ref(false)
 const error = ref('')
+const processConfirmed = ref(false)
+const materialChanged = computed(() => normalizeProcessValue(form.material) !== normalizeProcessValue(original.material))
+const confirmProcess = computed(() => materialChanged.value && !processConfirmed.value)
+const process = computed(() => manufacturingProcessKey(form))
+watch(process, () => { processConfirmed.value = false }, { flush: 'sync' })
 let active = true
 let requestId = ''
 let requested = ''
@@ -32,14 +38,14 @@ const issue = computed(() => {
   if (!Number.isFinite(form.quantity) || form.quantity <= 0) return '单套数量必须大于 0'
   if (whole && !Number.isInteger(form.quantity)) return '计件数量必须填写整数'
   if (Number(form.quantity.toFixed(4)) !== form.quantity) return '单套数量最多保留 4 位小数'
-  const normalize = (value?: string) => ['无', '-', '—', '－', '未处理', '不处理'].includes(value?.trim() || '')
-    ? '' : value?.trim().toUpperCase() || ''
-  if ((['material', 'surfaceTreatment', 'heatTreatment'] as const).every(key => normalize(form[key]) === normalize(original[key])))
-    return '请至少修改材质、表面处理或热处理中的一项'
+  if (process.value === manufacturingProcessKey(original)) return originalProcessHint
+  if (props.materials?.some(item => isMaterialCopy(item) && !item.pendingRemoval
+    && item.sourceDocumentId === original.sourceDocumentId && item.sourceConfiguration === original.sourceConfiguration
+    && process.value === manufacturingProcessKey(item))) return existingProcessHint
   return ''
 })
 async function save() {
-  if (busy.value || props.pending || issue.value || !original.id) return
+  if (busy.value || props.pending || issue.value || confirmProcess.value || !original.id) return
   busy.value = true
   error.value = ''
   try {
@@ -50,7 +56,7 @@ async function save() {
       requested = payload
     }
     const item = await copyNonStandardBomItem(props.projectId, {
-      ...form, sourceBomItemId: original.id, requestId,
+      ...form, sourceBomItemId: original.id, requestId, processConfirmed: processConfirmed.value,
     }, props.token)
     if (active) emit('created', item)
   } catch (cause) {
@@ -76,11 +82,19 @@ async function save() {
           :min="whole ? 1 : 0.0001" :step="whole ? 1 : 0.0001" required>
       </label>
       <p class="total">整套倍率 ×{{ multiplier }}　总量 {{ form.quantity > 0 ? Number((form.quantity * multiplier).toFixed(4)) : '—' }} {{ unit }}</p>
-      <p class="wide hint">沿用已发布图纸的尺寸，保留原件。新物料单独增补发布，审批通过后生成独立料号和生产 PDF。同一张图的不同物料请分包提交。</p>
+      <div v-if="materialChanged" class="wide process-review">
+        <p class="process-notice" role="status">材质已变更，请重新核对表面处理和热处理要求。无需处理时请填写“无”。</p>
+        <p class="hint">原件工艺　表面处理 {{ original.surfaceTreatment || '—' }} · 热处理 {{ original.heatTreatment || '—' }}</p>
+        <label class="process-confirmation">
+          <input v-model="processConfirmed" type="checkbox" :disabled="busy">
+          <span>我已确认当前材质的表面处理和热处理要求</span>
+        </label>
+      </div>
+      <p class="wide hint">复制件沿用原图尺寸。图纸同版时，原件和不同工艺的复制件可一起或分别增补，数量独立计算。审批通过后，各物料按自己的料号生成生产 PDF。图纸升版时须选全关联物料。</p>
       <p v-if="error || issue" class="wide problem" role="alert">{{ error || issue }}</p>
       <footer class="wide">
         <button type="button" class="pdm-secondary-action" :disabled="busy" @click="emit('close')">取消</button>
-        <button type="submit" class="pdm-primary-action" :disabled="busy || pending || !!issue">{{ busy ? '保存中…' : '确认新增' }}</button>
+        <button type="submit" class="pdm-primary-action" :disabled="busy || pending || !!issue || confirmProcess">{{ busy ? '保存中…' : '确认新增' }}</button>
       </footer>
     </form>
   </el-dialog>
@@ -91,11 +105,15 @@ async function save() {
 .bom-copy .wide { grid-column:1/-1; }
 .bom-copy p { margin:0; line-height:1.6; overflow-wrap:anywhere; }
 .bom-copy label { display:grid; gap:4px; }
-.bom-copy input { min-width:0; width:100%; box-sizing:border-box; height:28px; border:1px solid var(--pdm-container-border,var(--pdm-border)); border-radius:8px; padding-inline:10px; background:var(--pdm-surface); color:inherit; font:inherit; }
+.bom-copy input:not([type=checkbox]) { min-width:0; width:100%; box-sizing:border-box; height:28px; border:1px solid var(--pdm-container-border,var(--pdm-border)); border-radius:8px; padding-inline:10px; background:var(--pdm-surface); color:inherit; font:inherit; }
 .bom-copy input[type=number] { border-radius:999px; }
 .bom-copy input:is(:hover,:focus) { border-color:var(--el-color-primary); }
 .bom-copy .total { align-self:end; padding-bottom:4px; }
 .bom-copy .hint { font-size:var(--pdm-font-size-caption); }
+.bom-copy .process-review { display:grid; gap:4px; }
+.bom-copy .process-notice { font-weight:600; }
+.bom-copy .process-confirmation { display:flex; align-items:center; gap:6px; }
+.bom-copy .process-confirmation input { margin:0; }
 .bom-copy .problem { color:var(--el-color-danger); }
 .bom-copy footer { display:flex; justify-content:flex-end; gap:8px; }
 @media(max-width:480px){ .bom-copy { grid-template-columns:minmax(0,1fr); } }

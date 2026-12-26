@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
+import { progress, entry } from './reviewProgressFixture'
 import ElectricalApprovalTask from '../src/components/ElectricalApprovalTask.vue'
 import * as api from '../src/api'
 import type { ElectricalApprovalDetail, MyApprovalTask } from '../src/types'
@@ -31,12 +32,16 @@ describe('当前节点单据审批', () => {
 })
 
 describe('电气专属待办',()=>{
+  beforeEach(() => {
+    vi.spyOn(api, 'requestJson').mockResolvedValue(progress([entry('one', 'item', true)]))
+  })
   afterEach(()=>vi.restoreAllMocks())
   it('仅发单笔查询和一次决策，处理完立即清除快照，退回须有原因',async()=>{
     const fetch = vi.spyOn(window,'fetch').mockResolvedValueOnce(Response.json(detail)).mockResolvedValueOnce(new Response(null,{status:204}))
     const wrapper = open()
     await flushPromises()
     expect(wrapper.text()).toContain('电机')
+    expect(api.requestJson).toHaveBeenCalledWith('/api/release-review-progress/t1', expect.anything(), 'token', 8000, expect.any(String))
     expect(wrapper.text()).toContain('姓名待补充')
     await wrapper.get('.pdm-danger-action').trigger('click')
     expect(wrapper.get('[role="alert"]').text()).toContain('填写原因')

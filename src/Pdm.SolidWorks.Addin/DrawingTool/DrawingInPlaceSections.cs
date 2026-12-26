@@ -145,7 +145,7 @@ internal sealed partial class DrawingDimensioner
             var sheetName=sheet.GetName();
             try
             {
-                if(!drawing.ActivateView(name)) continue;
+                if(!DrawingSheetLayout.ActivateForPlacement(drawing,view)) continue;
                 document.ClearSelection2(true);
                 var manager=document.SketchManager;
                 var restore=manager.AddToDB;
@@ -219,7 +219,7 @@ internal sealed partial class DrawingDimensioner
     private void RemoveSectionSketch(IDrawingDoc drawing,IView parent,int oldCount,IEnumerable<ISketchSegment> sketches)
     {
         var active=ActiveSketchSegments(parent);
-        if(active.Length<=oldCount || !drawing.ActivateView(parent.GetName2())) return;
+        if(active.Length<=oldCount || !DrawingSheetLayout.ActivateForPlacement(drawing,parent)) return;
         bool selected=false;
         foreach(var sketch in sketches)
             if(sketch!=null && active.Contains(sketch) && sketch.Select4(selected,null)) selected=true;

@@ -16,14 +16,15 @@ internal sealed partial class DrawingDimensioner
         var b=g.Bounds.Inset(g.Border);
         var center=h?b.X:b.Y;
         var tol=Rules.StationTolerance*g.Scale;
-        if(!Rules.KeepDirectSpan(span.Start,span.End,center,g.Scale,true,false)) return false;
         bool Extent(double a,double z)=>Rules.SameLinearExtent(span.Start,span.End,Math.Min(a,z),Math.Max(a,z),tol);
-        if(raisedWidths.TryGetValue(g.View,out var widths) &&
+        if(Rules.KeepDirectSpan(span.Start,span.End,center,g.Scale,true,false) &&
+            raisedWidths.TryGetValue(g.View,out var widths) &&
             widths.Any(w=>w.Horizontal==h && w.Shoulder && Extent(w.Low,w.End)) &&
             RaisedWidthEvidence(span.Annotation)) return true;
         if(featureSpans.TryGetValue(g.View,out var required) &&
             required.Any(r=>r.Horizontal==h && r.Direct && Extent(r.Low,r.High)) &&
             RaisedWidthEvidence(span.Annotation)) return true;
+        if(!Rules.KeepDirectSpan(span.Start,span.End,center,g.Scale,true,false)) return false;
         if(g.Circles.Count<2) return false;
         foreach(var a in g.Circles.Where(p=>Rules.DatumStation(Coordinate(p,h),span.Start,g.Scale)))
         foreach(var z in g.Circles.Where(p=>Rules.DatumStation(Coordinate(p,h),span.End,g.Scale)))
@@ -35,14 +36,14 @@ internal sealed partial class DrawingDimensioner
 
     private readonly Dictionary<IView,List<(bool Horizontal,double Low,double High,bool Direct)>> featureSpans=new();
 
-    private bool RequireProfileSpan(ViewGeometry g,bool h,double a,double b,bool checkSymmetry=false)
+    private bool RequireProfileSpan(ViewGeometry g,bool h,double a,double b,bool checkSymmetry=false,bool preferDirect=false)
     {
         if(!(g.Scale>0) || Math.Abs(b-a)<=Rules.StationTolerance*g.Scale) return false;
         var body=g.Bounds.Inset(g.Border);
         var center=h?body.X:body.Y;
         var first=Math.Min(a,b);
         var last=Math.Max(a,b);
-        var direct=Rules.KeepDirectSpan(first,last,center,g.Scale,checkSymmetry,false) &&
+        var direct=preferDirect || Rules.KeepDirectSpan(first,last,center,g.Scale,checkSymmetry,false) &&
             HasFullAxis(g.View,!h,center);
         if(!featureSpans.TryGetValue(g.View,out var list)) featureSpans[g.View]=list=new();
         if(!list.Contains((h,first,last,direct))) list.Add((h,first,last,direct));

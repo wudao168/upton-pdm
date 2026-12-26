@@ -5,7 +5,8 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed record CreateBomMaterialCopyRequest(Guid SourceBomItemId, string Name, string Specification,
-    string Material, string SurfaceTreatment, string HeatTreatment, decimal Quantity, Guid RequestId);
+    string Material, string SurfaceTreatment, string HeatTreatment, decimal Quantity, Guid RequestId,
+    bool ProcessConfirmed = false);
 
 public sealed partial class PdmWorkflowService
 {
@@ -29,6 +30,9 @@ public sealed partial class PdmWorkflowService
             || string.IsNullOrWhiteSpace(original.DrawingNumber) || original.SourceDocumentId is not Guid modelId
             || await repository.FindDocumentAsync(modelId, ct) is not { Kind: DocumentKind.Part } model || model.ProjectId != projectId)
             throw new PdmRuleException("请选择已正式发布、有来源零件和工程图的非标原件。");
+
+        if (!request.ProcessConfirmed && !MaterialService.SameProcessValue(original.Material, request.Material))
+            throw new PdmRuleException("材质已变更，请重新确认表面处理和热处理要求后再保存。");
 
         var history = (await repository.ListProductionDrawingPackagesAsync(projectId, ct))
             .Where(p => p.ProjectId == projectId && p.State == ReleasePackageState.Published && IsDrawingBomRelease(p.Scope))
@@ -55,7 +59,7 @@ public sealed partial class PdmWorkflowService
         };
         RequireCopyValues(copy);
         if (origin.NonStandardBomSnapshot.Any(row => Original(row) && MaterialService.SameManufacturingProcess(row, copy)))
-            throw new PdmRuleException("与已发布原件相比，请至少修改材质、表面处理或热处理中的一项。");
+            throw new PdmRuleException(MaterialService.DuplicateProcessMessage);
         var rules = (await repository.GetSystemSettingsAsync(ct)).ValidationRules;
         var saved = await repository.AppendMaterialCopyAsync(copy with { IsComplete = HasRequiredBomValues(copy, kind, rules) }, original, actor, ct);
         await SyncBomDraftAsync(projectId, kind, actor, ct);
@@ -119,16 +123,21 @@ public sealed partial class PdmWorkflowService
             throw new PdmRuleException("复制件须从非标件增补/变更发布，以单独生成生产图纸。");
         var rows = package.NonStandardBomSnapshot.ToLookup(row => row.SourceDocumentId);
         var origins = new Dictionary<Guid, ReleasePackage>();
+        var versions = new Dictionary<Guid, DocumentVersion>();
+        var selectedOriginals = package.NonStandardBomSnapshot
+            .Where(row => selected.Contains(row.Id) && !row.CopiedFromBomItemId.HasValue)
+            .ToLookup(row => row.SourceDocumentId, row => row.SourceConfiguration);
         foreach (var copy in copies)
         {
             RequireCopyValues(copy);
             if (copy.CopiedFromReleasePackageId is not Guid originId || copy.SourceDocumentId is not Guid model)
                 throw new PdmRuleException("复制件未绑定原件正式发布包或来源零件。");
-            var group = rows[model].ToArray();
-            var selectedRows = group.Where(row => selected.Contains(row.Id)).ToArray();
-            var linked = selectedRows.Any(row => !row.CopiedFromBomItemId.HasValue && row.SourceConfiguration == copy.SourceConfiguration);
-            if (!linked && (promoted.Contains(model) || selectedRows.Length != 1))
-                throw new PdmRuleException("共用图纸升版请同时选择原件和关联物料；同版单独增补请只选一个物料。");
+            var originals = selectedOriginals[model];
+            var linked = originals.Contains(copy.SourceConfiguration);
+            if (!linked && promoted.Contains(model))
+                throw new PdmRuleException("共用图纸升版请同时选择原件和关联物料。");
+            if (!linked && originals.Any())
+                throw new PdmRuleException("共图原件与复制件的来源配置不一致，请核对所选物料。");
             if (!origins.TryGetValue(originId, out var origin))
             {
                 origin = await repository.FindReleasePackageAsync(originId, ct);
@@ -138,9 +147,10 @@ public sealed partial class PdmWorkflowService
             }
             var original = origin.NonStandardBomSnapshot.FirstOrDefault(row => row.Id == copy.CopiedFromBomItemId
                 && row.SourceDocumentId == model && row.SourceConfiguration == copy.SourceConfiguration && !row.CopiedFromBomItemId.HasValue);
-            if (original is null || MaterialService.SameManufacturingProcess(original, copy)
-                || group.Any(row => row.Id != copy.Id && row.SourceConfiguration == copy.SourceConfiguration && MaterialService.SameManufacturingProcess(row, copy)))
-                throw new PdmRuleException("请核对复制件的原件及工艺。同一零件已有相同工艺时，请调整已有物料的数量。");
+            if (original is null) throw new PdmRuleException("未找到对应的已发布原件，请核对复制件的来源和配置。");
+            if (MaterialService.SameManufacturingProcess(original, copy)
+                || rows[model].Any(row => row.Id != copy.Id && row.SourceConfiguration == copy.SourceConfiguration && MaterialService.SameManufacturingProcess(row, copy)))
+                throw new PdmRuleException(MaterialService.DuplicateProcessMessage);
             var previous = (origin.VersionBindings ?? []).Where(b => b.Publish && b.DrawingModelDocumentId == model).ToDictionary(b => b.DocumentId);
             var drawings = (package.VersionBindings ?? []).Where(b => b.Publish && b.DrawingModelDocumentId == model).ToArray();
             if (previous.Count == 0 || drawings.Length != previous.Count)
@@ -148,7 +158,7 @@ public sealed partial class PdmWorkflowService
             if (drawings.Any(binding => !previous.ContainsKey(binding.DocumentId)))
                 throw new PdmConflictException("复制件的关联图纸已变化，请核对原件的正式发布记录。");
             if (!linked)
-                await MaterialCopyDelivery.EffectiveOriginAsync(repository, package, copy, origin, ct);
+                await MaterialCopyDelivery.EffectiveOriginAsync(repository, package, copy, origin, ct, versions);
         }
     }
 }

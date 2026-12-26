@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ElectricalDrawingReleasePanel from './ElectricalDrawingReleasePanel.vue'
+import ReleaseApprovalProgress from './ReleaseApprovalProgress.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from '../statusMessage'
 import { listReleasePreviewItems } from '../api'
@@ -15,6 +16,7 @@ type ReleaseBomKind = 'Standard' | 'NonStandard' | 'Electrical'
 
 const props = defineProps<{
   releasePackages: ReleasePackageSummary[]
+  username?: string
   versions: BomVersion[]
   baselines: ManufacturingBomBaseline[]
   pending?: boolean
@@ -252,6 +254,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
             <span class="pdm-release-package-description"><span :title="release.number">{{ release.number }}</span><small :title="visibleChangeNumber(release)">{{ scopeLabel(release.scope) }}<template v-if="visibleChangeNumber(release)"> · {{ visibleChangeNumber(release) }}</template></small></span>
             <em class="pdm-release-package-status" :class="{ 'is-error': release.state === '发布失败' || release.previewState === 'Failed' }">{{ release.state === '发布中' && release.previewState === 'Failed' ? '转图失败' : release.state }}</em>
           </button>
+          <ReleaseApprovalProgress :steps="release.steps" :state="release.state" :username="username" compact />
           <small v-if="release.state === '发布失败'" class="pdm-release-failure-reason">失败原因：{{ releaseFailureMessage(release.publishError) }}</small>
           <small v-if="release.state === '发布中'" class="pdm-release-publishing-reason">{{ releasePublishingMessage(release) }}<template v-if="release.previewUpdatedAt"> 最近转图状态更新：{{ new Date(release.previewUpdatedAt).toLocaleString('zh-CN', { hour12: false }) }}</template></small>
           <button v-if="canManageRelease && canRetryReleasePreview(release)" type="button" class="pdm-secondary-action pdm-release-retry-conversion" :disabled="pending" @click="requestConversionRetry(release.id)">{{ pending && retryRequestedId === release.id ? '正在提交…' : release.state === '发布失败' ? '续跑发布' : '重试转图' }}</button>

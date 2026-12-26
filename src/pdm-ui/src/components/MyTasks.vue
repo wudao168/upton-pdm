@@ -1,16 +1,24 @@
 <script setup lang="ts">
+import { releaseTaskStage } from '../releaseApprovalFeedback'
 import '../styles/opl-board.css'
 import { copyText } from '../copyText'
 import PanelActions from './PanelActions.vue'
+import PlanTodoDetails from './PlanTodoDetails.vue'
+import { planTodoKey, planTodoStatus, planTodoTitle, type PlanTodoGroup, type PlanTodoItem } from '../taskNotifications'
 import StockAlertDetails from './StockAlertDetails.vue'
-import { computed, ref, watch, type FunctionalComponent } from 'vue'
+import { computed, ref, watch, nextTick } from 'vue'
+import SearchField from './SearchField.vue'
+import { boardCards, matchesWork, sectionOf, type TaskCenterRow } from '../taskBoard'
 import { ElMessage } from '../statusMessage'
-import { ElMessageBox } from 'element-plus'
-import { ArrowRight, CalendarClock, Copy, ClipboardCheck, KeyRound, RotateCw as RefreshCw, UserRound } from '@lucide/vue'
+import { ElDialog, ElMessageBox } from 'element-plus'
+import { ArrowRight, CalendarClock, Copy, ClipboardCheck, KeyRound, RotateCw as RefreshCw } from '@lucide/vue'
 import type { EditLockSummary, MaterialCodeApplication, MyApprovalTask, PasswordResetTask, ProgramTemplateTask, UserNotification } from '../types'
 import { useUserDisplayName } from '../userDisplay'
-import { isStockAlert, type StockAlertGroup } from '../stockAlertNotifications'
-import { assignedTaskForNotification, isProjectTodo, isTaskCenterNotification, oplResponseCategory, releaseApprovalTaskForNotification, releaseDrawingResubmittedCategory, releaseDrawingReworkCategory } from '../taskNotifications'
+import type { StockAlertGroup } from '../stockAlertNotifications'
+import { oplResponseCategory, releaseDrawingResubmittedCategory, releaseDrawingReworkCategory } from '../taskNotifications'
+import { userErrorMessage } from '../userErrorMessage'
+import { isManualTodo, inboxCounts, taskTabs, isPendingBusinessNotification, isPendingInboxNotification,
+  projectTaskInbox, type TaskSection, type TaskInbox, type TaskViewMode } from '../taskInbox'
 
 const displayUserName = useUserDisplayName()
 function passwordApplicantName(task: PasswordResetTask) {
@@ -20,7 +28,11 @@ function passwordApplicantName(task: PasswordResetTask) {
 
 const props = withDefaults(defineProps<{
   tasks: MyApprovalTask[]
+  inbox?: TaskInbox
+  messagesFirst?: boolean
+  onCompleteTodo?: (n: UserNotification) => Promise<void>
   notifications?: UserNotification[]
+  planTodos?: PlanTodoGroup[]
   stockAlertGroups?: StockAlertGroup[] | null
   materialCodeTasks: MaterialCodeApplication[]
   programTemplateTasks?: ProgramTemplateTask[]
@@ -28,30 +40,30 @@ const props = withDefaults(defineProps<{
   passwordResetTasks: PasswordResetTask[]
   pending: boolean
   displayModes?: boolean
-  showSystemMessagesInType?: boolean
-  onRequestRelease: (documentId: string, reason: string) => Promise<void>
-  onForceRelease: (documentId: string, reason: string) => Promise<void>
+  compact?: boolean
+  onRequestRelease?: (documentId: string, reason: string) => Promise<void>
+  onForceRelease?: (documentId: string, reason: string) => Promise<void>
   onEmergencyRelease?: (documentId: string, sessionId: string, checkedOutAt: string, reason: string) => Promise<void>
-  onResetPassword: (taskId: string) => Promise<void>
+  onResetPassword?: (taskId: string) => Promise<void>
   onMarkAllNotificationsRead?: () => Promise<void>
   onLoadStockAlertDay?: (day: string) => Promise<UserNotification[]>
   onMarkStockAlertDayRead?: (day: string, through: string, materialKey?: string) => Promise<UserNotification[]>
 }>(), {
   notifications: () => [],
+  planTodos: () => [],
   programTemplateTasks: () => [],
   onMarkAllNotificationsRead: async () => {},
   displayModes: true,
 })
-defineEmits<{ assigned: [id: string]; open: [projectId: string, releasePackageId: string]; openValidationPlan: [projectId: string, qualityAcceptance?: boolean]; openNotification: [notification: UserNotification]; openStockedMaterials: []; openMaterialApprovals: []; openProgramTemplate: [templateId: string]; refresh: [] }>()
-const visibleNotifications = computed(() => props.notifications.filter(isTaskCenterNotification)
-  .filter(n => (!props.stockAlertGroups || !isStockAlert(n)) && !assignedTaskForNotification(n, props.tasks)))
+const planDetails = ref<InstanceType<typeof PlanTodoDetails>>()
+const emit = defineEmits<{ openApproval: [task: MyApprovalTask]; openPlanTask: [item: PlanTodoItem]; assigned: [id: string]; open: [projectId: string, releasePackageId: string]; openValidationPlan: [projectId: string, qualityAcceptance?: boolean]; openNotification: [notification: UserNotification]; openStockedMaterials: []; openMaterialApprovals: []; openProgramTemplate: [templateId: string]; refresh: [] }>()
+const inbox = computed(() => props.inbox ?? projectTaskInbox(props))
+const visibleNotifications = computed(() => inbox.value.visibleNotifications)
 const selectedStockAlertDay = ref('')
 const selectedStockAlert = computed(() => props.stockAlertGroups?.find(group => group.day === selectedStockAlertDay.value))
 const approvalNotifications = computed(() => {
   const notifications = new Map<string, UserNotification>()
-  for (const notification of visibleNotifications.value) {
-    const task = releaseApprovalTaskForNotification(notification, props.tasks)
-    if (!task) continue
+  for (const { task, notification } of inbox.value.linkedApprovals) {
     const previous = notifications.get(task.id)
     const resubmitted = notification.category === releaseDrawingResubmittedCategory
     const previousResubmitted = previous?.category === releaseDrawingResubmittedCategory
@@ -62,30 +74,14 @@ const approvalNotifications = computed(() => {
   return notifications
 })
 
-type TaskFilter = 'all' | 'todo' | 'notification' | 'approval' | 'material' | 'program' | 'lock'
-const taskGroupLabels = {
-  todo: '项目待办',
-  approval: '审批任务',
-  material: '料号审批',
-  program: '程序模板',
-  lock: '编辑权限',
-  notification: '系统消息',
-} as const
-type TaskCenterRow = {
-  key: string
-  kind: Exclude<TaskFilter, 'all'> | 'password'
-  status: string
-  statusClass: string
-  title: string
-  content: string
-  createdAt: string
-  notification?: UserNotification
-  stockAlert?: StockAlertGroup
-  approval?: MyApprovalTask
-  material?: MaterialCodeApplication
-  program?: ProgramTemplateTask
-  locks?: EditLockSummary[]
-  password?: PasswordResetTask
+type TaskFilter = 'all' | TaskSection
+const categoryLabels = { todo: '待处理', rework: '退回整改', handoff: '编辑交接', exception: '异常处理',
+  password: '账号管理', program: '程序审批', material: '料号审批', approval: '待审批', lock: '编辑权限',
+  management: '管理待办', notification: '消息' } as const
+function categoryLabel(row: TaskCenterRow) {
+  if (row.planTodo) return '计划任务'
+  if (row.approval?.assignedKind === 'material') return '料号审批'
+  return categoryLabels[row.kind]
 }
 const isReleaseApprovalCopy = (row: TaskCenterRow) => row.notification?.category === 'ApprovalNodeCopy' && !!row.notification.releasePackageId
 
@@ -105,21 +101,7 @@ const lockGroups = computed(() => {
 })
 
 const materialTaskRows = computed<TaskCenterRow[]>(() => {
-  const bomHeaderGroups = new Map<string, MaterialCodeApplication[]>()
-  const individualTasks: MaterialCodeApplication[] = []
-  const assigned = new Set(props.tasks.filter(t => t.assignedKind === 'material').map(t => t.releasePackageId))
-  for (const task of props.materialCodeTasks) {
-    if (assigned.has(task.id)) continue
-    if (task.applicationType !== 'BomHeader') {
-      individualTasks.push(task)
-      continue
-    }
-    const tasks = bomHeaderGroups.get(task.projectId) ?? []
-    tasks.push(task)
-    bomHeaderGroups.set(task.projectId, tasks)
-  }
-
-  const groupedRows = [...bomHeaderGroups.values()].map(tasks => {
+  const groupedRows = inbox.value.bomHeaderGroups.map(tasks => {
     const first = tasks[0]
     const latest = tasks.reduce((result, task) => new Date(task.requestedAt).getTime() > new Date(result.requestedAt).getTime() ? task : result)
     const kinds = [...new Set(tasks.map(task => task.bomHeaderKind).filter((kind): kind is NonNullable<MaterialCodeApplication['bomHeaderKind']> => !!kind))]
@@ -127,9 +109,9 @@ const materialTaskRows = computed<TaskCenterRow[]>(() => {
       .map(kind => bomHeaderLabels[kind])
     const applicants = [...new Set(tasks.map(task => task.requestedBy))]
     return {
-      key: `material-bom-project-${first.projectId}`,
+      key: `material-bom-project-${first.projectId}-${first.canDecide !== false}`,
       kind: 'material' as const,
-      status: '待审批',
+      status: first.canDecide === false ? '可代批' : '待审批',
       statusClass: 'is-remind',
       title: `${first.projectCode || '项目'} BOM料号审批${tasks.length > 1 ? `（${tasks.length}项）` : ''}`,
       content: `${first.projectName || first.projectId} · ${kinds.join('、') || 'BOM物料'}${tasks.length > 1 ? ` · 共${tasks.length}项` : ''} · 申请人 ${applicants.map(item => displayUserName(item)).join('、')}`,
@@ -137,10 +119,10 @@ const materialTaskRows = computed<TaskCenterRow[]>(() => {
       material: first,
     }
   })
-  const individualRows = individualTasks.map(task => ({
+  const individualRows = inbox.value.individualMaterials.map(task => ({
     key: `material-${task.id}`,
     kind: 'material' as const,
-    status: '待审批',
+    status: task.canDecide === false ? '可代批' : '待审批',
     statusClass: 'is-remind',
     title: `${task.projectCode || '项目'} 标准件料号审批`,
     content: `${task.projectName || task.projectId} · ${task.applicationName || task.bomItemName || 'BOM物料'}${task.approvalWorkflow ? ` · ${task.approvalWorkflow.nodes.find(node => node.decision == null)?.name || '审批完成'}` : ''} · 申请人 ${displayUserName(task.requestedBy)}`,
@@ -150,20 +132,16 @@ const materialTaskRows = computed<TaskCenterRow[]>(() => {
   return [...groupedRows, ...individualRows]
 })
 
-const taskFilter = ref<TaskFilter>('all')
-const selectedViewMode = ref<'type' | 'list'>('type')
-const viewMode = computed(() => props.displayModes ? selectedViewMode.value : 'list')
-const typeGroups = computed<Array<Exclude<TaskFilter, 'all'>>>(() => {
-  const groups: Array<Exclude<TaskFilter, 'all'>> = ['todo', 'approval', 'material', 'lock']
-  if (props.showSystemMessagesInType || props.stockAlertGroups?.length) groups.push('notification')
-  return groups
-})
-const FlatRows: FunctionalComponent = (_, { slots }) => slots.default?.()
-FlatRows.inheritAttrs = false
+const compactTabs = { all: '全部', approval: '待审批', action: '待处理', plan: '计划' } as const
+const selectedFilter = ref<TaskFilter>('all')
+const taskFilter = computed(() => props.messagesFirst ? 'notification' : selectedFilter.value)
+const selectedViewMode = defineModel<TaskViewMode>('viewMode', { default: 'type' })
+const detailKey = ref('')
+const keyword = ref('')
+const scrollArea = ref<HTMLElement>()
+const viewMode = computed(() => props.compact && taskFilter.value === 'substitute' ? 'type' : props.displayModes && !['lock','notification','substitute'].includes(taskFilter.value)
+  ? selectedViewMode.value : 'list')
 const showHistory = ref(false)
-const currentPage = ref(1)
-const pageSize = ref(20)
-const pageSizeOptions = [20, 50, 100]
 const commonForceReleaseReasons = ['编辑人长期离线未处理', '项目交接需继续设计', '误获取或未正确释放', '人员离职或岗位调整', '客户端异常导致占用']
 const forceReleaseDialogOpen = ref(false)
 const forceReleaseDialogTargets = ref<EditLockSummary[]>([])
@@ -186,7 +164,29 @@ function stageLabel(stage: string | number) {
   } as Record<string, string>)[key] ?? String(stage)
 }
 
+const completing = ref('')
+const expandedWorkId = ref('')
+const expanded = computed(() => inbox.value.notificationRows.find(r => r.notification.id === expandedWorkId.value)?.notification.members)
+function openWork(n: UserNotification) {
+  if (n.members?.length) expandedWorkId.value = n.id
+  else { expandedWorkId.value = ''; emit('openNotification', n) }
+}
+async function complete(n: UserNotification) {
+  if (completing.value || !props.onCompleteTodo || !isManualTodo(n)) return
+  completing.value = n.id
+  try {
+    await ElMessageBox.confirm(n.content, '确认完成这项待办？', { confirmButtonText: '完成', cancelButtonText: '取消' })
+    await props.onCompleteTodo(n)
+    ElMessage.success('待办已完成')
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(userErrorMessage(e instanceof Error ? e.message : '未能完成待办，请刷新后重试。'))
+  } finally { completing.value = '' }
+}
 function notificationActionLabel(notification: UserNotification) {
+  if (notification.members) return '展开明细'
+  if (notification.category === 'ReleaseBlocked') return '查看发布包'
+  if (notification.category === 'StockShortage') return '查看低库存'
+  if (notification.category === 'MaterialSyncBlocked') return '查看料品'
   if (notification.category === oplResponseCategory) return notification.resolvedAt ? '查看问题' : '回填问题'
   if (notification.category.startsWith('ProjectBonus')) return '查看项目奖金'
   if (notification.category === 'ProjectStaffingPending') return notification.resolvedAt ? '查看项目' : '指定项目经理'
@@ -197,7 +197,7 @@ function notificationActionLabel(notification: UserNotification) {
   if (notification.category === 'WorkflowValidationPlan') return '查看验证计划'
   if (notification.category === 'WorkflowMaterialCode') return '查看BOM'
   if (notification.category === 'MaterialCodeApplicationRejected') return '查看料号申请'
-  if (notification.category === 'project-plan-approval') return '查看计划'
+  if (notification.category === 'project-plan' || notification.category === 'project-plan-approval') return '查看计划'
   if (notification.category === 'stocked-material') return '查看常备件'
   if (notification.category === 'project-application') return '查看立项申请'
   if (notification.category.startsWith('EditLock')) return '查看图档'
@@ -205,14 +205,6 @@ function notificationActionLabel(notification: UserNotification) {
   return notification.category === 'MaterialMasterRejected'
     ? '查看料品'
     : '查看发布包'
-}
-
-function isApprovalNotification(notification: UserNotification) {
-  if (notification.category.startsWith('ProjectBonus') || notification.category === releaseDrawingReworkCategory
-    || notification.category === releaseDrawingResubmittedCategory) return true
-  return notification.category.startsWith('ExpenseApproval') || notification.category.startsWith('DrawingReview') || notification.category.startsWith('ReleaseApproval')
-    || ['WorkflowValidationPlan', 'WorkflowMaterialCode', 'MaterialMasterRejected', 'MaterialCodeApplicationRejected',
-      'project-plan-approval', 'project-application'].includes(notification.category)
 }
 
 function attentionIndex(value: EditLockSummary['attentionLevel']) {
@@ -242,39 +234,40 @@ function formatDateTime(value: string) {
   return new Date(value).toLocaleString()
 }
 
-const rows = computed<TaskCenterRow[]>(() => [
+const messageRows = computed<TaskCenterRow[]>(() => [
   ...(props.stockAlertGroups ?? []).map(group => ({
     key: `stock-alert-${group.day}`, kind: 'notification' as const, status: group.unreadCount ? '未读' : '已读',
     statusClass: group.unreadCount ? 'is-alert' : 'is-ok', title: `常备件低于安全库存 · ${group.materialCount} 个料号`,
     content: `${group.day} · ${group.unreadCount} 个料号未读`, createdAt: group.latestAt, stockAlert: group,
   })),
-  ...visibleNotifications.value.filter(isProjectTodo).map(notification => ({
+  ...inbox.value.notificationRows.filter(row => row.kind === 'todo').map(({ notification }) => ({
     key: `notification-${notification.id}`,
     kind: 'todo' as const,
-    status: notification.isSenderReceipt ? '已发送' : notification.resolvedAt ? '已结束' : notification.category === oplResponseCategory ? '待回填' : notification.readAt ? '已读' : notification.dueDate && notification.dueDate < new Date().toISOString().slice(0, 10) ? '已逾期' : '待处理',
-    statusClass: notification.readAt || notification.isSenderReceipt || notification.resolvedAt ? 'is-ok' : notification.dueDate && notification.dueDate < new Date().toISOString().slice(0, 10) ? 'is-alert' : 'is-remind',
+    status: notification.isSenderReceipt ? '已发送' : notification.resolvedAt ? '已结束' : notification.category === oplResponseCategory ? '待回填' : notification.dueDate && notification.dueDate < new Date().toISOString().slice(0, 10) ? '已逾期' : '待处理',
+    statusClass: notification.isSenderReceipt || notification.resolvedAt ? 'is-ok' : notification.dueDate && notification.dueDate < new Date().toISOString().slice(0, 10) ? 'is-alert' : 'is-remind',
     title: notification.title,
     content: `${notification.dueDate ? `截止 ${notification.dueDate} · ` : ''}${notification.content}`,
     createdAt: notification.createdAt,
     notification,
   })),
-  ...visibleNotifications.value.filter(notification => !isProjectTodo(notification) && !releaseApprovalTaskForNotification(notification, props.tasks)).map(notification => ({
+  ...inbox.value.notificationRows.filter(row => row.kind !== 'todo').map(({ notification, kind }) => ({
     key: `notification-${notification.id}`,
-    kind: isApprovalNotification(notification) ? 'approval' as const : 'notification' as const,
-    status: notification.isSenderReceipt ? '已发送' : notification.resolvedAt ? notification.category === 'ReleaseManagementRisk' ? '已解除' : '已结束' : notification.readAt ? '已读' : '未读',
-    statusClass: notification.readAt ? 'is-ok' : 'is-alert',
+    kind,
+    status: kind === 'approval' ? '待审批' : kind === 'rework' ? '待整改' : kind !== 'notification' ? '待处理'
+      : notification.isSenderReceipt ? '已发送' : notification.resolvedAt ? notification.category === 'ReleaseManagementRisk' ? '已解除' : '已结束' : notification.readAt ? '已读' : '未读',
+    statusClass: kind === 'notification' && notification.readAt ? 'is-ok' : 'is-alert',
     title: notification.title,
     content: notification.content,
     createdAt: notification.createdAt,
     notification,
   })),
-  ...props.tasks.map((task): TaskCenterRow => {
+  ...[...inbox.value.tasks, ...inbox.value.substitutes].map((task): TaskCenterRow => {
     const notification = approvalNotifications.value.get(task.id)
     const resubmitted = notification?.category === releaseDrawingResubmittedCategory ? notification : undefined
     return {
       key: `approval-${task.id}`,
       kind: 'approval',
-      status: resubmitted ? '待复审' : '待审批',
+      status: task.canDecide === false ? '可代批' : resubmitted ? '待复审' : releaseTaskStage(task) ? '待您审核' : '待审批',
       statusClass: 'is-remind',
       title: task.assignedKind && task.assignedKind !== 'release' && task.kind !== 'validationPlan' ? `${task.projectCode} ${task.releasePackageNumber}` : resubmitted?.title ?? (task.kind === 'validationPlan' ? `${task.projectCode} ${task.qualityAcceptance ? '质量验收' : '验证计划'}审批` : `${task.projectCode} ${task.electricalDrawingApproval ? '电气图纸发布审批' : task.electricalApproval ? '电气 BOM 审批' : 'BOM发布审批'}`),
       content: resubmitted?.content ?? (task.kind === 'validationPlan' ? `${task.projectName} · R${task.validationPlanRevision} · ${task.stepName || stageLabel(task.stage)}` : `${task.projectName} · ${task.releasePackageNumber} · ${task.stepName || '审批节点（名称待补充）'}`),
@@ -284,7 +277,7 @@ const rows = computed<TaskCenterRow[]>(() => [
     }
   }),
   ...materialTaskRows.value,
-  ...props.programTemplateTasks.filter(task => !props.tasks.some(a => a.assignedKind === 'program' && a.id === task.id)).map(task => ({
+  ...inbox.value.programTasks.map(task => ({
     key: `program-${task.id}`,
     kind: 'program' as const,
     status: task.stage === 'Review' ? '待审核' : '待批准',
@@ -324,14 +317,31 @@ const rows = computed<TaskCenterRow[]>(() => [
   })),
 ].sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()))
 
+const planRows = computed<TaskCenterRow[]>(() => [
+  ...props.planTodos.map(group => ({
+    key: planTodoKey(group), kind: 'todo' as const, ...planTodoStatus(group), title: planTodoTitle(group),
+    content: '截止 ' + group.dueDate, createdAt: group.updatedAt, planTodo: group,
+  })),
+])
+const rows = computed(() => [...planRows.value, ...messageRows.value])
 const cardTime = new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 function cardInfo(row: TaskCenterRow) {
+  if (row.bundle) return {
+    title: row.title + ' · ' + row.bundle.length + (row.planTodo ? ' 组' : ' 项'),
+    summary: row.content, status: row.status, tone: row.statusClass, due: row.planTodo?.dueDate, time: '', number: '',
+    action: '展开明细',
+  }
+  if (row.planTodo) return {
+    title: row.planTodo.taskName, summary: row.planTodo.projectCode + (row.planTodo.items.length > 1 ? ' · ' + row.planTodo.items.length + ' 项' : ''),
+    status: row.status, tone: row.statusClass, due: row.planTodo.dueDate, time: '', number: '',
+    action: row.planTodo.items.length > 1 ? '展开明细' : '查看任务',
+  }
   const { approval, material, notification, locks } = row
   const lock = locks?.[0]
   const project = approval ?? material ?? lock
   const code = project?.projectCode
   const name = project?.projectName
-  const due = row.kind === 'todo' ? notification?.dueDate?.slice(0, 10) : undefined
+  const due = notification?.dueDate?.slice(0, 10)
   let status = row.status
   let tone = row.statusClass
   let title = row.title
@@ -358,6 +368,7 @@ function cardInfo(row: TaskCenterRow) {
       }
     }
     if ((approval ?? material)?.canDecide !== false) action = '去审批'
+    else status = '可代批'
   } else if (lock && locks) {
     title = locks.length === 1 ? lock.documentName || lock.fileName : locks.length + ' 个图档正在编辑'
     if (locks.length === 1 && lock.releaseRequestedBy) {
@@ -366,89 +377,122 @@ function cardInfo(row: TaskCenterRow) {
   } else if (notification && !notification.isSenderReceipt && !notification.resolvedAt) {
     if (row.kind === 'todo') {
       action = '去处理'
-      if (due && !notification.readAt) {
+      if (due) {
         const today = new Date()
         const days = (Date.parse(due) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000
         status = days < 0 ? '已逾期' : days <= 1 ? '即将到期' : notification.category === oplResponseCategory ? '待回填' : '待处理'
       }
-    } else if (row.kind === 'approval' && pendingBusinessTask(row)) {
+    } else if (row.kind === 'approval' && isPendingBusinessNotification(notification)) {
       status = '待审批'
       action = '去审批'
     }
   }
+  if (row.program) action = '去审批'
+  if (row.kind === 'todo' && notification && !notification.projectId && isManualTodo(notification)) action = '查看详情'
+  if (notification && ['rework', 'handoff', 'exception'].includes(row.kind)) action = notificationActionLabel(notification)
+  if (notification?.members) action = '展开明细'
   if (status === '已读' || status === '已发送') tone = 'is-muted'
   else if (['已结束', '已解除', '已完成'].includes(status)) tone = 'is-ok'
   else if (['待处理', '待回填', '未读'].includes(status)) tone = 'is-info'
   else if (status === '已逾期') tone = 'is-alert'
   else if (status === '即将到期') tone = 'is-remind'
+  if (notification?.category === oplResponseCategory && status === '待回填') {
+    title = title.replace(/\s*待回填\s*$/, '').trim() || title
+  }
   const time = new Date(row.createdAt)
-  return { title, code, name, detail, number, status, tone, action, due,
+  const projectName = [code?.trim(), name?.trim()].filter(Boolean).join(' · ')
+  const initiator = approval?.initiatorName?.trim()
+  const stage = approval && releaseTaskStage(approval)
+  const summary = [stage, projectName, stage && detail.trim() === stage ? '' : detail.trim(), initiator ? '发起人 ' + initiator : ''].filter(Boolean).join(' · ')
+  return { title, summary, number: number.trim(), status, tone, action, due,
     time: Number.isFinite(time.getTime()) ? cardTime.format(time).replace('/', '-') : '' }
 }
 
-const pendingBusinessTask = (row: TaskCenterRow) => ['ExpenseApprovalPending', 'ProjectBonusPending', oplResponseCategory].includes(row.notification?.category ?? '') && !row.notification?.resolvedAt
 const isPendingRow = (row: TaskCenterRow) => row.stockAlert ? row.stockAlert.unreadCount > 0
-  : row.approval || pendingBusinessTask(row) || !row.notification?.readAt
-const pendingRows = computed(() => rows.value.filter(isPendingRow))
-const taskGroupForRow = (row: TaskCenterRow) => row.kind === 'password' ? 'notification' : row.kind
-const includeInAll = (row: TaskCenterRow) => row.kind !== 'lock' &&
-  (viewMode.value === 'list' || typeGroups.value.includes(taskGroupForRow(row)))
-const matchesTaskFilter = (row: TaskCenterRow) =>
-  taskFilter.value === 'all' ? includeInAll(row) : taskGroupForRow(row) === taskFilter.value
+  : row.approval || !row.notification || isPendingInboxNotification(row.notification)
 const filterCounts = computed(() => ({
-  all: pendingRows.value.filter(includeInAll).length,
-  todo: pendingRows.value.filter(item => item.kind === 'todo').length,
-  notification: pendingRows.value.filter(row => taskGroupForRow(row) === 'notification').length,
-  approval: pendingRows.value.filter(item => item.kind === 'approval').length,
-  material: materialTaskRows.value.length,
-  program: props.programTemplateTasks.length,
+  ...inboxCounts(inbox.value, props.passwordResetTasks.length, props.planTodos.length),
+  notification: messageRows.value.filter(row => row.kind === 'notification' && isPendingRow(row)).length,
   lock: lockGroups.value.length,
+  substitute: messageRows.value.filter(row => sectionOf(row) === 'substitute').length,
 }))
-const filteredRows = computed(() => rows.value.filter(row =>
-  (showHistory.value || isPendingRow(row)) && matchesTaskFilter(row)))
-const pagedRows = computed(() => filteredRows.value.slice((currentPage.value - 1) * pageSize.value, currentPage.value * pageSize.value))
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredRows.value.length / pageSize.value)))
-const displayGroups = computed(() => {
-  if (viewMode.value === 'list') return [{ key: 'all', label: '', rows: pagedRows.value, count: pagedRows.value.length }]
-  const groups = new Map<ReturnType<typeof taskGroupForRow>, TaskCenterRow[]>()
-  for (const row of pagedRows.value) {
-    const key = taskGroupForRow(row)
-    const group = groups.get(key) ?? []
-    group.push(row)
-    groups.set(key, group)
-  }
-  return typeGroups.value
-    .filter(key => taskFilter.value === 'all' || key === taskFilter.value)
-    .map(key => {
-      const rows = groups.get(key) ?? []
-      // 全部待办不合并编辑权限记录，保留该组入口并显示专属页签的数量。
-      const count = key === 'lock' && taskFilter.value === 'all' ? filterCounts.value.lock : rows.length
-      return { key, label: taskGroupLabels[key], rows, count }
-    })
+watch(filterCounts, counts => {
+  const filter = selectedFilter.value
+  if ((filter === 'lock' || filter === 'substitute') && !counts[filter]) setTaskFilter('all')
 })
-
+const filteredRows = computed(() => {
+  const filter = taskFilter.value
+  const query = keyword.value.trim().toLowerCase()
+  return rows.value.filter(row => {
+    const section = sectionOf(row)
+    if (filter === 'all' ? section === 'notification' || section === 'lock' || section === 'substitute' : section !== filter) return false
+    return ((filter === 'notification' && showHistory.value) || isPendingRow(row)) && matchesWork(row, query)
+  })
+})
+const cards = computed(() => boardCards(filteredRows.value))
+const currentDetail = computed(() => detailKey.value ? cards.value.find(row => row.key === detailKey.value) : undefined)
+const displayed = computed(() => viewMode.value === 'list' ? filteredRows.value : currentDetail.value?.bundle ?? cards.value)
+// 全量筛选和计数，长列表仅在接近底部时继续绘制。返回看板保留已加载范围。
+const renderBatch = 48
+const renderLimit = ref(renderBatch)
+const loadAnchor = ref<HTMLElement>()
+const visibleRows = computed(() => displayed.value.slice(0, renderLimit.value))
+watch([taskFilter, keyword, viewMode, showHistory], () => { renderLimit.value = renderBatch })
+watch(loadAnchor, (anchor, _, onCleanup) => {
+  if (!anchor) return
+  if (typeof IntersectionObserver === 'undefined') { renderLimit.value = Number.MAX_SAFE_INTEGER; return }
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting)) renderLimit.value += renderBatch
+  }, { rootMargin: '320px' })
+  observer.observe(anchor)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+function scrollToTaskPosition(top: number) {
+  if (props.compact) window.scrollTo(0, top)
+  else if (scrollArea.value) scrollArea.value.scrollTop = top
+}
+let boardTop = 0
+let boardLimit = renderBatch
+function closeDetail() {
+  renderLimit.value = boardLimit
+  detailKey.value = ''
+  nextTick(() => scrollToTaskPosition(boardTop))
+}
+watch(currentDetail, row => { if (detailKey.value && !row?.bundle) closeDetail() })
 function setTaskFilter(value: TaskFilter) {
-  if (taskFilter.value === value) return
-  taskFilter.value = value
-  selectedViewMode.value = value === 'all' ? 'type' : 'list'
+  selectedFilter.value = value
+  keyword.value = ''
+  detailKey.value = ''
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
 }
-
-function setViewMode(mode: 'type' | 'list') {
-  if (selectedViewMode.value === mode) return
+function setViewMode(mode: TaskViewMode) {
   selectedViewMode.value = mode
-  currentPage.value = 1
+  detailKey.value = ''
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
 }
-
-watch([viewMode, typeGroups], ([mode, groups]) => {
-  if (mode === 'type' && taskFilter.value !== 'all' && !groups.includes(taskFilter.value)) setTaskFilter('all')
-}, { flush: 'sync' })
-
-watch(taskFilter, () => {
-  currentPage.value = 1
+watch(keyword, () => {
+  detailKey.value = ''
+  if (scrollArea.value) scrollArea.value.scrollTop = 0
 })
-watch([pageSize, () => filteredRows.value.length], () => {
-  currentPage.value = Math.min(currentPage.value, totalPages.value)
-})
+function openRow(row: TaskCenterRow) {
+  if (row.bundle) {
+    boardTop = props.compact ? window.scrollY : scrollArea.value?.scrollTop ?? 0
+    boardLimit = renderLimit.value
+    renderLimit.value = renderBatch
+    detailKey.value = row.key
+    scrollToTaskPosition(0)
+  } else if (row.planTodo) planDetails.value?.open(row.planTodo)
+  else if (row.stockAlert) selectedStockAlertDay.value = row.stockAlert.day
+  else if (row.approval && props.compact) emit('openApproval', row.approval)
+  else if (row.approval?.assignedKind) emit('assigned', row.approval.id)
+  else if (row.notification && !row.notification.projectId && isManualTodo(row.notification))
+    ElMessageBox.alert(row.notification.content, row.notification.title, { confirmButtonText: '知道了' }).catch(() => {})
+  else if (row.notification) openWork(row.notification)
+  else if (row.approval?.kind === 'validationPlan') emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance)
+  else if (row.approval) emit('open', row.approval.projectId, row.approval.releasePackageId!)
+  else if (row.material) emit('openMaterialApprovals')
+  else if (row.program) emit('openProgramTemplate', row.program.templateId)
+}
 
 function forceReleaseTargets(locks: EditLockSummary[] = []) {
   return locks.filter(lock => lock.canForceRelease)
@@ -484,7 +528,7 @@ async function requestRelease(locks: EditLockSummary[]) {
   requestReleaseSubmitting.value = true
   try {
     for (const lock of targets) {
-      await props.onRequestRelease(lock.documentId, '需要继续编辑该图档，请在完成后关闭图档。')
+      await props.onRequestRelease!(lock.documentId, '需要继续编辑该图档，请在完成后关闭图档。')
       completed++
     }
     ElMessage.success(`已向编辑人员发送 ${completed} 个图档的处理请求`)
@@ -510,7 +554,7 @@ async function confirmForceRelease() {
       if (emergencyRelease.value) {
         if (!props.onEmergencyRelease || !lock.sessionId) throw new Error('当前页面不支持紧急接管，请刷新后重试。')
         await props.onEmergencyRelease(lock.documentId, lock.sessionId, lock.checkedOutAt, reason)
-      } else await props.onForceRelease(lock.documentId, reason)
+      } else await props.onForceRelease!(lock.documentId, reason)
       completed++
     }
     forceReleaseDialogOpen.value = false
@@ -526,7 +570,7 @@ async function confirmForceRelease() {
 async function resetPassword(task: PasswordResetTask) {
   try {
     await ElMessageBox.confirm(`确认将 ${task.displayName} 的密码重置为 11111111？`, '重置密码', { type: 'warning' })
-    await props.onResetPassword(task.id)
+    await props.onResetPassword!(task.id)
     ElMessage.success('密码已重置为 11111111')
   } catch (error) {
     if (error === 'cancel' || error === 'close') return
@@ -536,108 +580,108 @@ async function resetPassword(task: PasswordResetTask) {
 </script>
 
 <template>
-  <section class="pdm-project-manager pdm-task-center" aria-label="我的待办">
-    <nav class="pdm-task-filters pdm-tabs" role="tablist" aria-label="待办类型">
-      <button type="button" role="tab" :aria-selected="taskFilter === 'all'" @click="setTaskFilter('all')">全部待办（{{ filterCounts.all }}）</button>
-      <button v-if="visibleNotifications.some(isProjectTodo)" type="button" role="tab" :aria-selected="taskFilter === 'todo'" @click="setTaskFilter('todo')">{{ taskGroupLabels.todo }}（{{ filterCounts.todo }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'approval'" @click="setTaskFilter('approval')">{{ taskGroupLabels.approval }}（{{ filterCounts.approval }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'material'" @click="setTaskFilter('material')">{{ taskGroupLabels.material }}（{{ filterCounts.material }}）</button>
-      <button v-if="viewMode === 'list' && programTemplateTasks.length" type="button" role="tab" :aria-selected="taskFilter === 'program'" @click="setTaskFilter('program')">{{ taskGroupLabels.program }}（{{ filterCounts.program }}）</button>
-      <button type="button" role="tab" :aria-selected="taskFilter === 'lock'" @click="setTaskFilter('lock')">{{ taskGroupLabels.lock }}（{{ filterCounts.lock }}）</button>
-      <button v-if="viewMode === 'list' || typeGroups.includes('notification')" type="button" role="tab" :aria-selected="taskFilter === 'notification'" @click="setTaskFilter('notification')">{{ taskGroupLabels.notification }}（{{ filterCounts.notification }}）</button>
+  <section class="pdm-project-manager pdm-task-center" :class="{ 'is-compact': compact }" :aria-label="messagesFirst ? '消息列表' : compact ? '待办卡片' : '我的待办'">
+    <el-dialog v-if="expanded" :model-value="!!expanded" title="待办明细" width="min(640px, 94vw)" append-to-body @close="expandedWorkId = ''">
+      <table class="pdm-project-table"><thead><tr><th>事项</th><th>内容</th><th>操作</th></tr></thead>
+        <tbody><tr v-for="n in expanded" :key="n.id"><td>{{ n.title }}</td><td>{{ n.content }}</td>
+          <td><button class="pdm-text-action" type="button" @click="openWork(n)">{{ notificationActionLabel(n) }}</button></td>
+        </tr></tbody>
+      </table>
+    </el-dialog>
+    <nav v-if="!messagesFirst" class="pdm-task-filters pdm-tabs" role="tablist" aria-label="待办类型">
+      <button v-for="(label, key) in taskTabs" :key="key" type="button" role="tab"
+        :aria-label="compact ? label + '（' + filterCounts[key] + '）' : undefined"
+        :aria-selected="taskFilter === key" @click="setTaskFilter(key)">{{ compact ? compactTabs[key] + ' ' + filterCounts[key] : label + '（' + filterCounts[key] + '）' }}</button>
     </nav>
     <section class="pdm-panel pdm-task-message-panel" aria-label="消息中心">
       <div class="pdm-task-toolbar" :class="{ 'pdm-task-toolbar--switchable': displayModes }">
         <button type="button" class="pdm-secondary-action" :disabled="pending" @click="$emit('refresh')"><RefreshCw :size="14" />刷新</button>
-        <label class="pdm-history-toggle"><input v-model="showHistory" type="checkbox">显示已读记录</label>
+        <label v-if="taskFilter === 'notification'" class="pdm-history-toggle"><input v-model="showHistory" type="checkbox">显示已读记录</label>
+        <SearchField v-if="!messagesFirst" class="task-search" :show-action="false">
+          <input v-model="keyword" aria-label="搜索待办" type="search" placeholder="项目号或事项" title="搜索项目号、事项或单号">
+        </SearchField>
+        <span v-if="keyword.trim()" class="task-match-count">匹配 {{ filteredRows.length }} 项</span>
+        <button v-if="!messagesFirst && filterCounts.lock" type="button" class="pdm-text-action task-reference"
+          :aria-pressed="taskFilter === 'lock'" @click="setTaskFilter(taskFilter === 'lock' ? 'all' : 'lock')">编辑权限（{{ filterCounts.lock }}）</button>
+        <button v-if="!messagesFirst && filterCounts.substitute" type="button" class="pdm-text-action task-reference"
+          :aria-pressed="taskFilter === 'substitute'" @click="setTaskFilter(taskFilter === 'substitute' ? 'all' : 'substitute')">可代批（{{ filterCounts.substitute }}）</button>
         <div class="pdm-task-status-host" data-pdm-dialog-status-host></div>
-        <PanelActions><button v-if="viewMode === 'list' && (visibleNotifications.some(item => !item.readAt) || stockAlertGroups?.some(group => group.unreadCount))" type="button" class="pdm-secondary-action" :disabled="pending" @click="onMarkAllNotificationsRead">全部已读</button></PanelActions>
-        <div v-if="displayModes" class="opl-view-switch pdm-task-view-switch" role="group" aria-label="待办显示方式">
-          <button type="button" :aria-pressed="viewMode === 'type'" @click="setViewMode('type')">类型</button>
+        <PanelActions><button v-if="taskFilter === 'notification' && (visibleNotifications.some(item => !isPendingBusinessNotification(item) && !item.readAt) || stockAlertGroups?.some(group => group.unreadCount))" type="button" class="pdm-secondary-action" :disabled="pending" @click="onMarkAllNotificationsRead">全部已读</button></PanelActions>
+        <div v-if="displayModes && !compact && !messagesFirst && taskFilter !== 'lock' && taskFilter !== 'substitute'" class="opl-view-switch pdm-task-view-switch" role="group" aria-label="待办显示方式">
+          <button type="button" :aria-pressed="viewMode === 'type'" @click="setViewMode('type')">看板</button>
           <button type="button" :aria-pressed="viewMode === 'list'" @click="setViewMode('list')">列表</button>
         </div>
       </div>
 
-      <div v-if="viewMode === 'type' || pagedRows.length" :class="viewMode === 'type' ? 'pdm-task-board' : 'pdm-table-scroll pdm-task-table-scroll'"
-        :style="viewMode === 'type' ? { '--pdm-task-group-count': displayGroups.length } : undefined"
-        :aria-label="viewMode === 'type' ? '按待办类型分组' : undefined">
-        <component :is="viewMode === 'type' ? 'section' : FlatRows" v-for="group in displayGroups" :key="group.key"
-          :class="viewMode === 'type' ? 'opl-board-column' : undefined" :aria-label="group.label || undefined">
-          <header v-if="viewMode === 'type'" class="opl-board-column__header">
-            <h3>{{ group.label }}</h3>
-            <span class="opl-board-count">{{ group.count }}</span>
-          </header>
-        <div v-if="!group.rows.length" class="opl-board-empty">
-          <button v-if="group.key === 'lock' && group.count" type="button" class="pdm-text-action" @click="setTaskFilter('lock')">查看编辑权限</button>
-
-        </div>
-        <table v-else class="pdm-task-table" :class="viewMode === 'type' ? 'pdm-task-card-table' : ['pdm-project-table', displayModes && 'pdm-task-list-table']"
+      <div v-if="currentDetail" class="task-drill-heading">
+        <button type="button" class="pdm-secondary-action" @click="closeDetail">返回看板</button>
+        <strong>{{ currentDetail.title }} · {{ displayed.length }} {{ currentDetail.planTodo ? '组' : '项' }}</strong>
+      </div>
+      <div v-if="displayed.length" ref="scrollArea" :class="viewMode === 'type' ? 'pdm-task-board' : 'pdm-table-scroll pdm-task-table-scroll'"
+        :aria-label="viewMode === 'type' ? '待办看板' : '事项列表'">
+        <table class="pdm-task-table" :class="viewMode === 'type' ? 'pdm-task-card-table' : ['pdm-project-table', displayModes && 'pdm-task-list-table']"
           :data-pdm-min-width="displayModes && viewMode === 'list' ? 620 : undefined"
           :data-pdm-column-layout="displayModes && viewMode === 'list' ? 'custom' : undefined">
           <thead v-if="viewMode === 'list'"><tr><th>状态</th><th>标题</th><th>内容</th><th>创建时间</th><th>操作</th></tr></thead>
           <tbody>
-            <tr v-for="row in group.rows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': row.kind === 'todo' || row.kind === 'notification' || row.kind === 'approval' || row.kind === 'material' || row.kind === 'program' }" @click="row.stockAlert ? selectedStockAlertDay = row.stockAlert.day : row.approval?.assignedKind ? $emit('assigned', row.approval.id) : row.notification ? $emit('openNotification', row.notification) : row.approval?.kind === 'validationPlan' ? $emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance) : row.approval ? $emit('open', row.approval.projectId, row.approval.releasePackageId!) : row.material ? $emit('openMaterialApprovals') : row.program ? $emit('openProgramTemplate', row.program.templateId) : undefined">
+            <tr v-for="row in visibleRows" :key="row.key" :class="{ 'opl-board-card': viewMode === 'type', 'is-task-actionable': !row.password && !row.locks }" @click="openRow(row)">
               <template v-if="viewMode === 'type'">
                 <template v-for="card in [cardInfo(row)]" :key="row.key">
                   <td class="task-head">
-                    <span class="pdm-status" :class="card.tone">{{ card.status }}</span>
-                    <time :title="formatDateTime(row.createdAt)">{{ card.time }}</time>
+                    <div class="task-head-line">
+                      <div class="task-heading">
+                        <span v-if="categoryLabel(row) !== card.status && !card.title.includes(categoryLabel(row))" class="task-category" :data-section="sectionOf(row)">{{ categoryLabel(row) }}</span>
+                        <strong class="task-title" :title="card.title">{{ card.title }}</strong>
+                        <span class="pdm-status" :class="card.tone">{{ card.status }}</span>
+                      </div>
+                      <time v-if="card.time && !compact" :datetime="row.createdAt" :title="formatDateTime(row.createdAt)">{{ card.time }}</time>
+                    </div>
                   </td>
-                  <td class="task-title" :title="card.title"><strong>{{ card.title }}</strong></td>
-                  <td class="task-summary" :title="[card.code, card.name, card.detail].filter(Boolean).join(' · ')">
-                    <div v-if="card.code || card.name" class="task-project"><b>{{ card.code }}</b>{{ card.code && card.name ? ' · ' : '' }}{{ card.name }}</div>
-                    <div v-if="card.due" class="task-due"><CalendarClock :size="13" />截止 {{ card.due }}</div>
-                    <div v-if="card.detail" class="task-detail">{{ card.detail }}</div>
-                    <div v-if="row.approval?.initiatorName" class="task-initiator"><UserRound :size="13" aria-hidden="true" />发起人 · {{ row.approval.initiatorName }}</div>
+                  <td v-if="card.summary" class="task-summary">
+                    <div class="task-summary-line" :class="{ 'is-release-stage': row.approval && releaseTaskStage(row.approval) }" :title="card.summary">{{ card.summary }}</div>
                   </td>
-                  <td v-if="card.number" class="task-reference">
-                    <button type="button" class="task-copy" :title="'复制单号 ' + card.number" @click.stop="copyText(card.number, '单号')"><Copy :size="12" /><span>{{ card.number }}</span></button>
-                  </td>
-                  <td v-if="!row.password && !row.locks" class="task-open">
-                    <button type="button" class="pdm-text-action">{{ card.action }}<ArrowRight :size="14" /></button>
+                  <td v-if="!row.password && !row.locks" class="task-footer">
+                    <div class="task-footer-line">
+                      <span v-if="card.due" class="task-due" :title="'截止 ' + card.due"><CalendarClock :size="13" aria-hidden="true" /><span>截止 {{ card.due }}</span></span>
+                      <button v-else-if="card.number" type="button" class="task-copy" :title="'复制单号 ' + card.number" @click.stop="copyText(card.number, '单号')"><Copy :size="12" aria-hidden="true" /><span>{{ card.number }}</span></button>
+                      <button v-if="onCompleteTodo && isManualTodo(row.notification)" type="button" class="pdm-text-action" :disabled="!!completing" @click.stop="complete(row.notification)">完成</button>
+                      <button v-if="row.bundle" type="button" class="pdm-text-action task-first" @click.stop="openRow(row.bundle[0])">查看首项</button>
+                      <span class="task-open"><button type="button" class="pdm-text-action">{{ card.action }}<ArrowRight :size="14" aria-hidden="true" /></button></span>
+                    </div>
                   </td>
                 </template>
               </template>
               <template v-else>
               <td><span class="pdm-status" :class="row.statusClass">{{ row.status }}</span></td>
               <td :class="{ 'pdm-task-copy-title': isReleaseApprovalCopy(row) }" :title="isReleaseApprovalCopy(row) ? row.title : undefined"><strong>{{ row.title }}</strong></td>
-              <td :title="row.content">{{ row.content }}</td>
+              <td :title="row.content" :class="{ 'is-release-stage': row.approval && releaseTaskStage(row.approval) }">{{ row.content }}</td>
               <td>{{ formatDateTime(row.createdAt) }}</td>
               </template>
-              <td v-if="viewMode === 'list' || row.password || row.locks">
+              <td v-if="viewMode === 'list' || row.password || row.locks" class="task-special-actions">
                 <div class="pdm-task-actions">
-                <button v-if="row.stockAlert" type="button" class="pdm-text-action" @click.stop="selectedStockAlertDay = row.stockAlert.day">展开明细</button>
-                <button v-else-if="row.approval?.assignedKind" type="button" class="pdm-text-action" @click.stop="$emit('assigned', row.approval.id)">查看</button>
-                <button v-else-if="row.notification" type="button" class="pdm-text-action" @click.stop="$emit('openNotification', row.notification)">{{ notificationActionLabel(row.notification) }}</button>
-                <button v-else-if="row.approval?.kind === 'validationPlan'" type="button" class="pdm-text-action" @click.stop="$emit('openValidationPlan', row.approval.projectId, row.approval.qualityAcceptance)">查看</button>
-                <button v-else-if="row.approval" type="button" class="pdm-text-action" @click.stop="$emit('open', row.approval.projectId, row.approval.releasePackageId!)">查看</button>
-                <button v-else-if="row.material" type="button" class="pdm-text-action" @click.stop="$emit('openMaterialApprovals')">查看申请</button>
-                <button v-else-if="row.program" type="button" class="pdm-text-action" @click.stop="$emit('openProgramTemplate', row.program.templateId)">查看模板</button>
+                <button v-if="!row.password && !row.locks" type="button" class="pdm-text-action" @click.stop="openRow(row)">{{ row.planTodo ? (row.planTodo.items.length > 1 ? '展开明细' : '查看任务') : row.stockAlert ? '展开明细' : row.approval ? '查看' : row.notification ? notificationActionLabel(row.notification) : row.material ? '查看申请' : '查看模板' }}</button>
                 <button v-else-if="row.password" type="button" class="pdm-text-action" :disabled="pending" @click.stop="resetPassword(row.password)"><KeyRound :size="14" />重置密码</button>
                 <button v-else-if="forceReleaseTargets(row.locks).length" type="button" class="pdm-text-action is-danger" :disabled="pending" @click.stop="openForceRelease(row.locks!)">{{ forceReleaseLabel(row.locks) }}</button>
                 <button v-else-if="requestReleaseTargets(row.locks).length" type="button" class="pdm-text-action" :disabled="pending || requestReleaseSubmitting" @click.stop="requestRelease(row.locks!)">{{ requestReleaseLabel(row.locks) }}</button>
                 <span v-else-if="row.locks?.some(lock => lock.releaseRequestedBy)">已申请</span>
                 <span v-else-if="row.locks?.some(lock => lock.ownedByCurrentUser)" class="pdm-lock-own">关闭图档后自动结束编辑</span>
-                <span v-else>—</span>
+                <span v-else-if="viewMode === 'list'">—</span>
+                <button v-if="onCompleteTodo && isManualTodo(row.notification)" type="button" class="pdm-text-action" :disabled="!!completing" @click.stop="complete(row.notification)">完成</button>
                 <button v-if="onEmergencyRelease && row.locks?.some(lock => lock.canEmergencyRelease && lock.sessionId)" type="button" class="pdm-text-action is-danger" :disabled="pending" @click.stop="openForceRelease(row.locks!, true)">紧急接管</button>
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
-        </component>
+        <div v-if="displayed.length > renderLimit" :key="renderLimit" ref="loadAnchor" class="task-load-anchor" aria-hidden="true"></div>
       </div>
-      <div v-else class="pdm-project-empty pdm-task-empty"><ClipboardCheck :size="42" /><h2>当前没有待办或消息</h2><p>新的审批、退回消息、编辑权限或密码重置任务会显示在这里。</p></div>
-
-      <footer class="pdm-task-pagination">
-        <span>共 {{ filteredRows.length }} 条</span>
-        <label>每页<select v-model.number="pageSize"><option v-for="size in pageSizeOptions" :key="size" :value="size">{{ size }}</option></select>条</label>
-        <button type="button" :disabled="currentPage <= 1" aria-label="上一页" @click="currentPage--">‹</button>
-        <strong>{{ currentPage }} / {{ totalPages }}</strong>
-        <button type="button" :disabled="currentPage >= totalPages" aria-label="下一页" @click="currentPage++">›</button>
-      </footer>
+      <div v-else class="pdm-project-empty pdm-task-empty"><ClipboardCheck :size="42" />
+        <h2>{{ keyword.trim() ? '没有匹配的待办' : messagesFirst ? '暂无消息' : '当前没有待办' }}</h2>
+        <button v-if="keyword.trim()" type="button" class="pdm-text-action" @click="keyword = ''">清空搜索</button>
+      </div>
     </section>
 
+    <PlanTodoDetails ref="planDetails" :groups="planTodos" @open="$emit('openPlanTask', $event)" />
     <StockAlertDetails v-if="selectedStockAlert && onLoadStockAlertDay && onMarkStockAlertDayRead"
       :group="selectedStockAlert" :load="onLoadStockAlertDay" :mark-read="onMarkStockAlertDayRead" show-stock-action
       @close="selectedStockAlertDay = ''" @view-stock="selectedStockAlertDay = ''; $emit('openStockedMaterials')" />
@@ -664,6 +708,8 @@ async function resetPassword(task: PasswordResetTask) {
 </template>
 
 <style scoped>
+.pdm-task-table .is-release-stage { color:var(--pdm-text); font-weight:600 }
+.pdm-status.is-due-today { font-weight: 700; }
 .pdm-task-center > .pdm-task-filters.pdm-tabs {
   --pdm-tabs-height: var(--pdm-tab-primary);
   align-self: stretch;
@@ -672,17 +718,51 @@ async function resetPassword(task: PasswordResetTask) {
 }
 .pdm-task-toolbar--switchable { flex-wrap: wrap; }
 .pdm-task-view-switch { margin-inline-start: auto; }
+.pdm-task-message-panel:has(> .pdm-task-board) { container: task-board / inline-size; }
 .pdm-task-board {
   min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
   overflow: auto;
-  display: grid;
-  grid-template-columns: repeat(var(--pdm-task-group-count), minmax(min(180px, 100%), 1fr));
-  align-items: stretch;
-  gap: 8px;
-  padding: 2px 2px 8px;
+  padding: 8px 10px 16px;
 }
+.task-search { width: min(210px, 48%); min-width: 100px; }
+.task-reference[aria-pressed=true] { color:var(--pdm-theme-accent); font-weight:700; }
+.task-match-count { color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); }
+.task-drill-heading { display:flex;align-items:center;gap:12px;padding:0 8px 8px; }
+.pdm-task-board .pdm-task-card-table tbody {
+  display:grid;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap:16px;
+  align-content:start;
+}
+@container task-board (max-width: 1320px) {
+  .pdm-task-board .pdm-task-card-table tbody { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@container task-board (max-width: 980px) {
+  .pdm-task-board .pdm-task-card-table tbody { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container task-board (max-width: 650px) {
+  .pdm-task-board .pdm-task-card-table tbody { grid-template-columns:minmax(0,1fr);gap:12px; }
+  .task-head-line time {display:none;}
+}
+.task-load-anchor { min-height:1px; }
+.task-category { flex:none; font-size:var(--pdm-font-size-caption); font-weight:600; color:var(--pdm-theme-accent); }
+.task-category[data-section=approval] { color:var(--pdm-blue); }
+.task-category[data-section=action] { color:var(--pdm-muted); }
+.task-first { flex:none; margin-inline-start:auto; white-space:nowrap; }
+.task-first + .task-open { margin-inline-start:4px; }
+.pdm-task-center.is-compact, .pdm-task-center.is-compact .pdm-task-message-panel,
+.pdm-task-center.is-compact .pdm-task-board { padding:0; overflow:visible; height:auto; width:100%; }
+.pdm-task-center.is-compact .pdm-task-board .pdm-task-card-table tbody { grid-template-columns:minmax(0,1fr);gap:10px; }
+.pdm-task-center.is-compact .pdm-task-filters {
+  --pdm-primary-tabs-inline-inset: 0px;
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:2px;
+}
+.pdm-task-center.is-compact .pdm-task-filters button {
+  min-width:0; padding:0 2px !important; margin:0; white-space:nowrap; font-size:var(--pdm-font-size-body);
+}
+.pdm-task-center.is-compact .task-head-line time { display:none; }
 .pdm-task-table td.pdm-task-copy-title {
   white-space: normal;
   overflow-wrap: anywhere;
@@ -723,15 +803,17 @@ async function resetPassword(task: PasswordResetTask) {
 .pdm-task-card-table {
   --pdm-detail-row-height: auto;
   width: 100%;
-  font-size: 11px;
+  font-size: var(--pdm-font-size-body);
+  align-content:start;
 }
 .pdm-task-card-table .opl-board-card {
   --pdm-board-card-display: grid;
   box-sizing: border-box;
-  min-height: 148px;
-  grid-template-columns: minmax(0,1fr) auto;
-  grid-template-rows: auto auto 1fr auto;
-  gap: 5px 8px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 24px 17px 24px;
+  gap: 8px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 81px;
 }
 .pdm-task-card-table .opl-board-card td {
   display: block;
@@ -743,28 +825,42 @@ async function resetPassword(task: PasswordResetTask) {
   white-space: normal;
   line-height: 17px;
 }
-.pdm-task-card-table .opl-board-card .task-head,
-.pdm-task-card-table .task-due { display:flex; align-items:center; gap:5px; }
-.task-initiator { display:flex; align-items:center; gap:4px; color:var(--pdm-muted); font-size:var(--pdm-font-size-body); }
-.task-head time { margin-left:auto; color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); }
+.task-head-line, .task-heading, .task-footer-line {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  height:100%;
+}
+.pdm-task-card-table .task-head { grid-row:1; }
+.pdm-task-card-table .task-summary { grid-row:2; }
+.pdm-task-card-table :is(.task-footer, .task-special-actions) { grid-row:3; }
+.task-heading { flex:1 1 0; min-width:0; }
+.task-heading strong { min-width:0; font-size:var(--pdm-font-size-heading); font-weight:650; }
+.task-title, .task-summary-line, .task-due span, .task-copy span {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.task-heading .pdm-status { flex:none; white-space:nowrap; }
+.task-due { display:flex; align-items:center; gap:4px; min-width:0; font-size:var(--pdm-font-size-body); }
+.task-due svg, .task-copy svg { flex:none; }
+.task-head time { flex:none; color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); white-space:nowrap; }
 .task-head .is-info { color:var(--pdm-link, #2563eb); background:color-mix(in srgb,currentColor 10%,transparent); }
 .task-head .is-muted { color:var(--pdm-muted); background:var(--pdm-surface-muted); }
-.pdm-task-card-table .opl-board-card .task-title strong { font-size:14px; font-weight:650; line-height:20px; }
-.task-title strong,.task-detail { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-.task-project,.task-reference span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.task-project,.task-due { color:var(--pdm-text); font-size:var(--pdm-font-size-body); }
-.task-detail,.task-reference button { color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); }
-.pdm-task-card-table .opl-board-card .task-reference { grid-area:4 / 1; align-self:center; }
-.task-reference .task-copy { display:flex; align-items:center; gap:4px; max-width:100%; min-width:0; padding:0; border:0; background:transparent; cursor:pointer; }
-.task-reference svg { flex:none; }
-.pdm-task-card-table .opl-board-card .task-open { grid-area:4 / 2; justify-self:end; }
+.task-summary-line,.task-copy { color:var(--pdm-muted); font-size:var(--pdm-font-size-caption); }
+.task-copy { display:flex; align-items:center; gap:4px; max-width:100%; min-width:0; padding:0; border:0; background:transparent; text-align:left; cursor:pointer; }
+.task-open { margin-inline-start:auto; flex:none; white-space:nowrap; }
 .pdm-task-card-table .task-open button { color:var(--pdm-theme-accent); font-weight:600; padding:0; }
-.pdm-task-card-table .opl-board-card .pdm-task-actions { justify-content:flex-end; }
+.pdm-task-card-table .opl-board-card .pdm-task-actions { justify-content:flex-end; flex-wrap:nowrap; height:100%; }
+.pdm-task-card-table .pdm-task-actions > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pdm-task-card-table .opl-board-card .task-special-actions:not(:has(button, span)) { display:none; }
 @layer pdm-business {
   :global(:root body .pdm-task-board table.pdm-task-card-table .opl-board-card td) { text-align:left !important; }
 }
 @layer pdm-button-sizing {
   :global(:root body .pdm-task-board .opl-board-card) {
+    padding:16px !important;
     border-radius:var(--pdm-stat-card-radius) !important;
     box-shadow:var(--pdm-stat-card-shadow) !important;
     transition:transform 160ms, box-shadow 160ms !important;

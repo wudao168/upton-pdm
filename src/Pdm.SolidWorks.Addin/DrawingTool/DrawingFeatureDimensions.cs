@@ -565,18 +565,58 @@ internal sealed partial class DrawingDimensioner
                 // 角部错台的外侧边延伸方向与内壁相反。仅由内壁确定开口侧。
                 var direction=Math.Sign(Far(Outside(walls[0])?walls[1]:walls[0])-at);
                 if (direction==0 || walls.Any(w=>!Outside(w) && direction!=Math.Sign(Far(w)-at))) continue;
+                // DC05 两臂各自向外的同层口沿才确定开口面。其他凸耳的全图极点、槽背面、
+                // 不同高度的两臂均不能用作同一个槽深基准。单侧缺口仍走外缘判定。
                 var lip=direction>0?high:low;
-                var shoulder=flats.Where(e=>Close(e.Start[j],lip) && walls.Any(w=>!Outside(w) && Joined(w,e)) &&
-                    (Math.Max(e.Start[i],e.End[i])<=lo+EntityTolerance ||
-                     Math.Min(e.Start[i],e.End[i])>=hi-EntityTolerance)).OrderByDescending(e=>e.Length).FirstOrDefault();
-                if (shoulder.Entity==null) continue;
-                var symmetric=EnsureMirrorDatum(g,h,lo,hi,findings);
-                var directWidth=RequireProfileSpan(g,h,lo,hi,true);
-                RequireProfileSpan(g,!h,at,lip);
+                var opening=!walls.Any(Outside);
+                ProjectedEdge shoulder;
+                ProjectedEdge otherLip=default;
+                if(opening)
+                {
+                    bool Coplanar(ProjectedEdge e)=>Math.Abs(e.Start[2]-floor.Start[2])<=tol &&
+                        Math.Abs(e.End[2]-floor.Start[2])<=tol;
+                    if(!Coplanar(floor) || walls.Any(w=>!Coplanar(w)) || SeparateBodies(g.View)) continue;
+                    var rims=flats.Where(e=>Coplanar(e) && (e.Start[j]-at)*direction>tol).ToArray();
+                    bool Clear(ProjectedEdge rim)=>!rims.Any(bridge=>Math.Abs(bridge.Start[j]-rim.Start[j])<=tol &&
+                        Math.Min(bridge.Start[i],bridge.End[i])<hi-tol && Math.Max(bridge.Start[i],bridge.End[i])>lo+tol);
+                    var left=rims.Where(e=>Math.Max(e.Start[i],e.End[i])<=lo+tol && Joined(walls[0],e) && Clear(e)).ToArray();
+                    var right=rims.Where(e=>Math.Min(e.Start[i],e.End[i])>=hi-tol && Joined(walls[1],e) && Clear(e)).ToArray();
+                    bool Unique(ProjectedEdge[] set)=>set.Length>0 && set.All(e=>Math.Abs(e.Start[j]-set[0].Start[j])<=tol);
+                    if(!Unique(left) || !Unique(right))
+                    {
+                        if(walls.Any(w=>Close(Far(w),lip)))
+                            findings.Add(name+" · DC05 开口两臂的端面未核实，请核对净宽、深度和定位。");
+                        continue;
+                    }
+                    shoulder=left.OrderByDescending(e=>e.Length).First();
+                    if(Math.Abs(shoulder.Start[j]-right[0].Start[j])>tol) otherLip=right[0];
+                    lip=shoulder.Start[j];
+                }
+                else
+                {
+                    shoulder=flats.Where(e=>Close(e.Start[j],lip) && walls.Any(w=>!Outside(w) && Joined(w,e)) &&
+                        (Math.Max(e.Start[i],e.End[i])<=lo+EntityTolerance ||
+                         Math.Min(e.Start[i],e.End[i])>=hi-EntityTolerance)).OrderByDescending(e=>e.Length).FirstOrDefault();
+                    if(shoulder.Entity==null) continue;
+                }
+                var symmetric=otherLip.Entity==null && EnsureMirrorDatum(g,h,lo,hi,findings);
+                var directWidth=RequireProfileSpan(g,h,lo,hi,true,opening);
+                RequireProfileSpan(g,!h,at,lip,preferDirect:opening);
                 var side=(direction>0)==h?1:-1;
                 var width=repeated.Contains((walls[0].Entity,walls[1].Entity)) ||
                     Place(walls[0],walls[1],h,lo,hi,side*pitch.First,directWidth);
-                var depth=Place(floor,shoulder,!h,at,lip,((lo+hi>lower+upper)!=h?1:-1)*pitch.First);
+                var depthSide=otherLip.Entity==null?((lo+hi>lower+upper)!=h?1:-1):(h?1:-1);
+                var depth=Place(floor,shoulder,!h,at,lip,depthSide*pitch.First,opening);
+                if(otherLip.Entity!=null)
+                {
+                    var other=otherLip.Start[j];
+                    RequireProfileSpan(g,!h,at,other,preferDirect:true);
+                    var placed=Place(floor,otherLip,!h,at,other,-depthSide*pitch.First,true);
+                    var tag=name+" · DC05 不等臂开口另一端深度 "+Millimetres(Math.Abs(other-at)/g.Scale);
+                    bool? proof=placed?true:evidence?.Span(g,!h,at,other,floor.Entity,otherLip.Entity);
+                    audit?.Coverage.Set(tag,proof);
+                    if(proof!=true) findings.Add(tag+" 请核对实际终止面及独立控制。");
+                }
                 var datum=(h?xBase:yBase)??lower;
                 var position=symmetric && directWidth && width || walls.Any(Outside) || Station(h,lo) || Station(h,hi) ||
                     !missingDatum && (Connected(h,datum,lo) || Connected(h,datum,hi));
@@ -590,10 +630,11 @@ internal sealed partial class DrawingDimensioner
                     var wall=Math.Abs(preferred-lo)<=Math.Abs(preferred-hi)?walls[0]:walls[1];
                     position=Place(new ProjectedEdge(basis.Entity,null,null),wall,h,preferred,wall.Start[i],
                         side*(pitch.First+pitch.Step));
+                    if(position && opening) RequireProfileSpan(g,h,preferred,wall.Start[i],preferDirect:true);
                 }
                 if(audit!=null)
                 {
-                    var tag=name+" · DC05 "+(h?"横向":"纵向")+"缺口 "+Millimetres((lo-lower)/g.Scale)+" / "+Millimetres((at-low)/g.Scale)+" · ";
+                    var tag=name+" · DC05 "+(h?"横向":"纵向")+(opening?"开口板 ":"缺口 ")+Millimetres((lo-lower)/g.Scale)+" / "+Millimetres((at-low)/g.Scale)+" · ";
                     var widthProof=width?true:evidence?.Span(g,h,lo,hi,walls[0].Entity,walls[1].Entity);
                     var depthProof=depth?true:evidence?.Span(g,!h,at,lip,floor.Entity,shoulder.Entity);
                     bool? positionProof=position?true:missingDatum?null:

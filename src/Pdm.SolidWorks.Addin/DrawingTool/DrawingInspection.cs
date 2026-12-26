@@ -14,14 +14,14 @@ internal static partial class DrawingAnnotationRules
 {
     internal static readonly string[] InspectionFields={
         "检验要求","测量基准","检验基准","测量方法","检测方法","专用量具","检具","测量位置","测量方向",
-        "检验频次","抽检要求","全检要求","首件检验要求","检验项目","验收依据"
+        "检验频次","抽检要求","全检要求","首件检验要求","检验项目","验收依据","等高要求","等高公差"
     };
     private static readonly Regex InspectionIdentifiers=new(
         @"(?:检验编号|检验号|测点编号|检验项号|检测编号)\s*[:：=#]\s*(?<id>[A-Za-z0-9][A-Za-z0-9._/-]*)");
     internal static string[] InspectionNumbers(string text)=>InspectionIdentifiers.Matches(text??"").Cast<Match>()
         .Select(m=>m.Groups["id"].Value).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s=>s,StringComparer.OrdinalIgnoreCase).ToArray();
     internal static bool InspectionText(string text)=>ProcessValue(text) &&
-        Regex.IsMatch(text,@"检验编号|检验号|检验项|检验尺寸|检验基准|测量基准|测量位置|测量方向|检测编号|测点编号|专用量具|检具|量棒|跨棒|测量方法|检测方法|检验方法|检验频次|抽检|全检|首件检验|验收依据|用于验收|作为验收尺寸|验收控制");
+        (EqualHeightText(text) || Regex.IsMatch(text,@"检验编号|检验号|检验项|检验尺寸|检验基准|测量基准|测量位置|测量方向|检测编号|测点编号|专用量具|检具|量棒|跨棒|测量方法|检测方法|检验方法|检验频次|抽检|全检|首件检验|验收依据|用于验收|作为验收尺寸|验收控制"));
 
     internal static bool ExplicitReferenceAcceptance(string text)=>
         Regex.IsMatch(text??"",@"(?:参考尺寸|参考值)[^，。]{0,20}(?:作为验收|用于验收|为验收依据)|(?:作为验收|用于验收)[^，。]{0,20}(?:参考尺寸|参考值)") &&
@@ -30,6 +30,9 @@ internal static partial class DrawingAnnotationRules
 
 internal static class DrawingInspection
 {
+    // 作用于尺寸的独立说明也要保护。弱键不会让原生图档跨关闭或复开存活。
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IDisplayDimension,object> heightOwners=new();
+    internal static void ProtectHeight(IDisplayDimension owner) => heightOwners.GetOrCreateValue(owner);
     internal static int Flags(IDisplayDimension d) => (d.Inspection?1:0)|(d.LowerInspection?2:0);
 
     internal static string DimensionText(IDisplayDimension d)=>string.Join(" ",new[]{
@@ -39,7 +42,7 @@ internal static class DrawingInspection
 
     internal static bool Protected(IDisplayDimension d)
     {
-        try { return Flags(d)!=0 || Rules.InspectionText(DimensionText(d)); }
+        try { return heightOwners.TryGetValue(d,out _) || Flags(d)!=0 || Rules.InspectionText(DimensionText(d)); }
         catch(COMException ex) when(!Rules.IsDraftDisconnect(ex.ErrorCode))
         {
             PluginDiagnosticLog.Record("检验尺寸标识读取",ex.ToString());
@@ -52,6 +55,7 @@ internal static class DrawingInspection
     {
         internal string View,Name,Key,Binding,ModelParameter,Text,Control;
         internal string[] Numbers=Array.Empty<string>();
+        internal (int Part,string Raw)[] HeightParts=Array.Empty<(int,string)>();
         internal int Flags;
         internal double Value=double.NaN;
         internal bool Reference,Printed,Valid,OnDerived;
@@ -115,6 +119,7 @@ internal sealed partial class DrawingGeometricControls
             modelInspections.Add(new DrawingInspection.Mark{
                 Name=d.GetNameForSelection(),ModelParameter=key,Binding=Binding(model,refs),Flags=flags,
                 Numbers=Rules.InspectionNumbers(text),Text=Rules.ProcessText(text),
+                HeightParts=Rules.EqualHeightText(text)?HeightTextParts(d):Array.Empty<(int,string)>(),
                 Control=DrawingDimensioner.InspectionTolerance(d,null,parameter),
                 Value=parameter?.SystemValue??double.NaN
             });
@@ -137,7 +142,7 @@ internal sealed partial class DrawingGeometricControls
         {
             if(modelInspections.Count>0)
             {
-                foreach(var group in modelInspections.Where(m=>m.Flags!=0 && m.ModelParameter!=null &&
+                foreach(var group in modelInspections.Where(m=>(m.Flags!=0 || m.HeightParts.Length!=0) && m.ModelParameter!=null &&
                     m.Binding!=null && m.Control!=null).GroupBy(m=>m.ModelParameter,StringComparer.Ordinal))
                 {
                     stop.ThrowIfCancellationRequested();
@@ -162,6 +167,8 @@ internal sealed partial class DrawingGeometricControls
                     }
                     if(matches.Count!=1) continue;
                     var target=matches[0];
+                    if(source.HeightParts.Length!=0) CarryHeightText(source,target,findings);
+                    if(source.Flags==0) continue;
                     var before=DrawingInspection.Flags(target);
                     if(before==source.Flags || (before&~source.Flags)!=0 ||
                         (source.Flags&2)!=0 && string.IsNullOrWhiteSpace(target.GetLowerText())) continue;
@@ -233,6 +240,7 @@ internal sealed partial class DrawingGeometricControls
             if(attached.Length!=1) continue;
             var owner=attached[0] as IDisplayDimension??(attached[0] as IAnnotation)?.GetSpecificAnnotation() as IDisplayDimension;
             if(owner==null) continue;
+            if(Rules.EqualHeightText(text)) DrawingInspection.ProtectHeight(owner);
             if(!byDimension.TryGetValue(owner,out var list)) byDimension[owner]=list=new List<string>();
             list.Add(text);
         }
@@ -253,7 +261,9 @@ internal sealed partial class DrawingGeometricControls
                 var hadInspection=originalInspections.Any(original=>original.View==name && original.Name==selection);
                 var specified=fromModel && modelInspections.Any(m=>m.ModelParameter!=null && m.ModelParameter==parameterKey);
                 var text=page.Prefix(d)+" "+page.Suffix(d);
-                var rendered=page.FullTexts.TryGetValue(d,out var full)?full:"";
+                var rendered=page.FullTexts.TryGetValue(d,out var full)?full:
+                        d.GetText((int)swDimensionTextParts_e.swDimensionTextCalloutAbove)+" "+
+                        d.GetText((int)swDimensionTextParts_e.swDimensionTextCalloutBelow);
                 if(flags==0 && !specified && !hadInspection && notes==null &&
                     !Rules.InspectionText(text) && !Rules.InspectionText(rendered)) continue;
                 var detail=Rules.ProcessText(DrawingInspection.DimensionText(d)+" "+
@@ -318,6 +328,7 @@ internal sealed partial class DrawingGeometricControls
             var sheetViews=page.Pages.Where(p=>p.Skip(1).OfType<IView>().Any(views.Contains))
                 .Select(p=>p.FirstOrDefault() as IView).Where(v=>v!=null);
             var actual=new List<(string Text,string Binding)>();
+            var heightGroups=new HashSet<(string Text,string Binding)>();
             foreach(var info in views.Concat(sheetViews).Distinct()
                 .SelectMany(v=>page.Notes(v)).Where(n=>!n.IsBomBalloon()))
             {
@@ -333,7 +344,17 @@ internal sealed partial class DrawingGeometricControls
                 if(info.GetAnnotation() is not IAnnotation a || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
                     !page.OnPaper(a) || page.Dangling(a)) continue;
                 var attached=SurfaceReferences(page.Attached(a));
-                actual.Add((text,Binding(model,attached)));
+                var entry=(Text:text,Binding:Binding(model,attached));
+                actual.Add(entry);
+                if(entry.Binding==null || !Rules.EqualHeightText(text) || attached.Length<2) continue;
+                try
+                {
+                    if(VerifyHeightGroup(text,attached,page,views,stop)) heightGroups.Add(entry);
+                }
+                catch(COMException ex) when(!Rules.IsDraftDisconnect(ex.ErrorCode))
+                {
+                    PluginDiagnosticLog.Record("等高组作用面与基准",ex.ToString());
+                }
             }
             var key=model.GetPathName()+"|"+config;
             if(inspectionRead && complete) page.CompleteInspectionScopes.Add(key);
@@ -345,6 +366,7 @@ internal sealed partial class DrawingGeometricControls
                 .Select(x=>x.Text+"|"+(x.Binding??"")).Distinct(StringComparer.Ordinal).OrderBy(x=>x,StringComparer.Ordinal).ToArray();
             if(!inspectionRead || !complete)
                 Report("原始来源","原生检验标识或模型配置读取不完整，请核对原始图档。");
+            ReviewEqualHeights(marks,actual,heightGroups,Report);
             foreach(var source in modelInspections)
             {
                 var related=marks.Where(mark=>source.ModelParameter!=null && mark.ModelParameter==source.ModelParameter &&
@@ -352,6 +374,7 @@ internal sealed partial class DrawingGeometricControls
                     source.Control!=null && mark.Control==source.Control && DrawingInspection.SameValue(source.Value,mark.Value))
                     .ToArray();
                 bool covered=related.Any(mark=>CoversInspection(source,mark));
+                if(Rules.EqualHeightText(source.Text) && source.Flags==0 && source.Numbers.Length==0) continue;
                 Report("模型尺寸 "+source.Name,covered?"已核对":
                     "未核实同一实体上的检验要求、编号、读数和设计公差，请核对模型与图面。",covered?true:null);
             }
@@ -362,12 +385,17 @@ internal sealed partial class DrawingGeometricControls
                 var checkedMark=related.Any(m=>CoversInspection(old,m) && m.Control==old.Control &&
                     m.Reference==old.Reference && DrawingInspection.SameValue(old.Value,m.Value));
                 if(checkedMark) continue;
+                if(Rules.EqualHeightText(old.Text))
+                {
+                    Report("等高原标注 "+old.Label,"原尺寸、单件公差、等高限定或实体引用发生变化，请复核原图。");
+                    continue;
+                }
                 Report("原检验尺寸 "+old.Label,"未核实编号、原生标识、实体关联或公差已完整保留，请检查原视图与当前视图。");
                 if(inspectionRead && related.Any(m=>m.View==old.View && m.Name==old.Name && m.Control!=null &&
                     !double.IsNaN(m.Value)))
                     throw new DrawingToolException("原检验尺寸「"+old.Label+"」的标识、尺寸或控制要求已变化，当前草稿未提交。");
             }
-            foreach(var mark in marks.Where(m=>m.Flags!=0 || m.Numbers.Length>0 || Rules.InspectionText(m.Text)))
+            foreach(var mark in marks.Where(m=>m.Flags!=0 || m.Numbers.Length>0 || Rules.InspectionText(m.Text) && !Rules.EqualHeightText(m.Text)))
             {
                 if(!mark.Valid || !mark.Printed || double.IsNaN(mark.Value) || mark.Control==null)
                     Report(mark.Label,"检验尺寸的可见性、实体关联、读数或公差未核实。");
@@ -465,5 +493,6 @@ internal sealed partial class DrawingGeometricControls
 
     private static bool CoversInspection(DrawingInspection.Mark source,DrawingInspection.Mark actual)=>
         source.Flags==actual.Flags && source.Numbers.SequenceEqual(actual.Numbers,StringComparer.OrdinalIgnoreCase) &&
-        (!Rules.InspectionText(source.Text) || actual.Text.Contains(source.Text));
+        (Rules.EqualHeightText(source.Text) ? source.Text==actual.Text :
+            !Rules.InspectionText(source.Text) || actual.Text.Contains(source.Text));
 }

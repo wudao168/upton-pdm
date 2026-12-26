@@ -14,6 +14,7 @@ internal sealed partial class DrawingToolRunner
 {
     internal Func<CancellationToken, Task<Func<string,string,string>>> ReadTitleMapping { get; set; }
     internal Func<string> BatchScope { get; set; }
+    internal Action<bool> GenerationActive { get; set; }
     private readonly ISldWorks application;
     private readonly DrawingChangeHistory changeHistory=new();
     private readonly Func<Func<DrawingToolEvent>, DrawingToolEvent> runNative;
@@ -181,10 +182,16 @@ internal sealed partial class DrawingToolRunner
             stop.ThrowIfCancellationRequested();
         }
         CadOperationProgressSession window = null;
+        var generationActive=false;
 
         try
         {
             stop.ThrowIfCancellationRequested();
+            if (request.Operation == "generate")
+            {
+                GenerationActive?.Invoke(true);
+                generationActive=true;
+            }
             var title = request.Operation == "generate" ? "生成图纸" : "检查图纸";
             var bounds = DialogWindowSizing.CenteredBounds(Screen.FromHandle(owner).WorkingArea, new Size(520, 176));
             window = CadOperationProgressSession.Start(owner, bounds, title, "正在准备" + title + "…",
@@ -222,6 +229,7 @@ internal sealed partial class DrawingToolRunner
         }
         finally
         {
+            if (generationActive) GenerationActive?.Invoke(false);
             if(request.DrawingBatchStarted)
                 request.CanContinueDrawingBatch=journal.Rows.Any(row=>row.CanContinue);
             if (window != null)
@@ -244,6 +252,8 @@ internal sealed partial class DrawingToolRunner
     {
         var count = request.Files.Length;
         var completed = 0;
+        using var observation = guard == null ? null : new DrawingBatchObservation(
+            DialogWindowSizing.ResolveNativeOwner(owner), window.DisplayHandle);
         DrawingSheetFormats referenceFormats=null;
         using var formatBatch=new DrawingSheetFormats.Batch();
         using var sourceBatch=request.Operation=="generate" ? new DrawingNativeDocuments.BatchSources(application) : null;
@@ -264,6 +274,7 @@ internal sealed partial class DrawingToolRunner
             journal?.Record(input,new DrawingToolEvent { Status="running" });
             DrawingToolEvent result;
             var stage="正在核对文档和配置";
+            observation?.SetStage(completed + 1, stage);
             var stageGate=new object();
             long changed=0;
             var finished=false;
@@ -273,6 +284,7 @@ internal sealed partial class DrawingToolRunner
                 {
                     if(finished || stop.IsCancellationRequested) return;
                     stage=value;
+                    observation?.SetStage(completed + 1, value);
                     changed=item.ElapsedMilliseconds;
                     window?.Report(value+" · "+Path.GetFileName(input.Path),completed,count);
                 }
@@ -293,6 +305,7 @@ internal sealed partial class DrawingToolRunner
                 guard?.RequireBlocked();
                 result = RunOnHost(() =>
                 {
+                    using var binding = observation?.Bind();
                     void RequireHost(IModelDoc2 draft)
                     {
                         guard.RequireBlocked();
@@ -354,6 +367,7 @@ internal sealed partial class DrawingToolRunner
                 error is System.Runtime.InteropServices.InvalidComObjectException ||
                 error is System.Runtime.InteropServices.COMException && DrawingAnnotationRules.IsDraftDisconnect(error.HResult))
             {
+                sourceBatch?.PreserveWindows();
                 PluginDiagnosticLog.Record("工程图工具", error.ToString());
                 journal?.Record(input,new DrawingToolEvent { Status="interrupted" });
                 var reason=error is DrawingSessionException or DrawingHostBusyException ? error.Message :

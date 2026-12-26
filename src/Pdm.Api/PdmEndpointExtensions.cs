@@ -2363,6 +2363,7 @@ public static class PdmEndpointExtensions
             return Results.Ok((await repository.ListReleasePackagesAsync(projectId, ct))
                 .Where(p => p.DrawingReview is not null).Select(access.VisibleSnapshot));
         });
+        api.MapReleaseReview();
         api.MapPost("/release-packages/{releasePackageId:guid}/drawing-review", async (Guid releasePackageId, ReleaseDrawingReviewDecision request, HttpContext context, ReleaseDrawingReviewService service, PdmWorkflowService workflow, ReleasePublishingCoordinator publishingCoordinator, CancellationToken ct) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -2510,17 +2511,32 @@ public static class PdmEndpointExtensions
             return Results.Ok(await ProjectActivityFeed.ReadAsync(repository, actor, role, clock.GetUtcNow(), ct));
         });
 
-        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, bool? groupStockAlerts, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
+        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, bool? groupStockAlerts, bool? includePlanTodos, bool? includeWorkItems, ProjectPlanningService planning, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var returnComments = includePopups == true ? new Dictionary<Guid, string>() : null;
             await inbox.ReconcileAsync(actor, cancellationToken, returnComments);
             var limit = Math.Clamp(take ?? 100, 1, 200);
             var notifications = await repository.ListUserNotificationsAsync(actor, limit, cancellationToken,
-                excludeStockAlerts: groupStockAlerts == true && includePopups != true && TenantContext.CompanyId.HasValue);
+                excludeStockAlerts: includeWorkItems == true || groupStockAlerts == true && includePopups != true && TenantContext.CompanyId.HasValue);
             IReadOnlyList<StockAlertGroup>? stockAlerts = null;
-            if (groupStockAlerts == true && TenantContext.CompanyId is Guid company
-                && await NotificationRecipientPolicy.CanReceiveAsync(repository, actor, cancellationToken))
+            var canReceive = (includeWorkItems == true || includePlanTodos == true || groupStockAlerts == true)
+                && await NotificationRecipientPolicy.CanReceiveAsync(repository, actor, cancellationToken);
+            if (includeWorkItems == true)
+            {
+                stockAlerts = [];
+                var services = context.RequestServices;
+                var work = canReceive && TenantContext.CompanyId is Guid currentCompany
+                    ? await InboxWork.ProjectAsync(repository, inbox, workGate, services.GetRequiredService<IProjectApplicationRepository>(),
+                        services.GetRequiredService<IProjectPlanningRepository>(), services.GetRequiredService<IMaterialRepository>(),
+                        services.GetRequiredService<IReleaseDeliveryStore>(), services.GetRequiredService<StockedMaterialService>(),
+                        actor, role, currentCompany, cancellationToken)
+                    : TenantContext.CompanyId is Guid applicationCompany
+                        ? await InboxWork.ApplicationsAsync(repository, services.GetRequiredService<IProjectApplicationRepository>(),
+                            actor, role, applicationCompany, cancellationToken) : [];
+                notifications = notifications.Where(InboxWork.IsNotice).Concat(work).ToArray();
+            }
+            else if (groupStockAlerts == true && TenantContext.CompanyId is Guid company && canReceive)
             {
                 stockAlerts = await repository.ListStockAlertGroupsAsync(actor, company, limit, cancellationToken);
                 // Raw reminders still drive configured popups. Keep their volume from crowding other messages out of the list.
@@ -2546,10 +2562,12 @@ public static class PdmEndpointExtensions
                 || item.ProjectId is Guid projectId && oplProjects.Contains(projectId)).ToArray(), actor, role, cancellationToken);
             var visible = notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
                 ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item).ToArray();
-            if (returnComments is null && groupStockAlerts != true) return Results.Ok(visible);
+            if (returnComments is null && groupStockAlerts != true && includePlanTodos != true && includeWorkItems != true) return Results.Ok(visible);
             var popupInbox = returnComments is null ? new NotificationInboxWithPopups(visible, [])
                 : await reminders.PopupInboxAsync(TenantContext.Current, visible, returnComments, cancellationToken);
-            return Results.Ok(popupInbox with { StockAlertGroups = stockAlerts });
+            var planTodos = includePlanTodos == true && canReceive
+                ? await planning.ListMyPlanTodosAsync(actor, TenantContext.CompanyId, cancellationToken) : [];
+            return Results.Ok(popupInbox with { StockAlertGroups = stockAlerts, PlanTodos = planTodos });
         });
 
         api.MapGet("/notifications/stock-alerts/{day}", async (DateOnly day, HttpContext context, IPdmRepository repository, CancellationToken ct) =>
@@ -2573,6 +2591,14 @@ public static class PdmEndpointExtensions
                 throw new PdmRuleException("提醒记录已变化，请刷新消息后重试。");
             await repository.MarkStockAlertsReadAsync(actor, company, day, request.Through, request.MaterialKey, now, ct);
             return Results.Ok(await repository.ListStockAlertsForDayAsync(actor, company, day, ct));
+        });
+
+        api.MapPost("/notifications/{notificationId:guid}/complete", async (Guid notificationId, DateTimeOffset createdAt,
+            HttpContext context, IPdmRepository repository, ProjectWorkGate gate, TimeProvider clock, CancellationToken ct) =>
+        {
+            if (TenantContext.CompanyId is not Guid company) return Results.Forbid();
+            await InboxWork.CompleteAsync(repository, gate, notificationId, CurrentUser(context.User).Item1, company, createdAt, clock, ct);
+            return Results.NoContent();
         });
 
         api.MapPost("/notifications/{notificationId:guid}/read", async (Guid notificationId, HttpContext context, IPdmRepository repository, TimeProvider timeProvider, CancellationToken cancellationToken) =>

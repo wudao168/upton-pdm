@@ -1,5 +1,6 @@
 import { computed, shallowRef } from 'vue'
 import type { UserNotification } from './types'
+import { isPlanDeadlineReminder, type PlanTodoGroup } from './taskNotifications'
 import type { StockAlertGroup } from './stockAlertNotifications'
 
 export const notificationRemindersManagePermission = 'notifications.reminders.manage'
@@ -25,6 +26,7 @@ export interface NotificationInboxWithPopups {
   notifications: UserNotification[]
   popupNotificationIds: string[]
   popupDetails?: NotificationPopupDetails[] | null
+  planTodos?: PlanTodoGroup[] | null
   stockAlertGroups?: StockAlertGroup[] | null
 }
 
@@ -50,7 +52,8 @@ export function useNotificationPopups() {
     const details = new Map((popupDetails ?? []).map(detail => [detail.notificationId, detail]))
     const visible = new Map<string, NotificationPopupItem>()
     for (const message of notifications) {
-      if (!eligible.has(message.id)) continue
+      if (!eligible.has(message.id) || isPlanDeadlineReminder(message)
+        || (message.workKind && !['EditLockHandoff', 'ReleaseApprovalRejected', 'DrawingReviewChangesRequested', 'ReleaseDrawingChangesRequested'].includes(message.category))) continue
       const popup = details.get(message.id)
       visible.set(message.id, popup ? { ...message, popup } : message)
     }

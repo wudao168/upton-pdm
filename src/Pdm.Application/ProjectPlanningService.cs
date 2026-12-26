@@ -4,6 +4,14 @@ namespace Upton.Pdm.Application;
 
 public sealed record ProjectPlanAssignee(string Username, string DisplayName);
 
+public sealed record PlanTodoItem(Guid ProjectId, string ProjectCode, Guid TaskId);
+public sealed record PlanTodoGroup(string ProjectCode, string TaskName, DateOnly DueDate, int DaysLeft,
+    DateTimeOffset UpdatedAt, IReadOnlyList<PlanTodoItem> Items)
+{
+    public string? RootCode { get; init; }
+    public string? Stage { get; init; }
+}
+
 public sealed partial class ProjectPlanningService(
     IProjectPlanningRepository plans,
     IPdmRepository repository,
@@ -788,40 +796,46 @@ public sealed partial class ProjectPlanningService(
             : plan;
     }
 
-    public async Task SendDueRemindersAsync(CancellationToken cancellationToken)
+    // 只投影本人现行任务。已读、消息分页及提醒设置不能改变待办状态。
+    public async Task<IReadOnlyList<PlanTodoGroup>> ListMyPlanTodosAsync(string actor, Guid? companyId, CancellationToken ct)
     {
-        var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().LocalDateTime);
-        var now = timeProvider.GetUtcNow();
-        var approved = (await plans.ListPlansAsync(null, cancellationToken))
-            .Where(plan => plan.ApprovalStatus == ProjectPlanApprovalStatus.Approved).ToArray();
-        var projects = (await repository.FindProjectsAsync(approved.Select(plan => plan.ProjectId).ToArray(), cancellationToken))
-            .ToDictionary(project => project.Id);
-        var stopped = await work.ReadAsync(projects.Values, cancellationToken);
-        foreach (var plan in approved)
-        {
-            if (stopped.ContainsKey(plan.ProjectId) || !projects.TryGetValue(plan.ProjectId, out var project)) continue;
-            var impactedItems = new List<BomItem>();
-            foreach (var kind in new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical })
-                impactedItems.AddRange((await repository.GetBomAsync(project.Id, kind, cancellationToken))
-                    .Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval
-                        && item.ImpactStage is ProjectPlanStage.Assembly or ProjectPlanStage.Commissioning));
-            foreach (var task in EffectivePlan(plan).Tasks.Where(item => item.Status != ProjectPlanTaskStatus.Completed && !string.IsNullOrWhiteSpace(item.Assignee)))
+        if (string.IsNullOrWhiteSpace(actor)) return [];
+        var today = DateOnly.FromDateTime(timeProvider.GetLocalNow().DateTime);
+        var through = today.AddDays(7);
+        var sources = await plans.ListPlanTodoSourcesAsync(ct);
+        var pending = sources.SelectMany(plan => plan.Tasks.Where(task => task.PlannedFinish <= through
+                && string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase))
+                .Select(task => (plan, task)))
+            .DistinctBy(x => (x.plan.ProjectId, x.task.Id)).ToArray();
+        if (pending.Length == 0) return [];
+        var projects = (await repository.FindProjectsAsync(pending.Select(x => x.plan.ProjectId).Distinct().ToArray(), ct))
+            .Where(p => p.IsActive && (companyId is null || p.OrganizationId == companyId)).ToDictionary(p => p.Id);
+        if (projects.Count == 0) return [];
+        var stopped = await work.ReadAsync(projects.Values, ct);
+        var visible = projects.Values.Where(p => !stopped.ContainsKey(p.Id)).ToArray();
+        if (visible.Length == 0) return [];
+        var resources = visible.ToDictionary(p => p.Id);
+        var missing = visible.Select(ProjectWorkGate.RootId).Distinct().Except(resources.Keys).ToArray();
+        if (missing.Length > 0)
+            foreach (var root in await repository.FindProjectsAsync(missing, ct))
+                if (root.IsActive && (companyId is null || root.OrganizationId == companyId)) resources[root.Id] = root;
+        var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, resources.Keys.ToArray(), resources.Values, actor, ct);
+        var allowed = visible.Where(p => CanRead(grants.GetValueOrDefault(p.Id))).Select(p => p.Id).ToHashSet();
+        return pending.Where(x => allowed.Contains(x.plan.ProjectId))
+            .Select(x => (project: resources[x.plan.ProjectId], x.task, x.plan.UpdatedAt, x.plan.Stages))
+            .GroupBy(x => (Root: ProjectWorkGate.RootId(x.project), x.task.Stage, x.task.WorkflowKey,
+                Name: x.task.Name.Trim(), x.task.PlannedFinish))
+            .Select(group =>
             {
-                var days = task.PlannedFinish.DayNumber - today.DayNumber;
-                // 计划逾期只在项目计划与工作台体现，不再进入消息中心；这里只产生 7/3/0 天到期提醒。
-                if (days is not (7 or 3 or 0)) continue;
-                var title = days == 0 ? "项目计划任务今天到期" : $"项目计划任务还有{days}天到期";
-                var impacted = impactedItems.Where(item => item.ImpactStage == task.Stage)
-                    .GroupBy(item => string.IsNullOrWhiteSpace(item.DrawingNumber) ? item.Name : item.DrawingNumber)
-                    .Select(group => group.First()).ToArray();
-                var impactReminder = impacted.Length == 0 ? string.Empty
-                    : $" 本阶段影响物料 {impacted.Length} 项：{string.Join("、", impacted.Take(3).Select(item => string.IsNullOrWhiteSpace(item.DrawingNumber) ? item.Name : item.DrawingNumber))}{(impacted.Length > 3 ? "等" : string.Empty)}；请在备料页核对到货和出库状态。";
-                var notification = new UserNotification(Guid.NewGuid(), task.Assignee!, "project-plan", title,
-                    $"{project.Code} · {task.Name}，计划完成日期 {task.PlannedFinish:yyyy-MM-dd}。{impactReminder}", project.Id, null,
-                    $"project-plan:{task.Id:N}:d{days}:{today:yyyyMMdd}", now, null);
-                await repository.CreateUserNotificationsAsync([notification], cancellationToken);
-            }
-        }
+                var items = group.OrderBy(x => x.project.ChildSequence ?? 0).ThenBy(x => x.project.Code).ThenBy(x => x.task.SortOrder)
+                    .Select(x => new PlanTodoItem(x.project.Id, x.project.Code, x.task.Id)).ToArray();
+                var root = CanRead(grants.GetValueOrDefault(group.Key.Root)) ? resources[group.Key.Root].Code : null;
+                var code = items.Length == 1 ? items[0].ProjectCode : root ?? "同组项目";
+                return new PlanTodoGroup(code, group.Key.Name, group.Key.PlannedFinish,
+                    group.Key.PlannedFinish.DayNumber - today.DayNumber, group.Max(x => x.UpdatedAt), items)
+                    { RootCode = root, Stage = group.First().Stages.FirstOrDefault(s => s.Code == group.Key.Stage)?.Name };
+            })
+            .OrderBy(group => group.DueDate).ThenBy(group => group.ProjectCode).ThenBy(group => group.TaskName).ToArray();
     }
 
     public async Task<ProjectPlan> SubmitChangeAsync(Guid projectId, SubmitProjectPlanChangeCommand command, string actor, UserRole role, CancellationToken cancellationToken)

@@ -1,4 +1,48 @@
-import type { MyApprovalTask, UserNotification } from './types'
+import type { MyApprovalTask, ProjectPlan, UserNotification } from './types'
+
+export interface PlanTodoItem {
+  projectId: string
+  projectCode: string
+  taskId: string
+}
+
+export interface PlanTodoGroup {
+  rootCode?: string | null
+  stage?: string | null
+  projectCode: string
+  taskName: string
+  dueDate: string
+  daysLeft: number
+  updatedAt: string
+  items: PlanTodoItem[]
+}
+
+export function currentPlanTodo(plan: ProjectPlan | null | undefined, item: PlanTodoItem, username: string) {
+  const owner = plan?.changeDraftSource ?? plan
+  if (owner?.projectId !== item.projectId || owner.approvalStatus !== 'Approved'
+    || ['Paused', 'Cancelled', 'Terminated'].includes(owner.currentStage)) return
+  const task = owner.tasks.find(t => t.id === item.taskId && t.status !== 'Completed'
+    && t.assignee?.toLowerCase() === username.toLowerCase())
+  if (task) return { owner, task }
+}
+
+export function planTodoKey(group: PlanTodoGroup) {
+  return 'plan-' + group.items[0].projectId + '-' + group.items[0].taskId
+}
+
+export function planTodoStatus({ daysLeft }: PlanTodoGroup) {
+  if (daysLeft < 0) return { status: '逾期 ' + -daysLeft + ' 天', statusClass: 'is-alert' }
+  if (daysLeft === 0) return { status: '今天到期', statusClass: 'is-remind is-due-today' }
+  return { status: '还剩 ' + daysLeft + ' 天', statusClass: daysLeft <= 3 ? 'is-remind' : '' }
+}
+
+export function planTodoTitle(group: PlanTodoGroup) {
+  return group.projectCode + ' · ' + group.taskName + (group.items.length > 1 ? '（' + group.items.length + ' 项）' : '')
+}
+
+export function isPlanDeadlineReminder(item: Pick<UserNotification, 'category'> & { sourceKey?: string }) {
+  return item.category === 'project-plan' && /(^project-plan:|:overdue:)/i.test(item.sourceKey ?? '')
+}
 
 export function assignedTaskForNotification(n: UserNotification, tasks: MyApprovalTask[]) {
   if (n.resolvedAt || !n.projectId) return
@@ -30,8 +74,8 @@ export function isProjectTodo(notification: UserNotification) {
 }
 
 /** 工时催填由工时管理入口提醒；更正通知等普通业务消息仍保留。 */
-export function isTaskCenterNotification(notification: Pick<UserNotification, 'category'>) {
-  return notification.category !== 'work-hours'
+export function isTaskCenterNotification(notification: Pick<UserNotification, 'category'> & { sourceKey?: string }) {
+  return notification.category !== 'work-hours' && !isPlanDeadlineReminder(notification)
 }
 
 /** 发布审批通知与当前待办共用一行，退回等结果通知仍独立保留。 */

@@ -63,7 +63,7 @@ internal sealed partial class DrawingDimensioner
         var sheet = drawing.GetCurrentSheet() as ISheet;
         try
         {
-            if (!drawing.ActivateView(geometry.View.GetName2())) return false;
+            if (!DrawingSheetLayout.ActivateForPlacement(drawing,geometry.View)) return false;
             document.ClearSelection2(true);
             var manager = document.SketchManager;
             var restore = manager.AddToDB;

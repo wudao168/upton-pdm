@@ -7,6 +7,103 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class PdfTitleBlockSnapshotTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameRevisionCopies_KeepCoverageAndFrozenVersionPerDrawing(bool includeOriginal)
+    {
+        var f = new Fixture();
+        var original = f.Item;
+        var origin = f.Package with { State = ReleasePackageState.Published };
+        var first = f.State.Versions[f.DrawingVersionId] with
+        {
+            Status = DocumentVersionStatus.Released, ReleasePackageId = origin.Id, Revision = RevisionLabel.Released('B')
+        };
+        var second = first with
+        {
+            Id = Guid.NewGuid(), DocumentId = Guid.NewGuid(), Revision = RevisionLabel.Released('C'),
+            Sha256 = new string('C', 64), StorageRelativePath = "D2.SLDDRW"
+        };
+        f.State.Versions[first.Id] = first;
+        f.State.Versions[second.Id] = second;
+        var versions = new[] { first, second };
+        var bindings = versions.Select(v => new ReleaseVersionBinding(v.DocumentId, v.Id, v.Revision.Display,
+            v.Sha256, true, v.StorageRelativePath, false, DrawingModelDocumentId: original.SourceDocumentId)).ToArray();
+        origin = origin with { VersionBindings = bindings };
+        f.State.History = [origin];
+        var copies = Enumerable.Range(1, 3).Select(i => original with
+        {
+            Id = Guid.NewGuid(), Sequence = 5 - i, DrawingNumber = $"COPY-{i}", Quantity = i, Material = $"材料{i}",
+            CopiedFromBomItemId = original.Id, CopiedFromReleasePackageId = origin.Id
+        }).ToArray();
+        var items = new[] { original }.Concat(copies).ToArray();
+        var batch = origin with
+        {
+            Id = Guid.NewGuid(), Number = "RP-SHARED", Scope = ReleaseScope.NonStandardSupplement,
+            State = ReleasePackageState.Approval, PublishedAt = null, NonStandardBomSnapshot = items,
+            SelectedBomItemIds = items.Where(row => includeOriginal || row.Id != original.Id).Select(row => row.Id).ToArray()
+        };
+        var cache = new Dictionary<Guid, DocumentVersion>();
+        foreach (var row in copies)
+            Assert.Equal(origin, await MaterialCopyDelivery.EffectiveOriginAsync(f.Repository, batch, row, origin, default, cache));
+        Assert.Equal(2, cache.Count);
+        await Assert.ThrowsAsync<PdmConflictException>(() => MaterialCopyDelivery.EffectiveOriginAsync(f.Repository, batch with
+        {
+            VersionBindings = [bindings[0], bindings[1] with { Sha256 = first.Sha256 }]
+        }, copies[0], origin, default, cache));
+        var snapshot = await PdfTitleBlockSnapshotBuilder.BuildAsync(f.Repository, batch, f.Project,
+            f.Settings with { PdfTitleBlockFill = new() }, default);
+        batch = batch with { PdfTitleBlockSnapshot = snapshot };
+        snapshot = PdfTitleBlockSnapshotBuilder.FreezeQuantities(batch, []);
+        batch = batch with { PdfTitleBlockSnapshot = snapshot };
+        Assert.Equal(batch.SelectedBomItemIds.Count * 2, snapshot.Drawings.Count);
+        var sources = await ReleaseBoundSourceReader.ReadAsync(f.Repository, batch, true, default);
+        ReleasePreviewService.RequireMaterialCopySources(batch, sources);
+        foreach (var version in versions)
+        {
+            var keys = MaterialCopyDelivery.DeliveryIds(batch, version.DocumentId).ToArray();
+            Assert.Equal(batch.SelectedBomItemIds.Order(), keys.Select(key => snapshot.Drawings[key].SourceBomItemIds.Single()).Order());
+            foreach (var key in keys)
+            {
+                var frozen = snapshot.Drawings[key];
+                Assert.Equal(version.Id, frozen.SourceVersionId);
+                Assert.Equal(version.Sha256, frozen.SourceSha256);
+                Assert.Equal(version.Revision.Display, frozen.Values["revision"]);
+                var projected = MaterialCopyDelivery.ForDelivery(batch, key);
+                Assert.Equal(frozen.SourceBomItemIds.Single(), Assert.Single(projected.SelectedBomItemIds));
+            }
+        }
+        var bad = new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>(snapshot.Drawings)
+        {
+            [MaterialCopyDelivery.VariantId(second.DocumentId, copies[2].Id)] =
+                snapshot.Drawings[MaterialCopyDelivery.VariantId(first.DocumentId, copies[2].Id)]
+        };
+        Assert.Throws<PdmConflictException>(() => MaterialCopyDelivery.RequireCoverage(batch, snapshot with { Drawings = bad }, true));
+        if (!includeOriginal)
+        {
+            // 升版后最近一批只增补了若干副本。再增补时应从联合升版包取原件，不能以首份副本为原件。
+            var old = origin with { VersionBindings = bindings.Select(b => b with { VersionId = Guid.NewGuid() }).ToArray() };
+            var linked = batch with
+            {
+                Id = Guid.NewGuid(), SelectedBomItemIds = items.Select(i => i.Id).ToArray(),
+                State = ReleasePackageState.Published, PublishedAt = origin.PublishedAt!.Value.AddDays(1),
+                PdfTitleBlockSnapshot = null, PdfDeliveryArtifacts = versions.ToDictionary(v => v.DocumentId,
+                    v => new DocumentPreviewArtifact(DocumentPreviewFormat.Pdf, v.StorageRelativePath + ".pdf", 10, v.Sha256, v.Sha256))
+            };
+            linked = linked with { PdfTitleBlockSnapshot = await PdfTitleBlockSnapshotBuilder.BuildAsync(f.Repository, linked, f.Project,
+                f.Settings with { PdfTitleBlockFill = new() }, default) };
+            var newer = batch with
+            {
+                Id = Guid.NewGuid(), State = ReleasePackageState.Published, PublishedAt = origin.PublishedAt.Value.AddDays(2),
+                PdfDeliveryArtifacts = linked.PdfDeliveryArtifacts
+            };
+            f.State.History = [newer, linked, old];
+            Assert.Equal(linked.Id, (await MaterialCopyDelivery.EffectiveOriginAsync(f.Repository, batch, copies[2], old, default)).Id);
+            f.State.History = [newer, old];
+            await Assert.ThrowsAsync<PdmConflictException>(() => MaterialCopyDelivery.EffectiveOriginAsync(f.Repository, batch, copies[2], old, default));
+        }
+    }
+
     [Fact]
     public async Task CapturesAll19FieldsFromPlmArchiveBomAndActualReview()
     {
@@ -281,6 +378,7 @@ public sealed class PdfTitleBlockSnapshotTests
                 (string)args[0]! == "original" ? EngineerName : "其他人员", "", UserRole.Engineer, true)),
             nameof(IPdmRepository.FindReleasePackageAsync) => Task.FromResult(History.FirstOrDefault(p => p.Id == (Guid)args![0]!)),
             nameof(IPdmRepository.ListReleasePackagesAsync) => Task.FromResult(History),
+            nameof(IPdmRepository.ListProductionDrawingPackagesAsync) => Task.FromResult(History),
             _ => throw new InvalidOperationException("不应读取非冻结数据：" + method.Name)
         };
     }

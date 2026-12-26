@@ -49,6 +49,7 @@ public sealed partial class WorkHoursManagementTests
         var empty = await f.Repo.SaveOrganizationUnitAsync(new(null,f.Company,null,"WH-EMPTY","参与但暂无人员",OrganizationUnitKind.Department,true,2),default);
         await f.Repo.SetOrganizationMembershipsAsync("worker",[team.Id],team.Id,default);
         var settings = await Enable(f, f.Unit, empty.Id);
+        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("worker", true)]), "admin", default);
         await Fill(f, f.Clock.Day, 4);
         var report = await f.Service.ReadAsync(f.Clock.Day,f.Clock.Day,true,"admin",UserRole.Administrator,default);
         Assert.Contains(f.Unit,report.ParticipatingDepartmentIds); Assert.Contains(team.Id,report.ParticipatingDepartmentIds); Assert.Contains(empty.Id,report.ParticipatingDepartmentIds);
@@ -176,15 +177,19 @@ public sealed partial class WorkHoursManagementTests
         Assert.Equal(settings.RowVersion, (await f.Store.ReadCatalogAsync(f.Company, default)).RowVersion);
     }
     [Fact]
-    public async Task FirstGroupedSaveKeepsLegacyHistoryAndMigratesExistingDepartmentParticipation()
+    public async Task LegacyRosterNeedsDepartmentConfirmationAndPreservesHistoricalRequirements()
     {
         var f = await Setup(); var date = f.Clock.Day;
         var legacy = new WorkHoursCatalog(f.Company, 0, [new(Guid.NewGuid(), "worker", date, null, 4)], [], [], []);
         Assert.True(await f.Store.SaveCatalogAsync(legacy, default));
         f.Clock.Day = date.AddDays(2);
         var settings = await f.Service.ReadManagementAsync("admin", default);
-        Assert.True(settings.DepartmentGroups.Single(x => x.Id == f.Unit).Participating);
-        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("assistant", true)]), "admin", default);
+        Assert.False(settings.DepartmentGroups.Single(x => x.Id == f.Unit).Participating);
+        Assert.True(settings.DepartmentGroups.Single(x => x.Id == f.Unit).People.Single(x => x.Username == "worker").Required);
+        Assert.False((await f.Service.ReadAsync(date, f.Clock.Day, false, "worker", UserRole.Engineer, default)).CanSubmit);
+        await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [], [new("assistant", true)]), "admin", default));
+        settings = await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [new(f.Unit, true)], []), "admin", default);
+        Assert.True((await f.Service.ReadAsync(date, f.Clock.Day, false, "worker", UserRole.Engineer, default)).CanSubmit);
         var catalog = await f.Store.ReadCatalogAsync(f.Company, default); Assert.Equal(f.Clock.Day, catalog.DepartmentScopeFrom);
         Assert.Equal(4, catalog.Requirements.Single(x => x.Username == "worker").Hours);
         var old = Assert.Single((await f.Service.ReadAsync(date, date.AddDays(1), false, "worker", UserRole.Engineer, default)).Compliance);

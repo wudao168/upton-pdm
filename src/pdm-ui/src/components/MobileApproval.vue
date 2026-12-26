@@ -1,9 +1,13 @@
 <script setup lang="ts">
+import { releaseDecisionMessage } from '../releaseApprovalFeedback'
+import { sharedDrawingLabel } from '../materialCopy'
 import { incompleteOutsidePurchase } from '../outsidePurchase'
 import OutsidePurchaseDetails from './OutsidePurchaseDetails.vue'
 import BomApprovalImpact from './BomApprovalImpact.vue'
 import PersonName from './PersonName.vue'
 import ReleaseDrawingReviewPanel from './ReleaseDrawingReviewPanel.vue'
+import ReleaseReviewProgress from './ReleaseReviewProgress.vue'
+import ReleaseApprovalProgress from './ReleaseApprovalProgress.vue'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
 const displayUserName = usePersonDisplayName()
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
@@ -15,7 +19,7 @@ import { userErrorMessage } from '../userErrorMessage'
 import { canApproveReleaseNode, useProjectCenterAccess } from '../projectCenterAccess'
 const PdfDrawingViewer = defineAsyncComponent(() => import('./PdfDrawingViewer.vue'))
 const props = defineProps<{ task: MyApprovalTask; token: string; username: string; permissions: string[] }>()
-const emit = defineEmits<{ done: []; back: [] }>()
+const emit = defineEmits<{ done: [message?: string]; back: [] }>()
 const release = ref<ReleasePackageSummary>(), plan = ref<ProjectValidationPlan>(), loading = ref(true), pending = ref(false)
 const history = ref<ReleasePackageSummary[]>([])
 const error = ref(''), comment = ref(''), preview = ref(''), previewName = ref('')
@@ -28,10 +32,12 @@ const active = computed(() => projectWritable.value
   ? plan.value?.id === props.task.validationPlanId && plan.value?.approvalTasks.some(task => task.id === props.task.id && canSignNode(task, props.username) && task.decision == null)
   : release.value?.steps.some(step => step.id === props.task.id && step.status === 'current' && canSignNode(step, props.username))))
 const note = ref<string>()
+const progress = ref<InstanceType<typeof ReleaseReviewProgress>>()
 const nodes = computed(() => plan.value?.approvalTasks ?? release.value?.steps ?? [])
 const editNote = computed(() => nodes.value.find(node => node.id === props.task.id)?.participants?.policy?.editBusinessNote === true)
 const bindings = computed(() => release.value?.versionBindings ?? [])
 const items = computed(() => [...(release.value?.standardBomSnapshot ?? []), ...(release.value?.nonStandardBomSnapshot ?? []), ...(release.value?.electricalBomSnapshot ?? [])])
+const processLabel = computed(() => sharedDrawingLabel(items.value))
 function closePreview() { if (preview.value) URL.revokeObjectURL(preview.value); preview.value = '' }
 async function load() {
   loading.value = true; error.value = ''
@@ -47,12 +53,13 @@ async function load() {
 }
 async function decide(decision: 'Approved' | 'Rejected') {
   if (!active.value || pending.value || loading.value) return
+  if (decision === 'Approved' && props.task.kind !== 'validationPlan' && !progress.value?.complete) return
   if (decision === 'Rejected' && !comment.value.trim()) { error.value = '退回时请填写处理意见。'; return }
   pending.value = true; error.value = ''
   try {
     if (props.task.kind === 'validationPlan') await decideValidationPlanApproval(props.task.id, decision, comment.value.trim(), props.token, scope, editNote.value ? note.value : undefined)
     else await decideApproval(props.task.id, decision, comment.value.trim(), props.token, editNote.value ? note.value : undefined)
-    comment.value = ''; emit('done')
+    comment.value = ''; emit('done', releaseDecisionMessage(props.task, decision))
   } catch (cause) { error.value = userErrorMessage(cause instanceof Error ? cause.message : '审批结果未确认，请刷新待办核对后重试。') }
   finally { pending.value = false }
 }
@@ -78,14 +85,15 @@ onMounted(load)
 onBeforeUnmount(closePreview)
 </script>
 <template>
-  <section class="mobile-approval" aria-label="审批详情" :aria-busy="loading || pending">
+  <section class="mobile-approval" data-review-scope aria-label="审批详情" :aria-busy="loading || pending">
     <button :disabled="pending" @click="emit('back')">返回待办</button>
     <h2>{{ task.projectCode }} · {{ task.projectName }}</h2>
     <p>{{ task.releasePackageNumber || `${task.qualityAcceptance ? '验收' : '验证'}计划 第${task.validationPlanRevision}版` }} · {{ task.stepName || task.stage }}</p>
     <p v-if="loading" role="status">正在读取审批资料…</p>
     <p v-if="error" role="alert" class="mobile-error">{{ error }} <button :disabled="pending" @click="load">刷新</button></p>
     <template v-if="release">
-      <h3>审批流程</h3><ol><li v-for="step in release.steps" :key="step.id">{{ step.stage }} · <PersonName :name="displayUserName(step.assignee)" /> · {{ step.detail }}<p v-if="step.comment">处理意见：{{ step.comment }}</p></li></ol>
+      <ReleaseApprovalProgress v-if="!release.drawingReview" :steps="release.steps" :state="release.state" :username="username" />
+      <details><summary>审批流程与记录</summary><ol><li v-for="step in release.steps" :key="step.id">{{ step.stage }} · <PersonName :name="displayUserName(step.decisionBy || step.assignee)" /> · {{ step.detail }}<p v-if="step.comment">处理意见：{{ step.comment }}</p></li></ol></details>
       <OutsidePurchaseDetails v-if="release.scope === 'PlannedOutsidePurchase'" :release="release" />
       <p v-else-if="release.changeReason">变更原因：{{ release.changeReason }}</p>
       <ReleaseDrawingReviewPanel v-if="release.drawingReview" :release="release" :history="history" :token="token" :username="username" :editable="!!active" @updated="release = $event" />
@@ -93,7 +101,7 @@ onBeforeUnmount(closePreview)
       <article v-for="binding in bindings" :key="binding.documentId" class="mobile-record"><strong>{{ binding.fileName || binding.documentId }}</strong><p>版本 {{ binding.revision }}</p><button v-if="/\.slddrw$|\.pdf$/i.test(binding.fileName || '')" :disabled="pending" @click="showDrawing(binding)">查看此版本图纸</button></article>
       <template v-if="release.scope !== 'PlannedOutsidePurchase'">
       <BomApprovalImpact :release="release" :history="history" :items="items" />
-      <h3>BOM审批内容（{{ items.length }}项）</h3><article v-for="(item, index) in items" :key="`${item.id}-${index}`" class="mobile-record"><strong>{{ item.drawingNumber }} · {{ item.name }}</strong><p>数量 {{ item.quantity }}</p></article>
+      <h3>BOM审批内容（{{ items.length }}项）</h3><article v-for="(item, index) in items" :key="`${item.id}-${index}`" class="mobile-record" :data-review-item="item.id"><strong>{{ item.drawingNumber || (processLabel(item) ? '待分配料号' : '—') }} · {{ item.name }}</strong><p v-if="processLabel(item)">{{ processLabel(item) }}</p><p>数量 {{ item.quantity }}</p></article>
       </template>
     </template>
     <template v-if="plan">
@@ -103,13 +111,14 @@ onBeforeUnmount(closePreview)
       <ol><li v-for="step in plan.approvalTasks" :key="step.id">{{ step.stepName }} · <PersonName :name="displayUserName(step.assignee)" /><p v-if="step.decisionComment">{{ step.decisionComment }}</p></li></ol>
     </template>
     <ApprovalNoteEditor v-if="!release?.drawingReview" v-model="note" :identity="task.id" :label="plan ? '计划备注' : '发布备注'" :nodes="nodes.map(node => node.participants)" :editable="!!active && editNote" />
+    <ReleaseReviewProgress v-if="active && release && !release.drawingReview" ref="progress" :task-id="task.id" :token="token" />
     <form v-if="active && !release?.drawingReview" class="mobile-approval-actions" @submit.prevent="decide('Approved')">
       <label>处理意见<textarea v-model="comment" aria-label="审批处理意见" rows="3" maxlength="500" :disabled="pending" /></label>
-      <button type="submit" class="pdm-primary-action" :disabled="pending">{{ pending ? '正在处理…' : '通过审批' }}</button>
+      <button type="submit" class="pdm-primary-action" :disabled="pending || (!!release && !progress?.complete)">{{ pending ? '正在处理…' : '通过审批' }}</button>
       <button type="button" :disabled="pending" @click="decide('Rejected')">退回修改</button>
       <button v-if="comment" type="button" :disabled="pending" @click="comment = ''">清空意见</button>
     </form>
-    <p v-else-if="!loading && !error">当前事项已处理、尚未轮到当前账号，或当前账号没有审批权限，请返回待办刷新。</p>
+    <p v-else-if="!loading && !error && !release?.drawingReview">当前事项已处理、尚未轮到当前账号，或当前账号没有审批权限，请返回待办刷新。</p>
     <el-dialog :model-value="!!preview" :title="previewName" width="100%" fullscreen destroy-on-close @close="closePreview"><PdfDrawingViewer v-if="preview" :url="preview" :fill-height="true" /></el-dialog>
   </section>
 </template>

@@ -15,12 +15,12 @@ import WorkHoursCompliance from './WorkHoursCompliance.vue'
 import WorkHoursDailyChart from './WorkHoursDailyChart.vue'
 import WorkHoursPicker from './WorkHoursPicker.vue'
 import '../styles/work-hours-calendar-cards.css'
-import { moveWorkHoursDay, readWorkHours, readWorkHoursHistory, saveWorkHours } from '../api'
+import { moveWorkHoursDay, PdmApiError, readWorkHours, readWorkHoursHistory, saveWorkHours } from '../api'
 import { chinaToday, monthDays, shiftMonth } from '../projectCalendar'
 import { addDays } from '../projectWorkbench'
 import { loadGlobalStatusContent } from '../globalStatusContent'
 import { downloadProcurementWorkbook } from '../procurementWorkbook'
-import { appendWorkHoursDay, dateRange, departmentPeople, hoursOn, maxWorkHourProjectsPerDay, maxWorkHoursPerDay, reportRows, validateHours, weekDates, workHourStep, workingDay, workHoursDepartmentTree, workHoursProjectTree } from '../workHours'
+import { appendWorkHoursDay, dateRange, defaultWorkHourEntryHours, departmentPeople, hoursOn, maxWorkHourProjectsPerDay, maxWorkHoursPerDay, reportRows, validateHours, weekDates, workHourStep, workingDay, workHoursDepartmentTree, workHoursProjectTree } from '../workHours'
 import type { HolidayMap, WorkHourEntry, WorkHourInput, WorkHourRevision, WorkHoursProject, WorkHoursProjectNode, WorkHoursReportRow, WorkHoursView } from '../workHours'
 
 const props = defineProps<{ token: string; companyId: string; active: boolean; mobile?: boolean; initialProjectId?: string; settingsRevision?: number; canViewReport?: boolean }>()
@@ -33,6 +33,11 @@ const mode = props.mobile ? ref('calendar') : rememberedTab('work-hours.mode', '
 const own = ref<WorkHoursView>(), report = ref<WorkHoursView>()
 const selected = ref(chinaToday()), month = ref(selected.value.slice(0, 7) + '-01')
 const loading = ref(false), reporting = ref(false), saving = ref(false), error = ref('')
+const canSubmit = computed(() => own.value?.canSubmit === true)
+const editDisabled = computed(() => !canSubmit.value || saving.value || loading.value)
+const submissionBlock = computed(() => own.value && !canSubmit.value
+  ? own.value.submissionBlockReason || '暂未确认工时填报资格，请刷新后重试。'
+  : '')
 const holidays = ref<HolidayMap>(new Map()), calendarReady = ref(false), calendarError = ref('')
 const today = computed(() => own.value?.today ?? chinaToday())
 const entries = computed(() => own.value?.sheets.flatMap(x => x.entries) ?? [])
@@ -48,7 +53,7 @@ const daily = computed(() => entries.value.filter(x => x.date === selected.value
 const defaultLocation = '厂内'
 const locations = [defaultLocation, '厂外'] as const
 const locationGroup = `work-hours-location-${useId()}`
-const editing = ref(''), form = reactive({ projectId: '', location: defaultLocation, hours: 4 as number | '' }), formBaseline = ref('')
+const editing = ref(''), form = reactive({ projectId: '', location: defaultLocation, hours: defaultWorkHourEntryHours as number | '' }), formBaseline = ref('')
 const mobileExtraRows = ref<{ key: number; projectId: string; hours: number }[]>([])
 const mobileRows = computed(() => [form, ...mobileExtraRows.value])
 const mobileQuickHours = [2, 4, 6, 8, 10]
@@ -58,7 +63,7 @@ let rowSequence = 0, ownGeneration = 0, reportGeneration = 0, loadedSettingsRevi
 type WeekRow = { key: number; projectId: string; location: string; values: Record<string, number | string> }
 const rows = ref<WeekRow[]>([]), weekBaseline = ref('')
 const weekDirty = computed(() => JSON.stringify(rows.value) !== weekBaseline.value)
-const dirty = computed(() => formDirty.value || weekDirty.value)
+const dirty = computed(() => canSubmit.value && (formDirty.value || weekDirty.value))
 const allProjects = computed(() => {
   const result = new Map<string, WorkHoursProject>((own.value?.projects ?? []).map(x => [x.id, x]))
   for (const entry of entries.value) if (!result.has(entry.projectId)) result.set(entry.projectId, { id: entry.projectId, code: entry.projectCode, name: entry.projectName,
@@ -80,18 +85,19 @@ function syncMobileEntries() { if (props.mobile) mobileRows.value.forEach(syncMo
 watch(() => form.projectId, () => syncMobileEntry(form))
 watch(() => form.location, syncMobileEntries)
 function addMobileProject() {
-  if (mobileRows.value.length < maxWorkHourProjectsPerDay) mobileExtraRows.value.push({ key: ++rowSequence, projectId: '', hours: 4 })
+  if (!editDisabled.value && mobileRows.value.length < maxWorkHourProjectsPerDay)
+    mobileExtraRows.value.push({ key: ++rowSequence, projectId: '', hours: defaultWorkHourEntryHours })
 }
 let prefilledProjectId = ''
 function prefillProject() {
   const id = props.initialProjectId
-  if (!props.mobile || !id || id === prefilledProjectId || !own.value || dirty.value || !fillableProjects.value.has(id)) return
+  if (!props.mobile || !id || id === prefilledProjectId || !canSubmit.value || dirty.value || !fillableProjects.value.has(id)) return
   form.projectId = id; prefilledProjectId = id
 }
 watch(() => props.initialProjectId, prefillProject)
 defineExpose({
   canLeave: () => props.mobile || (!dirty.value && !saving.value),
-  prefill: (projectId: string) => { if (!dirty.value && fillableProjects.value.has(projectId)) form.projectId = projectId },
+  prefill: (projectId: string) => { if (canSubmit.value && !dirty.value && fillableProjects.value.has(projectId)) form.projectId = projectId },
 })
 const number = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 1 })
 const total = (items: WorkHourInput[]) => items.reduce((n, x) => n + x.hours, 0)
@@ -100,11 +106,11 @@ function visibleDayStatus(day: string) {
   if (check?.status === '已豁免') return '已豁免'
   if (check?.status === '未填写') return '未填'
   if (check?.status === '填写不完整') return '待核对'
-  return day === today.value && !hoursOn(entries.value, day) ? '待填写' : ''
+  return canSubmit.value && day === today.value && !hoursOn(entries.value, day) ? '待填写' : ''
 }
 function resetForm(entry?: WorkHourEntry) {
   editing.value = entry?.id ?? ''
-  Object.assign(form, { projectId: entry?.projectId ?? '', location: entry?.location ?? defaultLocation, hours: entry?.hours ?? 4 })
+  Object.assign(form, { projectId: entry?.projectId ?? '', location: entry?.location ?? defaultLocation, hours: entry?.hours ?? defaultWorkHourEntryHours })
   if (props.mobile) mobileExtraRows.value = []
   formBaseline.value = JSON.stringify(form)
 }
@@ -166,20 +172,40 @@ async function changeTab(value: typeof tab.value) {
   tab.value = value
   if (value === 'report') await loadReport()
 }
+async function handleWriteFailure(cause: unknown, fallback: string, context: string) {
+  if (context !== operationContext()) return
+  ElMessage.error(failure(cause, fallback))
+  if (!(cause instanceof PdmApiError) || ![403, 409].includes(cause.status)) return
+  const date = selected.value
+  try {
+    const current = await readWorkHours(date, date, false, props.token, true)
+    if (context === operationContext() && own.value) {
+      own.value.canSubmit = current.canSubmit
+      own.value.submissionBlockReason = current.submissionBlockReason
+    }
+  } catch {
+    if (cause.status === 403 && context === operationContext() && own.value) {
+      own.value.canSubmit = false
+      own.value.submissionBlockReason = failure(cause, fallback)
+    }
+  }
+}
 async function persist(from: string, to: string, values: WorkHourInput[]) {
+  if (editDisabled.value || !own.value) return false
   const message = validateHours(values)
   if (message) { ElMessage.warning(message); return false }
-  if (saving.value || !own.value) return false
+  const context = operationContext()
   saving.value = true
   try {
     await saveWorkHours({ from, to, entries: values, versions: own.value.sheets.filter(x => x.month >= from.slice(0, 7) && x.month <= to.slice(0, 7)).map(x => ({ month: x.month, rowVersion: x.rowVersion })) }, props.token)
+    if (context !== operationContext()) return false
     if (!props.mobile) resetForm()
     weekBaseline.value = JSON.stringify(rows.value)
     await loadOwn()
     if (props.mobile) formBaseline.value = JSON.stringify(form)
     ElMessage.success(props.mobile ? '工时已保存。' : '工时已保存并计入汇总。')
     return true
-  } catch (cause) { ElMessage.error(failure(cause, '工时保存失败，填写内容已保留，请稍后重试。')); return false }
+  } catch (cause) { await handleWriteFailure(cause, '工时保存失败，填写内容已保留，请稍后重试。', context); return false }
   finally { saving.value = false }
 }
 async function saveDay() {
@@ -240,14 +266,14 @@ function daySnapshot(date: string, mode: DaySnapshot['mode']): DaySnapshot {
     entries: values.map(entry => ({ date, projectId: entry.projectId, location: entry.location, hours: entry.hours })),
     projects: allProjects.value.filter(project => values.some(entry => entry.projectId === project.id)).map(project => ({ ...project })) }
 }
-function canCopyDate(date: string) { return !!own.value && !saving.value && !loading.value && !dirty.value && date <= today.value && hoursOn(entries.value, date) > 0 }
+function canCopyDate(date: string) { return !editDisabled.value && !dirty.value && date <= today.value && hoursOn(entries.value, date) > 0 }
 function copyCalendarDay(date: string, mode: DaySnapshot['mode']) {
   if (!mayLeave() || !canCopyDate(date)) return
   dayClipboard.value = daySnapshot(date, mode)
   ElMessage.success(mode === 'cut' ? '已标记剪切，请选择目标日期粘贴；确认前源记录仍保留。' : '已复制当日工时，请选择其他日期后粘贴。')
 }
 async function prepareDayPaste(source: DaySnapshot, date: string, saveImmediately = false) {
-  if (!mayLeave() || loading.value || !own.value || source.context !== operationContext()) return
+  if (editDisabled.value || !mayLeave() || !own.value || source.context !== operationContext()) return
   if (date > today.value) return ElMessage.warning('实际工时不能填写未来日期。')
   if (date === source.date) return ElMessage.warning('请选择其他日期粘贴工时。')
   if (selected.value !== date) await selectDay(date)
@@ -294,7 +320,7 @@ function calendarDateAt(event: PointerEvent) {
   const button = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLButtonElement>('button[data-work-hours-date]')
   return button && (event.currentTarget as HTMLElement).contains(button) ? button.dataset.workHoursDate ?? '' : ''
 }
-function canDropDate(date: string) { return !!dragSource.value && dragSource.value.context === operationContext() && !saving.value && !loading.value && !dirty.value && !copyOpen.value && date <= today.value && date !== dragSource.value.date }
+function canDropDate(date: string) { return !!dragSource.value && dragSource.value.context === operationContext() && !editDisabled.value && !dirty.value && !copyOpen.value && date <= today.value && date !== dragSource.value.date }
 function moveCalendarPointer(event: PointerEvent) {
   const pointer = calendarPointer
   if (!pointer || pointer.id !== event.pointerId) return
@@ -329,7 +355,8 @@ function selectCalendarDay(event: MouseEvent, date: string) {
   void selectDay(date)
 }
 async function showCalendarMenu(event: MouseEvent, date: string) {
-  event.preventDefault(); if (!mayLeave() || loading.value || !own.value || copyOpen.value) return
+  if (editDisabled.value) return
+  event.preventDefault(); if (!mayLeave() || copyOpen.value) return
   const context = operationContext(), bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   await selectDay(date)
   if (context !== operationContext() || selected.value !== date || error.value) return
@@ -354,7 +381,7 @@ function calendarAction(action: 'copy' | 'cut' | 'paste' | 'delete') {
   else if (action === 'delete') void removeCalendarDay(date)
 }
 async function copyPreviousDay() {
-  if (copyingPrevious.value || loading.value || !own.value || !mayLeave()) return
+  if (copyingPrevious.value || editDisabled.value || !mayLeave()) return
   const context = operationContext(), date = selected.value
   if (date > today.value) return ElMessage.warning('实际工时不能填写未来日期。')
   let previous = addDays(date, -1)
@@ -372,7 +399,7 @@ async function copyPreviousDay() {
   } finally { copyingPrevious.value = false }
 }
 async function saveCopied() {
-  if (!copyOpen.value || saving.value || !copyEntries.value.length || copyTarget.value !== selected.value) return
+  if (!copyOpen.value || editDisabled.value || !copyEntries.value.length || copyTarget.value !== selected.value) return
   const invalid = copyEntries.value.map(entry => validateHours([entry])).find(Boolean) || validateHours(copiedDayEntries.value)
   if (invalid) return ElMessage.warning(invalid)
   if (copyMode.value === 'copy') { if (await persist(selected.value, selected.value, copiedDayEntries.value)) copyOpen.value = false; return }
@@ -386,15 +413,16 @@ async function saveCopied() {
     if (context !== operationContext()) return
     copyOpen.value = false; dayClipboard.value = undefined; transferSource.value = undefined
     await loadOwn(); ElMessage.success('工时已移动到目标日期，源日期记录已移除并保留修改历史。')
-  } catch (cause) { if (context === operationContext()) ElMessage.error(failure(cause, '剪切工时未完成，请刷新核对后重试。')) }
+  } catch (cause) { await handleWriteFailure(cause, '剪切工时未完成，请刷新核对后重试。', context) }
   finally { saving.value = false }
 }
 function copyWeekProjects() {
+  if (editDisabled.value) return
   if (weekDirty.value) return ElMessage.warning('请先保存或取消本周修改。')
   const context = `${props.companyId}|${props.token}|${selected.value}`
   const sourceWeek = weekDates(addDays(selected.value, -7))
   void readWorkHours(sourceWeek[0]!, sourceWeek.at(-1)!, false, props.token).then(source => {
-    if (context !== `${props.companyId}|${props.token}|${selected.value}` || weekDirty.value) return
+    if (context !== `${props.companyId}|${props.token}|${selected.value}` || weekDirty.value || editDisabled.value) return
     const all = source.sheets.flatMap(x => x.entries).filter(x => sourceWeek.includes(x.date))
     const added = new Set(rows.value.filter(x => x.projectId).map(x => `${x.projectId}/${x.location}`))
     for (const entry of all) {
@@ -523,6 +551,10 @@ onMounted(() => { document.addEventListener('pointerdown', dismissCalendarMenu);
 onBeforeUnmount(() => { document.removeEventListener('pointerdown', dismissCalendarMenu); window.removeEventListener('scroll', dismissCalendarMenu, true); window.removeEventListener('resize', dismissCalendarMenu) })
 watch(() => [props.token, props.companyId], () => { ownGeneration++; reportGeneration++; copyOpen.value = false; dayClipboard.value = undefined; transferSource.value = undefined; calendarMenu.value = undefined; clearDrag(); detailOpen.value = false; historyOpen.value = false; history.value = []; detailRows.value = []; copyEntries.value = []; own.value = undefined; report.value = undefined; reportInitialized = false; rows.value = []; weekBaseline.value = '[]'; resetForm(); selected.value = chinaToday(); month.value = selected.value.slice(0, 7) + '-01'; Object.assign(filter, { from: month.value, to: selected.value === month.value ? selected.value : addDays(selected.value,-1), username: '', department: '', projectId: '', location: '' }); if (props.active) void loadOwn() }, { immediate: true })
 watch(() => props.active, active => { if (!active) { calendarMenu.value = undefined; clearDrag(); copyOpen.value = false }; if (active && (!own.value || loadedSettingsRevision !== props.settingsRevision) && !loading.value) void loadOwn() })
+watch(canSubmit, allowed => {
+  if (allowed) return
+  calendarMenu.value = undefined; dayClipboard.value = undefined; transferSource.value = undefined; copyOpen.value = false; clearDrag()
+})
 watch(() => props.settingsRevision, () => { reportGeneration++; report.value = undefined; if (props.active && !dirty.value && !saving.value) void loadOwn() })
 if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value = new Map(data.holidayCalendars.flatMap(c => c.days.map(day => [day.date, day] as const))); calendarReady.value = true })
   .catch(() => { calendarError.value = '节假日标记暂时读取失败，仍可填写工时及查看服务端完整性检查，请刷新后重试。' })
@@ -533,6 +565,7 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
     <section v-if="mobile" class="wh-mobile-entry" aria-label="填报工时">
       <p v-if="error" class="wh-error" role="alert">{{ error }} <button :disabled="loading || saving" @click="loadOwn">重试</button></p>
       <p v-if="loading" role="status">正在读取工时…</p>
+      <p v-if="submissionBlock" class="wh-note" role="status">{{ submissionBlock }}</p>
       <form novalidate @submit.prevent="saveDay">
         <fieldset class="wh-mobile-fields" :disabled="saving || loading || !own">
           <label>日期<span class="wh-mobile-date-control">
@@ -540,35 +573,40 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
             <input type="date" :value="selected" :max="today" required aria-label="填报日期" @change="selectMobileDay">
           </span></label>
           <div class="wh-location-control"><span>所在地</span><div class="wh-location-options" role="radiogroup" aria-label="所在地">
-            <label v-for="location in locations" :key="location"><input v-model="form.location" type="radio" :name="locationGroup" :value="location">{{ location }}</label>
+            <label v-for="location in locations" :key="location"><input v-model="form.location" type="radio" :name="locationGroup" :value="location" :disabled="editDisabled">{{ location }}</label>
           </div></div>
           <template v-for="(row, index) in mobileRows" :key="index === 0 ? 0 : mobileExtraRows[index - 1]!.key">
             <div v-if="index > 0" class="wh-mobile-row-heading wh-mobile-wide">
               <strong>项目 {{ index + 1 }}</strong>
-              <button type="button" :aria-label="`移除项目 ${index + 1}`" @click="mobileExtraRows.splice(index - 1, 1)">移除</button>
+              <button type="button" :disabled="editDisabled" :aria-label="`移除项目 ${index + 1}`" @click="mobileExtraRows.splice(index - 1, 1)">移除</button>
             </div>
             <label class="wh-mobile-wide">项目号
-              <el-tree-select v-model="row.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable :props="{ disabled: (node: WorkHoursProjectNode) => mobileRows.some(other => other !== row && other.projectId === node.value) }" placeholder="选择项目号" :aria-label="index ? `填报项目 ${index + 1}` : '填报项目'" :disabled="saving || loading || !own || selected > today" @change="syncMobileEntry(row)" />
+              <el-tree-select v-model="row.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable :props="{ disabled: (node: WorkHoursProjectNode) => mobileRows.some(other => other !== row && other.projectId === node.value) }" placeholder="选择项目号" :aria-label="index ? `填报项目 ${index + 1}` : '填报项目'" :disabled="editDisabled || selected > today" @change="syncMobileEntry(row)" />
             </label>
             <label class="wh-mobile-wide">项目名称<input :value="allProjects.find(project => project.id === row.projectId)?.name || ''" readonly :aria-label="index ? `项目 ${index + 1} 名称` : '自动带出项目名称'"></label>
-            <label class="wh-mobile-wide">工时数<input v-model.number="row.hours" type="number" min="0.5" max="24" step="0.5" required :aria-label="index ? `项目 ${index + 1} 工时数` : '工时数'"></label>
+            <label class="wh-mobile-wide">工时数<input v-model.number="row.hours" type="number" min="0.5" max="24" step="0.5" required :aria-label="index ? `项目 ${index + 1} 工时数` : '工时数'" :disabled="editDisabled"></label>
             <div class="wh-mobile-quick-hours wh-mobile-wide" role="group" :aria-label="`项目 ${index + 1} 快速选择工时`">
-              <button v-for="hours in mobileQuickHours" :key="hours" type="button" :aria-pressed="row.hours === hours" @click="row.hours = hours">{{ hours }}小时</button>
+              <button v-for="hours in mobileQuickHours" :key="hours" type="button" :aria-pressed="row.hours === hours" :disabled="editDisabled" @click="row.hours = hours">{{ hours }}小时</button>
             </div>
           </template>
           <div class="wh-mobile-row-heading wh-mobile-wide">
             <small>每天最多 3 个项目</small>
-            <button type="button" :disabled="mobileRows.length >= maxWorkHourProjectsPerDay || mobileRows.some(row => !row.projectId)" @click="addMobileProject">添加项目</button>
+            <button type="button" :disabled="editDisabled || mobileRows.length >= maxWorkHourProjectsPerDay || mobileRows.some(row => !row.projectId)" @click="addMobileProject">添加项目</button>
           </div>
-          <button type="submit" class="pdm-primary-action wh-mobile-wide" :disabled="mobileRows.some(row => !row.projectId) || selected > today">{{ saving ? '正在保存…' : '保存' }}</button>
+          <button type="submit" class="pdm-primary-action wh-mobile-wide" :disabled="editDisabled || mobileRows.some(row => !row.projectId) || selected > today">{{ saving ? '正在保存…' : '保存' }}</button>
         </fieldset>
       </form>
+      <div v-if="submissionBlock" aria-label="当日记录">
+        <p v-if="!daily.length" class="wh-note">当日暂无记录</p>
+        <p v-for="entry in daily" :key="entry.id" class="wh-note">{{ entry.projectCode }} · {{ entry.projectName }} · {{ entry.location }} · {{ number(entry.hours) }} 小时</p>
+      </div>
     </section>
     <template v-else>
     <div class="wh-tabs pdm-tabs" role="group" aria-label="工时页签"><button :aria-pressed="tab === 'entry'" :class="{ active: tab === 'entry' }" @click="changeTab('entry')">填报工时</button><button v-if="canViewReport" :aria-pressed="tab === 'report'" :class="{ active: tab === 'report' }" @click="changeTab('report')">汇总工时</button></div>
     <p v-if="error" class="wh-error" role="alert">{{ error }} <button @click="tab === 'entry' ? loadOwn() : loadReport()">重试</button></p>
     <p v-if="calendarError" class="wh-warning" role="status">{{ calendarError }}</p>
     <template v-if="tab === 'entry'">
+      <p v-if="submissionBlock" class="wh-note" role="status">{{ submissionBlock }}</p>
       <div class="wh-summary"><span>本月累计 <b>{{ number(monthHours) }}</b> 小时</span><span>已填 <b>{{ new Set(monthEntries.map(x => x.date)).size }}</b> 天</span><button :disabled="!missed.length" @click="selectDay(missed[0]!)">未填工作日 <b>{{ missed.length }}</b> 天</button><button :disabled="!incomplete.length" @click="selectDay(incomplete[0]!)">填写不足 <b>{{ incomplete.length }}</b> 天</button><span>按系统设置中的应填名单检查</span><button @click="showHistory">修改记录</button>
         <div class="wh-summary-controls">
           <div class="wh-controls"><button aria-label="上一期" @click="move(-1)"><ChevronLeft :size="15" /></button><strong>{{ mode === 'calendar' ? month.slice(0, 7) : `${week[0]} 至 ${week[6]}` }}</strong><button aria-label="下一期" @click="move(1)"><ChevronRight :size="15" /></button><button @click="selectDay(today)">回到今天</button><button :disabled="loading || saving || dirty" @click="loadOwn"><RefreshCw :size="14" />刷新</button></div>
@@ -578,11 +616,11 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
       <div v-if="mode === 'calendar'" class="wh-calendar-layout">
         <aside class="pdm-panel wh-day-editor"><header><strong>{{ selected }} · 当日工时</strong><span>合计 {{ number(total(daily)) }} 小时</span></header>
           <div v-if="dayClipboard" class="wh-controls"><span class="wh-note">{{ dayClipboard.mode === 'cut' ? '待剪切' : '已复制' }} {{ dayClipboard.date }}</span></div>
-          <form @submit.prevent="saveDay"><label>日期<input type="date" :value="selected" :max="today" :disabled="saving || loading" aria-label="填报日期" @change="selectDay(($event.target as HTMLInputElement).value)"></label><fieldset :disabled="saving || loading || !own || selected > today"><div class="wh-location-control"><span>所在地</span><div class="wh-location-options" role="radiogroup" aria-label="所在地" aria-required="true">
+          <form @submit.prevent="saveDay"><label>日期<input type="date" :value="selected" :max="today" :disabled="saving || loading" aria-label="填报日期" @change="selectDay(($event.target as HTMLInputElement).value)"></label><fieldset :disabled="editDisabled || selected > today"><div class="wh-location-control"><span>所在地</span><div class="wh-location-options" role="radiogroup" aria-label="所在地" aria-required="true">
                 <label v-for="location in locations" :key="location"><input v-model="form.location" type="radio" :name="locationGroup" :value="location" required>{{ location }}</label>
               </div></div>
               <label>项目号
-                <el-tree-select v-model="form.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable placeholder="项目号／名称" aria-label="填报项目" :disabled="saving || loading || selected > today">
+                <el-tree-select v-model="form.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable placeholder="项目号／名称" aria-label="填报项目" :disabled="editDisabled || selected > today">
                   <template #label="{ label }">
                     <template v-if="selectedProject"><strong>{{ selectedProject.code }}</strong> · {{ selectedProject.name }}</template>
                     <template v-else>{{ label }}</template>
@@ -591,27 +629,27 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
               </label>
               <label>项目名称<input :value="projectName" readonly aria-label="自动带出项目名称" class="wh-project-name"></label><label>工时数<input v-model.number="form.hours" type="number" :min="workHourStep" :max="maxWorkHoursPerDay" :step="workHourStep" required aria-label="工时数"></label><WorkHoursPicker v-model="form.hours" /><div class="wh-controls"><button type="submit" class="pdm-primary-action">{{ editing ? '保存修改' : '保存并继续' }}</button><button type="button" class="pdm-primary-action wh-copy-previous-day" data-pdm-primary title="复制上一工作日的工时" :disabled="dirty || !calendarReady || copyingPrevious || loading" :aria-busy="copyingPrevious" @click="copyPreviousDay">复制前一天</button><button type="button" :disabled="!formDirty" @click="cancelDayEdit">取消修改</button></div></fieldset></form>
           <p v-if="selected > today" class="wh-note">未来日期仅供查看，实际工时请在当天或之后填写。</p>
-          <div v-if="recent.length" class="wh-recent"><span>最近项目</span><button v-for="p in recent" :key="p.id" :disabled="saving || selected > today" :title="`${p.code} · ${p.name}`" @click="form.projectId = p.id"><span>{{ p.code }} · {{ p.name }}</span></button></div>
-          <h3>当日记录</h3><p v-if="!daily.length" class="wh-empty">暂无记录，填写后保存即可计入汇总。</p><div v-for="entry in daily" :key="entry.id" class="wh-entry">
+          <div v-if="recent.length" class="wh-recent"><span>最近项目</span><button v-for="p in recent" :key="p.id" :disabled="editDisabled || selected > today" :title="`${p.code} · ${p.name}`" @click="form.projectId = p.id"><span>{{ p.code }} · {{ p.name }}</span></button></div>
+          <h3>当日记录</h3><p v-if="!daily.length" class="wh-empty">{{ canSubmit ? '暂无记录，填写后保存即可计入汇总。' : '当日暂无记录。' }}</p><div v-for="entry in daily" :key="entry.id" class="wh-entry">
             <button type="button" class="pdm-project-code-link wh-entry-project" :aria-pressed="editing === entry.id"
-              :disabled="saving || loading || dirty || selected > today" @click="resetForm(entry)">
+              :disabled="editDisabled || dirty || selected > today" @click="resetForm(entry)">
               <b>{{ entry.projectCode }}</b> · {{ entry.projectName }}
               <small>{{ entry.location }} · {{ number(entry.hours) }} 小时</small>
             </button>
-            <button type="button" :disabled="saving || dirty" @click="removeDay(entry)">删除</button>
+            <button type="button" :disabled="editDisabled || dirty" @click="removeDay(entry)">删除</button>
           </div>
         </aside>
         <div class="pdm-panel wh-calendar">
           <div class="wh-weekdays"><span v-for="(day,index) in ['周一','周二','周三','周四','周五','周六','周日']" :key="day" :class="{ 'wh-rest': index === 6 }">{{ day }}</span></div>
-          <div class="wh-day-grid" @pointermove="moveCalendarPointer" @pointerup="finishCalendarPointer" @pointercancel="cancelCalendarPointer" @lostpointercapture="cancelCalendarPointer"><button v-for="day in days" :key="day" class="wh-day" :class="{ outside: day.slice(0,7) !== month.slice(0,7), selected: day === selected, today: day === today, missed: visibleDayStatus(day) === '未填', rest: !workingDay(day, holidays), 'is-drag-source': dragSource?.date === day, 'is-drop-target': dropTarget === day && canDropDate(day), 'is-landing': landingDay === day, 'is-cut': dayClipboard?.mode === 'cut' && dayClipboard.date === day }" :aria-label="`${day} ${number(hoursOn(entries,day))}小时`" :aria-description="filledDates.has(day) ? '已填写工时' : day > today ? '日期未到' : '尚未填写工时'" :aria-pressed="day === selected" @click="selectCalendarDay($event, day)" :data-work-hours-date="day" :data-copyable="canCopyDate(day) && !copyOpen ? '' : undefined" @pointerdown="beginCalendarPointer($event, day)" @contextmenu="showCalendarMenu($event, day)"><span class="wh-day-heading"><span class="wh-date"><span class="wh-date-number">{{ Number(day.slice(8)) }}</span> <small v-if="day === today">今天</small><small v-else-if="holidays.get(day)">{{ holidays.get(day)?.isOffDay ? holidays.get(day)?.name : '补班' }}</small></span><b v-if="hoursOn(entries,day)">{{ number(hoursOn(entries,day)) }} 小时</b></span><span v-if="day <= today || filledDates.has(day)" class="wh-day-indicator" :class="{ 'is-filled': filledDates.has(day) }" aria-hidden="true"><span class="wh-day-indicator__flip"><span class="wh-day-indicator__front"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></span><span class="wh-day-indicator__back"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg></span></span></span><span v-if="hoursOn(entries,day)" class="wh-day-records"><span v-for="entry in entries.filter(x => x.date === day)" :key="entry.id" class="wh-day-record" :class="{ outside: entry.location === '厂外', 'is-added': highlightedDrop?.date === day && highlightedDrop.entries.some(item => item.projectId === entry.projectId && item.location === entry.location) }" :title="`${entry.projectCode} · ${entry.projectName} · ${entry.location} · ${number(entry.hours)}小时`"><span class="wh-day-project"><span class="wh-day-project-code">{{ entry.projectCode }}</span><span class="wh-day-project-name">{{ entry.projectName }}</span></span><span class="wh-day-record-hours">{{ number(entry.hours) }}小时</span></span></span><span v-if="visibleDayStatus(day)" class="wh-day-status" :class="{ warning: visibleDayStatus(day) === '待核对' }">{{ visibleDayStatus(day) }}</span></button></div>
+          <div class="wh-day-grid" @pointermove="moveCalendarPointer" @pointerup="finishCalendarPointer" @pointercancel="cancelCalendarPointer" @lostpointercapture="cancelCalendarPointer"><button v-for="day in days" :key="day" class="wh-day" :class="{ outside: day.slice(0,7) !== month.slice(0,7), selected: day === selected, today: day === today, missed: visibleDayStatus(day) === '未填', rest: !workingDay(day, holidays), 'is-drag-source': dragSource?.date === day, 'is-drop-target': dropTarget === day && canDropDate(day), 'is-landing': landingDay === day, 'is-cut': dayClipboard?.mode === 'cut' && dayClipboard.date === day }" :aria-label="`${day} ${number(hoursOn(entries,day))}小时`" :aria-description="filledDates.has(day) ? '已填写工时' : day > today ? '日期未到' : '尚未填写工时'" :aria-pressed="day === selected" @click="selectCalendarDay($event, day)" :data-work-hours-date="day" :data-copyable="canCopyDate(day) && !copyOpen ? '' : undefined" @pointerdown="beginCalendarPointer($event, day)" @contextmenu="showCalendarMenu($event, day)"><span class="wh-day-heading"><span class="wh-date"><span class="wh-date-number">{{ Number(day.slice(8)) }}</span> <small v-if="day === today">今天</small><small v-else-if="holidays.get(day)">{{ holidays.get(day)?.isOffDay ? holidays.get(day)?.name : '补班' }}</small></span><b v-if="hoursOn(entries,day)">{{ number(hoursOn(entries,day)) }} 小时</b></span><span v-if="(canSubmit && day <= today) || filledDates.has(day)" class="wh-day-indicator" :class="{ 'is-filled': filledDates.has(day) }" aria-hidden="true"><span class="wh-day-indicator__flip"><span class="wh-day-indicator__front"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg></span><span class="wh-day-indicator__back"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></svg></span></span></span><span v-if="hoursOn(entries,day)" class="wh-day-records"><span v-for="entry in entries.filter(x => x.date === day)" :key="entry.id" class="wh-day-record" :class="{ outside: entry.location === '厂外', 'is-added': highlightedDrop?.date === day && highlightedDrop.entries.some(item => item.projectId === entry.projectId && item.location === entry.location) }" :title="`${entry.projectCode} · ${entry.projectName} · ${entry.location} · ${number(entry.hours)}小时`"><span class="wh-day-project"><span class="wh-day-project-code">{{ entry.projectCode }}</span><span class="wh-day-project-name">{{ entry.projectName }}</span></span><span class="wh-day-record-hours">{{ number(entry.hours) }}小时</span></span></span><span v-if="visibleDayStatus(day)" class="wh-day-status" :class="{ warning: visibleDayStatus(day) === '待核对' }">{{ visibleDayStatus(day) }}</span></button></div>
           <p class="wh-note">仅已生效名单参与完整性检查，默认周日休息，节假日按日历安排。未填不代表缺勤。</p>
         </div>
 
       </div>
-      <section v-else class="pdm-panel wh-week-panel"><div class="wh-controls wh-week-actions"><span>{{ weekDirty ? '有未保存修改' : '同一项目的厂内、厂外分行填写' }}</span><button :disabled="saving || loading || !own" @click="rows.push(makeRow())"><Plus :size="14" />添加项目</button><button :disabled="saving || loading || weekDirty" @click="copyWeekProjects">复制上周项目</button><button :disabled="saving || loading || !weekDirty" @click="cancelChanges">取消修改</button><button class="pdm-primary-action" :disabled="saving || loading || !own || !weekDirty" @click="saveWeek">保存本周</button></div>
-        <div class="wh-table-wrap"><table class="wh-week-table"><thead><tr><th>项目号／项目名称</th><th>所在地</th><th v-for="(date,index) in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }">{{ ['周一','周二','周三','周四','周五','周六','周日'][index] }}<small>{{ date.slice(5) }}</small></th><th>合计</th><th>操作</th></tr></thead><tbody><tr v-for="(row, index) in rows" :key="row.key"><td><el-tree-select v-model="row.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable placeholder="选择项目或子项目" aria-label="周表项目" :disabled="saving || loading" /></td><td><div class="wh-location-options" role="radiogroup" :aria-label="`周表第 ${index + 1} 行所在地`">
-            <label v-for="location in locations" :key="location"><input v-model="row.location" type="radio" :name="`${locationGroup}-${row.key}`" :value="location" :disabled="saving">{{ location }}</label>
-          </div></td><td v-for="date in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }"><input v-model="row.values[date]" type="number" min="0" max="24" step="0.5" :aria-label="`${date}工时`" :disabled="saving || loading || date > today"></td><td>{{ number(Object.values(row.values).reduce<number>((n,x) => n + (Number(x) || 0),0)) }}</td><td><button :disabled="saving" aria-label="移除项目行" @click="rows = rows.filter(x => x.key !== row.key)">移除</button></td></tr></tbody><tfoot><tr><th colspan="2">每日合计</th><td v-for="date in week" :key="date">{{ number(hoursOn(weekInputs,date)) }}</td><td>{{ number(total(weekInputs)) }}</td><td></td></tr></tfoot></table></div><p class="wh-note">按Tab键切换日期，0或留空表示该日没有这项工时。保存本周会更新本周所有项目记录，并保留修改历史。</p></section>
+      <section v-else class="pdm-panel wh-week-panel"><div class="wh-controls wh-week-actions"><span>{{ weekDirty ? '有未保存修改' : '同一项目的厂内、厂外分行填写' }}</span><button :disabled="editDisabled" @click="rows.push(makeRow())"><Plus :size="14" />添加项目</button><button :disabled="editDisabled || weekDirty" @click="copyWeekProjects">复制上周项目</button><button :disabled="saving || loading || !weekDirty" @click="cancelChanges">取消修改</button><button class="pdm-primary-action" :disabled="editDisabled || !weekDirty" @click="saveWeek">保存本周</button></div>
+        <div class="wh-table-wrap"><table class="wh-week-table"><thead><tr><th>项目号／项目名称</th><th>所在地</th><th v-for="(date,index) in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }">{{ ['周一','周二','周三','周四','周五','周六','周日'][index] }}<small>{{ date.slice(5) }}</small></th><th>合计</th><th>操作</th></tr></thead><tbody><tr v-for="(row, index) in rows" :key="row.key"><td><el-tree-select v-model="row.projectId" :data="projectTree" :cache-data="projectLabelCache" :render-after-expand="false" filterable placeholder="选择项目或子项目" aria-label="周表项目" :disabled="editDisabled" /></td><td><div class="wh-location-options" role="radiogroup" :aria-label="`周表第 ${index + 1} 行所在地`">
+            <label v-for="location in locations" :key="location"><input v-model="row.location" type="radio" :name="`${locationGroup}-${row.key}`" :value="location" :disabled="editDisabled">{{ location }}</label>
+          </div></td><td v-for="date in week" :key="date" :class="{ 'wh-rest': !workingDay(date,holidays) }"><input v-model="row.values[date]" type="number" min="0" max="24" step="0.5" :aria-label="`${date}工时`" :disabled="editDisabled || date > today"></td><td>{{ number(Object.values(row.values).reduce<number>((n,x) => n + (Number(x) || 0),0)) }}</td><td><button :disabled="editDisabled" aria-label="移除项目行" @click="rows = rows.filter(x => x.key !== row.key)">移除</button></td></tr></tbody><tfoot><tr><th colspan="2">每日合计</th><td v-for="date in week" :key="date">{{ number(hoursOn(weekInputs,date)) }}</td><td>{{ number(total(weekInputs)) }}</td><td></td></tr></tfoot></table></div><p class="wh-note">按Tab键切换日期，0或留空表示该日没有这项工时。保存本周会更新本周所有项目记录，并保留修改历史。</p></section>
     </template>
     <template v-else-if="canViewReport && tab === 'report'">
       <section class="pdm-panel wh-report-overview" aria-label="工时汇总统计">
@@ -642,14 +680,14 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
       <strong>{{ calendarMenu.date }}</strong>
       <button type="button" role="menuitem" :disabled="!canCopyDate(calendarMenu.date)" @click="calendarAction('copy')">复制</button>
       <button type="button" role="menuitem" :disabled="!canCopyDate(calendarMenu.date)" @click="calendarAction('cut')">剪切</button>
-      <button type="button" role="menuitem" :disabled="!dayClipboard || dayClipboard.context !== operationContext() || calendarMenu.date === dayClipboard.date || calendarMenu.date > today || saving || loading || dirty" @click="calendarAction('paste')">粘贴</button>
+      <button type="button" role="menuitem" :disabled="editDisabled || !dayClipboard || dayClipboard.context !== operationContext() || calendarMenu.date === dayClipboard.date || calendarMenu.date > today || saving || loading || dirty" @click="calendarAction('paste')">粘贴</button>
       <button type="button" role="menuitem" class="is-danger" :disabled="!canCopyDate(calendarMenu.date)" @click="calendarAction('delete')">删除</button>
     </div></Teleport>
     <el-dialog v-model="copyOpen" :title="`${copyMode === 'cut' ? '剪切' : '复制'} ${copyDate} 的记录到 ${copyTarget}`" width="660px" append-to-body :close-on-click-modal="!saving" :close-on-press-escape="!saving" :show-close="!saving">
       <p>{{ copyMode === 'cut' ? '确认后一次性移动源日期的全部工时，取消不会删除源日期记录；目标日期已有记录按项目、所在地合并。' : '核对后保存，保留目标日期原有记录；同一项目、同一所在地的工时合并累加。' }}</p>
       <div v-for="(entry,index) in copyEntries" :key="index" class="wh-copy-row"><span>{{ allProjects.find(x => x.id === entry.projectId)?.code || entry.projectId }} · {{ allProjects.find(x => x.id === entry.projectId)?.name }} · {{ entry.location }}</span><input v-model.number="entry.hours" type="number" min="0.5" max="24" step="0.5" aria-label="复制记录工时" :readonly="copyMode === 'cut'" :disabled="saving"><button v-if="copyMode === 'copy'" :disabled="saving" @click="copyEntries.splice(index,1)">移除</button></div>
       <p>保存后当日合计 {{ number(total(copiedDayEntries)) }} 小时</p><p v-if="validateHours(copiedDayEntries)" class="wh-error">{{ total(copiedDayEntries) > 24 ? '当日工时合计不能超过24小时' : validateHours(copiedDayEntries) }}</p>
-      <template #footer><button :disabled="saving" @click="copyOpen = false">取消</button><button class="pdm-primary-action" :disabled="saving || !copyEntries.length" @click="saveCopied">{{ copyMode === 'cut' ? '确认剪切' : '保存复制工时' }}</button></template>
+      <template #footer><button :disabled="saving" @click="copyOpen = false">取消</button><button class="pdm-primary-action" :disabled="editDisabled || !copyEntries.length" @click="saveCopied">{{ copyMode === 'cut' ? '确认剪切' : '保存复制工时' }}</button></template>
     </el-dialog>
     <el-drawer v-model="detailOpen" :title="detailTitle" size="min(900px, 95vw)" append-to-body><div class="wh-table-wrap"><table><thead><tr><th>日期</th><th>人员</th><th>项目号</th><th>项目名称</th><th>所在地</th><th>工时</th></tr></thead><tbody><tr v-for="row in detailRows" :key="row.entry.id"><td>{{ row.entry.date }}</td><td><PersonName :name="row.person.displayName" /></td><td>{{ row.entry.projectCode }}</td><td>{{ row.entry.projectName }}</td><td>{{ row.entry.location }}</td><td>{{ number(row.entry.hours) }}</td></tr></tbody></table><p v-if="!detailRows.length" class="wh-empty">暂无明细</p></div></el-drawer>
     <el-drawer v-model="historyOpen" :title="`${month.slice(0,7)} · 本人工时修改记录`" size="min(760px,95vw)" append-to-body><p v-if="historyLoading">正在读取…</p><p v-else-if="!history.length">本月暂无修改记录。</p><details v-for="item in history" :key="item.id" class="wh-history"><summary>{{ new Date(item.at).toLocaleString('zh-CN',{hour12:false}) }} · <PersonName :name="displayUserName(item.actor)" /> · {{ item.dates.join('、') }}</summary><p v-if="item.reason">原因：{{ item.reason }}</p><div v-for="(list,index) in [item.before,item.after]" :key="index"><b>{{ index === 0 ? '修改前' : '修改后' }}</b><p v-if="!list.length">无记录</p><p v-for="entry in list" :key="entry.id">{{ entry.date }} · {{ entry.projectCode }} · {{ entry.projectName }} · {{ entry.location }} · {{ number(entry.hours) }}小时</p></div></details></el-drawer>
@@ -743,11 +781,11 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .work-hours .wh-week-table th:nth-child(2){width:112px}
 .wh-mobile-entry{display:grid;gap:16px;width:100%;max-width:480px;margin:0 auto}
 .wh-mobile-entry form{margin:0}
-.wh-mobile-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border:0;padding:0;margin:0;min-width:0}
+.wh-mobile-fields{--wh-mobile-control-height:42px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border:0;padding:0;margin:0;min-width:0}
 .wh-mobile-fields>:is(label,.wh-location-control){display:grid;grid-template-columns:minmax(0,1fr);gap:4px;min-width:0;font-size:14px;line-height:20px}
-.wh-mobile-fields .wh-location-options { inline-size: 100%; min-block-size: 42px; }
-.work-hours .wh-mobile-fields > label > :is(input, select){display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;height:42px;min-height:42px;padding:0 12px}
-.wh-mobile-date-control{position:relative;display:flex;align-items:center;width:100%;min-width:0;height:var(--pdm-field-height,32px);padding:0 12px;border:1px solid var(--pdm-border,#cbd5e1);border-radius:999px;background:var(--pdm-surface);white-space:nowrap}
+.wh-mobile-fields .wh-location-options { inline-size: 100%; min-block-size: var(--wh-mobile-control-height); }
+.work-hours .wh-mobile-fields > label > :is(input, select){display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;height:var(--wh-mobile-control-height);min-height:var(--wh-mobile-control-height);padding:0 12px}
+.wh-mobile-date-control{position:relative;display:flex;align-items:center;box-sizing:border-box;width:100%;min-width:0;height:var(--wh-mobile-control-height);padding:0 12px;border:1px solid var(--pdm-border,#cbd5e1);border-radius:999px;background:var(--pdm-surface);white-space:nowrap}
 .wh-mobile-date-control:focus-within{outline:2px solid var(--pdm-primary);outline-offset:2px}
 .wh-mobile-date-control input[type="date"]{position:absolute;inset:0;width:100%;height:100%!important;margin:0;opacity:0;cursor:pointer}
 .wh-mobile-quick-hours{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
@@ -755,7 +793,7 @@ if (!props.mobile) void loadGlobalStatusContent().then(data => { holidays.value 
 .work-hours .wh-mobile-fields :is(.wh-mobile-quick-hours,.wh-mobile-row-heading) > button{height:36px;min-height:36px;padding:0 8px;border-radius:999px;white-space:nowrap}
 .wh-mobile-quick-hours > button[aria-pressed=true]{background:var(--pdm-theme-accent-soft);border-color:var(--pdm-primary);color:var(--pdm-primary)}
 .wh-mobile-fields :deep(.el-select){width:100%;min-width:0}
-.wh-mobile-fields :deep(.el-select__wrapper){min-height:42px}
+.wh-mobile-fields :deep(.el-select__wrapper){min-height:var(--wh-mobile-control-height)}
 .wh-mobile-fields :deep(input.el-select__input){min-height:0;height:24px;border:0;border-radius:0;padding:0;background:transparent;outline:0;box-shadow:none}
 .wh-mobile-fields .wh-mobile-wide{grid-column:1/-1}
 .work-hours .wh-mobile-fields>button{width:100%;min-height:42px;padding:8px 12px}

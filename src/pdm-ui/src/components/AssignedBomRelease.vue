@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { releaseDecisionMessage } from '../releaseApprovalFeedback'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { decideElectricalApproval, PdmApiError, readAssignedBomRelease, requestJson } from '../api'
 import { userErrorMessage } from '../userErrorMessage'
@@ -6,7 +7,7 @@ import type { MyApprovalTask } from '../types'
 import ReleaseCenter from './ReleaseCenter.vue'
 
 const props = defineProps<{ task: MyApprovalTask; token: string; username: string; showProjectHeading?: boolean }>()
-const emit = defineEmits<{ done: []; invalid: []; back: [] }>()
+const emit = defineEmits<{ done: [message?: string]; invalid: []; back: [] }>()
 const detail = ref<Awaited<ReturnType<typeof readAssignedBomRelease>>>()
 const loading = ref(false)
 const saving = ref(false)
@@ -43,7 +44,7 @@ async function decide(taskId: string, decision: 'Approved' | 'Rejected', comment
   try {
     if (props.task.electricalApproval) await decideElectricalApproval(taskId, decision, comment, props.token)
     else await requestJson<void>(`${path}/decision`, { method: 'POST', body: JSON.stringify({ version, approve: decision === 'Approved', comment }) }, props.token)
-    if (request === generation) emit('done')
+    if (request === generation) emit('done', releaseDecisionMessage(props.task, decision))
   } catch (cause) {
     if (request !== generation) return
     if (accessLost(cause)) emit('invalid')
@@ -75,7 +76,7 @@ defineExpose({ canLeave: () => !saving.value })
     <p v-if="error" class="pdm-inline-error" role="alert">{{ error }} <button v-if="!detail" type="button" class="pdm-secondary-action" @click="load">重试</button></p>
     <ReleaseCenter v-if="detail" :release-package="detail.release" :previous-version-items="detail.removedItems"
       :username="username" :pending="saving" :progress="0" error="" :can-manage="false" :can-decide="false"
-      :assigned-approval-task-id="task.id" @decide="decide" />
+      :assigned-approval-task-id="task.id" :token="token" @decide="decide" />
     <details v-if="detail?.release.confirmedRemovedBomItemIds?.length">
       <summary>本次确认移除 {{ detail.release.confirmedRemovedBomItemIds.length }} 个实例</summary>
       <ul v-if="detail.removedItems.length"><li v-for="item in detail.removedItems" :key="item.id">{{ item.drawingNumber }} {{ item.name }}</li></ul>

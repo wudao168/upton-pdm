@@ -42,10 +42,22 @@ public sealed partial class WorkHoursManagementTests
         await f.Service.SaveAsync(new(day, day, [new(day, "厂内", hours, f.Project.Id)], own.Sheets.Select(x => new WorkHoursVersion(x.Month, x.RowVersion)).ToArray()), "worker", UserRole.Engineer, default);
     }
     [Fact]
-    public async Task EmptyRosterDoesNotCountAccountsAndVoluntaryRecordsRemain()
+    public async Task EmptyRosterRejectsNewHoursAndPreservesVoluntaryHistory()
     {
-        var f = await Setup(); await Fill(f, f.Clock.Day, 4);
+        var f = await Setup();
+        var day = f.Clock.Day;
+        var entry = new WorkHourEntry(Guid.NewGuid(), day, "厂内", 4, f.Project.Id, f.Project.Code, f.Project.Name, f.Project.Id, f.Project.Code, f.Project.Name);
+        Assert.True(await f.Store.SaveAsync([new(f.Company, "worker", "2026-10", 0, [entry], [])], default));
+        var settings = await f.Service.ReadManagementAsync("admin", default);
+        await f.Service.SaveGroupSettingsAsync(new(f.Company, settings.RowVersion, [new(f.Unit, true)], []), "admin", default);
         f.Clock.Day = f.Clock.Day.AddDays(2);
+        var own = await f.Service.ReadAsync(day, day, false, "worker", UserRole.Engineer, default);
+        Assert.False(own.CanSubmit);
+        Assert.Contains("尚未被设为应填人员", own.SubmissionBlockReason);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Fill(f, day, 8));
+        var correction = new CorrectWorkHours("worker", new(day, day, [], [new("2026-10", own.Sheets.Single().RowVersion)]), "修改旧记录");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Service.CorrectAsync(correction, "admin", UserRole.Administrator, default));
+        Assert.False((await f.Service.ReadCorrectionAsync("worker", "2026-10", "admin", default)).CanSubmit);
         var report = await f.Service.ReadAsync(new(2026, 10, 1), f.Clock.Day, true, "admin", UserRole.Administrator, default);
         Assert.Empty(report.Compliance); Assert.Equal(4, Assert.Single(report.Sheets.SelectMany(x => x.Entries)).Hours);
         Assert.Empty((await f.Service.ReadManagementAsync("admin", default)).Requirements);

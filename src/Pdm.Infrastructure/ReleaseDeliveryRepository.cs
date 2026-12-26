@@ -35,6 +35,12 @@ public sealed class InMemoryReleaseDeliveryStore(IPdmRepository? repository = nu
             records[value.State.ReleasePackageId] = Copy(value with { RowVersion = expectedVersion + 1 }); return Task.FromResult(true);
         }
     }
+    public Task<IReadOnlyList<ReleaseDeliveryRecord>> InboxDeliveriesAsync(Guid company, Guid[] packages, bool exceptions, CancellationToken ct)
+    {
+        lock (gate) return Task.FromResult<IReadOnlyList<ReleaseDeliveryRecord>>(records.Values.Where(item => item.State.CompanyId == company
+            && (exceptions || packages.Contains(item.State.ReleasePackageId))).Select(Copy).ToArray());
+    }
+
     public Task<IReadOnlyList<ReleaseDeliveryRecord>> ListProjectAsync(Guid id, CancellationToken ct) { lock (gate) return Task.FromResult<IReadOnlyList<ReleaseDeliveryRecord>>(records.Values.Where(item => item.State.ProjectId == id).Select(Copy).ToArray()); }
     public Task<IReadOnlyList<ReleaseDeliveryClaim>> ClaimDueAsync(DateTimeOffset now, int count, CancellationToken ct)
     {
@@ -133,6 +139,19 @@ public sealed class MySqlReleaseDeliveryStore(IOptions<PdmDatabaseOptions> optio
         return await db.ExecuteAsync(new CommandDefinition("UPDATE release_delivery_state SET payload_json=@Payload,row_version=row_version+1,next_check_at=@Next WHERE release_package_id=@Id AND company_id=@CompanyId AND row_version=@Expected",
             new { Payload = JsonSerializer.Serialize(value.State, Json), Next = value.NextCheckAt?.UtcDateTime, Id = value.State.ReleasePackageId, value.State.CompanyId, Expected = expectedVersion }, cancellationToken: ct)) == 1;
     }
+    public async Task<IReadOnlyList<ReleaseDeliveryRecord>> InboxDeliveriesAsync(Guid company, Guid[] packages, bool exceptions, CancellationToken ct)
+    {
+        if (!exceptions && packages.Length == 0) return [];
+        await using var db = Connection();
+        var sql = Select + """
+             WHERE company_id=@company AND (release_package_id IN @packages OR
+                (@exceptions AND (JSON_SEARCH(payload_json,'one','Failed',NULL,'$.u9.*.state','$.deliveries[*].state') IS NOT NULL
+                    OR JSON_SEARCH(payload_json,'one','Unknown',NULL,'$.deliveries[*].state') IS NOT NULL)))
+            """;
+        return (await db.QueryAsync<StateRow>(new CommandDefinition(sql, new { company, packages, exceptions },
+            cancellationToken: ct))).Select(row => row.Value()).ToArray();
+    }
+
     public async Task<IReadOnlyList<ReleaseDeliveryRecord>> ListProjectAsync(Guid id, CancellationToken ct)
     {
         await using var db = Connection();

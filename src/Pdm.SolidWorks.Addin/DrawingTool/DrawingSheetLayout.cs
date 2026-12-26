@@ -65,6 +65,29 @@ internal readonly struct DrawingBounds
         x >= Left && x <= Right && y >= Bottom && y <= Top;
 }
 
+// 只用于同一轮只读投影核对。配置、角度、比例、位置或重建发生变化后不得继续使用。
+internal sealed class DrawingProjectionRead
+{
+    private readonly Dictionary<IView,double[]> positions = new();
+    private readonly Dictionary<IView,IView> parents = new();
+
+    internal double[] Position(IView view)
+    {
+        if (positions.TryGetValue(view, out var value)) return value;
+        value = view.Position as double[];
+        if (value?.Length >= 2) positions.Add(view, value);
+        return value;
+    }
+
+    internal IView Parent(IView view)
+    {
+        if (parents.TryGetValue(view, out var value)) return value;
+        value = view.GetBaseView() as IView;
+        if (value != null) parents.Add(view, value);
+        return value;
+    }
+}
+
 internal sealed class DrawingOrthographicViews
 {
     internal DrawingOrthographicViews(IView front, IView top, IView side, bool sideOnRight,bool above)
@@ -76,15 +99,16 @@ internal sealed class DrawingOrthographicViews
     internal IView Side { get; }
     internal bool SideOnRight { get; }
 
-    internal static DrawingOrthographicViews Identify(IView[] views)
+    internal static DrawingOrthographicViews Identify(IView[] views, DrawingProjectionRead read = null)
     {
         if (views.Length != 3) return null;
 
         // SOLIDWORKS creates the front view first. For a predefined group, prefer
         // the native parent recorded on both projected views.
-        var parents = views.Select(view => view.GetBaseView() as IView).ToArray();
+        read ??= new DrawingProjectionRead();
+        var parents = views.Select(read.Parent).ToArray();
         var front = views.FirstOrDefault(view => parents.Count(parent => SameView(parent, view)) == 2) ?? views[0];
-        var center = front.Position as double[];
+        var center = read.Position(front);
         if (center?.Length < 2 || center == null) return null;
 
         IView top = null;
@@ -92,7 +116,7 @@ internal sealed class DrawingOrthographicViews
         var sideOnRight = false;
         foreach (var view in views.Where(view => !SameView(view, front)))
         {
-            var point = view.Position as double[];
+            var point = read.Position(view);
             if (point == null || point.Length < 2) return null;
             var dx = Math.Abs(point[0] - center[0]);
             var dy = Math.Abs(point[1] - center[1]);
@@ -104,7 +128,7 @@ internal sealed class DrawingOrthographicViews
             }
         }
         return top == null || side == null ? null : new DrawingOrthographicViews(front, top, side, sideOnRight,
-            ((double[])top.Position)[1]>center[1]);
+            read.Position(top)[1]>center[1]);
     }
 
     private static bool SameView(IView left, IView right) => left != null && right != null
@@ -176,6 +200,7 @@ internal static partial class DrawingSheetLayout
     internal static T PlaceNativeView<T>(IModelDoc2 document,Func<T> place,
         [System.Runtime.CompilerServices.CallerMemberName] string operation=null)
     {
+        using var trace = DrawingBatchObservation.During("原生视图 · " + operation);
         var clock=System.Diagnostics.Stopwatch.StartNew();
         PluginDiagnosticLog.Record("工程图原生视图开始",operation);
         VerifyPlacementInput?.Invoke();
@@ -195,6 +220,7 @@ internal static partial class DrawingSheetLayout
 
     internal static T PlaceNativeAnnotation<T>(IModelDoc2 document,Func<T> place,string description=null)
     {
+        using var trace = DrawingBatchObservation.During(description ?? "创建原生标注");
         VerifyPlacementInput?.Invoke();
         VerifyPlacementDocument?.Invoke(document);
         var clock=System.Diagnostics.Stopwatch.StartNew();
@@ -219,18 +245,56 @@ internal static partial class DrawingSheetLayout
     // 调用前保留已核实的父视图和剖切草图。完成或失败时结束放置并清理本次选择集。
     internal static void FinishPlacement(IModelDoc2 document)
     {
+        using var trace = DrawingBatchObservation.During("退出本次放置");
+        VerifyPlacementDocument?.Invoke(document);
         try { document.SetPickMode(); }
         finally
         {
-            try { document.ClearSelection2(true); }
+            try { ClearPlacementSelection(document); }
             finally { VerifyPlacementInput?.Invoke(); }
         }
     }
 
+    // 不重复触发空选择集的清除事件。无法读取选择状态时仍沿用原清理。
+    internal static void ClearPlacementSelection(IModelDoc2 document)
+    {
+        try
+        {
+            if (document.SelectionManager is ISelectionMgr selection && selection.GetSelectedObjectCount2(-1) == 0) return;
+        }
+        catch (System.Runtime.InteropServices.COMException ex) when (!DrawingAnnotationRules.IsDraftDisconnect(ex.HResult)) { }
+        document.ClearSelection2(true);
+    }
+
+    internal static bool ActivateForPlacement(IDrawingDoc drawing, IView target)
+    {
+        using var trace = DrawingBatchObservation.During("核对放置视图");
+        if (target == null) return false;
+        try
+        {
+            if (ReferenceEquals(drawing.ActiveDrawingView, target)) return true;
+        }
+        catch (System.Runtime.InteropServices.COMException ex) when (!DrawingAnnotationRules.IsDraftDisconnect(ex.HResult)) { }
+        return drawing.ActivateView(target.GetName2());
+    }
+
     internal static IView Project(IModelDoc2 document,IDrawingDoc drawing,IView parent,double x,double y,bool unaligned=false)
     {
-        document.ClearSelection2(true);
-        if(!document.Extension.SelectByID2(parent.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0)) return null;
+        using var trace = DrawingBatchObservation.During("选择投影母视图");
+        var alreadySelected=false;
+        try
+        {
+            // 不能复用“同一视图内的边”或带标记的选择，必须直接选中了唯一的母视图。
+            alreadySelected=document.SelectionManager is ISelectionMgr existing &&
+                existing.GetSelectedObjectCount2(-1)==1 && existing.GetSelectedObjectMark(1)==0 &&
+                ReferenceEquals(existing.GetSelectedObject6(1,-1),parent);
+        }
+        catch (System.Runtime.InteropServices.COMException ex) when (!DrawingAnnotationRules.IsDraftDisconnect(ex.HResult)) { }
+        if(!alreadySelected)
+        {
+            ClearPlacementSelection(document);
+            if(!document.Extension.SelectByID2(parent.GetName2(),"DRAWINGVIEW",0,0,0,false,0,null,0)) return null;
+        }
         if (document.SelectionManager is not ISelectionMgr selected || selected.GetSelectedObjectCount2(-1)!=1 ||
             !(ReferenceEquals(selected.GetSelectedObject6(1,-1),parent) ||
               ReferenceEquals(selected.GetSelectedObjectsDrawingView2(1,-1),parent)))
@@ -293,7 +357,8 @@ internal static partial class DrawingSheetLayout
     {
         if (FollowsParent(view))
         {
-            if (!view.UseParentScale) view.UseParentScale = true;
+            if (view.UseParentScale) return;
+            view.UseParentScale = true;
             if (view.UseParentScale) return;
         }
         if (view.UseSheetScale != 1) view.UseSheetScale = 1;

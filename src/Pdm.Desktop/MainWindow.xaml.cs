@@ -110,6 +110,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        reviewSheetTimer.Tick += (_, _) => _ = PublishReviewSheetAsync();
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
         SizeChanged += (_, _) => { UpdateMaximizedContentBounds(); ApplyPreviewSurfaces(); };
@@ -804,6 +805,18 @@ public partial class MainWindow : Window
         if (type == "preview-host-fit")
         {
             embeddedPreview?.FitDocument();
+            return;
+        }
+
+        if (type == "preview-review-sheet")
+        {
+            if (TryReadPayloadString(message, "documentId", out var document) && Guid.TryParse(document, out var documentId)
+                && documentId == previewDocumentId
+                && TryReadPayloadString(message, "versionId", out var version) && Guid.TryParse(version, out var versionId)
+                && versionId == previewVersionId
+                && message["payload"] is Dictionary<string, object> fields
+                && fields.TryGetValue("page", out var page) && page is int target and > 0)
+                _ = PublishReviewSheetAsync(target);
             return;
         }
 
@@ -1635,6 +1648,7 @@ public partial class MainWindow : Window
 
     private async Task PreviewDocumentAsync(IReadOnlyDictionary<string, object> payload)
     {
+        reviewSheetTimer.Stop();
         var requestGeneration = Interlocked.Increment(ref previewRequestGeneration);
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(bootstrapLifetime.Token);
         Interlocked.Exchange(ref previewRequestCancellation, cancellation)?.Cancel();
@@ -1710,6 +1724,8 @@ public partial class MainWindow : Window
 
             var version = new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Deserialize<VersionResponse>(versionJson)
                 ?? throw new InvalidOperationException("预览版本读取失败。");
+            if (requestedVersionId.HasValue && version.Id != requestedVersionId)
+                throw new InvalidOperationException("预览版本与送审版本不一致，请刷新审核任务后重新打开。");
             metadataMs = elapsed.ElapsedMilliseconds;
             var stageStarted = elapsed.ElapsedMilliseconds;
             if (string.IsNullOrWhiteSpace(fileName)) fileName = "document.bin";
@@ -1819,11 +1835,18 @@ public partial class MainWindow : Window
             previewVersionId = version.Id;
             previewMarkupDirectory = cacheDirectory;
             previewMarkupFingerprint = markupFingerprint;
+            if (nativeReused && requestedVersionId == null) embeddedPreview?.EndReview();
             embeddedPreview?.EnableComponentMenu(requestedVersionId == null
                 && (Path.GetExtension(fileName).Equals(".sldasm", StringComparison.OrdinalIgnoreCase)
                     || Path.GetExtension(fileName).Equals(".easm", StringComparison.OrdinalIgnoreCase)));
             ApplyPreviewBounds();
-            await PublishPreviewStatusAsync("ready", Path.GetFileName(cachedFile), string.Empty);
+            await PublishPreviewStatusAsync("ready", Path.GetFileName(cachedFile), string.Empty, documentId, requestedVersionId);
+            if (requestedVersionId.HasValue && requestGeneration == previewRequestGeneration)
+            {
+                reviewSheetFailureLogged = false;
+                reviewSheetTimer.Start();
+                _ = PublishReviewSheetAsync();
+            }
             AppendClientDiagnostic($"原图预览完成：document={documentId} version={version.Id} cache={(cacheHit ? "hit" : "miss")} nativeReused={nativeReused} metadataMs={metadataMs} fileMs={fileMs} markupWaitMs={markupMs} nativeMs={nativeMs} totalMs={elapsed.ElapsedMilliseconds}");
         }
         catch (Exception exception)
@@ -2210,6 +2233,7 @@ public partial class MainWindow : Window
 
     private void HideEmbeddedPreview(bool closeDocument)
     {
+        reviewSheetTimer.Stop();
         Interlocked.Increment(ref previewRequestGeneration);
         previewRequestCancellation?.Cancel();
         previewHostSuspended = false;
@@ -2227,14 +2251,15 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task PublishPreviewStatusAsync(string state, string fileName, string message)
+    private async Task PublishPreviewStatusAsync(string state, string fileName, string message,
+        Guid? documentId = null, Guid? versionId = null)
     {
         if (WorkspaceView.CoreWebView2 == null)
         {
             return;
         }
 
-        var detail = new { state, fileName, message };
+        var detail = new { state, fileName, message, documentId, versionId };
         var script = $"window.dispatchEvent(new CustomEvent('pdm-preview-status', {{ detail: {Serialize(detail)} }}));";
         try
         {

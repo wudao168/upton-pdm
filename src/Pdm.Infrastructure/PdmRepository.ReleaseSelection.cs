@@ -50,6 +50,27 @@ public sealed partial class InMemoryPdmRepository
 
 public sealed partial class MySqlPdmRepository
 {
+    private async Task RestoreWorkDraftAsync(DbConnection connection, DbTransaction transaction,
+        ReleasePackage package, ReleaseDraftRestore restore, CancellationToken ct)
+    {
+        var version = restore.Expected;
+        var kind = version.Kind.ToString();
+        var rows = await ReadBomRowsAsync(connection, package.ProjectId, [kind], ct, transaction);
+        restore.Verify(package, rows.Select(MapBomItem));
+        var affected = await connection.ExecuteAsync(new CommandDefinition(
+            """
+            UPDATE bom_version SET snapshot_json=@Snapshot,change_number=NULL,change_reason=NULL,
+                effective_serial_from=NULL,effective_serial_to=NULL,validation_rule_snapshot_json=NULL,
+                updated_by=@Actor,updated_at=@Now,row_version=row_version+1
+            WHERE id=@Id AND project_id=@ProjectId AND bom_kind=@Kind AND state='Draft'
+                AND change_number=@ChangeNumber AND updated_at=@ExpectedTime
+            """,
+            new { version.Id, package.ProjectId, Kind = kind, package.ChangeNumber, ExpectedTime = version.UpdatedAt.UtcDateTime,
+                Snapshot = JsonSerializer.Serialize(restore.Items, jsonOptions), restore.Actor, Now = timeProvider.GetUtcNow().UtcDateTime },
+            transaction, cancellationToken: ct));
+        if (affected != 1) throw new PdmConflictException("BOM工作版本已变化，请刷新后重试。");
+    }
+
     private static Task LockReleaseProjectAsync(DbConnection connection, DbTransaction transaction,
         Guid id, CancellationToken ct, bool task = false) =>
         connection.ExecuteScalarAsync<Guid?>(new CommandDefinition(

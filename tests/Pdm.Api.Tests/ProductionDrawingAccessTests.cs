@@ -19,8 +19,10 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClassFixture<PdmApiFactory>
 {
-    [Fact]
-    public async Task LinkedDrawingDeliveriesAddressSeparatePdfsWithinOnePackageAndRejectForeignKeys()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LinkedDrawingDeliveriesAddressSeparatePdfsWithinOnePackageAndRejectForeignKeys(bool copiesOnly)
     {
         using var f = await CreateFixtureAsync();
         var original = f.Package.NonStandardBomSnapshot.Single();
@@ -28,18 +30,21 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
         var variant = MaterialCopyDelivery.VariantId(f.Drawing.Id, copyId);
         var copy = original with { Id = copyId, ReleaseTrackingId = copyId, Sequence = 2, DrawingNumber = "COPY-2",
             Material = "40Cr", CopiedFromBomItemId = original.Id, CopiedFromReleasePackageId = Guid.NewGuid() };
+        var mainId = Guid.NewGuid();
+        var main = copiesOnly ? copy with { Id = mainId, ReleaseTrackingId = mainId, DrawingNumber = "COPY-1", Material = "SUS304", Sequence = 3 } : original;
+        var content = copiesOnly ? "首份副本PDF" : "关联原件PDF";
         var version = f.DrawingVersion;
-        var primary = (await ReleasedVersionAsync(f.Drawing, Guid.NewGuid(), f.Root, DocumentPreviewFormat.Pdf, "关联原件PDF")).Preview!
+        var primary = (await ReleasedVersionAsync(f.Drawing, Guid.NewGuid(), f.Root, DocumentPreviewFormat.Pdf, content)).Preview!
             with { SourceSha256 = version.Sha256 };
         var artifact = (await ReleasedVersionAsync(f.Drawing, Guid.NewGuid(), f.Root, DocumentPreviewFormat.Pdf, "副本PDF")).Preview!
             with { SourceSha256 = version.Sha256 };
         var package = f.Package with
         {
-            NonStandardBomSnapshot = [original, copy], SelectedBomItemIds = [original.Id, copy.Id],
+            NonStandardBomSnapshot = copiesOnly ? [original, main, copy] : [original, copy], SelectedBomItemIds = [main.Id, copy.Id],
             PdfTitleBlockSnapshot = new([], new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
             {
                 [f.Drawing.Id] = new(version.Id, version.Sha256, new Dictionary<string, string>
-                    { ["materialCode"] = original.DrawingNumber }, [original.Id]) { LinkedOriginal = true },
+                    { ["materialCode"] = main.DrawingNumber }, [main.Id]) { LinkedOriginal = !copiesOnly, StrictMaterialCopy = copiesOnly },
                 [variant] = new(version.Id, version.Sha256, new Dictionary<string, string>
                     { ["materialCode"] = copy.DrawingNumber }, [copy.Id]) { DrawingDocumentId = f.Drawing.Id, StrictMaterialCopy = true }
             }, true),
@@ -47,7 +52,7 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
         };
         Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package;
         var url = f.PreviewUrl(false) + $"?releasePackageId={package.Id}";
-        Assert.Equal("关联原件PDF", await f.Client.GetStringAsync(url));
+        Assert.Equal(content, await f.Client.GetStringAsync(url));
         Assert.Equal("副本PDF", await f.Client.GetStringAsync(url + $"&deliveryId={variant}"));
         using var foreign = await f.Client.GetAsync(url + $"&deliveryId={Guid.NewGuid()}");
         Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
@@ -68,10 +73,11 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
         using var archive = new ZipArchive(await response.Content.ReadAsStreamAsync());
         var pdfs = archive.Entries.Where(entry => entry.Name.EndsWith(".pdf")).ToArray();
         Assert.Equal(2, pdfs.Length);
+        if (copiesOnly) Assert.Equal(["COPY-1.pdf", "COPY-2.pdf"], pdfs.Select(entry => entry.Name).Order());
         foreach (var entry in pdfs)
         {
             using var reader = new StreamReader(entry.Open());
-            Assert.Equal(entry.Name == "COPY-2.pdf" ? "副本PDF" : "关联原件PDF", await reader.ReadToEndAsync());
+            Assert.Equal(entry.Name == "COPY-2.pdf" ? "副本PDF" : content, await reader.ReadToEndAsync());
         }
         Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package with
             { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [f.Drawing.Id] = version.Preview! } };

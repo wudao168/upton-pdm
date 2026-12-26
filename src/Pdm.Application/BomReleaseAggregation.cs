@@ -37,6 +37,11 @@ public static class BomReleaseAggregation
         var kind=package.Scope==ReleaseScope.StandardSupplement?BomKind.Standard
             :package.Scope==ReleaseScope.NonStandardSupplement?BomKind.NonStandard:BomKind.Electrical;
         var changes=ReleaseQuantityComparison.Build(package,kind,packages);
+        if (package.Scope == ReleaseScope.NonStandardSupplement
+            && package.NonStandardBomSnapshot.Any(item => item.CopiedFromBomItemId.HasValue
+                && !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval
+                && item.Quantity > 0 && string.IsNullOrWhiteSpace(item.DrawingNumber)))
+            throw new PdmConflictException("非标件副本尚未分配独立料号，无法生成 U9 需求，请核对终审及料号回填结果。");
         var demand=changes.Where(line=>line.NewDemand>0).Select(line=>new U9PurchaseDemandSummaryLine(
             line.MaterialCode.Trim().ToUpperInvariant(),line.UnitCode,line.NewDemand,line.SourceBomItemIds.Order().ToArray())).ToArray();
         var canonical=summary.Sha256+"\n"+string.Join('\n',changes.Select(line=>
@@ -45,8 +50,11 @@ public static class BomReleaseAggregation
             Sha256=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant()};
     }
 
+    // 终审前同图副本均未分号，按行区分。分号后沿用料号与单位，保持历史基线的扣减口径。
     public static string MaterialKey(BomItem item) =>
-        $"{item.DrawingNumber.Trim().ToUpperInvariant()}|{U9UnitCatalog.NormalizeBomUnit(item.Unit)}";
+        item.CopiedFromBomItemId.HasValue && string.IsNullOrWhiteSpace(item.DrawingNumber)
+            ? $"copy:{item.Id:N}|{U9UnitCatalog.NormalizeBomUnit(item.Unit)}"
+            : $"{item.DrawingNumber.Trim().ToUpperInvariant()}|{U9UnitCatalog.NormalizeBomUnit(item.Unit)}";
 
     public static IReadOnlyList<BomItem> PriorLongLeadItems(ReleasePackage package, IEnumerable<ReleasePackage> history)
     {

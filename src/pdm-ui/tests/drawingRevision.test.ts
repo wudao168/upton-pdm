@@ -61,6 +61,20 @@ describe('统一图纸版次', () => {
     expect(packageRevisionHint(standard, packageA)).toBe('标准件BOM发布版本：S-P700016-2-V03；取自本次发布包冻结记录')
     expect(standard.revision).toBe('W1')
   })
+  it('原件和复制件同包采用本次发布版次，后续单独增补不能借用另一物料的版次', () => {
+    const original = { ...item, id: 'original', kind: 'NonStandard' as const }
+    const copy: BomItem = { ...original, id: 'copy', copiedFromBomItemId: 'original', source: 'MaterialCopy', drawingNumber: 'copy-code' }
+    const together = { ...release('A-W1', 'B'), scope: 'NonStandardSupplement' as const, publishedAt: '2026-12-22',
+      nonStandardBomSnapshot: [original, copy], selectedBomItemIds: ['original', 'copy'] }
+    const later = { ...together, ...release('B-W1', 'C'), nonStandardBomSnapshot: [original, copy],
+      scope: 'NonStandardSupplement' as const, id: 'rp2', publishedAt: '2026-12-23' }
+    expect(bomRevisionLabel(original, [together])).toBe('B')
+    expect(bomRevisionLabel(copy, [together])).toBe('B')
+    expect(bomRevisionLabel(original, [{ ...later, selectedBomItemIds: ['copy'] }, together])).toBe('B')
+    expect(bomRevisionLabel(copy, [{ ...later, selectedBomItemIds: ['original'] }, together])).toBe('B')
+    expect(bomRevisionLabel(copy, [{ ...later, selectedBomItemIds: ['copy'] }, together])).toBe('C')
+    expect(bomRevisionLabel(original, [{ ...later, selectedBomItemIds: ['original'] }, together])).toBe('C')
+  })
   it('旧标准件记录缺少BOM版本时提示核对，不臆造版本', () => {
     expect(packageRevisionLabel({ ...item, kind: 'Standard' }, { ...release(), scope: 'StandardFormal', versionBindings: [] })).toBe('BOM发布版本待核对')
   })

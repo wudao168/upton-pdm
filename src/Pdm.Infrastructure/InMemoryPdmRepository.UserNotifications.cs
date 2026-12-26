@@ -3,9 +3,30 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed partial class InMemoryPdmRepository
+public sealed partial class InMemoryPdmRepository : IInboxWorkStore
 {
     private readonly Dictionary<Guid, UserNotification> userNotifications = [];
+
+    public Task<IReadOnlyList<UserNotification>> OpenInboxWorkAsync(string actor, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate) return Task.FromResult<IReadOnlyList<UserNotification>>(userNotifications.Values
+            .Where(n => n.Recipient.Equals(actor, StringComparison.OrdinalIgnoreCase) && n.ResolvedAt is null
+                && !n.IsSenderReceipt && InboxWork.Categories.Contains(n.Category)).ToArray());
+    }
+
+    public Task<bool> FinishOwnTodoAsync(UserNotification expected, DateTimeOffset now, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (!userNotifications.TryGetValue(expected.Id, out var row) || row.Category != "ProjectTodo"
+                || row.Recipient != expected.Recipient || row.IsSenderReceipt || row.ResolvedAt is not null
+                || row.SourceKey != expected.SourceKey || row.CreatedAt != expected.CreatedAt) return Task.FromResult(false);
+            userNotifications[row.Id] = row with { ResolvedAt = now, ReadAt = row.ReadAt ?? now };
+            return Task.FromResult(true);
+        }
+    }
 
     public Task<IReadOnlyList<UserNotification>> ListPendingProjectRecordTodosAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
     {
@@ -14,13 +35,13 @@ public sealed partial class InMemoryPdmRepository
         lock (gate) return Task.FromResult<IReadOnlyList<UserNotification>>(userNotifications.Values
             .Where(item => item.ProjectId is Guid id && ids.Contains(id) && item.Category == "ProjectTodo"
                 && item.SourceKey.StartsWith("project-todo:", StringComparison.Ordinal)
-                && item.ReadAt is null && item.ResolvedAt is null && !item.IsSenderReceipt).ToArray());
+                && item.ResolvedAt is null && !item.IsSenderReceipt).ToArray());
     }
 
     public Task<IReadOnlyList<UserNotification>> ListUnreadUserNotificationsAsync(string? recipient, CancellationToken cancellationToken)
     {
         lock (gate) return Task.FromResult<IReadOnlyList<UserNotification>>(userNotifications.Values
-            .Where(item => (item.ReadAt is null || item.Category == ReleaseDrawingReworkNotifications.ResubmittedCategory && item.ResolvedAt is null)
+            .Where(item => !item.IsPlanDeadlineReminder && (item.ReadAt is null || item.Category == ReleaseDrawingReworkNotifications.ResubmittedCategory && item.ResolvedAt is null)
                 && (recipient is null || item.Recipient.Equals(recipient, StringComparison.OrdinalIgnoreCase))).ToArray());
     }
 
@@ -125,11 +146,7 @@ public sealed partial class InMemoryPdmRepository
                 .Where(item => item.Category is not ("work-hours" or "work-hours-correction") || TenantContext.CompanyId is not Guid hoursCompany || item.SourceKey.StartsWith($"{item.Category}:{hoursCompany:N}:", StringComparison.Ordinal))
                 .Where(item => item.Category != "stocked-material" || TenantContext.CompanyId is not Guid stockedCompany || item.SourceKey.StartsWith($"stocked-low:{stockedCompany:N}:", StringComparison.Ordinal))
                 .Where(item => !excludeStockAlerts || !StockAlertNotifications.IsStockAlert(item))
-                .Where(item => !item.IsPlanOverdueReminder && !item.Category.StartsWith(ProjectActivityFeed.Prefix, StringComparison.Ordinal))
-                .OrderByDescending(item => item.CreatedAt)
-                .ThenByDescending(item => item.Id)
-                .GroupBy(item => item.Category == "project-plan" && item.SourceKey.StartsWith("project-plan:", StringComparison.Ordinal) ? $"project-plan:{item.SourceKey.Split(':').ElementAtOrDefault(1)}" : item.Id.ToString())
-                .Select(group => group.First())
+                .Where(item => !item.IsPlanDeadlineReminder && !item.Category.StartsWith(ProjectActivityFeed.Prefix, StringComparison.Ordinal))
                 .OrderBy(item => item.ReadAt is not null)
                 .ThenByDescending(item => item.CreatedAt)
                 .ThenByDescending(item => item.Id)

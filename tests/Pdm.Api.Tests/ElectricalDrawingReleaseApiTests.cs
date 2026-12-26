@@ -35,8 +35,16 @@ public sealed class ElectricalDrawingReleaseApiTests(ITestOutputHelper output)
             "unused", UserRole.Approver, true, RoleCode: nameof(UserRole.Approver), CompanyId: company), default);
         var sourceFolder = (await repository.FindProjectFolderByKeyAsync(project.Id, "electrical", default))!;
         Directory.CreateDirectory(factory.VaultRoot);
-        var original = new byte[2 * 1024 * 1024];
-        Encoding.ASCII.GetBytes("%PDF-1.4\n% electrical drawing V1").CopyTo(original, 0);
+        using var document = new PdfSharp.Pdf.PdfDocument();
+        document.AddPage();
+        document.AddPage();
+        var data = new PdfSharp.Pdf.PdfDictionary(document);
+        data.CreateStream(new byte[2 * 1024 * 1024]);
+        document.Internals.AddObject(data);
+        document.Internals.Catalog.Elements["/TestPayload"] = data;
+        using var pdf = new MemoryStream();
+        document.Save(pdf, false);
+        var original = pdf.ToArray();
         async Task<ProjectFileVersion> SaveDrawing(string storageName, byte[] content)
         {
             await File.WriteAllBytesAsync(Path.Combine(factory.VaultRoot, storageName), content);
@@ -72,6 +80,17 @@ public sealed class ElectricalDrawingReleaseApiTests(ITestOutputHelper output)
         var approval = $"/api/electrical-approval-tasks/{package.ApprovalTasks[1].Id}";
         await SaveDrawing("electrical-v2.pdf", Encoding.UTF8.GetBytes("%PDF-1.4\n% electrical drawing V2"));
         Assert.Equal(HttpStatusCode.Forbidden, (await admin.GetAsync(approval)).StatusCode);
+        var review = (await terminal.GetFromJsonAsync<System.Text.Json.JsonElement>(approval)).GetProperty("approvalProgress");
+        Assert.Equal(2, review.GetArrayLength());
+        Assert.Equal("approved", review[0].GetProperty("status").GetString());
+        Assert.False(review[0].GetProperty("signedByMe").GetBoolean());
+        Assert.True(review[1].GetProperty("myTurn").GetBoolean());
+        Assert.False(review[1].TryGetProperty("assignee", out _));
+        Assert.False(review[1].TryGetProperty("id", out _));
+        var summary = (await admin.GetFromJsonAsync<System.Text.Json.JsonElement>(path)).GetProperty("packages")[0].GetProperty("approvalProgress");
+        Assert.True(summary[0].GetProperty("signedByMe").GetBoolean());
+        Assert.False(summary[1].GetProperty("myTurn").GetBoolean());
+        Assert.Equal("current", summary[1].GetProperty("status").GetString());
         Assert.Equal(HttpStatusCode.NotFound, (await terminal.GetAsync($"{approval}/drawings/{Guid.NewGuid()}")).StatusCode);
         Assert.Equal(original, await terminal.GetByteArrayAsync($"{approval}/drawings/{version.Id}"));
         var revoked = await repository.SaveAuthorizationSettingsAsync(settings with
@@ -80,6 +99,7 @@ public sealed class ElectricalDrawingReleaseApiTests(ITestOutputHelper output)
                 : template with { Grants = template.Grants.Where(grant => grant.Permission != ElectricalDrawingReleasePermissions.Final).ToArray() }).ToArray()
         }, settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await terminal.PostAsJsonAsync($"{approval}/decision", new { decision = "Approved" })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await terminal.GetAsync(approval)).StatusCode);
         Assert.DoesNotContain((await repository.GetAuthorizationSettingsAsync(default)).Templates
             .Single(template => template.RoleCode == nameof(UserRole.Approver)).Grants,
             grant => grant.Permission == ElectricalDrawingReleasePermissions.Final);
@@ -93,6 +113,7 @@ public sealed class ElectricalDrawingReleaseApiTests(ITestOutputHelper output)
             null, null, date, date, date, 0, [task], "admin", now, "admin", now, 0)
             { ApprovalStatus = ProjectPlanApprovalStatus.Approved }, null, null, default);
         clock.Restart();
+        await ReleaseReviewTestClient.ViewAsync(terminal,package.ApprovalTasks[1].Id);
         var decision = await terminal.PostAsJsonAsync($"{approval}/decision", new { decision = "Approved", comment = "图纸已核对" });
         Assert.True(decision.StatusCode == HttpStatusCode.NoContent, await decision.Content.ReadAsStringAsync());
         var deadline = DateTime.UtcNow.AddSeconds(12);

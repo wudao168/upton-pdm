@@ -14,8 +14,10 @@ public sealed partial class WorkHoursService
         if (command.SourceDate == command.TargetDate || command.SourceDate > Today || command.TargetDate > Today
             || command.SourceRowVersion < 0 || command.TargetRowVersion < 0)
             throw new PdmRuleException("请选择不同的有效日期；实际工时不能移动到未来日期。");
-        var (company, _, user) = await Context(actor, ct);
+        var (company, directory, user) = await Context(actor, ct);
         if (command.CompanyId != company) throw new PdmRuleException("当前公司已切换，请返回原公司重新剪切工时。");
+        var catalog = await store.ReadCatalogAsync(company, ct);
+        RequireSubmission(catalog, directory, user);
         var sourceMonth = Month(command.SourceDate);
         var targetMonth = Month(command.TargetDate);
         var sheets = new List<WorkHoursMonth>();
@@ -57,8 +59,7 @@ public sealed partial class WorkHoursService
                 $"剪切工时：{command.SourceDate:yyyy-MM-dd} → {command.TargetDate:yyyy-MM-dd}");
             changed.Add(sheet with { Entries = sheet.Entries.Where(x => !dates.Contains(x.Date)).Concat(after).OrderBy(x => x.Date).ToArray(), History = sheet.History.Append(revision).ToArray() });
         }
-        if (!await store.SaveAsync(changed, ct))
-            throw new PdmConflictException("工时已在其他页面修改，请刷新后重新剪切；本次没有覆盖任何记录。");
+        await CommitEntriesAsync(changed, catalog, ct);
         await ResolveRemindersAsync(company, actor, ct);
         return await ReadAsync(command.TargetDate, command.TargetDate, false, actor, role, ct);
     }

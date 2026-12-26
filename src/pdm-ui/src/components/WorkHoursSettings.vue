@@ -100,7 +100,7 @@ watch(() => [props.token,props.companyId],() => {
         <section v-else class="pdm-panel wh-department-group wh-department-empty"><p class="wh-setting-note">{{ loading ? '正在读取部门与人员…' : data ? '暂无可配置部门，请先在组织架构中建立部门并分配人员。' : '请刷新设置以读取部门与人员。' }}</p></section>
     </div>
     <template v-if="data">
-      <footer class="wh-settings-footer"><span>默认每天8小时，设置从保存当天生效。</span><button class="wh-text-button" @click="historyOpen=true">修改记录</button></footer>
+      <footer class="wh-settings-footer"><span>参与填报的部门中，勾选的应填人员可提交工时。默认每天8小时，设置从保存当天生效。</span><button class="wh-text-button" @click="historyOpen=true">修改记录</button></footer>
       <p v-if="data.canAuthorize && data.unassignedPeopleCount" class="wh-setting-note">{{ data.unassignedPeopleCount }}个启用账号未分配部门；如需纳入填报，请先在组织架构中分配。</p>
     </template>
     <el-drawer v-model="historyOpen" title="工时设置修改记录" size="min(780px,95vw)" append-to-body>

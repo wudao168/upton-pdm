@@ -15,6 +15,11 @@ public sealed record UserNotification(
     DateTimeOffset? ResolvedAt = null,
     bool IsSenderReceipt = false)
 {
-    /// <summary>计划逾期提醒：不再产生，也不在消息中心展示；逾期只在项目计划与工作台体现。</summary>
-    public bool IsPlanOverdueReminder => Category == "project-plan" && SourceKey.Contains(":overdue:", StringComparison.Ordinal);
+    // 仅用于本次收件箱展示。业务办理状态由实际单据或接收人完成记录决定。
+    public string? WorkKind { get; init; }
+    public int? WorkCount { get; init; }
+    // 变更和审批另有来源前缀，不能按消息类别整体过滤。
+    public bool IsPlanDeadlineReminder => Category == "project-plan"
+        && (SourceKey.StartsWith("project-plan:", StringComparison.OrdinalIgnoreCase)
+            || SourceKey.Contains(":overdue:", StringComparison.OrdinalIgnoreCase));
 }

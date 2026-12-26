@@ -23,7 +23,7 @@ const revisions = computed(() => new Map(props.release.nonStandardBomSnapshot.ma
         <table class="pdm-edit-table">
           <thead><tr><th>来源</th><th>分类</th><th>物料编码</th><th>物料名称</th><th>型号</th><th>品牌</th><th>额外数量</th><th>单位</th><th v-if="revisions.size">受控版本</th></tr></thead>
           <tbody>
-            <tr v-for="row in purchase.items" :key="row.bomItemId || row.materialId">
+            <tr v-for="row in purchase.items" :key="row.bomItemId || row.materialId" :data-review-item="row.bomItemId || row.materialId">
               <td>{{ row.bomItemId ? '项目 BOM' : '料品主档' }}</td><td>{{ outsideKinds[row.kind] }}</td>
               <td>{{ row.materialCode }}</td><td>{{ row.materialName }}</td><td>{{ row.model || '—' }}</td>
               <td>{{ row.brand || '—' }}</td><td><strong>{{ row.quantity }}</strong></td><td>{{ u9UnitName(row.unit) }}</td>

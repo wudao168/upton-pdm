@@ -34,12 +34,14 @@ import { hasStageAllocation, planProgress, stageProgress } from '../projectPlanA
 import { loadGlobalStatusContent } from '../globalStatusContent'
 import { exportProjectPlansExcel, exportProjectPlansPdf } from '../projectPlanExport'
 import type { ProjectPlanExportItem } from '../projectPlanExport'
+import { currentPlanTodo, type PlanTodoItem } from '../taskNotifications'
 import ProjectPlanTemplateSettings from './ProjectPlanTemplateSettings.vue'
 
 const props = defineProps<{
   project: ProjectSummary
   projects: ProjectSummary[]
   requestedTaskId?: string
+  requestedTodo?: PlanTodoItem
   singlePlan?: boolean
   companyName?: string
   token: string
@@ -49,7 +51,7 @@ const props = defineProps<{
   canEdit: boolean
   canManageSystemTemplates: boolean
 }>()
-const emit = defineEmits<{ switchProject: [projectId: string]; taskRequestHandled: [] }>()
+const emit = defineEmits<{ switchProject: [projectId: string]; taskRequestHandled: []; todoHandled: []; planChanged: [] }>()
 const displayUserName = useUserDisplayName()
 
 type Zoom = 'month' | 'week' | 'day'
@@ -239,7 +241,8 @@ const stagesDialogOpen = ref(false)
 const generateTargetProjectId = ref('')
 const stagesDraft = ref<ProjectPlanStageDefinition[]>([])
 const stageConfigurationPlan = ref<ProjectPlan | null>(null)
-const selectedRow = computed(() => timelineRows.value.find(row => row.task?.id === selectedTask.value?.id))
+const viewingEffectiveSnapshot = ref(false)
+const selectedRow = computed(() => viewingEffectiveSnapshot.value ? undefined : timelineRows.value.find(row => row.task?.id === selectedTask.value?.id))
 const selectedOwnerPlan = computed(() => selectedRow.value?.plan)
 const canReportSelectedProgress = computed(() => !!selectedRow.value && canReportProgress(selectedRow.value))
 const isEffective = (value?: ProjectPlan | null) => value?.approvalStatus === 'Approved'
@@ -1298,6 +1301,7 @@ async function commitPlanUpdate<T extends ProjectPlan | ProjectPlan[]>(request: 
   const saved = await request
   if (props.project.id === selectedProjectId && props.token === token && revision === planLoadRevision)
     applySavedPlans(Array.isArray(saved) ? saved : [saved])
+  if (props.token === token) emit('planChanged')
   return saved
 }
 
@@ -1344,14 +1348,29 @@ async function load() {
     inheritedParentPlan.value = Boolean(!loadedPlan && loadedParentPlan)
     plan.value = loadedPlan ?? loadedParentPlan
     if (groupRevision === portfolioRevision) portfolio.value = loadedPortfolio
-    if (props.requestedTaskId) {
+    if (props.requestedTodo?.projectId === id) {
+      const target = props.requestedTodo
+      masterPlanMode.value = true
+      clearTimelineFilters()
+      collapsedStages.value = new Set()
+      const found = currentPlanTodo(loadedPlan, target, props.currentUsername)
+      emit('todoHandled')
+      if (found) openTask(taskRow(found.task, found.owner, id, 0), !!loadedPlan?.changeDraftSource)
+      else {
+        ElMessage.warning('计划任务已调整，请刷新待办后查看。')
+        emit('planChanged')
+      }
+    } else if (props.requestedTaskId) {
       masterPlanMode.value = true
       const row = timelineRows.value.find(item => item.task?.id === props.requestedTaskId)
       if (row) openTask(row)
       emit('taskRequestHandled')
     }
   } catch (reason) {
-    if (revision === planLoadRevision) error.value = reason instanceof Error ? reason.message : '项目计划加载失败'
+    if (revision === planLoadRevision) {
+      error.value = reason instanceof Error ? reason.message : '项目计划加载失败'
+      if (props.requestedTodo?.projectId === id) emit('todoHandled')
+    }
   } finally {
     if (revision === planLoadRevision) loading.value = false
   }
@@ -1391,12 +1410,13 @@ async function generate() {
   }
 }
 
-function openTask(row: TimelineRow) {
+function openTask(row: TimelineRow, snapshot = false) {
   if (inheritedParentPlan.value) return
   if (!row.task || !row.plan) {
     if (row.projectId !== props.project.id) emit('switchProject', row.projectId)
     return
   }
+  viewingEffectiveSnapshot.value = snapshot
   selectedTask.value = row.task
   Object.assign(taskForm, {
     name: row.task.name, stage: row.task.stage, assignee: row.task.assignee ?? '', plannedStart: row.task.plannedStart,
@@ -1502,6 +1522,7 @@ async function addCustomTask(row: TimelineRow) {
 
 async function deleteTimelineTask(row: TimelineRow) {
   if (!row.task || !row.plan || !canDeleteTimelineTask(row)) return
+  viewingEffectiveSnapshot.value = false
   selectedTask.value = row.task
   await deleteSelectedTask()
 }
@@ -1920,6 +1941,9 @@ watch(() => props.project.id, projectId => {
   masterPlanMode.value = props.singlePlan === true
   return load()
 }, { immediate: true })
+watch(() => props.requestedTodo, target => {
+  if (target?.projectId === props.project.id && !loading.value) void load()
+})
 function refreshAfterWorkControl(event: Event) {
   if ((event as CustomEvent<string>).detail === props.project.id) void load()
 }
@@ -2277,7 +2301,8 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
         <label class="pdm-progress-ruler">实际完成比例 <strong>{{ taskForm.completionPercent }}%</strong><el-slider v-model="taskForm.completionPercent" aria-label="实际完成比例" :min="0" :max="100" :step="10" show-stops :marks="completionMarks" :format-tooltip="(value: number) => `${value}%`" :disabled="!canReportSelectedProgress" /></label>
         <div class="pdm-plan-form__grid"><label>实际开始<el-date-picker v-model="taskForm.actualStart" aria-label="实际开始" :disabled-date="futureActualDate" value-format="YYYY-MM-DD" type="date" clearable :disabled="!canReportSelectedProgress" /></label><label>实际完成<el-date-picker v-model="taskForm.actualFinish" aria-label="实际完成" :disabled-date="futureActualDate" value-format="YYYY-MM-DD" type="date" clearable :disabled="!canReportSelectedProgress" /></label></div>
         <div class="pdm-plan-form__grid"><label>进度权重<el-input :model-value="String(taskForm.weight)" aria-label="进度权重" readonly /></label><label v-if="canEditSelectedPlan" class="pdm-plan-checkbox"><el-checkbox v-model="taskForm.isRequired">作为阶段门必需任务</el-checkbox></label></div>
-        <p>{{ selectedTask?.isCustom ? '自定义任务名称、责任人和日期可在计划编辑态调整；未开始时也可删除。' : '任务名称、阶段和权重沿用生成计划时的模板配置；编辑态可删除未开始任务，权重由系统自动换算占比。' }}</p>
+        <p v-if="viewingEffectiveSnapshot">计划变更草稿尚未生效，当前显示原计划任务。</p>
+        <p v-else>{{ selectedTask?.isCustom ? '自定义任务名称、责任人和日期可在计划编辑态调整；未开始时也可删除。' : '任务名称、阶段和权重沿用生成计划时的模板配置；编辑态可删除未开始任务，权重由系统自动换算占比。' }}</p>
       </div>
       <template #footer><button v-if="canEditSelectedPlan" type="button" class="pdm-plan-delete-task" :disabled="saving || !canDeleteSelectedTask" :title="selectedTask?.status !== 'NotStarted' ? '已有进度的任务不能删除' : ''" @click="deleteSelectedTask">删除任务</button><span class="pdm-plan-dialog-spacer" /><button type="button" class="pdm-secondary-action" @click="taskDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="saving" v-if="canEditSelectedPlan || canReportSelectedProgress" @click="saveTask">保存</button></template>
     </el-dialog>

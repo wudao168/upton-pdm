@@ -1633,7 +1633,7 @@ function onMaterialCopied(item: BomItem) {
   copyingMaterial.value = false
   newlyCopiedId.value = item.id ?? ''
   selectedIds.value = []
-  ElMessage.success('已新增独立物料。请核对后单独提交增补发布。')
+  ElMessage.success('已新增复制件。同版不同工艺的物料可一起增补发布。')
   emit('materialCodeChanged')
 }
 function copyCellLocked(row: EditableBomRow, field: BomColumnKey) {
@@ -6508,7 +6508,7 @@ async function submitBatchUpdate() {
 <template>
   <section class="pdm-panel pdm-manager-panel pdm-bom-manager-panel" data-pdm-native-scroll aria-label="BOM维护">
     <BomMaterialCopyDialog v-if="copyingMaterial && copySource && projectId && token"
-      :key="copySource.id" :source="copySource" :project-id="projectId" :token="token"
+      :key="copySource.id" :source="copySource" :materials="nonStandardRows" :project-id="projectId" :token="token"
       :pending="!!copyDisabledReason" :multiplier="currentBomMultiplier"
       @close="copyingMaterial = false" @created="onMaterialCopied" />
     <el-dialog v-if="componentBomChoices.length" :model-value="true" title="选择要定位的 BOM 行" width="min(640px, 92vw)"
@@ -6565,6 +6565,7 @@ async function submitBatchUpdate() {
     <BomHierarchyOverview :active="active && isOverviewView" v-if="project" v-show="isOverviewView" :project="project" :projects="projects" :token="token" :editable="editable" @open-bom="openHierarchyBom" />
     <section v-if="isReleaseView" class="pdm-bom-release-overview" :class="{ 'has-change-overview': showReleaseChangeOverview }" aria-label="发布管理">
       <ReleaseOverview
+        :username="username"
         :align-detail-heading="showReleaseChangeOverview"
         :release-packages="releasePackages"
         :versions="versions"
@@ -6846,7 +6847,7 @@ async function submitBatchUpdate() {
               :class="{ 'pdm-bom-structure-code-cell': column.key === 'drawingNumber' && (displayMode === 'Structure' || depth > 0 || hasChildren), 'pdm-bom-model-cell': column.key === 'specification', 'pdm-bom-quantity-audit': column.key === 'quantity' }">
               <span v-if="column.key === 'name' && rowLock(row)" class="pdm-bom-release-lock" :title="releaseLockHint(rowLock(row))">审批中</span>
               <span v-if="copyCellLocked(row, column.key)" class="pdm-bom-cell-value"
-                :title="copyCellValue(row, column.key) + ' · 复制的物料独立发布。如需更换已发布的材质或工艺，请重新复制原件。'">{{ copyCellValue(row, column.key) }}</span>
+                :title="copyCellValue(row, column.key) + ' · 复制件数量独立计算。如需更换已发布的材质或工艺，请重新复制原件。'">{{ copyCellValue(row, column.key) }}</span>
               <template v-else-if="column.key === 'kind'">
               <select v-if="isInlineEditing(row, 'kind')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑物料分类" autofocus @change="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
                 <option v-if="row.pendingClassification" value="" disabled>请选择分类</option>
@@ -7013,7 +7014,7 @@ async function submitBatchUpdate() {
                 :title="inventoryReplacementNote(row)">{{ inventoryReplacementNote(row) }}</span>
               <span v-if="row.engineeringKitCode" class="pdm-bom-kit-source" :title="`${row.engineeringKitCode} / V${String(row.engineeringKitVersionNumber ?? 1).padStart(2, '0')}`">{{ row.engineeringKitCode }}</span>
               <span v-if="isWearPartView" class="pdm-bom-cell-value">{{ bomSourceLabel(row) }}</span>
-              <span v-else-if="isMaterialCopy(row)" class="pdm-bom-cell-value" title="沿用原图尺寸，独立维护并发布">复制件</span>
+              <span v-else-if="isMaterialCopy(row)" class="pdm-bom-cell-value" title="沿用原图尺寸，独立计量，同版可一起增补">复制件</span>
               <span v-else-if="row._quickEntry && usesMergedBomStatus()" class="pdm-bom-data-status">待录入</span>
               <div v-else-if="bomRowStatuses(row).length" class="pdm-bom-reconciliation" :title="bomRowStatuses(row)[0]!.description">
                 <button v-if="!(row.manualUnmatched && (canEditRow(row) && !row._configurationChild))" type="button" class="pdm-bom-issue-button pdm-bom-source"

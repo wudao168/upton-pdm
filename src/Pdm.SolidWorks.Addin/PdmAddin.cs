@@ -172,6 +172,18 @@ public sealed partial class PdmAddin : ISwAddin
         var cancellationToken = lifetime.Token;
         while (!disconnecting && !cancellationToken.IsCancellationRequested)
         {
+            // 仅挂起周期性主题查询。批次结束后补一次，登录刷新、权限及编辑锁独立运行。
+            var resume = Volatile.Read(ref drawingThemeResume);
+            if (resume != null)
+            {
+                using (cancellationToken.Register(() => resume.TrySetCanceled()))
+                {
+                    try { await resume.Task.ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                }
+                if (disconnecting || cancellationToken.IsCancellationRequested) return;
+                if (Volatile.Read(ref drawingThemeResume) != null) continue;
+            }
             await RefreshThemeAsync(cancellationToken).ConfigureAwait(false);
             try { await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }

@@ -44,7 +44,7 @@ export const saveWorkHoursSettings = (input: SaveWorkHoursGroupSettings, token: 
 export const readWorkHoursAdjustments = (username: string, token: string) => requestJson<WorkHoursAdjustmentView>(`/api/work-hours/adjustments?username=${encodeURIComponent(username)}`, {}, token)
 export const setWorkHoursException = (input: { username: string; from: string; to: string; kind: string; hours: number | null; reason: string; rowVersion: number }, token: string) => requestJson<WorkHoursAdjustmentView>('/api/work-hours/adjustments', { method: 'POST', body: JSON.stringify(input) }, token)
 export const removeWorkHoursException = (input: { id: string; reason: string; rowVersion: number }, token: string) => requestJson<WorkHoursAdjustmentView>('/api/work-hours/adjustments/remove', { method: 'POST', body: JSON.stringify(input) }, token)
-export const readWorkHoursCorrection = (username: string, month: string, token: string) => requestJson<{ sheet: WorkHoursSheet; projects: WorkHoursProject[] }>(`/api/work-hours/correction?${new URLSearchParams({ username, month })}`, {}, token)
+export const readWorkHoursCorrection = (username: string, month: string, token: string) => requestJson<{ sheet: WorkHoursSheet; projects: WorkHoursProject[]; canSubmit: boolean; submissionBlockReason?: string | null }>(`/api/work-hours/correction?${new URLSearchParams({ username, month })}`, {}, token)
 export const correctWorkHours = (input: { username: string; sheet: SaveWorkHours; reason: string }, token: string) => requestJson<void>('/api/work-hours/correction', { method: 'PUT', body: JSON.stringify(input) }, token)
 export const remindWorkHours = (usernames: string[], token: string) => requestJson<{ sent: number; skipped: number; results?: Array<{username: string; displayName: string; sent: boolean; reason: string}> }>('/api/work-hours/remind', { method: 'POST', body: JSON.stringify({ usernames }) }, token)
 import type { WorkflowNotificationCatalog, WorkflowNotificationRecipient, WorkflowNoticeRecord } from './workflowNotifications'
@@ -1624,12 +1624,16 @@ export async function readReleaseDrawingPreview(packageId: string, documentId: s
   return response.blob()
 }
 
-export async function downloadElectricalApprovalDrawing(taskId: string, versionId: string, fileName: string, token: string) {
+export async function readElectricalApprovalDrawing(taskId: string, versionId: string, token: string) {
   const response = await fetch(`${apiBase}/api/electrical-approval-tasks/${taskId}/drawings/${versionId}`, {
     headers: authenticatedHeaders(token), cache: 'no-store',
   })
   if (!response.ok) throw new PdmApiError('无法读取本次审批的图纸，请刷新审批后重试。', response.status)
-  await downloadGeneratedFile(await response.blob(), fileName)
+  return response.blob()
+}
+
+export async function downloadElectricalApprovalDrawing(taskId: string, versionId: string, fileName: string, token: string) {
+  await downloadGeneratedFile(await readElectricalApprovalDrawing(taskId, versionId, token), fileName)
 }
 
 export async function readDocumentPreviewFile(documentId: string, versionId: string, token: string, download = false): Promise<Blob> {
@@ -2238,6 +2242,7 @@ export interface CopyNonStandardBomItemInput {
   material: string
   surfaceTreatment: string
   heatTreatment: string
+  processConfirmed: boolean
   quantity: number
 }
 export async function copyNonStandardBomItem(projectId: string, input: CopyNonStandardBomItemInput, token: string): Promise<BomItem> {
@@ -2818,12 +2823,16 @@ export function saveNotificationReminderSettings(
 }
 
 export async function listUserNotificationInbox(token: string, includePopups = true): Promise<NotificationInboxWithPopups> {
-  const data = await requestJson<UserNotification[] | NotificationInboxWithPopups>(`/api/notifications/mine?take=200&includePopups=${includePopups}&groupStockAlerts=true`, {}, token)
+  const data = await requestJson<UserNotification[] | NotificationInboxWithPopups>(`/api/notifications/mine?take=200&includePopups=${includePopups}&groupStockAlerts=true&includePlanTodos=true&includeWorkItems=true`, {}, token)
   if (Array.isArray(data)) return { notifications: data, popupNotificationIds: [] }
   if (!Array.isArray(data?.notifications) || !Array.isArray(data.popupNotificationIds)) {
     throw new PdmApiError('系统消息返回格式无效。', 502)
   }
   return data
+}
+
+export function completeUserTodo(todo: UserNotification, token: string): Promise<void> {
+  return requestJson('/api/notifications/' + todo.id + '/complete?createdAt=' + encodeURIComponent(todo.createdAt), { method: 'POST' }, token)
 }
 
 export function markUserNotificationRead(notificationId: string, token: string): Promise<void> {
@@ -4013,7 +4022,7 @@ export async function createUserTodo(input: { content: string; dueDate?: string;
   return requestJson('/api/todos', { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
-export const listStockedMaterials = (input: { cycle?: string; categoryId?: string; query?: string; brand?: string; page: number; pageSize: number }, token: string) =>
+export const listStockedMaterials = (input: { lowOnly?: boolean; cycle?: string; categoryId?: string; query?: string; brand?: string; page: number; pageSize: number }, token: string) =>
   requestJson<import('./stockedMaterials').StockedMaterialPage>(`/api/stocked-materials/?${new URLSearchParams(Object.entries(input).filter(([, value]) => value !== '' && value !== undefined).map(([key, value]) => [key, String(value)]))}`, {}, token)
 export const addStockedMaterials = (categoryIds: string[], materialIds: string[], token: string) =>
   requestJson<void>('/api/stocked-materials/memberships', { method: 'POST', body: JSON.stringify({ categoryIds, materialIds }) }, token)

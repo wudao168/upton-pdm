@@ -4,6 +4,46 @@ import ApprovalWorkflowSettings from '../src/components/ApprovalWorkflowSettings
 import type { OrganizationDirectory, PdmSystemSettings, ReleaseApprovalSettings } from '../src/types'
 
 describe('ApprovalWorkflowSettings', () => {
+  it('发布审核时长支持旧设置，保存时只更新时长并保留其他审批规则', async () => {
+    const onSave = vi.fn(async (value: PdmSystemSettings) => value)
+    const settings = {} as PdmSystemSettings
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings, pending: false, onSave } })
+    try {
+      const pane = wrapper.get('[aria-label="发布审核时长设置"]')
+      expect(pane.findAll('input').map(input => input.element.value)).toEqual(['5', '2', '5', '2', '60'])
+      const drawing = pane.get('input[aria-label="每张图纸（秒）"]')
+      const item = pane.get('input[aria-label="每条明细（秒）"]')
+      const save = pane.get('button')
+      for (const invalid of ['', '0', '1.2', '3601']) {
+        await drawing.setValue(invalid)
+        await save.trigger('click')
+        expect(wrapper.get('[role="alert"]').text()).toContain('每张图纸')
+        expect(onSave).not.toHaveBeenCalled()
+      }
+      await drawing.setValue('12')
+      await item.setValue('3')
+      const idle = pane.get('input[aria-label="无操作后暂停计时（秒）"]')
+      await idle.setValue('2')
+      await save.trigger('click')
+      expect(wrapper.get('[role="alert"]').text()).toContain('3 到 3600')
+      expect(onSave).not.toHaveBeenCalled()
+      await idle.setValue('60')
+      await save.trigger('click')
+      await flushPromises()
+      const saved = onSave.mock.calls[0]![0]
+      expect(saved.approvalWorkflows?.reviewTiming).toEqual({ drawingSeconds: 12, itemSeconds: 3, nodeSeconds: 5, sheetSeconds: 2, idleSeconds: 60 })
+      expect(settings.approvalWorkflows).toBeUndefined()
+      await wrapper.setProps({ settings: saved })
+      await drawing.setValue('15')
+      await wrapper.get('[aria-label="标准件BOM审批"] .workflow-card-title .pdm-primary-action').trigger('click')
+      await flushPromises()
+      expect(onSave.mock.calls[1]![0].approvalWorkflows?.reviewTiming?.drawingSeconds).toBe(12)
+      await wrapper.setProps({ pending: true })
+      expect(save.attributes('disabled')).toBeDefined()
+      expect(drawing.attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount() }
+  })
+
   it('计划外购买沿用标准件模板后独立保存，互不覆盖', async () => {
     const standard: ReleaseApprovalSettings['mechanical'] = {
       code: 'standard-release', name: '标准件BOM审批', version: 7, emergencyRoleCodes: ['Approver'],

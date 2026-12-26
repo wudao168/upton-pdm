@@ -53,9 +53,10 @@ internal sealed partial class DrawingDimensioner
     }
 
     // H01～H06 在同一模型、配置、视图的只读快照上按孔心核对。仅复用已核实的同站位置。
-    private readonly Dictionary<Rules.DatumSet,List<double[]>> tableExits=new();
-
-    private readonly Dictionary<Rules.DatumSet,List<double[]>> locatedThroughEnds=new();
+    private readonly Dictionary<Rules.DatumSet,List<HoleProfile>> tableExits=new();
+    private readonly Dictionary<Rules.DatumSet,List<HoleProfile>> locatedThroughEnds=new();
+    private static bool UniqueOpposite(List<HoleProfile> sources,HoleProfile target) =>
+        sources!=null && PlainThrough(target) && sources.Where(p=>SamePassage(p,target,true)).Take(2).Count()==1;
 
     private static Anchor SlotAnchor(ProjectedArc arc) => arc.Rim;
 
@@ -122,17 +123,14 @@ internal sealed partial class DrawingDimensioner
         var plan=audit.MainPlan.Where(p=>p.View==name).ToArray();
         if(actual.Length==0 && slots.Length==0 && plan.Length==0) return;
         var frame=Frame(view.View).Set;
-        List<double[]> exits=null;
+        List<HoleProfile> exits=null;
         if(frame!=null && view.CheckedTableHoles.Length>0)
         {
-            var verified=new List<double[]>();
+            var verified=new List<HoleProfile>();
             foreach(var p in actual.Where(view.InCheckedTable))
             {
                 var profile=Profile(view,p);
-                if(profile?.End!=Rules.HoleEnd.Through || profile.Extent!=Rules.WallExtent.Through ||
-                    profile.Reverse.HasValue || profile.Diagonal || !string.IsNullOrEmpty(profile.Scope)) continue;
-                var exit=profile.Reverse?.Mouth.Axis ?? profile.ExitCircle;
-                if(exit!=null) verified.Add(exit);
+                if(PlainThrough(profile)) verified.Add(profile);
             }
             tableExits[frame]=verified;
         }
@@ -140,6 +138,19 @@ internal sealed partial class DrawingDimensioner
         var spans=ReadLinearSpans(view.View,dimensions);
         // D132 仅核对不同孔心的同侧界线，共线孔及节圆不参与。
         var ordinary=actual.Where(p=>!view.InCheckedTable(p) && !view.Indexed.Any(q=>SameCenter(p,q))).ToArray();
+        // 两孔间距只传递本排纵向位置，必须先有首站依据，横向由下方两轴核对独立确认。
+        if(!table && actual.Length>=2 && spans.Length>0)
+        foreach(var horizontal in new[]{true,false})
+        foreach(var pair in OrderedHoleLines(view,actual,horizontal))
+        {
+            if(pair.Length!=2 || pair.Any(view.InCheckedTable) ||
+                !spans.Any(s=>s.Horizontal==horizontal &&
+                    Rules.SameLinearExtent(s.Start,s.End,Coordinate(pair[0],horizontal),Coordinate(pair[1],horizontal),tolerance) &&
+                    Qualified(view.View,s.Dimension) && !ReferenceOnly(s.Dimension,audit) &&
+                    !Rules.PitchExpression.IsMatch(CheckedText(s.Dimension)) &&
+                    PairedSpan(view,s,horizontal,pair[0],pair[1])) || !SingleHolePair(view,pair,horizontal)) continue;
+            rows.Add((pair,horizontal));
+        }
         if(ordinary.Length>=2)
         {
             foreach(var h in new[]{true,false})
@@ -374,7 +385,7 @@ internal sealed partial class DrawingDimensioner
                 audit.Coverage.Set(station+" 孔表 X、Y 定位",true);
                 continue;
             }
-            if(indexed.Any(r=>SameCenter(r,p)) || exits!=null && Rules.UniqueExit(exits,p.Axis) || PinCenterHole(view,p))
+            if(indexed.Any(r=>SameCenter(r,p)) || exits!=null && UniqueOpposite(exits,Profile(view,p)) || PinCenterHole(view,p))
             {
                 audit.Coverage.Set(station+" 阵列、同轴或共用定位",true);
                 continue;
@@ -389,19 +400,15 @@ internal sealed partial class DrawingDimensioner
             audit.Coverage.Set(station+" Y 定位",isolated?Located(y,false,p.Entity):y?true:null);
             if(x && y)
             {
-                if(frame!=null && !Auxiliary(view.View) && Profile(view,p) is HoleProfile proven &&
-                    Rules.ReuseThroughLocation(true,proven.End==Rules.HoleEnd.Through,
-                        proven.Extent==Rules.WallExtent.Through && string.IsNullOrEmpty(proven.Scope),
-                        proven.Reverse.HasValue || proven.Diagonal,true,
-                        (proven.OppositeRim??proven.ExitCircle)!=null))
+                if(frame!=null && !Auxiliary(view.View) && Profile(view,p) is HoleProfile proven && PlainThrough(proven))
                 {
-                    if(!locatedThroughEnds.TryGetValue(frame,out var list)) locatedThroughEnds[frame]=list=new List<double[]>();
-                    list.Add(proven.OppositeRim??proven.ExitCircle);
+                    if(!locatedThroughEnds.TryGetValue(frame,out var list)) locatedThroughEnds[frame]=list=new List<HoleProfile>();
+                    list.Add(proven);
                 }
                 continue;
             }
             if(frame!=null && locatedThroughEnds.TryGetValue(frame,out var otherEnds) &&
-                Auxiliary(view.View) && Rules.UniqueExit(otherEnds,p.Axis)) continue;
+                Auxiliary(view.View) && UniqueOpposite(otherEnds,projection)) continue;
             var profile=Profile(view,p);
             var owner=view.Owner(profile?.Wall??view.OpeningFor(p).Wall);
             var tap=owner!=null && view.WizardKind(owner)?.StartsWith("swTap",StringComparison.Ordinal)==true;

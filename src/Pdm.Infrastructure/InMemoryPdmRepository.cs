@@ -2621,12 +2621,26 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task DeleteDraftReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken)
+    public Task DeleteDraftReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken,
+        IReadOnlyList<ReleaseDraftRestore>? restores = null)
     {
         lock (gate)
         {
             if (!packages.TryGetValue(releasePackageId, out var package)) throw new PdmNotFoundException("发布包不存在。");
             if (package.State != ReleasePackageState.Draft) throw new PdmConflictException("只有草稿发布包可以删除，请刷新后重试。");
+            foreach (var restore in restores ?? [])
+            {
+                var expected = restore.Expected;
+                if (!bomVersions.TryGetValue(expected.Id, out var current) || current != expected)
+                    throw new PdmConflictException("BOM工作版本已变化，请刷新后重试。");
+                restore.Verify(package, bomItems.Where(row => row.ProjectId == package.ProjectId && row.Kind == expected.Kind));
+            }
+            foreach (var restore in restores ?? [])
+                bomVersions[restore.Expected.Id] = restore.Expected with
+                {
+                    Items = restore.Items, ChangeNumber = null, ChangeReason = null, EffectiveSerialFrom = null,
+                    EffectiveSerialTo = null, ValidationRequiredFields = [], UpdatedBy = restore.Actor, UpdatedAt = timeProvider.GetUtcNow()
+                };
             packages.TryRemove(releasePackageId, out _);
             return Task.CompletedTask;
         }

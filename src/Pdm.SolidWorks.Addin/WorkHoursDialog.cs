@@ -27,7 +27,8 @@ internal sealed class WorkHoursDialog : Form
     private readonly List<EntryRow> rows = new List<EntryRow>();
     private List<WorkHoursProjectDto> projects = new List<WorkHoursProjectDto>();
     private DateTime today = DateTime.UtcNow.AddHours(8).Date;
-    private bool loading, saving, saved, uncertain;
+    private const decimal DefaultEntryHours = 8;
+    private bool loading, saving, saved, uncertain, canSubmit;
     private string theme;
 
     public WorkHoursDialog(PdmApiClient api, string theme, Action<Exception> log)
@@ -76,13 +77,21 @@ internal sealed class WorkHoursDialog : Form
             if (IsDisposed) return;
             projects = value.Projects; today = DateTime.ParseExact(value.Today, "yyyy-MM-dd", CultureInfo.InvariantCulture);
             person.Text = value.DisplayName;
-            retry.Visible = false;
-            AddRow();
-            status.Text = "保存为新增工时，同日同项目同地点自动合并累计。";
+            UpdateSubmissionState(value);
+            if (canSubmit && rows.Count == 0) AddRow();
+            if (canSubmit) status.Text = "保存为新增工时，同日同项目同地点自动合并累计。";
         }
         catch (OperationCanceledException) when (IsDisposed) { }
         catch (Exception error) { if (!IsDisposed) { log?.Invoke(error); status.Text = "项目读取失败，请检查登录及服务器连接后重试。"; retry.Visible = true; } }
         finally { loading = false; if (!IsDisposed) SetBusy(false); }
+    }
+
+    private void UpdateSubmissionState(WorkHoursViewDto view)
+    {
+        canSubmit = view.CanSubmit;
+        retry.Visible = !canSubmit;
+        if (!canSubmit)
+            status.Text = view.SubmissionBlockReason ?? "暂未确认工时填报资格，请刷新后重试。";
     }
 
     private void AddRow()
@@ -92,13 +101,12 @@ internal sealed class WorkHoursDialog : Form
             Date = new FullClickDatePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd", MinDate = new DateTime(2000, 1, 1), MaxDate = today, Value = rows.LastOrDefault()?.Date.Value ?? today },
             Location = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList },
             Project = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems, DisplayMember = "Label", DropDownWidth = 420 },
-            Hours = new HoursInput { DecimalPlaces = 1, Increment = .5M, Minimum = 0, Maximum = 24 },
+            Hours = new HoursInput { DecimalPlaces = 1, Increment = .5M, Minimum = 0, Maximum = 24, Value = DefaultEntryHours },
             Remove = new Button { Text = "×", FlatStyle = FlatStyle.Flat, AccessibleName = "删除此行" }
         };
         row.Location.Items.AddRange(new object[] { "厂内", "厂外" }); row.Location.SelectedIndex = 0;
         row.Project.Items.AddRange(projects.Cast<object>().ToArray());
         row.Date.AccessibleName = "日期"; row.Location.AccessibleName = "厂内／厂外"; row.Project.AccessibleName = "项目"; row.Hours.AccessibleName = "工时数";
-        row.Hours.Text = string.Empty;
         foreach (var control in row.Controls) { control.Dock = DockStyle.Fill; control.Margin = new Padding(0, 3, 5, 3); }
         row.Remove.Margin = new Padding(0, 3, 0, 3);
         row.Hours.ValueChanged += (_, __) => UpdateTotal();
@@ -137,7 +145,7 @@ internal sealed class WorkHoursDialog : Form
 
     private async Task SaveAsync()
     {
-        if (saving || loading || uncertain) return;
+        if (saving || loading || uncertain || !canSubmit || rows.Count == 0) return;
         var added = new List<WorkHourInputDto>();
         foreach (var row in rows)
         {
@@ -153,12 +161,21 @@ internal sealed class WorkHoursDialog : Form
         try
         {
             var current = await api.ReadWorkHoursAsync(from, to, lifetime.Token);
+            UpdateSubmissionState(current);
+            if (!canSubmit) return;
             var input = PdmApiClient.PrepareWorkHours(current, added);
             await api.SaveWorkHoursAsync(input, lifetime.Token);
             saved = true; saving = false;
             DialogResult = DialogResult.OK; Close();
         }
         catch (PdmApiClient.WorkHoursSaveUncertainException error) { uncertain = true; log?.Invoke(error); status.Text = error.Message; }
+        catch (UnauthorizedAccessException error)
+        {
+            log?.Invoke(error);
+            status.Text = error.Message;
+            try { UpdateSubmissionState(await api.ReadWorkHoursAsync(today, today, lifetime.Token)); }
+            catch (Exception refreshError) { log?.Invoke(refreshError); canSubmit = false; retry.Visible = true; }
+        }
         catch (Exception error)
         {
             log?.Invoke(error);
@@ -171,8 +188,9 @@ internal sealed class WorkHoursDialog : Form
 
     private void SetBusy(bool value)
     {
-        entries.Enabled = !value; add.Enabled = !value && !uncertain && rows.Count > 0;
-        save.Enabled = !value && !uncertain && rows.Count > 0; cancel.Enabled = !saving; retry.Enabled = !value;
+        var enabled = !value && !uncertain && canSubmit;
+        entries.Enabled = enabled; add.Enabled = enabled && rows.Count > 0;
+        save.Enabled = enabled && rows.Count > 0; cancel.Enabled = !saving; retry.Enabled = !value;
     }
 
     public void ApplyTheme(string value)
@@ -196,7 +214,8 @@ internal sealed class WorkHoursDialog : Form
     private void CheckClosing(object sender, FormClosingEventArgs args)
     {
         if (saving) { args.Cancel = true; return; }
-        if (!saved && rows.Any(row => row.Hours.Value > 0 || !string.IsNullOrWhiteSpace(row.Project.Text))
+        if (!saved && rows.Any(row => row.Hours.Value != DefaultEntryHours || !string.IsNullOrWhiteSpace(row.Project.Text)
+            || row.Location.SelectedIndex != 0 || row.Date.Value.Date != today)
             && MessageBox.Show(this, "有未保存的工时，确定放弃填写并关闭吗？", "未保存的工时", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) args.Cancel = true;
     }
 

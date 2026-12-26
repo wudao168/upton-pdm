@@ -37,7 +37,7 @@ internal static partial class DrawingAnnotationRules
         "DC02 分别核对总长、总宽、总高或厚度。回转件核对最大外径、各轴段直径和轴向范围。",
         "DC03 每组孔核对数量、孔径或螺纹、深度或通孔、公差和两向定位。沉孔、两端加工及多级孔按级核对。",
         "DC04 对称双孔直接标中心距，独立核对对称基准及两端外弧最远点总宽。孔径、半径或相同数值不能抵扣。",
-        "DC05 逐处核对槽、缺口、台阶的宽度、深度、位置与端部形状。外形、孔距及各项缺失只受对应模型、配置、实体和测量方向的证据影响。",
+        "DC05 逐处核对槽、缺口、台阶的宽度、深度、位置与端部形状。开口板在真形图用两内壁净宽和开口至槽底深度，偏置时定位一侧，几何对称且有贯通中心线时保留中心定位。",
         "DC06 斜面核对角度和高度，45°等边倒角核对真实退距及原生关联，显示格式按 SW36，圆角核对半径与数量。",
         "DC07 覆盖判定只采信可见、可打印且关联有效的实体标注。草图、悬空、隐藏和文字覆盖不算。密封要求按归属文档核对参数，参考身份不明时保留待核实。",
         "DC08 坐标链逐站核对真实基准、方向、比例、读数及显示。明确错值或错引时回退受影响的自动标注，再保存工程图。",
@@ -638,9 +638,13 @@ internal static partial class DrawingAnnotationRules
         return quantity.Success ? quantity.Groups[1].Value==count.ToString(CultureInfo.InvariantCulture) : count==1;
     }
 
+    // EH01 等高是独立的关系要求。仅认明示文字，不从相同读数或装配数量反推。
+    internal static bool EqualHeightText(string? text) => !string.IsNullOrEmpty(text) &&
+        text!.Contains("等") && Regex.IsMatch(text,@"等\s*高(?!线|度线)");
+
     // H72 同面仅是必要条件。独立公差和工艺不能因孔径相同而跨特征合并。
     internal static bool IndependentHoleRequirement(string? text) =>
-        HasSpecialHoleScope(text) || Regex.IsMatch(NoteText(text),
+        EqualHeightText(text) || HasSpecialHoleScope(text) || Regex.IsMatch(NoteText(text),
             @"[±+−]\s*\d|(?<![A-Za-z])(?:H|JS|K|N|P|G|F)\s*\d{1,2}(?!\d)|铰孔|精镗|配作|压配|研磨|配钻|配铰|配镗|合件加工|装配后加工|螺套|销孔|左旋|镀前|镀后");
 
     // H76～H77 按纸面投影划分受干扰的孔区。连续相同孔不因间距大就增加引线。
@@ -1641,7 +1645,7 @@ internal static partial class DrawingAnnotationRules
         "LA05 抑制、跳过、删除及缺位均按实际站位重新分段，禁止跨空位按原计划数量合注。",
         "LA06 同一真形投影中至少三个连续同规格特征才进入候选，同时核实相邻间距及相对首站的累计距离。",
         "LA07 将间隔数与实测间距附于原生跨度尺寸，保留模型关联和模板显示，禁止手填总跨。",
-        "LA08 以加工基准一侧的首站建立定位，核实阵列横向位置，保护设计零点和独立公差。",
+        "LA08 以加工基准一侧的首站建立定位，两孔标首孔及中心距，三孔以上按连续等距段表达，逐排核实横向位置及独立总长，保护设计零点和独立公差。",
         "LA09 同一原生跨度同时表达节距与总跨，已有可靠定位时不再追加独立封闭尺寸。",
         "LA10 实际数量为 n 时连续间隔为 n−1，孔规格数量与定位间隔数分别检查。",
         "LA11 按实测变化分段，共用转折站先核实定位，剩余站位逐项从原基准定位，不使用平均间距。",
@@ -1738,6 +1742,9 @@ internal static partial class DrawingAnnotationRules
         "IQ10 清楚关联实际剖切对象、母图和测量基准，若只有隐蔽线、示意图或剖面引用不明确则提示。",
         "IQ11 在已核实为同模型及配置的工程图之间，沿用实体关联比较检验项，列出变更及可能失联项。",
         "IQ12 保存前、复开和历史自检共用原生属性、编号、实体、读数、公差及基准证据。可独立证实的一致标识才自动承接。",
+        "EH01 单件公差与明示的等高要求分开核实，原文、数量和高差不得互相替代。",
+        "EH02 同件多处和跨件组分别核实，标注关联、实际范围和公差在合注、精简及复开后保持完整。",
+        "EH03 按原始设计核对组员、对应作用面和共同基准，数量不明时不推算，缺证据保留原文待核。",
     };
 
     // 667～678 工程图交付与 PDF、DXF 导出核对，全部采用 A。
@@ -1887,7 +1894,7 @@ internal static partial class DrawingAnnotationRules
         "F30 先核实铣平间距、台肩位置、直径和相关孔位。尺寸、剖切、注释、依赖或结构仍有疑义则保留，历史图仅提示。",
         "F31 新图全部图页的模型视图统一使用 SOLIDWORKS 切边可见，包含标准、预定义、辅助、剖视、局部放大、孔表视图和轴测。按 LY01～LY22 核对图层及显示，新图默认消除隐藏线、隐藏模型草图。",
         "F32 保存前和复开后逐视图核实切边可见。无法确认则标明视图并提醒。检查历史图时只读，不改模板和系统首选项。",
-        "F33 已有真形投影和原生标注仍不能清楚表达内部结构时，按缺失的加工信息选择剖视。",
+        "F33 真形图承载孔组、节圆和方向，剖视核实台肩、孔深、厚度及公差，独有反面加工保留。已有真形投影和原生标注仍不能清楚表达内部结构时，按缺失的加工信息选择剖视。",
         "F34 优先承接可替代的标准投影位置，母图、独有结构、尺寸及下游依赖必须保留。",
         "F35 内部结构贯穿主体且必要外形已覆盖时优先采用过轴全剖。",
         "F36 对称回转件内外结构都需保留时优先半剖。轴线、对称性和尺寸关联必须可核实。",
@@ -1997,7 +2004,7 @@ internal static partial class DrawingAnnotationRules
 
     internal static bool PreserveChainControl(string? name) =>
         Regex.IsMatch(name??"", @"壁厚|最小厚度|最薄|MIN\b|WALL",RegexOptions.IgnoreCase) ||
-        ReferenceDesignation(name) || HasSpecialHoleScope(name) || StockStage(name??"") ||
+        EqualHeightText(name) || ReferenceDesignation(name) || HasSpecialHoleScope(name) || StockStage(name??"") ||
         Regex.IsMatch(name ?? "",@"^(?:功能|关键|检验|配合|装配|定位销|精密|CTQ|KPC)(?:尺寸)?(?:$|[_\s@-])",RegexOptions.IgnoreCase);
 
     internal static bool KeepDirectSpan(double first,double last,double middle,double scale,

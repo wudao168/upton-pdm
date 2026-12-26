@@ -138,7 +138,7 @@ internal static partial class PdfReleasePageEditor
     {
         if (requireRevision && string.IsNullOrWhiteSpace(values.GetValueOrDefault("revision")))
             throw new PdmRuleException("关联生产图缺少冻结版本，禁止下发。");
-        var fields = values.Where(pair => IsMaterialField(pair.Key) || requireRevision && pair.Key == "revision").ToDictionary();
+        var fields = values.Where(pair => IsMaterialField(pair.Key) || pair.Key == "revision").ToDictionary();
         Init();
         // 生产发布暂存目录叠加哈希及料号后可能超过原生文件 API 的路径长度限制。
         cancellationToken.ThrowIfCancellationRequested();

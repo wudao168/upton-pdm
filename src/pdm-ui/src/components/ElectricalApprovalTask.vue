@@ -1,18 +1,23 @@
 <script setup lang="ts">
+import { releaseDecisionMessage } from '../releaseApprovalFeedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { decideElectricalApproval, downloadElectricalApprovalDrawing, PdmApiError, readElectricalApproval, requestJson } from '../api'
 import { releaseUnitCode } from '../releaseEarlyCredits'
 import { u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
 import type { ElectricalApprovalDetail, MyApprovalTask } from '../types'
+import ReleaseReviewProgress from './ReleaseReviewProgress.vue'
+import ReleaseApprovalProgress from './ReleaseApprovalProgress.vue'
 
 const props = defineProps<{ task: MyApprovalTask; token: string }>()
-const emit = defineEmits<{ done: []; invalid: []; back: [] }>()
+const emit = defineEmits<{ done: [message?: string]; invalid: []; back: [] }>()
 const detail = ref<ElectricalApprovalDetail>()
 const checked = ref<string[]>([])
 type Sheet = { checklist?: string[]; title: string; step: string; version: number; note?: string; columns: string[]; rows: (string | null)[][] }
 const sheet = ref<Sheet>()
 const ready = computed(() => !!detail.value || !!sheet.value)
+const checkRelease = computed(() => ready.value && (props.task.assignedKind === 'release' || props.task.electricalApproval))
+const progress = ref<InstanceType<typeof ReleaseReviewProgress>>()
 function recordPath() {
   const t = props.task
   const id = t.kind === 'validationPlan' ? t.validationPlanId : t.releasePackageId
@@ -79,6 +84,7 @@ async function load() {
 }
 async function decide(decision: 'Approved' | 'Rejected') {
   if (!ready.value || saving.value || loading.value) return
+  if (decision === 'Approved' && checkRelease.value && !progress.value?.complete) return
   const comment = opinion.value.trim()
   if (decision === 'Approved' && sheet.value?.checklist?.some(x => !checked.value.includes(x))) {
     error.value = '请先完成本单的全部检查项。'
@@ -100,7 +106,7 @@ async function decide(decision: 'Approved' | 'Rejected') {
     detail.value = undefined
     sheet.value = undefined
     opinion.value = ''
-    emit('done')
+    emit('done', releaseDecisionMessage(props.task, decision))
   } catch (cause) {
     if (request !== generation) return
     if (lostAccess(cause)) return invalid()
@@ -129,13 +135,14 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
 </script>
 
 <template>
-  <section class="electrical-approval-task" :aria-label="detail?.scope === 'ElectricalDrawing' ? '电气图纸待办审批' : task.electricalApproval ? '电气 BOM 待办审批' : '当前单据审批'" :aria-busy="loading || saving">
+  <section class="electrical-approval-task" data-review-scope :aria-label="detail?.scope === 'ElectricalDrawing' ? '电气图纸待办审批' : task.electricalApproval ? '电气 BOM 待办审批' : '当前单据审批'" :aria-busy="loading || saving">
     <header>
       <strong>{{ sheet?.step || detail?.stepName || task.stepName || '电气 BOM 审批' }}</strong>
       <button type="button" class="pdm-secondary-action" :disabled="saving" @click="opinion = ''; emit('back')">返回待办</button>
     </header>
     <p v-if="loading" role="status">正在核对本单审批资格和明细…</p>
     <template v-if="ready">
+      <ReleaseApprovalProgress v-if="detail?.approvalProgress?.length" :steps="detail.approvalProgress" state="审批中" />
       <template v-if="sheet">
         <strong>{{ task.projectCode }} · {{ task.projectName }} · {{ sheet.title }}</strong>
         <p v-if="sheet.note" class="sheet-note">{{ sheet.note }}</p>
@@ -167,7 +174,10 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
             <thead><tr><th>文件名称</th><th>版本</th><th>操作</th></tr></thead>
             <tbody><tr v-for="file in drawingFiles.slice((page - 1) * pageSize, page * pageSize)" :key="file.versionId">
               <td style="text-align: left">{{ file.fileName }}</td><td>V{{ file.versionNumber }}</td>
-              <td><button type="button" class="pdm-text-action" @click="downloadDrawing(file.versionId, file.fileName)">下载图纸</button></td>
+              <td>
+                <button type="button" class="pdm-text-action" :disabled="!progress?.diagrams.some(d => d.versionId === file.versionId)" @click="progress?.openPdf(file.versionId)">{{ progress?.diagrams.some(d => d.versionId === file.versionId && d.complete) ? '已查看' : '审阅图纸' }}</button>
+                <button type="button" class="pdm-text-action" @click="downloadDrawing(file.versionId, file.fileName)">下载图纸</button>
+              </td>
             </tr></tbody>
           </table>
         </div>
@@ -180,7 +190,7 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
         <table data-pdm-min-width="735">
           <thead><tr><th>物料编码</th><th>名称</th><th>数量或操作</th><th>单位</th><th>型号</th><th>品牌</th><th>备注</th></tr></thead>
           <tbody>
-            <tr v-for="({ item, removed },index) in rows" :key="item.id ?? index">
+            <tr v-for="({ item, removed },index) in rows" :key="item.id ?? index" :data-review-item="item.id">
               <td>{{ item.drawingNumber || '—' }}</td><td>{{ item.name }}</td>
               <td>{{ removed ? '移除' : item.quantity }}</td><td>{{ u9UnitName(releaseUnitCode(item.unit)) }}</td>
               <td>{{ item.specification || '—' }}</td><td>{{ item.brand || '—' }}</td><td>{{ item.remark || '—' }}</td>
@@ -196,6 +206,7 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
         <span>{{ page }} / {{ pages }}</span>
         <button type="button" class="pdm-secondary-action" :disabled="page >= pages" @click="page++">下一页</button>
       </nav>
+      <ReleaseReviewProgress v-if="checkRelease" ref="progress" :task-id="task.id" :token="token" assigned />
       <label>审批意见
         <textarea v-model="opinion" rows="2" maxlength="500" :disabled="saving" :placeholder="detail?.requireOpinion || sheet?.title === '项目奖金' ? '请填写审批意见' : '退回时请填写原因'" @input="error = ''" />
       </label>
@@ -205,7 +216,7 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
       <button v-if="!loading" type="button" class="pdm-secondary-action" :disabled="saving" @click="load">{{ ready ? '刷新' : '重新加载' }}</button>
       <template v-if="ready">
         <button type="button" class="pdm-danger-action" :disabled="saving || loading" @click="decide('Rejected')">退回</button>
-        <button type="button" class="pdm-primary-action" :disabled="saving || loading" @click="decide('Approved')">{{ saving ? '提交中…' : '通过' }}</button>
+        <button type="button" class="pdm-primary-action" :disabled="saving || loading || (!!checkRelease && !progress?.complete)" @click="decide('Approved')">{{ saving ? '提交中…' : '通过' }}</button>
       </template>
     </footer>
   </section>

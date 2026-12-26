@@ -30,7 +30,7 @@ describe('非标件复制为新物料', () => {
       .mockResolvedValueOnce(response({ items: [source, copy], draft: null }))
     vi.stubGlobal('fetch', request)
     const input = { sourceBomItemId: 'source', requestId: 'unique', quantity: 1, name: '滑块', specification: 'S1',
-      material: '铝', surfaceTreatment: '无', heatTreatment: '无' }
+      material: '铝', surfaceTreatment: '无', heatTreatment: '无', processConfirmed: true }
     const result = await copyNonStandardBomItem('project', input, 'token')
     expect(request.mock.calls[0]?.[0]).toContain('/api/projects/project/boms/non-standard/copies')
     expect(JSON.parse(request.mock.calls[0]?.[1].body)).toEqual(input)
@@ -67,6 +67,18 @@ describe('非标件复制为新物料', () => {
     expect(request.mock.calls[0]?.[0]).toContain('releasePackageId=new')
   })
 
+  it('同包同版按生产图交付标识分别匹配原件与两个副本', () => {
+    const other = { ...copy, id: 'other', summaryItemIds: ['other'], material: 'SUS304' }
+    const items = [source, copy, other]
+    const drawings = items.map((row, index) => ({
+      releasePackageId: 'combined', documentId: 'drawing', versionId: 'same', deliveryId: 'pdf-' + index,
+      materialCopyBomItemId: index ? row.id : null, bomItems: [row],
+    } as ProductionDrawingItem))
+    items.forEach((row, index) => {
+      expect(drawings.filter(item => productionDrawingForRow(item, row))).toEqual([drawings[index]])
+    })
+  })
+
   it('拒绝工艺无变化和小数超限，提交锁定，网络失败后重试不重复新增', async () => {
     const request = vi.fn().mockRejectedValueOnce(new Error('cannot connect')).mockResolvedValueOnce(response(copy))
     vi.stubGlobal('fetch', request)
@@ -75,20 +87,58 @@ describe('非标件复制为新物料', () => {
       global: { stubs: { ElDialog: { template: '<div><slot /></div>' } } } })
     const submit = wrapper.get('button[type=submit]')
     expect(submit.attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('修改原件数量')
+    expect(wrapper.text()).not.toContain('分包提交')
+    await wrapper.get('[aria-label="单套数量"]').setValue(4)
+    await wrapper.get('[aria-label="表面处理"]').setValue('未处理')
+    expect(wrapper.text()).toContain('修改原件数量')
+    await wrapper.setProps({ materials: [{ ...copy, material: 'SUS304', heatTreatment: source.heatTreatment }] })
+    await wrapper.get('[aria-label="材质"]').setValue(' sus304 ')
+    expect(wrapper.text()).toContain('修改该复制件数量')
+    expect(submit.attributes('disabled')).toBeDefined()
     await wrapper.get('[aria-label="材质"]').setValue('铝')
     await wrapper.get('[aria-label="单套数量"]').setValue('1.00001')
     expect(submit.attributes('disabled')).toBeDefined()
     await wrapper.get('[aria-label="单套数量"]').setValue('1.25')
     expect(wrapper.text()).toContain('总量 3.75')
+    expect(wrapper.text()).toContain('材质已变更')
+    expect(submit.attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    expect(request).not.toHaveBeenCalled()
+    const confirm = wrapper.get('input[type=checkbox]')
+    await confirm.setValue(true)
+    expect(submit.attributes('disabled')).toBeUndefined()
+    await wrapper.get('[aria-label="热处理"]').setValue('无')
+    expect((confirm.element as HTMLInputElement).checked).toBe(false)
+    expect(submit.attributes('disabled')).toBeDefined()
+    await confirm.setValue(true)
     expect(submit.attributes('disabled')).toBeUndefined()
     await Promise.all([wrapper.get('form').trigger('submit'), wrapper.get('form').trigger('submit')])
     await flushPromises()
     expect(request).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(request.mock.calls[0]?.[1].body).processConfirmed).toBe(true)
     expect(wrapper.text()).not.toContain('cannot connect')
     await wrapper.get('form').trigger('submit')
     await flushPromises()
     expect(request.mock.calls[1]?.[1].body).toEqual(request.mock.calls[0]?.[1].body)
     expect(wrapper.emitted('created')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('只改工艺或将材质改回原值时，无需再次确认材质变更', async () => {
+    const wrapper = mount(BomMaterialCopyDialog, { props: { source, multiplier: 1, projectId: 'project', token: 'token', pending: false },
+      global: { stubs: { ElDialog: { template: '<div><slot /></div>' } } } })
+    await wrapper.get('[aria-label="热处理"]').setValue('无')
+    expect(wrapper.find('input[type=checkbox]').exists()).toBe(false)
+    expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeUndefined()
+    const material = wrapper.get('[aria-label="材质"]')
+    await material.setValue('SUS304')
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    await material.setValue(source.material!)
+    expect(wrapper.find('input[type=checkbox]').exists()).toBe(false)
+    expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeUndefined()
+    await material.setValue('SUS304')
+    expect((wrapper.get('input[type=checkbox]').element as HTMLInputElement).checked).toBe(false)
     wrapper.unmount()
   })
 })

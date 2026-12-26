@@ -138,7 +138,7 @@ internal sealed partial class DrawingDimensioner
         if (profile==null || profile.End!=Rules.HoleEnd.Through || profile.Reverse.HasValue ||
             !string.IsNullOrEmpty(profile.Scope)) return false;
         if (profile.Extent==Rules.WallExtent.Unverified) InspectWall(shape,profile,new Dictionary<IFace2,WallProbe>());
-        return profile.Extent==Rules.WallExtent.Through && profile.OppositeRim!=null &&
+        return PlainThrough(profile) && profile.OppositeRim!=null &&
             ends.Any(e=>Rules.SameOpening(e,profile.OppositeRim));
     }
 

@@ -38,7 +38,9 @@ async function viewer() {
 
 it('适应窗口时普通滚轮上下翻页，首尾不会越界', async () => {
   const { wrapper, wheel } = await viewer()
+  expect(wrapper.emitted('rendered')?.at(-1)).toEqual([{ page: 1, pageCount: 3 }, wrapper.get('canvas').element])
   expect((await wheel(100)).defaultPrevented).toBe(true)
+  expect(wrapper.emitted('rendered')?.at(-1)).toEqual([{ page: 2, pageCount: 3 }, wrapper.get('canvas').element])
   expect(wrapper.text()).toContain('2 / 3 页')
   now += 301;await wheel(100);expect(wrapper.text()).toContain('3 / 3 页')
   now += 301;await wheel(100);expect(wrapper.text()).toContain('3 / 3 页')
@@ -46,6 +48,15 @@ it('适应窗口时普通滚轮上下翻页，首尾不会越界', async () => {
   now += 301;await wheel(-100);expect(wrapper.text()).toContain('1 / 3 页')
   now += 301;await wheel(-100)
   expect(pdf.getPage.mock.calls.every(([page]) => page >= 1 && page <= 3)).toBe(true)
+  wrapper.unmount()
+})
+
+it('渲染失败后不向审核计时组件上报图页', async () => {
+  pdf.getPage.mockRejectedValueOnce(new Error('bad stream'))
+  const { wrapper } = await viewer()
+  expect(wrapper.emitted('rendered')).toBeUndefined()
+  expect(wrapper.emitted('ready')?.at(-1)).toEqual([false])
+  expect(wrapper.text()).toContain('PDF渲染失败')
   wrapper.unmount()
 })
 

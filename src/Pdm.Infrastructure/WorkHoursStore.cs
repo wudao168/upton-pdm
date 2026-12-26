@@ -18,10 +18,12 @@ public sealed class InMemoryWorkHoursStore : IWorkHoursStore
     { lock (gate) { starts.TryAdd(companyId, initialDate); return Task.FromResult(starts[companyId]); } }
     public Task<IReadOnlyList<WorkHoursMonth>> ReadAsync(Guid companyId, string fromMonth, string toMonth, CancellationToken ct)
     { lock (gate) return Task.FromResult<IReadOnlyList<WorkHoursMonth>>(sheets.Values.Where(x => x.CompanyId == companyId && string.CompareOrdinal(x.Month, fromMonth) >= 0 && string.CompareOrdinal(x.Month, toMonth) <= 0).Select(Copy).ToArray()); }
-    public Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> values, CancellationToken ct)
+    public Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> values, CancellationToken ct, long? requiredCatalogVersion = null)
     {
         lock (gate)
         {
+            if (requiredCatalogVersion is long version && (catalogs.GetValueOrDefault(values[0].CompanyId)?.RowVersion ?? 0) != version)
+                return Task.FromResult(false);
             if (values.Any(x => (sheets.GetValueOrDefault(Key(x))?.RowVersion ?? 0) != x.RowVersion)) return Task.FromResult(false);
             foreach (var value in values) sheets[Key(value)] = Copy(value with { RowVersion = value.RowVersion + 1 });
             return Task.FromResult(true);
@@ -55,11 +57,18 @@ public sealed class MySqlWorkHoursStore(IOptions<PdmDatabaseOptions> options) : 
         var rows = await db.QueryAsync<SheetRow>(new CommandDefinition("SELECT payload_json Payload,row_version RowVersion FROM work_hours_month WHERE company_id=@companyId AND month_key BETWEEN @fromMonth AND @toMonth", new { companyId, fromMonth, toMonth }, cancellationToken: ct));
         return rows.Select(x => JsonSerializer.Deserialize<WorkHoursMonth>(x.Payload, Json)! with { RowVersion = x.RowVersion }).ToArray();
     }
-    public async Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> sheets, CancellationToken ct)
+    public async Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> sheets, CancellationToken ct, long? requiredCatalogVersion = null)
     {
         await using var db = new MySqlConnection(options.Value.ConnectionString);
         await db.OpenAsync(ct);
         await using var transaction = await db.BeginTransactionAsync(ct);
+        if (requiredCatalogVersion is long version)
+        {
+            var actualVersion = await db.QuerySingleOrDefaultAsync<long?>(new CommandDefinition(
+                "SELECT row_version FROM work_hours_management WHERE company_id=@CompanyId LOCK IN SHARE MODE",
+                new { sheets[0].CompanyId }, transaction, cancellationToken: ct));
+            if (actualVersion != version) return false;
+        }
         foreach (var sheet in sheets.OrderBy(x => x.Month, StringComparer.Ordinal))
         {
             var sql = sheet.RowVersion == 0

@@ -116,6 +116,51 @@ internal sealed partial class DrawingEngine
             Math.Abs(Rules.ViewAxis(parent,1-common))==Math.Abs(Rules.ViewAxis(projected,2));
     }
 
+    // 只合并新建空白页上成组投影的刷新。图面恢复后再调整比例、强制重建和核对所有视图。
+    private static bool TryAutomaticProjection(IDrawingDoc drawing,IModelDoc2 model,string source,
+        bool firstAngle,Rules.MainOrientation plan,Action<IModelDoc2> protect)
+    {
+        var draft=(IModelDoc2)drawing;
+        protect(draft);
+        IModelView canvas=null;
+        try
+        {
+            if (draft.ActiveView is IModelView current && current.EnableGraphicsUpdate) canvas=current;
+        }
+        catch(COMException error) when(!Rules.IsDraftDisconnect(error.HResult))
+        {
+            PluginDiagnosticLog.Record("工程图投影刷新",error.ToString());
+        }
+        if(canvas!=null)
+        {
+            var deferred=false;
+            try
+            {
+                try
+                {
+                    canvas.EnableGraphicsUpdate=false;
+                    deferred=!canvas.EnableGraphicsUpdate;
+                }
+                catch(COMException error) when(!Rules.IsDraftDisconnect(error.HResult))
+                {
+                    PluginDiagnosticLog.Record("工程图投影刷新",error.ToString());
+                }
+                if(deferred && TryPlateProjection(drawing,model,source,firstAngle,plan)) return true;
+            }
+            finally
+            {
+                canvas.EnableGraphicsUpdate=true;
+                if(!canvas.EnableGraphicsUpdate)
+                    throw new DrawingSessionException("未能恢复当前工程图刷新，已暂停本批，请核对临时图纸窗口。");
+            }
+            // TryPlateProjection 只有在原生临时视图已经安全撤回时才允许重试。
+            protect(draft);
+            if(deferred)
+                PluginDiagnosticLog.Record("工程图投影刷新","合并刷新时投影未成立，已撤回本轮视图，按原刷新方式重新核实。");
+        }
+        return TryPlateProjection(drawing,model,source,firstAngle,plan);
+    }
+
     private static bool TryPlateProjection(IDrawingDoc drawing,IModelDoc2 model,string source,
         bool firstAngle,Rules.MainOrientation plan)
     {
@@ -135,20 +180,24 @@ internal sealed partial class DrawingEngine
             if (DrawingSheetLayout.PlaceNativeView(doc,()=>drawing.CreateDrawViewFromModelView3(
                 source,names[index],w*.3,h*(firstAngle ? .66:.34),0)) is not IView front) return false;
             created.Add(front);
+            double[] transform;
             if(plan!=null && plan.Turns!=0)
             {
                 front.Angle=plan.Turns*Math.PI/2;
-                if(plan.Difference(front.ModelToViewTransform?.ArrayData as double[])!=null)
+                transform=front.ModelToViewTransform?.ArrayData as double[];
+                if(plan.Difference(transform)!=null)
                 {
                     doc.EditRebuild3();
-                    if(plan.Difference(front.ModelToViewTransform?.ArrayData as double[])!=null)
+                    transform=front.ModelToViewTransform?.ArrayData as double[];
+                    if(plan.Difference(transform)!=null)
                     {
                         PluginDiagnosticLog.Record("工程图主视方向","原生旋转与目标不符，撤回本次投影。");
                         return false;
                     }
                 }
             }
-            if (!Rules.FacesOpening(normal,front.ModelToViewTransform?.ArrayData as double[]) ||
+            else transform=front.ModelToViewTransform?.ArrayData as double[];
+            if (!Rules.FacesOpening(normal,transform) ||
                 front.Position is not double[] p || p.Length<2) return false;
             bool Project(double x,double y)
             {
@@ -163,13 +212,14 @@ internal sealed partial class DrawingEngine
             }
             if (!Project(p[0],p[1]+h*(firstAngle ? -.26:.26)) ||
                 !Project(p[0]+w*(firstAngle ? .26:-.26),p[1])) return false;
-            var views=DrawingOrthographicViews.Identify(created.ToArray());
-            if (views==null || !ReferenceEquals(views.Front,front) || !StandardProjection(views,firstAngle)) return false;
+            var read=new DrawingProjectionRead();
+            var views=DrawingOrthographicViews.Identify(created.ToArray(),read);
+            if (views==null || !ReferenceEquals(views.Front,front) || !StandardProjection(views,firstAngle,read)) return false;
             keep=true;
             PluginDiagnosticLog.Record("工程图主视方向",plan==null ? "按标准前视补建两幅原生投影视图。" : "主视图采用 "+names[index]+" 最大画幅方向，保留两幅原生投影视图。");
             return true;
         }
-        catch (COMException error)
+        catch (COMException error) when(!Rules.IsDraftDisconnect(error.HResult))
         {
             PluginDiagnosticLog.Record("工程图主视方向",error.ToString());
             return false;
@@ -187,7 +237,7 @@ internal sealed partial class DrawingEngine
                 }
                 if (Views(drawing).Any()) throw new DrawingToolException("板件投影视图未清理完整，本件草稿未保存。");
             }
-            doc.ClearSelection2(true);
+            DrawingSheetLayout.ClearPlacementSelection(doc);
         }
     }
 }

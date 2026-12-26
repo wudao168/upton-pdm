@@ -29,7 +29,8 @@ public sealed partial class PdmWorkflowService(
     WorkflowNotificationService? workflowNotifications = null,
     BomFileService? bomFiles = null,
     ProjectFileService? projectFileService = null,
-    ProjectWorkGate? projectWorkGate = null)
+    ProjectWorkGate? projectWorkGate = null,
+    ReleaseReviewService? releaseReviews = null)
 {
     private Task RequireProjectWorkAsync(Guid projectId, CancellationToken ct) =>
         projectWorkGate?.RequireRunningAsync(projectId, ct) ?? Task.CompletedTask;
@@ -330,7 +331,10 @@ public sealed partial class PdmWorkflowService(
         await AuditAsync(actor, "system.checkout-policy.update", nameof(PdmSystemSettings), "checkout-policy", $"心跳{settings.CheckoutHeartbeatSeconds}秒；离线宽限{settings.CheckoutOfflineGraceMinutes}分钟；超时提醒{settings.CheckoutOverdueHours}小时；提醒后自动释放等待{settings.CheckoutOverdueReleaseGraceHours}小时；自动释放{(settings.CheckoutAutoReleaseEnabled ? "启用" : "停用")}", cancellationToken);
         await AuditAsync(actor, "system.bom-property-mapping.update", nameof(PdmSystemSettings), "bom-property-mapping", $"PLM属性{settings.BomPropertyMappings.Count}项；SolidWorks映射{settings.BomPropertyMappings.Count(item => item.MappingEditable)}项", cancellationToken);
         await AuditAsync(actor, "system.bom-validation.update", nameof(PdmSystemSettings), "bom-validation", $"标准件{settings.ValidationRules.Standard.Count}项；非标件{settings.ValidationRules.NonStandard.Count}项；电气件{settings.ValidationRules.Electrical.Count}项", cancellationToken);
-        await AuditAsync(actor, "system.approval-workflows.update", nameof(PdmSystemSettings), "approval-workflows", $"标准件模板v{settings.ApprovalWorkflows.Standard!.Version}；非标件模板v{settings.ApprovalWorkflows.NonStandard!.Version}；电气模板v{settings.ApprovalWorkflows.Electrical.Version}；计划外购买模板v{settings.ApprovalWorkflows.ForPlannedOutsidePurchase().Version}；验证计划模板v{settings.ApprovalWorkflows.ValidationPlan?.Version ?? 1}；紧急代批角色{settings.ApprovalWorkflows.EmergencySubstituteRoleCode}", cancellationToken);
+        var timing = settings.ApprovalWorkflows.ReviewTiming;
+        await AuditAsync(actor, "system.approval-workflows.update", nameof(PdmSystemSettings), "approval-workflows",
+            $"标准件模板v{settings.ApprovalWorkflows.Standard!.Version}；非标件模板v{settings.ApprovalWorkflows.NonStandard!.Version}；电气模板v{settings.ApprovalWorkflows.Electrical.Version}；计划外购买模板v{settings.ApprovalWorkflows.ForPlannedOutsidePurchase().Version}；验证计划模板v{settings.ApprovalWorkflows.ValidationPlan?.Version ?? 1}；紧急代批角色{settings.ApprovalWorkflows.EmergencySubstituteRoleCode}" +
+            $"；发布审核每张图纸{timing.DrawingSeconds}秒、每条明细{timing.ItemSeconds}秒、每个节点至少{timing.NodeSeconds}秒、多图页每页{timing.SheetSeconds}秒、空闲{timing.IdleSeconds}秒暂停", cancellationToken);
         await AuditAsync(actor, "system.material-code-approval.update", nameof(PdmSystemSettings), "material-code-approval", string.Join('、', settings.MaterialCodeApproval.ApproverRoleCodes), cancellationToken);
         await AuditAsync(actor, "system.release-change-reasons.update", nameof(PdmSystemSettings), "release-change-reasons", string.Join('、', settings.ReleaseChangeReasonTypes), cancellationToken);
         if (!settings.ReleaseAssessmentReasonTypes.ToHashSet(StringComparer.Ordinal).SetEquals(current.ReleaseAssessmentReasonTypes))
@@ -532,6 +536,13 @@ public sealed partial class PdmWorkflowService(
                 ElectricalDrawing = input.ElectricalDrawing ?? current.ElectricalDrawing,
                 PlannedOutsidePurchase = input.PlannedOutsidePurchase ?? current.PlannedOutsidePurchase };
         input = ReleaseApprovalSettings.UseOrganizationHierarchy(input ?? current);
+        var timing = input.ReviewTimingOr(current.ReviewTiming);
+        const int maximumSeconds = ReleaseReviewTiming.MaximumSeconds;
+        if (timing.DrawingSeconds is < 1 or > maximumSeconds || timing.ItemSeconds is < 1 or > maximumSeconds ||
+            timing.NodeSeconds is < 1 or > maximumSeconds || timing.SheetSeconds is < 1 or > maximumSeconds)
+            throw new PdmRuleException($"发布审核时长须填写 1 到 {maximumSeconds} 之间的整数秒。");
+        if (timing.IdleSeconds is < ReleaseReviewTiming.MinimumIdleSeconds or > maximumSeconds)
+            throw new PdmRuleException($"发布审核时长的空闲暂停时间须填写 {ReleaseReviewTiming.MinimumIdleSeconds} 到 {maximumSeconds} 之间的整数秒。");
         ApprovalWorkflowTemplate Normalize(
             ApprovalWorkflowTemplate template,
             ApprovalWorkflowTemplate currentTemplate,
@@ -618,6 +629,7 @@ public sealed partial class PdmWorkflowService(
                 : Normalize(input.MaterialCodeApplication ?? current.MaterialCodeApplication!, current.MaterialCodeApplication ?? MaterialCodeWorkflowDefaults.Template(),
                     "material-code-application", "料号申请审批", [ApprovalStage.MechanicalEngineer], [], configurable: true))
         {
+            ReviewTiming = timing,
             ElectricalDrawing = NormalizeElectrical(input.ElectricalDrawing!, current.ElectricalDrawing!),
             PlannedOutsidePurchase = Normalize(input.PlannedOutsidePurchase!, current.PlannedOutsidePurchase!,
                 ReleaseApprovalSettings.PlannedOutsidePurchaseCode, ReleaseApprovalSettings.PlannedOutsidePurchaseName,
@@ -3381,7 +3393,8 @@ public sealed partial class PdmWorkflowService(
             throw new PdmConflictException("只有草稿发布包可以删除，请刷新后重试。");
         var project = await repository.FindProjectAsync(package.ProjectId, cancellationToken)
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。");
-        await repository.DeleteDraftReleasePackageAsync(package.Id, cancellationToken);
+        var restores = await PrepareDraftRestoresAsync(package, actor, cancellationToken);
+        await repository.DeleteDraftReleasePackageAsync(package.Id, cancellationToken, restores);
         string cleanup;
         try
         {
@@ -5776,6 +5789,11 @@ public sealed partial class PdmWorkflowService(
     {
         var package = await repository.FindReleasePackageByApprovalTaskAsync(taskId, cancellationToken)
             ?? throw new PdmNotFoundException("审批任务不存在。");
+        return await EnsureApprovalTaskActorAsync(package, taskId, actor, cancellationToken, assignedDecision);
+    }
+
+    public async Task<ReleasePackage> EnsureApprovalTaskActorAsync(ReleasePackage package, Guid taskId, string actor, CancellationToken cancellationToken, bool assignedDecision)
+    {
         var task = package.ApprovalTasks.FirstOrDefault(item => item.Id == taskId)
             ?? throw new PdmNotFoundException("审批任务不存在。");
         var currentTask = package.ApprovalTasks.OrderBy(item => item.StepOrder).FirstOrDefault(item => item.Decision is null);
@@ -5920,8 +5938,13 @@ public sealed partial class PdmWorkflowService(
                 cancellationToken,
                 pendingPackage.Scope == ReleaseScope.NonStandardSupplement ? pendingPackage.SelectedBomItemIds : null,
                 pendingPackage.VersionBindings, IsDrawingBomRelease(pendingPackage.Scope));
+        var reviewEvidence = decision == ApprovalDecision.Approved && releaseReviews != null
+            ? await releaseReviews.RequireNodeAsync(pendingPackage, taskId, actor, cancellationToken) : null;
         var package = await repository.DecideApprovalAsync(taskId, actor, decision, comment, emergencySubstitute, emergencyReason, cancellationToken, businessNote);
-        await AuditAsync(actor, emergencySubstitute ? "approval.emergency-substitute" : "approval.decide", nameof(ApprovalTask), taskId.ToString(), emergencySubstitute && !string.IsNullOrWhiteSpace(emergencyReason) ? $"{decision}；原因：{emergencyReason}" : decision.ToString(), cancellationToken);
+        var evidence = reviewEvidence == null ? "" :
+            $"；开始审核 {reviewEvidence.StartedAt:O}；有效时长 {reviewEvidence.ElapsedMs} 毫秒；完成 {reviewEvidence.Seen}/{reviewEvidence.Total}；审核版本 {reviewEvidence.Revision}";
+        var auditDetail = emergencySubstitute && !string.IsNullOrWhiteSpace(emergencyReason) ? $"{decision}；原因：{emergencyReason}" : decision.ToString();
+        await AuditAsync(actor, emergencySubstitute ? "approval.emergency-substitute" : "approval.decide", nameof(ApprovalTask), taskId.ToString(), auditDetail + evidence, cancellationToken);
 
         var completed = package.ApprovalTasks.First(task => task.Id == taskId);
         if (completed.Decision == ApprovalDecision.Approved)
@@ -8108,9 +8131,13 @@ public sealed partial class PdmWorkflowService(
         new[] { package.StandardBomVersionId, package.NonStandardBomVersionId, package.ElectricalBomVersionId }
             .Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToArray();
 
+    private async Task<BomItem[]> WorkDraftItemsAsync(Guid projectId, BomKind kind, CancellationToken ct,
+        IReadOnlyList<BomItem>? source = null) =>
+        (await ReadCurrentBomAsync(projectId, kind, ct, source)).Where(IsPublishableBomItem).OrderBy(item => item.Sequence).ToArray();
+
     private async Task SyncBomDraftAsync(Guid projectId, BomKind kind, string actor, CancellationToken cancellationToken)
     {
-        var items = (await ReadCurrentBomAsync(projectId, kind, cancellationToken)).Where(IsPublishableBomItem).ToArray();
+        var items = await WorkDraftItemsAsync(projectId, kind, cancellationToken);
         await repository.SaveBomDraftAsync(projectId, kind, items, actor, cancellationToken);
     }
 

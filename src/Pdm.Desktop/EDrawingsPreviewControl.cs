@@ -47,6 +47,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
     private bool documentReady;
     private bool documentLoadFailed;
     private bool documentTransitioning;
+    private int reviewSheetCount;
     private bool measureResultReadFailureLogged;
     private bool disposed;
     private PreviewButtonTheme buttonTheme = PreviewButtonTheme.Resolve("a");
@@ -175,6 +176,37 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         && string.Equals(currentDocumentPath, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase);
 
     internal void PrepareViewer() => viewer.PrepareViewer();
+
+    internal void EndReview()
+    {
+        reviewSheetCount = 0;
+        if (CanUseDocument) viewer.RestoreStandardMode();
+    }
+
+    internal (int Page, int Count) ReadReviewSheet(int? requestedPage)
+    {
+        if (!CanUseDocument || !Visible || !viewer.Visible || viewer.ClientSize.Width <= 0 || viewer.ClientSize.Height <= 0)
+            return default;
+        dynamic control = viewer.ActiveControl;
+        // 核对版本缓存的完整路径。即使 ActiveX 内部切到了同名图纸，也不能替原图计时。
+        if (!MatchesCurrentDocument((string)control.FileName)) return default;
+        if (reviewSheetCount < 1)
+        {
+            int count = control.SheetCount;
+            if (count < 1) return default;
+            if (count > 1 && !viewer.PrepareReviewSheets()) return default;
+            reviewSheetCount = count;
+        }
+        if (requestedPage is int target)
+        {
+            if (target < 1 || target > reviewSheetCount) return default;
+            control.ShowSheet(target - 1);
+            ScheduleRefresh(1);
+        }
+        // eDrawings 返回从 0 开始的页号。只报告实际回读值，不把翻页请求当作切换成功。
+        int index = control.CurrentSheetIndex;
+        return index >= 0 && index < reviewSheetCount ? (index + 1, reviewSheetCount) : default;
+    }
 
     internal void EnableComponentMenu(bool enabled) => componentMenu.SetEnabled(enabled);
 
@@ -563,6 +595,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         documentLoadCompletion?.TrySetCanceled();
         documentLoadCompletion = null;
         markupDisplayTimer.Stop();
+        reviewSheetCount = 0;
         markupStateTimer.Stop();
         pendingRepaintAttempts = 0;
         pendingMarkupDisplayAttempts = 0;
@@ -1321,6 +1354,7 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         private Action<string, string, int, int>? componentSelectedHandler;
         private Action<string, string, int, int>? componentMouseOverHandler;
         private bool interfacePrepared;
+        private bool simplifiedForReview;
 
         internal EDrawingsAxHost() : base("{C59EEF21-0223-4C39-A708-A3BE9008C67E}")
         {
@@ -1343,10 +1377,34 @@ internal sealed class EDrawingsPreviewControl : Forms.UserControl
         internal void OpenDocument(string path)
         {
             PrepareViewer();
+            RestoreStandardMode();
             dynamic control = ActiveControl;
             ApplyDocumentSafety(control);
             SetLoadingSilent(true);
             control.OpenDoc(path, false, false, true, string.Empty);
+        }
+
+        internal void RestoreStandardMode()
+        {
+            if (!simplifiedForReview) return;
+            ShowCompleteUi(ActiveControl);
+            ApplyDocumentSafety();
+            simplifiedForReview = false;
+        }
+
+        internal bool PrepareReviewSheets()
+        {
+            dynamic control = ActiveControl;
+            // eDrawings 2022 的完整模式在载入完成后会失去有效页宽，ShowSheet 也不再生效。
+            // 多页送审原图统一使用简化模式，保留只读、禁用保存等选项。
+            const int fullUi = 16, simplifiedUi = 32;
+            int features = control.EnableFeatures;
+            if ((features & fullUi) != 0)
+            {
+                control.EnableFeatures = (features & ~fullUi) | simplifiedUi;
+                simplifiedForReview = true;
+            }
+            return control.SheetWidth > 0;
         }
 
         internal void PrepareViewer()

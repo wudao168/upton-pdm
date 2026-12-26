@@ -395,7 +395,7 @@ internal sealed partial class DrawingDimensioner
     // 历史图只按当前实体和原生标注复核，不以投影短缩量推回设计值。
     private void ReviewBrokenViews(IView[] views,List<string> findings)
     {
-        var groups=new Dictionary<(string Path,string Config,int Axis),List<(IView View,double[] Cuts)>>();
+        var groups=new Dictionary<(string Path,string Config,int Page,int Axis),List<(IView View,double[] Cuts)>>();
         foreach(var v in views)
         {
             stop.ThrowIfCancellationRequested();
@@ -417,7 +417,12 @@ internal sealed partial class DrawingDimensioner
                 if(!(v.BreakLineGap>0) || cuts.Where((c,i)=>i>0 && !(c>cuts[i-1])).Any() ||
                     group.Any(l=>!audit.Layers.Read(l.Layer).Usable))
                     findings.Add(label+"BR07/08 请核对断裂线位置、间距和可打印状态。");
-                var key=(v.GetReferencedModelName(),v.ReferencedConfiguration,direction);
+                if(!audit.PageNumbers.TryGetValue(v,out var sheet))
+                {
+                    findings.Add(label+"BR09 未核实断裂视图所属图页，请核对对应投影。");
+                    continue;
+                }
+                var key=(v.GetReferencedModelName(),v.ReferencedConfiguration,sheet,direction);
                 if(!groups.TryGetValue(key,out var family)) groups[key]=family=new();
                 family.Add((v,cuts));
                 if(cuts.Length>0 && cuts.Length%2==0 && !cuts.Any(double.IsNaN))
@@ -430,6 +435,21 @@ internal sealed partial class DrawingDimensioner
                 if(v.GetBaseView()==null && candidates.Length==0)
                     findings.Add(label+"BR10 未核实断裂后两端关联的真实总长 "+Millimetres(length)+"，请检查尺寸。");
                 findings.Add(label+"BR19 请核对省略区内的孔槽、变截面、端部加工及中心线，确认跨段尺寸保持模型关联。");
+            }
+        }
+        // 同一零件可能有多页。只对照同页的纵向标准母子投影，端视、剖面及放大图不跟随断裂。
+        foreach(var entry in groups)
+        {
+            var family=entry.Value;
+            foreach(var peer in views.Where(v=>audit.PageNumbers.TryGetValue(v,out var pageNo) &&
+                pageNo==entry.Key.Page && audit.ViewOnPaper(v) && !v.IsBroken() && !DrawingSheetLayout.Isometric(v) &&
+                family.Any(f=>Equals(v.GetBaseView(),f.View) || Equals(f.View.GetBaseView(),v))))
+            {
+                if(peer.GetSection()!=null || peer.GetDetail()!=null || peer.IsCropped() || Auxiliary(peer) ||
+                    !DrawingDerivedViews.SameSource(peer,family[0].View) ||
+                    peer.ModelToViewTransform?.ArrayData is not double[] transform ||
+                    Rules.ViewAxis(transform,0)!=entry.Key.Axis && Rules.ViewAxis(transform,1)!=entry.Key.Axis) continue;
+                findings.Add(audit.ViewName(peer)+" · BR09 同页对应纵向投影未同步断裂，请核实端面、孔列及对齐关系。");
             }
         }
         foreach(var family in groups.Values.Where(f=>f.Count>1))

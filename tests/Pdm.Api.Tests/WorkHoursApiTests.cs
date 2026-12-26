@@ -23,6 +23,7 @@ public sealed class WorkHoursApiTests
         var source = today.AddDays(-1);
         const string worker = "project-limit-worker";
         await repo.CreateUserAsync(new(Guid.NewGuid(), worker, "工时测试人员", "unused", UserRole.Engineer, true, CompanyId: company), default);
+        await EnableEntryAsync(factory, repo, company, worker, today);
         var root = await repo.CreateNumberedProjectAsync(new(company, "P", 2, Guid.Parse("c0046500-0000-0000-0000-000000000001"), "每日项目数测试", null, source, 1, worker, "D:/test", "D:/release"), default);
         await repo.SetMainProjectStaffingAsync(root.Id, new(worker, [], [worker]), "admin", default);
         var first = await repo.CreateSubprojectAsync(new(root.Id, "第一项目", null, 1), default);
@@ -60,6 +61,7 @@ public sealed class WorkHoursApiTests
         var company=(await repo.GetProjectNumberingOptionsAsync(default)).Organizations.First().Id;
         var day=DateOnly.FromDateTime(DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).DateTime);var source=day.AddDays(-2);
         await repo.CreateUserAsync(new(Guid.NewGuid(),"calendar-worker","工时操作测试","unused",UserRole.Engineer,true,CompanyId:company),default);
+        await EnableEntryAsync(factory, repo, company, "calendar-worker", day);
         var root=await repo.CreateNumberedProjectAsync(new(company,"P",2,Guid.Parse("c0046500-0000-0000-0000-000000000001"),"日历剪切测试",null,source,1,"calendar-worker","D:/test","D:/release"),default);
         await repo.SetMainProjectStaffingAsync(root.Id,new("calendar-worker",[],["calendar-worker"]),"admin",default);
         var read=await service.ReadAsync(source,day,false,"calendar-worker",UserRole.Engineer,default);
@@ -91,7 +93,11 @@ public sealed class WorkHoursApiTests
         await repo.SetOrganizationMembershipsAsync("remind-worker",[unit.Id],unit.Id,default);
         await repo.SetOrganizationMembershipsAsync("remind-assistant",[unit.Id],unit.Id,default);
         await store.StartDateAsync(company,from,default);
-        Assert.True(await store.SaveCatalogAsync(new(company,0,[new(Guid.NewGuid(),"remind-worker",from,null,8)],[],[],[]),default));
+        Assert.True(await store.SaveCatalogAsync(new(company, 0, [new(Guid.NewGuid(), "remind-worker", from, null, 8)], [], [], [])
+        {
+            DepartmentScopeFrom = from,
+            Departments = [new(unit.Id, from, null)]
+        }, default));
         client.DefaultRequestHeaders.Add("X-Company-Id",company.ToString());Authenticate(client,"remind-assistant",UserRole.Engineer);
         using var scope=factory.Services.CreateScope();
         await scope.ServiceProvider.GetRequiredService<WorkHoursService>().SendDailyRemindersAsync(default);
@@ -169,6 +175,18 @@ public sealed class WorkHoursApiTests
         Assert.Equal("wh-assistant", history.Single().Actor);
         Assert.Equal(7.5m, Assert.Single(history.Single().After).Hours);
     }
+    private static async Task EnableEntryAsync(PdmApiFactory factory, IPdmRepository repo, Guid company, string username, DateOnly day)
+    {
+        var unit = await repo.SaveOrganizationUnitAsync(new(null, company, null, "WH-ENTRY", "填报测试部门", OrganizationUnitKind.Department, true, 1), default);
+        await repo.SetOrganizationMembershipsAsync(username, [unit.Id], unit.Id, default);
+        var store = factory.Services.GetRequiredService<IWorkHoursStore>();
+        Assert.True(await store.SaveCatalogAsync(new(company, 0, [new(Guid.NewGuid(), username, day, null, 8)], [], [], [])
+        {
+            DepartmentScopeFrom = day,
+            Departments = [new(unit.Id, day, null)]
+        }, default));
+    }
+
     private static void Authenticate(HttpClient client, string username, UserRole role)
     {
         var jwt = new JwtSecurityToken("upton-pdm", "upton-pdm-clients", [new(ClaimTypes.Name, username), new(ClaimTypes.Role, role.ToString())],
@@ -193,9 +211,13 @@ public sealed class WorkHoursApiTests
         var view = (await client.GetFromJsonAsync<WorkHoursView>(path))!;
         Assert.Contains(view.Projects, option => option.Id == project.Id);
         var command = new SaveWorkHours(day, day, [new(day, "厂外", 7.5m, project.Id)], view.Sheets.Select(x => new WorkHoursVersion(x.Month, x.RowVersion)).ToArray());
+        Assert.False(view.CanSubmit);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/work-hours", command)).StatusCode);
+        await EnableEntryAsync(factory, repo, company.Id, "hours-admin", day);
         var savedResponse = await client.PutAsJsonAsync("/api/work-hours", command);
         Assert.Equal(HttpStatusCode.OK, savedResponse.StatusCode);
         var saved = (await savedResponse.Content.ReadFromJsonAsync<WorkHoursView>())!;
+        Assert.True(saved.CanSubmit);
         Assert.Equal(7.5m, Assert.Single(saved.Sheets.SelectMany(x => x.Entries)).Hours);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync("/api/work-hours", command)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync("/api/work-hours", command with { Entries = [new(day, "厂内", 0.25m, project.Id)] })).StatusCode);

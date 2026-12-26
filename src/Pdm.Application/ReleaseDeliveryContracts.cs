@@ -92,6 +92,8 @@ public interface IReleaseDeliveryStore
     Task<ReleaseDeliveryRecord?> FindAsync(Guid releasePackageId, CancellationToken ct);
     Task<ReleaseDeliveryRecord> CreateAsync(ReleaseDeliveryState value, DateTimeOffset nextCheckAt, CancellationToken ct);
     Task<bool> SaveAsync(ReleaseDeliveryRecord value, long expectedVersion, CancellationToken ct);
+    Task<IReadOnlyList<ReleaseDeliveryRecord>> InboxDeliveriesAsync(Guid company, Guid[] packages, bool exceptions, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<ReleaseDeliveryRecord>>([]);
     Task<IReadOnlyList<ReleaseDeliveryRecord>> ListProjectAsync(Guid projectId, CancellationToken ct);
     Task<IReadOnlyList<ReleaseDeliveryClaim>> ClaimDueAsync(DateTimeOffset now, int count, CancellationToken ct);
     Task<bool> RenewClaimAsync(ReleaseDeliveryClaim claim, DateTimeOffset now, CancellationToken ct);

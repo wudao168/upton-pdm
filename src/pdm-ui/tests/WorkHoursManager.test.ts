@@ -16,7 +16,7 @@ vi.mock('@lucide/vue', async importOriginal => {
   const icon = { render: () => null }
   return { ...icons, ChevronLeft: icon, ChevronRight: icon, Download: icon, Plus: icon, RefreshCw: icon }
 })
-const view = (): WorkHoursView => ({ today: '2026-10-20', startDate: '2026-10-12', username: 'a', displayName: '员工甲', scope: '仅本人',
+const view = (): WorkHoursView => ({ canSubmit: true, today: '2026-10-20', startDate: '2026-10-12', username: 'a', displayName: '员工甲', scope: '仅本人',
   people: [{ username: 'a', displayName: '员工甲', department: '设计部', isActive: true }],
   projects: [{ id: 'root', code: 'P700012', name: '设备', rootProjectId: 'root', rootProjectCode: 'P700012', rootProjectName: '设备' }, { id: 'child', code: 'P700012-1', name: '上料单元', rootProjectId: 'root', rootProjectCode: 'P700012', rootProjectName: '设备' }],
   sheets: [{ companyId: 'c', username: 'a', month: '2026-09', rowVersion: 0, entries: [], history: [] }, { companyId: 'c', username: 'a', month: '2026-10', rowVersion: 2, history: [], entries: [{ id: 'e', date: '2026-10-19', projectId: 'child', projectCode: 'P700012-1', projectName: '上料单元', rootProjectId: 'root', rootProjectCode: 'P700012', rootProjectName: '设备', location: '厂内', hours: 8 }] }, { companyId: 'c', username: 'a', month: '2026-11', rowVersion: 0, entries: [], history: [] }] })
@@ -51,6 +51,28 @@ const button = (wrapper: Wrapper, text: string) => wrapper.findAll('button').fin
 const locationRadio = (wrapper: Wrapper, location: '厂内' | '厂外') =>
   wrapper.get<HTMLInputElement>(`[role="radiogroup"][aria-label="所在地"] input[value="${location}"]`)
 beforeEach(() => { vi.spyOn(calendar,'chinaToday').mockReturnValue('2026-10-20'); vi.spyOn(api,'readWorkHours').mockImplementation(async () => view()); vi.spyOn(api,'saveWorkHours').mockImplementation(async () => view()) })
+
+it.each([false, true])('keeps historical hours readable and blocks submission for an unchecked user (mobile: %s)', async mobile => {
+  const reason = '填报人员尚未被设为应填人员，请联系管理员。'
+  vi.mocked(api.readWorkHours).mockResolvedValue({ ...view(), canSubmit: false, submissionBlockReason: reason })
+  const wrapper = mountManager({ mobile })
+  await flushPromises()
+  expect(wrapper.text()).toContain(reason)
+  const date = wrapper.get<HTMLInputElement>('input[aria-label="填报日期"]')
+  expect(date.element.disabled).toBe(false)
+  await date.setValue('2026-10-19')
+  expect(wrapper.text()).toContain('上料单元')
+  const hours = wrapper.get<HTMLInputElement>('input[aria-label="工时数"]').element
+  expect(hours.disabled || hours.closest('fieldset')?.disabled).toBe(true)
+  await wrapper.get('form').trigger('submit')
+  expect(api.saveWorkHours).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('defaults new hours to eight (mobile: %s)', async mobile => {
+  const wrapper = mountManager({ mobile })
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('input[aria-label="工时数"]').element.value).toBe('8')
+})
 afterEach(() => vi.restoreAllMocks())
 
 describe('移动端精简工时填报', () => {

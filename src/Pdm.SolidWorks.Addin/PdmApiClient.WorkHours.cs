@@ -34,6 +34,8 @@ internal sealed partial class PdmApiClient
             if ((int)response.StatusCode >= 500)
                 throw new WorkHoursSaveUncertainException(new InvalidOperationException(GetErrorMessage(response.StatusCode.ToString(), body)));
             ThrowAuthenticationExpiredIfNeeded(response);
+            if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                throw new UnauthorizedAccessException(GetErrorMessage(response.StatusCode.ToString(), body));
             throw new InvalidOperationException(GetErrorMessage(response.StatusCode.ToString(), body));
         }
     }
@@ -79,6 +81,8 @@ internal sealed class WorkHoursViewDto
 {
     public string Today { get; set; }
     public string DisplayName { get; set; }
+    public bool CanSubmit { get; set; }
+    public string SubmissionBlockReason { get; set; }
     public List<WorkHoursProjectDto> Projects { get; set; } = new List<WorkHoursProjectDto>();
     public List<WorkHoursMonthDto> Sheets { get; set; } = new List<WorkHoursMonthDto>();
 }

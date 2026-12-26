@@ -42,7 +42,7 @@ const badges = computed<Record<string,DrawingReviewBadge>>(() => Object.fromEntr
   const state = drawingReviewStatus(item, review, current.value?.id, props.username)
   const returned = current.value ? drawingHasActiveReturn(item, review, selected.value!.steps) : state.hasIssue
   const confirmed = state.latest === 'Confirmed'
-  return [item.documentId, { label: returned ? '待修改' : !item.required ? '已发布参照' : confirmed ? '已确认' : '待确认',
+  return [item.documentId, { label: returned ? '待修改' : confirmed ? '已确认' : !item.required && !current.value ? '已发布参照' : '待确认',
     tone: returned ? 'danger' : confirmed ? 'success' : 'pending' }]
 })))
 const filteredNodes=computed(()=>nodes.value.filter(n=>filter.value!=='model' && (filter.value!=='issue' || badges.value[n.documentId!]?.tone==='danger') && (!query.value || [n.name,n.fileName,n.drawingNumber].some(t=>t.toLowerCase().includes(query.value.toLowerCase())))))

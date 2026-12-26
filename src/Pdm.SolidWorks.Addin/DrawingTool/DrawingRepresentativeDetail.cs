@@ -269,7 +269,7 @@ internal sealed partial class DrawingDimensioner
         ISketchSegment circle=null;
         try
         {
-            if (!drawing.ActivateView(parent.View.GetName2())) return false;
+            if (!DrawingSheetLayout.ActivateForPlacement(drawing,parent.View)) return false;
             document.ClearSelection2(true);
             var manager=document.SketchManager;
             var previous=manager.AddToDB;
@@ -300,7 +300,7 @@ internal sealed partial class DrawingDimensioner
             }
             PluginDiagnosticLog.Record("工程图放大边界",box.X+","+box.Y+" · "+box.Width+" x "+box.Height+" · 容纳 "+slot.Contains(box,EntityTolerance));
             if (!box.Valid || !slot.Contains(box,EntityTolerance)) return false;
-            if (!drawing.ActivateView(view.GetName2())) return false;
+            if (!DrawingSheetLayout.ActivateForPlacement(drawing,view)) return false;
             if(locate!=null)
             {
                 keep=locate(ReadGeometry(view,includeCircles:true,partCoordinates:true));

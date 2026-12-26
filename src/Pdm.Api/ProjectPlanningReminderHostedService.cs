@@ -22,7 +22,6 @@ public sealed class ProjectPlanningReminderHostedService(
                     catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception exception) { logger.LogError(exception, "BOM发布进度同步失败：{ProjectId}", plan.ProjectId); }
                 }
-                await service.SendDueRemindersAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -30,7 +29,7 @@ public sealed class ProjectPlanningReminderHostedService(
             }
             catch (Exception exception)
             {
-                logger.LogError(exception, "项目计划到期提醒任务执行失败。");
+                logger.LogError(exception, "项目计划发布进度同步任务执行失败。");
             }
             await Task.Delay(TimeSpan.FromHours(6), stoppingToken);
         }

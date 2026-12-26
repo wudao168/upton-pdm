@@ -1,5 +1,11 @@
 import { addDays } from './projectWorkbench'
 
+export const defaultWorkHourEntryHours = 8
+export interface WorkHoursSubmissionState {
+  canSubmit?: boolean
+  submissionBlockReason?: string | null
+}
+
 export interface WorkHourInput { date: string; location: string; hours: number; projectId: string }
 export interface WorkHourEntry extends WorkHourInput { id: string; projectCode: string; projectName: string; rootProjectId: string; rootProjectCode: string; rootProjectName: string }
 export interface WorkHourRevision { id: string; at: string; actor: string; dates: string[]; before: WorkHourEntry[]; after: WorkHourEntry[]; reason?: string }
@@ -28,7 +34,7 @@ export function workHoursProjectTree(projects: readonly WorkHoursProject[]): Wor
   return [...roots.values()]
 }
 
-export interface WorkHoursView { today: string; startDate: string; username: string; displayName: string; scope: string; people: WorkHoursPerson[]; projects: WorkHoursProject[]; sheets: WorkHoursSheet[]; canManage?: boolean; canManageSettings?: boolean; manageableUsernames?: string[]; defaultDepartment?: string; defaultDepartmentId?: string | null; organizationUnits?: WorkHoursOrganizationUnit[]; participatingDepartmentIds?: string[]; compliance?: WorkHoursCompliance[] }
+export interface WorkHoursView extends WorkHoursSubmissionState { today: string; startDate: string; username: string; displayName: string; scope: string; people: WorkHoursPerson[]; projects: WorkHoursProject[]; sheets: WorkHoursSheet[]; canManage?: boolean; canManageSettings?: boolean; manageableUsernames?: string[]; defaultDepartment?: string; defaultDepartmentId?: string | null; organizationUnits?: WorkHoursOrganizationUnit[]; participatingDepartmentIds?: string[]; compliance?: WorkHoursCompliance[] }
 export interface WorkHoursDayCheck { date: string; expected: number; actual: number; status: string; muted: boolean; reason: string }
 export interface WorkHoursCompliance { username: string; days: WorkHoursDayCheck[]; reminderEnabled?: boolean }
 export interface WorkHoursRequirement { id: string; username: string; from: string; to: string | null; hours: number }

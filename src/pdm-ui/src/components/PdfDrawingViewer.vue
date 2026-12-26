@@ -5,7 +5,7 @@ import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 
 GlobalWorkerOptions.workerSrc = workerUrl
 const props = defineProps<{ url: string; fillHeight?: boolean }>()
-const emit = defineEmits<{ ready: [ready: boolean] }>()
+const emit = defineEmits<{ ready: [ready: boolean]; rendered: [sheet: { page: number; pageCount: number }, canvas: HTMLCanvasElement] }>()
 const canvas = ref<HTMLCanvasElement>()
 const pageFrame = ref<HTMLDivElement>()
 const page = ref(1)
@@ -49,7 +49,10 @@ async function renderPage() {
     canvas.value.height = viewport.height
     renderTask = pdfPage.render({ canvas: canvas.value, viewport })
     await renderTask.promise
-    if (current === renderGeneration) emit('ready', true)
+    if (current === renderGeneration && canvas.value) {
+      emit('ready', true)
+      emit('rendered', { page: page.value, pageCount: pages.value }, canvas.value)
+    }
   } catch (cause) {
     if (current === renderGeneration && (cause as Error).name !== 'RenderingCancelledException') { error.value = 'PDF渲染失败，请下载文件查看。'; emit('ready', false) }
   } finally { if (current === renderGeneration) busy.value = false }

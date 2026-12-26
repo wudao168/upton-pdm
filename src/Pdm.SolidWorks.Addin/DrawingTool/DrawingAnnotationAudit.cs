@@ -51,6 +51,8 @@ internal sealed partial class DrawingDimensioner
         var patterns=new List<ViewGeometry>();
         measuredRings.Clear();
         throughGroups.Clear();
+        tableExits.Clear();
+        locatedThroughEnds.Clear();
         var sectionIndex = audit.SectionParents();
         var main=orthographic?.Front;
         var outlines=new Lazy<(IView View,DrawingBounds Body)[]>(()=>views

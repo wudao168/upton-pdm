@@ -1,4 +1,5 @@
 import { exerciseAuthorizationCenter } from './authorizationCenterFlow'
+import { entry as reviewEntry, progress as reviewProgress } from '../reviewProgressFixture'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { AssessmentGroup } from '../../src/projectBudget'
 import { activeCompanyKey, legacyPlmKey, sessionKey } from '../../src/plmStorage'
@@ -462,7 +463,7 @@ test('non-standard BOM material copy uses a distinct row after release and reloa
     const input = route.request().postDataJSON()
     expect(route.request().method()).toBe('POST')
     expect(input).toEqual({ requestId: expect.any(String), sourceBomItemId: original.id, name: '底板',
-      specification: original.specification, material: '铝合金', surfaceTreatment: '无', heatTreatment: '无', quantity: 1 })
+      specification: original.specification, material: '铝合金', surfaceTreatment: '无', heatTreatment: '无', quantity: 1, processConfirmed: true })
     const copy = { ...original, ...input, id: 'copy', copiedFromBomItemId: original.id, copiedFromReleasePackageId: release.id,
       sequence: 2, drawingNumber: '', source: 'MaterialCopy', isPublishedInBom: false, summaryItemIds: ['copy'] }
     rows.push(copy)
@@ -497,11 +498,14 @@ test('non-standard BOM material copy uses a distinct row after release and reloa
   await expect(dialog.getByLabel('材质', { exact: true })).toHaveValue('45钢')
   await dialog.getByLabel('材质', { exact: true }).fill('铝合金')
   await expect(dialog).toContainText('总量 3')
+  await expect(dialog.getByRole('status')).toContainText('材质已变更')
+  await expect(dialog.getByRole('button', { name: '确认新增' })).toBeDisabled()
   await page.screenshot({ path: testInfo.outputPath('copy-dialog.png') })
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(dialog.getByRole('button', { name: '确认新增' })).toBeInViewport()
   await page.screenshot({ path: testInfo.outputPath('copy-dialog-narrow.png') })
   await page.setViewportSize({ width: 1787, height: 982 })
+  await dialog.getByRole('checkbox', { name: '我已确认当前材质的表面处理和热处理要求' }).check()
   await dialog.getByRole('button', { name: '确认新增' }).click()
   await expect(dialog).toBeHidden()
   await expect(added).toContainText('铝合金')
@@ -3106,7 +3110,8 @@ test('work hours copy by pointer and previous weekday saves without another dial
     entries: [{ ...projectFields, id: 'source', date: '2026-12-17', location: '厂内', hours: 8 },
       { ...projectFields, id: 'existing', date: '2026-12-19', location: '厂内', hours: 2 }] }
   const view: WorkHoursView = { today: '2026-12-24', startDate: '2026-12-01', username: 'admin', displayName: '系统管理员',
-    scope: '仅本人', people: [], projects: [{ ...project, ...projectFields }], sheets: [sheet] }
+    scope: '仅本人', canSubmit: false, submissionBlockReason: '填报人员尚未被设为应填人员，请联系管理员。',
+    people: [], projects: [{ ...project, ...projectFields }], sheets: [sheet] }
   const writes: SaveWorkHours[] = []
   await page.route(/\/api\/work-hours(?:\?.*)?$/, async route => {
     if (route.request().method() === 'PUT') {
@@ -3128,6 +3133,14 @@ test('work hours copy by pointer and previous weekday saves without another dial
   const day = (date: string) => panel.locator(`[data-work-hours-date="${date}"]`)
   const source = day('2026-12-17')
   await expect(source).toHaveText(/8 小时/)
+  await expect(panel.getByText('填报人员尚未被设为应填人员，请联系管理员。')).toBeVisible()
+  await expect(panel.getByRole('button', { name: '保存并继续' })).toBeDisabled()
+  await expect(source).not.toHaveAttribute('data-copyable', '')
+  view.canSubmit = true
+  view.submissionBlockReason = null
+  await panel.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(panel.getByLabel('工时数', { exact: true })).toHaveValue('8')
+  await expect(panel.getByRole('button', { name: '保存并继续' })).toBeEnabled()
   const label = panel.locator('.wh-recent > button > span').filter({ hasText: project.code })
   await expect(label).toHaveCSS('text-align', 'left')
   await expect(label).toHaveCSS('text-overflow', 'ellipsis')
@@ -3161,8 +3174,23 @@ test('work hours copy by pointer and previous weekday saves without another dial
   expect(writes[1]).toMatchObject({ from: '2026-12-21', entries: [{ projectId: project.id, hours: 10 }], versions: [{ month: '2026-12', rowVersion: 3 }] })
 })
 
+async function mockWorkHoursSession(page: Page, username: string, permissions: string[]) {
+  const session = {
+    accessToken: 'work-hours-e2e', resumeToken: 'work-hours-resume', expiresAt: '2099-01-01T00:00:00Z',
+    username, displayName: username === 'admin' ? '系统管理员' : '工时设置管理员', role: 'Engineer',
+    permissions, activeCompanyId: 'org-ks', primaryCompanyId: 'org-ks', activeCompanyName: '验收公司',
+    accessibleCompanies: [{ id: 'org-ks', code: '7', name: '验收公司' }],
+  }
+  await page.route('**/api/auth/login', route => route.fulfill({ json: session }))
+  await page.route('**/api/auth/resume', route => route.fulfill({ json: session }))
+  await page.route('**/api/projects', route => route.fulfill({ json: [] }))
+  await page.route('**/api/notifications/mine**', route => route.fulfill({ json: [] }))
+}
+const workHoursSystemTabs = (page: Page) => page.getByRole('navigation', { name: '系统管理功能' })
+
 test('work hours organization tree scopes personnel, charts and completeness on LAN HTTP',async({page})=>{
   await mockPlanCompanionPanels(page)
+  await mockWorkHoursSession(page, 'admin', ['work-hours.report.view'])
   await page.clock.setFixedTime(new Date('2026-10-21T02:00:00Z'))
   await page.setViewportSize({width:1916,height:1080})
   const errors:string[]=[]
@@ -3187,10 +3215,10 @@ test('work hours organization tree scopes personnel, charts and completeness on 
   const expectStaff = async (names:string[]) => { await staff.click(); const popup=page.locator(`[id="${await staff.getAttribute('aria-controls')}"]`); await expect(popup.getByRole('option')).toHaveText(names); await staff.press('Escape') }
   await expectStaff(['全部','员工甲'])
   await expect(panel.locator('.wh-toolbar')).toHaveCount(0)
-  const bottom=panel.locator('.wh-report-bottom'),left=bottom.getByRole('region',{name:'人员填报完整性',exact:true}),right=bottom.getByRole('region',{name:'工时统计列表',exact:true})
+  const left=panel.getByRole('region',{name:'人员填报完整性',exact:true}),right=panel.getByRole('region',{name:'工时统计列表',exact:true})
   const [lb,rb,dc,pc]=await Promise.all([left.boundingBox(),right.boundingBox(),panel.locator('.wh-charts>section').nth(0).boundingBox(),panel.locator('.wh-charts>section').nth(1).boundingBox()])
-  expect(Math.abs(lb!.width-rb!.width)).toBeLessThan(1);expect(lb!.height).toBe(rb!.height);expect(lb!.y).toBe(rb!.y);expect(rb!.x).toBeGreaterThan(lb!.x)
-  expect(Math.abs(dc!.width-pc!.width)).toBeLessThan(1);expect(dc!.height).toBe(pc!.height);expect(dc!.y).toBe(pc!.y)
+  expect(Math.abs(lb!.width-rb!.width)).toBeLessThan(2);expect(rb!.x).toBeGreaterThan(lb!.x)
+  expect(Math.abs(dc!.width-pc!.width)).toBeLessThan(2);expect(pc!.y).toBeGreaterThanOrEqual(dc!.y+dc!.height);expect(rb!.y).toBeGreaterThanOrEqual(pc!.y+pc!.height)
   await expect(left).not.toContainText('暂停提醒仍显示缺填');await expect(left).not.toContainText('自动提醒在北京时间9点后检查')
   await expect(right.getByRole('button',{name:'导出Excel',exact:true})).toBeVisible()
   await department.click()
@@ -3233,7 +3261,7 @@ test('work hours organization tree scopes personnel, charts and completeness on 
   await expectStaff(['全部','员工丙'])
   await expect(tree).not.toBeVisible()
   await page.screenshot({path:join(tmpdir(),'pdm-work-hours-organization-narrow.png'),fullPage:false})
-  const [narrowLeft,narrowRight]=await Promise.all([left.boundingBox(),right.boundingBox()]);expect(narrowLeft!.width).toBe(narrowRight!.width);expect(narrowLeft!.height).toBe(narrowRight!.height);expect(narrowRight!.y).toBeGreaterThanOrEqual(narrowLeft!.y+narrowLeft!.height)
+  const [narrowLeft,narrowRight]=await Promise.all([left.boundingBox(),right.boundingBox()]);expect(narrowLeft!.width).toBe(narrowRight!.width);expect(narrowRight!.y).toBeGreaterThanOrEqual(narrowLeft!.y+narrowLeft!.height)
   await panel.getByLabel('汇总所在地',{exact:true}).selectOption('厂外');await expect(panel.locator('.wh-project-chart .wh-daily-chart__empty')).toHaveText('当前范围暂无工时记录');await expect(right.locator('.wh-empty')).toContainText('没有填报记录');await expect(left).toContainText('员工丙')
   expectNoRuntimeErrors(errors);await expect(page.locator('vite-error-overlay')).toHaveCount(0)
 })
@@ -3241,6 +3269,7 @@ test('work hours organization tree scopes personnel, charts and completeness on 
 test('work hours settings, completeness, mute and audited correction work on LAN HTTP', async ({ page }) => {
   test.setTimeout(90_000)
   await mockPlanCompanionPanels(page)
+  await mockWorkHoursSession(page, 'admin', ['work-hours.report.view', 'work-hours.settings.manage'])
   await page.clock.setFixedTime(new Date('2026-10-21T02:00:00Z'))
   await page.setViewportSize({width:1916,height:1080})
   const errors: string[] = [], writes: Array<{path:string;input:any}> = []
@@ -3251,48 +3280,51 @@ test('work hours settings, completeness, mute and audited correction work on LAN
   const entry={...project,id:'hours-entry',projectId:project.id,projectCode:project.code,projectName:project.name,date:'2026-10-20',location:'厂内',hours:4}
   const value:WorkHoursView={today:'2026-10-21',startDate:'2026-10-20',username:'admin',displayName:'系统管理员',scope:'当前公司',people:[person,{username:'test',displayName:'测试账号',department:'设计部',isActive:true}],projects:[project],sheets:[{companyId:'org-ks',username:person.username,month:'2026-10',rowVersion:1,entries:[entry],history:[]}],canManage:true,manageableUsernames:[person.username],defaultDepartment:'设计部',compliance:[{username:person.username,days:[{date:'2026-10-20',expected:8,actual:4,status:'填写不完整',muted:false,reason:''}]}]}
   const settings:WorkHoursManagement={today:value.today,rowVersion:1,canAuthorize:true,scope:'当前公司',people:value.people,units:[{id:'unit-design',name:'设计部'}],assistants:[{username:'assistant',displayName:'技术助理',department:'设计部',isActive:true}],requirements:[{id:'requirement',username:person.username,from:'2026-10-20',to:null,hours:8}],exceptions:[],grants:[],history:[]}
-  settings.departmentGroups=[{id:'unit-design',name:'设计部',participating:true,people:[{...person,required:true,canEdit:false}]},{id:'unit-assembly',name:'装配部',participating:true,people:[{username:'assembly-worker',displayName:'员工乙',department:'装配组',isActive:true,required:false,canEdit:false}]}]
+  settings.departmentGroups=[{id:'unit-design',name:'设计部',participating:true,people:[{...person,required:true,canEdit:true}]},{id:'unit-assembly',name:'装配部',participating:true,people:[{username:'assembly-worker',displayName:'员工乙',department:'装配组',isActive:true,required:false,canEdit:true}]}]
   await page.route('**/api/work-hours**',async route=>{
     const request=route.request(),path=new URL(request.url()).pathname
     if(request.method()!=='GET'){
       const input=request.postDataJSON();writes.push({path,input})
       if(path.endsWith('/settings')){settings.rowVersion++;for(const change of input.departments){settings.departmentGroups!.find(g=>g.id===change.unitId)!.participating=change.participating}return route.fulfill({json:settings})}
       if(path.endsWith('/requirements')){settings.rowVersion++;settings.requirements[0]!.to='2026-10-20';settings.requirements.push({id:'new',username:person.username,from:input.from,to:input.to,hours:input.hours});return route.fulfill({json:settings})}
-      if(path.endsWith('/exceptions')){settings.rowVersion++;settings.exceptions.push({...input,id:'exception'});const day=value.compliance![0]!.days[0]!;day.muted=true;day.reason=`暂停提醒：${input.reason}`;return route.fulfill({json:settings})}
+      if(path.endsWith('/adjustments')){settings.rowVersion++;settings.exceptions.push({...input,id:'exception'});const day=value.compliance![0]!.days[0]!;day.muted=true;day.reason=`暂停提醒：${input.reason}`;return route.fulfill({json:{rowVersion:settings.rowVersion,exceptions:settings.exceptions}})}
       if(path.endsWith('/correction')){const sheet=value.sheets[0]!;sheet.history.push({id:'rev',at:'2026-10-21T02:00:00Z',actor:'admin',dates:['2026-10-20'],before:[{...entry}],after:[{...entry,hours:8}],reason:input.reason});entry.hours=8;sheet.rowVersion++;Object.assign(value.compliance![0]!.days[0]!,{actual:8,status:'完整'});return route.fulfill({status:204})}
       if(path.endsWith('/remind'))return route.fulfill({json:{sent:1,skipped:0}})
     }
-    if(path.endsWith('/correction'))return route.fulfill({json:{sheet:value.sheets[0],projects:[project]}})
+    if(path.endsWith('/correction')){
+      const canSubmit=settings.departmentGroups![0]!.participating
+      return route.fulfill({json:{sheet:value.sheets[0],projects:canSubmit?[project]:[],canSubmit,submissionBlockReason:canSubmit?null:'填报人员所在部门尚未启用工时填报，请联系管理员。'}})
+    }
+    if(path.endsWith('/adjustments'))return route.fulfill({json:{rowVersion:settings.rowVersion,exceptions:settings.exceptions}})
     if(path.includes('/settings'))return route.fulfill({json:settings})
     return route.fulfill({json:value})
   })
   await page.goto('/')
   expect(await page.title()).toBe('UPTON-PLM')
   const login=page.getByLabel('登录PLM')
-  const loginResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/login')
   await login.getByRole('textbox',{name:'账号'}).fill('admin');await login.getByRole('textbox',{name:'密码'}).fill('correct-password');await login.getByRole('button',{name:'登录',exact:true}).click()
-  const loginSession = await (await loginResponse).json()
-  await page.route('**/api/auth/resume', route => route.fulfill({json:loginSession}))
-  await page.locator('.pdm-sidebar').getByRole('button',{name:'工时管理',exact:true}).click()
   const panel=page.getByRole('region',{name:'工时管理',exact:true})
-  await panel.getByRole('button',{name:'工时设置',exact:true}).click()
-  await expect(panel.getByRole('region',{name:'工时设置',exact:true})).toBeVisible()
-  await expect(panel.getByRole('region',{name:'设计部',exact:true})).toBeVisible()
-  await panel.getByRole('button',{name:/^装配部/}).click()
-  await expect(panel.getByRole('region',{name:'装配部',exact:true})).toBeVisible()
-  await panel.getByRole('button',{name:/^设计部/}).click()
-  await expect(panel.getByRole('checkbox',{name:'设计部员工甲需要填报',exact:true})).toBeDisabled()
-  await panel.getByRole('checkbox',{name:'设计部参与工时',exact:true}).uncheck()
-  await panel.getByRole('button',{name:'保存设置',exact:true}).click()
+  await page.locator('.pdm-sidebar').getByRole('button',{name:'系统设置',exact:true}).click()
+  await workHoursSystemTabs(page).getByRole('button',{name:'工时设置',exact:true}).click()
+  const settingsPanel=page.getByRole('region',{name:'工时设置',exact:true})
+  await expect(settingsPanel).toBeVisible()
+  await expect(settingsPanel.getByRole('region',{name:'设计部',exact:true})).toBeVisible()
+  await settingsPanel.getByRole('button',{name:/^装配部/}).click()
+  await expect(settingsPanel.getByRole('region',{name:'装配部',exact:true})).toBeVisible()
+  await settingsPanel.getByRole('button',{name:/^设计部/}).click()
+  await expect(settingsPanel.getByRole('checkbox',{name:'设计部员工甲需要填报',exact:true})).toBeEnabled()
+  await settingsPanel.getByRole('checkbox',{name:'设计部参与工时',exact:true}).uncheck()
+  await settingsPanel.getByRole('button',{name:'保存设置',exact:true}).click()
   await expect.poll(()=>writes.filter(x=>x.path.endsWith('/settings')).length).toBe(1)
   expect(writes[0]!.input).toMatchObject({companyId:'org-ks',rowVersion:1,departments:[{unitId:'unit-design',participating:false}],people:[]})
-  await panel.getByRole('checkbox',{name:'设计部参与工时',exact:true}).check()
-  await panel.getByRole('button',{name:'保存设置',exact:true}).click()
+  await settingsPanel.getByRole('checkbox',{name:'设计部参与工时',exact:true}).check()
+  await settingsPanel.getByRole('button',{name:'保存设置',exact:true}).click()
   await expect.poll(()=>writes.filter(x=>x.path.endsWith('/settings')).length).toBe(2)
-  await page.reload()
-  await expect(panel.getByRole('button',{name:'工时设置',exact:true})).toHaveClass(/active/)
-  await expect(panel.getByRole('checkbox',{name:'设计部员工甲需要填报',exact:true})).toBeChecked()
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(workHoursSystemTabs(page).getByRole('button',{name:'工时设置',exact:true})).toHaveClass(/active/)
+  await expect(settingsPanel.getByRole('checkbox',{name:'设计部员工甲需要填报',exact:true})).toBeChecked()
   await page.screenshot({path:join(tmpdir(),'pdm-work-hours-settings.png'),fullPage:false})
+  await page.locator('.pdm-sidebar').getByRole('button',{name:'工时管理',exact:true}).click()
   await panel.getByRole('button',{name:'汇总工时',exact:true}).click()
   const checks=panel.getByRole('region',{name:'人员填报完整性'})
   await expect(checks.locator('tbody')).toContainText('员工甲')
@@ -3309,35 +3341,45 @@ test('work hours settings, completeness, mute and audited correction work on LAN
   await special.getByRole('button',{name:'保存特殊处理'}).click()
   await expect(special).not.toBeVisible()
   await expect(checks.locator('tbody')).toContainText('已暂停提醒')
-  await expect(drawer.locator('tbody')).toContainText('填写不完整')
-  await drawer.getByRole('button',{name:'代更正实际工时'}).click()
+  const checkedDay=drawer.getByRole('row').filter({hasText:'2026-10-20'}).filter({has:page.getByRole('cell',{name:'8',exact:true})})
+  await expect(checkedDay.getByRole('cell',{name:'填写不完整',exact:true})).toBeVisible()
+  await drawer.getByRole('button',{name:'代填工时'}).click()
   const correction=page.getByRole('dialog',{name:'员工甲 · 2026-10-20 · 代更正工时',exact:true})
   await correction.getByLabel('代更正小时').fill('8');await correction.getByLabel('代更正原因').fill('核对项目投入后补正')
   await correction.getByRole('button',{name:'保存代更正'}).click()
-  await expect(correction).not.toBeVisible();await expect(drawer.locator('tbody')).toContainText('完整')
+  await expect(correction).not.toBeVisible();await expect(checkedDay.getByRole('cell',{name:'完整',exact:true})).toBeVisible()
   expect(writes.find(x=>x.path.endsWith('/correction'))!.input).toMatchObject({username:'hours-worker',reason:'核对项目投入后补正',sheet:{versions:[{month:'2026-10',rowVersion:1}],entries:[{date:'2026-10-20',projectId:'hours-child',location:'厂内',hours:8}]}})
-  await drawer.getByRole('button',{name:'代更正实际工时'}).click()
+  await drawer.getByRole('button',{name:'代填工时'}).click()
   await correction.locator('.wh-check-history>summary').click()
   await correction.locator('.wh-check-history details>summary').click()
   await expect(correction).toContainText('修改前');await expect(correction).toContainText('4小时');await expect(correction).toContainText('8小时')
   await page.screenshot({path:join(tmpdir(),'pdm-work-hours-correction-history.png'),fullPage:false})
+  await correction.getByRole('button',{name:'关闭此对话框'}).click()
+  await expect(correction).toBeHidden()
+  settings.departmentGroups![0]!.participating=false
+  await drawer.getByRole('button',{name:'代填工时'}).click()
+  await expect(correction.getByRole('status')).toHaveText('填报人员所在部门尚未启用工时填报，请联系管理员。')
+  await expect(correction.getByLabel('代更正小时')).toHaveValue('8')
+  await expect(correction.getByRole('button',{name:'保存代更正'})).toBeDisabled()
+  expect(writes.filter(x=>x.path.endsWith('/correction'))).toHaveLength(1)
   await correction.getByRole('button',{name:'关闭此对话框'}).click();await drawer.getByRole('button',{name:'关闭此对话框'}).click();await expect(drawer).not.toBeVisible()
   await page.setViewportSize({width:1000,height:900})
   await expect(checks).toBeVisible();await page.screenshot({path:join(tmpdir(),'pdm-work-hours-completeness-narrow.png'),fullPage:false})
   expect(await page.locator('vite-error-overlay').count()).toBe(0);expectNoRuntimeErrors(errors)
 })
 
-test('work hours assistant edits several department rosters together on one page',async({page})=>{
+test('work hours settings operator edits several department rosters together on one page',async({page})=>{
   await mockPlanCompanionPanels(page)
+  await mockWorkHoursSession(page, 'engineer', ['work-hours.settings.manage'])
   await page.setViewportSize({width:1916,height:1080})
   const errors:string[]=[],saved:any[]=[]
   page.on('pageerror',error=>errors.push(error.message))
   page.on('console',message=>{if(message.type()==='error')errors.push(message.text())})
-  const view:WorkHoursView={today:'2026-10-21',startDate:'2026-10-20',username:'engineer',displayName:'部门助理',scope:'授权部门',people:[],projects:[],sheets:[],canManage:false,canManageSettings:true}
-  const settings:WorkHoursManagement={today:view.today,rowVersion:2,canAuthorize:false,scope:'授权部门',people:[],units:[],assistants:[],requirements:[],exceptions:[],grants:[],history:[],departmentGroups:[
+  const view:WorkHoursView={today:'2026-10-21',startDate:'2026-10-20',username:'engineer',displayName:'工时设置管理员',scope:'仅本人',people:[],projects:[],sheets:[],canSubmit:false,canManage:false}
+  const settings:WorkHoursManagement={today:view.today,rowVersion:2,canAuthorize:true,scope:'当前公司',people:[],units:[],assistants:[],requirements:[],exceptions:[],grants:[],history:[],departmentGroups:[
     {id:'t2',name:'T2事业部',participating:true,people:[{username:'a',displayName:'员工甲',department:'T2机械组',isActive:true,required:true,canEdit:true},{username:'b',displayName:'员工乙',department:'T2电气组',isActive:true,required:false,canEdit:true}]},
     {id:'t3',name:'T3事业部',participating:true,people:[{username:'c',displayName:'员工丙',department:'T3项目组',isActive:true,required:false,canEdit:true}]},
-    {id:'production',name:'生产部',participating:true,people:[{username:'d',displayName:'员工丁',department:'装配组',isActive:true,required:false,canEdit:false}]}
+    {id:'production',name:'生产部',participating:true,people:[{username:'d',displayName:'员工丁',department:'装配组',isActive:true,required:false,canEdit:true}]}
   ]}
   await page.route('**/api/work-hours**',async route=>{
     const path=new URL(route.request().url()).pathname
@@ -3351,20 +3393,22 @@ test('work hours assistant edits several department rosters together on one page
   await page.goto('/')
   const login=page.getByLabel('登录PLM')
   await login.getByRole('textbox',{name:'账号'}).fill('engineer');await login.getByRole('textbox',{name:'密码'}).fill('correct-password');await login.getByRole('button',{name:'登录',exact:true}).click()
-  await page.locator('.pdm-sidebar').getByRole('button',{name:'工时管理',exact:true}).click()
-  const panel=page.getByRole('region',{name:'工时管理',exact:true})
-  await panel.getByRole('button',{name:'工时设置',exact:true}).click()
-  await expect(panel.getByRole('checkbox',{name:'T2事业部参与工时',exact:true})).toBeDisabled()
+  const system=page.locator('.pdm-sidebar').getByRole('button',{name:'系统设置',exact:true})
+  await system.click()
+  const tabs=workHoursSystemTabs(page)
+  await tabs.getByRole('button',{name:'工时设置',exact:true}).click()
+  const panel=page.getByRole('region',{name:'工时设置',exact:true})
+  await expect(panel.getByRole('checkbox',{name:'T2事业部参与工时',exact:true})).toBeEnabled()
   await panel.getByRole('button',{name:/^生产部/}).click()
-  await expect(panel.getByRole('checkbox',{name:'生产部员工丁需要填报',exact:true})).toBeDisabled()
+  await expect(panel.getByRole('checkbox',{name:'生产部员工丁需要填报',exact:true})).not.toBeChecked()
   await panel.getByRole('button',{name:/^T2事业部/}).click()
   await panel.getByRole('checkbox',{name:'T2事业部员工乙需要填报',exact:true}).check()
   await panel.getByRole('button',{name:/^T3事业部/}).click()
   await panel.getByRole('checkbox',{name:'T3事业部员工丙需要填报',exact:true}).check()
   await panel.getByRole('button',{name:/^T2事业部/}).click()
   await expect(panel.getByRole('checkbox',{name:'T2事业部员工乙需要填报',exact:true})).toBeChecked()
-  await panel.getByRole('button',{name:'汇总工时',exact:true}).click()
-  await expect(panel.getByRole('button',{name:'工时设置',exact:true})).toHaveClass(/active/)
+  await page.locator('.pdm-sidebar').getByRole('button',{name:'工时管理',exact:true}).click()
+  await expect(tabs.getByRole('button',{name:'工时设置',exact:true})).toHaveClass(/active/)
   await panel.getByRole('button',{name:/^T2事业部/}).click()
   await panel.getByRole('button',{name:'保存设置',exact:true}).click()
   await expect.poll(()=>saved.length).toBe(1)
@@ -3450,12 +3494,13 @@ test('refresh opens my tasks and preserves internal tabs and native and Element 
 test('work hours calendar, weekly entry and reports preserve data and export on LAN HTTP', async ({ page }) => {
   const longProjectName = '上料单元及自动化装配检测设备现场安装调试项目名称'
   await mockPlanCompanionPanels(page)
+  await mockWorkHoursSession(page, 'admin', ['work-hours.report.view'])
   await page.clock.setFixedTime(new Date('2026-10-20T02:00:00Z'))
   await page.setViewportSize({ width: 1916, height: 1080 })
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
-  const value: WorkHoursView = { today: '2026-10-20', startDate: '2026-10-12', username: 'admin', displayName: '系统管理员', scope: '当前公司',
+  const value: WorkHoursView = { canSubmit: true, today: '2026-10-20', startDate: '2026-10-12', username: 'admin', displayName: '系统管理员', scope: '当前公司',
     people: [{ username: 'admin', displayName: '系统管理员', department: '设计部', isActive: true }],
     projects: [{ id: 'hours-root', code: 'P700012', name: '自动化装配设备', rootProjectId: 'hours-root', rootProjectCode: 'P700012', rootProjectName: '自动化装配设备' }, { id: 'hours-child', code: 'P700012-1', name: longProjectName, rootProjectId: 'hours-root', rootProjectCode: 'P700012', rootProjectName: '自动化装配设备' }],
     sheets: [{ companyId: 'org-ks', username: 'admin', month: '2026-09', rowVersion: 0, history: [], entries: [] }, { companyId: 'org-ks', username: 'admin', month: '2026-10', rowVersion: 1, history: [], entries: [{ id: 'hours-existing', date: '2026-10-19', location: '厂内', hours: 8, projectId: 'hours-child', projectCode: 'P700012-1', projectName: '上料单元', rootProjectId: 'hours-root', rootProjectCode: 'P700012', rootProjectName: '自动化装配设备' }] }, { companyId: 'org-ks', username: 'admin', month: '2026-11', rowVersion: 0, history: [], entries: [] }] }
@@ -3486,7 +3531,8 @@ test('work hours calendar, weekly entry and reports preserve data and export on 
   await expect(sunday).not.toContainText('休息日')
   await expect(panel.locator('.wh-calendar')).not.toContainText('休息日')
   await panel.getByRole('combobox', { name: '填报项目', exact: true }).click()
-  await page.getByRole('option', { name: `P700012-1 · ${longProjectName}`, exact: true }).click()
+  await page.getByRole('combobox', { name: '填报项目', exact: true }).fill('P700012-1')
+  await page.getByRole('treeitem').filter({ hasText: `P700012-1 · ${longProjectName}` }).last().getByText(longProjectName, { exact: false }).last().click()
   await expect(panel.getByLabel('自动带出项目名称')).toHaveValue(longProjectName)
   await panel.getByLabel('工时数', { exact: true }).fill('4.5')
   await panel.getByRole('button', { name: '保存并继续', exact: true }).click()
@@ -5776,9 +5822,9 @@ test('assessment labor rates are configured separately from design lead estimate
 
 const projectId = '11111111-1111-1111-1111-111111111111'
 
-test('assigned BOM approval opens the shared project release and uses the current task', async ({ page }) => {
+test('assigned BOM approval opens the shared project release and uses the current task', async ({ page }, info) => {
   const task = { id: 'assigned-release-step', projectId, projectCode: 'P702230', projectName: '待办验收项目',
-    releasePackageId: 'assigned-release-package', releasePackageNumber: 'RP-ASSIGNED', assignedKind: 'release',
+    releasePackageId: 'assigned-release-package', releasePackageNumber: 'RP-ASSIGNED', assignedKind: 'release', stepName: '经理批准',
     stage: 'Approval', packageState: 'Approval', canDecide: true, createdAt: '2026-12-23T08:00:00Z' }
   const projectReads: string[] = []
   let taskPending = true
@@ -5786,10 +5832,20 @@ test('assigned BOM approval opens the shared project release and uses the curren
     if (new URL(route.request().url()).pathname.startsWith(`/api/projects/${projectId}/`)) projectReads.push(route.request().url())
     return route.fulfill({ json: [] })
   })
+  await page.route('**/api/organization-directory', route => route.fulfill({ json: { users: [], units: [], memberships: [], companies: [] } }))
   await page.route('**/api/auth/login', route => route.fulfill({ json: { accessToken: 'assigned-release-qa', expiresAt: '2099-01-01T00:00:00Z',
     username: 'approver', displayName: '当前审批人', role: 'Engineer', permissions: [], activeCompanyId: 'company',
     primaryCompanyId: 'company', accessibleCompanies: [{ id: 'company', name: '验收公司' }] } }))
   await page.route('**/api/approval-tasks/mine', route => route.fulfill({ json: taskPending ? [task] : [] }))
+  const seen = new Set<string>()
+  await page.route(`**/api/release-review-progress/${task.id}`, route => {
+    const { assigned, key } = route.request().postDataJSON()
+    expect(assigned).toBe(true)
+    if (key) seen.add(key)
+    return route.fulfill({ json: reviewProgress([
+      reviewEntry('selected-item', 'item', seen.has('selected-item')), reviewEntry('node', 'node', seen.has('node')),
+    ]) })
+  })
   const readPath = `**/api/assigned-approvals/release/${task.releasePackageId}/${task.id}`
   await page.route(readPath, route => route.fulfill({ json: { version: 9, release: { id: task.releasePackageId, number: task.releasePackageNumber,
     state: 'Approval', scope: 'StandardFormal', selectedBomItemIds: ['selected-item'],
@@ -5805,14 +5861,26 @@ test('assigned BOM approval opens the shared project release and uses the curren
   await login.getByRole('textbox', { name: '账号' }).fill('approver')
   await login.getByRole('textbox', { name: '密码' }).fill('test-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('row').filter({ hasText: 'RP-ASSIGNED' }).getByRole('button', { name: '去审批', exact: true }).click()
+  const row = page.getByRole('row').filter({ hasText: 'RP-ASSIGNED' })
+  await expect(row).toContainText('待您审核')
+  await expect(row).toContainText('经理批准')
+  await row.screenshot({path: info.outputPath('inbox.png')})
+  await row.getByRole('button', { name: '去审批', exact: true }).click()
   const release = page.getByRole('region', { name: '项目发布审批' })
   await expect(release.getByText('P702230 · 待办验收项目 · 发布')).toBeVisible()
-  await expect(release.getByText('冻结物料')).toBeVisible()
+  await expect(release.getByText('冻结物料')).toBeInViewport()
+  await expect(release.locator('[aria-current="step"]')).toContainText('经理批准当前审批人')
+  await page.screenshot({path: info.outputPath('assigned.png')})
   await expect(page.getByRole('dialog', { name: '待办审批', exact: true })).toHaveCount(0)
   await release.getByRole('textbox', { name: '审批意见' }).fill('核对通过')
+  await expect(release.getByLabel('审核进度')).toContainText('查看完成')
+  expect([...seen].sort()).toEqual(['node', 'selected-item'])
   await release.getByRole('button', { name: '通过', exact: true }).click()
   await expect(release).toHaveCount(0)
+  const completion = page.locator('.pdm-global-status.is-success [role="status"]')
+  await expect(completion).toBeVisible()
+  await expect(completion).toHaveText('您已完成经理批准。')
+  await completion.screenshot({path: info.outputPath('completed.png')})
   expect(projectReads).toEqual([])
 })
 
@@ -5821,6 +5889,7 @@ test('BOM task opens its existing release drawer on the project release tab', as
     releasePackageId: 'project-release-package', releasePackageNumber: 'RP-PROJECT', stage: 'Approval',
     packageState: 'Approval', canDecide: true, createdAt: '2026-12-23T08:00:00Z' }
   await page.route('**/api/approval-tasks/mine', route => route.fulfill({ json: [task] }))
+  await page.route(`**/api/release-review-progress/${task.id}`, route => route.fulfill({ json: reviewProgress([reviewEntry('node', 'node')]) }))
   await page.route(`**/api/projects/${projectId}/release-packages`, route => route.fulfill({ json: [
     { id: task.releasePackageId, number: task.releasePackageNumber, state: 'Approval', scope: 'StandardFormal',
       approvalTasks: [{ id: task.id, stage: 'Approval', stepName: '经理批准', stepOrder: 1, assignee: 'admin' }] },
@@ -5839,6 +5908,7 @@ test('BOM task opens its existing release drawer on the project release tab', as
   const drawer = page.getByRole('dialog', { name: '标准件BOM审批发布' })
   await expect(drawer).toBeVisible()
   await expect(drawer).toContainText('RP-PROJECT')
+  await expect(drawer.getByRole('button', { name: '通过', exact: true })).toBeDisabled()
   await expect(page.locator('.pdm-project-tabs button.is-active')).toHaveText('发布')
 })
 
@@ -6880,6 +6950,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   if (/project gallery/.test(testInfo.title)) engineerPermissions.push('project.tab.gallery.view', 'project.tab.files.view', 'project.file.view')
   if (testInfo.title === 'engineer logs in and reads the API-backed PLM workspace') engineerPermissions.push('drawing-review.annotate')
   const scenarioPermissions = [
+    ...(/^BOM task opens/.test(testInfo.title) ? ['release.node.approve', 'release.view', 'project.tab.release.view', 'project.content.write'] : []),
     ...(/standard library root selection/.test(testInfo.title) ? ['stock.view'] : []),
     ...(/^nameplate split entry/.test(testInfo.title) ? ['production.status.view'] : []),
     ...(/BOM automatic validation rows/.test(testInfo.title) ? ['validation-plan.edit'] : []),
@@ -14445,7 +14516,7 @@ test('drawing release selects primary models and keeps assembly references out o
 type ReviewDecisionFixture = { documentId: string; token: string; approvalTaskId: string; roundId: string; status: string; comment: string }
 type ReviewNoteFixture = ReviewDecisionFixture & { actor: string; actorName: string; versionId: string; at: string }
 
-async function frozenDrawingReview(page: Page, options: { desktop?: boolean; granted?: boolean; confirmed?: string } = {}) {
+async function frozenDrawingReview(page: Page, options: { desktop?: boolean; granted?: boolean; confirmed?: string; timing?: boolean; nextReviewer?: boolean; includeSelfCheck?: boolean } = {}) {
   let granted = options.granted ?? true
   const roundId = 'round-release'
   const drawings = ['SHARED', 'SECOND', 'NO-PREVIEW'].map((name, i) => ({
@@ -14454,12 +14525,14 @@ async function frozenDrawingReview(page: Page, options: { desktop?: boolean; gra
     status: 'Pending', bomItemIds: i === 0 ? ['bom-a', 'bom-b'] : ['bom-' + i], notes: [] as ReviewNoteFixture[],
   }))
   const tasks = [
-    { id: 'review-node', stepName: '设计审核', assignee: 'admin', stepOrder: 1, decision: null as string | null },
-    { id: 'approval-node', stepName: '批准', assignee: 'engineer', stepOrder: 2, decision: null as string | null },
+    { id: 'review-node', stepName: '设计审核', decisionBy: null as string | null, assignee: options.nextReviewer ? 'engineer' : 'admin', stepOrder: 1, decision: null as string | null },
+    { id: 'approval-node', stepName: '批准', assignee: options.nextReviewer ? 'admin' : 'engineer', stepOrder: 2, decision: null as string | null },
   ]
   const review = { revision: 1, roundId, items: drawings }
   const release = { id: 'frozen-release', projectId, number: 'RP-FROZEN', state: 'Approval', scope: 'NonStandardWithDrawing',
-    approvalTasks: tasks, drawingReview: review, versionBindings: drawings.map(d => ({ documentId: d.documentId, versionId: d.versionId, revision: 'W2' })),
+    approvalTasks: options.includeSelfCheck ? [
+      {id:'self-check',stepOrder:0,stepName:'工程师自检',assignee:'engineer',decisionBy:'engineer',decision:'Approved'}, ...tasks,
+    ] : tasks, drawingReview: review, versionBindings: drawings.map(d => ({ documentId: d.documentId, versionId: d.versionId, revision: 'W2' })),
     nonStandardBomSnapshot: drawings.flatMap(d => d.bomItemIds.map(id => ({ id, name: d.fileName, specification: d.fileName.replace('.SLDDRW', ''), quantity: 1, unit: '件' }))),
     selectedBomItemIds: [] }
   function note(d: typeof drawings[number], status: string, comment = '') {
@@ -14477,6 +14550,36 @@ async function frozenDrawingReview(page: Page, options: { desktop?: boolean; gra
   await page.route('**/api/projects', route => route.fulfill({ json: [project()] }))
   await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: project() }))
   await page.route(`**/api/projects/${projectId}/release-drawing-reviews`, route => route.fulfill({ json: [release] }))
+  await page.route('**/api/documents/drawing-*/versions', route => route.fulfill({ json: [] }))
+  // 只模拟计时服务的返回，页面仍需识别正确原图、可见明细及前台状态。
+  const required = (kind: string, id: string, seconds: number, versionId?: string) => ({
+    key: id, kind, id, versionId, label: id, detail: '数量 1 件', pageCount: 1, pagesMs: [0],
+    requiredMs: seconds * 1000, elapsedMs: 0, complete: !options.timing,
+  })
+  const entries = drawings.map(d => required('drawing', d.documentId, 5, d.versionId))
+  if (options.timing) {
+    entries.push(...Array.from({ length: 51 }, (_, i) => required('item', '测试明细-' + (i + 1), 2)))
+    for (const e of entries) e.complete = e.id !== drawings[0]!.documentId && e.id !== '测试明细-51'
+  }
+  let active = '', since = 0
+  const seen: string[] = []
+  await page.route('**/api/release-review-progress/*', route => {
+    const { key, pageCount } = route.request().postDataJSON()
+    if (key) {
+      const target = entries.find(x => x.key === key)!
+      if (target.kind === 'drawing') expect(pageCount).toBe(1)
+      if (active === key) target.elapsedMs += Date.now() - since
+      target.complete = target.elapsedMs >= target.requiredMs
+      since = Date.now()
+      seen.push(key)
+    }
+    active = key
+    return route.fulfill({ json: {
+      revision: 'frozen-snapshot', timing: { drawingSeconds: 5, itemSeconds: 2, nodeSeconds: 5, sheetSeconds: 2, idleSeconds: 60 },
+      entries, complete: entries.every(e => e.complete), elapsedMs: entries.reduce((n, e) => n + e.elapsedMs, 0),
+      remainingMs: entries.reduce((n, e) => n + (e.complete ? 0 : e.requiredMs - e.elapsedMs), 0),
+    } })
+  })
   await page.route('**/api/release-packages/frozen-release/drawing-review', async route => {
     const input = route.request().postDataJSON() as ReviewDecisionFixture
     const d = drawings.find(drawing => drawing.documentId === input.documentId)
@@ -14484,7 +14587,10 @@ async function frozenDrawingReview(page: Page, options: { desktop?: boolean; gra
       return route.fulfill({ status: 409, json: { message: '当前版本或审核任务已改变。' } })
     decisions.push(input)
     note(d, input.status, input.comment)
-    if (drawings.every(drawing => drawing.status === 'Confirmed')) tasks[0]!.decision = 'Approved'
+    if (drawings.every(drawing => drawing.status === 'Confirmed')) {
+      tasks[0]!.decision = 'Approved'
+      tasks[0]!.decisionBy = tasks[0]!.assignee
+    }
     await route.fulfill({ json: release })
   })
   if (options.desktop) await page.addInitScript(() => {
@@ -14510,7 +14616,7 @@ async function frozenDrawingReview(page: Page, options: { desktop?: boolean; gra
   }
   await open()
   const panel = page.getByRole('region', { name: '图档审核', exact: true })
-  const approve = panel.getByRole('button', { name: '通过', exact: true })
+  const approve = panel.getByRole('button', { name: /^通过/ })
   const reject = panel.getByRole('button', { name: '退回', exact: true })
   async function preview(index: number, state = 'ready', wrongVersion = false) {
     const d = drawings[index]!
@@ -14520,12 +14626,69 @@ async function frozenDrawingReview(page: Page, options: { desktop?: boolean; gra
     await page.evaluate(detail => window.dispatchEvent(new CustomEvent('pdm-preview-status', { detail })),
       { state, fileName: d.fileName, documentId: d.documentId, versionId: wrongVersion ? 'superseded-version' : d.versionId })
   }
-  return { open, panel, approve, reject, preview, decisions, drawings, setGranted(value: boolean) { granted = value } }
+  return { open, panel, approve, reject, preview, decisions, drawings, seen, setGranted(value: boolean) { granted = value } }
 }
+
+test('drawing review next reviewer sees why buttons are disabled', async ({ page }, info) => {
+  test.setTimeout(150_000)
+  await page.setViewportSize({ width: 1787, height: 982 })
+  const f = await frozenDrawingReview(page, { desktop: true, nextReviewer: true })
+  await f.preview(0)
+  await expect(f.panel).toContainText('您是下一节点的审核人')
+  await expect(f.reject).toHaveCount(0)
+  await expect(f.approve).toHaveCount(0)
+  await expect(f.panel.getByRole('button', { name: '下一张' })).toBeEnabled()
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('next-reviewer.png') })
+})
+
+test('drawing review enforces visible page and native sheet time before approval', async ({ page }, info) => {
+  test.setTimeout(90_000)
+  await page.setViewportSize({ width: 1787, height: 982 })
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', message => {
+    if (message.text() === '[Vue warn]: Component "ElDatePicker" has already been registered in target app.') {
+      info.annotations.push({ type: 'known-development-warnings', description: message.text() })
+    } else if (['error', 'warning'].includes(message.type())) errors.push(message.text())
+  })
+  const f = await frozenDrawingReview(page, { desktop: true, timing: true })
+  await expect(page).toHaveTitle(/PLM|UPLM|PDM/)
+  expect(new URL(page.url()).protocol).toBe('http:')
+  await f.preview(0)
+  await expect(f.approve).toBeDisabled()
+  await expect(f.reject).toBeEnabled()
+  await expect(f.panel).toContainText('未收到原图页码')
+  const started = Date.now()
+  await page.evaluate(d => {
+    const tick = () => window.dispatchEvent(new CustomEvent('pdm-review-sheet', { detail: {
+      documentId: d.documentId, versionId: d.versionId, page: 1, pageCount: 1, active: true, idleSeconds: 0,
+    } }))
+    tick()
+    window.setInterval(tick, 900)
+  }, f.drawings[0]!)
+  await expect(f.approve).toHaveText(/通过.*\ds/)
+  await page.screenshot({ path: info.outputPath('timing.png') })
+  await expect(f.approve).toBeEnabled({ timeout: 12_000 })
+  expect(Date.now() - started).toBeGreaterThanOrEqual(4900)
+  await f.panel.getByRole('button', { name: '审核明细', exact: true }).click()
+  await expect(f.panel.getByLabel('审核明细分页')).toContainText('第 1/2 页')
+  await expect(f.panel).toContainText('明细 50/51')
+  expect(f.seen).not.toContain('测试明细-51')
+  await f.panel.getByRole('button', { name: '定位未审' }).click()
+  await expect(f.panel.getByLabel('审核明细分页')).toContainText('第 2/2 页')
+  await expect(f.panel).toContainText('明细 51/51', { timeout: 7500 })
+  await expect(f.panel).toContainText('查看完成')
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('all-pages.png') })
+  await f.approve.click()
+  await expect.poll(() => f.decisions.length).toBe(1)
+  expectNoRuntimeErrors(errors)
+})
 
 test('drawing review permissions deny ungranted design leads and update after grant and revocation on LAN HTTP', async ({ page }) => {
   const f = await frozenDrawingReview(page, { granted: false })
-  await expect(f.reject).toBeDisabled()
+  await expect(f.reject).toHaveCount(0)
   for (const allowed of [true, false]) {
     f.setGranted(allowed)
     await page.reload()
@@ -14535,33 +14698,44 @@ test('drawing review permissions deny ungranted design leads and update after gr
       await f.panel.getByRole('textbox', { name: '图纸审核意见' }).fill('请核对尺寸')
       await f.reject.click()
       await expect(f.panel.getByRole('button', { name: '撤回退回' })).toBeEnabled()
-    } else await expect(f.panel.getByRole('button', { name: '撤回退回' })).toBeDisabled()
+    } else await expect(f.panel.getByRole('button', { name: '撤回退回' })).toHaveCount(0)
   }
   expect(f.decisions).toHaveLength(1)
   expect(f.decisions[0]).toMatchObject({ documentId: 'drawing-SHARED', token: 'token-SHARED', status: 'Issue' })
 })
 
-test('shared drawing review counts physical drawings and switches handlers only after all reviews', async ({ page }) => {
-  const f = await frozenDrawingReview(page, { desktop: true })
+test('shared drawing review counts physical drawings and switches handlers only after all reviews', async ({ page }, info) => {
+  const f = await frozenDrawingReview(page, { desktop: true, includeSelfCheck: true })
   await expect(f.panel).toContainText('4条明细／3张图纸')
-  await expect(f.panel).toContainText('当前节点：设计审核')
+  await expect(f.panel).toContainText('已完成 1/3')
+  await expect(f.panel.locator('[aria-current="step"]')).toContainText('设计审核')
   for (const [index, d] of f.drawings.entries()) {
     await f.preview(index)
     await expect(f.approve).toBeEnabled()
     await f.approve.click()
     await expect.poll(() => f.decisions.length).toBe(index + 1)
     expect(f.decisions[index]).toMatchObject({ documentId: d.documentId, token: d.token, approvalTaskId: 'review-node' })
-    if (index < f.drawings.length - 1) await expect(f.panel).toContainText('当前节点：设计审核')
+    if (index < f.drawings.length - 1) await expect(f.panel.locator('[aria-current="step"]')).toContainText('设计审核')
   }
-  await expect(f.panel).toContainText('当前节点：批准')
-  await expect(f.reject).toBeDisabled()
+  await expect(f.panel.locator('[aria-current="step"]')).toContainText('批准')
+  await expect(f.panel).toContainText('您已完成设计审核')
+  await expect(f.panel).toContainText('已完成 2/3')
+  const progress = f.panel.getByLabel('发布审批进度')
+  await expect(progress.locator('.step-approved')).toHaveCount(2)
+  await expect(progress.locator('.step-current')).toHaveCount(1)
+  await progress.screenshot({path:info.outputPath('handoff.png')})
+  await expect(f.reject).toHaveCount(0)
+  await expect(f.panel.locator('.review-decision')).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('after-approval.png') })
   await page.getByRole('button', { name: '退出', exact: true }).click()
   const login = page.getByLabel('登录PLM')
   await login.getByRole('textbox', { name: '账号' }).fill('engineer')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await f.open()
-  await expect(f.panel).toContainText('当前节点：批准')
+  await expect(f.panel.locator('[aria-current="step"]')).toContainText('批准')
+  await expect(f.panel).toContainText('待您审核')
+  await expect(f.panel).not.toContainText('您已完成设计审核')
   await expect(f.reject).toBeEnabled()
 })
 

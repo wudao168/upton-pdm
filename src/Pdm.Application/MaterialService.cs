@@ -22,18 +22,21 @@ public sealed class MaterialService(
     private const int ExpiredU9TokenResponseCode = 402;
     private static readonly HashSet<string> DuplicateRuleFields = new(StringComparer.OrdinalIgnoreCase) { "Name", "Specification", "Brand" };
 
-    public static bool SameManufacturingProcess(BomItem left, BomItem right)
+    public const string DuplicateProcessMessage =
+        "该零件已有相同材质、表面处理和热处理的物料，请直接调整已有物料的数量。如需复制，请至少修改其中一项。";
+
+    private static string NormalizeProcessValue(string? text) => text?.Trim() switch
     {
-        static string NormalizeProcess(string? text) => text?.Trim() switch
-        {
-            null or "" or "无" or "-" or "—" or "－" or "未处理" or "不处理" => "",
-            var value => value
-        };
-        static bool Equal(string? a, string? b) =>
-            string.Equals(NormalizeProcess(a), NormalizeProcess(b), StringComparison.OrdinalIgnoreCase);
-        return Equal(left.Material, right.Material) && Equal(left.SurfaceTreatment, right.SurfaceTreatment)
-            && Equal(left.HeatTreatment, right.HeatTreatment);
-    }
+        null or "" or "无" or "-" or "—" or "－" or "未处理" or "不处理" => "",
+        var value => value
+    };
+
+    internal static bool SameProcessValue(string? left, string? right) =>
+        string.Equals(NormalizeProcessValue(left), NormalizeProcessValue(right), StringComparison.OrdinalIgnoreCase);
+
+    public static bool SameManufacturingProcess(BomItem left, BomItem right) =>
+        SameProcessValue(left.Material, right.Material) && SameProcessValue(left.SurfaceTreatment, right.SurfaceTreatment)
+        && SameProcessValue(left.HeatTreatment, right.HeatTreatment);
 
     // The persisted BOM identity includes the process variant. Name, model and brand may all match the original.
     private static bool IsMaterialCopy(BomItem item)

@@ -22,6 +22,23 @@ public sealed partial class PdmWorkflowService
         return versions;
     }
 
+    private async Task<IReadOnlyList<ReleaseDraftRestore>> PrepareDraftRestoresAsync(
+        ReleasePackage package, string actor, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(package.ChangeNumber)) return [];
+        var restores = new List<ReleaseDraftRestore>();
+        foreach (var id in ReviewVersions(package).Keys)
+        {
+            var version = await repository.FindBomVersionAsync(package.ProjectId, id, ct);
+            // Edits during review may have created a separate draft. Never revive its obsolete predecessor.
+            if (version is not { State: BomVersionState.Draft } || version.ChangeNumber != package.ChangeNumber) continue;
+            var rows = await repository.GetBomAsync(package.ProjectId, version.Kind, ct);
+            var items = await WorkDraftItemsAsync(package.ProjectId, version.Kind, ct, rows);
+            restores.Add(new(version, rows, items, actor));
+        }
+        return restores;
+    }
+
     public static void RequireReviewScopeAvailable(ReleasePackage package, IEnumerable<BomReleaseLock> active)
     {
         var scope = BomReleaseLock.From(package);

@@ -69,7 +69,7 @@ public sealed class NotificationInboxTests
     }
 
     [Fact]
-    public async Task CompletedOrReassignedPlanTasksEndOldRemindersButKeepTheCurrentResponsiblePerson()
+    public async Task HistoricalPlanRemindersAreHiddenForBothCurrentAndFormerAssignees()
     {
         using var f = await Fixture.Create();
         var today = DateOnly.FromDateTime(DateTime.Today);
@@ -82,11 +82,9 @@ public sealed class NotificationInboxTests
         var unrelated = own with { Id = Guid.NewGuid(), Recipient = "review-b" };
         await f.Repository.CreateUserNotificationsAsync([own, unrelated], default);
         await f.Inbox.ReconcileAsync(null, default);
-        Assert.Null(Assert.Single(await f.Repository.ListUserNotificationsAsync("worker", 200, default)).ReadAt);
-        Assert.NotNull(Assert.Single(await f.Repository.ListUserNotificationsAsync("review-b", 200, default)).ReadAt);
-        await f.Plans.SavePlanAsync(plan with { Tasks = [task with { Status = ProjectPlanTaskStatus.Completed, CompletionPercent = 100 }] }, plan.RowVersion, null, default);
-        await f.Inbox.ReconcileAsync(null, default);
-        Assert.NotNull(Assert.Single(await f.Repository.ListUserNotificationsAsync("worker", 200, default)).ResolvedAt);
+        Assert.Empty(await f.Repository.ListUserNotificationsAsync("worker", 200, default));
+        Assert.Empty(await f.Repository.ListUserNotificationsAsync("review-b", 200, default));
+        Assert.Empty(await f.Repository.ListUnreadUserNotificationsAsync("worker", default));
     }
 
     [Fact]

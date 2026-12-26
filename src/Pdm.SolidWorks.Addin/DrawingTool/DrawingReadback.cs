@@ -98,7 +98,8 @@ internal sealed partial class DrawingReadback
     internal readonly Dictionary<IDisplayDimension,double[]> DeviationHeights=new();
     internal readonly Dictionary<IDisplayDimension,double[]> FitHeights=new();
     internal bool HasDisplayControl(IDisplayDimension d) =>
-        InspectionFlags(d)!=0 || DeviationHeights.ContainsKey(d) || FitHeights.ContainsKey(d);
+        InspectionFlags(d)!=0 || DeviationHeights.ContainsKey(d) || FitHeights.ContainsKey(d) ||
+        FullTexts.TryGetValue(d,out var text) && DrawingAnnotationRules.EqualHeightText(text);
     private readonly Dictionary<IDisplayDimension,(string Text,double Level,double Angle)[]> locatedRuns=new();
     internal void CaptureRuns(IDisplayDimension d,string[] runs,Func<int,double> height,
         (double Level,double Angle,bool Located)[] levels=null)

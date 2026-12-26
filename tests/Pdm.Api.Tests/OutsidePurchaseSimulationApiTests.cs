@@ -125,6 +125,11 @@ public sealed class OutsidePurchaseSimulationApiTests(Xunit.Abstractions.ITestOu
             Assert.Equal(3, sheet.GetProperty("rows").GetArrayLength());
             Assert.Equal(3, sheet.GetProperty("release").GetProperty("plannedOutsidePurchase").GetProperty("items").GetArrayLength());
             var version = sheet.GetProperty("version").GetInt64();
+            if (approve)
+            {
+                await Rejected(await client.PostAsJsonAsync(url + "/decision", new { approve, version, comment = note }));
+                await ReleaseReviewTestClient.ViewAsync(client, Guid.Parse(url.Split('/')[^1]), assigned: true);
+            }
             var response = await client.PostAsJsonAsync(url + "/decision", new { approve, version, comment = note });
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         }

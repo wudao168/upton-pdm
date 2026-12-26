@@ -39,7 +39,10 @@ public sealed record SetWorkHoursException(string Username, DateOnly From, DateO
 public sealed record RemoveWorkHoursException(Guid Id, string Reason, long RowVersion);
 public sealed record SetWorkHoursGrant(string Username, IReadOnlyList<Guid> UnitIds, string Reason, long RowVersion);
 public sealed record CorrectWorkHours(string Username, SaveWorkHours Sheet, string Reason);
-public sealed record WorkHoursCorrectionView(WorkHoursMonth Sheet, IReadOnlyList<WorkHoursProject> Projects);
+public sealed record WorkHoursCorrectionView(WorkHoursMonth Sheet, IReadOnlyList<WorkHoursProject> Projects, string? SubmissionBlockReason)
+{
+    public bool CanSubmit => SubmissionBlockReason is null;
+}
 public sealed record WorkHoursAdjustmentView(long RowVersion, IReadOnlyList<WorkHoursException> Exceptions);
 public sealed record WorkHoursGrantView(long RowVersion, IReadOnlyList<WorkHoursGrant> Grants);
 public sealed record RemindWorkHours(IReadOnlyList<string> Usernames);
@@ -154,7 +157,7 @@ public sealed partial class WorkHoursService
         {
             CheckTarget(name, access);
             var target = directory.Users.First(x => Same(x.Username, name));
-            if (input.Required && !DepartmentEnabled(catalog, PersonRoot(name, directory, catalog.CompanyId), directory))
+            if (input.Required && !SubmissionDepartmentEnabled(catalog, PersonRoot(name, directory, catalog.CompanyId)))
                 throw new PdmRuleException("该人员所在部门尚未参与工时填报，请先由管理员启用部门。");
             if (input.Required && !target.IsActive) throw new PdmRuleException("停用人员不能加入应填名单，请先核对人员状态。");
             foreach (var existing in requirements.Where(x => Same(x.Username, name) && (x.To is null || x.To >= input.From)).ToArray())
@@ -164,7 +167,7 @@ public sealed partial class WorkHoursService
             }
             if (input.Required) requirements.Add(new(Guid.NewGuid(), target.Username, input.From, input.To, input.Hours));
         }
-        var saved = await SaveCatalog(catalog, InitializeDepartmentScope(catalog, directory) with { Requirements = requirements }, input.RowVersion, actor, input.Required ? "设置应填人员" : "结束应填要求", input.Reason, ct);
+        var saved = await SaveCatalog(catalog, catalog with { Requirements = requirements }, input.RowVersion, actor, input.Required ? "设置应填人员" : "结束应填要求", input.Reason, ct);
         return SettingsView(directory, saved, access);
     }
     public async Task<WorkHoursAdjustmentView> ReadAdjustmentsAsync(string username, string actor, CancellationToken ct)
@@ -233,24 +236,29 @@ public sealed partial class WorkHoursService
                     string.Join("；", new[] { change?.Reason, mute is null ? null : $"暂停提醒：{mute.Reason}" }.Where(x => x is not null))));
             }
             if (days.Count > 0) result.Add(new(person.Username, days)
-            { ReminderEnabled = person.IsActive && RequiredNow(catalog, person.Username, Today) && DepartmentEnabled(catalog, unit, directory) });
+            {
+                ReminderEnabled = person.IsActive && RequiredNow(catalog, person.Username, Today)
+                    && SubmissionDepartmentEnabled(catalog, unit)
+            });
         }
         return result;
     }
     public async Task<WorkHoursCorrectionView> ReadCorrectionAsync(string username, string month, string actor, CancellationToken ct)
     {
-        var (company, directory, _, access) = await Management(actor, ct); CheckTarget(username, access);
+        var (company, directory, catalog, access) = await Management(actor, ct); CheckTarget(username, access);
         if (!DateOnly.TryParseExact(month + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _)) throw new PdmRuleException("请选择有效月份。");
         var sheet = (await store.ReadAsync(company, month, month, ct)).FirstOrDefault(x => Same(x.Username, username)) ?? new(company, username, month, 0, [], []);
         var user = directory.Users.First(x => Same(x.Username, username));
-        var projects = (await repository.ListProjectsForUserAsync(username, user.Role, ct)).Where(x => x.OrganizationId == company && x.IsActive).ToArray();
-        return new(sheet, projects.Select(x => ProjectOption(x, projects)).ToArray());
+        var block = SubmissionBlockReason(catalog, directory, user);
+        var projects = block is null ? (await repository.ListProjectsForUserAsync(username, user.Role, ct)).Where(x => x.OrganizationId == company && x.IsActive).ToArray() : [];
+        return new(sheet, projects.Select(x => ProjectOption(x, projects)).ToArray(), block);
     }
     public async Task CorrectAsync(CorrectWorkHours input, string actor, UserRole role, CancellationToken ct)
     {
-        var (_, _, _, access) = await Management(actor, ct); CheckTarget(input.Username, access);
+        var (_, directory, catalog, access) = await Management(actor, ct); CheckTarget(input.Username, access);
         if (input.Sheet is null) throw new PdmRuleException("请填写需要更正的工时资料。");
-        await SaveEntriesAsync(input.Sheet, input.Username, actor, role, Reason(input.Reason), ct);
+        var user = directory.Users.First(x => Same(x.Username, input.Username));
+        await SaveEntriesAsync(input.Sheet, user, actor, Reason(input.Reason), directory, catalog, ct);
     }
     private async Task<IReadOnlyList<WorkHoursCompliance>> CheckHistory(Guid company, IReadOnlyList<string> usernames, CancellationToken ct)
     {
@@ -302,7 +310,7 @@ public sealed partial class WorkHoursService
             var person = directory.Users.First(x => Same(x.Username, name));
             string? reason = !person.IsActive ? "人员已停用"
                 : !RequiredNow(catalog, name, Today) ? "当前不在已生效的应填名单中"
-                : !DepartmentEnabled(catalog, PersonRoot(name, directory, company), directory) ? "所在部门未参与工时填报" : null;
+                : SubmissionBlockReason(catalog, directory, person);
             var days = checks.GetValueOrDefault(name)?.Days ?? [];
             var pending = days.Where(x => x.Actual < x.Expected && !x.Muted).ToArray();
             if (reason is null && pending.Length == 0)

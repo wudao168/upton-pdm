@@ -4,7 +4,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeProvider timeProvider)
+public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeProvider timeProvider, ReleaseReviewService? releaseReviews = null)
 {
     public static async Task<ReleaseDrawingReview> CaptureAsync(IPdmRepository repository, ReleasePackage package, CancellationToken ct)
     {
@@ -101,6 +101,8 @@ public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeP
             throw new PdmConflictException("送审图纸已失效，请核对当前发布包。");
         var version=await repository.FindDocumentVersionAsync(item.DocumentId,item.VersionId,ct);
         if (version is null || version.Sha256!=item.Sha256) throw new PdmConflictException("审核图纸冻结版本已变化。");
+        if (input.Status == "Confirmed" && releaseReviews != null)
+            await releaseReviews.RequireDrawingAsync(package, current.Id, item.DocumentId, actor, ct);
         var user=await repository.FindUserAsync(actor,ct);
         if (emergency && !string.IsNullOrWhiteSpace(input.EmergencyReason))
             comment = comment == input.EmergencyReason.Trim() ? $"代批原因：{comment}" : $"代批原因：{input.EmergencyReason.Trim()}；{comment}";
@@ -129,6 +131,9 @@ public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeP
         var saved = await DecideAsync(packageId,input,actor,role,ct,emergencySubstitute);
         var task = saved.ApprovalTasks.Single(t=>t.Id==taskId);
         if (input.Status != "Confirmed" || !IsComplete(saved,task,actor)) return saved;
+        // Reused drawings are included in the current review. Confirming one never substitutes for checking the BOM.
+        if (releaseReviews != null && (saved.DrawingReview!.Items.Any(i => !IsDrawingConfirmed(saved.DrawingReview, i, taskId, actor))
+            || !(await releaseReviews.StatusAsync(saved, taskId, actor, ct)).Complete)) return saved;
         return await CompleteNodeAsync(packageId,new(taskId,ApprovalDecision.Approved,input.Comment) {
             EmergencyReason=input.EmergencyReason, BusinessNote=input.BusinessNote, RoundId=input.RoundId
         },actor,role,workflow,ct,emergencySubstitute);

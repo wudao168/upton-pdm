@@ -21,6 +21,8 @@ public sealed record WorkHoursView(DateOnly Today, DateOnly StartDate, string Us
     IReadOnlyList<WorkHoursPerson> People, IReadOnlyList<WorkHoursProject> Projects, IReadOnlyList<WorkHoursMonth> Sheets)
 {
     public bool CanManage { get; init; }
+    public bool CanSubmit { get; init; }
+    public string? SubmissionBlockReason { get; init; }
     public IReadOnlyList<string> ManageableUsernames { get; init; } = [];
     public string DefaultDepartment { get; init; } = "";
     public Guid? DefaultDepartmentId { get; init; }
@@ -33,7 +35,7 @@ public interface IWorkHoursStore
 {
     Task<DateOnly> StartDateAsync(Guid companyId, DateOnly initialDate, CancellationToken ct);
     Task<IReadOnlyList<WorkHoursMonth>> ReadAsync(Guid companyId, string fromMonth, string toMonth, CancellationToken ct);
-    Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> sheets, CancellationToken ct);
+    Task<bool> SaveAsync(IReadOnlyList<WorkHoursMonth> sheets, CancellationToken ct, long? requiredCatalogVersion = null);
     Task<WorkHoursCatalog> ReadCatalogAsync(Guid companyId, CancellationToken ct);
     Task<bool> SaveCatalogAsync(WorkHoursCatalog catalog, CancellationToken ct);
 }
@@ -55,9 +57,8 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
     {
         var company = await Company(ct);
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
-        var user = directory.Users.FirstOrDefault(x => Same(x.Username, actor) && x.IsActive
-            && (x.CompanyId == company || x.CompanyId is null || x.CrossCompanyView || x.AccessibleCompanyIds?.Contains(company) == true));
-        if (user is null) throw new UnauthorizedAccessException("当前账号已停用或没有当前公司的工时权限，请联系管理员。");
+        var user = directory.Users.FirstOrDefault(x => Same(x.Username, actor) && x.IsActive && (InCompany(x, company) || x.CrossCompanyView))
+            ?? throw new UnauthorizedAccessException("当前账号已停用或没有当前公司的工时权限，请联系管理员。");
         return (company, directory, user);
     }
     private static WorkHoursProject ProjectOption(Project project, IReadOnlyList<Project> projects)
@@ -106,7 +107,7 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
             count = visibleUnits.Count;
             foreach (var unit in units.Where(x => visibleUnits.Contains(x.Id) && x.ParentUnitId.HasValue)) visibleUnits.Add(unit.ParentUnitId!.Value);
         }
-        var participatingUnits = DepartmentRoots(directory, company).Where(x => DepartmentEnabled(catalog, x.Id, directory)).Select(x => x.Id).ToHashSet();
+        var participatingUnits = DepartmentRoots(directory, company).Where(x => SubmissionDepartmentEnabled(catalog, x.Id)).Select(x => x.Id).ToHashSet();
         for (var count = -1; count != participatingUnits.Count;)
         {
             count = participatingUnits.Count;
@@ -123,11 +124,14 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
                 if (!sheets.Any(x => x.Month == Month(date))) sheets.Add(new(company, actor, Month(date), 0, [], []));
         var projects = includeProjects ? (await repository.ListProjectHeadersForUserAsync(actor, role, ct)).Where(x => x.IsActive && x.OrganizationId == company).ToArray() : [];
         var start = await store.StartDateAsync(company, Today, ct);
+        var submissionBlock = SubmissionBlockReason(catalog, directory, user);
         return new(Today, start, actor, user.DisplayName,
             allCompany ? "当前公司" : report && managed.Count > 0 ? "本人及管理部门" : "仅本人",
             people, projects.Select(x => ProjectOption(x, projects)).ToArray(), sheets)
         {
             CanManage = management.Admin || management.Units.Count > 0,
+            CanSubmit = submissionBlock is null,
+            SubmissionBlockReason = submissionBlock,
             ManageableUsernames = management.Names.ToArray(),
             DefaultDepartment = defaultDepartment?.Department ?? "",
             DefaultDepartmentId = defaultDepartment?.DepartmentId,
@@ -137,14 +141,22 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
         };
     }
     public async Task<WorkHoursView> SaveAsync(SaveWorkHours command, string actor, UserRole role, CancellationToken ct)
-        => await SaveEntriesAsync(command, actor, actor, role, null, ct);
-
-    private async Task<WorkHoursView> SaveEntriesAsync(SaveWorkHours command, string target, string actor, UserRole role, string? reason, CancellationToken ct)
     {
+        var (company, directory, user) = await Context(actor, ct);
+        var catalog = await store.ReadCatalogAsync(company, ct);
+        await SaveEntriesAsync(command, user, actor, null, directory, catalog, ct);
+        return await ReadAsync(command.From, command.To, false, actor, role, ct);
+    }
+
+    private async Task SaveEntriesAsync(SaveWorkHours command, OrganizationDirectoryUser user, string actor, string? reason,
+        OrganizationDirectory directory, WorkHoursCatalog catalog, CancellationToken ct)
+    {
+        RequireSubmission(catalog, directory, user);
+        var company = catalog.CompanyId;
+        var target = user.Username;
         Range(command.From, command.To, 31);
         if (command.Entries is null || command.Versions is null || command.Entries.Count > 500)
             throw new PdmRuleException("工时资料不完整或条数过多，请刷新后重试。");
-        var (company, _, _) = await Context(actor, ct);
         if (command.To > Today) throw new PdmRuleException("实际工时不能填写未来日期。");
         if (command.Entries.Any(x => x.Date < command.From || x.Date > command.To || x.Hours <= 0 || x.Hours > 24 || x.Hours * 2 != decimal.Truncate(x.Hours * 2)
             || x.Location is not ("厂内" or "厂外") || x.ProjectId == Guid.Empty))
@@ -157,8 +169,7 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
         if (command.Entries.GroupBy(x => Key(x.Date, x.ProjectId, x.Location)).Any(g => g.Count() > 1))
             throw new PdmRuleException("同一天、同一项目、同一所在地只能填写一条，请合并工时。");
         var sheets = (await store.ReadAsync(company, Month(command.From), Month(command.To), ct)).Where(x => Same(x.Username, target)).ToArray();
-        var targetUser = (await Context(target, ct)).User;
-        var visible = (await repository.ListProjectsForUserAsync(target, targetUser.Role, ct)).Where(x => x.OrganizationId == company).ToArray();
+        var visible = (await repository.ListProjectsForUserAsync(target, user.Role, ct)).Where(x => x.OrganizationId == company).ToArray();
         var mainProjects = ProjectsWithFillableChildren(visible);
         var entries = new List<WorkHourEntry>();
         foreach (var item in command.Entries)
@@ -190,13 +201,18 @@ public sealed partial class WorkHoursService(IPdmRepository repository, IWorkHou
             var revision = new WorkHourRevision(Guid.NewGuid(), clock.GetUtcNow(), actor, dates, before, after, reason);
             changed.Add(sheet with { Entries = sheet.Entries.Where(x => x.Date < command.From || x.Date > command.To).Concat(after).OrderBy(x => x.Date).ToArray(), History = sheet.History.Append(revision).ToArray() });
         }
-        if (changed.Count > 0 && !await store.SaveAsync(changed, ct)) throw new PdmConflictException("工时已在其他页面修改，请刷新后重试；本次没有覆盖任何记录。");
+        if (changed.Count > 0) await CommitEntriesAsync(changed, catalog, ct);
         await ResolveRemindersAsync(company, target, ct);
         if (changed.Count > 0 && !Same(actor, target))
             await repository.CreateUserNotificationsAsync([new(Guid.NewGuid(), target, "work-hours-correction", "工时已由技术助理或负责人更正",
                 $"{actor}更正了{command.From:yyyy-MM-dd}至{command.To:yyyy-MM-dd}的工时。原因：{reason}。请在工时修改记录中核对修改前后内容。", null, null,
                 $"work-hours-correction:{company:N}:{changed[0].History.Last().Id:N}", clock.GetUtcNow(), null)], ct);
-        return await ReadAsync(command.From, command.To, false, actor, role, ct);
+    }
+
+    private async Task CommitEntriesAsync(IReadOnlyList<WorkHoursMonth> changed, WorkHoursCatalog catalog, CancellationToken ct)
+    {
+        if (!await store.SaveAsync(changed, ct, catalog.RowVersion))
+            throw new PdmConflictException("工时记录或填报资格已更新，请刷新后重试。本次没有覆盖任何记录。");
     }
 
     private static void RequireDailyProjectLimit(IEnumerable<Guid> projectIds)

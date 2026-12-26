@@ -6,8 +6,32 @@ using Upton.Pdm.Application;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed partial class MySqlPdmRepository
+public sealed partial class MySqlPdmRepository : IInboxWorkStore
 {
+    public async Task<IReadOnlyList<UserNotification>> OpenInboxWorkAsync(string actor, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(ct);
+        var rows = await db.QueryAsync<UserNotificationRow>(new CommandDefinition(
+            """
+            SELECT id,recipient_username,category,title,content,project_id,release_package_id,source_key,created_at,read_at,due_date,resolved_at,is_sender_receipt
+            FROM user_notification WHERE recipient_username=@actor AND resolved_at IS NULL
+              AND is_sender_receipt=0 AND category IN @categories
+            """, new { actor, categories = InboxWork.Categories }, cancellationToken: ct));
+        return rows.Select(MapUserNotification).ToArray();
+    }
+
+    public async Task<bool> FinishOwnTodoAsync(UserNotification expected, DateTimeOffset now, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(ct);
+        return await db.ExecuteAsync(new CommandDefinition(
+            """
+            UPDATE user_notification SET resolved_at=@at,read_at=COALESCE(read_at,@at)
+            WHERE id=@Id AND recipient_username=@Recipient AND category='ProjectTodo'
+              AND source_key=@SourceKey AND created_at=@Created AND is_sender_receipt=0 AND resolved_at IS NULL
+            """, new { expected.Id, expected.Recipient, expected.SourceKey, Created = expected.CreatedAt.UtcDateTime, at = now.UtcDateTime },
+            cancellationToken: ct)) == 1;
+    }
+
     public async Task<IReadOnlyList<UserNotification>> ListPendingProjectRecordTodosAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
     {
         if (projectIds.Count == 0) return [];
@@ -16,7 +40,7 @@ public sealed partial class MySqlPdmRepository
             SELECT id,recipient_username,category,title,content,project_id,release_package_id,source_key,created_at,read_at,due_date,resolved_at,is_sender_receipt
             FROM user_notification
             WHERE project_id IN @ProjectIds AND category='ProjectTodo' AND source_key LIKE 'project-todo:%'
-              AND read_at IS NULL AND resolved_at IS NULL AND is_sender_receipt=0
+              AND resolved_at IS NULL AND is_sender_receipt=0
             """, new { ProjectIds = projectIds }, cancellationToken: ct));
         return rows.Select(MapUserNotification).ToArray();
     }
@@ -29,6 +53,7 @@ public sealed partial class MySqlPdmRepository
             FROM user_notification
             WHERE (read_at IS NULL OR (category=@Resubmitted AND resolved_at IS NULL))
               AND (@Recipient IS NULL OR recipient_username=@Recipient)
+              AND NOT (category='project-plan' AND (source_key LIKE 'project-plan:%' OR source_key LIKE '%:overdue:%'))
             """, new { Recipient = recipient, Resubmitted = ReleaseDrawingReworkNotifications.ResubmittedCategory }, cancellationToken: cancellationToken));
         return rows.Select(MapUserNotification).ToArray();
     }
@@ -151,14 +176,7 @@ public sealed partial class MySqlPdmRepository
               AND (n.category NOT IN ('work-hours','work-hours-correction') OR n.source_key LIKE @HoursPrefix OR n.source_key LIKE @CorrectionPrefix)
               AND (n.category<>'stocked-material' OR n.source_key LIKE @StockedPrefix)
               AND (@ExcludeStockAlerts=0 OR n.category<>'stocked-material' OR n.source_key NOT LIKE 'stocked-low:%')
-              AND NOT (category='project-plan' AND source_key LIKE '%:overdue:%')
-              AND (n.category<>'project-plan' OR n.source_key NOT LIKE 'project-plan:%' OR NOT EXISTS (
-                  SELECT 1 FROM user_notification newer
-                  WHERE newer.recipient_username=n.recipient_username AND newer.category='project-plan'
-                    AND newer.source_key NOT LIKE '%:overdue:%'
-                    AND SUBSTRING_INDEX(newer.source_key,':',2)=SUBSTRING_INDEX(n.source_key,':',2)
-                    AND (newer.created_at>n.created_at OR (newer.created_at=n.created_at AND newer.id>n.id))
-              ))
+              AND NOT (n.category='project-plan' AND (n.source_key LIKE 'project-plan:%' OR n.source_key LIKE '%:overdue:%'))
             ORDER BY (read_at IS NULL) DESC,created_at DESC,id DESC
             LIMIT @Take
             """,

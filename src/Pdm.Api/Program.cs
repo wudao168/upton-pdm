@@ -231,6 +231,7 @@ builder.Services.AddHttpClient<IU9ProcurementClient, U9OpenApiClient>(client => 
 builder.Services.AddHttpClient<IU9BomQueryClient, U9OpenApiClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
     .RemoveAllLoggers();
 builder.Services.AddScoped<PdmWorkflowService>();
+builder.Services.AddScoped<ReleaseReviewService>();
 builder.Services.AddScoped<ISparePartStore>(provider => (ISparePartStore)provider.GetRequiredService<IPdmRepository>());
 builder.Services.AddScoped<IProjectShortTermGoalStore>(provider => (IProjectShortTermGoalStore)provider.GetRequiredService<IPdmRepository>());
 builder.Services.AddScoped<SparePartService>();

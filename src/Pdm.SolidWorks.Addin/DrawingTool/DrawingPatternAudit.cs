@@ -206,7 +206,7 @@ internal sealed partial class DrawingDimensioner
         return false;
     }
 
-    private readonly List<(IModelDoc2 Model,string Config,double[][] Exits,double[][] Entries)> throughGroups = new();
+    private readonly List<(IModelDoc2 Model,string Config,HoleProfile[] Paths)> throughGroups = new();
     private readonly List<(IView View,IModelDoc2 Model,string Config,Counterbore Hole)> verifiedRecessMouths=new();
 
     private void RecordRecessMouths(ViewGeometry view)
@@ -698,13 +698,13 @@ internal sealed partial class DrawingDimensioner
             if(descriptions==0) findings.Add(label+" · D115 孔组已定位，请核对孔标注中的圆周均布说明。");
             view.Indexed.AddRange(rims);
             var ends=rims.Select(r=>Profile(view,r)).ToArray();
-            if (ends.All(p=>p?.End==DrawingAnnotationRules.HoleEnd.Through && !p.Reverse.HasValue) &&
-                view.View.ReferencedDocument is IModelDoc2 model)
-                measuredRings.Add((model,view.View.ReferencedConfiguration,ends.Select(p=>p.ExitCircle).ToArray()));
+            if (descriptions>0 && SharedThroughCandidate(ends) && view.View.ReferencedDocument is IModelDoc2 model)
+                measuredRings.Add((model,view.View.ReferencedConfiguration,ends.Select(p=>p.OppositeRim??p.ExitCircle).ToArray()));
             return;
         }
         if (measuredRings.Count>0 && !linked.Any(t=>t.Contains("均布") || t.Contains("分度")) &&
-            view.View.ReferencedDocument is IModelDoc2 referenced)
+            view.View.ReferencedDocument is IModelDoc2 referenced &&
+            CoveredThrough(referenced,view.View.ReferencedConfiguration,rims.Select(r=>Profile(view,r)).ToArray()))
         {
             var openings=rims.Select(r=>r.Axis).ToArray();
             if (measuredRings.Any(g=>ReferenceEquals(g.Model,referenced) && g.Configuration==view.View.ReferencedConfiguration &&

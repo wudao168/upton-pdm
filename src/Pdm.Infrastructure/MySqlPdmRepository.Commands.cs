@@ -500,16 +500,25 @@ public sealed partial class MySqlPdmRepository
             ?? throw new PdmNotFoundException("发布包不存在。");
     }
 
-    public async Task DeleteDraftReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken)
+    public async Task DeleteDraftReleasePackageAsync(Guid releasePackageId, CancellationToken cancellationToken,
+        IReadOnlyList<ReleaseDraftRestore>? restores = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await LockReleaseProjectAsync(connection, transaction, releasePackageId, cancellationToken);
         var state = await connection.QuerySingleOrDefaultAsync<string>(new CommandDefinition(
             "SELECT state FROM release_package WHERE id=@Id FOR UPDATE",
             new { Id = releasePackageId }, transaction, cancellationToken: cancellationToken));
         if (state is null) throw new PdmNotFoundException("发布包不存在。");
         if (!string.Equals(state, ReleasePackageState.Draft.ToString(), StringComparison.Ordinal))
             throw new PdmConflictException("只有草稿发布包可以删除，请刷新后重试。");
+        if (restores is { Count: > 0 })
+        {
+            var package = await FindReleasePackageAsync(connection, transaction, releasePackageId, cancellationToken)
+                ?? throw new PdmNotFoundException("发布包不存在。");
+            foreach (var restore in restores)
+                await RestoreWorkDraftAsync(connection, transaction, package, restore, cancellationToken);
+        }
         await connection.ExecuteAsync(new CommandDefinition(
             "DELETE FROM approval_task WHERE release_package_id=@Id",
             new { Id = releasePackageId }, transaction, cancellationToken: cancellationToken));

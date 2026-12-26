@@ -441,7 +441,7 @@ internal sealed partial class DrawingDimensioner
         var retained = false;
         try
         {
-            if (!drawing.ActivateView(parent.View.GetName2())) return false;
+            if (!DrawingSheetLayout.ActivateForPlacement(drawing,parent.View)) return false;
             document.ClearSelection2(true);
             var manager = document.SketchManager;
             var restoreAddToDb = manager.AddToDB;

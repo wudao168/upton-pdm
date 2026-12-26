@@ -65,7 +65,7 @@ describe('工时名单及完整性管理',()=>{
     wrapper.unmount()
   })
   it('代更正使用原月版本，未填原因不提交，填写后提交当天全部记录',async()=>{
-    vi.spyOn(api,'readWorkHoursCorrection').mockResolvedValue({sheet:{companyId:'c',username:'worker',month:'2026-10',rowVersion:7,history:[],entries:[{id:'e',date:'2026-10-20',projectId:'p',projectCode:'P700001',projectName:'设备',rootProjectId:'p',rootProjectCode:'P700001',rootProjectName:'设备',location:'厂内',hours:4}]},projects:[]})
+    vi.spyOn(api,'readWorkHoursCorrection').mockResolvedValue({canSubmit:true,sheet:{companyId:'c',username:'worker',month:'2026-10',rowVersion:7,history:[],entries:[{id:'e',date:'2026-10-20',projectId:'p',projectCode:'P700001',projectName:'设备',rootProjectId:'p',rootProjectCode:'P700001',rootProjectName:'设备',location:'厂内',hours:4}]},projects:[]})
     vi.spyOn(api,'correctWorkHours').mockResolvedValue(undefined)
     const wrapper=mount(WorkHoursCompliance,{props:{view:view(),token:'t',companyId:'c',username:'',department:''},global});await flushPromises()
     const button=(text:string)=>wrapper.findAll('button').find(x=>x.text()===text)!
