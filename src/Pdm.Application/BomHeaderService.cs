@@ -382,6 +382,8 @@ public sealed partial class BomHeaderService(
     private static (string Status, string Message, bool Retry) AutomaticState(
         PdmMaterial? material, MaterialCodeApplication? application, string? legacyFailure, MaterialSyncBatchItem? batch)
     {
+        if (application is null && OfficialMaterialCode(material) is not null)
+            return ("Completed", "已关联 U9C 正式料号，无需新申请", false);
         if (application is null) return ("NotRequested", "待BOM发布后生成料号", false);
         if (RunningApplications.ContainsKey(application.Id)) return ("Running", "正在自动批准并准备同步任务", false);
         if (IsQueued(application)) return application.Status == MaterialCodeApplicationStatus.Approved

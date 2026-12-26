@@ -299,6 +299,8 @@ public sealed record U9ConnectionTestResult(
 
 public interface IU9OpenApiClient
 {
+    Task<HistoricalBomSnapshot> ReadHistoricalHeadersAsync(U9AuthenticationRequest auth, IReadOnlyList<string> projects, CancellationToken ct)
+        => throw new NotSupportedException();
     Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(U9AuthenticationRequest authentication, DateOnly from, DateOnly through, CancellationToken ct) => throw new NotSupportedException();
     Task<IReadOnlyList<SparePurchasePrice>> QuerySparePurchasePricesAsync(string baseUrl, string token,
         string organizationCode, IReadOnlyList<string> materialCodes, DateTimeOffset synchronizedAt, CancellationToken ct) =>
@@ -344,6 +346,12 @@ public interface IMaterialRepository
     Task SaveStockPlansAsync(IReadOnlyList<MaterialStockPlan> plans, CancellationToken cancellationToken);
     Task<IReadOnlyList<MaterialStockPlan>> ListStockedMaterialPlansAsync(string enterpriseCode, string organizationCode, CancellationToken cancellationToken);
     Task<IReadOnlyList<BomHeaderMaterialLink>> ListBomHeaderMaterialLinksAsync(CancellationToken cancellationToken);
+    async Task<IReadOnlyList<BomHeaderMaterialLink>> FindBomHeaderMaterialLinksAsync(Guid[] ids, CancellationToken ct)
+    {
+        if (ids.Length == 0) return [];
+        var requested = ids.ToHashSet();
+        return (await ListBomHeaderMaterialLinksAsync(ct)).Where(link => requested.Contains(link.MaterialId)).ToArray();
+    }
     Task<IReadOnlyList<string>> ListMaterialBrandsAsync(string? query, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PdmMaterial>> ListMaterialsAsync(string? query, string? categoryCode, bool includeArchived, int limit, CancellationToken cancellationToken);

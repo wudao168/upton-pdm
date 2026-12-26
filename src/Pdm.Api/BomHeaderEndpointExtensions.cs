@@ -8,6 +8,19 @@ public static class BomHeaderEndpointExtensions
 {
     public static void MapPdmBomHeaderEndpoints(this WebApplication app)
     {
+        var history = app.MapGroup("/api/materials/bom-headers/history").RequireAuthorization();
+        history.MapPost("/targets", async (HistoryScope scope, HistoricalBomService service, HttpContext ctx, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(ctx.User);
+            return Results.Ok(new { batchSize = HistoricalBomService.BatchSize,
+                projects = await service.TargetsAsync(scope.CompanyId, scope.ProjectId, actor, role, ct) });
+        });
+        foreach (var action in new[] { "preview", "confirm" })
+            history.MapPost("/" + action, async (HistoricalBomRequest body, HistoricalBomService service, HttpContext ctx, CancellationToken ct) =>
+            {
+                var (actor, role) = CurrentUser(ctx.User);
+                return Results.Ok(await service.RunAsync(body, action == "confirm", actor, role, ct));
+            });
         var api = app.MapGroup("/api/projects/{projectId:guid}/bom-headers").RequireAuthorization();
         api.MapGet("/overview", async (Guid projectId, HttpContext context, BomHeaderService service, ILogger<BomHeaderService> logger, CancellationToken ct) =>
         {
@@ -63,6 +76,7 @@ public static class BomHeaderEndpointExtensions
         return (actor, role);
     }
 
+    private sealed record HistoryScope(Guid CompanyId, Guid? ProjectId);
     private sealed record BindBomHeaderMaterialRequest(Guid MaterialId, long ExpectedRowVersion);
     private sealed record RetryBomHeaderRequest(Guid ApplicationId, long ExpectedRowVersion, string Confirmation);
     private sealed record ProjectBomU9ExecuteRequest(string RequestSha256, string Confirmation);

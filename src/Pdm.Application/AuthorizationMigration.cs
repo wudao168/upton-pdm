@@ -83,6 +83,13 @@ public static class AuthorizationMigration
                 : role).ToArray()
         };
 
+    public static AuthorizationSettings EnableHistoricalBomSyncDefaults(AuthorizationSettings settings) =>
+        settings.HistoricalBomSyncDefaultsApplied ? settings : settings with
+        {
+            HistoricalBomSyncDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.HistoricalBomSync)
+        };
+
     public static AuthorizationSettings EnablePurchaseCostDefaults(AuthorizationSettings settings) =>
         settings.PurchaseCostDefaultsApplied ? settings : settings with
         {

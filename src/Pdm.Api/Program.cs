@@ -347,6 +347,7 @@ builder.Services.AddScoped<U9MaterialIntegrationService>();
 builder.Services.AddSingleton<SystemConnectionStatusCache>();
 builder.Services.AddScoped<SystemConnectionStatus>();
 builder.Services.AddScoped<U9MaterialFullSyncService>();
+builder.Services.AddScoped<HistoricalBomService>();
 builder.Services.AddSingleton<U9MaterialFullSyncCoordinator>();
 builder.Services.AddScoped<U9InventoryService>();
 builder.Services.AddSingleton<U9InventorySyncCoordinator>();

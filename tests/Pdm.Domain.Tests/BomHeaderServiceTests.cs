@@ -1649,8 +1649,11 @@ public sealed class BomHeaderServiceTests
         public string Unprotect(string ciphertext) => ciphertext[10..];
     }
 
-    private sealed class AvailableCodeClient : IU9OpenApiClient
+    internal sealed class AvailableCodeClient : IU9OpenApiClient
     {
+        public HistoricalBomSnapshot History { get; set; } = new([], []);
+        public Task<HistoricalBomSnapshot> ReadHistoricalHeadersAsync(U9AuthenticationRequest auth,
+            IReadOnlyList<string> projects, CancellationToken ct) => Task.FromResult(History);
         public Exception? ReferenceFailure { get; set; }
         public Action? BeforeReferenceQuery { get; set; }
         public List<string> ReferenceCodes { get; } = [];

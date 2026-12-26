@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HistoricalBomSync from './HistoricalBomSync.vue'
 import BomStructureToggle from './BomStructureToggle.vue'
 import { canAccessBomRows, canReadGeneralReleases, projectCenterPermissions } from '../projectCenterAccess'
 import { compareProjectChildren } from '../projectOrder'
@@ -66,6 +67,7 @@ const deniedU9Rows = new Set<string>()
 const retryingApplicationId = ref('')
 
 function automaticText(header?: ProjectBomHeader) {
+  if (header?.materialCode && !header.applicationId && header.approvalStatus === 'Approved' && header.automaticStatus === 'Completed') return '已关联原料号'
   if (header?.automaticStatus) return ({ NotRequested: '待BOM发布', ApprovalQueued: '自动审批排队', Running: '自动处理中', Rejected: '申请已退回', Completed: '已自动批准', Failed: '失败待重试', WaitingRetry: '待重试', Queued: '已批准待同步' })[header.automaticStatus]
   return header?.applicationStatus === 'Approved' ? '已自动批准' : header?.applicationStatus === 'Rejected' ? '自动处理失败' : header?.applicationId ? '待确认状态' : '待BOM发布'
 }
@@ -587,7 +589,8 @@ watch(() => props.active, (active, previous) => {
     <div v-if="error" class="bom-overview__error" role="alert">{{ error }}</div>
     <div v-if="Object.keys(detailErrors).length" class="bom-overview__error" role="alert">部分项目BOM读取失败：{{ hierarchyProjects.filter(project => detailErrors[project.id]).map(project => project.code).join('、') }}。其他项目仍可查看，请刷新重试。</div>
     <div class="bom-overview__generation">
-      <span v-if="editable">{{ Object.keys(detailErrors).length && !eligibleHeaderRows.length ? '项目BOM读取失败，暂无法统计自动流程' : missingHeaderCount ? `待BOM发布后自动生成并同步 ${missingHeaderCount} 个BOM料号` : pendingHeaderCount ? `${pendingHeaderCount} 个BOM料号尚未完成自动处理，请查看各行状态` : '全部BOM料号已由U9C回写' }}</span>
+      <span v-if="editable">{{ Object.keys(detailErrors).length && !eligibleHeaderRows.length ? '项目BOM读取失败，暂无法统计自动流程' : missingHeaderCount ? `待BOM发布后自动生成并同步 ${missingHeaderCount} 个BOM料号` : pendingHeaderCount ? `${pendingHeaderCount} 个BOM料号尚未完成自动处理，请查看各行状态` : '全部 BOM 料号已就绪' }}</span>
+      <HistoricalBomSync v-if="project.effectiveProjectPermissions?.includes('bom.edit')" :token="token" :project-id="project.id" @updated="refreshOverview" />
       <button v-if="historyProjects.length" type="button" class="pdm-secondary-action" :disabled="!token"
         @click="loadHistory(historyProjects.find(item => item.id === project.id)?.id ?? historyProjects[0]!.id)">同步记录</button>
       <button type="button" class="pdm-secondary-action pdm-capsule-action" :aria-label="categoryRowsCollapsed ? '展开全部三类BOM' : '折叠全部三类BOM'"

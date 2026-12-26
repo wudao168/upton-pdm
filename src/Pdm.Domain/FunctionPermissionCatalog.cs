@@ -23,7 +23,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or PermissionCodes.ProjectApplicationPresalesConfirm or AuthorizationActions.ProjectReporting
         or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
-        or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
+        or PermissionCodes.HistoricalBomSync or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
         or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit
         or PurchaseCostPermissions.StandardView or PurchaseCostPermissions.Manage
         or PermissionCodes.ProjectOriginalBudgetView
@@ -153,6 +153,13 @@ public static class FunctionPermissionCatalog
         {
             Action = "edit", Dependencies = [PermissionCodes.MaterialRelationView, PermissionCodes.MaterialRelationPublish],
             Routes = [Route("PUT", "/material-relations/templates/{templateId}/active")]
+        });
+        result.Add(new(PermissionCodes.HistoricalBomSync, "同步历史项目 BOM 料号", "料品管理",
+            "在当前公司核对 U9C 原有料号，仅补齐有表头维护权限的历史项目。不修改 U9C、BOM 明细和发布记录。", Sensitive: true)
+        {
+            Scope = "company", Action = "edit", Dependencies = [PermissionCodes.MaterialView, PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, PermissionCodes.BomEdit],
+            Routes = [Route("POST", "/materials/bom-headers/history/targets"), Route("POST", "/materials/bom-headers/history/preview"),
+                Route("POST", "/materials/bom-headers/history/confirm")]
         });
         result.Add(new(PermissionCodes.MaterialValidationManage, "维护料品验证关联", "料品管理", "维护当前公司的料品与验证检查项关联。", Sensitive: true)
         {

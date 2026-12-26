@@ -82,6 +82,9 @@ const SystemManagement = defineAsyncComponent(() => import('./components/SystemM
 const WorkbenchHome = defineAsyncComponent(() => import('./components/WorkbenchHome.vue'))
 
 const workspace = usePdmWorkspace()
+provide('historicalBomCompany', computed(() =>
+  ['material.bom-history.sync', 'material.view', 'project.view', 'project.content.view', 'bom.edit'].every(code => workspace.hasPermission(code))
+    ? workspace.activeCompanyId.value : ''))
 const notificationPopupItems = workspace.notificationPopups.messages
 const workHoursSettingsRevision = ref(0)
 const systemManagement = ref<{ canLeave(): boolean }>()

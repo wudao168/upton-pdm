@@ -282,8 +282,10 @@ public sealed class U9MaterialFullSyncService(
     }
 
     private PdmMaterial Incoming(U9ItemReference item, MaterialCategory category, string actor)
+        => FromU9(item, category, actor, timeProvider.GetUtcNow());
+
+    internal static PdmMaterial FromU9(U9ItemReference item, MaterialCategory category, string actor, DateTimeOffset at)
     {
-        var at = timeProvider.GetUtcNow();
         var code = item.U9ItemCode!.Trim();
         var weight = item.U9Weight is > 0 ? item.U9Weight : null;
         return new PdmMaterial(Guid.NewGuid(), code, (item.U9ItemName ?? code).Trim(), category.PdmKind!.Value,

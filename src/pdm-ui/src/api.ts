@@ -949,6 +949,25 @@ export function listPendingMasterMaterials(token: string): Promise<PdmMaterial[]
   return requestJson<PdmMaterial[]>('/api/materials/pending-approval', {}, token)
 }
 
+export interface HistoryBomTarget { projectId: string; projectCode: string }
+export interface HistoryBomRow extends HistoryBomTarget {
+  name: string
+  state: 'ready' | 'same' | 'conflict' | 'missing' | 'done'
+  message: string
+  codes: Record<string, string>
+  current: Record<string, string>
+  count: number
+  stamp?: string
+}
+export function historyBomTargets(companyId: string, projectId: string | undefined, token: string, signal: AbortSignal) {
+  return requestJson<{ batchSize: number; projects: HistoryBomTarget[] }>('/api/materials/bom-headers/history/targets',
+    { method: 'POST', body: JSON.stringify({ companyId, projectId }), signal }, token)
+}
+export function historyBomBatch(companyId: string, action: 'preview' | 'confirm', projects: (HistoryBomTarget & { stamp?: string })[], token: string, signal?: AbortSignal) {
+  return requestJson<HistoryBomRow[]>('/api/materials/bom-headers/history/' + action,
+    { method: 'POST', body: JSON.stringify({ companyId, projects: projects.map(({ projectId, stamp }) => ({ projectId, stamp })) }), signal }, token)
+}
+
 export function listBomHeaderMaterialDirectory(token: string): Promise<import('./types').BomHeaderMaterialDirectoryItem[]> {
   return requestJson('/api/materials/bom-headers', {}, token)
 }

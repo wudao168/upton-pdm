@@ -65,7 +65,7 @@ public sealed partial class MySqlPdmRepository
             && stored.IndependentStaffingApplied
                 && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied && stored.StockPurchaseCycleViewDefaultsApplied
                 && stored.NotificationReminderDefaultsApplied && stored.BudgetPurchaseCorrectionDefaultsApplied && stored.BomPurchaseReleaseDefaultsApplied
-                && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied) return stored;
+                && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied && stored.HistoricalBomSyncDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
                 AuthorizationMigration.EnableMaterialValidationDefaults(AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
@@ -89,6 +89,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(upgraded);
             upgraded = AuthorizationMigration.EnablePurchaseCostDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableHistoricalBomSyncDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBudgetPurchaseCorrectionDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomPurchaseReleaseDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomEntryOptionsDefaults(upgraded);
@@ -171,6 +172,7 @@ public sealed partial class MySqlPdmRepository
             ProjectMemberTodoDefaultsApplied = previous.ProjectMemberTodoDefaultsApplied || settings.ProjectMemberTodoDefaultsApplied,
             StockPurchaseCycleViewDefaultsApplied = previous.StockPurchaseCycleViewDefaultsApplied || settings.StockPurchaseCycleViewDefaultsApplied,
             ProjectApplicationPresalesDefaultsApplied = previous.ProjectApplicationPresalesDefaultsApplied || settings.ProjectApplicationPresalesDefaultsApplied,
+            HistoricalBomSyncDefaultsApplied = previous.HistoricalBomSyncDefaultsApplied || settings.HistoricalBomSyncDefaultsApplied,
             PurchaseCostDefaultsApplied = previous.PurchaseCostDefaultsApplied || settings.PurchaseCostDefaultsApplied,
             BudgetPurchaseCorrectionDefaultsApplied = previous.BudgetPurchaseCorrectionDefaultsApplied || settings.BudgetPurchaseCorrectionDefaultsApplied,
             BomPurchaseReleaseDefaultsApplied = previous.BomPurchaseReleaseDefaultsApplied || settings.BomPurchaseReleaseDefaultsApplied,

@@ -21,16 +21,20 @@ public sealed partial class BomHeaderService
         var projects = (await repository.ListProjectsForUserAsync(actor, role, cancellationToken)).ToDictionary(p => p.Id);
         var links = await materials.ListBomHeaderMaterialLinksAsync(cancellationToken);
         var result = new List<BomHeaderMaterialDirectoryItem>();
-        foreach (var group in links.Where(link => projects.ContainsKey(link.ProjectId)).GroupBy(link => link.ProjectId))
+        var visible = links.Where(link => projects.ContainsKey(link.ProjectId)).Distinct().ToArray();
+        var items = (await materials.FindMaterialsByIdsAsync(visible.Select(l => l.MaterialId).Distinct().ToArray(), cancellationToken))
+            .ToDictionary(item => item.Id);
+        foreach (var group in visible.GroupBy(link => link.ProjectId))
         {
             var project = projects[group.Key];
-            var applications = await materials.ListMaterialCodeApplicationsAsync(project.Id, null, cancellationToken);
+            // 已回查的表头无需再逐项目查申请、审批或任务。
+            var applications = group.Any(l => items.TryGetValue(l.MaterialId, out var m) && !m.U9SyncConfirmed)
+                ? await materials.ListMaterialCodeApplicationsAsync(project.Id, null, cancellationToken) : [];
             var audits = applications.Any(a => a.Status == MaterialCodeApplicationStatus.Pending && string.IsNullOrWhiteSpace(a.WorkflowMessage))
                 ? await repository.ListProjectAuditAsync(project.Id, 500, cancellationToken) : [];
-            foreach (var link in group.Distinct())
+            foreach (var link in group)
             {
-                var material = await materials.FindMaterialAsync(link.MaterialId, cancellationToken);
-                if (material is null) continue;
+                if (!items.TryGetValue(link.MaterialId, out var material)) continue;
                 var application = applications.Where(a => a.MaterialId == material.Id && a.BomItemId is null && a.BomHeaderKind == link.Kind)
                     .OrderByDescending(a => a.RequestedAt).FirstOrDefault();
                 var legacyFailure = audits.FirstOrDefault(a => a.Action == "bom.header.application.auto-trigger-failed"
