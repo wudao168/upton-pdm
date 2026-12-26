@@ -57,9 +57,10 @@ public sealed partial class ProjectBomU9SyncService(
     TimeProvider timeProvider,
     IReleaseDeliveryObserver? releaseDeliveryObserver = null,
     IBomU9AutomationRetryStore? retryStore = null,
-    IReleaseDeliveryStore? deliveryStore = null)
+    IReleaseDeliveryStore? deliveryStore = null,
+    U9RuntimePolicy? u9Policy = null)
 {
-    private static readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), SemaphoreSlim> AutomationLocks = new();
+    internal static readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), SemaphoreSlim> AutomationLocks = new();
     private sealed record CommandBuild(U9BomWriteCommand Command, bool ComponentsApproved, U9ReleaseScope? SourceScope);
     private sealed class WaitingForBomException(string message, U9ReleaseScope? scope) : PdmRuleException(message)
     {
@@ -102,6 +103,7 @@ public sealed partial class ProjectBomU9SyncService(
     {
         await DemandAccessAsync(projectId, kind, actor, role, cancellationToken);
         var gate = AutomationLocks.GetOrAdd((projectId, kind), _ => new SemaphoreSlim(1, 1));
+        if (u9Policy?.ReadOnly == true) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
         await gate.WaitAsync(cancellationToken);
         try
         {
@@ -154,6 +156,7 @@ public sealed partial class ProjectBomU9SyncService(
         CancellationToken cancellationToken,
         DateTimeOffset? checkedAt = null)
     {
+        if (u9Policy?.ReadOnly == true) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
         if (kind != ProjectBomHeaderKind.Master && await HasDirectChildrenAsync(projectId, cancellationToken))
             return new(projectId, kind, ProjectBomU9AutomaticState.UpToDate, null,
                 "主项目已有子项目，本级三类BOM不纳入U9C层级同步。");
@@ -190,7 +193,7 @@ public sealed partial class ProjectBomU9SyncService(
             var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
             if (preview.Operation == U9BomWriteOperation.Create && command.Components.Count == 0)
                 return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, command.ItemCode,
-                    "U9C不接受零子件BOM；BOM料号已就绪，等待BOM审核产生首个正式子件后自动创建A1 BOM。",
+                    BomU9AutomationRetry.WaitingForFirstComponent,
                     SourceScope: build.SourceScope);
             if (!build.ComponentsApproved && preview.Operation == U9BomWriteOperation.Modify)
                 return new(projectId, kind, ProjectBomU9AutomaticState.AwaitingApproval, command.ItemCode,
@@ -254,7 +257,7 @@ public sealed partial class ProjectBomU9SyncService(
         // No prior release means no approved request to reconcile. Do not read the hierarchy
         // or the remote BOM on every retry. An approved empty revision still needs deletions.
         if (!manual && !approved.Approved)
-            throw new WaitingForBomException("本级尚无已发布的 BOM，等待首次发布后自动同步。", null);
+            throw new WaitingForBomException(BomU9AutomationRetry.WaitingForFirstRelease, null);
         var components = approved.Components;
         var effectiveDate = await ResolveHierarchyEffectiveDateAsync(project, headerMaterial, cancellationToken);
         var disableDate = new DateOnly(9999, 12, 31);

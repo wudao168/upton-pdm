@@ -37,6 +37,22 @@ describe('统一图纸版次', () => {
     expect(bomRevisionLabel(row, [], [version])).toBe('E-P700016-2-V03')
     expect(bomRevisionLabel(row, [], [{ ...version, state: 'Draft' }])).toBe('未发布')
   })
+  it.each(['Standard', 'Electrical'] as const)('%s历史记录和冻结行缺少物料版次时只采用匹配的已发布版本', kind => {
+    const prefix = kind === 'Standard' ? 'S' : 'E'
+    const current = { ...item, id: 'legacy', kind, sourceDocumentId: undefined }
+    for (const revision of [undefined, null, '   ']) {
+      // 旧接口返回的快照可能省略新版必填字段。
+      const historical: BomItem = JSON.parse(JSON.stringify({ ...current, revision }))
+      const version = { id: 'legacy-version', kind, versionNumber: 3, state: 'Released',
+        label: prefix + '-P700016-2-B03', items: [historical] } as BomVersion
+      expect(bomRevisionLabel(historical)).toBe('未发布')
+      expect(bomRevisionLabel(current, [], [version])).toBe(prefix + '-P700016-2-V03')
+      expect(bomRevisionLabel(historical, [], [version])).toBe(prefix + '-P700016-2-V03')
+      expect(bomRevisionLabel({ ...historical, id: 'new' }, [], [version])).toBe('未发布')
+      expect(bomRevisionLabel(historical, [], [{ ...version, state: 'Draft' }])).toBe('未发布')
+      expect(packageRevisionHint(historical, { ...release(), state: '审批中' })).toBe('待发布；存档版本：—')
+    }
+  })
   it.each(['Standard', 'Electrical'] as const)('%s同料号新增行、套件和配件不能继承旧行的BOM发布版本', kind => {
     const old = { ...item, id: 'old', releaseTrackingId: 'lineage-old', kind, sourceDocumentId: undefined, unit: '001' }
     const published = { ...release(), scope: kind === 'Standard' ? 'StandardFormal' as const : 'ElectricalFormal' as const,

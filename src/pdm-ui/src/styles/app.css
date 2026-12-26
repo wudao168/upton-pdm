@@ -1045,7 +1045,7 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
 }
 .pdm-titlebar__actions .pdm-message-button { gap: 3px; }
 .pdm-titlebar__actions .pdm-message-button em { padding-inline: 3px; }
-/* BOM 发布抽屉内的记录和参数各占 250px，选择表使用剩余宽度。 */
+/* 发布记录、参数和物料表共享抽屉的间距和卡片样式。 */
 .pdm-bom-release-drawer .el-drawer__body {
   display: flex;
   overflow: hidden;
@@ -1147,6 +1147,83 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
     grid-column: 1;
     grid-row: 2;
     height: 100%;
+  }
+}
+
+.pdm-bom-release-drawer .has-bom-release-layout:has(> .release-center > .pdm-release-create-form) {
+  align-self: flex-start;
+  min-height: 100%;
+  grid-template:
+    "overview overview" auto
+    "error error" auto
+    "parameters items" auto
+    "history items" minmax(116px, 1fr)
+    / clamp(338px, 27%, 440px) minmax(0, 1fr);
+  row-gap: 0 !important;
+  reading-flow: grid-rows;
+}
+.pdm-bom-release-drawer .el-drawer__body:has(> .has-bom-release-layout > .release-center > .pdm-release-create-form) {
+  overflow: auto;
+}
+.pdm-bom-release-drawer .has-bom-release-layout > .release-center:has(> .pdm-release-create-form),
+.pdm-bom-release-drawer .has-bom-release-layout .pdm-release-create-form {
+  display: contents;
+}
+.pdm-bom-release-drawer .has-bom-release-layout:has(.pdm-release-create-form) > .pdm-bom-release-history {
+  grid-area: history;
+  min-height: 0;
+  margin-top: var(--pdm-container-gap);
+}
+.pdm-bom-release-drawer .has-bom-release-layout > .release-center:has(> .pdm-release-create-form) > .pdm-release-overview-strip {
+  grid-area: overview;
+  margin-bottom: var(--pdm-container-gap);
+}
+.pdm-bom-release-drawer .has-bom-release-layout > .release-center:has(> .pdm-release-create-form) > .pdm-inline-error {
+  grid-area: error;
+}
+.pdm-bom-release-drawer .has-bom-release-layout .pdm-release-create-form > .pdm-release-create-header {
+  grid-area: parameters;
+  min-width: 0;
+  overflow: visible;
+}
+.pdm-bom-release-drawer .has-bom-release-layout .pdm-release-type-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pdm-bom-release-drawer .has-bom-release-layout .pdm-release-create-form > .pdm-release-create-header .release-change-reason-groups {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pdm-bom-release-drawer .has-bom-release-layout .release-change-reason-group {
+  grid-template-columns: minmax(0, 1fr);
+}
+.pdm-bom-release-drawer .has-bom-release-layout .release-change-reason-group > small {
+  grid-column: 1;
+}
+.pdm-bom-release-drawer .has-bom-release-layout .release-change-reason-group label {
+  white-space: normal;
+}
+.pdm-bom-release-drawer .has-bom-release-layout .pdm-release-create-form > .release-detail-picker {
+  grid-area: items;
+  min-height: 400px;
+}
+@media (max-width: 1000px) {
+  .pdm-bom-release-drawer .has-bom-release-layout:has(> .release-center > .pdm-release-create-form) {
+    grid-template:
+      "overview" auto
+      "error" auto
+      "parameters" auto
+      "history" auto
+      "items" 400px
+      / minmax(0, 1fr);
+  }
+  .pdm-bom-release-drawer .has-bom-release-layout .pdm-release-create-form > .release-detail-picker {
+    margin-top: var(--pdm-container-gap);
+    height: auto;
+  }
+}
+@media (max-width: 520px) {
+  .pdm-bom-release-drawer .has-bom-release-layout .pdm-release-type-row,
+  .pdm-bom-release-drawer .has-bom-release-layout .pdm-release-create-form > .pdm-release-create-header .release-change-reason-groups {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

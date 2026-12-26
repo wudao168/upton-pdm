@@ -17,7 +17,7 @@ public sealed partial class ProjectBomU9SyncService
         (true, false) => "PLM 和 U9C 均已停用",
         (true, _) => "PLM 已停用",
         (false, false) => "U9C 已停用",
-        _ => null
+        _ => MaterialMasterReconciliation.UsageBlocker(material)
     };
 
     private sealed record Resolution(List<U9SyncBlocker> Issues, List<U9BomComponentCommand> Components, List<U9BomIdentity> Identities);

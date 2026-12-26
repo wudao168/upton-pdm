@@ -525,6 +525,7 @@ public sealed class StockedMaterialService(IStockedMaterialStore store, StockedM
             throw new PdmRuleException("U9C企业或组织配置已变更，请刷新当前公司后重试。");
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ClientSecretCiphertext))
             throw new PdmRuleException("请先在系统设置中完整配置U9C接口。");
+        if (write && client.WritesPaused) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
         if (write && (!config.WriteEnabled || !config.ItemModifyPath.Equals(U9MaterialContract.ModifyPath, StringComparison.OrdinalIgnoreCase)))
             throw new PdmRuleException("请先在U9C接口设置中启用真实写入，并核对料品修改接口路径。");
         return config;

@@ -1852,12 +1852,23 @@ public sealed class MaterialService(
     }
 
     private async Task<bool> EnsureMaterialAbsentFromU9Async(
-        PdmMaterial material,
-        string actor,
-        UserRole role,
-        CancellationToken cancellationToken)
+        PdmMaterial material, string actor, UserRole role, CancellationToken cancellationToken)
     {
         var configuration = await materials.GetIntegrationConfigurationAsync(cancellationToken);
+        var lookup = await LookupRemovalAsync(material, configuration, false, cancellationToken);
+        if (lookup.Item is null) return false;
+        await RequirePermissionAsync(actor, role, PermissionCodes.MaterialManage, cancellationToken);
+        return await DeleteAndVerifyRemovalAsync(material, lookup, null, cancellationToken);
+    }
+
+    internal bool U9WritesPaused => u9Client.WritesPaused;
+
+    internal sealed record RemovalLookup(U9MaterialIntegrationConfiguration Configuration,
+        U9AuthenticationResult Authentication, U9ItemReference? Item, IReadOnlyList<string> References);
+
+    internal async Task<RemovalLookup> LookupRemovalAsync(PdmMaterial material,
+        U9MaterialIntegrationConfiguration configuration, bool header, CancellationToken cancellationToken)
+    {
         if (!string.Equals(configuration.ItemQueryPath, U9MaterialContract.QueryPath, StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("U9C料品Query路径与已冻结的官方合同不一致，无法安全删除。");
         if (string.IsNullOrWhiteSpace(configuration.ClientSecretCiphertext))
@@ -1878,18 +1889,39 @@ public sealed class MaterialService(
             cancellationToken);
         if (result.ResponseCode != 0)
             throw new PdmRuleException($"U9C删除前查询失败（ResCode={result.ResponseCode}）：{result.ResponseMessage ?? "未返回错误说明"}；已阻止删除。");
-        var existingItem = result.Items.FirstOrDefault(item =>
-            string.Equals(item.U9ItemCode?.Trim(), material.MaterialCode, StringComparison.OrdinalIgnoreCase));
-        if (existingItem is null) return false;
+        var existingItem = result.Items.FirstOrDefault(item => SameCode(item.U9ItemCode, material.MaterialCode));
+        if (!header) return new(configuration, authentication, existingItem, []);
+        if (result.Items.Count > 1 || existingItem is null && result.Items.Count != 0)
+            throw new PdmRuleException("U9C 料号查询结果不唯一或编码不符，请核对组织、料号和料品档案。");
+        if (existingItem is not null && (!material.U9SyncConfirmed || !SameCode(material.U9ItemCode, material.MaterialCode)
+            || !long.TryParse(existingItem.U9ItemId, out var id) || id <= 0 || existingItem.U9ItemId != material.U9ItemId
+            || existingItem.U9CategoryCode is { Length: > 0 } category && !SameCode(category, material.CategoryCode)))
+            throw new PdmRuleException("U9C 料号、内部标识或分类与 PLM 的原始映射不一致，请先对账。");
+        var references = await u9Client.QueryBomHeaderReferencesAsync(configuration.BaseUrl, authentication.Token,
+            configuration.OrganizationCode, material.MaterialCode, existingItem?.U9ItemId, cancellationToken, mappedItemId: material.U9ItemId);
+        return new(configuration, authentication, existingItem, references.References);
+    }
 
-        await RequirePermissionAsync(actor, role, PermissionCodes.MaterialManage, cancellationToken);
+    internal async Task<bool> DeleteAndVerifyRemovalAsync(PdmMaterial material,
+        RemovalLookup lookup, Action<bool>? setUnconfirmed, CancellationToken cancellationToken)
+    {
+        if (lookup.Item is not { } existingItem) return false;
+        if (U9WritesPaused) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
+        var header = setUnconfirmed is not null;
+        var configuration = lookup.Configuration;
+        var authentication = lookup.Authentication;
         if (!configuration.WriteEnabled)
             throw new PdmRuleException($"U9C已存在料品 {material.MaterialCode}，但U9C真实写入尚未启用；未删除U9C和PLM主档。");
         if (!string.Equals(configuration.ItemDeletePath, U9MaterialContract.DeletePath, StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("U9C料品Delete路径与已冻结的官方合同不一致；未删除U9C和PLM主档。");
 
+        if (header && (!SameCode(existingItem.U9ItemCode, material.MaterialCode) ||
+            string.IsNullOrWhiteSpace(existingItem.U9ItemId) || existingItem.U9ItemId != material.U9ItemId))
+            throw new PdmConflictException("U9C 料品身份发生变化，请重新核对。");
         var correlationId = $"pdm-delete-{Guid.NewGuid():N}";
         U9BusinessBatchResult deletion;
+        cancellationToken.ThrowIfCancellationRequested();
+        setUnconfirmed?.Invoke(true);
         try
         {
             deletion = await u9Client.PostBatchAsync(
@@ -1904,6 +1936,11 @@ public sealed class MaterialService(
             throw new PdmRuleException($"U9C删除请求未确认：{exception.Message}；PLM主档保持不变，请先回查U9C后重试。");
         }
 
+        if (header && (deletion.ResponseCode != 0 || deletion.Rows.Any(row => !row.IsSuccess)))
+        {
+            setUnconfirmed!(false);
+            throw new PdmRuleException("U9C 拒绝删除该料品，请核对库存、采购、生产和其他业务引用。已保留 PLM 料品及绑定。");
+        }
         if (deletion.ResponseCode != 0)
             throw new PdmRuleException($"U9C拒绝删除料品 {material.MaterialCode}（ResCode={deletion.ResponseCode}）：{deletion.ResponseMessage ?? "未返回错误说明"}；PLM主档保持不变。");
         var failedRow = deletion.Rows.FirstOrDefault(row => !row.IsSuccess);
@@ -1920,7 +1957,22 @@ public sealed class MaterialService(
             throw new PdmRuleException($"U9C删除后回查失败（ResCode={verification.ResponseCode}）：{verification.ResponseMessage ?? "未返回错误说明"}；PLM主档保持不变，请人工确认U9C结果。");
         if (verification.Items.Any(item => string.Equals(item.U9ItemCode?.Trim(), material.MaterialCode, StringComparison.OrdinalIgnoreCase)))
             throw new PdmRuleException($"U9C返回删除成功，但回查仍存在料品 {material.MaterialCode}；PLM主档保持不变。");
+        if (header)
+        {
+            if (verification.Items.Count != 0)
+                throw new PdmRuleException("U9C 回查返回了其他料号，无法确认删除结果。");
+            await u9Client.QueryBomHeaderReferencesAsync(configuration.BaseUrl, authentication.Token,
+                configuration.OrganizationCode, material.MaterialCode, null, cancellationToken, mappedItemId: material.U9ItemId);
+        }
         return true;
+    }
+
+    private static void RequireUsableBomMaterial(PdmMaterial material)
+    {
+        if (MaterialMasterReconciliation.UsageBlocker(material) is string blocker) throw new PdmRuleException(blocker);
+        if (material.IsArchived) throw new PdmRuleException("已归档料品不能建立新的BOM引用。");
+        if (material.U9IsEffective == false) throw new PdmRuleException("U9C已停用的料品不能建立新的BOM引用。");
+        if (material.ApprovalStatus != MaterialApprovalStatus.Approved) throw new PdmRuleException("BOM只能引用已批准的料品主档。");
     }
 
     public async Task<PdmMaterial> LinkBomMaterialsAsync(Guid projectId, IReadOnlyList<Guid> itemIds, Guid materialId, string actor, UserRole role, CancellationToken cancellationToken)
@@ -1928,7 +1980,7 @@ public sealed class MaterialService(
         await RequirePermissionAsync(actor, role, PermissionCodes.BomEdit, cancellationToken);
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
         var material = await materials.FindMaterialAsync(materialId, cancellationToken) ?? throw new PdmNotFoundException("料品主档不存在。");
-        if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved) throw new PdmRuleException("BOM只能引用未归档且已批准的料品主档。");
+        RequireUsableBomMaterial(material);
         var ids = itemIds.ToHashSet();
         if (ids.Count == 0) throw new PdmRuleException("请选择BOM物料。");
         var items = new List<BomItem>();
@@ -1956,9 +2008,7 @@ public sealed class MaterialService(
         await RequireBomKindEditAsync(command.ProjectId, bomItem.Kind, actor, role, cancellationToken);
         var material = await materials.FindMaterialAsync(command.MaterialId, cancellationToken)
             ?? throw new PdmNotFoundException("料品主档不存在。");
-        if (material.IsArchived) throw new PdmRuleException("已归档料品不能建立新的BOM引用。");
-        if (material.ApprovalStatus != MaterialApprovalStatus.Approved)
-            throw new PdmRuleException("BOM只能引用已批准的料品主档。");
+        RequireUsableBomMaterial(material);
         EnsureStandardMaterialIdentity(bomItem, material);
         await materials.LinkBomItemAsync(command.BomItemId, material.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
         await AuditAsync(actor, "material.link-bom", material.Id, $"BOM引用料品：{command.BomItemId} → {material.MaterialCode}", cancellationToken);
@@ -1981,8 +2031,7 @@ public sealed class MaterialService(
         }
         var material = await materials.FindMaterialByCodeAsync(materialCode.Trim(), cancellationToken)
             ?? throw new PdmNotFoundException("自动匹配的料品主档不存在，请重新核对型号。");
-        if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)
-            throw new PdmRuleException("BOM只能关联已批准且未归档的料品主档。");
+        RequireUsableBomMaterial(material);
         EnsureStandardMaterialIdentity(bomItem, material);
         await materials.LinkBomItemAsync(bomItemId, material.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
         await AuditAsync(actor, "material.link-bom", material.Id, $"型号自动关联：{bomItemId} → {material.MaterialCode}", cancellationToken);
@@ -1999,9 +2048,7 @@ public sealed class MaterialService(
         await RequireBomKindEditAsync(command.ProjectId, bomItem.Kind, actor, role, cancellationToken);
         var material = await materials.FindMaterialAsync(command.MaterialId, cancellationToken)
             ?? throw new PdmNotFoundException("料品主档不存在。");
-        if (material.IsArchived) throw new PdmRuleException("已归档料品不能建立新的BOM引用。");
-        if (material.ApprovalStatus != MaterialApprovalStatus.Approved)
-            throw new PdmRuleException("BOM只能引用已批准的料品主档。");
+        RequireUsableBomMaterial(material);
         EnsureStandardMaterialIdentity(bomItem, material, allowMissingDrawingIdentity: true);
         await materials.LinkBomItemAsync(command.BomItemId, material.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
         await AuditAsync(actor, "material.auto-link-bom", material.Id, $"唯一型号自动关联：{command.BomItemId} → {material.MaterialCode}", cancellationToken);

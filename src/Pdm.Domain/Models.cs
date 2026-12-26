@@ -952,6 +952,11 @@ public sealed record ApprovalTask(
     string? Comment,
     DateTimeOffset? DecidedAt)
 {
+    public const string SubmitterSkipReason = "发起人与审批人相同，自动跳过";
+    // 已流转但无人签字。手填相同意见的人工审批仍有 DecisionBy。
+    public bool IsSubmitterSkipped => Decision == ApprovalDecision.Approved && DecisionBy is null
+        && DecidedAt.HasValue && Comment == SubmitterSkipReason;
+
     public int StepOrder { get; init; }
     public ApprovalGroup? Participants { get; init; }
 

@@ -464,14 +464,16 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         };
     }
 
-    public Task<bool> HasMaterialReferencesAsync(Guid materialId, CancellationToken cancellationToken) =>
-        Task.FromResult(materials.TryGetValue(materialId, out var material)
-            && (material.SourceBomItemId is not null || bomLinks.Values.Any(value => value == materialId) || attachments.Values.Any(value => value.MaterialId == materialId)));
+    public async Task<bool> HasMaterialReferencesAsync(Guid materialId, CancellationToken cancellationToken) =>
+        await CountMaterialReferencesAsync(materialId, cancellationToken) > 0;
 
     public Task<int> CountMaterialReferencesAsync(Guid materialId, CancellationToken cancellationToken)
     {
         var sourceReference = materials.TryGetValue(materialId, out var material) && material.SourceBomItemId is not null ? 1 : 0;
-        return Task.FromResult(sourceReference + bomLinks.Values.Count(value => value == materialId) + attachments.Values.Count(value => value.MaterialId == materialId));
+        var headerReferences = (projectRepository as InMemoryPdmRepository)?.HeaderReferences(materialId) ?? 0;
+        return Task.FromResult(sourceReference + bomLinks.Values.Count(value => value == materialId)
+            + attachments.Values.Count(value => value.MaterialId == materialId)
+            + applications.Values.Count(value => value.MaterialId == materialId) + headerReferences);
     }
 
     public Task<string> ReserveNextMaterialCodeAsync(MaterialCategory category, long minimumCurrentSequence, CancellationToken cancellationToken)
@@ -587,7 +589,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
             {
                 materials[material.Id] = material with
                 {
-                    U9ReconciliationMessage = "U9C对账未找到同号料品；PLM资料及启停状态已保留。",
+                    U9ReconciliationMessage = MaterialMasterReconciliation.MissingItem,
                     U9ReconciledAt = archivedAt,
                     U9IsEffective = null
                 };
@@ -866,6 +868,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
 
     public Task<PdmMaterial> DeleteLocalMaterialAsync(Guid materialId, long expectedRowVersion, bool u9AbsenceConfirmed, CancellationToken cancellationToken)
     {
+        lock ((projectRepository as InMemoryPdmRepository)?.HeaderRemovalGate ?? gate)
         lock (gate)
         {
             if (!u9AbsenceConfirmed) throw new PdmRuleException("尚未实时确认U9C不存在，不能删除料品。");
@@ -873,7 +876,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
             if (existing.RowVersion != expectedRowVersion) throw new PdmConflictException("物料主档已被其他用户修改，请刷新后重试。");
             if (existing.SourceSystem != MaterialDataSource.Pdm || existing.MasterOwner != MaterialMasterOwner.Pdm)
                 throw new PdmRuleException("只有PLM来源且PLM主控的料品可以删除。");
-            if (existing.SourceBomItemId is not null || bomLinks.Values.Any(value => value == materialId))
+            if (CountMaterialReferencesAsync(materialId, cancellationToken).Result > 0)
                 throw new PdmRuleException("料品已被BOM引用或来源于BOM，不能删除；可改为停用。");
             if (tasks.Values.Any(task => task.MaterialId == materialId && task.Status == MaterialSyncStatus.Pending))
                 throw new PdmRuleException("U9C同步请求正在执行，结果确认前不能删除。");

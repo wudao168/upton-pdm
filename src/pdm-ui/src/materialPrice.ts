@@ -4,13 +4,17 @@ const referencePriceFormat = new Intl.NumberFormat('zh-CN', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 })
+const purchaseCostFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
 
 export function formatMaterialReferencePrice(value: number | null | undefined): string {
   return value == null ? '—' : referencePriceFormat.format(value)
 }
 
 export function formatPurchaseCost(value?: PurchaseCostDetail | null): string {
-  return value?.amount != null ? [formatMaterialReferencePrice(value.amount), value.currency].filter(Boolean).join(' ') : '—'
+  if (value?.amount == null) return '—'
+  const amount = purchaseCostFormat.format(value.amount)
+  const currency = value.currency?.trim()
+  return currency && currency.toUpperCase() !== 'CNY' ? `${amount} ${currency}` : amount
 }
 
 export function purchaseCostHint(value?: PurchaseCostDetail | null): string {

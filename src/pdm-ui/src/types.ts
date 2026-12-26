@@ -1237,7 +1237,7 @@ export interface ApprovalStep {
   id: string
   stage: string
   assignee: string
-  status: 'approved' | 'rejected' | 'current' | 'waiting' | 'skipped' | 'done'
+  status: 'approved' | 'rejected' | 'current' | 'waiting' | 'skipped' | 'auto-skipped' | 'done'
   detail: string
   decision?: string | number
   decisionBy?: string
@@ -1836,6 +1836,19 @@ export interface BomHeaderMaterialDirectoryItem {
   automaticStatus: string
   automaticMessage: string
   isArchived: boolean
+  canInspectRemoval: boolean
+}
+
+export type BomHeaderRemovalTarget = Pick<BomHeaderMaterialDirectoryItem, 'projectId' | 'kind' | 'materialId'>
+
+export interface BomHeaderRemovalPreview {
+  materialCode: string
+  stamp: string | null
+  canRemove: boolean
+  action: 'DeleteBoth' | 'DeleteLocal' | 'UnlinkOnly' | 'Blocked'
+  plmChecks: string[]
+  u9Checks: string[]
+  blockers: string[]
 }
 
 export type MaterialDuplicateField = 'Name' | 'Specification' | 'Brand'

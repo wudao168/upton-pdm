@@ -29,7 +29,7 @@ internal static class AssignedApprovalEndpoints
             ApprovalTasks = package.ApprovalTasks.Select(step => new
             {
                 step.Id, step.Stage, step.Assignee, step.StepName, step.StepOrder, step.Decision, step.DecidedAt,
-                step.DecisionBy, step.Comment, step.IsEmergencySubstitute,
+                step.DecisionBy, step.Comment, step.IsEmergencySubstitute, step.IsSubmitterSkipped,
                 Participants = step.Id == current.Id ? step.Participants : null
             })
         };

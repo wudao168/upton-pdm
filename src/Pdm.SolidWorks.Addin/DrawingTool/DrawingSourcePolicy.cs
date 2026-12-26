@@ -8,7 +8,7 @@ using SolidWorks.Interop.swconst;
 
 namespace Upton.Pdm.SolidWorks.Drawing;
 
-// 357～377 统一排除，所有入口按模型和配置判定。保留作为装配体、明细表和已有图纸的引用。
+// 357～377 按模型和配置读取原始分类。方案只改变出图资格，筛选和已有图纸核对始终使用原分类。
 internal static class DrawingSourcePolicy
 {
     internal static DrawingPartClassification Parse(string value)
@@ -31,6 +31,9 @@ internal static class DrawingSourcePolicy
             default:return DrawingPartClassification.Other;
         }
     }
+
+    internal static string GenerationExclusion(DrawingPartClassification category, bool ignoreClassification) =>
+        ignoreClassification ? null : Reason(category);
 
     internal static string Reason(DrawingPartClassification category)=>category switch
     {

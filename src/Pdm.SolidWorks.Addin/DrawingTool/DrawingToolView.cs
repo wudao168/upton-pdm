@@ -81,6 +81,7 @@ internal sealed class DrawingToolView : UserControl
     private readonly ComboBox dimensionMode = Select("标注方式");
     private readonly TextBox draftingStandard = TextField("制图标准文件");
     private readonly CheckBox autoCheck = Check("生成后自检");
+    private readonly CheckBox ignoreClassification = Check("不限制出图分类");
     private const int ProgressHeight = 20;
     private const int ProgressGap = 2;
     private readonly PdmQuantityProgressBar progress = new PdmQuantityProgressBar(compact: true) { Dock = DockStyle.Fill };
@@ -143,6 +144,8 @@ internal sealed class DrawingToolView : UserControl
         };
         enabledTool.CheckedChanged += (_, _) => SetEnabled();
         annotate.CheckedChanged += (_, _) => UpdateDimensionMode();
+        ignoreClassification.CheckedChanged += (_, _) => RefreshDrawingScope();
+        hints.SetToolTip(ignoreClassification, "允许标准件、Toolbox 零件及复制件、外购件、二次加工件、改制件和分类无法读取的模型出图。保留分类筛选、权限及原图保护。");
         preset.SelectionChangeCommitted += (_, _) => ApplyPreset();
         selectFiles.Click += async (_, _) => await runner.RunOnTaskPaneAsync(ShowFileSelectionAsync);
         fileType.Items.AddRange(new object[] { "全部类型", "ASM 装配体", "PRT 零件", "DRW 工程图" });
@@ -376,6 +379,9 @@ internal sealed class DrawingToolView : UserControl
             }
             else if (confirmed && !shuttingDown)
             {
+                // 仅清除当前方案不允许出图的选择，类型、分类或关键词筛掉的合格项保留。
+                foreach (var file in Flatten(files).Where(file => file.Selected && !InScope(file)))
+                    file.Selected = false;
                 generationSelectionConfirmed=SelectedInputs().Length>0;
                 PreviewSelection();
             }
@@ -437,7 +443,7 @@ internal sealed class DrawingToolView : UserControl
 
     private TableLayoutPanel BuildSettings()
     {
-        var form = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 10, Margin = Padding.Empty };
+        var form = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 11, Margin = Padding.Empty };
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 77));
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         form.ColumnStyles.Add(ActionColumn());
@@ -461,7 +467,8 @@ internal sealed class DrawingToolView : UserControl
         SetTextHintOnHandleCreated(backupTemplate, "备用企业模板（可选）");
         AddRow(7, "备用模板", backupTemplate, Browse(DrawingSetupFile.BackupTemplate));
         AddRow(8, "制图标准", draftingStandard);
-        AddRow(9, "生成选项", WrapButtons(autoLayout, iso));
+        AddRow(9, "出图范围", ignoreClassification);
+        AddRow(10, "生成选项", WrapButtons(autoLayout, iso));
         return form;
 
         void AddRow(int index, string caption, Control control, Control action = null)
@@ -622,6 +629,7 @@ internal sealed class DrawingToolView : UserControl
         annotate.Checked = plan.AnnotationsEnabled;
         dimensionMode.SelectedIndex = plan.ImportOnly ? 1 : 0;
         autoCheck.Checked = plan.CheckAfter;
+        ignoreClassification.Checked = plan.IgnoreDrawingClassification;
     }
 
     private DrawingToolOptions ReadOptions() => new DrawingToolOptions
@@ -630,6 +638,7 @@ internal sealed class DrawingToolView : UserControl
         BackupTemplate = backupTemplate.Text.Trim(),
         Projection = projection.SelectedIndex <= 0 ? "模板" : projection.Text,
         Scale = scale.Text, AutoLayout = autoLayout.Checked,
+        IgnoreDrawingClassification = ignoreClassification.Checked,
         SkipSameName = sameName.SelectedIndex == 1, Isometric = iso.Checked,
         ImportDimensions = annotate.Checked, AutoDimension = annotate.Checked && dimensionMode.SelectedIndex == 0,
         CheckAfter = autoCheck.Checked, RestoreImportOnly = !annotate.Checked && dimensionMode.SelectedIndex == 1
@@ -683,7 +692,7 @@ internal sealed class DrawingToolView : UserControl
         {
             if (IsDisposed || shuttingDown) return;
             await Task.Yield();
-            var model = await runner.ReadCurrentDesignAsync(message =>
+            var model = await runner.ReadCurrentDesignAsync(ignoreClassification.Checked, message =>
             {
                 if (!IsDisposed && !shuttingDown) selectionStatus.Text = message + "结束后自动读取，可取消。";
             }, read.Token);
@@ -726,7 +735,19 @@ internal sealed class DrawingToolView : UserControl
 
     // 预览和实际出图共用文件身份。不同目录的同名文件可分别显示，同一文件多配置仍须先消除冲突。
     // 类型和关键词只影响显示，勾选的零件、装配体都可以作为出图源。
-    private static bool InScope(FileChoice item) => item.AssemblyEligible || item.Eligible;
+    private string Exclusion(FileChoice item) =>
+        DrawingSourcePolicy.GenerationExclusion(item.Model.Classification,ignoreClassification.Checked);
+
+    private bool InScope(FileChoice item) =>
+        string.IsNullOrWhiteSpace(item.Model.Warning) && DrawingToolProtocol.IsSource(item.Model.Path) && Exclusion(item)==null;
+
+    private void RefreshDrawingScope()
+    {
+        // 切换开关和切换方案共用。重新计算可选范围，不重新打开模型，不把历史结果改成待生成。
+        if (selectionDialog != null) RenderFiles();
+        else UpdateSelection();
+        if (generationSelectionConfirmed) PreviewSelection();
+    }
 
     private DrawingToolInput[] SelectedInputs() =>
         Flatten(files).Where(file=>file.Selected && InScope(file)).OrderBy(file=>file.Order)
@@ -748,6 +769,7 @@ internal sealed class DrawingToolView : UserControl
         if (stopSource != null || readingCurrent || openingResult || selectionDialog != null || !allowRun) return;
         var inputs = generationSelectionConfirmed ? SelectedInputs() : Array.Empty<DrawingToolInput>();
         var startNewBatch = inputs.Length>0;
+        if (generationSelectionConfirmed && !startNewBatch) return;
         if (!startNewBatch && canContinueDrawingBatch==false) return;
         if(inputs.Length>0 && inputs.All(i=>i.NeedsChoice))
         {
@@ -1023,10 +1045,11 @@ internal sealed class DrawingToolView : UserControl
         var matchesSearch = text.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0;
         if (children.Length == 0 && !matchesSearch) return null;
         var drawing = DrawingToolProtocol.IsDrawing(item.Model.Path);
-        var exclusion=drawing ? null : item.Exclusion;
+        var exclusion=drawing ? null : Exclusion(item);
         if(exclusion!=null) text+="  ["+exclusion+"]";
         var hint = drawing ? "双击打开工程图。" : exclusion ?? item.Model.Warning ??
-            SelectionCategories.FirstOrDefault(row => row.Category == item.Model.Classification).Label;
+            (item.Model.Classification == DrawingPartClassification.Unreadable ? "分类未能读取，当前方案允许出图。" :
+                SelectionCategories.FirstOrDefault(row => row.Category == item.Model.Classification).Label);
         var node = new TreeNode(text) { Tag = item, Checked = InScope(item) && item.Selected,
             ToolTipText = item.Model.Path + (string.IsNullOrWhiteSpace(hint) ? "" : Environment.NewLine + hint) };
         if(exclusion!=null) node.ForeColor=SystemColors.GrayText;
@@ -1061,7 +1084,7 @@ internal sealed class DrawingToolView : UserControl
         else if (node.Checked)
         {
             var item = (FileChoice)node.Tag;
-            selectionStatus.Text = item.Exclusion ?? item.Model.Warning ?? "请选择零件或装配体作为出图源。";
+            selectionStatus.Text = Exclusion(item) ?? item.Model.Warning ?? "请选择零件或装配体作为出图源。";
             node.Checked = false;
             return;
         }
@@ -1103,8 +1126,11 @@ internal sealed class DrawingToolView : UserControl
         var newBatch = generationSelectionConfirmed && picked>0;
         var offersActivePart = canContinueDrawingBatch == null && CanConfirmActivePart;
         generate.Text=newBatch || offersActivePart || canContinueDrawingBatch==false ? "生成图纸" : "继续出图";
-        generate.Enabled = idle && selectionDialog==null && (newBatch || canContinueDrawingBatch!=false);
-        hints.SetToolTip(generate, generate.Enabled || canContinueDrawingBatch!=false ? "" :
+        // 已确认的范围被新方案全部排除时，不得转去续做历史批次或生成其他活动零件。
+        var scopeEmpty = generationSelectionConfirmed && !newBatch;
+        generate.Enabled = idle && selectionDialog==null && !scopeEmpty && (newBatch || canContinueDrawingBatch!=false);
+        hints.SetToolTip(generate, scopeEmpty ? "已选图档不符合当前出图范围，请调整方案或重新选择图档。" :
+            generate.Enabled || canContinueDrawingBatch!=false ? "" :
             "本批没有可继续的任务。重新出图请先在「选择图档」中确认范围。");
         var hasVisibleChoices = visibleSelectableNodes.Count > 0;
         selectVisible.Text = hasVisibleChoices && visibleSelectableNodes.All(node => node.Checked) ? "取消勾选" : "全部勾选";
@@ -1129,7 +1155,7 @@ internal sealed class DrawingToolView : UserControl
         enabledTool.Enabled = idle;
         foreach (var control in new Control[] { selectFiles, save, fileTree, filter, fileType, classification,
             confirmFiles, preset, template, backupTemplate,
-            projection, scale, sameName, iso, autoLayout, annotate, draftingStandard, autoCheck }) control.Enabled = idle && allowRun;
+            projection, scale, sameName, iso, autoLayout, annotate, draftingStandard, autoCheck, ignoreClassification }) control.Enabled = idle && allowRun;
         UpdateDimensionMode();
         foreach (var button in browseButtons) button.Enabled = idle && allowRun;
         var running = stopSource != null && selectionDialog == null;
@@ -1360,9 +1386,6 @@ internal sealed class DrawingToolView : UserControl
                 selected=value;
             }
         }
-        internal string Exclusion => DrawingSourcePolicy.Reason(Model.Classification);
-        internal bool AssemblyEligible => Exclusion==null && string.IsNullOrWhiteSpace(Model.Warning) && DrawingToolProtocol.IsAssembly(Model.Path);
-        internal bool Eligible => Exclusion==null && string.IsNullOrWhiteSpace(Model.Warning) && DrawingToolProtocol.IsPart(Model.Path);
         internal List<FileChoice> Children { get; }
         internal FileChoice(DrawingToolModel model)
         {

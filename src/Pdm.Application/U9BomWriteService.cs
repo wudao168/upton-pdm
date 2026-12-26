@@ -230,6 +230,7 @@ public sealed class U9BomWriteService(
     private async Task<WriteContext> LoadContextAsync(CancellationToken cancellationToken)
     {
         var configuration = await materials.GetIntegrationConfigurationAsync(cancellationToken);
+        if (writeClient.WritesPaused) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
         if (!configuration.WriteEnabled)
             throw new PdmRuleException("U9C真实写入尚未启用，不能执行BOM创建或追加修改。");
         if (string.IsNullOrWhiteSpace(configuration.ClientSecretCiphertext))

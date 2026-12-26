@@ -2796,6 +2796,8 @@ public static class PdmEndpointExtensions
 
     private static async Task<IResult> HealthAsync(HttpContext context, IOptions<PdmDatabaseOptions> options, ILoggerFactory loggerFactory, CancellationToken cancellationToken)
     {
+        if (context.RequestServices.GetRequiredService<U9RuntimePolicy>().ReadOnly)
+            context.Response.Headers["X-UPLM-U9-Mode"] = "read-only";
         var provider = options.Value.Provider;
         var apiPort = context.Connection.LocalPort;
         if (!string.Equals(provider, "MySql", StringComparison.OrdinalIgnoreCase))
@@ -2940,7 +2942,7 @@ public static class PdmEndpointExtensions
             .OrderBy(item => item.StepOrder)
             .Select(task => new BomWorkbookApprovalEntry(
                 BomExportApprovalLabel(task),
-                DisplayUserNames([task.DecisionBy ?? task.Assignee], directory)))
+                task.IsSubmitterSkipped ? "自动跳过" : DisplayUserNames([task.DecisionBy ?? task.Assignee], directory)))
             .ToArray();
     }
 

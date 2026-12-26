@@ -33,7 +33,8 @@ public sealed class ApprovalU9AutomationService(
     ProjectBomU9SyncService bomSync,
     TimeProvider timeProvider,
     IReleaseDeliveryObserver? releaseDeliveryObserver = null,
-    IBomU9AutomationRetryStore? retryStore = null)
+    IBomU9AutomationRetryStore? retryStore = null,
+    U9RuntimePolicy? u9Policy = null)
 {
     private readonly IBomU9AutomationRetryStore retries = retryStore ?? BomU9AutomationRetryQueue.Fallback;
     private static readonly ProjectBomHeaderKind[] SyncOrder =
@@ -54,6 +55,8 @@ public sealed class ApprovalU9AutomationService(
         if (application.Status != MaterialCodeApplicationStatus.Approved || material is null)
             return new(ApprovalU9AutomationStage.NotRequested, "本次处理未批准料号，不执行U9C自动串联。", null, []);
 
+        if (u9Policy?.ReadOnly == true)
+            return new(ApprovalU9AutomationStage.NotRequested, U9RuntimePolicy.PausedMessage, null, []);
         MaterialSyncExecutionResult? itemSync = null;
         try
         {
@@ -107,6 +110,8 @@ public sealed class ApprovalU9AutomationService(
         ProjectBomHeaderKind? retryKind = null,
         int attempt = 0)
     {
+        if (u9Policy?.ReadOnly == true)
+            return new(ApprovalU9AutomationStage.NotRequested, U9RuntimePolicy.PausedMessage, null, []);
         var targets = new List<(Project Project, bool MasterOnly)>();
         var current = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("同步任务对应的项目不存在。");

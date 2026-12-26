@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import ReleaseApprovalProgress from '../src/components/ReleaseApprovalProgress.vue'
+import { mapApiReleasePackage } from '../src/api'
 import { userDisplayNameKey } from '../src/userDisplay'
 import { releaseDecisionMessage, releaseTaskStage } from '../src/releaseApprovalFeedback'
 import type { ApprovalStep, MyApprovalTask } from '../src/types'
@@ -18,6 +19,52 @@ function render(steps=flow(), username='B', state='工艺审核') {
   }}})
 }
 describe('发布审批进度', () => {
+  it.each(['Approved', 0])('同人自动跳过保留节点、原因和时间，不算本人手签，流转到下一人（%s）', async decision => {
+    const reason = '发起人与审批人相同，自动跳过'
+    const { steps, state } = mapApiReleasePackage({
+      id:'r1', number:'RP-1', state:'Approval', scope:'StandardSupplement',
+      approvalTasks:[
+        {id:'check',stage:1,stepName:'工程师自检',stepOrder:1,assignee:'a',decision,decisionBy:'a',comment:'提交人自检'},
+        {id:'lead',stage:2,stepName:'主设计审核',stepOrder:2,assignee:'a',decision,decisionBy:null,
+          isSubmitterSkipped:true,comment:reason,decidedAt:'2026-12-26T09:45:00'},
+        {id:'final',stage:3,stepName:'机械主管批准',stepOrder:3,assignee:'c',decision:null},
+      ],
+    })
+    expect(steps[1]).toMatchObject({ status:'auto-skipped', decisionBy:undefined, comment:undefined })
+    const panel = render(steps,'a',state)
+    const skipped = panel.get('.step-auto-skipped')
+    expect(skipped.text()).toContain('主设计审核')
+    expect(skipped.text()).toContain(reason)
+    expect(skipped.text()).toContain('09:45')
+    expect(skipped.text()).not.toMatch(/未到达|已同意|已通过/)
+    expect(panel.get('[aria-current="step"]').text()).toContain('机械主管批准陈亮')
+    expect(panel.get('.flow-count').text()).toBe('已完成 2/3')
+    expect(panel.text()).toContain('含自动跳过 1 个节点')
+    expect(panel.text()).not.toContain('您已完成主设计审核')
+    await panel.setProps({compact:true})
+    expect(panel.get('.step-auto-skipped').attributes('title')).toContain(reason)
+    expect(panel.text()).not.toContain('本人已通过')
+    await panel.setProps({username:'c',compact:false})
+    expect(panel.text()).toContain('待您审核 · 机械主管批准')
+  })
+  it('退回后区分同人自动跳过、本轮未到达和历史同人手签', () => {
+    const { steps, state } = mapApiReleasePackage({
+      id:'r2', number:'RP-2', state:'Rejected', scope:'StandardFormal',
+      approvalTasks:[
+        {id:'check',stage:1,stepName:'工程师自检',stepOrder:1,assignee:'a',decision:0,decisionBy:'a'},
+        {id:'legacy',stage:2,stepName:'主设审核',stepOrder:2,assignee:'a',decision:0,decisionBy:'a'},
+        {id:'skip',stage:3,stepName:'部门审核',stepOrder:3,assignee:'a',decision:0,isSubmitterSkipped:true},
+        {id:'reject',stage:4,stepName:'主管审核',stepOrder:4,assignee:'b',decision:1,decisionBy:'b'},
+        {id:'wait',stage:5,stepName:'最终批准',stepOrder:5,assignee:'c',decision:null},
+      ],
+    })
+    expect(steps.map(s => s.status)).toEqual(['approved','approved','auto-skipped','rejected','skipped','skipped'])
+    const panel = render(steps,'a',state)
+    expect(panel.get('.step-auto-skipped').text()).toContain('发起人与审批人相同，自动跳过')
+    expect(panel.get('.step-skipped').text()).toContain('未到达')
+    expect(panel.get('.flow-own').text()).toContain('您已完成主设审核')
+    expect(panel.find('[aria-current=step]').exists()).toBe(false)
+  })
   it('同一发布包交接后显示已审核、当前审批人，生产下发不计入审批总数', async () => {
     const panel = render()
     expect(panel.get('.flow-count').text()).toBe('已完成 2/3')

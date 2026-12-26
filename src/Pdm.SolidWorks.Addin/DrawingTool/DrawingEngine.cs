@@ -93,7 +93,7 @@ internal sealed partial class DrawingEngine
         if (finding != null) findings.Add(finding);
     }
 
-    internal static DrawingToolModel InspectModel(IModelDoc2 model)
+    internal static DrawingToolModel InspectModel(IModelDoc2 model, bool ignoreClassification)
     {
         var path = model?.GetPathName();
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path))
@@ -109,7 +109,7 @@ internal sealed partial class DrawingEngine
             throw new DrawingToolException("请切换到 SOLIDWORKS 零件、装配体或工程图。");
         var active = model.ConfigurationManager.ActiveConfiguration;
         var result = new DrawingToolModel { Path = path, Configuration = active?.Name };
-        (result.Configuration,result.Classification)=DrawingChoice(model,active?.Name);
+        (result.Configuration,result.Classification)=DrawingChoice(model,active?.Name,ignoreClassification);
         result.ClassificationRead = result.Classification != DrawingPartClassification.Unreadable;
         if (DrawingToolProtocol.IsAssembly(path))
         {
@@ -189,10 +189,11 @@ internal sealed partial class DrawingEngine
         }
     }
 
-    private static (string Configuration,DrawingPartClassification Classification) DrawingChoice(IModelDoc2 model,string cfg)
+    private static (string Configuration,DrawingPartClassification Classification) DrawingChoice(
+        IModelDoc2 model,string cfg,bool ignoreClassification)
     {
         var kind=DrawingSourcePolicy.Read(model,cfg);
-        if(DrawingSourcePolicy.Reason(kind)!=null || model is not IPartDoc) return (cfg,kind);
+        if(DrawingSourcePolicy.GenerationExclusion(kind,ignoreClassification)!=null || model is not IPartDoc) return (cfg,kind);
         var preferred=DrawingSpring.Preferred(model,cfg);
         return (preferred,preferred==cfg?kind:DrawingSourcePolicy.Read(model,preferred));
     }
@@ -376,13 +377,16 @@ internal sealed partial class DrawingEngine
         var config = input.Configuration;
         if (string.IsNullOrWhiteSpace(config) || model.GetConfigurationByName(config) == null)
             throw new DrawingToolException("找不到指定模型配置，请重新打开「选择图档」并选择配置。");
-        // EX01 旧批次、手动添加、轻化引用及读取设计树后改变的分类须在建图前重新判定。
-        var category=DrawingSourcePolicy.Read(model,config);
-        if(DrawingSourcePolicy.Reason(category) is string reason)
+        // EX01 默认在建图前重查本配置，包括轻化引用、续做及回退重试。放开分类时无需再读分类属性。
+        if(!options.IgnoreDrawingClassification)
         {
-            PluginDiagnosticLog.Record("工程图范围",Path.GetFileName(source)+" ["+config+"] · "+reason);
-            return new DrawingToolEvent { Kind="item",Status="skipped",Message=reason+"，已跳过本件。",
-                SkipReason=category==DrawingPartClassification.Unreadable?"unreadable":"excluded" };
+            var category=DrawingSourcePolicy.Read(model,config);
+            if(DrawingSourcePolicy.Reason(category) is string reason)
+            {
+                PluginDiagnosticLog.Record("工程图范围",Path.GetFileName(source)+" ["+config+"] · "+reason);
+                return new DrawingToolEvent { Kind="item",Status="skipped",Message=reason+"，已跳过本件。",
+                    SkipReason=category==DrawingPartClassification.Unreadable?"unreadable":"excluded" };
+            }
         }
         // SM05/22 禁止把展开派生配置作为成型主视，也不在用户会话中改换配置。
         if(model.GetConfigurationByName(config) is IConfiguration draftConfiguration &&

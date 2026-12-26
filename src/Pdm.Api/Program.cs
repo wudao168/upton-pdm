@@ -24,6 +24,8 @@ builder.Logging.AddConsole();
 if (OperatingSystem.IsWindows()) builder.Logging.AddEventLog();
 var timeProvider = TimeProvider.System;
 builder.Services.AddSingleton(timeProvider);
+var u9Policy = new U9RuntimePolicy(PlmConfiguration.GetSection(builder.Configuration, "U9").GetValue<bool>("ReadOnly"));
+builder.Services.AddSingleton(u9Policy);
 
 var databaseOptions = new PdmDatabaseOptions();
 PlmConfiguration.GetSection(builder.Configuration, "Database").Bind(databaseOptions);
@@ -386,10 +388,14 @@ builder.Services.AddHostedService<CrmCustomerSyncHostedService>();
 builder.Services.AddHostedService<MaterialU9SyncHostedService>();
 builder.Services.AddHostedService<U9InventorySyncHostedService>();
 builder.Services.AddHostedService<U9ProcurementSyncHostedService>();
-builder.Services.AddHostedService<MaterialU9SyncBatchHostedService>();
-builder.Services.AddHostedService<MaterialU9PendingSyncSeederHostedService>();
-builder.Services.AddHostedService<BomHeaderAutomaticHostedService>();
-builder.Services.AddHostedService<BomU9AutomationRetryHostedService>();
+// 暂停时不补种、不领取、不改写原队列。库存、采购等只读查询不受影响。
+if (!u9Policy.ReadOnly)
+{
+    builder.Services.AddHostedService<MaterialU9SyncBatchHostedService>();
+    builder.Services.AddHostedService<MaterialU9PendingSyncSeederHostedService>();
+    builder.Services.AddHostedService<BomHeaderAutomaticHostedService>();
+    builder.Services.AddHostedService<BomU9AutomationRetryHostedService>();
+}
 // 按全量保留历史文件的约定，不再自动清除项目文件回收站的版本记录及实体。
 builder.Services.AddHostedService<ControlledDocumentRecycleCleanupService>();
 builder.Services.AddHostedService<ReleasePreviewRetryHostedService>();

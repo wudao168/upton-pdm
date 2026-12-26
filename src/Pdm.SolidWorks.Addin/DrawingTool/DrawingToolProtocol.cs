@@ -101,6 +101,8 @@ internal sealed class DrawingToolOptions
     public string Scale { get; set; } = "自动适配";
     public string? DraftingStandard { get; set; }
     public bool AutoLayout { get; set; } = true;
+    // 兼容未包含该项的既有方案。仅控制新图出图资格，不修改模型分类。
+    public bool IgnoreDrawingClassification { get; set; }
     public bool AutoDimension { get; set; } = true;
     public bool Isometric { get; set; } = true;
     public bool ImportDimensions { get; set; }

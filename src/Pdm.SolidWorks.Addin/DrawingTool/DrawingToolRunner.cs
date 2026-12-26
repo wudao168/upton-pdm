@@ -37,10 +37,10 @@ internal sealed partial class DrawingToolRunner
         this.owner = owner;
     }
 
-    private DrawingToolModel ReadCurrentDesign() => RunOnHost(() =>
-        new DrawingToolEvent { Model = DrawingEngine.InspectModel(application.ActiveDoc as IModelDoc2) }).Model;
+    private DrawingToolModel ReadCurrentDesign(bool ignoreClassification) => RunOnHost(() =>
+        new DrawingToolEvent { Model = DrawingEngine.InspectModel(application.ActiveDoc as IModelDoc2,ignoreClassification) }).Model;
 
-    internal async Task<DrawingToolModel> ReadCurrentDesignAsync(Action<string> reportWaiting, CancellationToken stop)
+    internal async Task<DrawingToolModel> ReadCurrentDesignAsync(bool ignoreClassification, Action<string> reportWaiting, CancellationToken stop)
     {
         DrawingToolModel model = null;
         await RunOnTaskPaneAsync(async () =>
@@ -50,7 +50,7 @@ internal sealed partial class DrawingToolRunner
             while (true)
             {
                 stop.ThrowIfCancellationRequested();
-                try { model = ReadCurrentDesign(); return; }
+                try { model = ReadCurrentDesign(ignoreClassification); return; }
                 catch (DrawingHostBusyException error) when (error.WaitForIdle)
                 {
                     if (busyReason != error.Message) reportWaiting(busyReason = error.Message);
@@ -147,9 +147,9 @@ internal sealed partial class DrawingToolRunner
                     var part = RunOnHost(() =>
                     {
                         RequireGenerationContext();
-                        return new DrawingToolEvent { Model = DrawingEngine.InspectModel(application.IActiveDoc2) };
+                        return new DrawingToolEvent { Model = DrawingEngine.InspectModel(application.IActiveDoc2,options.IgnoreDrawingClassification) };
                     }).Model;
-                    var reason = part.Warning ?? DrawingSourcePolicy.Reason(part.Classification);
+                    var reason = part.Warning ?? DrawingSourcePolicy.GenerationExclusion(part.Classification,options.IgnoreDrawingClassification);
                     if (reason != null) throw new DrawingToolException(reason + "。");
                     var input = new DrawingToolInput { Path = outputDocument, Configuration = part.Configuration };
                     if (input.NeedsChoice) throw new DrawingToolException("无法确认当前零件的活动配置，请检查配置后重试。");
@@ -224,7 +224,8 @@ internal sealed partial class DrawingToolRunner
             // 进度窗属于独立的 UI 线程。整批持有图面保护，避免逐件切换及 Task.Yield 时重新开放图面。
             using var guard = request.Operation == "generate" ? new DrawingBatchInput(owner) : null;
             if (guard != null)
-                PluginDiagnosticLog.Record("C36 当前实例出图", "宿主 " + application.GetProcessID() + " · " + request.Files.Length + " 件");
+                PluginDiagnosticLog.Record("C36 当前实例出图", "宿主 " + application.GetProcessID() + " · " + request.Files.Length + " 件 · " +
+                    (options.IgnoreDrawingClassification ? "不限制出图分类" : "按默认分类限制出图"));
             await ProcessFilesAsync(request, options, outputDirectory, progress, window, batch, guard, outputDocument, journal, stop);
         }
         finally

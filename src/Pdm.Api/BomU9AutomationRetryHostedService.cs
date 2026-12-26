@@ -64,7 +64,7 @@ public sealed class BomU9AutomationRetryHostedService(
             {
                 // Startup fills missing jobs without overwriting a failure or the next retry.
                 var now = timeProvider.GetUtcNow();
-                await retries.ScheduleAsync(binding.ProjectId, binding.Kind, "启动自检：重新评估U9C BOM自动创建",
+                await retries.ScheduleAsync(binding.ProjectId, binding.Kind, BomU9AutomationRetry.StartupCheck,
                     now, cancellationToken, seedDueAt: now.AddMinutes(1).AddSeconds(scheduled * 5));
                 scheduled++;
             }

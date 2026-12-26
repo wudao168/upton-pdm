@@ -35,7 +35,7 @@ it('核对后仅关联选中的可用结果，冲突项不能勾选', async () =
   await wrapper.get('thead input').setValue(true)
   expect(wrapper.text()).toContain('已选 1 个项目')
   const confirm = () => wrapper.findAll('button').find(b=>b.text()==='确认关联')!.trigger('click')
-  vi.spyOn(ElMessageBox,'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm')
+  vi.spyOn(ElMessageBox,'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
   await confirm()
   await flushPromises()
   expect(api.historyBomBatch).toHaveBeenCalledTimes(2)

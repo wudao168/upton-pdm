@@ -613,6 +613,7 @@ interface ApiBomItem {
 
 interface ApiApprovalTask {
   participants?: ApprovalStep['participants']
+  isSubmitterSkipped?: boolean
   id: string
   stage: number | string
   assignee: string
@@ -970,6 +971,15 @@ export function historyBomBatch(companyId: string, action: 'preview' | 'confirm'
 
 export function listBomHeaderMaterialDirectory(token: string): Promise<import('./types').BomHeaderMaterialDirectoryItem[]> {
   return requestJson('/api/materials/bom-headers', {}, token)
+}
+
+export function previewBomHeaderRemoval(target: import('./types').BomHeaderRemovalTarget, token: string, signal?: AbortSignal) {
+  return requestJson<import('./types').BomHeaderRemovalPreview>('/api/materials/bom-headers/removal-preview',
+    { method: 'POST', body: JSON.stringify(target), signal }, token)
+}
+
+export function removeBomHeader(target: import('./types').BomHeaderRemovalTarget & { stamp: string; materialCode: string }, token: string) {
+  return requestJson<{ message: string }>('/api/materials/bom-headers/remove', { method: 'POST', body: JSON.stringify(target) }, token)
 }
 
 export function listMaterialPage(token: string, input: { query?: string; categoryCode?: string; brand?: string; includeArchived?: boolean; page?: number; pageSize?: number; createdAtOrder?: 'asc' | 'desc'; sortBy?: 'materialCode' | 'name' | 'specification' | 'brand' | 'createdBy' | 'createdAt'; sortOrder?: 'asc' | 'desc'; ordinaryOnly?: boolean; picker?: { type: 'bomReference'; kind: Exclude<PdmMaterial['kind'], 'Product'> } | { type: 'stockedMaterial' } }, signal?: AbortSignal): Promise<MaterialPage> {
@@ -3842,20 +3852,24 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
     const current = !done && currentTaskId === task.id && ['审批中', '工艺审核', '待批准'].includes(state)
     const decision = decisionOf(task)
     const skipped = !done && rejectedOrder !== undefined && (task.stepOrder ?? 0) > rejectedOrder
-    const status = decision === 'Approved' ? 'approved' : decision === 'Rejected' ? 'rejected' : skipped ? 'skipped' : current ? 'current' : 'waiting'
+    const autoSkipped = decision === 'Approved' && task.isSubmitterSkipped === true
+    const status = autoSkipped ? 'auto-skipped' : decision === 'Approved' ? 'approved' : decision === 'Rejected' ? 'rejected' : skipped ? 'skipped' : current ? 'current' : 'waiting'
     const decisionTime = task.decidedAt ? formatDate(task.decidedAt) : ''
+    const at = decisionTime ? ` · ${decisionTime}` : ''
     return {
       id: task.id,
       stage,
       assignee: task.assignee,
       participants: task.participants,
       status,
-      detail: decision === 'Approved' ? `已同意${decisionTime ? ` · ${decisionTime}` : ''}`
-        : decision === 'Rejected' ? `已退回${decisionTime ? ` · ${decisionTime}` : ''}`
+      detail: autoSkipped ? `${task.comment?.trim() || '发起人与审批人相同，自动跳过'}${at}`
+        : decision === 'Approved' ? `已同意${at}`
+        : decision === 'Rejected' ? `已退回${at}`
           : skipped ? '本轮未到达' : '待处理',
       decision: task.decision ?? undefined,
       decisionBy: task.decisionBy ?? undefined,
-      comment: task.comment ?? undefined,
+      // 自动跳过的原因已在节点详情中展示，不作为人工处理意见重复显示。
+      comment: autoSkipped ? undefined : task.comment ?? undefined,
       stepOrder: task.stepOrder,
       emergencySubstitute: task.isEmergencySubstitute ?? false,
       emergencyReason: task.emergencyReason ?? undefined,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { Check, X } from '@lucide/vue'
 import { canSignNode } from '../approvalParticipants'
 import { useUserDisplayName } from '../userDisplay'
@@ -9,20 +9,21 @@ const props = defineProps<{
   steps: (ApprovalStep | ElectricalReviewProgress)[]
   state: string
   username?: string
-  compact?: boolean
+  compact?: boolean | 'inline'
   emergency?: boolean
   readOnly?: boolean
+  workspace?: boolean
 }>()
 const display = useUserDisplayName()
 const name = (account?: string) => display(account, '姓名待补充')
 const accountKey = (account?: string) => account?.trim().toLowerCase() || ''
 const mine = (account?: string) => !!accountKey(props.username) && accountKey(account) === accountKey(props.username)
 const passed = (step: Pick<ApprovalStep, 'status'>) => step.status === 'approved' || step.status === 'done'
-const labels = { approved:'已通过', done:'已通过', current:'审批中', waiting:'待审批', rejected:'已退回', skipped:'未到达' }
+const labels = { approved:'已通过', done:'已通过', current:'审批中', waiting:'待审批', rejected:'已退回', skipped:'未到达', 'auto-skipped':'自动跳过' }
 const reviewing = computed(() => ['审批中', '工艺审核', '待批准'].includes(props.state))
 const nodes = computed(() => (props.steps ?? []).filter(step => !('id' in step) || step.id !== 'production-release').map((step, index) => {
   if ('names' in step) return {
-    step: { id: String(index), stage: step.stage, status:step.status, comment:undefined },
+    step: { id: String(index), stage: step.stage, status:step.status, comment:undefined, detail:'' },
     status:step.status, current:step.status === 'current', approvedByMe:step.signedByMe, myTurn:step.myTurn,
     names:step.names, countersign:step.requireAll, signedCount:step.signedCount, memberCount:step.memberCount,
   }
@@ -43,10 +44,15 @@ const nodes = computed(() => (props.steps ?? []).filter(step => !('id' in step) 
     memberCount: people.length,
     status: step.status === 'current' && !current ? 'waiting' : step.status,
   } as const
-}).map(node => ({ ...node, summary: node.names.length > 1 ? node.names[0] + '等' + node.names.length + '人' : node.names[0] || '姓名待补充' })))
+}).map(node => ({
+  ...node,
+  summary: node.names.length > 1 ? node.names[0] + '等' + node.names.length + '人' : node.names[0] || '姓名待补充',
+  label: node.status === 'auto-skipped' && node.step.detail ? node.step.detail : labels[node.status],
+})))
 const current = computed(() => nodes.value.find(n => n.current))
 const rejected = computed(() => nodes.value.find(n => n.status === 'rejected'))
-const completed = computed(() => nodes.value.filter(n => passed(n.step)).length)
+const autoSkipped = computed(() => nodes.value.filter(n => n.status === 'auto-skipped').length)
+const completed = computed(() => nodes.value.filter(n => passed(n.step)).length + autoSkipped.value)
 const own = computed(() => nodes.value.filter(n => n.approvedByMe).at(-1))
 const outcome = computed(() => {
   if (props.state === '已退回' || rejected.value) return { tone: 'rejected', text: '已退回修改' }
@@ -60,33 +66,52 @@ const outcome = computed(() => {
   if (nodes.value.length && completed.value === nodes.value.length) return { tone: 'approved', text: '审批已完成' }
   return { tone: 'waiting', text: props.state }
 })
+const emit = defineEmits<{ inspect: [id: string] }>()
+const inspectedId = ref('')
+const inspected = computed(() => nodes.value.find(node => node.step.id === inspectedId.value))
+function inspect(id: string) {
+  inspectedId.value = inspectedId.value === id ? '' : id
+  if (inspectedId.value) emit('inspect', id)
+}
 </script>
 
 <template>
-  <div v-if="nodes.length && state !== '草稿'" class="release-flow" :class="{ 'is-compact': compact }" role="group" aria-label="发布审批进度">
-    <div class="flow-heading">
+  <div v-if="nodes.length && (workspace || state !== '草稿')" class="release-flow" :class="{ 'is-workspace': workspace, 'is-compact': compact, 'is-inline': compact === 'inline' }" role="group" :aria-label="state === '草稿' ? '拟审批流程' : '发布审批进度'">
+    <div v-if="!workspace" class="flow-heading">
       <strong v-if="!compact">审批进度</strong>
-      <span class="flow-count">已完成 {{ completed }}/{{ nodes.length }}</span>
+      <span class="flow-count"><span>已完成 </span>{{ completed }}/{{ nodes.length }}</span>
+      <span v-if="!compact && autoSkipped" class="flow-count">含自动跳过 {{ autoSkipped }} 个节点</span>
       <span v-if="!compact && username" class="flow-login">当前登录人：{{ name(username) }}</span>
-      <strong v-if="compact && current" class="flow-now">{{ current.step.stage }} · {{ current.summary }}</strong>
-      <strong v-if="compact && own" class="flow-own">本人已通过</strong>
+      <strong v-if="compact && current" class="flow-now" :title="[current.step.stage, current.names.join('、') || current.summary].join(' · ')">{{ current.step.stage }} · {{ current.summary }}</strong>
+      <strong v-if="compact && own" class="flow-own">{{ own.step.comment === '提交人自检' ? '本人已自检' : '本人已通过' }}</strong>
     </div>
-    <ol class="flow-track" :class="{ 'is-long': nodes.length > 5, 'is-medium': nodes.length > 3 }">
+    <ol class="flow-track" :class="{ 'is-long': !workspace && nodes.length > 5, 'is-medium': nodes.length > 3 }">
       <li v-for="(node, index) in nodes" :key="node.step.id" :class="'step-' + node.status"
-        :aria-current="node.current ? 'step' : undefined" :title="[node.step.stage, node.names.join('、'), labels[node.status]].join(' · ')">
+        :aria-current="node.current ? 'step' : undefined" :title="[node.step.stage, node.names.join('、'), node.label].join(' · ')">
         <span class="flow-mark" aria-hidden="true">
           <Check v-if="passed(node.step)" :size="13" :stroke-width="3" />
+          <template v-else-if="node.status === 'auto-skipped'">↷</template>
           <X v-else-if="node.status === 'rejected'" :size="13" :stroke-width="3" />
           <template v-else>{{ index + 1 }}</template>
         </span>
-        <span class="flow-label">
+        <component :is="workspace && state !== '草稿' ? 'button' : 'span'" class="flow-label" :type="workspace && state !== '草稿' ? 'button' : undefined"
+          :aria-expanded="workspace && state !== '草稿' ? inspectedId === node.step.id : undefined" @click="workspace && state !== '草稿' && inspect(node.step.id)">
           <strong>{{ node.step.stage }}</strong>
-          <span>{{ node.summary }}</span>
-          <small>{{ labels[node.status] }}</small>
-        </span>
+          <span>{{ workspace ? node.names.join('、') || node.summary : node.summary }}</span>
+          <small>{{ state === '草稿' ? '拟审批' : workspace ? labels[node.status] : node.label }}</small>
+        </component>
       </li>
     </ol>
-    <template v-if="!compact">
+    <div v-if="workspace && inspected" class="flow-inspection" aria-live="polite">
+      <strong>{{ inspected.step.stage }}</strong>
+      <span>{{ inspected.names.join('、') }}</span>
+      <span>{{ inspected.step.detail || inspected.label }}</span>
+      <span v-if="'emergencySubstitute' in inspected.step && inspected.step.emergencySubstitute">紧急代批　{{ inspected.step.emergencyReason }}</span>
+      <span v-else-if="inspected.step.comment">{{ inspected.step.comment }}</span>
+      <slot name="record" :id="inspected.step.id" />
+      <button type="button" class="pdm-text-action" @click="inspectedId = ''">收起</button>
+    </div>
+    <template v-if="!compact && !workspace">
       <div class="flow-outcome" :class="'tone-' + outcome.tone" role="status" aria-atomic="true">
         <span v-if="own" class="flow-own"><Check :size="14" :stroke-width="3" />您已完成{{ own.step.stage }}</span>
         <strong>{{ outcome.text }}<template v-if="current && (current.myTurn || emergency)"> · {{ current.step.stage }}</template></strong>
@@ -125,7 +150,7 @@ const outcome = computed(() => {
 .flow-track > li:not(:first-child)::before {
   content:''; position:absolute; height:3px; top:9px; right:50%; width:100%; background:var(--rail)
 }
-.flow-track > li:is(.step-approved,.step-done,.step-current,.step-rejected)::before { background:var(--pdm-green) }
+.flow-track > li:is(.step-approved,.step-done,.step-auto-skipped,.step-current,.step-rejected)::before { background:var(--pdm-green) }
 .flow-mark {
   width:20px; height:20px; flex-shrink:0; display:grid; place-items:center; box-sizing:border-box;
   font-size:var(--pdm-font-size-caption); font-weight:650; border-radius:50%; color:var(--pdm-muted);
@@ -142,6 +167,8 @@ const outcome = computed(() => {
 .step-rejected .flow-label, .step-rejected small, .tone-rejected { background:var(--pdm-danger-soft); color:var(--pdm-danger) }
 .step-approved small,.step-done small,.flow-own,.tone-approved { color:var(--success) }
 .step-waiting,.step-skipped { color:var(--pdm-muted) }
+.step-auto-skipped .flow-mark { font-size:var(--pdm-font-size-heading); color:var(--ink); background:var(--pdm-blue-soft) }
+.flow-track.is-long .step-auto-skipped .flow-label { grid-template-columns:1fr 1fr 2fr }
 .tone-publishing { color:color-mix(in srgb,var(--pdm-orange) 70%,var(--pdm-text)); background:var(--pdm-orange-soft) }
 .tone-approved { background:var(--pdm-green-soft) }
 .flow-outcome { padding:7px 9px; border-radius:6px; border-inline-start:3px solid currentColor; justify-content:space-between }
@@ -164,6 +191,32 @@ const outcome = computed(() => {
 .is-compact .flow-track > li { max-width:none; background:var(--rail); border-radius:3px; height:4px }
 .is-compact .flow-track > .step-current { background:var(--active) }
 .is-compact .flow-track > :is(.step-approved,.step-done) { background:var(--pdm-green) }
+.is-compact .flow-track > .step-auto-skipped { background:var(--pdm-muted) }
 .is-compact .flow-track > .step-rejected { background:var(--pdm-danger) }
 .is-compact .flow-track > li::before, .is-compact .flow-mark, .is-compact .flow-label { display:none }
+.release-flow.is-inline { display:flex; flex:1; align-items:center; gap:8px; margin:0; line-height:1.25 }
+.is-inline .flow-track { order:-1; flex:1 0 15%; overflow:hidden }
+.is-inline .flow-heading { min-width:0; flex-wrap:nowrap; white-space:nowrap }
+.is-inline .flow-now { overflow:hidden; text-overflow:ellipsis }
+@container (max-width: 300px) {
+  .is-inline .flow-count > span { display:none }
+  .is-inline .flow-heading { gap:4px }
+}
+.is-workspace .flow-track {flex-wrap:wrap;row-gap:6px}
+.is-workspace .flow-track>li {flex:1 1 105px;max-width:none}
+.is-workspace .flow-track>li::before {width:100%;height:2px;top:9px;left:auto;right:50%}
+.is-workspace .flow-track>li:first-child::before {display:none}
+.is-workspace .flow-label {display:flex;flex-wrap:wrap;align-items:baseline;justify-content:center;gap:0 6px;border:0;font:inherit;line-height:1.5;cursor:pointer;overflow-wrap:anywhere;padding:2px}
+.is-workspace li:not(.step-current,.step-rejected) .flow-label {background:transparent;color:inherit}
+.is-workspace .flow-label strong {width:100%;text-align:center}
+.is-workspace button.flow-label:is(:hover,[aria-expanded=true]) {background:var(--pdm-blue-soft)}
+.is-workspace span.flow-label {cursor:default}
+.flow-inspection {display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:4px 8px;background:var(--pdm-surface-soft);border-radius:8px}
+.flow-inspection button {margin-left:auto}
+@container (max-width: 400px) {
+ .is-workspace .flow-track.is-medium>li {flex:auto}
+ .is-workspace .flow-track.is-medium>li:not(:first-child)::before {height:100%;width:2px;left:9px;top:-50%}
+ .is-workspace .flow-track.is-medium .flow-label {justify-content:flex-start;gap:5px}
+ .is-workspace .flow-track.is-medium .flow-label strong {width:auto}
+}
 </style>

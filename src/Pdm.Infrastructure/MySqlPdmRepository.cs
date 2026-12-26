@@ -1565,7 +1565,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         if (rows.Count == 0) return [];
         var approvals = (await connection.QueryAsync<ApprovalTaskRow>(new CommandDefinition(
             """
-            SELECT id,release_package_id,stage,step_order,step_name,assignee,decision_by,decision_value,decided_at
+            SELECT id,release_package_id,stage,step_order,step_name,assignee,decision_by,decision_value,decision_comment,decided_at
             FROM approval_task WHERE release_package_id IN @PackageIds AND decision_value='Approved' ORDER BY step_order
             """, new { PackageIds = rows.Select(row => row.Id).ToArray() }, cancellationToken: cancellationToken)))
             .ToLookup(task => task.ReleasePackageId);

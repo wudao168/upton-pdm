@@ -46,15 +46,6 @@ function pointer(element: Element | Document, type: string, x: number) {
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; window.localStorage.clear(); vi.restoreAllMocks() })
 
 describe('global column resizing', () => {
-  it('名称列随表头和新增行更新，组合列及跨列空状态不左对齐', async () => {
-    setup('<table><thead><tr><th>项目名称</th><th>名称 / 型号</th></tr></thead><tbody><tr><td>甲</td><td>乙</td></tr><tr><td colspan="2">空</td></tr></tbody></table>', 800)
-    const table = document.querySelector('table')!
-    expect(table.querySelectorAll('td.pdm-name-column')).toHaveLength(1)
-    table.tHead!.rows[0]!.innerHTML = '<th>序号</th><th>名称</th>'
-    table.tBodies[0]!.insertRow().innerHTML = '<td>2</td><td>丙</td>'
-    await flushPromises()
-    expect([...table.querySelectorAll('td.pdm-name-column')].map(x => x.textContent)).toEqual(['乙','丙'])
-  })
   it('根据直接表头标记表格，挂载、移动和移除表头时同步更新', async () => {
     setup('<table id="outer"><tbody><tr><td><table id="inner"><thead></thead></table></td></tr></tbody></table>', 800)
     const outer = document.querySelector<HTMLTableElement>('#outer')!

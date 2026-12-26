@@ -52,12 +52,12 @@ public sealed class U9BomQueryService(
         return new U9BomQueryExecution(configuration.BomQueryPath, payload, queriedAt, result);
     }
 
-    private static string BuildPayload(
+    public static string BuildPayload(
         string organizationCode,
         string itemCode,
-        string? versionCode,
-        int? lot,
-        string? productUomCode)
+        string? versionCode = null,
+        int? lot = null,
+        string? productUomCode = null)
     {
         var row = new Dictionary<string, object?>
         {

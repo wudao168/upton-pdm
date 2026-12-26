@@ -539,30 +539,23 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             }, cancellationToken: cancellationToken));
     }
 
-    public async Task<bool> HasMaterialReferencesAsync(Guid materialId, CancellationToken cancellationToken)
-    {
-        await using var connection = await OpenAsync(cancellationToken);
-        var referenced = await connection.QuerySingleAsync<int>(new CommandDefinition(
-            """
-            SELECT CASE WHEN EXISTS(SELECT 1 FROM bom_material_link WHERE material_id=@MaterialId)
-                          OR EXISTS(SELECT 1 FROM material_master WHERE id=@MaterialId AND source_bom_item_id IS NOT NULL)
-                          OR EXISTS(SELECT 1 FROM material_attachment WHERE material_id=@MaterialId)
-                        THEN 1 ELSE 0 END
-            """,
-            new { MaterialId = materialId }, cancellationToken: cancellationToken));
-        return referenced == 1;
-    }
+    private const string RemovalReferences = """
+        SELECT (SELECT COUNT(*) FROM bom_material_link WHERE material_id=@MaterialId)
+             + EXISTS(SELECT 1 FROM material_master WHERE id=@MaterialId AND source_bom_item_id IS NOT NULL)
+             + (SELECT COUNT(*) FROM material_attachment WHERE material_id=@MaterialId)
+             + (SELECT COUNT(*) FROM project_bom_header WHERE material_id=@MaterialId)
+             + (SELECT COUNT(*) FROM bom_version WHERE mother_material_id=@MaterialId)
+             + (SELECT COUNT(*) FROM material_code_application WHERE material_id=@MaterialId)
+        """;
+
+    public async Task<bool> HasMaterialReferencesAsync(Guid materialId, CancellationToken cancellationToken) =>
+        await CountMaterialReferencesAsync(materialId, cancellationToken) > 0;
 
     public async Task<int> CountMaterialReferencesAsync(Guid materialId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
         return await connection.QuerySingleAsync<int>(new CommandDefinition(
-            """
-            SELECT (SELECT COUNT(*) FROM bom_material_link WHERE material_id=@MaterialId)
-                 + (SELECT CASE WHEN source_bom_item_id IS NULL THEN 0 ELSE 1 END FROM material_master WHERE id=@MaterialId)
-                 + (SELECT COUNT(*) FROM material_attachment WHERE material_id=@MaterialId)
-            """,
-            new { MaterialId = materialId }, cancellationToken: cancellationToken));
+            RemovalReferences, new { MaterialId = materialId }, cancellationToken: cancellationToken));
     }
 
     public async Task<string> ReserveNextMaterialCodeAsync(MaterialCategory category, long minimumCurrentSequence, CancellationToken cancellationToken)
@@ -797,13 +790,14 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return await connection.ExecuteAsync(new CommandDefinition(
             """
             UPDATE material_master
-            SET u9_reconciliation_message='U9C对账未找到同号料品；PLM资料及启停状态已保留。',
+            SET u9_reconciliation_message=@MissingMessage,
                 u9_reconciled_at=@ArchivedAt,u9_is_effective=NULL
             WHERE (u9_sync_confirmed=1 OR source_system='U9C') AND category_code=@CategoryCode
               AND (last_u9_synced_at IS NULL OR last_u9_synced_at<@SynchronizedSince)
             """,
             new
             {
+                MissingMessage = MaterialMasterReconciliation.MissingItem,
                 CategoryCode = categoryCode,
                 Actor = actor,
                 ArchivedAt = archivedAt.UtcDateTime,
@@ -1080,13 +1074,9 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             if (existing.SourceSystem != MaterialDataSource.Pdm || existing.MasterOwner != MaterialMasterOwner.Pdm)
                 throw new PdmRuleException("只有PLM来源且PLM主控的料品可以删除。");
             var referenced = await connection.QuerySingleAsync<int>(new CommandDefinition(
-                """
-                SELECT CASE WHEN EXISTS(SELECT 1 FROM bom_material_link WHERE material_id=@MaterialId)
-                                  OR EXISTS(SELECT 1 FROM material_master WHERE id=@MaterialId AND source_bom_item_id IS NOT NULL)
-                                THEN 1 ELSE 0 END
-                """,
+                RemovalReferences,
                 new { MaterialId = materialId }, transaction, cancellationToken: cancellationToken));
-            if (referenced == 1)
+            if (referenced > 0)
                 throw new PdmRuleException("料品已被BOM引用或来源于BOM，不能删除；可改为停用。");
             var pendingTaskId = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition(
                 "SELECT id FROM u9_material_sync_task WHERE material_id=@MaterialId AND status='Pending' LIMIT 1 FOR UPDATE",
@@ -1941,6 +1931,12 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     public async Task<U9MaterialIntegrationConfiguration> GetIntegrationConfigurationAsync(CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        return await ReadIntegrationConfigurationAsync(connection, null, cancellationToken);
+    }
+
+    internal static async Task<U9MaterialIntegrationConfiguration> ReadIntegrationConfigurationAsync(
+        MySqlConnection connection, MySqlTransaction? transaction, CancellationToken cancellationToken)
+    {
         var row = await connection.QuerySingleAsync<IntegrationRow>(new CommandDefinition(
             """
             SELECT base_url,enterprise_code,organization_code,user_code,client_id,client_secret_ciphertext,
@@ -1949,7 +1945,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                    bom_batch_unapprove_path,bom_bip_query_page_path,
                    write_enabled,updated_by,updated_at
             FROM u9_material_integration_setting WHERE id=1
-            """, cancellationToken: cancellationToken));
+            """ + (transaction is null ? "" : " FOR SHARE"), transaction: transaction, cancellationToken: cancellationToken));
         return MapConfiguration(row);
     }
 
@@ -2389,9 +2385,9 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         """;
 
     private const string SyncTaskColumns = """
-        SELECT id,material_id,operation,status,correlation_id,payload_json,payload_sha256,attempt_count,next_attempt_at,last_error,
+        SELECT id,COALESCE(material_id,removed_material_id) AS material_id,operation,status,correlation_id,payload_json,payload_sha256,attempt_count,next_attempt_at,last_error,
                response_preview,u9_item_id,u9_item_code,created_at,updated_at,
-               (SELECT material_code FROM material_master WHERE material_master.id=u9_material_sync_task.material_id) material_code,
+               COALESCE(removed_material_code,(SELECT material_code FROM material_master WHERE material_master.id=u9_material_sync_task.material_id)) material_code,
                (SELECT material_kind FROM material_master WHERE material_master.id=u9_material_sync_task.material_id) material_kind,
                (SELECT name FROM material_master WHERE material_master.id=u9_material_sync_task.material_id) material_name,
                (SELECT specification FROM material_master WHERE material_master.id=u9_material_sync_task.material_id) specification,
@@ -2417,7 +2413,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             SELECT MIN(audit.actor)
             FROM audit_entry AS audit FORCE INDEX (ix_audit_entity_recent)
             WHERE audit.entity_type='PdmMaterial'
-              AND audit.entity_id=BIN_TO_UUID(u9_material_sync_task.material_id)
+              AND audit.entity_id=BIN_TO_UUID(COALESCE(u9_material_sync_task.material_id,u9_material_sync_task.removed_material_id))
               AND audit.occurred_at=u9_material_sync_task.updated_at
               AND audit.action_name IN ('u9.material.sync.created','u9.material.sync.updated','u9.material.sync.idempotent-hit')
             HAVING COUNT(DISTINCT audit.actor)=1

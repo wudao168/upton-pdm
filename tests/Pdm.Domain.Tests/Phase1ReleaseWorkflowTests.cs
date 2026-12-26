@@ -2352,7 +2352,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task ScopedEmergencyRoles_AreIndependentAndFrozenWhenPackageIsCreated()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
-        await ConfigureApprovalWorkflowsAsync(repository);
+        await ConfigureApprovalWorkflowsAsync(repository, designLead: "standardization-supervisor");
         var settings = await repository.GetSystemSettingsAsync(default);
         await repository.UpdateSystemSettingsAsync(settings with { ApprovalWorkflows = settings.ApprovalWorkflows with {
             Standard = settings.ApprovalWorkflows.Standard! with { EmergencyRoleCodes = ["Administrator"] },
@@ -2364,6 +2364,8 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         package = await workflow.SubmitReleasePackageAsync(package.Id, "admin", UserRole.Administrator, default);
         var current = package.ApprovalTasks.Where(task => task.Decision is null).OrderBy(task => task.StepOrder).First();
         var last = package.ApprovalTasks.OrderBy(task => task.StepOrder).Last();
+        Assert.Equal(ApprovalStage.MainDesigner, current.Stage);
+        Assert.Equal("standardization-supervisor", current.Assignee);
         await repository.UpdateSystemSettingsAsync(settings with { ApprovalWorkflows = settings.ApprovalWorkflows with {
             Standard = settings.ApprovalWorkflows.Standard! with { EmergencyRoleCodes = [] }
         } }, default);
@@ -2379,7 +2381,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task ScopedStandardReview_UsesVersionedStandardChainAndLocksOnlySubmittedStandardRows()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
-        await ConfigureApprovalWorkflowsAsync(repository);
+        await ConfigureApprovalWorkflowsAsync(repository, designLead: "standardization-supervisor");
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         var package = await workflow.CreateScopedReleasePackageAsync(
             ProjectId, null, string.Empty, string.Empty, string.Empty, "SHOULD-NOT-APPLY", "SHOULD-NOT-APPLY",
@@ -2395,7 +2397,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         Assert.Equal("standard-release", package.WorkflowCode);
         Assert.Equal(3, package.ApprovalTasks.Count);
         Assert.Equal("admin", package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.MechanicalEngineer).Assignee);
-        Assert.Equal("admin", package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.MainDesigner).Assignee);
+        Assert.Equal("standardization-supervisor", package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.MainDesigner).Assignee);
         Assert.Equal("mechanical-supervisor", package.ApprovalTasks.Single(task => task.Stage == ApprovalStage.MechanicalSupervisor).Assignee);
         Assert.False(package.LocksDocuments);
         package = await workflow.SubmitReleasePackageAsync(package.Id, "admin", UserRole.Administrator, default);
@@ -3658,7 +3660,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
         seededProjects[ProjectId] = seededProjects[ProjectId] with { OrganizationId = approver!.CompanyId };
     }
 
-    private static async Task ConfigureApprovalWorkflowsAsync(InMemoryPdmRepository repository)
+    private static async Task ConfigureApprovalWorkflowsAsync(InMemoryPdmRepository repository, string designLead = "admin")
     {
         if (await repository.FindUserAsync("admin", default) is null)
             await PermissionTestUsers.Ensure(repository, ("admin", UserRole.Administrator));
@@ -3687,7 +3689,7 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
                 }
             }
         }, default);
-        await repository.SetMainProjectStaffingAsync(ProjectId, new SetMainProjectStaffingCommand("admin", [], ["admin"]), "admin", default);
+        await repository.SetMainProjectStaffingAsync(ProjectId, new SetMainProjectStaffingCommand("admin", [], [designLead]), "admin", default);
     }
 
     private static Task ConfigureU9ReadOnlyAsync(InMemoryMaterialRepository materials, TimeProvider time) =>

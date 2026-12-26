@@ -15,17 +15,6 @@
     text-align: left !important;
   }
 
-  :root body table[data-pdm-headed] thead tr th.pdm-name-column,
-  :root body .el-table th.el-table__cell.pdm-name-column .cell {
-    text-align: center !important;
-  }
-  :root body table[data-pdm-headed] tbody tr td.pdm-name-column,
-  :root body .el-table td.el-table__cell.pdm-name-column .cell,
-  :root body .pdm-project-browser-list > button > .pdm-name-column {
-    text-align: left !important;
-    justify-content: flex-start;
-  }
-
   :root body .authorization-permission-table td > input[type="checkbox"] {
     margin-inline: 0;
   }

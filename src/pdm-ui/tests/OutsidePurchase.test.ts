@@ -16,6 +16,8 @@ vi.mock('../src/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api')>(),
   requestJson: vi.fn(),
   listBom: vi.fn(),
+  getBomInstances: vi.fn().mockResolvedValue([{ id: 'real-a' }, { id: 'real-b' }]),
+  listReleaseItemComments: vi.fn().mockResolvedValue([]),
   readAssignedBomRelease: vi.fn(),
   decideApproval: vi.fn(),
   listMaterialPage: vi.fn(),
@@ -183,29 +185,35 @@ it('从项目发布进入计划外购买，移除权限后只能查看原记录'
   } finally { wrapper.unmount() }
 })
 
-it('保存中移除计划外购买权限时仍可关闭抽屉，过期响应不得触发提交', async () => {
-  const project = { id: 'P1', effectiveProjectPermissions: permissions, permissionSchemaVersion: 2 } as ProjectSummary
+it.each(['Release', 'Standard'] as const)('%s 入口保存中撤销购买权限时解锁记录和导航，过期响应不得触发提交', async requestedBomKind => {
+  const inline = requestedBomKind === 'Release'
+  const access = inline ? permissions : [...permissions, 'release.create']
+  const project = { id: 'P1', effectiveProjectPermissions: access, permissionSchemaVersion: 2 } as ProjectSummary
   let finish!: (value: ReleasePackageSummary) => void
   vi.mocked(saveOutsidePurchase).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-  const wrapper = mount(BomManager, { props: { project, username: 'applicant', projectId: project.id, token: 'test', declarations: [],
+  const wrapper = mount(BomManager, { props: { project, username: 'applicant', projectId: project.id, token: 'test', canUseMaterialMaster: true, declarations: [],
     standard: [standard], nonStandard: [], electrical: [], releasePackages: [release] as ReleasePackageSummary[],
-    requestedBomKind: 'Release', pending: false }, global: { ...global, provide: { [projectCenterAccessKey as symbol]: computed(() => permissions) } } })
+    requestedBomKind, canManageMechanicalRelease: !inline, pending: false }, global: { ...global, provide: { [projectCenterAccessKey as symbol]: computed(() => access) } } })
   try {
     await flushPromises()
     const click = async (label: string) => {
       await wrapper.findAll('button').find(b => b.text() === label)!.trigger('click')
       await flushPromises()
     }
-    const history = () => wrapper.get('.pdm-bom-release-history button.is-active')
+    const history = () => wrapper.get('.release-workspace__history button.is-active')
+    const canLeave = () => inline ? wrapper.get('.release-category-tabs button').attributes('disabled') === undefined
+      : wrapper.find('.release-surface-drawer .el-drawer__close-btn').exists()
+    if (!inline) await click('发布')
     await click('计划外购买')
     await click('编辑草稿')
     await click('提交审批')
     expect(saveOutsidePurchase).toHaveBeenCalledTimes(1)
     expect(history().attributes('disabled')).toBeDefined()
-    await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: permissions.filter(p => p !== 'release.outside.create') } })
+    expect(canLeave()).toBe(false)
+    await wrapper.setProps({ project: { ...project, effectiveProjectPermissions: access.filter(p => p !== 'release.outside.create') } })
     expect(wrapper.findComponent(OutsidePurchaseEditor).exists()).toBe(false)
     expect(history().attributes('disabled')).toBeUndefined()
-    expect(wrapper.find('.pdm-bom-release-drawer .el-drawer__close-btn').exists()).toBe(true)
+    expect(canLeave()).toBe(true)
     // 恢复权限并重新保存。旧请求在新请求期间结束，也不能抢先解锁或重复提交。
     await wrapper.setProps({ project })
     await flushPromises()
@@ -219,12 +227,12 @@ it('保存中移除计划外购买权限时仍可关闭抽屉，过期响应不�
     expect(wrapper.emitted('releaseSubmit')).toBeUndefined()
     expect(wrapper.emitted('outsideSaved')).toBeUndefined()
     expect(history().attributes('disabled')).toBeDefined()
-    expect(wrapper.find('.pdm-bom-release-drawer .el-drawer__close-btn').exists()).toBe(false)
+    expect(canLeave()).toBe(false)
     finishNext(release)
     await flushPromises()
     expect(wrapper.emitted('outsideSaved')).toHaveLength(1)
     expect(history().attributes('disabled')).toBeUndefined()
-    expect(wrapper.find('.pdm-bom-release-drawer .el-drawer__close-btn').exists()).toBe(true)
+    expect(canLeave()).toBe(true)
   } finally { wrapper.unmount() }
 })
 
@@ -336,6 +344,41 @@ it('申请人自检可以撤回，驳回后可原单重新提交或撤回草稿�
   } finally { wrapper.unmount() }
 })
 
+it('被指派待办和移动审批保留同人跳过记录，将实际办理人定位到后续节点', async () => {
+  const reason = '发起人与审批人相同，自动跳过'
+  const { steps } = mapApiReleasePackage({
+    id:review.id, number:review.number, state:'Approval', scope:review.scope,
+    approvalTasks:[
+      {id:'self', stepOrder:1, stage:1, stepName:'工程师自检', assignee:'applicant', decision:0, decisionBy:'applicant', comment:'提交人自检'},
+      {id:'lead', stepOrder:2, stage:2, stepName:'主设审核', assignee:'applicant', decision:0, decisionBy:null,
+        isSubmitterSkipped:true, comment:reason, decidedAt:'2026-12-26T15:22:00'},
+      {id:reviewTask.id, stepOrder:3, stage:3, stepName:'采购主管复核', assignee:'reviewer', decision:null},
+    ],
+  })
+  const pack = { ...review, steps }
+  vi.mocked(readAssignedBomRelease).mockResolvedValueOnce({ path:'/assigned', version:6, release:pack, removedItems:[] })
+  vi.mocked(listReleasePackages).mockResolvedValueOnce([pack])
+  const props = { task:reviewTask, token:'test', username:'reviewer', permissions }
+  const assigned = mount(AssignedBomRelease, { props:{ ...props, task:{ ...reviewTask, assignedKind:'release' } }, global })
+  const mobile = mount(MobileApproval, { props, global })
+  try {
+    await flushPromises()
+    const skipped = assigned.get('.step-auto-skipped .flow-label')
+    expect(skipped.text()).toContain('自动跳过')
+    await skipped.trigger('click')
+    for (const wrapper of [assigned, mobile]) {
+      expect(wrapper.get('[aria-current="step"]').text()).toContain('采购主管复核')
+      const history = wrapper === assigned ? wrapper.get('.flow-inspection').text()
+        : wrapper.findAll('details').find(item => item.text().includes('审批流程与记录'))!.text()
+      expect(history).toContain('主设审核')
+      expect(history).toContain(reason)
+      expect(history).toContain('15:22')
+      expect(history.split(reason)).toHaveLength(2)
+      expect(history).not.toContain('处理意见：' + reason)
+    }
+  } finally { assigned.unmount(); mobile.unmount() }
+})
+
 it('桌面与移动共用的被指派审批页展示三类物料和受控版本，退回须有意见，提交携带单据版本', async () => {
   const path = '/api/assigned-approvals/release/outside/approval'
   vi.mocked(readAssignedBomRelease).mockResolvedValueOnce({ path, version: 6, release: review, removedItems: [] })
@@ -349,7 +392,7 @@ it('桌面与移动共用的被指派审批页展示三类物料和受控版本�
     expect(wrapper.text()).toContain('请填写退回原因')
     expect(requestJson).toHaveBeenCalledOnce()
     expect(requestJson).toHaveBeenCalledWith('/api/release-review-progress/approval', expect.anything(), 'test', 8000, expect.any(String))
-    await wrapper.get('.pdm-decision-box textarea').setValue('请核对购买数量')
+    await wrapper.get('.release-workspace__actions textarea[aria-label="审批意见"]').setValue('请核对购买数量')
     await reject.trigger('click')
     await flushPromises()
     expect(requestJson).toHaveBeenCalledWith(path + '/decision', {

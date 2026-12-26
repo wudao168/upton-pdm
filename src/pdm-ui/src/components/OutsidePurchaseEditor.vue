@@ -5,6 +5,7 @@ import { fromOutsideBom, fromOutsideMaster, outsideKinds, outsideMaterialKey, ou
 import type { BomItem, OutsideKind, OutsidePurchase, OutsidePurchaseItem, ReleasePackageSummary } from '../types'
 import { requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
+import ReleaseWorkspace from './ReleaseWorkspace.vue'
 import SearchField from './SearchField.vue'
 
 const props = defineProps<{
@@ -13,6 +14,7 @@ const props = defineProps<{
   kinds: OutsideKind[]
   pending: boolean
   allowMaster: boolean
+  canCancel?: boolean
   initialBom: Record<OutsideKind, BomItem[]>
   release: ReleasePackageSummary | null
 }>()
@@ -36,7 +38,9 @@ const total = ref(0), page = ref(1), pageSize = 20
 const loading = ref(false), saving = ref(false)
 const searchError = ref(''), saveError = ref('')
 const codes = computed(() => new Set(draft.value.items.map(outsideMaterialKey)))
-const problem = computed(() => outsidePurchaseProblem(draft.value, props.kinds))
+const problem = computed(() => !props.allowMaster && draft.value.items.some(item => item.materialId)
+  ? '当前账号无料品主档引用权限，请核对权限或移除主档物料。'
+  : outsidePurchaseProblem(draft.value, props.kinds))
 const busy = computed(() => props.pending || saving.value)
 const bomCache = new Map<OutsideKind, Promise<OutsidePurchaseItem[]>>()
 let controller: AbortController | undefined
@@ -132,31 +136,35 @@ async function save(submit: boolean) {
 </script>
 
 <template>
-  <section class="release-center pdm-panel outside-editor" aria-label="计划外购买申请">
-    <header class="outside-toolbar">
-      <strong>{{ release?.number || '新建计划外购买' }}</strong>
-      <span class="pdm-muted">仅填写额外数量，不乘整套倍率，不计入设备 BOM，不随设备复制。</span>
+  <ReleaseWorkspace class="outside-editor" aria-label="计划外购买申请">
+    <template #actions>
       <div class="outside-actions">
-        <button v-if="release" type="button" class="pdm-secondary-action" :disabled="busy" @click="emit('cancel')">取消编辑</button>
+        <button v-if="release || canCancel" type="button" class="pdm-secondary-action" :disabled="busy" @click="emit('cancel')">{{ release ? '取消编辑' : '取消' }}</button>
         <button type="button" class="pdm-primary-action" :disabled="busy || !!problem" @click="save(false)">保存草稿</button>
         <button type="button" class="pdm-primary-action" :disabled="busy || !!problem" @click="save(true)">提交审批</button>
       </div>
-    </header>
-    <div class="outside-fields">
-      <label>购买原因
-        <select v-model="draft.reasonCode" aria-label="购买原因" :disabled="busy" required>
-          <option value="" disabled>请选择原因</option>
-          <option v-for="(name, code) in outsideReasons" :key="code" :value="code">{{ name }}</option>
-        </select>
-      </label>
-      <label>费用归属<input v-model="draft.costDepartment" :disabled="busy" maxlength="100" placeholder="部门（选填）"></label>
-      <label>购买说明<input v-model="draft.detail" :disabled="busy" maxlength="500" :required="draft.reasonCode === 'other'"
-        :placeholder="draft.reasonCode === 'other' ? '请填写具体原因（必填）' : '补充说明（选填）'"></label>
-    </div>
+    </template>
+    <template #info>
+      <div class="outside-fields">
+        <div class="outside-toolbar"><strong>购买信息</strong><small>{{ release ? '编辑中' : '新建' }}</small></div>
+        <label>购买原因
+          <select v-model="draft.reasonCode" aria-label="购买原因" :disabled="busy" required>
+            <option value="" disabled>请选择原因</option>
+            <option v-for="(name, code) in outsideReasons" :key="code" :value="code">{{ name }}</option>
+          </select>
+        </label>
+        <label>费用归属<input v-model="draft.costDepartment" :disabled="busy" maxlength="100" placeholder="部门（选填）"></label>
+        <label>购买说明<input v-model="draft.detail" :disabled="busy" maxlength="500" :required="draft.reasonCode === 'other'"
+          :placeholder="draft.reasonCode === 'other' ? '请填写具体原因（必填）' : '补充说明（选填）'"></label>
+        <small v-if="release">{{ release.number }}</small>
+        <small>仅计额外数量，不随设备复制。</small>
+      </div>
+    </template>
+    <template #history><slot name="history" /></template>
     <p v-if="saveError" class="pdm-inline-error" role="alert">{{ saveError }}</p>
-    <div class="outside-toolbar"><strong>购买清单 · {{ draft.items.length }} 项</strong><span class="pdm-muted" role="status">{{ problem }}</span></div>
+    <div class="outside-toolbar"><strong>购买清单 · {{ draft.items.length }} 项</strong><small role="status">{{ problem }}</small></div>
     <div class="pdm-table-scroll outside-list">
-      <table class="pdm-edit-table">
+      <table class="pdm-edit-table" data-pdm-min-width="640">
         <thead><tr><th>来源</th><th>分类</th><th>物料编码</th><th>物料名称</th><th>型号</th><th>品牌</th><th>额外数量</th><th>单位</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="(row, index) in draft.items" :key="outsideMaterialKey(row)">
@@ -167,7 +175,7 @@ async function save(submit: boolean) {
             <td>{{ u9UnitName(row.unit) }}</td>
             <td><button type="button" class="pdm-danger-action" :disabled="busy" @click="draft.items.splice(index, 1)">移除</button></td>
           </tr>
-          <tr v-if="!draft.items.length"><td colspan="9" class="pdm-muted">从下方选择物料，可同时添加不同分类。</td></tr>
+          <tr v-if="!draft.items.length"><td colspan="9" class="pdm-muted">从下方添加物料</td></tr>
         </tbody>
       </table>
     </div>
@@ -180,20 +188,19 @@ async function save(submit: boolean) {
         <option value="bom">项目 BOM</option>
         <option v-if="allowMaster && kind !== 'NonStandard'" value="master">料品主档</option>
       </select>
-      <SearchField><input v-model="search" type="search" aria-label="搜索物料" maxlength="128" placeholder="料号/名称/型号/品牌" @keydown.enter.prevent="find" @search="!search && find()">
+      <SearchField :disabled="busy"><input v-model="search" :disabled="busy" type="search" aria-label="搜索物料" maxlength="128" placeholder="料号/名称/型号/品牌" @keydown.enter.prevent="find" @search="!search && find()">
         <template #action><button type="button" class="pdm-primary-action" :disabled="busy" @click="find">搜索</button></template>
       </SearchField>
-      <span v-if="kind === 'NonStandard'" class="pdm-muted">非标件须有已审核的受控图纸。</span>
-      <span v-else-if="source === 'master'" class="pdm-muted">仅显示已批准的可用料品。</span>
+      <small v-if="kind === 'NonStandard'">须有已审核的受控图纸</small>
       <div v-if="total > pageSize" class="outside-actions">
-        <button type="button" class="pdm-secondary-action" :disabled="page === 1" @click="lookup(page - 1)">上一页</button>
+        <button type="button" class="pdm-secondary-action" :disabled="busy || page === 1" @click="lookup(page - 1)">上一页</button>
         <span>{{ page }} / {{ Math.ceil(total / pageSize) }}</span>
-        <button type="button" class="pdm-secondary-action" :disabled="page * pageSize >= total" @click="lookup(page + 1)">下一页</button>
+        <button type="button" class="pdm-secondary-action" :disabled="busy || page * pageSize >= total" @click="lookup(page + 1)">下一页</button>
       </div>
     </div>
     <p v-if="searchError" class="pdm-inline-error" role="alert">{{ searchError }}</p>
     <div class="pdm-table-scroll outside-results">
-      <table class="pdm-edit-table">
+      <table class="pdm-edit-table" data-pdm-min-width="510">
         <thead><tr><th>物料编码</th><th>物料名称</th><th>型号</th><th>品牌</th><th>单位</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="row in results" :key="row.bomItemId || row.materialId">
@@ -206,24 +213,33 @@ async function save(submit: boolean) {
         </tbody>
       </table>
     </div>
-  </section>
+  </ReleaseWorkspace>
 </template>
 
 <style scoped>
-.outside-editor { overflow: auto; gap: 12px; }
-.outside-toolbar, .outside-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.outside-toolbar, .outside-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .outside-actions { margin-inline-start: auto; }
-.outside-fields { display: grid; grid-template-columns: 160px 190px minmax(180px, 1fr); gap: 10px; }
-.outside-fields label { display: grid; min-width: 0; gap: 4px; }
+.outside-fields { display: grid; gap: 8px; }
+.outside-fields .outside-toolbar { justify-content: space-between; }
+.outside-fields label { display: grid; grid-template-columns: 4em minmax(0,1fr); align-items: center; gap: 8px; color: var(--pdm-muted); }
 .outside-fields :is(select,input) { width: 100%; }
-.outside-editor :is(select,input) { min-width: 0; height: 28px; border-radius: 999px; }
-.outside-editor table { min-width: 740px; width: 100%; }
-.outside-editor td { white-space: normal; overflow-wrap: anywhere; }
-.outside-editor td input { width: 84px; height: 24px; text-align: center; }
-.outside-editor p { margin: 0; }
-.outside-list { flex: 0 0 auto; max-height: 35vh; }
-.outside-results { flex: 1 0 140px; }
-@media (max-width: 1000px) {
-  .outside-fields { grid-template-columns: 1fr; }
+.outside-editor strong { font-size: var(--pdm-font-size-heading); }
+.outside-editor small { color: var(--pdm-muted); font-size: var(--pdm-font-size-caption); overflow-wrap: anywhere; }
+.outside-toolbar > select { width: 96px; }
+.outside-toolbar > .pdm-search-field { flex: 1 1 185px; max-width: 310px; }
+.outside-editor select, .outside-fields input, .outside-editor td input {
+  min-width: 0; height: var(--pdm-control-height); padding-inline: 8px; border-radius: 999px;
+  background: var(--pdm-surface); color: var(--pdm-text); border: 1px solid var(--pdm-container-border, var(--pdm-border));
 }
+.outside-fields input { border-radius: 8px; }
+.outside-list table { min-width: 640px; width: 100%; }
+.outside-results table { min-width: 510px; width: 100%; }
+.outside-editor th { white-space: nowrap; }
+.outside-editor tr > :last-child:not([colspan]) { position: sticky; right: 0; background-color: var(--pdm-surface); }
+.outside-editor thead th:last-child { z-index: 2; }
+.outside-editor td { white-space: normal; overflow-wrap: anywhere; }
+.outside-editor td input { width: 84px; height: var(--pdm-button-compact); text-align: center; }
+.outside-editor p { margin: 0; }
+.outside-list { flex: 0 0 auto; max-height: 34%; }
+.outside-results { flex: 1 0 140px; }
 </style>

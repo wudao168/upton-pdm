@@ -4,6 +4,15 @@ namespace Upton.Pdm.Application;
 
 public static class MaterialMasterReconciliation
 {
+    public const string MissingItem = "U9C对账未找到同号料品；PLM资料及启停状态已保留。";
+    private const string IdentityConflict = "U9C内部标识与已有映射不一致，保留原映射";
+
+    // 兼容历史对账结果。未返回启停字段本身不能证明料品已删除。
+    public static string? UsageBlocker(PdmMaterial material) =>
+        material.U9ReconciliationMessage == MissingItem ? "U9C 对账未找到该料号，请先重新核对料品档案。" :
+        material.U9ReconciliationMessage?.Contains(IdentityConflict, StringComparison.Ordinal) == true
+            ? "U9C 内部标识已变化，请先核对原始映射。" : null;
+
     public static PdmMaterial Snapshot(PdmMaterial baseline, U9ItemReference item, DateTimeOffset at) => baseline with
     {
         Name = item.U9ItemName ?? baseline.Name, UnitCode = U9UnitCatalog.NormalizeInbound(item.U9UnitCode ?? baseline.UnitCode),
@@ -45,7 +54,7 @@ public static class MaterialMasterReconciliation
         var confirmed = existing.U9SyncConfirmed || existing.SourceSystem == MaterialDataSource.U9C || differences.Count == 0;
         var identityConflict = !string.IsNullOrWhiteSpace(existing.U9ItemId) && !string.IsNullOrWhiteSpace(incoming.U9ItemId)
             && existing.U9ItemId != incoming.U9ItemId;
-        if (identityConflict) differences.Add("U9C内部标识与已有映射不一致，保留原映射");
+        if (identityConflict) differences.Add(IdentityConflict);
         return existing with
         {
             MasterOwner = MaterialMasterOwner.Pdm,

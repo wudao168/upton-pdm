@@ -119,6 +119,18 @@
 :root[data-pdm-color-scheme="dark"] body .el-table .el-button.is-link:not(.el-button--danger,.el-button--success,.el-button--warning) { color:var(--pdm-text); }
 :root[data-pdm-color-scheme="dark"] body .pdm-sidebar .pdm-nav-group__label { color:var(--pdm-text-soft); }
 :root[data-pdm-color-scheme="dark"] body .pdm-search-field { background:var(--pdm-surface-muted) !important; }
+/* 挂载到 body 的弹窗不能依赖 Element Plus 与主题样式的打包顺序。 */
+:root[data-pdm-color-scheme="dark"] :is(.el-dialog, .el-drawer) {
+  --el-bg-color: var(--pdm-surface);
+  --el-bg-color-overlay: var(--pdm-surface);
+  --el-text-color-primary: var(--pdm-text);
+  --el-text-color-regular: var(--pdm-text-soft);
+  --el-text-color-placeholder: var(--pdm-text-disabled);
+  --el-color-warning: var(--pdm-orange);
+  --el-color-warning-light-9: var(--pdm-orange-soft);
+  --el-color-error: var(--pdm-danger);
+  --el-color-error-light-9: var(--pdm-danger-soft);
+}
 /* 下拉菜单挂载在 body，需同步应用界面的深色背景、箭头和选项状态。 */
 :root[data-pdm-color-scheme="dark"] .el-select__popper {
   --el-bg-color-overlay: var(--pdm-surface-muted);

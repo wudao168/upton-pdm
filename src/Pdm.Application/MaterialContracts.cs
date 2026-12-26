@@ -281,6 +281,7 @@ public static class U9MaterialContract
     public const string QueryPath = "/webapi/ItemMaster/Query";
     public const string ModifyPath = "/webapi/ItemMaster/Modify";
     public const string DeletePath = "/webapi/ItemMaster/Delete";
+    public const string InventoryQueryPath = "/webapi/Invtrans/QueryQohAndAvailable";
     public const string UomQueryPath = "/webapi/UOM/Query";
     public const string CustomerReferencePath = "/webapi/GetCommonReference/Create";
     public const string PurchaseLinkPublicSegment = "PubDescSeg1";
@@ -297,8 +298,21 @@ public sealed record U9ConnectionTestResult(
     string ClientId,
     DateTimeOffset TestedAt);
 
+public sealed record U9BomHeaderReferences(IReadOnlyList<string> References);
+
+// 部署级只读保护不改变企业接口配置，也不能用来绕过发布所需的 U9C 回执。
+public sealed record U9RuntimePolicy(bool ReadOnly)
+{
+    public const string PausedMessage = "当前环境已暂停 U9C 写入和 BOM 自动重试，仅允许查询。";
+}
+
 public interface IU9OpenApiClient
 {
+    bool WritesPaused => false;
+    // itemId 为空只表示按料号查询未命中，须再次核对指定组织，不能据此认定没有引用。
+    Task<U9BomHeaderReferences> QueryBomHeaderReferencesAsync(string baseUrl, string token, string organizationCode,
+        string itemCode, string? itemId, CancellationToken ct, string? mappedItemId = null) =>
+        throw new PdmRuleException("当前接口不支持核对 U9C 料品和引用，已阻止删除。");
     Task<HistoricalBomSnapshot> ReadHistoricalHeadersAsync(U9AuthenticationRequest auth, IReadOnlyList<string> projects, CancellationToken ct)
         => throw new NotSupportedException();
     Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(U9AuthenticationRequest authentication, DateOnly from, DateOnly through, CancellationToken ct) => throw new NotSupportedException();

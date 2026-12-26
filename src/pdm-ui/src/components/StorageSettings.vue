@@ -388,5 +388,4 @@ async function saveCounters(row: { id: string; project: number; serial: number }
 .pdm-equipment-actions { flex-wrap: wrap; margin-bottom: 8px; }
 .pdm-equipment-table { max-height: calc(100vh - 286px); }
 .pdm-equipment-table th:first-child, .pdm-equipment-table td:first-child { text-align: center; }
-.pdm-equipment-table td.pdm-equipment-name { text-align: left; }
 </style>

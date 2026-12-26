@@ -2292,9 +2292,11 @@ export function usePdmWorkspace() {
     return [tab]
   }
 
-  async function ensureProjectTab(tab: string, refresh = false, preserveBomOnReadFailure = false) {
+  async function ensureProjectTab(tab: string, refresh: boolean | 'release' = false, preserveBomOnReadFailure = false) {
     if (!preserveBomOnReadFailure) activeProjectTab = tab
-    const modules = projectTabModules(tab).filter(item => ['documents', 'files', 'bom', 'release'].includes(item) && (refresh || !loadedProjectTabs.has(item) || Date.now() - (projectTabLoadedAt.get(item) ?? 0) > 30000))
+    // 审图后返回原单需要复核项目权限和发布状态，仍有效的图档树和 BOM 无需再次读取。
+    const modules = projectTabModules(tab).filter(item => ['documents', 'files', 'bom', 'release'].includes(item)
+      && (refresh === true || refresh === item || !loadedProjectTabs.has(item) || Date.now() - (projectTabLoadedAt.get(item) ?? 0) > 30000))
     if (!project.value.id || (!modules.length && !refresh)) return
     const id = project.value.id, generation = reloadRequestSequence, token = accessToken
     const bomDeleteSequence = confirmedBomDeleteSequence

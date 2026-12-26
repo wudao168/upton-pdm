@@ -400,8 +400,8 @@ function drawingDocumentCount(project: ProjectSummary) {
             @click="selectBrowsedProject(item.id)"
           >
             <strong :title="item.code">{{ item.code }}</strong>
-            <span class="pdm-name-column" :title="item.name">{{ item.name }}</span>
-            <CompanyName class="pdm-name-column" :name="item.customerName || '—'" />
+            <span :title="item.name">{{ item.name }}</span>
+            <CompanyName :name="item.customerName || '—'" />
             <span :title="item.deviceModel">{{ item.deviceModel || '—' }}</span>
             <span :title="item.serialNumbers.join('、')">{{ item.serialNumbers.join('、') || '—' }}</span>
             <em>{{ item.id === rootProject.id ? '当前项目' : '选择' }}</em>

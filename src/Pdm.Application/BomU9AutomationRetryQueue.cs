@@ -37,6 +37,23 @@ public sealed class BomU9AutomationRetryQueue : IBomU9AutomationRetryStore
 
     internal static IBomU9AutomationRetryStore Fallback { get; } = new BomU9AutomationRetryQueue();
 
+    // 与内存库的本地提交共用临界区，远程调用期间不持有队列锁。
+    public bool TryRemoveHeader(Guid projectId, ProjectBomHeaderKind kind, Action? commit = null)
+    {
+        lock (entries)
+        {
+            var key = (projectId, kind);
+            if (entries.TryGetValue(key, out var entry) && !BomU9AutomationRetry.EvaluationOnly(entry.Message))
+                return false;
+            if (commit is not null)
+            {
+                commit();
+                entries.Remove(key);
+            }
+            return true;
+        }
+    }
+
     public Task ScheduleAsync(Guid projectId, ProjectBomHeaderKind kind, string message, DateTimeOffset now,
         CancellationToken ct, bool immediate = false, DateTimeOffset? seedDueAt = null)
     {
@@ -87,4 +104,13 @@ public sealed class BomU9AutomationRetryQueue : IBomU9AutomationRetryStore
     }
 }
 
-public sealed record BomU9AutomationRetry(Guid ProjectId, ProjectBomHeaderKind Kind, int Attempt, string Message);
+public sealed record BomU9AutomationRetry(Guid ProjectId, ProjectBomHeaderKind Kind, int Attempt, string Message)
+{
+    // 既有表只持久化排队原因。只识别明确的评估性任务，其余（含历史未知原因）均须先处理。
+    public const string StartupCheck = "启动自检：重新评估U9C BOM自动创建";
+    public const string WaitingForFirstRelease = "本级尚无已发布的 BOM，等待首次发布后自动同步。";
+    public const string WaitingForFirstComponent = "U9C不接受零子件BOM；BOM料号已就绪，等待BOM审核产生首个正式子件后自动创建A1 BOM。";
+
+    public static bool EvaluationOnly(string message) =>
+        message is StartupCheck or WaitingForFirstRelease or WaitingForFirstComponent;
+}

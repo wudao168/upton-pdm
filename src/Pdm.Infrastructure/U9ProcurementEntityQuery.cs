@@ -14,6 +14,15 @@ public sealed partial class U9OpenApiClient
     private sealed record ProcurementEntity(string Entity, string Kind, string Header, string Subproject,
         string Item, string Quantity, string? Date = null, string? Unit = null);
 
+    private static readonly ProcurementEntity[] ProcurementEntities = [
+        new("UFIDA.U9.PR.PurchaseRequest.PRLine", "PR", "PR", "SeiBanCode", "ItemInfo.ItemCode", "ReqQtyReqUOM"),
+        new("UFIDA.U9.PM.PO.POLine", "PO", "PurchaseOrder", "SeiBanCode", "ItemInfo.ItemCode", "PurQtyTU"),
+        new("UFIDA.U9.PM.Rcv.RcvLine", "RCV", "Receivement", "SeiBanCode", "ItemInfo.ItemCode", "RcvQtyTU", "ConfirmDate", "TradeUOM.Name"),
+        new("UFIDA.U9.IssueNew.MaterialDeliveryDocBE.MaterialDeliveryDocLine", "ISSUE", "MaterialDeliveryDoc", "SeibanCode", "ItemInfo.Code", "IssuedQtyUOM", "MaterialDeliveryDoc.ConfirmDate", "IssueUOM.Name"),
+        new("UFIDA.U9.InvDoc.MiscShip.MiscShipmentL", "MISC", "MiscShip", "SeibanCode", "ItemInfo.ItemCode", "StoreUOMQty", "MiscShip.BusinessDate", "StoreUOM.Name"),
+        new("UFIDA.U9.InvDoc.TransferForm.TransferFormSL", "TRANSFER", "TransferFormL.TransferForm", "SeibanCode", "ItemInfo.ItemCode", "StoreUOMQty", "TransferFormL.TransferForm.BusinessDate", "StoreUOM.Name")
+    ];
+
     private async Task<U9ProcurementQueryResult> QueryProcurementEntitiesAsync(string baseUrl, string token,
         string organization, IReadOnlyCollection<string> projectCodes, CancellationToken cancellationToken)
     {
@@ -29,15 +38,7 @@ public sealed partial class U9OpenApiClient
             "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], cancellationToken))
             .Where(row => EntityText(row, "IssueApplyDoc.Org.Code") == organization)
             .ToDictionary(row => EntityText(row, "ID")!);
-        ProcurementEntity[] entities = [
-            new("UFIDA.U9.PR.PurchaseRequest.PRLine", "PR", "PR", "SeiBanCode", "ItemInfo.ItemCode", "ReqQtyReqUOM"),
-            new("UFIDA.U9.PM.PO.POLine", "PO", "PurchaseOrder", "SeiBanCode", "ItemInfo.ItemCode", "PurQtyTU"),
-            new("UFIDA.U9.PM.Rcv.RcvLine", "RCV", "Receivement", "SeiBanCode", "ItemInfo.ItemCode", "RcvQtyTU", "ConfirmDate", "TradeUOM.Name"),
-            new("UFIDA.U9.IssueNew.MaterialDeliveryDocBE.MaterialDeliveryDocLine", "ISSUE", "MaterialDeliveryDoc", "SeibanCode", "ItemInfo.Code", "IssuedQtyUOM", "MaterialDeliveryDoc.ConfirmDate", "IssueUOM.Name"),
-            new("UFIDA.U9.InvDoc.MiscShip.MiscShipmentL", "MISC", "MiscShip", "SeibanCode", "ItemInfo.ItemCode", "StoreUOMQty", "MiscShip.BusinessDate", "StoreUOM.Name"),
-            new("UFIDA.U9.InvDoc.TransferForm.TransferFormSL", "TRANSFER", "TransferFormL.TransferForm", "SeibanCode", "ItemInfo.ItemCode", "StoreUOMQty", "TransferFormL.TransferForm.BusinessDate", "StoreUOM.Name")
-        ];
-        foreach (var spec in entities)
+        foreach (var spec in ProcurementEntities)
         {
             var h = spec.Header;
             var fields = new List<string> { "ID", "DocLineNo", h + ".ID", h + ".Org.Code", h + ".DocNo", h + ".BusinessDate", "CreatedOn",

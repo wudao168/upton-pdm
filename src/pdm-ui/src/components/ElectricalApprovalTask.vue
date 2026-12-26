@@ -8,9 +8,10 @@ import { userErrorMessage } from '../userErrorMessage'
 import type { ElectricalApprovalDetail, MyApprovalTask } from '../types'
 import ReleaseReviewProgress from './ReleaseReviewProgress.vue'
 import ReleaseApprovalProgress from './ReleaseApprovalProgress.vue'
+import ElectricalDrawingReleaseLayout from './ElectricalDrawingReleaseLayout.vue'
 
-const props = defineProps<{ task: MyApprovalTask; token: string }>()
-const emit = defineEmits<{ done: [message?: string]; invalid: []; back: [] }>()
+const props = defineProps<{ task: MyApprovalTask; token: string; embedded?: boolean }>()
+const emit = defineEmits<{ done: [message?: string]; invalid: []; back: []; saving: [value: boolean] }>()
 const detail = ref<ElectricalApprovalDetail>()
 const checked = ref<string[]>([])
 type Sheet = { checklist?: string[]; title: string; step: string; version: number; note?: string; columns: string[]; rows: (string | null)[][] }
@@ -35,7 +36,8 @@ const items = computed(() => [
 ])
 const page = ref(1), pageSize = 50
 const drawingFiles = computed(() => detail.value?.drawingFiles ?? [])
-const pages = computed(() => Math.max(1, Math.ceil((sheet.value?.rows.length ?? (detail.value?.scope === 'ElectricalDrawing' ? drawingFiles.value.length : items.value.length)) / pageSize)))
+const drawingReview = computed(() => props.task.electricalDrawingApproval || detail.value?.scope === 'ElectricalDrawing')
+const pages = computed(() => Math.max(1, Math.ceil((sheet.value?.rows.length ?? items.value.length) / pageSize)))
 const rows = computed(() => items.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 let generation = 0
 
@@ -70,6 +72,8 @@ async function load() {
     }
     const value = await readElectricalApproval(props.task.id, props.token)
     if (request !== generation) return
+    if (props.task.electricalDrawingApproval && (value.scope !== 'ElectricalDrawing' || !Array.isArray(value.drawingFiles)
+      || props.task.releasePackageNumber && value.packageNumber !== props.task.releasePackageNumber)) return invalid()
     if (value.taskId !== props.task.id || value.projectId !== props.task.projectId
       || !Object.hasOwn(scopeNames, value.scope) || !Array.isArray(value.items)) return invalid()
     detail.value = value
@@ -118,7 +122,8 @@ async function decide(decision: 'Approved' | 'Rejected') {
     }
   } finally { if (request === generation) saving.value = false }
 }
-watch(() => [props.task.id, props.task.canDecide, props.token] as const, (value, previous) => {
+watch(saving, value => emit('saving', value), { flush: 'sync' })
+watch(() => [props.task.id, props.task.projectId, props.task.releasePackageId, props.task.canDecide, props.token] as const, (value, previous) => {
   if (previous && previous.every((part, i) => part === value[i])) return
   generation++
   loading.value = saving.value = false
@@ -135,7 +140,44 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
 </script>
 
 <template>
-  <section class="electrical-approval-task" data-review-scope :aria-label="detail?.scope === 'ElectricalDrawing' ? '电气图纸待办审批' : task.electricalApproval ? '电气 BOM 待办审批' : '当前单据审批'" :aria-busy="loading || saving">
+  <ElectricalDrawingReleaseLayout v-if="drawingReview" approving :pending="saving" :loading="loading" :error="error"
+    :number="detail?.packageNumber" :project="!embedded && detail ? `${detail.projectCode} · ${detail.projectName}` : undefined"
+    :submitter="detail ? detail.submitterName?.trim() || '姓名待补充' : undefined" :created-at="detail?.createdAt"
+    :progress="detail?.approvalProgress" :files="drawingFiles" :note="detail?.changeReason" status="审批中">
+    <template #actions>
+      <button v-if="!embedded" type="button" class="pdm-secondary-action" :disabled="saving" @click="opinion = ''; emit('back')">返回待办</button>
+      <button v-if="!loading" type="button" class="pdm-secondary-action" :disabled="saving" @click="load">{{ ready ? '刷新' : '重新加载' }}</button>
+      <slot name="actions" />
+      <template v-if="detail">
+        <button type="button" class="pdm-danger-action" :disabled="saving || loading" @click="decide('Rejected')">退回</button>
+        <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="saving || loading || !progress?.complete" @click="decide('Approved')">{{ saving ? '提交中…' : '通过' }}</button>
+      </template>
+    </template>
+    <template #info>
+      <label v-if="detail" class="drawing-opinion">审批意见
+        <textarea v-model="opinion" rows="2" maxlength="500" :disabled="saving"
+          :placeholder="detail.requireOpinion ? '请填写审批意见' : '退回时请填写原因'" @input="error = ''" />
+      </label>
+    </template>
+    <template #history>
+      <slot name="history">
+        <template v-if="detail">
+          <strong>本次送审</strong>
+          <p>{{ detail.packageNumber }}</p>
+          <p>{{ detail.stepName || task.stepName }}</p>
+        </template>
+      </slot>
+    </template>
+    <template v-if="detail" #review>
+      <ReleaseReviewProgress ref="progress" :task-id="task.id" :token="token" assigned />
+    </template>
+    <template #file="{ file }">
+      <button type="button" class="pdm-text-action" :disabled="saving || loading || !progress?.diagrams.some(d => d.versionId === file.versionId)"
+        @click="progress?.openPdf(file.versionId)">{{ progress?.diagrams.some(d => d.versionId === file.versionId && d.complete) ? '已查看' : '审阅图纸' }}</button>
+      <button type="button" class="pdm-text-action" :disabled="loading || saving" @click="downloadDrawing(file.versionId, file.fileName)">下载图纸</button>
+    </template>
+  </ElectricalDrawingReleaseLayout>
+  <section v-else class="electrical-approval-task" data-review-scope :aria-label="task.electricalApproval ? '电气 BOM 待办审批' : '当前单据审批'" :aria-busy="loading || saving">
     <header>
       <strong>{{ sheet?.step || detail?.stepName || task.stepName || '电气 BOM 审批' }}</strong>
       <button type="button" class="pdm-secondary-action" :disabled="saving" @click="opinion = ''; emit('back')">返回待办</button>
@@ -164,25 +206,9 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
         <strong>{{ detail.projectCode }} · {{ detail.projectName }}</strong>
         <span>{{ detail.packageNumber }} · {{ scopeNames[detail.scope] }}</span>
         <span>提交人 {{ detail.submitterName?.trim() || '姓名待补充' }} · {{ detail.createdAt.slice(0, 10) }}</span>
-        <span v-if="detail.scope !== 'ElectricalDrawing'">整包倍数 {{ detail.wholeSetMultiplier ?? 1 }} · {{ priorities[detail.drawingPriority ?? 'Normal'] ?? '—' }} · 需求日期 {{ detail.drawingRequiredOn?.slice(0, 10) || '未设置' }}</span>
+        <span>整包倍数 {{ detail.wholeSetMultiplier ?? 1 }} · {{ priorities[detail.drawingPriority ?? 'Normal'] ?? '—' }} · 需求日期 {{ detail.drawingRequiredOn?.slice(0, 10) || '未设置' }}</span>
       </div>
-      <p v-if="detail.changeReason">{{ detail.scope === 'ElectricalDrawing' ? '发布备注' : '变更原因' }} {{ detail.changeReason }}</p>
-      <template v-if="detail.scope === 'ElectricalDrawing'">
-        <strong>审批图纸（{{ drawingFiles.length }} 份）</strong>
-        <div class="electrical-items" tabindex="0" aria-label="冻结的电气图纸">
-          <table>
-            <thead><tr><th>文件名称</th><th>版本</th><th>操作</th></tr></thead>
-            <tbody><tr v-for="file in drawingFiles.slice((page - 1) * pageSize, page * pageSize)" :key="file.versionId">
-              <td style="text-align: left">{{ file.fileName }}</td><td>V{{ file.versionNumber }}</td>
-              <td>
-                <button type="button" class="pdm-text-action" :disabled="!progress?.diagrams.some(d => d.versionId === file.versionId)" @click="progress?.openPdf(file.versionId)">{{ progress?.diagrams.some(d => d.versionId === file.versionId && d.complete) ? '已查看' : '审阅图纸' }}</button>
-                <button type="button" class="pdm-text-action" @click="downloadDrawing(file.versionId, file.fileName)">下载图纸</button>
-              </td>
-            </tr></tbody>
-          </table>
-        </div>
-      </template>
-      <template v-else>
+      <p v-if="detail.changeReason">变更原因 {{ detail.changeReason }}</p>
       <strong>本次电气清单（{{ detail.items.length }} 项）</strong>
       <p v-if="removals">本次确认移除 {{ removals }} 项。<span v-if="removals > (detail.removedItems?.length ?? 0)" role="alert">部分历史明细缺失，请核实移除内容后再审批。</span></p>
       <small v-if="rows.length" class="scroll-hint">左右滑动清单可查看型号、品牌及备注。</small>
@@ -199,7 +225,6 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
           </tbody>
         </table>
       </div>
-      </template>
       </template>
       <nav v-if="pages > 1" aria-label="审批明细分页">
         <button type="button" class="pdm-secondary-action" :disabled="page === 1" @click="page--">上一页</button>
@@ -223,6 +248,7 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
 </template>
 
 <style scoped>
+.drawing-opinion textarea { width: 100%; min-height: 52px; }
 .sheet-check{display:flex;align-items:center;gap:6px}
 .sheet-note{white-space:pre-line;margin:0}
 .electrical-approval-task{display:grid;gap:10px;min-width:0;grid-template-columns:minmax(0,1fr);font-family:var(--pdm-font-ui);font-size:var(--pdm-font-size-body);overflow-wrap:anywhere}

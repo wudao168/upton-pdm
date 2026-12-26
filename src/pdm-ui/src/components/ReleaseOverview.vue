@@ -27,6 +27,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   open: [releasePackageId: string]
+  openElectrical: [releaseId: string]
   retryPreview: [releasePackageId: string]
   previewAttention: [projectId: string, hasIssue: boolean]
   headingLayout: [layout: { height: number; offset: number }]
@@ -248,13 +249,15 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
           <span :class="streamRef.value.active.length ? 'is-active' : 'is-clear'">{{ streamRef.value.active.length ? `在途 ${streamRef.value.active.length}` : '无在途' }}</span>
         </header>
         <div v-if="streamRef.value.active.length" class="pdm-release-overview-active">
-          <strong>待处理</strong>
-          <div v-for="release in streamRef.value.active" :key="release.id">
+          <div v-for="(release, index) in streamRef.value.active" :key="release.id" class="pdm-release-pending-item">
+          <div class="pdm-release-pending-heading">
+            <strong v-if="index === 0">待处理</strong>
+            <ReleaseApprovalProgress :steps="release.steps" :state="release.state" :username="username" compact="inline" />
+          </div>
           <button type="button" class="pdm-release-package-row" @click="emit('open', release.id)">
             <span class="pdm-release-package-description"><span :title="release.number">{{ release.number }}</span><small :title="visibleChangeNumber(release)">{{ scopeLabel(release.scope) }}<template v-if="visibleChangeNumber(release)"> · {{ visibleChangeNumber(release) }}</template></small></span>
             <em class="pdm-release-package-status" :class="{ 'is-error': release.state === '发布失败' || release.previewState === 'Failed' }">{{ release.state === '发布中' && release.previewState === 'Failed' ? '转图失败' : release.state }}</em>
           </button>
-          <ReleaseApprovalProgress :steps="release.steps" :state="release.state" :username="username" compact />
           <small v-if="release.state === '发布失败'" class="pdm-release-failure-reason">失败原因：{{ releaseFailureMessage(release.publishError) }}</small>
           <small v-if="release.state === '发布中'" class="pdm-release-publishing-reason">{{ releasePublishingMessage(release) }}<template v-if="release.previewUpdatedAt"> 最近转图状态更新：{{ new Date(release.previewUpdatedAt).toLocaleString('zh-CN', { hour12: false }) }}</template></small>
           <button v-if="canManageRelease && canRetryReleasePreview(release)" type="button" class="pdm-secondary-action pdm-release-retry-conversion" :disabled="pending" @click="requestConversionRetry(release.id)">{{ pending && retryRequestedId === release.id ? '正在提交…' : release.state === '发布失败' ? '续跑发布' : '重试转图' }}</button>
@@ -288,7 +291,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
         </div>
       </article>
       <ElectricalDrawingReleasePanel v-if="electricalDrawingReleases && projectId && token" :project-id="projectId" :token="token"
-        @view-published-drawings="emit('viewPublishedDrawings', $event)" />
+        @open="emit('openElectrical', $event)" @view-published-drawings="emit('viewPublishedDrawings', $event)" />
     </div>
   </section>
 </template>
@@ -338,6 +341,14 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 .pdm-release-heading-text small { display: block; color: var(--pdm-muted); }
 .pdm-release-overview-grid :deep(.pdm-release-heading-text :is(h3, small)) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pdm-release-stream-card { container: release-stream / inline-size; }
+.pdm-release-pending-item { min-width: 0; }
+.pdm-release-pending-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--pdm-control-gap, 8px);
+  margin-block-end: 6px;
+}
+.pdm-release-pending-heading:empty { display: none; }
 .pdm-release-overview-heading.pdm-release-stream-heading {
   grid-template-columns: minmax(0, 1fr) auto minmax(54px, 1fr);
 }

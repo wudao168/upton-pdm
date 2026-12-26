@@ -10,6 +10,27 @@ beforeEach(()=>{vi.resetAllMocks();vi.mocked(api.listReleaseDrawingReviews).mock
 describe('图档页发布审核入口',()=>{
   it('定位当前发布包并按实际节点提供审核操作',async()=>{const w=render();await flushPromises();expect(w.get('[data-review]').text()).toBe('true');expect(w.emitted('active')?.at(-1)).toEqual([true]);await w.get('select').setValue('');expect(w.find('[data-review]').exists()).toBe(false);w.unmount()})
   it('撤销审批权限后立即只读，撤销资料权限后停止展示',async()=>{const w=render();await flushPromises();await w.setProps({permissions:['release.view']});expect(w.get('[data-review]').text()).toBe('false');await w.setProps({permissions:[]});await flushPromises();expect(w.find('[data-review]').exists()).toBe(false);w.unmount()})
+  it('再次进入原单优先定位尚未确认的必审图纸，明确指定退回图纸时按指定项定位', async () => {
+    const item = (id: string, required = true) => ({ documentId: id, versionId: id + '-version', sha256: '',
+      fileName: id + '.SLDDRW', token: id, bomItemIds: [], required, status: 'Pending' as const, notes: [] })
+    vi.mocked(api.listReleaseDrawingReviews).mockResolvedValue([{ ...release, drawingReview: {
+      revision: 2, items: [item('confirmed'), item('reference', false), item('pending')],
+      preservedConfirmations: { main: ['confirmed'] },
+    } }])
+    const wrapper = mount(Workspace, {
+      props: { projectId: 'project', token: 'token', username: 'reviewer', permissions: ['release.view'],
+        requestedId: 'p', visible: true },
+      slots: { default: '<template #default="state"><div data-drawing>{{state.drawingId}}</div></template>' },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.get('[data-drawing]').text()).toBe('pending')
+      await wrapper.setProps({ visible: false })
+      await wrapper.setProps({ visible: true, requestedDrawingId: 'confirmed' })
+      await flushPromises()
+      expect(wrapper.get('[data-drawing]').text()).toBe('confirmed')
+    } finally { wrapper.unmount() }
+  })
   it('收到退回提醒后定位对应图纸', async () => {
     const drawing = (id: string) => ({
       documentId: id, versionId: id + '-version', sha256: '', fileName: id + '.SLDDRW',

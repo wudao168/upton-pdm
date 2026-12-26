@@ -151,6 +151,33 @@ public sealed class PlannedOutsideApprovalMySqlTests(ITestOutputHelper output)
         await Assert.ThrowsAsync<PdmConflictException>(() => Decide(second.ApprovalTasks[1], "approver2", ApprovalDecision.Approved, "重复审批"));
         output.WriteLine($"Wrong reviewer, rejection and duplicate decision checks={timer.ElapsedMilliseconds}ms");
 
+        // 同一包按实际提交人跳过本人复核，途中由他人签批后再跳过本人审核，最后仍须本人手动终审。
+        var route = new[] { ApprovalStage.MechanicalEngineer, ApprovalStage.MainDesigner,
+            ApprovalStage.MechanicalSupervisor, ApprovalStage.HardwareEngineer, ApprovalStage.HardwareSupervisor };
+        var assigned = route.Select((stage, i) => new ApprovalTask(Guid.NewGuid(), packageId, stage,
+            i == 2 ? "approver2" : actor, null, null, null, null) { StepOrder = i + 1, StepName = $"审核{i+1}" }).ToArray();
+        timer.Restart();
+        var same = await repository.SubmitReleasePackageAsync(packageId, actor, default,
+            expectedPackage: rejected with { ApprovalTasks = assigned });
+        output.WriteLine($"同人送审（5 节点，3 行）={timer.Elapsed.TotalMilliseconds:F2}ms");
+        Assert.True(same.ApprovalTasks[1].IsSubmitterSkipped);
+        Assert.Null(same.ApprovalTasks[1].DecisionBy);
+        Assert.Null(same.ApprovalTasks[3].Decision);
+        Assert.Equal(assigned[2].Id, Assert.Single(await repository.ListPendingApprovalTasksAsync(projectId, default)).Id);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Decide(assigned[1], actor, ApprovalDecision.Approved, "重复"));
+        timer.Restart();
+        var finalPending = await Decide(assigned[2], "approver2", ApprovalDecision.Approved, "已核对");
+        output.WriteLine($"人工审核并跳过下一步={timer.Elapsed.TotalMilliseconds:F2}ms");
+        Assert.True(finalPending.ApprovalTasks[3].IsSubmitterSkipped);
+        Assert.Null(finalPending.ApprovalTasks[4].Decision);
+        Assert.Equal(ReleasePackageState.Approval, finalPending.State);
+        Assert.Equal(assigned[4].Id, Assert.Single(await repository.ListPendingApprovalTasksAsync(projectId, default)).Id);
+        Assert.Equal(0, await CountEvents());
+        var reset = await repository.WithdrawReleasePackageAsync(packageId, actor, default);
+        Assert.All(reset.ApprovalTasks, task => Assert.False(task.IsSubmitterSkipped));
+        var forRejection = await Submit(reset, "approver2");
+        rejected = await Decide(forRejection.ApprovalTasks[1], "approver2", ApprovalDecision.Rejected, "核对后重提");
+
         // 退回后按新流程送审。审批中再改设置，已冻结的两个审批节点、版本与代批配置必须不变。
         timer.Restart();
         var before = await repository.GetSystemSettingsAsync(default);

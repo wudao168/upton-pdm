@@ -214,7 +214,7 @@ public sealed class HistoricalProjectImportApiTests(ITestOutputHelper output)
         return output.ToArray();
     }
 
-    private static void Authenticate(HttpClient client, string actor, UserRole role) =>
+    internal static void Authenticate(HttpClient client, string actor, UserRole role) =>
         client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
             "upton-pdm", "upton-pdm-clients", [new Claim(ClaimTypes.Name, actor), new Claim(ClaimTypes.Role, role.ToString())],
             expires: DateTime.UtcNow.AddMinutes(10), signingCredentials: new(

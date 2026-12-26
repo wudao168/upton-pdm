@@ -2696,22 +2696,37 @@ describe('BomManager', () => {
     expect(wrapper.emitted('save')).toBeUndefined();expect(data.map(row=>row.quantity)).toEqual([1,2]);wrapper.unmount()
   })
 
-  it('opens the release overview when the workspace asks for the release view', async () => {
-    const release = {
+  it('发布页直达共用工作区，切换分类和展开统计不离开当前发布单', async () => {
+    const release: ReleasePackageSummary = {
       id: 'release-tab-1', number: 'RP-P1-1', scope: 'NonStandardWithDrawing', state: '草稿',
       createdAt: '2026-09-20T00:00:00Z', changeNumber: 'RP-P1-1',
-    } as unknown as ReleasePackageSummary
+      workflowVersion: 1, selectedBomItemIds: [], createsManufacturingBaseline: false, locksDocuments: false,
+      standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [], steps: [],
+    }
     const wrapper = mount(BomManager, {
       props: {
         projectId: 'project-release-tab', sourceData: [], standard: [], nonStandard: [], electrical: [],
         declarations: [], pending: false, releasePackages: [release], versions: [], baselines: [], requestedBomKind: 'Release',
       },
+      global: { plugins: [ElementPlus] },
     })
     await flushPromises()
 
-    // 发布页已移到工作区顶部页签（BOM和备料之间），BOM面板内不再有发布子页签。
     expect(wrapper.findAll('.pdm-release-tab')).toHaveLength(0)
+    expect(wrapper.find('.release-surface-drawer').exists()).toBe(false)
+    const page = wrapper.get('[aria-label="发布管理"]')
+    await page.findAll('[aria-label="发布分类"] button').find(button => button.text() === '非标件')!.trigger('click')
+    const current = () => wrapper.get('.release-workspace__history .release-record[aria-current="true"]').text()
+    expect(current()).toContain(release.number)
+    const stats = page.findAll('button').find(button => button.text() === '发布统计')!
+    expect(stats.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.pdm-bom-release-overview').exists()).toBe(false)
+    await stats.trigger('click')
     expect(wrapper.find('.pdm-bom-release-overview').exists()).toBe(true)
+    expect(current()).toContain(release.number)
+    await stats.trigger('click')
+    expect(wrapper.find('.pdm-bom-release-overview').exists()).toBe(false)
+    expect(current()).toContain(release.number)
     expect(wrapper.emitted('kindChange')).toEqual([['Release']])
     expect(wrapper.emitted('bomRequestHandled')).toHaveLength(1)
     wrapper.unmount()
@@ -2833,7 +2848,7 @@ describe('BomManager', () => {
         standard: [], nonStandard: [], electrical: [], declarations: [], releasePackages: [releasePackage], pending: false, editable: true, canManageRelease: true, canManageMechanicalRelease: true,
         versions: [{ id: 'standard-draft', projectId: 'project', kind: 'Standard', versionNumber: 1, label: 'S-B01', state: 'Draft', items: [], createdBy: 'admin', createdAt: '2026-08-21', updatedBy: 'admin', updatedAt: '2026-08-21' }],
       },
-      global: { stubs: { ElDrawer: { template: '<div><slot /></div>' } } },
+      global: { plugins: [ElementPlus] },
     })
 
     expect(wrapper.find('.pdm-bom-release-info').exists()).toBe(false)
@@ -2863,10 +2878,13 @@ describe('BomManager', () => {
 
     await actions.findAll('button').find(button => button.text() === '处理审批 1')!.trigger('click')
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(true)
-    await actions.get('.pdm-bom-publish-actions [data-pdm-primary]').trigger('click')
+    const history = () => wrapper.get('.release-workspace__history')
+    expect(history().get('.release-record[aria-current="true"]').text()).toContain(releasePackage.number)
+    await history().get('header button').trigger('click')
     expect(wrapper.find('.pdm-release-create-form').exists()).toBe(true)
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(false)
-    await wrapper.get('.pdm-bom-release-history > button').trigger('click')
+    await history().get('.release-record').trigger('click')
+    expect(history().get('.release-record[aria-current="true"]').text()).toContain(releasePackage.number)
     expect(wrapper.find('.pdm-release-summary').exists()).toBe(true)
 
     await wrapper.setProps({ releasePackages: [] })
@@ -2874,6 +2892,7 @@ describe('BomManager', () => {
     expect(labels).toEqual(expect.arrayContaining(releaseActions))
     expect(labels).not.toContain('发布记录')
     expect(labels).not.toContain('处理审批 1')
+    wrapper.unmount()
   })
 
   it('发布窗口沿用已勾选的非标件，源数据待处理项不阻止创建草稿', async () => {
@@ -3037,7 +3056,7 @@ describe('BomManager', () => {
     expect(wrapper.emitted('export')).toEqual([['Standard', 'Structure'], ['Standard', 'Summary']])
   })
 
-  it('defaults to formal after long-lead publication and keeps repeated long-lead available after formal publication', async () => {
+  it('长交期发布后新建默认正式发布，首次正式发布后仅允许增补/变更', async () => {
     const longLead: ReleasePackageSummary = {
       id: 'release-long-lead', number: 'RP-LL-001', state: '已发布', steps: [], scope: 'StandardLongLead',
       workflowVersion: 1, selectedBomItemIds: [], createsManufacturingBaseline: false, locksDocuments: false,
@@ -3050,18 +3069,22 @@ describe('BomManager', () => {
       props: {
         standard: [], nonStandard: [], electrical: [], declarations: [], releasePackages: [longLead], pending: false, editable: true, canManageRelease: true, canManageMechanicalRelease: true,
       },
-      global: { stubs: { ElDrawer: { template: '<div><slot /></div>' } } },
+      global: { plugins: [ElementPlus] },
     })
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
+    await wrapper.get('.pdm-bom-publish-actions [data-pdm-primary]').trigger('click')
+    await flushPromises()
     expect((wrapper.get('.pdm-release-type-row select').element as HTMLSelectElement).value).toBe('StandardFormal')
     // 首次正式发布前不提供增补/变更。
     expect(wrapper.findAll('.pdm-release-type-row option').map(option => option.text()))
       .toEqual(['标准件 · 长交期BOM发布', '标准件 · 正式发布', '普通', '优先', '紧急'])
 
     await wrapper.setProps({ releasePackages: [longLead, formal] })
+    await wrapper.get('.release-workspace__history header button').trigger('click')
     expect(wrapper.findAll('.pdm-release-type-row option').map(option => option.text())).toEqual(['标准件 · 增补/变更', '普通', '优先', '紧急'])
     expect((wrapper.get('.pdm-release-type-row select').element as HTMLSelectElement).value).toBe('StandardSupplement')
+    wrapper.unmount()
   })
 
   it('shows the complete material property columns in the required order', async () => {

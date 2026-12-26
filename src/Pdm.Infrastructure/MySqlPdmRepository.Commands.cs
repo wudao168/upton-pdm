@@ -619,9 +619,11 @@ public sealed partial class MySqlPdmRepository
             var selfCheckTaskId = await connection.QuerySingleAsync<Guid>(new CommandDefinition(
                 "SELECT id FROM approval_task WHERE release_package_id=@PackageId ORDER BY step_order LIMIT 1",
                 new { PackageId = releasePackageId }, transaction, cancellationToken: cancellationToken));
+            var submittedAt = timeProvider.GetUtcNow().UtcDateTime;
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE approval_task SET decision_by=@Actor,decision_value='Approved',decision_comment='提交人自检',decided_at=@Now WHERE id=@TaskId",
-                new { Actor = actor, Now = timeProvider.GetUtcNow().UtcDateTime, TaskId = selfCheckTaskId }, transaction, cancellationToken: cancellationToken));
+                new { Actor = actor, Now = submittedAt, TaskId = selfCheckTaskId }, transaction, cancellationToken: cancellationToken));
+            await SkipSubmitterStepsAsync(connection, transaction, candidate, selfCheckTaskId, submittedAt, cancellationToken, actor);
         }
         var pendingTaskCount = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM approval_task WHERE release_package_id=@PackageId AND decision_value IS NULL",
@@ -638,6 +640,20 @@ public sealed partial class MySqlPdmRepository
             ?? throw new PdmNotFoundException("发布包不存在。");
         await transaction.CommitAsync(cancellationToken);
         return package;
+    }
+
+    private static async Task SkipSubmitterStepsAsync(MySqlConnection connection, MySqlTransaction transaction,
+        ReleasePackage package, Guid completedId, DateTime at, CancellationToken ct, string? submitting = null)
+    {
+        var ids = ReleaseApprovalRouting.SkipsAfter(package, completedId, submitting);
+        if (ids.Count == 0) return;
+        var count = await connection.ExecuteAsync(new CommandDefinition(
+            """
+            UPDATE approval_task SET decision_by=NULL,decision_value='Approved',decision_comment=@Reason,decided_at=@At
+            WHERE release_package_id=@PackageId AND id IN @Ids AND decision_value IS NULL
+            """, new { PackageId = package.Id, Ids = ids, Reason = ApprovalTask.SubmitterSkipReason, At = at },
+            transaction, cancellationToken: ct));
+        if (count != ids.Count) throw new PdmConflictException("审批节点已变化，请刷新发布单后重试。");
     }
 
     public async Task<ReleasePackage> WithdrawReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken)
@@ -721,9 +737,10 @@ public sealed partial class MySqlPdmRepository
             throw new PdmConflictException("当前发布包尚未到达该审批节点。 ");
         }
 
+        ReleasePackage? reviewPackage = null;
         if (decision == ApprovalDecision.Approved)
         {
-            var reviewPackage = await FindReleasePackageAsync(connection, transaction, row.ReleasePackageId, cancellationToken)
+            reviewPackage = await FindReleasePackageAsync(connection, transaction, row.ReleasePackageId, cancellationToken)
                 ?? throw new PdmNotFoundException("发布包不存在。");
             ReleaseDrawingReviewService.RequireComplete(reviewPackage, reviewPackage.ApprovalTasks.Single(task => task.Id == taskId), actor);
         }
@@ -751,6 +768,8 @@ public sealed partial class MySqlPdmRepository
             transaction,
             cancellationToken: cancellationToken));
 
+        if (reviewPackage is not null)
+            await SkipSubmitterStepsAsync(connection, transaction, reviewPackage, taskId, now, cancellationToken);
         var remainingTaskCount = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM approval_task WHERE release_package_id=@PackageId AND decision_value IS NULL",
             new { PackageId = row.ReleasePackageId }, transaction, cancellationToken: cancellationToken));

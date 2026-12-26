@@ -76,6 +76,18 @@ public static class MaterialEndpointExtensions
             return Results.Ok(await service.ListMaterialDirectoryAsync(actor, role, cancellationToken));
         });
 
+        api.MapPost("/materials/bom-headers/removal-preview", async (BomHeaderRemovalRequest request, HttpContext context, BomHeaderService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.PreviewRemovalAsync(request, actor, role, ct));
+        });
+
+        api.MapPost("/materials/bom-headers/remove", async (BomHeaderRemovalRequest request, HttpContext context, BomHeaderService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.RemoveHeaderAsync(request, actor, role, ct));
+        });
+
         api.MapGet("/materials/pending-approval", async (HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);

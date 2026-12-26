@@ -594,8 +594,23 @@ const canDecideDrawingReview = computed(() => {
 const releaseDocumentReviewInline = ref(false)
 const releaseDocumentReviewActive = ref(false), requestedDocumentReleaseId = ref('')
 const requestedReviewDrawingId = ref('')
+const canOpenReleaseDrawings = computed(() => workspace.project.value.canReadContent && canViewTab('documents')
+  && workspace.project.value.effectiveProjectPermissions?.includes('release.view') === true)
+const canReturnToRelease = computed(() => !!requestedDocumentReleaseId.value && canOpenReleaseDrawings.value && canViewTab('release'))
 watch(releaseDocumentReviewActive, active => { if(active)drawingReviewPanelCollapsed.value=false })
-watch(() => workspace.project.value.id, () => { releaseDocumentReviewActive.value = false; requestedDocumentReleaseId.value = ''; requestedReviewDrawingId.value = '' })
+function clearDocumentReleaseRequest() {
+  requestedDocumentReleaseId.value = ''
+  requestedReviewDrawingId.value = ''
+}
+watch([() => workspace.project.value.id, navigationContextKey, workspace.authenticated], () => {
+  releaseDocumentReviewActive.value = false
+  requestedReleasePackageId.value = ''
+  clearDocumentReleaseRequest()
+}, { flush: 'sync' })
+watch(projectTab, tab => {
+  if (tab !== 'documents') clearDocumentReleaseRequest()
+  if (tab !== 'release') requestedReleasePackageId.value = ''
+}, { flush: 'sync' })
 const workspaceReleasePending = ref(false)
 const workspaceEditLock = ref<EditLockSummary>()
 let workspaceEditLockRequest: AbortController | undefined
@@ -640,9 +655,23 @@ watch([workspaceReleaseDocumentId, () => workspace.project.value.id, navigationC
   void refreshWorkspaceEditLock()
 })
 async function openDocumentReleaseReview(id: string, documentId = '') {
+  if (!canOpenReleaseDrawings.value) {
+    ElMessage.warning('当前账号没有该项目的图档或发布查看权限。')
+    return
+  }
+  if (bomHasUnsavedChanges.value) {
+    ElMessage.warning('当前BOM有未保存修改，请先保存或撤销修改后再打开图档。')
+    return
+  }
   requestedReviewDrawingId.value = documentId
   requestedDocumentReleaseId.value = id
   await openProjectTab('documents')
+}
+async function returnToRelease() {
+  if (!canReturnToRelease.value || projectTabPending.value || projectTab.value !== 'documents') return
+  const id = requestedDocumentReleaseId.value
+  clearAssignedBomRelease()
+  await openProjectTab('release', undefined, { releaseId: id })
 }
 const drawingReviewOverlayState = computed(() => ({
   // 图档统一使用页面内的发布包审核栏，原生预览区域为右栏让出空间。
@@ -774,7 +803,7 @@ function readRememberedProjectCenterPage() {
   return null
 }
 
-async function openProjectTab(tab: ProjectTab, planView?: 'single', refresh = false, previousReviews = workspace.drawingReviews.value, recordRead: 'full' | 'retry' = 'full') {
+async function openProjectTab(tab: ProjectTab, planView?: 'single', refresh: boolean | { releaseId: string } = false, previousReviews = workspace.drawingReviews.value, recordRead: 'full' | 'retry' = 'full') {
   const allowedTabs = supportedProjectTabs.filter(candidate => canViewTab(candidate) && (workspace.project.value.canReadContent || candidate === 'overview' || candidate === 'records'))
   if (!canNavigate('workspace') || !allowedTabs.length) { await handleNavigation('tasks'); return }
   if (!allowedTabs.includes(tab)) tab = allowedTabs[0]!
@@ -793,19 +822,21 @@ async function openProjectTab(tab: ProjectTab, planView?: 'single', refresh = fa
   const sequence = ++projectTabNavigationSequence
   const targetProjectId = workspace.project.value.id
   const revision = navigationRevision
-  const current = () => sequence === projectTabNavigationSequence && revision === navigationRevision && targetProjectId === workspace.project.value.id && projectTab.value === nextTab
+  const context = navigationContextKey.value
+  const current = () => sequence === projectTabNavigationSequence && revision === navigationRevision
+    && context === navigationContextKey.value && targetProjectId === workspace.project.value.id && projectTab.value === nextTab
   showSingleProjectPlan.value = nextTab === 'project-plan' && planView === 'single'
   projectTab.value = nextTab
   projectTabPending.value = true
   try {
-    await workspace.ensureProjectTab(nextTab, refresh)
-    if (!current()) return
+    const loaded = await workspace.ensureProjectTab(nextTab, typeof refresh === 'object' ? 'release' : refresh)
+    if (!current() || (typeof refresh === 'object' && loaded === false)) return
     if (refresh && panelTab === 'information') await informationPanel.value?.refresh()
   }
   catch (cause) { console.error('页面资料读取失败', cause); if (sequence === projectTabNavigationSequence) ElMessage.error('页面资料读取失败，请刷新后重试。'); return }
   finally { if (sequence === projectTabNavigationSequence) projectTabPending.value = false }
   if (!current()) return
-  if (refresh) projectTabRefreshVersion.value++
+  if (refresh === true) projectTabRefreshVersion.value++
   if (panelTab === 'information') mountedInformationProjectId.value = workspace.project.value.id
   if (panelTab === 'information') await informationPanel.value?.refreshIfStale()
   if (!current()) return
@@ -813,6 +844,15 @@ async function openProjectTab(tab: ProjectTab, planView?: 'single', refresh = fa
   if (panelTab === 'documents') mountedDocumentsProjectId.value = workspace.project.value.id
   projectTab.value = nextTab
   if (releaseRequested && nextTab === 'release') {
+    if (typeof refresh === 'object') {
+      const target = workspace.releasePackages.value.find(item => item.id === refresh.releaseId)
+      if (target && canViewTab('release')) {
+        requestedBomKind.value = undefined
+        requestedReleasePackageId.value = target.id
+      } else if (!workspace.moduleErrors.value.some(error => error.tab === 'release')) {
+        ElMessage.warning('原发布单已删除或当前账号无权查看，请核对发布记录。')
+      }
+    }
     if (!requestedReleasePackageId.value) requestedBomKind.value = 'Release'
   }
   else if (panelTab === 'bom' && activeBomKind.value === 'Release') requestedBomKind.value = 'Source'
@@ -830,7 +870,9 @@ async function openProjectTab(tab: ProjectTab, planView?: 'single', refresh = fa
   await nextTick()
   if (!current()) return false
   const failed = workspace.moduleErrors.value.some(error => error.tab === nextTab || (nextTab === 'files' && error.tab === 'documents') || (nextTab === 'release' && error.tab === 'bom') || (nextTab === 'bom' && error.tab === 'release'))
-  if (!failed && nextTab !== 'files') window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', { detail: { projectId: targetProjectId, tab: nextTab } }))
+  if (!failed && nextTab !== 'files') window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', {
+    detail: { projectId: targetProjectId, tab: nextTab, releaseLoaded: nextTab === 'release' && !!refresh },
+  }))
   return !failed
 }
 
@@ -1675,7 +1717,8 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
 </script>
 
 <template>
-  <el-dialog :model-value="!!electricalTask" :title="electricalTask?.electricalApproval ? '电气 BOM 审批' : '待办审批'" width="min(1020px, 96vw)" destroy-on-close
+  <el-dialog :model-value="!!electricalTask" :title="electricalTask?.electricalDrawingApproval ? '电气图纸审批' : electricalTask?.electricalApproval ? '电气 BOM 审批' : '待办审批'"
+    :width="electricalTask?.electricalDrawingApproval ? 'min(1680px, calc(100vw - 24px))' : 'min(1020px, 96vw)'" destroy-on-close
     :close-on-click-modal="false" :close-on-press-escape="false" :show-close="false">
     <ElectricalApprovalTask v-if="electricalTask" :key="electricalTask.id" :task="electricalTask" :token="workspace.getAccessToken()"
       @back="electricalTaskId = ''" @done="finishElectricalApproval(false, $event)" @invalid="finishElectricalApproval(true)" />
@@ -2046,6 +2089,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
             <div v-if="canViewTab(projectTab)" class="pdm-project-tab-content">
             <SquareLoader v-if="projectTabPending" overlay show-label label="正在读取页面资料…" />
             <BomManager :can-use-material-master="['material.view', 'bom.edit', 'standard-library.view'].some(code => workspace.hasPermission(code))"
+              :approval-tasks="workspace.myApprovalTasks.value" @electrical-task-done="finishElectricalApproval(false, $event)"
               @outside-saved="release => workspace.releasePackages.value = [release, ...workspace.releasePackages.value.filter(item => item.id !== release.id)]"
               :requested-component-bom="requestedComponentBom" @component-bom-handled="requestedComponentBom = undefined" @view-published-drawings="openPublishedDrawings" @release-review-documents="openDocumentReleaseReview" :can-add-spare-parts="workspace.hasPermission('spare-parts.maintain')" :active="activeView === 'workspace' && (projectTab === 'bom' || projectTab === 'release')" @release-preview-attention="(projectId, hasIssue) => { releasePreviewIssues[projectId] = hasIssue }" @release-confirmation="workspace.confirmBomRelease" :drawing-reviews="workspace.drawingReviews.value" :drawing-review-candidates="workspace.drawingReviewCandidates.value" :requested-bom-kind="requestedBomKind" @open-bom="openHierarchyBom" @kind-change="handleBomKindChange" @bom-request-handled="requestedBomKind = undefined" v-if="mountedBomProjectId === workspace.project.value.id && !workspace.moduleErrors.value.some(error => error.tab === 'bom' || ((projectTab === 'release' || projectTab === 'bom') && error.tab === 'release'))" v-show="projectTab === 'bom' || (projectTab === 'release' && assignedBomRelease?.projectId !== workspace.project.value.id)" :source-data="workspace.bomSourceData.value" :source-data-error="workspace.bomSourceDataError.value" :source-data-loaded="workspace.bomSourceDataLoaded.value" :standard="workspace.standardBom.value" :non-standard="workspace.nonStandardBom.value" :unclassified="workspace.unclassifiedBom.value" :electrical="workspace.electricalBom.value" :reference-root="workspace.root.value" :documents="workspace.managedDocuments.value" :document-relations="workspace.documentRelations.value" :validation-rules="workspace.systemSettings.value.validationRules" :release-change-reason-types="workspace.systemSettings.value.releaseChangeReasonTypes" :change-reason-labels="workspace.systemSettings.value.releaseChangeReasonLabels" :formal-supplement-policies="workspace.systemSettings.value.formalSupplementPolicies" :declarations="workspace.bomEmptyDeclarations.value" :versions="workspace.bomVersions.value" :baselines="workspace.bomBaselines.value" :release-packages="workspace.releasePackages.value" :username="workspace.currentUsername.value" :upload-progress="workspace.uploadProgress.value" :operation-error="workspace.operationError.value" :can-manage-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true" :can-manage-mechanical-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true && workspace.project.value.effectiveProjectPermissions?.includes('release.mechanical') === true" :can-decide-approval="canApproveReleaseNode(currentProjectCenterPermissions)" :can-emergency-decide="workspace.hasPermission('approval.emergency-substitute')" :requested-release-package-id="requestedReleasePackageId" :pending="workspace.operationPending.value" :editable="bomEditable" :token="workspace.getAccessToken()" :project-id="workspace.project.value.id" :project="workspace.project.value" :projects="workspace.projects.value" :preview-reconciliation="workspace.previewBomFromDrawings" @dirty-change="bomHasUnsavedChanges = $event" @save-multiplier="(kind, multiplier, expected) => runOperation(() => workspace.updateBomMultiplier(kind, multiplier, expected), 'BOM整套倍率已保存；发布将使用该倍率')" @save="(kind, items) => runOperation(() => workspace.saveBomItems(kind, items), items.some(item => item.copiedFromBomItemId) ? 'BOM已保存。复制件独立维护，不回写原图。' : 'BOM已保存；CAD来源物料的变更已进入SolidWorks待写回队列')" @import="(kind, file, confirmation) => runOperation(() => workspace.importBomFile(kind, file, confirmation), 'BOM已导入并保存')" @export="(kind, mode) => runOperation(() => workspace.exportBomFile(kind, mode), 'BOM已导出')" @export-wear-parts="mode => runOperation(() => workspace.exportWearPartBomFile(mode), '易损件BOM已导出')" @resolve="(itemId, action, targetKind) => runOperation(() => workspace.resolveBomItem(itemId, action, targetKind), '待处理项已更新，保存BOM后再写回SolidWorks')" @batch-retain="itemIds => runOperation(() => workspace.retainBomItems(itemIds), '所选待处理BOM项已确认保留')" @batch-update="(input) => runOperation(() => workspace.batchUpdateBomItems(input), 'BOM属性已更新，保存BOM后再写回SolidWorks')" @batch-delete="(itemIds, reason) => runOperation(() => workspace.batchDeleteBomItems(itemIds, reason), '所选BOM物料已移入回收站')" @batch-restore="(itemIds, mode) => runOperation(() => workspace.batchRestoreBomItems(itemIds, mode), mode === 'AsManual' ? '所选物料已转为人工物料并恢复' : '所选BOM物料已恢复')" @batch-permanently-delete-manual="itemIds => runOperation(() => workspace.permanentlyDeleteManualBomItems(itemIds), '所选人工来源BOM物料已彻底删除')" @release-exclusion="(itemIds, excluded, reason) => runOperation(() => workspace.setBomReleaseExclusion(itemIds, excluded, reason), excluded ? '所选物料已设为不发布' : '所选物料已恢复发布')" @restore-source="(itemIds) => runOperation(() => workspace.restoreBomItemsFromSource(itemIds), '所选BOM属性已恢复为最新图档源数据；分类与排序保持不变')" @release-create="(input) => runOperation(() => workspace.createPackage(input), '发布草稿已创建，范围与审批模板已固化')" @release-update-draft="(releasePackageId, input) => runOperation(() => workspace.updatePackageDraft(releasePackageId, input), '发布草稿已更新')" @release-delete-draft="releasePackageId => runOperation(() => workspace.deletePackageDraft(releasePackageId), '发布草稿已删除')" @release-upload="(releasePackageId, file) => runOperation(() => workspace.uploadPackageFile(releasePackageId, file), '发包文件已上传并通过SHA-256校验')" @release-submit="releasePackageId => submitReleasePackage(releasePackageId)" @release-withdraw="withdrawCurrentPackage" @release-retry-u9="releasePackageId => runOperation(() => workspace.retryLongLeadU9(releasePackageId), 'BOM料号申请已补建，正式料号齐全后将自动续传U9C')" @release-retry-preview="releasePackageId => runOperation(() => workspace.retryReleasePreview(releasePackageId), '已重新排队，后台将从发布单当前环节继续处理')" @release-decide="(taskId, decision, comment, note) => runOperation(() => workspace.decideApprovalTask(taskId, decision, comment, note), decision === 'Approved' ? '审批已流转' : '发布包已退回')" @release-transfer="(taskId, targetUsername, comment) => runOperation(() => workspace.transferApprovalTask(taskId, targetUsername, comment), '审批已转交')" @release-emergency-decide="(taskId, decision, reason) => runOperation(() => workspace.emergencyDecideApprovalTask(taskId, decision, reason), decision === 'Approved' ? '当前节点已紧急代批并继续流转' : '当前节点已紧急代退回')" @release-request-handled="requestedReleasePackageId = ''" @material-code-changed="workspace.reload(workspace.project.value.id)" />
             <WorkbenchHome
@@ -2097,7 +2141,9 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
             <QualityManager :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" @open-issue="openQualityIssue" :form-permissions="bonusProjectPermissions ?? []" @locate-archive="openFormArchive" v-if="projectTab === 'validation-plan'" :project-id="workspace.project.value.id" :project-code="workspace.project.value.code" :project-name="workspace.project.value.name" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-display-name="workspace.currentUser.value" :can-grr="workspace.hasPermission(designToolsPermission) && workspace.project.value.organizationId === workspace.activeCompanyId.value" :can-edit="workspace.project.value.effectiveProjectPermissions?.includes('validation-plan.edit') === true" :can-manage-catalog="workspace.hasPermission('validation-catalog.manage')" :can-decide-approval="workspace.hasPermission('approval.decide') || workspace.hasPermission('validation-plan.edit')" :requested-project-id="requestedValidationPlanProjectId" :requested-quality-acceptance="requestedQualityAcceptance" :requested-section="requestedQualitySection" @request-handled="requestedValidationPlanProjectId = ''" />
             <section v-if="mountedDocumentsProjectId === workspace.project.value.id && !workspace.moduleErrors.value.some(error => error.module === '图档工作区')" v-show="projectTab === 'documents'" class="pdm-document-workspace">
               <ReleaseDrawingWorkspace :key="workspace.project.value.id" :project-id="workspace.project.value.id" :token="workspace.getAccessToken()" :username="workspace.currentUsername.value" :permissions="workspace.project.value.effectiveProjectPermissions ?? []" :requested-id="requestedDocumentReleaseId" :requested-drawing-id="requestedReviewDrawingId" :visible="projectTab === 'documents'" @active="releaseDocumentReviewActive = $event" @inline="releaseDocumentReviewInline = $event" @updated="value => { workspace.releasePackages.value = workspace.releasePackages.value.map(p => p.id === value.id ? value : p); workspace.refreshApprovalInbox() }" v-slot="releaseReview">
-              <WorkspaceExplorerBar :project="workspace.project.value" :selected="releaseReview.selectedNode ?? workspace.selectedNode.value" :local-state="selectedWorkspaceLocalState" :desktop-available="desktopAvailable" :can-release-edit-permission="!releaseReview.selected && workspaceReleaseAvailable" :release-pending="workspaceReleasePending || workspace.operationPending.value" @open-folder="openWorkspaceFolder" @release-edit-permission="releaseSelectedWorkspacePermission" />
+              <WorkspaceExplorerBar :project="workspace.project.value" :selected="releaseReview.selectedNode ?? workspace.selectedNode.value" :local-state="selectedWorkspaceLocalState" :desktop-available="desktopAvailable" :can-release-edit-permission="!releaseReview.selected && workspaceReleaseAvailable" :release-pending="workspaceReleasePending || workspace.operationPending.value" @open-folder="openWorkspaceFolder" @release-edit-permission="releaseSelectedWorkspacePermission">
+                <button v-if="canReturnToRelease" type="button" class="pdm-secondary-action" :disabled="projectTabPending" @click="returnToRelease">返回发布</button>
+              </WorkspaceExplorerBar>
               <div class="pdm-workspace" :class="{ 'has-release-review': releaseReview.selected }">
                 <DocumentTree :query="releaseReview.selected ? releaseReview.query : workspace.searchQuery.value" @update:query="value => releaseReview.selected ? releaseReview.setQuery(value) : workspace.searchQuery.value=value"
                   :filter="releaseReview.selected ? releaseReview.filter : workspace.documentFilter.value" @update:filter="value => releaseReview.selected ? releaseReview.setFilter(value) : workspace.setDocumentFilter(value)"

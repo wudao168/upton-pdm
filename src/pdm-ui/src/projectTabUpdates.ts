@@ -1,15 +1,15 @@
 import { activeCompanyKey, readPlmStorage } from './plmStorage'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { ProjectFile, ProjectSummary } from './types'
+import type { ProjectFile, ProjectSummary, ReleasePackageSummary } from './types'
 import { canAccessBomRows, projectCenterPermissions, useProjectCenterAccess } from './projectCenterAccess'
 
-type Context = { project: ProjectSummary; currentUsername?: string; companyId?: string; token?: string; activeTab: string; active?: boolean; readingActiveTab?: boolean }
+type Context = { project: ProjectSummary; currentUsername?: string; companyId?: string; token?: string; activeTab: string; active?: boolean; readingActiveTab?: boolean; releasePackages?: ReleasePackageSummary[] }
 type Row = Record<string, any>
 type Snapshot = { fingerprint: string; tokens?: string[]; revisions?: Record<string, string>; updatedAt?: string; actor?: string }
 type Update = Snapshot & { unread: boolean }
 export const projectUpdateTabs = ['information', 'files', 'project-plan', 'opl', 'budget', 'validation-plan', 'documents', 'bom', 'release']
 export const projectTabUpdateIntervalMs = 3 * 60_000
-const recentFileReadMs = 30_000
+const recentTabReadMs = 30_000
 const pick = (row: Row | null | undefined, fields: string[]) => Object.fromEntries(fields.map(key => [key, row?.[key] ?? null]))
 function canonical(value: any): any {
   if (Array.isArray(value)) return value.map(canonical)
@@ -82,7 +82,7 @@ export function useProjectTabUpdates(context: Context) {
   const latest = ref<Record<string, Update>>({})
   const verified = ref(new Set<string>())
   let generation = 0, serial = 0
-  let nextRefreshAt = 0, nextFileCheckAt = 0
+  let nextRefreshAt = 0, nextFileCheckAt = 0, nextReleaseCheckAt = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let backgroundRead: AbortController | undefined
   const isActive = () => context.active !== false
@@ -186,6 +186,7 @@ export function useProjectTabUpdates(context: Context) {
       for (let start = 0; start < tabs.length && current === generation && !read.signal.aborted; start += 3) {
         await Promise.all(tabs.slice(start, start + 3).map(tab => {
           if (tab === 'files' && (filesLoadingOnEntry || Date.now() < nextFileCheckAt)) return
+          if (tab === 'release' && Date.now() < nextReleaseCheckAt) return
           return acknowledgements.get(tab) ?? refreshTab(tab, false, read.signal)
         }))
       }
@@ -194,7 +195,7 @@ export function useProjectTabUpdates(context: Context) {
     }
   }
   function resetUpdates(discard: boolean) {
-    nextRefreshAt = nextFileCheckAt = 0
+    nextRefreshAt = nextFileCheckAt = nextReleaseCheckAt = 0
     generation++; pauseBackgroundRead(); controllers.forEach(controller => controller.abort()); latest.value = {}; verified.value.clear(); acknowledgements.clear()
     for (const tab of Object.keys(readOrder)) delete readOrder[tab]
     try {
@@ -212,12 +213,18 @@ export function useProjectTabUpdates(context: Context) {
     else void refresh()
   })
   function viewed(event: Event) {
-    const detail = (event as CustomEvent<{ projectId: string; tab: string; files?: ProjectFile[]; token?: string; companyId?: string }>).detail
+    const detail = (event as CustomEvent<{ projectId: string; tab: string; files?: ProjectFile[]; token?: string; companyId?: string; releaseLoaded?: boolean }>).detail
     if (!isActive() || detail?.projectId !== context.project.id || detail.tab !== context.activeTab) return
     if (detail.tab === 'files' && detail.files) {
       if (detail.token !== context.token || detail.companyId !== company() || !context.project.canReadContent || !projectAccess.canViewTab('files')) return
-      nextFileCheckAt = Date.now() + recentFileReadMs
+      nextFileCheckAt = Date.now() + recentTabReadMs
       applySnapshot('files', projectTabSnapshot('files', [detail.files], context.project), ++serial, true)
+    } else if (detail.tab === 'release' && detail.releaseLoaded && context.releasePackages) {
+      if (!context.token || !context.currentUsername || !context.project.canReadContent || !projectAccess.canViewTab('release')) return
+      // 仅复用本次成功重读的数据，避免为登记“已查看”再次拉取整份发布记录和冻结 BOM。
+      nextReleaseCheckAt = Date.now() + recentTabReadMs
+      const releases = context.releasePackages.map(({ id, createdAt, publishedAt }) => ({ id, createdAt, publishedAt }))
+      applySnapshot('release', projectTabSnapshot('release', [releases], context.project), ++serial, true)
     } else void markSeen(detail.tab)
   }
   function focus() { void refresh() }

@@ -28,7 +28,10 @@ public sealed partial class Phase1ReleaseWorkflowTests
         Assert.All(draft.StandardBomSnapshot, row => Assert.DoesNotContain(items, item => item.Id == row.Id));
         var reviewing = await service.SubmitReleasePackageAsync(draft.Id, "admin", UserRole.Administrator, default);
         Assert.Equal("planned-outside-purchase", reviewing.WorkflowCode);
-        Assert.Contains(reviewing.ApprovalTasks, x => x.Decision == null);
+        AssertSubmitterSkipped(reviewing.ApprovalTasks.Single(t => t.Stage == ApprovalStage.MainDesigner));
+        var pending = Assert.Single(reviewing.ApprovalTasks, t => t.Decision is null);
+        Assert.Equal("mechanical-supervisor", pending.Assignee);
+        Assert.Equal(pending.Id, Assert.Single(await PendingForAsync(repository, draft)).Id);
         Assert.Empty(PdmWorkflowService.ReviewVersions(reviewing));
         await Assert.ThrowsAsync<PdmConflictException>(() => service.SaveOutsidePurchaseAsync(
             ProjectId, reviewing.Id, input, "admin", UserRole.Administrator, default));

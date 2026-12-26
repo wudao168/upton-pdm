@@ -275,6 +275,7 @@ public sealed class U9MaterialIntegrationService(
         string actor,
         CancellationToken cancellationToken)
     {
+        if (client.WritesPaused) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
         try
         {
             var session = await CreateExecutionSessionAsync(cancellationToken);
@@ -295,6 +296,7 @@ public sealed class U9MaterialIntegrationService(
     internal async Task<U9MaterialExecutionSession> CreateExecutionSessionAsync(CancellationToken cancellationToken)
     {
         var configuration = await materials.GetIntegrationConfigurationAsync(cancellationToken);
+        if (client.WritesPaused) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
         if (!configuration.WriteEnabled)
             throw new PdmRuleException("U9C料品真实写入尚未启用。请由管理员核对请求预览后显式开启。");
         if (!string.Equals(configuration.ItemCreatePath, U9MaterialContract.CreatePath, StringComparison.OrdinalIgnoreCase)

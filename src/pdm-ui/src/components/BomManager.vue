@@ -19,7 +19,7 @@ import SearchField from './SearchField.vue'
 import ObjectInspector from './ObjectInspector.vue'
 import BomFieldIssueTooltip from './BomFieldIssueTooltip.vue'
 import { canAccessBomRows, canPerformElectricalReleaseAction, canPerformProjectOperation, projectCenterPermissions, useProjectCenterAccess } from '../projectCenterAccess'
-const { write: projectWritable, download: projectDownload, export: projectExport, canViewTab } = useProjectCenterAccess()
+const { write: projectWritable, download: projectDownload, export: projectExport, canViewTab, generalReleases, electricalReleases, electricalDrawingReleases } = useProjectCenterAccess()
 import { vQuantity } from '../quantityInput'
 import { bomRevisionLabel, packageRevisionLabel, drawingRevisionHint } from '../drawingRevision'
 import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
@@ -62,8 +62,12 @@ import BomClassificationCheck from './BomClassificationCheck.vue'
 import { categoryLabel, mechanicalCategoryHints, mechanicalCategoryLabels, type MechanicalCategory } from '../mechanicalBomCategories'
 import ReleaseCenter from './ReleaseCenter.vue'
 import OutsidePurchaseEditor from './OutsidePurchaseEditor.vue'
-import { outsidePurchaseKinds, canEditOutsidePurchase, incompleteOutsidePurchase, outsideReasons } from '../outsidePurchase'
+import { outsidePurchaseKinds, canEditOutsidePurchase, incompleteOutsidePurchase } from '../outsidePurchase'
+import ReleaseSurface from './ReleaseSurface.vue'
+import ReleasePackageHistory from './ReleasePackageHistory.vue'
+import ElectricalDrawingReleasePanel from './ElectricalDrawingReleasePanel.vue'
 import ReleaseOverview from './ReleaseOverview.vue'
+import { canFinalizePackage } from '../useBomFinalizations'
 import ProjectReleaseChangeOverview from './ProjectReleaseChangeOverview.vue'
 
 type BomView = 'Overview' | 'Source' | 'WearPart' | 'Release' | BomKind
@@ -137,6 +141,7 @@ const props = withDefaults(defineProps<{
   canDecideApproval?: boolean
   canEmergencyDecide?: boolean
   requestedReleasePackageId?: string
+  approvalTasks?: import('../types').MyApprovalTask[]
   requestedBomKind?: BomView
   requestedComponentBom?: { projectId: string; matches: ComponentBomMatch[] }
   previewReconciliation?: () => Promise<BomGenerationResult>
@@ -175,6 +180,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   componentBomHandled: []
   releaseReviewDocuments: [releasePackageId: string, documentId?: string]
+  electricalTaskDone: [message?: string]
   viewPublishedDrawings: [drawings: import('../types').PublishedElectricalDrawings]
   releasePreviewAttention: [projectId: string, hasIssue: boolean]
   save: [kind: BomKind, items: BomItem[]]
@@ -230,15 +236,30 @@ function canExportKind(view: BomView) {
   return (view === 'Standard' || view === 'NonStandard' || view === 'Electrical') && canAccessBomRows(bomPermissions.value, view, 'export')
 }
 const supportsMaterialCodes = computed(() => kind.value === 'Standard' || kind.value === 'Electrical')
-const electricalReleaseTarget = computed(() => releaseDrawerOpen.value && selectedReleasePackage.value
-  ? selectedReleasePackage.value.scope.startsWith('Electrical') : kind.value === 'Electrical')
+const releaseLabels = { Standard:'标准件', NonStandard:'非标件', Electrical:'电气件', Drawing:'电气图纸', Outside:'计划外购买' } as const
+type ReleaseCategory = keyof typeof releaseLabels
+const releaseCategory = ref<ReleaseCategory>('Standard')
+const releaseDrawerOpen = ref(false)
+const showReleaseStats = ref(false)
+const drawingSelection = ref('latest')
+const drawingSelectionEpoch = ref(0)
+const outsideMode = computed(() => releaseCategory.value === 'Outside')
+const releaseKind = computed<BomView>(() => {
+  if (!releaseDrawerOpen.value && kind.value !== 'Release') return kind.value
+  const category = releaseCategory.value
+  return category === 'Outside' || category === 'Drawing' ? 'Release' : category
+})
+const releaseTitle = computed(() => outsideMode.value ? '计划外购买' : releaseKind.value === 'NonStandard' ? '非标件BOM与图纸发布'
+  : releaseCategory.value === 'Drawing' ? '电气图纸审批发布' : releaseLabels[releaseCategory.value] + 'BOM审批发布')
+const electricalReleaseTarget = computed(() => releaseKind.value === 'Electrical')
 const canManageCurrentRelease = computed(() => {
   if (!projectWritable.value) return false
   if (electricalReleaseTarget.value) return props.canManageRelease && canAccessBomRows(bomPermissions.value, 'Electrical', 'update')
-  return kind.value === 'Standard' || kind.value === 'NonStandard' ? props.canManageMechanicalRelease : props.canManageRelease
+  return releaseKind.value === 'Standard' || releaseKind.value === 'NonStandard' ? props.canManageMechanicalRelease : props.canManageRelease
 })
 function canManageReleaseAction(action: ReleasePackageAction) {
   if (!projectWritable.value) return false
+  if (action === 'create' && !canViewBom(releaseKind.value)) return false
   if (electricalReleaseTarget.value && canPerformElectricalReleaseAction(bomPermissions.value, action)) return true
   return canManageCurrentRelease.value
     && (props.project?.permissionSchemaVersion !== 2 || props.project.effectiveProjectPermissions?.includes(`release.${action}`) === true)
@@ -607,8 +628,6 @@ watch([() => props.token, () => props.projectId], () => {
 }, { flush: 'sync' })
 const autoLinkedDraftRows = new Set<string>()
 const unconfirmedDuplicateDraftRows = new Set<string>()
-const releaseDrawerOpen = ref(false)
-const outsideMode = ref(false)
 const outsideEditing = ref(false)
 const outsideSaving = ref(false)
 const outsideKinds = computed(() => projectWritable.value ? outsidePurchaseKinds(bomPermissions.value) : [])
@@ -619,10 +638,60 @@ const canManageOutside = computed(() => !selectedReleasePackageId.value ? !!outs
   : !incompleteOutsidePurchase(selectedReleasePackage.value)
     && canEditOutsidePurchase(selectedReleasePackage.value?.plannedOutsidePurchase, props.username, outsideKinds.value))
 
-function openOutsidePurchase(id = '') {
-  outsideMode.value = true
-  selectReleasePackage(id || outsideHistory.value[0]?.id || '')
-  releaseDrawerOpen.value = true
+const releaseBusy = computed(() => !!props.pending || outsideSaving.value)
+const releaseTabs = computed(() => {
+  const tabs: ReleaseCategory[] = []
+  if (generalReleases.value) tabs.push('Standard', 'NonStandard')
+  if (generalReleases.value || electricalReleases.value) tabs.push('Electrical')
+  if (electricalDrawingReleases.value) tabs.push('Drawing')
+  if (generalReleases.value && (outsideKinds.value.length || outsideHistory.value.length)) tabs.push('Outside')
+  return tabs
+})
+const historyProps = computed(() => ({
+  records: drawerHistory.value, selected: selectedReleasePackageId.value, outside: outsideMode.value,
+  busy: releaseBusy.value, canCreate: outsideMode.value ? !!outsideKinds.value.length
+    : canViewBom(releaseKind.value) && canManageReleaseAction('create'),
+}))
+
+function switchReleaseTab(category: ReleaseCategory, id?: string) {
+  if (!releaseTabs.value.includes(category)) return
+  if (category === releaseCategory.value && id === undefined) return
+  ++releaseDrawerRequest
+  releaseCategory.value = category
+  showReleaseStats.value = false
+  drawingSelection.value = category === 'Drawing' ? id ?? 'latest' : 'latest'
+  selectReleasePackage(category === 'Drawing' ? '' : id ?? drawerHistory.value[0]?.id ?? '')
+}
+function openElectricalRecord(id: string) {
+  if (releaseBusy.value) return
+  drawingSelectionEpoch.value++
+  switchReleaseTab('Drawing', id)
+}
+const previousReleaseId = ref('')
+function cancelReleaseEdit() {
+  outsideEditing.value = false
+  if (selectedReleasePackageId.value) return
+  const previous = drawerHistory.value.find(item => item.id === previousReleaseId.value) ?? drawerHistory.value[0]
+  if (previous) selectReleasePackage(previous.id)
+  else releaseDrawerOpen.value = false
+}
+function openReleaseFromOverview(id: string) {
+  const release = props.releasePackages.find(item => item.id === id)
+  if (!release) return
+  const category = release.scope === 'PlannedOutsidePurchase' ? 'Outside'
+    : release.scope === 'LegacyCombined'
+      ? releaseTabs.value.find(tab => tab !== 'Outside' && tab !== 'Drawing' && canFinalizePackage(release, tab))
+      : bomKindForReleaseScope(release.scope)
+  if (category) switchReleaseTab(category, id)
+}
+function startReleaseView() {
+  const tabs = releaseTabs.value
+  const category = tabs.includes(releaseCategory.value) ? releaseCategory.value : tabs[0]
+  if (!category) { selectReleasePackage(''); return }
+  const current = selectedReleasePackageId.value
+  const keep = category === releaseCategory.value && !!current && drawerHistory.value.some(item => item.id === current)
+  if (category !== releaseCategory.value) switchReleaseTab(category)
+  else switchReleaseTab(category, keep ? current : category === 'Drawing' ? 'latest' : drawerHistory.value[0]?.id ?? '')
 }
 async function acceptOutsideDraft(release: ReleasePackageSummary, submit: boolean) {
   const context = props.projectId
@@ -633,10 +702,11 @@ async function acceptOutsideDraft(release: ReleasePackageSummary, submit: boolea
     emit('releaseSubmit', release.id)
 }
 watch([() => props.projectId, () => props.token], () => {
-  if (outsideMode.value) {
-    releaseDrawerOpen.value = false
-    outsideSaving.value = false
-  }
+  ++releaseDrawerRequest
+  releaseDrawerOpen.value = outsideEditing.value = outsideSaving.value = showReleaseStats.value = false
+  selectReleasePackage('')
+  previousReleaseId.value = ''
+  drawingSelection.value = 'latest'
 })
 const selectedReleasePackageId = ref('')
 const releaseInitialBomItemIds = ref<string[]>()
@@ -1728,19 +1798,19 @@ const canRestoreSourceSelected = computed(() => selectedRows.value.length > 0
   && (kind.value === 'Standard' || kind.value === 'NonStandard')
   && selectedRows.value.every(row => row.sourceDocumentId && !isMaterialCopy(row)))
 const filtersActive = computed(() => !!searchQuery.value.trim() || kindFilter.value !== 'All' || !!brandFilter.value || !!materialFilter.value || showPendingOnly.value || showExceptionsOnly.value || comparisonFilter.value !== 'All')
-const allowedReleaseScopes = computed<Array<Exclude<ReleaseScope, 'LegacyCombined'>>>(() => kind.value === 'Standard'
+const allowedReleaseScopes = computed<Array<Exclude<ReleaseScope, 'LegacyCombined'>>>(() => releaseKind.value === 'Standard'
   ? ['StandardLongLead', 'StandardFormal', 'StandardSupplement']
-  : kind.value === 'NonStandard' ? ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement']
-    : kind.value === 'Electrical' ? ['ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'] : [])
-const formalScopeForCurrentKind = computed<ReleaseScope>(() => kind.value === 'NonStandard'
+  : releaseKind.value === 'NonStandard' ? ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement']
+    : releaseKind.value === 'Electrical' ? ['ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'] : [])
+const formalScopeForCurrentKind = computed<ReleaseScope>(() => releaseKind.value === 'NonStandard'
   ? 'NonStandardWithDrawing'
-  : kind.value === 'Electrical' ? 'ElectricalFormal' : 'StandardFormal')
+  : releaseKind.value === 'Electrical' ? 'ElectricalFormal' : 'StandardFormal')
 const hasPublishedFormal = computed(() => props.releasePackages.some(item => item.scope === formalScopeForCurrentKind.value && item.state === '已发布'))
-const shouldShowDrawingApprovalStatus = computed(() => kind.value === 'NonStandard' && !hasPublishedFormal.value)
+const shouldShowDrawingApprovalStatus = computed(() => releaseKind.value === 'NonStandard' && !hasPublishedFormal.value)
 const supplementScopeForCurrentKind = computed<Exclude<ReleaseScope, 'LegacyCombined'> | undefined>(() => {
-  if (kind.value === 'Standard') return 'StandardSupplement'
-  if (kind.value === 'NonStandard') return 'NonStandardSupplement'
-  if (kind.value === 'Electrical') return 'ElectricalSupplement'
+  if (releaseKind.value === 'Standard') return 'StandardSupplement'
+  if (releaseKind.value === 'NonStandard') return 'NonStandardSupplement'
+  if (releaseKind.value === 'Electrical') return 'ElectricalSupplement'
   return undefined
 })
 // 与后端一致：首次正式发布前只能长交期/正式发布；正式发布后只能增补/变更。
@@ -1750,26 +1820,30 @@ const createReleaseScopes = computed<Array<Exclude<ReleaseScope, 'LegacyCombined
   return hasPublishedFormal.value ? [supplement] : allowedReleaseScopes.value.filter(scope => scope !== supplement)
 })
 const preferredReleaseScope = computed<Exclude<ReleaseScope, 'LegacyCombined'> | undefined>(() => {
-  if (kind.value === 'Standard') {
+  if (releaseKind.value === 'Standard') {
     if (hasPublishedFormal.value) return 'StandardSupplement'
     return props.releasePackages.some(item => item.scope === 'StandardLongLead' && item.state === '已发布') ? 'StandardFormal' : 'StandardLongLead'
   }
-  if (kind.value === 'NonStandard') {
+  if (releaseKind.value === 'NonStandard') {
     if (hasPublishedFormal.value) return 'NonStandardSupplement'
     return props.releasePackages.some(item => item.scope === 'NonStandardLongLead' && item.state === '已发布') ? 'NonStandardWithDrawing' : 'NonStandardLongLead'
   }
-  if (kind.value === 'Electrical') {
+  if (releaseKind.value === 'Electrical') {
     if (hasPublishedFormal.value) return 'ElectricalSupplement'
     return props.releasePackages.some(item => item.scope === 'ElectricalLongLead' && item.state === '已发布') ? 'ElectricalFormal' : 'ElectricalLongLead'
   }
   return undefined
 })
 const publishedLongLeadItems = computed(() => props.releasePackages
-  .filter(item => item.scope === (kind.value === 'NonStandard' ? 'NonStandardLongLead' : kind.value === 'Electrical' ? 'ElectricalLongLead' : 'StandardLongLead') && item.state === '已发布')
-  .flatMap(item => kind.value === 'NonStandard' ? item.nonStandardBomSnapshot : kind.value === 'Electrical' ? item.electricalBomSnapshot : item.standardBomSnapshot))
+  .filter(item => item.scope === (releaseKind.value === 'NonStandard' ? 'NonStandardLongLead' : releaseKind.value === 'Electrical' ? 'ElectricalLongLead' : 'StandardLongLead') && item.state === '已发布')
+  .flatMap(item => releaseKind.value === 'NonStandard' ? item.nonStandardBomSnapshot : releaseKind.value === 'Electrical' ? item.electricalBomSnapshot : item.standardBomSnapshot))
 const materialReferencePageCount = computed(() => Math.max(1, Math.ceil(materialReferenceTotal.value / materialReferencePageSize.value)))
 const categoryReleasePackages = computed(() => props.releasePackages
-  .filter(item => allowedReleaseScopes.value.includes(item.scope as Exclude<ReleaseScope, 'LegacyCombined'>) || kind.value === 'NonStandard' && item.scope === 'Nameplate')
+  .filter(item => {
+    const view = releaseKind.value
+    if (item.scope === 'LegacyCombined') return (view === 'Standard' || view === 'NonStandard' || view === 'Electrical') && canFinalizePackage(item, view)
+    return allowedReleaseScopes.value.includes(item.scope) || view === 'NonStandard' && item.scope === 'Nameplate'
+  })
   .sort((left, right) => (right.createdAt ?? '').localeCompare(left.createdAt ?? '')))
 const selectedReleasePackage = computed(() => props.releasePackages.find(item => item.id === selectedReleasePackageId.value) ?? null)
 const activeReleasePackages = computed(() => categoryReleasePackages.value.filter(item => item.state !== '已发布'))
@@ -1782,15 +1856,22 @@ const selectedReleaseVersionId = computed(() => {
   return release.standardBomVersionId
 })
 const selectedReleaseVersion = computed(() => props.versions.find(version => version.id === selectedReleaseVersionId.value))
+const releaseVersions = computed(() => releaseKind.value === kind.value ? categoryVersions.value :
+  props.versions.filter(item => item.kind === releaseKind.value).sort((a,b) => b.versionNumber - a.versionNumber))
+const releaseMultiplier = computed(() => {
+  const latest = releaseVersions.value[0]
+  return latest?.isMultiplierOverridden || latest?.state === 'InReview' ? latest.wholeSetMultiplier ?? 1
+    : props.project?.quantity ?? latest?.wholeSetMultiplier ?? 1
+})
 const previousReleaseVersion = computed(() => {
   const selected = selectedReleaseVersion.value
-  if (!selected) return latestReleasedVersion.value
-  return categoryVersions.value.find(version => version.state === 'Released' && version.versionNumber < selected.versionNumber)
+  if (!selected) return releaseVersions.value.find(version => version.state === 'Released')
+  return releaseVersions.value.find(version => version.state === 'Released' && version.versionNumber < selected.versionNumber)
 })
-const previousReleaseBaselinePackage = computed(() => previousReleaseBaseline(kind.value, selectedReleasePackage.value, props.releasePackages))
+const previousReleaseBaselinePackage = computed(() => previousReleaseBaseline(releaseKind.value, selectedReleasePackage.value, props.releasePackages))
 const previousReleaseVersionItems = computed(() => {
   const release = previousReleaseBaselinePackage.value
-  return release ? kind.value === 'Standard' ? release.standardBomSnapshot : kind.value === 'NonStandard'
+  return release ? releaseKind.value === 'Standard' ? release.standardBomSnapshot : releaseKind.value === 'NonStandard'
     ? release.nonStandardBomSnapshot : release.electricalBomSnapshot : previousReleaseVersion.value?.items ?? []
 })
 const previousReleaseVersionMultiplier = computed(() => previousReleaseBaselinePackage.value?.wholeSetMultiplier
@@ -1801,7 +1882,9 @@ const previousReleaseSummaryItems = computed(() => aggregateSourceRows(previousR
 
 async function openReleaseDrawer(releasePackageId = '') {
   releaseInfoOpen.value = false
-  outsideMode.value = false
+  if (kind.value === 'Standard' || kind.value === 'NonStandard' || kind.value === 'Electrical') releaseCategory.value = kind.value
+  else return
+  if (!releaseTabs.value.includes(releaseCategory.value)) return
   const request = ++releaseDrawerRequest
   const { projectId, token } = props
   const bomKind = kind.value
@@ -1820,20 +1903,6 @@ function bomKindForReleaseScope(scope: string) {
   return undefined
 }
 
-// 发布页里打开某个发布包时，先切到该包对应的BOM分类，再打开原有的发布抽屉。
-async function openReleaseFromOverview(releasePackageId: string) {
-  const release = props.releasePackages.find(item => item.id === releasePackageId)
-  if (release?.scope === 'PlannedOutsidePurchase') return openOutsidePurchase(releasePackageId)
-  outsideMode.value = false
-  const targetKind = release ? bomKindForReleaseScope(release.scope) : undefined
-  if (targetKind) {
-    if (kind.value !== targetKind) await requestKind(targetKind)
-    // 用户取消了“放弃未保存修改”时不打开抽屉，避免用错分类的明细。
-    if (kind.value !== targetKind) return
-  }
-  selectReleasePackage(releasePackageId)
-  releaseDrawerOpen.value = true
-}
 
 const materialResolutionByRow = new WeakMap<BomItem, ComputedRef<MaterialCodeResolution | undefined>>()
 function materialResolution(row: BomItem) {
@@ -2143,6 +2212,11 @@ function openMaterialCandidates(row: BomItem) {
 }
 
 function selectReleasePackage(releasePackageId: string) {
+  if (!releasePackageId) {
+    previousReleaseId.value = selectedReleasePackageId.value
+    if (releaseCategory.value === 'NonStandard' && (isReleaseView.value || releaseDrawerOpen.value))
+      void refreshCurrentDrawingReviewCandidates()
+  }
   outsideEditing.value = false
   releaseInitialBomItemIds.value = undefined
   selectedReleasePackageId.value = releasePackageId
@@ -5477,20 +5551,19 @@ watch([searchQuery, kindFilter, assemblyScope, brandFilter, materialFilter, show
 watch(() => displayEntries.value.length, () => {
   bomPage.value = Math.min(bomPage.value, bomPageCount.value)
 })
+watch([isReleaseView, releaseTabs], ([inline], previous) => {
+  if (!inline && !releaseDrawerOpen.value) return
+  if (inline && !previous?.[0]) releaseDrawerOpen.value = false
+  if (inline && !previous?.[0] || !releaseTabs.value.includes(releaseCategory.value)) startReleaseView()
+})
 watch([() => props.requestedReleasePackageId, () => props.releasePackages], async ([releasePackageId]) => {
-  if (!releasePackageId) return
-  const release = props.releasePackages.find(item => item.id === releasePackageId)
-  if (!release) return
+  if (!releasePackageId || !props.releasePackages.some(item => item.id === releasePackageId)) return
   await nextTick()
   if (props.requestedReleasePackageId !== releasePackageId) return
-  if (release.scope === 'PlannedOutsidePurchase') {
-    kind.value = 'Release'
-    openOutsidePurchase(release.id)
-  } else {
-    kind.value = bomKindForReleaseScope(release.scope) ?? 'Standard'
-    await openReleaseDrawer(release.id)
-  }
-  if (props.requestedReleasePackageId === releasePackageId) emit('releaseRequestHandled')
+  await requestKind('Release')
+  if (!isReleaseView.value || props.requestedReleasePackageId !== releasePackageId) return
+  openReleaseFromOverview(releasePackageId)
+  emit('releaseRequestHandled')
 }, { immediate: true, flush: 'post' })
 watch([() => props.projectId, () => props.projects.length], ([projectId, projectCount], previous) => {
   if (projectId && projectCount > 0 && (!previous || previous[0] !== projectId)) {
@@ -5524,14 +5597,14 @@ watch(() => JSON.stringify([projectWritable.value, props.projectId, props.token,
   if (props.projectId && props.token && !pendingRelationOpen) void loadRelationCompleteness(false)
 }, { immediate: true })
 watch(() => props.releasePackages, (packages, previousPackages) => {
-  if (!releaseDrawerOpen.value) return
+  if ((!releaseDrawerOpen.value && !isReleaseView.value) || releaseCategory.value === 'Drawing') return
   if (selectedReleasePackageId.value && packages.some(item => item.id === selectedReleasePackageId.value)) return
   if (!selectedReleasePackageId.value && packages.length <= (previousPackages?.length ?? 0)) return
-  if (outsideMode.value && !selectedReleasePackageId.value) return
+  if (outsideMode.value && !selectedReleasePackageId.value && previousPackages?.length) return
   selectReleasePackage(drawerHistory.value[0]?.id ?? '')
 }, { deep: true })
 watch(selectedReleasePackageId, () => {
-  if (selectedReleaseVersionId.value) {
+  if (!isReleaseView.value && selectedReleaseVersionId.value) {
     selectedVersionId.value = selectedReleaseVersionId.value
     comparisonOpen.value = true
   }
@@ -6527,7 +6600,7 @@ async function submitBatchUpdate() {
       :allow-replace="hasBomOperation('delete')" :blocked="hasStagedEdits || pending"
       @close="importFile = undefined" @confirm="value => { if(importFile && !hasStagedEdits && hasBomOperation('import')) emit('import', kind as BomKind, importFile, value); importFile = undefined }" />
     <input ref="fileInput" class="pdm-visually-hidden" type="file" accept=".xlsx" @change="importSelected">
-    <div class="pdm-bom-detail-toolbar">
+    <div v-if="!isReleaseView" class="pdm-bom-detail-toolbar">
       <div class="pdm-segmented" role="tablist">
         <button v-if="project && projects.length" type="button" role="tab" class="pdm-bom-overview-tab" :aria-selected="kind === 'Overview'" @click="requestKind('Overview')">多级总览</button>
         <button
@@ -6548,8 +6621,6 @@ async function submitBatchUpdate() {
         <button v-if="mechanicalVisible || electricalVisible" type="button" role="tab" class="pdm-wear-part-tab" :aria-selected="kind === 'WearPart'" @click="requestKind('WearPart')">易损件 {{ wearPartSummaryRows.length }}</button>
         <span v-if="unresolvedCount" class="pdm-bom-unresolved-count">待处理 {{ unresolvedCount }}</span>
       </div>
-      <button v-if="isReleaseView && (outsideKinds.length || outsideHistory.length)" type="button"
-        class="pdm-primary-action" :disabled="pending" @click="openOutsidePurchase()">计划外购买</button>
       <div v-if="!isOverviewView && !isReleaseView" class="pdm-bom-display-control pdm-tabs" role="group" aria-label="BOM显示方式">
         <small v-if="isSourceView && sourceDataLoaded">实例 {{ rawSourceRows.length }} · 汇总 {{ summaryRowCount }}</small><small v-else-if="!isSourceView">物料种类 {{ summaryRowCount }}</small>
       </div>
@@ -6563,27 +6634,6 @@ async function submitBatchUpdate() {
       </div>
     </div>
     <BomHierarchyOverview :active="active && isOverviewView" v-if="project" v-show="isOverviewView" :project="project" :projects="projects" :token="token" :editable="editable" @open-bom="openHierarchyBom" />
-    <section v-if="isReleaseView" class="pdm-bom-release-overview" :class="{ 'has-change-overview': showReleaseChangeOverview }" aria-label="发布管理">
-      <ReleaseOverview
-        :username="username"
-        :align-detail-heading="showReleaseChangeOverview"
-        :release-packages="releasePackages"
-        :versions="versions"
-        :baselines="baselines"
-        :pending="pending"
-        :project-id="project?.id"
-        :token="token"
-        :can-manage-release="canManageRelease"
-        @preview-attention="(projectId, hasIssue) => emit('releasePreviewAttention', projectId, hasIssue)"
-        @heading-layout="releaseHeadingLayout = $event"
-        @open="openReleaseFromOverview"
-        @view-published-drawings="emit('viewPublishedDrawings', $event)"
-        @retry-preview="releasePackageId => emit('releaseRetryPreview', releasePackageId)"
-      />
-      <ProjectReleaseChangeOverview v-if="showReleaseChangeOverview" :project-id="projectId" :token="token"
-        :style="releaseHeadingLayout && { '--release-detail-heading-height': `${releaseHeadingLayout.height}px`, '--release-detail-heading-offset': `${releaseHeadingLayout.offset}px` }"
-        :active="active" :refresh-version="publishedSupplementCount" />
-    </section>
     <div v-if="isSourceView && sourceDataError" role="alert" class="pdm-reconciliation-error">
       <div><strong>图档源数据暂不可用</strong><span>{{ sourceDataError }}</span></div>
       <button type="button" class="pdm-secondary-action" @click="emit('kindChange', 'Source')">重新读取</button>
@@ -7469,36 +7519,66 @@ async function submitBatchUpdate() {
     </el-drawer>
 
     </template>
-    <el-drawer v-model="releaseDrawerOpen" class="pdm-bom-release-drawer"
-      :close-on-click-modal="!outsideMode" :close-on-press-escape="!outsideSaving" :show-close="!outsideSaving"
-      :title="outsideMode ? '计划外购买' : kind === 'Standard' ? '标准件BOM审批发布' : kind === 'NonStandard' ? '非标件BOM与图纸发布' : '电气件BOM审批发布'" size="min(1680px, calc(100vw - 24px))" destroy-on-close>
-      <div class="pdm-bom-release-workspace">
-        <aside class="pdm-bom-release-history pdm-bom-release-pane" aria-label="发布包记录">
-          <header><strong>{{ outsideMode ? '购买记录' : '发布记录' }}</strong></header>
-          <button v-if="outsideMode && outsideKinds.length && selectedReleasePackageId" type="button" class="pdm-primary-action"
-            :disabled="pending || outsideSaving" @click="selectReleasePackage('')">新建购买</button>
-          <button v-for="release in drawerHistory" :key="release.id" type="button" :disabled="outsideSaving" :class="{ 'is-active': release.id === selectedReleasePackageId }" @click="selectReleasePackage(release.id)">
-            <span><strong>{{ release.number }}</strong><small v-if="outsideMode">{{ outsideReasons[release.plannedOutsidePurchase?.reasonCode ?? ''] || '计划外购买' }} · {{ release.plannedOutsidePurchase?.items.length ?? 0 }} 项</small><small v-else>{{ release.changeNumber && release.changeNumber !== release.number ? release.changeNumber : '—' }}</small></span>
-            <em>{{ release.state }}</em>
-          </button>
-          <p v-if="!drawerHistory.length">{{ outsideMode ? '尚无计划外购买记录。' : '当前BOM尚无发布记录。' }}</p>
-        </aside>
-        <OutsidePurchaseEditor v-if="outsideMode && canManageOutside && (!selectedReleasePackageId || outsideEditing && selectedReleasePackage?.state === '草稿')"
+    <ReleaseSurface v-if="isReleaseView || releaseDrawerOpen" v-model="releaseDrawerOpen" :inline="isReleaseView"
+      :busy="releaseBusy" :title="releaseTitle">
+      <template #tabs>
+        <div class="release-category-header">
+          <strong v-if="project?.code">{{ project.code }}</strong>
+          <nav class="pdm-tabs release-category-tabs" aria-label="发布分类">
+            <button v-for="tab in releaseTabs" :key="tab" type="button" :disabled="releaseBusy"
+              :aria-pressed="releaseCategory === tab" :class="{ 'is-active': releaseCategory === tab }"
+              @click="switchReleaseTab(tab)">{{ releaseLabels[tab] }}</button>
+          </nav>
+          <button v-if="isReleaseView" type="button" class="pdm-text-action" :aria-expanded="showReleaseStats" :disabled="releaseBusy"
+            @click="showReleaseStats = !showReleaseStats">{{ showReleaseStats ? '收起统计' : '发布统计' }}</button>
+        </div>
+      </template>
+      <template #default>
+        <div v-if="isReleaseView && showReleaseStats" class="pdm-bom-release-overview release-statistics" :class="{ 'has-change-overview': showReleaseChangeOverview }">
+      <ReleaseOverview
+        :username="username"
+        :align-detail-heading="showReleaseChangeOverview"
+        :release-packages="releasePackages"
+        :versions="versions"
+        :baselines="baselines"
+        :pending="pending"
+        :project-id="project?.id"
+        :token="token"
+        :can-manage-release="canManageRelease"
+        @preview-attention="(projectId, hasIssue) => emit('releasePreviewAttention', projectId, hasIssue)"
+        @heading-layout="releaseHeadingLayout = $event"
+        @open="openReleaseFromOverview" @open-electrical="openElectricalRecord"
+        @view-published-drawings="emit('viewPublishedDrawings', $event)"
+        @retry-preview="releasePackageId => emit('releaseRetryPreview', releasePackageId)"
+      />
+      <ProjectReleaseChangeOverview v-if="showReleaseChangeOverview" :project-id="projectId" :token="token"
+        :style="releaseHeadingLayout && { '--release-detail-heading-height': `${releaseHeadingLayout.height}px`, '--release-detail-heading-offset': `${releaseHeadingLayout.offset}px` }"
+        :active="active" :refresh-version="publishedSupplementCount" />
+        </div>
+        <ElectricalDrawingReleasePanel v-if="releaseCategory === 'Drawing' && electricalDrawingReleases && projectId && token"
+          :key="drawingSelection + ':' + drawingSelectionEpoch" embedded :initial-release-id="drawingSelection" :approval-tasks="approvalTasks"
+          :project-id="projectId" :token="token" @saving="outsideSaving = $event" @done="emit('electricalTaskDone', $event)"
+          @view-published-drawings="drawings => { releaseDrawerOpen = false; emit('viewPublishedDrawings', drawings) }" />
+        <OutsidePurchaseEditor v-else-if="outsideMode && canManageOutside && (!selectedReleasePackageId || outsideEditing && selectedReleasePackage?.state === '草稿')"
           :key="[projectId, selectedReleasePackageId, outsideKinds.join(',')].join('/')"
           :project-id="projectId" :token="token" :kinds="outsideKinds" :pending="pending" :allow-master="!!canUseMaterialMaster"
+          :can-cancel="!!outsideHistory.length || releaseDrawerOpen"
           :initial-bom="{ Standard: standard, NonStandard: nonStandard, Electrical: electrical }"
-          :release="selectedReleasePackage" @saved="acceptOutsideDraft" @cancel="outsideEditing = false" @saving="outsideSaving = $event" />
-        <p v-else-if="outsideMode && !selectedReleasePackage" class="pdm-muted">请从左侧选择购买记录。</p>
-        <ReleaseCenter v-else :key="outsideMode ? 'outside' : 'bom'" @edit-outside="outsideEditing = true"
+          :release="selectedReleasePackage" @saved="acceptOutsideDraft" @cancel="cancelReleaseEdit" @saving="outsideSaving = $event">
+          <template #history><ReleasePackageHistory v-bind="historyProps" @select="selectReleasePackage" /></template>
+        </OutsidePurchaseEditor>
+        <ReleaseCenter v-else-if="releaseTabs.includes(releaseCategory)" :key="[projectId, releaseCategory, selectedReleasePackageId].join('/')" @edit-outside="outsideEditing = true"
           :can-create-outside="!!outsideKinds.length"
-          @create-outside="outsideMode = true; selectReleasePackage('')"
+          :can-cancel-new="!!drawerHistory.length || releaseDrawerOpen" @cancel-new="cancelReleaseEdit"
+          :legacy-kind="releaseCategory === 'Outside' || releaseCategory === 'Drawing' ? undefined : releaseCategory"
+          @create-outside="switchReleaseTab('Outside', '')"
           @review-documents="(id, documentId) => { releaseDrawerOpen = false; emit('releaseReviewDocuments', id, documentId) }"
           :release-package="selectedReleasePackage"
           :project-id="projectId"
           :standard-items="standardRows"
-          :bom-multiplier="currentBomMultiplier"
+          :bom-multiplier="releaseMultiplier"
           :reference-root="referenceRoot"
-          :release-items="kind === 'Standard' ? standardRows : kind === 'NonStandard' ? nonStandardRows : electricalRows"
+          :release-items="releaseKind === 'Standard' ? standardRows : releaseKind === 'NonStandard' ? nonStandardRows : electricalRows"
           :initial-bom-item-ids="releaseInitialBomItemIds"
           :username="username"
           :token="token"
@@ -7532,14 +7612,23 @@ async function submitBatchUpdate() {
           @decide="(taskId, decision, comment, note) => emit('releaseDecide', taskId, decision, comment, note)"
           @transfer="(taskId, targetUsername, comment) => emit('releaseTransfer', taskId, targetUsername, comment)"
           @emergency-decide="(taskId, decision, reason) => emit('releaseEmergencyDecide', taskId, decision, reason)"
-        />
-      </div>
-    </el-drawer>
+        >
+          <template #history><ReleasePackageHistory v-bind="historyProps" @select="selectReleasePackage" /></template>
+        </ReleaseCenter>
+        <p v-else class="pdm-empty-info">暂无可查看的发布类型。</p>
+      </template>
+    </ReleaseSurface>
   </section>
 </template>
 
 <style scoped>
 .pdm-bom-release-overview.has-change-overview { display:grid; grid-template-columns:minmax(0,1fr) clamp(240px,26%,360px); gap:var(--pdm-container-gap); }
+.release-statistics {flex:0 1 42%;min-height:185px;overflow:auto}
+.release-category-header,.release-category-tabs {display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;}
+.release-category-header strong {padding-right:10px;border-right:1px solid var(--pdm-border)}
+.release-category-tabs button {white-space:nowrap}
+.release-category-header .pdm-text-action {color:var(--pdm-muted)}
+
 @media(max-width:1100px) {
   .pdm-bom-release-overview.has-change-overview { display:flex; overflow:auto; }
   .pdm-bom-release-overview.has-change-overview > :first-child { flex:0 0 auto; min-height:400px; }

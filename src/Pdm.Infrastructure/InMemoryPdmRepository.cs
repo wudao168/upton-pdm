@@ -2731,7 +2731,10 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 Participants = task.Participants is { } group ? group with { Signatures = [] } : null
             }).ToArray();
             if (package.Scope != ReleaseScope.LegacyCombined && resetTasks.Length > 0)
+            {
                 resetTasks[0] = resetTasks[0] with { DecisionBy = actor, Decision = ApprovalDecision.Approved, Comment = "提交人自检", DecidedAt = now };
+                SkipSubmitterSteps(package, resetTasks, resetTasks[0].Id, now, actor);
+            }
             var pendingCount = resetTasks.Count(task => task.Decision is null);
             var state = pendingCount <= 1 ? ReleasePackageState.Approval : ReleasePackageState.ProcessReview;
             var submitted = package with { State = state, ApprovalTasks = resetTasks, PublishedAt = null, PublishedPath = null, PublishError = null };
@@ -2739,6 +2742,17 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             packages[package.Id] = submitted;
             return Task.FromResult(submitted);
         }
+    }
+
+    private static void SkipSubmitterSteps(ReleasePackage package, ApprovalTask[] tasks, Guid completedId,
+        DateTimeOffset at, string? submitting = null)
+    {
+        var skipped = ReleaseApprovalRouting.SkipsAfter(package with { ApprovalTasks = tasks }, completedId, submitting);
+        if (skipped.Count == 0) return;
+        for (var i = 0; i < tasks.Length; i++)
+            if (skipped.Contains(tasks[i].Id))
+                tasks[i] = tasks[i] with { Decision = ApprovalDecision.Approved, DecisionBy = null,
+                    Comment = ApprovalTask.SubmitterSkipReason, DecidedAt = at };
     }
 
     public Task<ReleasePackage> WithdrawReleasePackageAsync(Guid releasePackageId, string actor, CancellationToken cancellationToken)
@@ -2819,6 +2833,8 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 EmergencyReason = emergencyReason
             };
             var updatedTasks = package.ApprovalTasks.Select(item => item.Id == taskId ? updatedTask : item).ToArray();
+            if (decision == ApprovalDecision.Approved)
+                SkipSubmitterSteps(package, updatedTasks, taskId, updatedTask.DecidedAt!.Value);
             var remaining = updatedTasks.Count(item => item.Decision is null);
             var nextState = decision == ApprovalDecision.Rejected
                 ? ReleasePackageState.Rejected

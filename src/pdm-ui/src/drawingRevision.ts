@@ -17,7 +17,7 @@ export function drawingRevisionLabel(revision?: string | null): string {
 
 export function drawingRevisionHint(revision: string, label = drawingRevisionLabel(revision)): string {
   if (/^[A-Z]-D\*?$/.test(label)) {
-    const previous = /^([A-Z])-W[1-9]\d*\*?$/i.exec(revision.trim())?.[1]?.toUpperCase()
+    const previous = /^([A-Z])-W[1-9]\d*\*?$/i.exec(revision?.trim() ?? '')?.[1]?.toUpperCase()
     return previous ? `修订中；当前生产使用 ${previous} 版` : '设计中；尚未正式发布'
   }
   return /^[A-Z]\*?$/.test(label) ? '已发布' : label
@@ -37,7 +37,7 @@ export function documentVersionSummary(value: DrawingVersionInfo): string {
 
 type RevisionItem = Pick<BomItem, 'kind' | 'revision' | 'sourceDocumentId' | 'displayRevision'> & Partial<Pick<BomItem, 'id' | 'drawingNumber' | 'unit' | 'summaryItemIds' | 'releaseTrackingId' | 'source' | 'copiedFromBomItemId' | 'isPublishedInBom'>>
 export const isWorkRevision = (revision: string) => /^(?:[A-Z]-)?W[1-9]\d*$/i.test(revision)
-const releasedLabel = (revision: string) => isWorkRevision(revision) ? '未发布' : revision || '未发布'
+const releasedLabel = (revision: string) => !revision?.trim() || isWorkRevision(revision) ? '未发布' : revision
 export const bomVersionLabel = (value?: string | null) => value?.trim().replace(/-B(?=\d+$)/, '-V') || ''
 export function packageRevisionLabel(item: RevisionItem, release: ReleasePackageSummary): string {
   const binding = item.sourceDocumentId ? release.versionBindings?.find(row => row.documentId === item.sourceDocumentId) : undefined
@@ -65,7 +65,7 @@ export function packageRevisionHint(item: RevisionItem, release: ReleasePackageS
   if ((standard || item.kind === 'Electrical' || release.scope.startsWith('Electrical'))
     && label === bomVersionLabel(standard ? release.standardBomRevision : release.electricalBomRevision))
     return `${standard ? '标准件' : '电气件'}BOM${['已发布', 'Published'].includes(release.state) ? '发布版本' : '拟发布版本'}：${label}；取自本次发布包冻结记录`
-  return `${drawingRevisionHint(item.revision, label)}；存档版本：${item.revision}`
+  return `${drawingRevisionHint(item.revision, label)}；存档版本：${item.revision?.trim() || '—'}`
 }
 
 // 累计快照也含本次未下发的原件或复制件。共用图纸时按本次选中实例核对版次。
@@ -87,7 +87,7 @@ export function bomRevisionLabel(item: RevisionItem, packages: ReleasePackageSum
   const bomDisplay = !!item.displayRevision && /^(?:S|E)-/i.test(item.displayRevision)
     && (packages.some(row => ['已发布', 'Published'].includes(row.state)) || versions.some(row => row.state === 'Released'))
   if ((item.kind === 'Standard' || item.kind === 'Electrical') && (!item.displayRevision || ['未发布', '—'].includes(item.displayRevision) || bomDisplay)) {
-    if (!item.sourceDocumentId && item.revision.trim() && !isWorkRevision(item.revision)) return releasedLabel(item.revision)
+    if (!item.sourceDocumentId && item.revision?.trim() && !isWorkRevision(item.revision)) return item.revision
     const unitKey = (unit = '') => /^\d+$/.test(unit.trim()) ? unit.trim().padStart(3, '0')
       : unit.trim() === '件' ? '001' : u9UnitOptions.find(row => row.name === unit.trim())?.code || unit.trim()
     const matches = (row: BomItem) => !row.manuallyExcluded && !row.releaseExcluded && !row.pendingClassification
@@ -109,7 +109,7 @@ export function bomRevisionLabel(item: RevisionItem, packages: ReleasePackageSum
     const version = versions.filter(row => row.kind === item.kind && row.state === 'Released').sort((a, b) => b.versionNumber - a.versionNumber).find(row => row.items.some(matches))
     if (version) {
       const frozen = version.items.find(matches)!
-      return isWorkRevision(frozen.revision) || !frozen.revision.trim() ? bomVersionLabel(version.label) : releasedLabel(frozen.revision)
+      return !frozen.revision?.trim() || isWorkRevision(frozen.revision) ? bomVersionLabel(version.label) : frozen.revision
     }
     if (bomDisplay) return releasedLabel(item.revision)
   }

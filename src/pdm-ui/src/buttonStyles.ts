@@ -39,6 +39,7 @@ export const buttonContentSelector = [
   '.pdm-project-classification__division', '.pdm-project-classification__unassigned',
   '.production-workbench__project', '.production-workbench__package', '.production-workbench__schedule-select', '.production-drawings__project', '.production-suppliers__category-filter',
   '.pdm-bom-release-history > button',
+  '.release-record', '.release-change-reason-summary button', '.release-flow .flow-label',
   '.production-workbench__all-categories', '.pdm-overview-timeline button', '.wh-department-options button', '.wh-day-hours-segment',
   '.production-scan-settings__node', '.el-tag__close',
   '.wr-project', '.ws-project', '.wh-day', '.wh-bar-column', '.pc-day', '.all-category', '.all-categories', '.standard-library__all', '.material-category-all', '.material-category-nav__toggle',

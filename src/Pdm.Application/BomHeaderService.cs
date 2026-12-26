@@ -382,6 +382,8 @@ public sealed partial class BomHeaderService(
     private static (string Status, string Message, bool Retry) AutomaticState(
         PdmMaterial? material, MaterialCodeApplication? application, string? legacyFailure, MaterialSyncBatchItem? batch)
     {
+        if (material is not null && HeaderUsageBlocker(material) is string reason)
+            return ("Failed", reason, false);
         if (application is null && OfficialMaterialCode(material) is not null)
             return ("Completed", "已关联 U9C 正式料号，无需新申请", false);
         if (application is null) return ("NotRequested", "待BOM发布后生成料号", false);
@@ -708,7 +710,9 @@ public sealed partial class BomHeaderService(
     private static MaterialCodeApplication? LatestHeaderApplication(
         IEnumerable<MaterialCodeApplication> applications,
         ProjectBomHeaderKind kind) => applications
-        .Where(application => application.BomHeaderKind == kind)
+        // 安全删除保留已办取号申请，但已解除的申请不能重新驱动表头审批或同步。
+        .Where(application => application.BomHeaderKind == kind &&
+            (application.MaterialId is not null || application.Status != MaterialCodeApplicationStatus.Approved))
         .OrderByDescending(application => application.RequestedAt)
         .FirstOrDefault();
 
@@ -741,9 +745,13 @@ public sealed partial class BomHeaderService(
             ? OfficialMaterialCode(material)
             : null;
 
+    private static string? HeaderUsageBlocker(PdmMaterial material) =>
+        material.IsArchived ? "已停用料品不能作为BOM料号。" :
+        material.U9IsEffective == false ? "U9C已停用的料品不能作为BOM料号。" : MaterialMasterReconciliation.UsageBlocker(material);
+
     private static void ValidateMaterial(Project project, ProjectBomHeaderKind kind, PdmMaterial material)
     {
-        if (material.IsArchived) throw new PdmRuleException("已停用料品不能作为BOM料号。");
+        if (HeaderUsageBlocker(material) is string reason) throw new PdmRuleException(reason);
         if (material.ApprovalStatus != MaterialApprovalStatus.Approved) throw new PdmRuleException("只有已批准料品才能作为BOM料号。");
         if (material.Kind != MaterialKind.Product) throw new PdmRuleException("BOM料号必须使用产品/组件类料品。");
         var requiredCategoryCode = RequiredCategoryCode(project, kind);
@@ -755,7 +763,7 @@ public sealed partial class BomHeaderService(
         ? project.BomItemCategoryCode ?? throw new PdmRuleException("项目尚未配置主BOM料号分类。")
         : ChildBomCategoryCode;
 
-    private static ProjectBomHeaderKind HeaderKind(ReleaseScope scope) => scope switch
+    public static ProjectBomHeaderKind HeaderKind(ReleaseScope scope) => scope switch
     {
         ReleaseScope.StandardLongLead or ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement => ProjectBomHeaderKind.Standard,
         ReleaseScope.ElectricalLongLead or ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement => ProjectBomHeaderKind.Electrical,

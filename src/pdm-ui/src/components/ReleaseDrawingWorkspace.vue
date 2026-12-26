@@ -50,18 +50,30 @@ const root=computed<DocumentNode|undefined>(()=>selected.value ? {id:'release-'+
 const selectedBom = computed(()=>selected.value?.nonStandardBomSnapshot.find(row=>row.id && reviewItem.value?.bomItemIds.includes(row.id)))
 function selectDocument(id:string) { if (nodes.value.some(n=>n.documentId===id) && !filteredNodes.value.some(n=>n.documentId===id)) {query.value='';filter.value='drawing'}; if (drawingId.value!==id) {previewReady.value=false; drawingId.value=id} }
 function receiveNativePreview(value: {documentId?:string;versionId?:string;ready:boolean}) { if(value.documentId!==drawingId.value || value.versionId!==reviewItem.value?.versionId)return; previewReady.value=value.ready }
-watch(() => selected.value?.id, () => {previewReady.value=false;query.value='';filter.value='drawing';selectDocument(nodes.value[0]?.documentId ?? '')})
+watch(() => selected.value?.id, id => {
+  previewReady.value = false
+  query.value = ''
+  filter.value = 'drawing'
+  const drawings = selected.value?.drawingReview?.items ?? []
+  const requested = id === props.requestedId && props.requestedDrawingId
+    ? drawings.find(item => item.documentId === props.requestedDrawingId) : undefined
+  const pending = current.value && drawings.find(item => item.required && badges.value[item.documentId]?.tone === 'pending')
+  selectDocument((requested ?? pending ?? drawings[0])?.documentId ?? '')
+})
 watch(nodes, value=>{if(!value.some(n=>n.documentId===drawingId.value))selectDocument(value[0]?.documentId ?? '')})
 let generation = 0, capability = 0
 async function load(quiet = false) {
   const run = ++generation
-  if (!props.visible || !props.permissions.includes('release.view')) { packages.value = []; return }
+  if (!props.visible || !props.permissions.includes('release.view')) { packages.value = []; loading.value = false; error.value = ''; return }
   if (!quiet) loading.value = true; error.value = ''
   try {
     const values = await listReleaseDrawingReviews(props.projectId, props.token)
     if (run !== generation) return
     packages.value = values
-    if (selectedId.value && !values.some(p => p.id === selectedId.value)) selectedId.value = ''
+    if (selectedId.value && !values.some(p => p.id === selectedId.value)) {
+      error.value = '当前发布单没有可查看的审核图纸，请核对发布记录。'
+      selectedId.value = ''
+    }
   } catch (e) { if (run === generation) { packages.value = []; error.value = userErrorMessage(e instanceof Error ? e.message : '') } }
   finally { if (run === generation) loading.value = false }
 }

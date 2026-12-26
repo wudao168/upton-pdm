@@ -833,6 +833,71 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
+  it.each([false, true].flatMap(desktop => ['BOM', '发布', '我的待办'].map(entry => ({ desktop, entry }))))
+  ('发布单直达图档，切换审图包后返回最初的发布单并更新状态（客户端：$desktop，入口：$entry）', async ({ desktop, entry }) => {
+    if (desktop) Object.defineProperty(window, 'chrome', { configurable: true, value: { webview: { postMessage: vi.fn(), addEventListener: vi.fn() } } })
+    const target = reviewPackage()
+    const other = { ...reviewPackage(), id: 'other-release', number: 'RP-OTHER' }
+    releaseDrawingReviewsResponse = [other, target]
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input)
+      if (url.endsWith('/release-packages')) return Promise.resolve(json([other, target]))
+      if (url.includes('/api/approval-tasks/mine')) return Promise.resolve(json([{
+        ...target.approvalTasks[0], projectId, projectCode: 'PRJ-REAL-001', projectName: '真实装配项目',
+        releasePackageId: target.id, releasePackageNumber: target.number, stage: 'Approval',
+        packageState: target.state, createdAt: '2026-12-26T08:06:09Z',
+      }]))
+      if (url.includes('/bom-entry-options/')) return Promise.resolve(json({ options: [], canManage: false }))
+      if (url.endsWith('/item-comments')) return Promise.resolve(json([]))
+      return originalFetch(input, init)
+    })
+    const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    try {
+      await login(wrapper, entry !== '我的待办')
+      const hasBack = () => wrapper.findAll('.pdm-workspace-explorer button').some(b => b.text() === '返回发布')
+      expect(hasBack()).toBe(false)
+      if (entry === '我的待办') {
+        await wrapper.get('.pdm-sidebar').findAll('button').find(button => button.text().startsWith(entry))!.trigger('click')
+        await flushPromises()
+        const task = wrapper.findAll('[data-navigation-page="tasks"] tr').find(row => row.text().includes(target.number))
+        await task!.trigger('click')
+      } else {
+        await projectTabByText(wrapper, entry).trigger('click')
+        await flushPromises()
+        if (entry === 'BOM') {
+          await wrapper.findAll('[role="tab"]').find(tab => tab.text().startsWith('非标件'))!.trigger('click')
+          await flushPromises()
+          await buttonByText(wrapper, '处理审批').trigger('click')
+        } else {
+          await wrapper.get('[aria-label="发布分类"]').findAll('button').find(button => button.text() === '非标件')!.trigger('click')
+        }
+        await flushPromises()
+        await wrapper.findAll('.release-record').find(button => button.text().includes(target.number))!.trigger('click')
+      }
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'ReleaseCenter' }).props('releasePackage').id).toBe(target.id)
+      await wrapper.findAll('.release-workspace__actions button').find(button => button.text() === '图档审核')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('图档')
+      expect(wrapper.getComponent({ name: 'ReleaseDrawingReviewPanel' }).props('release').id).toBe(target.id)
+      expect(wrapper.getComponent({ name: 'ReleaseDrawingReviewPanel' }).props('selectedDocumentId')).toBe('doc-drawing')
+      await wrapper.get('select[aria-label="选择图档发布审核"]').setValue(other.id)
+      await flushPromises()
+      expect(wrapper.getComponent({ name: 'ReleaseDrawingReviewPanel' }).props('release').id).toBe(other.id)
+      target.state = 'Published'
+      vi.mocked(fetch).mockClear()
+      await buttonByText(wrapper, '返回发布').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.pdm-project-tabs button.is-active').text()).toBe('发布')
+      expect(wrapper.getComponent({ name: 'ReleaseCenter' }).props('releasePackage')).toMatchObject({ id: target.id, state: '已发布' })
+      const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+      expect(urls.filter(url => url.endsWith('/release-packages'))).toHaveLength(1)
+      expect(urls.filter(url => url.includes('/boms/Standard') || url.includes('/boms/NonStandard') || url.includes('/boms/Electrical') || url.endsWith('/release-drawing-reviews'))).toHaveLength(0)
+      expect(hasBack()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+
   it('loads review drawings without requesting submit-only reviewer options for a user without submit permission', async () => {
     releaseDrawingReviewsResponse = [reviewPackage()]
     const originalFetch = vi.mocked(fetch).getMockImplementation()!
@@ -1538,7 +1603,8 @@ describe('PLM client workspace', () => {
     const releaseViewTab = projectTabByText(wrapper, '发布')
     await releaseViewTab.trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('.pdm-release-stream-card')).toHaveLength(3)
+    expect(wrapper.get('.release-surface__bar [aria-label="发布分类"]').findAll('button').map(button => button.text()))
+      .toEqual(expect.arrayContaining(['标准件', '非标件', '电气件']))
     expect(wrapper.text()).not.toContain('历史组合发布')
     expect(wrapper.text()).not.toContain('PRJ-2026-018')
   })
@@ -2167,7 +2233,8 @@ describe('PLM client workspace', () => {
     await flushPromises()
     await projectTabByText(wrapper, '发布').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('.pdm-release-stream-card')).toHaveLength(3)
+    expect(wrapper.get('.release-surface__bar [aria-label="发布分类"]').findAll('button').map(button => button.text()))
+      .toEqual(expect.arrayContaining(['标准件', '非标件', '电气件']))
     expect(document.body.textContent).not.toContain('历史组合发布')
     expect(document.body.textContent).not.toContain('审批与生产发包')
     expect(document.body.textContent).not.toContain('将在后续阶段开放')

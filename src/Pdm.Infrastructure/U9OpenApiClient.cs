@@ -7,7 +7,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiClient, IU9InventoryClient, IU9ProcurementClient, IU9BomQueryClient
+public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePolicy? policy = null) : IU9OpenApiClient, IU9InventoryClient, IU9ProcurementClient, IU9BomQueryClient
 {
     public async Task<U9AuthenticationResult> AuthenticateAsync(
         U9AuthenticationRequest request,
@@ -40,13 +40,17 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
         return new U9AuthenticationResult(token);
     }
 
-    public async Task<U9InventoryQueryResult> QueryInventoryAsync(
+    public Task<U9InventoryQueryResult> QueryInventoryAsync(
         string baseUrl,
         string path,
         string token,
         string organizationCode,
         string? materialCode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        QueryInventoryCoreAsync(baseUrl, path, token, organizationCode, materialCode, false, cancellationToken);
+
+    private async Task<U9InventoryQueryResult> QueryInventoryCoreAsync(string baseUrl, string path, string token,
+        string organizationCode, string? materialCode, bool forRemoval, CancellationToken cancellationToken)
     {
         var endpoint = BuildEndpoint(baseUrl, path);
         var payload = new Dictionary<string, object?>
@@ -73,7 +77,8 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
         var root = document.RootElement;
         var responseCode = ReadInt(root, "ResCode") ?? throw new PdmRuleException("U9C库存查询响应缺少ResCode。");
         var success = ReadBool(root, "Success") ?? responseCode == 0;
-        var rows = ReadInventoryRows(root, organizationCode, includeZeroStock: !string.IsNullOrWhiteSpace(materialCode));
+        if (forRemoval) RequireRemovalData(root, "库存");
+        var rows = ReadInventoryRows(root, organizationCode, includeZeroStock: !string.IsNullOrWhiteSpace(materialCode), forRemoval);
         return new U9InventoryQueryResult(responseCode, success, ReadMessage(root), rows);
     }
 
@@ -305,6 +310,8 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
         return new U9ProcurementQueryResult(responseCode, success, ReadMessage(root), rows);
     }
 
+    public bool WritesPaused => policy?.ReadOnly == true;
+
     public async Task<U9BusinessBatchResult> PostBatchAsync(
         string baseUrl,
         string path,
@@ -312,6 +319,7 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
         string payloadJson,
         CancellationToken cancellationToken)
     {
+        if (WritesPaused) throw new PdmRuleException(U9RuntimePolicy.PausedMessage);
         var endpoint = BuildEndpoint(baseUrl, path);
         using var payload = ParseJson(payloadJson, "U9C业务请求不是有效JSON。");
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
@@ -467,12 +475,16 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
         return new U9CustomerQueryResult(responseCode, ReadMessage(root), customers, rows.Count);
     }
 
-    public async Task<U9BomQueryResult> QueryBomsAsync(
+    public Task<U9BomQueryResult> QueryBomsAsync(
         string baseUrl,
         string path,
         string token,
         string payloadJson,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        QueryBomsCoreAsync(baseUrl, path, token, payloadJson, false, cancellationToken);
+
+    private async Task<U9BomQueryResult> QueryBomsCoreAsync(string baseUrl, string path,
+        string token, string payloadJson, bool forRemoval, CancellationToken cancellationToken)
     {
         var endpoint = BuildEndpoint(baseUrl, path);
         using var payload = ParseJson(payloadJson, "U9C BOM查询请求不是有效JSON。");
@@ -491,7 +503,10 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
         using var document = ParseJson(responseJson, "U9C BOM查询响应不是有效JSON。");
         var root = document.RootElement;
         var responseCode = ReadInt(root, "ResCode") ?? throw new PdmRuleException("U9C BOM查询响应缺少ResCode。");
+        if (forRemoval) RequireRemovalData(root, "母件 BOM");
         var boms = ReadDataRows(root).Select(ReadBom).ToArray();
+        // 删除预检只需核实表头存在，不需要二次查询每个子件的领料、成本等创建属性。
+        if (forRemoval) return new(responseCode, ReadMessage(root), boms);
         var motherIds = boms.Select(bom => long.TryParse(bom.ItemId, out var id) && id > 0 ? id : 0)
             .Where(id => id > 0).Distinct().ToArray();
         if (responseCode == 0 && motherIds.Length > 0 && boms.Any(bom => bom.Components.Count > 0))
@@ -680,7 +695,8 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
     private static IReadOnlyList<U9InventorySourceRow> ReadInventoryRows(
         JsonElement root,
         string organizationCode,
-        bool includeZeroStock)
+        bool includeZeroStock,
+        bool forRemoval)
     {
         if (!TryGet(root, "Data", out var data) || data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
             return [];
@@ -695,6 +711,8 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient) : IU9OpenApiC
         foreach (var row in values)
         {
             var materialCode = ReadString(row, "m_itemCode", "ItemCode");
+            if (forRemoval && string.IsNullOrWhiteSpace(materialCode))
+                throw new PdmRuleException("U9C 库存明细缺少料号，已阻止删除。");
             if (string.IsNullOrWhiteSpace(materialCode)) continue;
             var stockQuantity = ReadDecimal(row, "m_storeQty", "StoreQty") ?? 0m;
             if (!includeZeroStock && stockQuantity == 0m) continue;

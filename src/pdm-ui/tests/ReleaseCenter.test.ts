@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { computed, ref } from 'vue'
+import { ElDatePicker } from 'element-plus'
 import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import { describe, expect, it, vi } from 'vitest'
 import ReleaseCenter from '../src/components/ReleaseCenter.vue'
@@ -198,8 +199,8 @@ describe('ReleaseCenter', () => {
         { ...spacer, id: 'spacer-2' }, { ...spacer, id: 'other', sourceDocumentId: 'other-model', name: '背板' }] } } })
     const rows = wrapper.findAll('.pdm-release-frozen-table tbody tr')
     expect(rows).toHaveLength(2)
-    expect(rows[0]!.findAll('td')[2]!.text()).toBe('垫块')
-    expect(rows[0]!.findAll('td')[10]!.text()).toBe('2')
+    expect(rows[0]!.get('.pdm-frozen-item-name summary span').text()).toBe('垫块')
+    expect(rows[0]!.get('.release-target').text()).toBe('2')
     wrapper.unmount()
   })
   it('空料号独立选择，默认及全选仅纳入审批完成的三项', async () => {
@@ -406,23 +407,23 @@ describe('ReleaseCenter', () => {
       const labels=wrapper.findAll('.pdm-release-frozen-table th').map(cell=>cell.text())
       return wrapper.get('.pdm-release-frozen-table tbody tr').findAll('td')[labels.indexOf(header)]!.text()
     }
-    expect(value('变更前总量')).toBe('0')
+    expect(value('原数量')).toBe('0')
     expect(value('首次提前抵扣')).toBe('4')
-    expect(value('需求净变更')).toBe('+2')
-    expect(value('变更后总量')).toBe('6')
+    expect(value('增减')).toBe('+2')
+    expect(value('现数量')).toBe('6')
     expect(wrapper.get('[aria-label="发布数量核对"]').text()).toContain('完整目标 7；新增需求 2；减少需求 0')
     const increased={...added,id:'increased',publishedAt:'2026-11-01T04:00:00Z',standardBomSnapshot:[a,{...b,quantity:7}]}
     await wrapper.setProps({releasePackage:increased,releasePackages:[early,formal,added],previousVersionItems:[a,b]})
-    expect(value('首次提前抵扣')).toBe('0')
-    expect(value('需求净变更')).toBe('+1')
+    expect(wrapper.findAll('.pdm-release-frozen-table th').map(cell => cell.text())).not.toContain('首次提前抵扣')
+    expect(value('增减')).toBe('+1')
     const deleted={...added,id:'deleted',publishedAt:'2026-11-01T05:00:00Z',standardBomSnapshot:[a],selectedBomItemIds:[],confirmedRemovedBomItemIds:[b.id!]}
     await wrapper.setProps({releasePackage:deleted,releasePackages:[early,formal,added,increased],previousVersionItems:increased.standardBomSnapshot})
-    expect(value('需求净变更')).toBe('-7')
+    expect(value('增减')).toBe('-7')
     const box={...b,id:'boxed',drawingNumber:'BOXED',quantity:2,unit:'004'}
     await wrapper.setProps({releasePackage:{...added,id:'restored',publishedAt:'2026-11-01T06:00:00Z',standardBomSnapshot:[a,{...b,quantity:5},box],selectedBomItemIds:[b.id!,box.id]},
       releasePackages:[early,formal,added,increased,deleted],previousVersionItems:[a]})
-    expect(value('首次提前抵扣')).toBe('0')
-    expect(value('需求净变更')).toBe('+5')
+    expect(wrapper.findAll('.pdm-release-frozen-table th').map(cell => cell.text())).not.toContain('首次提前抵扣')
+    expect(value('增减')).toBe('+5')
     expect(wrapper.get('[aria-label="发布数量核对"]').text()).toContain('个：完整目标 6；新增需求 5')
     expect(wrapper.get('[aria-label="发布数量核对"]').text()).toContain('盒：完整目标 2；新增需求 2')
     wrapper.unmount()
@@ -442,7 +443,7 @@ describe('ReleaseCenter', () => {
     await wrapper.setProps({ drawingReviewCandidates: [] })
     expect(rows()).toHaveLength(1)
     expect(rows()[0]!.text()).toContain('MODEL-4')
-    await wrapper.findAll('button').find(button => button.text() === '查看完整BOM')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text().startsWith('完整 BOM'))!.trigger('click')
     expect(rows()).toHaveLength(21)
     wrapper.unmount()
   })
@@ -466,21 +467,23 @@ describe('ReleaseCenter', () => {
     standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [], steps: [],
   })
 
-  it.each(['StandardLongLead', 'StandardFormal', 'StandardSupplement', 'ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement', 'NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement'] as const)('defaults approval history and package information to collapsed for %s', async scope => {
+  it.each(['StandardLongLead', 'StandardFormal', 'StandardSupplement', 'ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement', 'NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement'] as const)('keeps nodes above the BOM and details in the side column for %s', async scope => {
     const release = { ...publishedFormal(scope), steps: [{ id: 'approved', stage: '工程师自检', assignee: 'engineer', status: 'approved' as const, detail: '已同意' }] }
     const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: release } })
-    const approval = wrapper.get('details[aria-label="审批流程"]')
-    const information = wrapper.get('details[aria-label="发布包信息"]')
-    expect(approval.attributes('open')).toBeUndefined()
-    expect(information.attributes('open')).toBeUndefined()
+    const approval = wrapper.get('.release-workspace__progress')
+    const information = wrapper.get('.release-workspace__info [aria-label="发布包信息"]')
     expect(approval.text()).toContain('工程师自检')
     expect(information.text()).toContain(release.number)
-    // A newly selected package starts closed even after opening the previous record.
-    approval.element.setAttribute('open', '')
-    information.element.setAttribute('open', '')
+    expect(wrapper.text()).not.toContain('审批流程与记录')
+    expect(wrapper.find('.flow-inspection').exists()).toBe(false)
+    const archive = wrapper.get('details.release-archive')
+    expect(archive.attributes('open')).toBeUndefined()
+    await approval.get('.flow-label').trigger('click')
+    expect(wrapper.get('.flow-inspection').text()).toContain('已同意')
+    archive.element.setAttribute('open', '')
     await wrapper.setProps({ releasePackage: { ...release, id: 'next-package' } })
-    expect(wrapper.get('details[aria-label="审批流程"]').attributes('open')).toBeUndefined()
-    expect(wrapper.get('details[aria-label="发布包信息"]').attributes('open')).toBeUndefined()
+    expect(wrapper.find('.flow-inspection').exists()).toBe(false)
+    expect(wrapper.get('details.release-archive').attributes('open')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -512,19 +515,19 @@ describe('ReleaseCenter', () => {
     const snapshot = JSON.stringify(releasePackage)
     const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage, previousVersionItems: previous } })
     const rows = () => wrapper.findAll('.pdm-release-frozen-table tbody tr')
-    const click = async (text: string) => wrapper.findAll('button').find(button => button.text() === text)!.trigger('click')
+    const click = async (text: string) => wrapper.findAll('button').find(button => button.text().startsWith(text))!.trigger('click')
     expect(rows()).toHaveLength(2)
-    expect(rows().map(row => row.findAll('td')[1]!.text())).toEqual(['new-1', 'new-2'])
+    expect(rows().map(row => row.findAll('td')[2]!.text())).toEqual(['new-1', 'new-2'])
     expect(wrapper.get('.pdm-release-diff-summary').text()).toContain('新增 2')
-    expect(wrapper.findAll('.pdm-release-frozen-table th')).toHaveLength(15)
-    await click('查看完整BOM')
+    expect(wrapper.findAll('.pdm-release-frozen-table th')).toHaveLength(11)
+    await click('完整 BOM')
     expect(rows()).toHaveLength(30)
     expect(wrapper.findAll('.pdm-release-frozen-table th')).toHaveLength(10)
     expect(wrapper.find('[aria-label="审批快照显示方式"]').exists()).toBe(false)
     expect(rows()).toHaveLength(30)
-    await click('仅看本次变更')
+    await click('本次变更')
     expect(rows()).toHaveLength(2)
-    await click('查看完整BOM')
+    await click('完整 BOM')
     await wrapper.setProps({ releasePackage: { ...releasePackage, id: 'another-draft' } })
     expect(rows()).toHaveLength(2)
     expect(JSON.stringify(releasePackage)).toBe(snapshot)
@@ -541,11 +544,11 @@ describe('ReleaseCenter', () => {
     expect(wrapper.get('.pdm-frozen-change-details').text()).toContain('品牌：国优 → 新品牌')
     const deleted = wrapper.findAll('.pdm-release-frozen-table tbody tr')[1]!
     expect(deleted.text()).toContain('当前发布范围已移除此项')
-    expect(deleted.findAll('td')[10]!.text()).toBe('0')
+    expect(deleted.get('.release-target').text()).toBe('0')
     expect(deleted.find('button').exists()).toBe(false)
     await wrapper.setProps({ releasePackage: frozenPackage(previous) })
     expect(wrapper.get('.pdm-empty-info').text()).toContain('本次没有增补或变更内容')
-    expect(wrapper.get('.pdm-empty-info').attributes('colspan')).toBe('15')
+    expect(wrapper.get('.pdm-empty-info').attributes('colspan')).toBe('11')
     wrapper.unmount()
   })
 
@@ -564,7 +567,7 @@ describe('ReleaseCenter', () => {
     const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: frozenPackage([...previous, ...additions]), previousVersionItems: previous } })
     await wrapper.get('button[aria-label="固化快照下一页"]').trigger('click')
     expect(wrapper.findAll('.pdm-release-frozen-table tbody tr')).toHaveLength(1)
-    await wrapper.findAll('button').find(button => button.text() === '查看完整BOM')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text().startsWith('完整 BOM'))!.trigger('click')
     expect(wrapper.findAll('.pdm-release-frozen-table tbody tr')).toHaveLength(50)
     expect(wrapper.get('button[aria-label="固化快照上一页"]').attributes('disabled')).toBeDefined()
     wrapper.unmount()
@@ -596,7 +599,7 @@ describe('ReleaseCenter', () => {
     } finally { wrapper.unmount(); comments.mockRestore() }
   })
 
-  it('renders rejected and skipped approval steps with their real decision details', () => {
+  it('renders rejected and skipped approval steps with their real decision details', async () => {
     const releasePackage: ReleasePackageSummary = {
       id: 'release-rejected', number: 'RP-REJECTED-001', state: '已退回', scope: 'StandardFormal',
       workflowVersion: 1, selectedBomItemIds: [], createsManufacturingBaseline: false, locksDocuments: false,
@@ -613,8 +616,11 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.pdm-approval-chain .is-rejected').text()).toContain('结构需修改')
-    expect(wrapper.get('.pdm-approval-chain .is-skipped').text()).toContain('本轮未到达')
+    expect(wrapper.get('.release-workspace__info').text()).toContain('结构需修改')
+    await wrapper.get('.step-rejected .flow-label').trigger('click')
+    expect(wrapper.get('.flow-inspection').text()).toContain('结构需修改')
+    await wrapper.get('.step-skipped .flow-label').trigger('click')
+    expect(wrapper.get('.flow-inspection').text()).toContain('本轮未到达')
   })
 
   it('shows the completed approval state while publication continues in the background', () => {
@@ -627,7 +633,7 @@ describe('ReleaseCenter', () => {
       props: { releasePackage, username: 'designer', pending: false, progress: 0, error: '', canManage: false, canDecide: false },
     })
 
-    expect(wrapper.get('.pdm-release-completion-status').text()).toContain('审批已完成')
+    expect(wrapper.get('.pdm-release-completion-status').text()).toContain('后台正在生成BOM发布资料')
     expect(wrapper.get('.pdm-release-summary').text()).toContain('审批完成 · 后台发布中')
   })
 
@@ -641,7 +647,7 @@ describe('ReleaseCenter', () => {
       props: { releasePackage, username: 'designer', pending: false, progress: 0, error: '', canManage: true, canDecide: false },
     })
 
-    expect(wrapper.get('.pdm-release-completion-status').text()).toContain('审批已完成')
+    expect(wrapper.get('.pdm-release-completion-status').isVisible()).toBe(true)
     expect(wrapper.get('.pdm-release-summary').text()).toContain('审批完成 · 等待转图')
     expect(wrapper.get('.pdm-release-completion-status').text()).toContain('当前环节：等待图纸转换。最近一次转图错误：转图连接超时')
     const retry = wrapper.findAll('button').find(button => button.text() === '重试转图')!
@@ -664,10 +670,10 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    await wrapper.findAll('.pdm-decision-box button').find(button => button.text() === '退回')!.trigger('click')
+    await wrapper.findAll('.release-workspace__actions button').find(button => button.text() === '退回')!.trigger('click')
     expect(wrapper.text()).toContain('请填写退回原因')
     expect(wrapper.emitted('decide')).toBeUndefined()
-    await wrapper.findAll('.pdm-decision-box button').find(button => button.text() === '通过')!.trigger('click')
+    await wrapper.findAll('.release-workspace__actions button').find(button => button.text() === '通过')!.trigger('click')
     expect(wrapper.emitted('decide')).toEqual([['task-current', 'Approved', '同意']])
     wrapper.unmount()
     review.mockRestore()
@@ -694,10 +700,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.text()).not.toContain('生效起始序列号')
     expect(wrapper.text()).not.toContain('生效截止序列号')
     await wrapper.get('select').setValue('StandardSupplement')
-    const changeNumber = wrapper.get('input[aria-label="变更单号由系统自动生成"]')
-    expect(changeNumber.element.closest('.pdm-release-type-row')).toBe(wrapper.get('.pdm-release-type-row').element)
-    expect(changeNumber.attributes()).toHaveProperty('readonly')
-    expect((changeNumber.element as HTMLInputElement).value).toBe('创建草稿后自动生成')
+    expect(wrapper.find('input[aria-label*="变更单号"]').exists()).toBe(false)
     await wrapper.get('input[aria-label="变更原因 物料问题 / 交期不满足"]').setValue(true)
     await wrapper.get('input[aria-label="变更原因 客户原因 / 客户需求变更"]').setValue(true)
     await wrapper.get('form').trigger('submit')
@@ -785,7 +788,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('审批固化快照')
+    expect(wrapper.get('.release-workspace__main [aria-label="审批固化快照"]').text()).toContain('发布 BOM')
     expect(wrapper.text()).toContain('电气发布审批 · 第2版')
     expect(wrapper.text()).not.toContain('electrical-release')
     expect(wrapper.text()).toContain('标准件：S-V01 · 非标件：未发布 · 电气件：E-V02')
@@ -797,12 +800,10 @@ describe('ReleaseCenter', () => {
     expect(wrapper.findAll('.pdm-release-frozen-table tbody tr').at(0)!.findAll('td').map(cell => cell.text())).toEqual(['1', 'EL-001', '电气元件', 'M18', 'E-V02', 'SMC', '安装备注', '2', '0', '2', '批注', '普通 · 未设置'])
     expect(wrapper.findAll('.pdm-release-frozen-table tbody tr').at(0)!.findAll('td.is-release-centered')).toHaveLength(9)
     expect(wrapper.findAll('.pdm-release-frozen-table col')).toHaveLength(12)
-    const topWorkflow = wrapper.get('.pdm-release-top-workflow')
-    const summary = wrapper.get('.pdm-release-summary')
-    expect(topWorkflow.find('.pdm-release-preparation').exists()).toBe(true)
-    expect(topWorkflow.findAll('button').map(button => button.text())).toContain('提交审批')
-    expect(topWorkflow.element.compareDocumentPosition(summary.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(summary.element.compareDocumentPosition(wrapper.get('.pdm-release-frozen-snapshot').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(wrapper.get('.release-workspace__actions').text()).toContain('提交审批')
+    expect(wrapper.get('.release-workspace__info').text()).toContain(releasePackage.number)
+    expect(wrapper.find('.release-workspace__main .pdm-release-summary').exists()).toBe(false)
+    expect(wrapper.find('.release-workspace__main .pdm-release-frozen-snapshot').exists()).toBe(true)
     await wrapper.findAll('button').find(button => button.text() === '提交审批')!.trigger('click')
     expect(wrapper.emitted('submit')).toEqual([['release-electrical-1']])
   })
@@ -859,7 +860,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.findAll('.pdm-release-type-row > label:first-child option').map(option => option.text())).toEqual([
       '非标件 · 长交期BOM发布', '非标件BOM + 图纸 · 正式发布',
     ])
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('选择长交期非标件')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('长交期 BOM')
     await wrapper.get('input[aria-label="选择长交期物料 NS-001"]').setValue(true)
     await wrapper.get('form').trigger('submit')
     const created = wrapper.emitted<CreateReleasePackageInput[]>('create')![0]![0]!
@@ -977,10 +978,10 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('[role="region"][aria-label="发布参数"]').classes()).toContain('pdm-bom-release-pane')
+    expect(wrapper.get('.release-workspace__info [aria-label="发布参数"]').classes()).toContain('pdm-release-create-header')
     expect(wrapper.findAll('.pdm-release-type-row > label').map(label => label.text().replace(/\s+/g, '')))
       .toEqual(['发布类型非标件BOM+图纸·正式发布', '整套倍率×1', '整包紧急程度普通优先紧急', '整包需求日期'])
-    expect(wrapper.get('.pdm-release-draft-actions').element.parentElement).toBe(wrapper.get('.pdm-release-type-row').element)
+    expect(wrapper.get('.release-workspace__actions .pdm-release-draft-actions button').attributes('form')).toBe(wrapper.get('form').attributes('id'))
     wrapper.unmount()
   })
 
@@ -1071,7 +1072,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.findAll('.pdm-decision-box .pdm-manager-actions button').map(button => button.text())).toEqual(['退回', '转交', '通过'])
+    expect(wrapper.findAll('.release-workspace__actions button').map(button => button.text())).toEqual(['退回', '转交', '通过'])
     expect(wrapper.findAll('button').some(button => button.text() === '撤回审批')).toBe(false)
   })
 
@@ -1089,8 +1090,8 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    const withdraw = wrapper.get('.pdm-withdraw-decision')
-    expect(withdraw.text()).toContain('退回后撤回：发布包恢复为草稿')
+    const withdraw = wrapper.get('.release-workspace__actions')
+    expect(withdraw.text()).not.toContain('退回后撤回：发布包恢复为草稿')
     await withdraw.findAll('button').find(button => button.text() === '撤回为草稿')!.trigger('click')
     expect(wrapper.emitted('withdraw')).toEqual([['release-rejected-withdraw']])
     wrapper.unmount()
@@ -1110,9 +1111,9 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.findAll('.pdm-withdraw-decision .pdm-manager-actions button').map(button => button.text())).toEqual(['撤回审批'])
-    expect(wrapper.get('.pdm-withdraw-decision').text()).toContain('撤回后当前BOM版本恢复为草稿。')
-    expect(wrapper.get('.pdm-release-top-workflow').find('.pdm-withdraw-decision').exists()).toBe(true)
+    expect(wrapper.get('.release-workspace__actions').text()).toBe('撤回审批')
+    expect(wrapper.text()).not.toContain('撤回后当前BOM版本恢复为草稿。')
+    expect(wrapper.find('.release-workspace__content .pdm-withdraw-decision').exists()).toBe(false)
   })
 
   it('uses the preferred scope and limits creation to supplements after formal release', async () => {
@@ -1187,7 +1188,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.get('.release-detail-picker').element).toBe(detail)
     expect(wrapper.get('.release-detail-picker table').element).toBe(table)
     expect(wrapper.findAll('.release-detail-picker th').map(cell => cell.text())).toEqual([...columnHeaders.slice(0,6), 'BOM总量', '本次下发', ...columnHeaders.slice(8)])
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('正式发布内容')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('正式发布 · 已选')
     expect(wrapper.findAll('.release-detail-picker tbody tr').at(0)!.findAll('td.is-release-centered')).toHaveLength(6)
 
     // 正式发布完成后增补/变更才可选，并继续保留逐项交付字段。
@@ -1198,7 +1199,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.get('.release-detail-picker').element).toBe(detail)
     expect(wrapper.get('.release-detail-picker table').element).toBe(table)
     expect(wrapper.findAll('.release-detail-picker th').map(cell => cell.text())).toEqual([...columnHeaders.slice(0, 6), '单套数量', '变更行总量', ...columnHeaders.slice(8, -2), '变更明细', ...columnHeaders.slice(-2)])
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('增补/变更内容')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('本次变更 · 已选')
     expect(wrapper.findAll('.release-detail-picker tbody tr').at(0)!.findAll('td.is-release-centered')).toHaveLength(6)
   })
 
@@ -1353,7 +1354,8 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('正式发布内容（已选 2 / 可发布 2 项 · 整套倍率 ×1）')
+    expect(wrapper.text()).toContain('正式发布 · 已选 2 / 2 项')
+    expect(wrapper.get('output[aria-label="发布采用的BOM整套倍率"]').text()).toBe('×1')
     const rows = wrapper.findAll('.release-detail-picker tbody tr')
     expect(rows).toHaveLength(2)
     expect(rows.at(0)!.findAll('td').map(cell => cell.text())).toEqual(['', '1', 'STD-001', '提前采购件个', 'M12', 'SMC', '4', '3', '—', '已发布 1/4', '普通优先紧急', ''])
@@ -1361,11 +1363,13 @@ describe('ReleaseCenter', () => {
     expect(wrapper.findAll('input[aria-label^="本次发布物料"]').every(input => (input.element as HTMLInputElement).checked)).toBe(true)
 
     await wrapper.get('input[aria-label="本次发布物料 STD-001"]').setValue(false)
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 1 / 可发布 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 1 / 2 项')
     expect(rows.at(0)!.findAll('td').at(7)!.text()).toBe('—')
     expect(rows.at(0)!.text()).toContain('本次不发布')
     await wrapper.get('select[aria-label="STD-002紧急程度"]').setValue('Urgent')
-    await wrapper.get('input[aria-label="STD-002需求时间"]').setValue('2026-11-03')
+    const date = wrapper.findAllComponents(ElDatePicker).find(picker => picker.find('input[aria-label="STD-002需求时间"]').exists())!
+    date.vm.$emit('change', '2026-11-03')
+    await flushPromises()
     await wrapper.get('.pdm-release-draft-actions .pdm-primary-action').trigger('submit')
     expect(wrapper.emitted('create')?.at(0)?.at(0)).toMatchObject({
       scope: 'StandardFormal',
@@ -1394,7 +1398,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 2 / 可发布 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 2 / 2 项')
     expect(wrapper.get('.pdm-release-detail-title').text()).toContain('1 项已发布不再重复下发')
     const rows = wrapper.findAll('.release-detail-picker tbody tr')
     expect(rows.at(0)!.findAll('td').map(cell => cell.text())).toEqual(['', '1', 'STD-001', '已提前发布件个', '12X14', 'UPTON', '1', '0', '—', '已发布 1/1', '普通优先紧急', ''])
@@ -1403,7 +1407,7 @@ describe('ReleaseCenter', () => {
     expect((published.element as HTMLInputElement).checked).toBe(true)
     expect((published.element as HTMLInputElement).disabled).toBe(true)
     await published.setValue(false)
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 2 / 可发布 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('已选 2 / 2 项')
 
     await wrapper.get('.pdm-release-draft-actions .pdm-primary-action').trigger('submit')
     expect(wrapper.emitted('create')?.at(0)?.at(0)).toMatchObject({
@@ -1424,7 +1428,7 @@ describe('ReleaseCenter', () => {
     await wrapper.setProps({ bomMultiplier: 3 })
     expect(wrapper.find('input[aria-label="整套倍率"]').exists()).toBe(false)
     expect(wrapper.get('output[aria-label="发布采用的BOM整套倍率"]').text()).toBe('×3')
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('整套倍率 ×3')
+    expect(wrapper.get('.pdm-release-detail-title').text()).not.toContain('整套倍率')
     const totalQuantityCell = wrapper.findAll('.release-detail-picker tbody td').at(7)!
     expect(totalQuantityCell.text()).toBe('6')
     expect(totalQuantityCell.classes()).toContain('is-release-multiplied')
@@ -1501,9 +1505,9 @@ describe('ReleaseCenter', () => {
     const wrapper = mount(ReleaseCenter,{props:{...frozenProps,releasePackage:release,previousVersionItems:[old],previousVersionMultiplier:1}})
     const labels = wrapper.findAll('.pdm-release-frozen-table th').map(cell=>cell.text())
     const cells = wrapper.get('.pdm-release-frozen-table tbody tr').findAll('td')
-    expect(cells[labels.indexOf('变更前总量')]!.text()).toBe('1')
-    expect(cells[labels.indexOf('需求净变更')]!.text()).toBe('+5')
-    expect(cells[labels.indexOf('变更后总量')]!.text()).toBe('6')
+    expect(cells[labels.indexOf('原数量')]!.text()).toBe('1')
+    expect(cells[labels.indexOf('增减')]!.text()).toBe('+5')
+    expect(cells[labels.indexOf('现数量')]!.text()).toBe('6')
     expect(JSON.stringify(release)).toBe(before)
     wrapper.unmount()
   })
@@ -1514,9 +1518,9 @@ describe('ReleaseCenter', () => {
     const wrapper = mount(ReleaseCenter,{props:{...frozenProps,releasePackage:release,previousVersionItems:[item]}})
     const labels = wrapper.findAll('.pdm-release-frozen-table th').map(cell=>cell.text())
     const cells = wrapper.get('.pdm-release-frozen-table tbody tr').findAll('td')
-    expect(cells[labels.indexOf('变更前总量')]!.text()).toBe('3')
-    expect(cells[labels.indexOf('需求净变更')]!.text()).toBe('0')
-    expect(cells[labels.indexOf('变更后总量')]!.text()).toBe('3')
+    expect(cells[labels.indexOf('原数量')]!.text()).toBe('3')
+    expect(cells[labels.indexOf('增减')]!.text()).toBe('0')
+    expect(cells[labels.indexOf('现数量')]!.text()).toBe('3')
     wrapper.unmount()
   })
 
@@ -1598,7 +1602,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('增补/变更内容（共 3 项变更 · 新增/修改项已选 2 / 2 项')
+    expect(wrapper.text()).toContain('本次变更 · 已选 2 / 3 项')
     expect(wrapper.findAll('.release-change-tag').map(tag => tag.text()).sort()).toEqual(['修改', '删除', '新增'])
     expect(wrapper.text()).toContain('STD-001')
     expect(wrapper.text()).toContain('STD-002')
@@ -1618,7 +1622,7 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('正式发布内容（已选 2 / 可发布 2 项')
+    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('正式发布 · 已选 2 / 2 项')
     expect(wrapper.findAll('input[aria-label^="本次发布物料"]').every(input => (input.element as HTMLInputElement).checked)).toBe(true)
     await wrapper.get('input[aria-label="本次发布物料 EL-001"]').setValue(false)
     expect(wrapper.findAll('.release-detail-picker tbody tr').at(0)!.text()).toContain('本次不发布')
@@ -1651,7 +1655,7 @@ describe('ReleaseCenter', () => {
 
     const rows = wrapper.findAll('.release-detail-picker tbody tr')
     expect(rows.map(row => row.findAll('.release-change-tag')[0]!.text())).toEqual(['新增', '修改'])
-    expect(wrapper.get('.pdm-release-detail-title').text()).toContain('未勾选的新增/修改项顺延到下一次变更')
+    expect(rows.at(1)!.get('input[type="checkbox"]').attributes('title')).toContain('取消勾选后顺延到下一次增补/变更')
     const modifierCheckbox = rows.at(1)!.get('input[type="checkbox"]').element as HTMLInputElement
     expect(modifierCheckbox.disabled).toBe(false)
     await wrapper.setProps({ standardItems: wrapper.props('standardItems')!.map(item => item.id === 'mod-1'
@@ -1738,7 +1742,7 @@ describe('ReleaseCenter', () => {
     const rows = wrapper.findAll('.pdm-release-frozen-table tbody tr')
     expect(rows).toHaveLength(1)
     expect(rows[0]!.text()).toContain('NEW')
-    expect(rows[0]!.findAll('td')[10]!.text()).toBe('2')
+    expect(rows[0]!.get('.release-target').text()).toBe('2')
     expect(rows[0]!.text()).toContain('新增')
     wrapper.unmount()
   })

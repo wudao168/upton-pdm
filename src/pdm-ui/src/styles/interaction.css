@@ -21,7 +21,6 @@
 @container(max-width:900px){.wr-content{grid-template-rows:auto 68px minmax(130px,var(--pdm-opl-height,240px)) minmax(160px,1fr) minmax(140px,1fr)!important}}
 :root body :is(.wr-panel h2,.production-workbench__detail h3){font-size:14px;font-weight:600}
 :root body :is(.pdm-bom-table,.material-table,.production-workbench table,.wr-scroll table){font-variant-numeric:tabular-nums}
-:root body .pdm-bom-table td:has(.pdm-bom-name-value){text-align:left}
 :root body .material-table .cell{min-width:0;text-align:center}
 :root body .material-table .el-table__body .el-button.is-link{border:0!important;box-shadow:none!important;background:transparent!important}
 :root body .material-table .el-table__body .el-button.is-link:not(:focus-visible){outline:none!important}

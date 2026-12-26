@@ -7,7 +7,8 @@ public sealed partial class PdmWorkflowService
     private async Task NotifyPendingReleaseApprovalAsync(ReleasePackage package, bool resubmitted, CancellationToken ct)
     {
         if (package.State is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval)) return;
-        var task = package.ApprovalTasks.OrderBy(item => item.StepOrder).FirstOrDefault(item => item.Decision is null);
+        var steps = package.ApprovalTasks.OrderBy(item => item.StepOrder).ToArray();
+        var task = steps.FirstOrDefault(item => item.Decision is null);
         if (task is null || string.IsNullOrWhiteSpace(task.Assignee)) return;
         var project = await repository.FindProjectAsync(package.ProjectId, ct)
             ?? throw new PdmNotFoundException("发布包对应的项目不存在。");
@@ -19,5 +20,15 @@ public sealed partial class PdmWorkflowService
             $"{project.Code} · {package.Number} 待您审批，请查看发布包并处理。",
             project.Id, package.Id, $"release-package:{package.Id:N}:approval:{task.Id:N}:{Guid.NewGuid():N}",
             timeProvider.GetUtcNow(), null)).ToArray(), ct);
+        // 抄送与待办独立。仅处理本次流转越过的连续节点，保留原抄送人和消息去重键。
+        var end = Array.IndexOf(steps, task);
+        var start = end;
+        while (start > 0 && steps[start - 1].IsSubmitterSkipped) start--;
+        for (var i = start; i < end; i++)
+        {
+            var skipped = steps[i];
+            await ApprovalNodeCopies.NotifyAsync(repository, skipped.Participants?.CopyOnApproval, package.ProjectId,
+                package.Id, skipped.Id, skipped.StepName ?? "发布审批", skipped.DecidedAt, ct);
+        }
     }
 }

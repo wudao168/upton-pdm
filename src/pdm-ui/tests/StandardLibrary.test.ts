@@ -69,12 +69,13 @@ describe('StandardLibrary', () => {
     api.listStandardLibraryMaterials.mockResolvedValue({ items: [{ material, categories: [{ id: 'child', name: '真空元器件', parentId: 'root', sortOrder: 1, isActive: true, createdBy: 'admin', createdAt: '', updatedBy: 'admin', updatedAt: '', rowVersion: 1 }], coverImage: null }], total: 1, page: 1, pageSize: 50 })
   })
 
-  it('标准物料未税成本按服务器授权展示，并区分零价和无记录', async () => {
-    const materials = [material, secondMaterial, { ...material, id: 'material-3' }]
-    const costs = [1234.5, 0, null]
+  it('标准物料未税成本显示整数，省略人民币标记，并区分零价和无记录', async () => {
+    const materials = [material, secondMaterial, ...[3, 4, 5].map(index => ({ ...material, id: `material-${index}` }))]
+    const costs = [3.29, 1234.5, 0, null, 12.5]
     api.listStandardLibraryMaterials.mockResolvedValue({
       items: materials.map((value, index) => ({ material: { ...value, referencePrice: 999 }, categories: [], coverImage: null,
-        purchaseCost: { amount: costs[index], currency: 'CNY', status: costs[index] === null ? '无采购记录' : '已同步' } })),
+        purchaseCost: { amount: costs[index], currency: index === 4 ? 'USD' : 'CNY', status: costs[index] === null ? '无采购记录' : '已同步',
+          originalUnitPrice: costs[index] } })),
       total: materials.length, page: 1, pageSize: 50, canViewPurchaseCost: true,
     })
     const wrapper = mount(StandardLibrary, {
@@ -87,8 +88,9 @@ describe('StandardLibrary', () => {
       const priceIndex = table.findAll('.el-table__header-wrapper th').findIndex(cell => cell.text() === '未税成本')
       expect(priceIndex).toBeGreaterThan(-1)
       const cells = table.findAll('.el-table__body-wrapper tbody tr').map(row => row.findAll('td')[priceIndex])
-      expect(cells.map(cell => cell.get('span').text())).toEqual(['1,234.50 CNY', '0.00 CNY', '—'])
-      expect(cells[2].text()).toContain('无采购记录')
+      expect(cells.map(cell => cell.get('span').text())).toEqual(['3', '1,235', '0', '—', '13 USD'])
+      expect(cells[0].get('span').attributes('title')).toContain('3.29 CNY')
+      expect(cells[3].text()).toContain('无采购记录')
       expect(table.text()).not.toContain('999')
       expect(api.listStandardLibraryMaterials).toHaveBeenCalledTimes(1)
     } finally { wrapper.unmount() }

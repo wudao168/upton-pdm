@@ -96,6 +96,31 @@ it('前台加载时挂起红点轮询，丢弃取消回包并在就绪后重新�
   expect(state.pending.value.opl).toBeUndefined()
 })
 
+it('审图返回复用本次发布记录，后续轮询仍提示新发布的版本', async () => {
+  context.readingActiveTab = true
+  context.activeTab = 'release'
+  const releases = [{ id: 'package-1', createdAt: '2026-12-26T01:00:00Z' }]
+  Object.assign(context, { releasePackages: releases })
+  try {
+    setup(); await flushPromises()
+    const mock = vi.mocked(fetch)
+    const previous = mock.getMockImplementation()!
+    mock.mockImplementation(async (url: any, init?: any) => url.endsWith('/release-packages')
+      ? new Response(JSON.stringify([{ ...releases[0], publishedAt: '2026-12-26T01:15:00Z' }])) : previous(url, init))
+    const reads = () => mock.mock.calls.filter(([url]) => String(url).endsWith('/release-packages'))
+    window.dispatchEvent(new CustomEvent('pdm-tab-content-viewed', {
+      detail: { projectId: context.project.id, tab: 'release', releaseLoaded: true },
+    }))
+    context.readingActiveTab = false
+    await flushPromises()
+    expect(reads()).toHaveLength(0)
+    context.activeTab = 'documents'
+    await refresh()
+    expect(reads()).toHaveLength(1)
+    expect(state.pending.value.release).toBeDefined()
+  } finally { Reflect.deleteProperty(context, 'releasePackages') }
+})
+
 it('页面就绪时前台已读和后台核对共用同一次文件读取，后续刷新仍获取新版本', async () => {
   context.readingActiveTab = true
   context.activeTab = 'files'

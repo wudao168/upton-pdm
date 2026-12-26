@@ -32,6 +32,27 @@ function publishedRelease(overrides: Partial<ReleasePackageSummary> = {}): Relea
 describe('ReleaseOverview', () => {
   beforeEach(() => { vi.clearAllMocks() })
 
+  it('待处理标题右侧显示对应发布包的进度，草稿无进度，切换账号后更新本人状态', async () => {
+    const review = publishedRelease({ state: '审批中', id: 'review', createdAt: '2026-12-26', steps: [
+      { id: 'check', stage: '主设审核', assignee: 'a', decisionBy: 'a', status: 'approved', detail: '' },
+      { id: 'sign', stage: '机械主管批准', assignee: 'b', status: 'current', detail: '' },
+    ] })
+    const draft = publishedRelease({ state: '草稿', id: 'draft', number: 'RP-DRAFT', createdAt: '2026-12-25' })
+    const wrapper = mount(ReleaseOverview, { props: { username: 'a', releasePackages: [draft, review], versions: [], baselines: [] } })
+    const rows = wrapper.findAll('.pdm-release-pending-item')
+    const title = rows[0]!.get('.pdm-release-pending-heading')
+    expect(title.text()).toContain('待处理')
+    expect(title.get('.release-flow.is-inline').text()).toContain('已完成 1/2')
+    expect(title.text()).toContain('机械主管批准')
+    expect(title.text()).toContain('本人已通过')
+    expect(rows[1]!.find('.release-flow').exists()).toBe(false)
+    await wrapper.setProps({ username: 'b' })
+    expect(title.text()).not.toContain('本人已通过')
+    await rows[0]!.get('button').trigger('click')
+    expect(wrapper.emitted('open')).toEqual([['review']])
+    wrapper.unmount()
+  })
+
   it('sets a design revision without a new order, and excludes early and unplanned orders', async () => {
     const permissions = ref([projectCenterSchema, 'project.tab.release.view', 'release.view', 'project.content.write', 'project.tab.bom.view', 'bom.mechanical.row.view'])
     const original = publishedRelease({ nonStandardBomSnapshot: [{ id: 'material' } as BomItem] })
@@ -159,40 +180,23 @@ describe('ReleaseOverview', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('电气图纸在右侧抽屉创建草稿和提交，总览显示最新结果', async () => {
+  it('电气图纸总览仅转到统一发布工作区，不创建第二个抽屉', async () => {
     const permissions = ref([projectCenterSchema, 'project.content.view', 'project.tab.release.view', 'release.electrical-drawing.view'])
     const candidates = [{ versionId: 'v1', versionNumber: 1, fileName: '电气图纸.pdf' }]
     const draft = { id: 'draft', number: 'ED-001', state: 'Draft', drawingDocumentCount: 1, isPublisher: true }
-    api.requestJson
-      .mockResolvedValueOnce({ canSubmit: true, canReadSource: true, candidates, packages: [] })
-      .mockResolvedValueOnce({ id: 'draft' })
-      .mockResolvedValueOnce({ canSubmit: true, canReadSource: true, candidates, packages: [draft] })
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce({ canSubmit: true, canReadSource: true, candidates, packages: [{ ...draft, state: 'Approval' }] })
+    api.requestJson.mockResolvedValueOnce({ canSubmit: true, canReadSource: true, candidates, packages: [draft] })
     const wrapper = mount(ReleaseOverview, { props: { releasePackages: [], versions: [], baselines: [], projectId: 'p', token: 't' },
       global: {
         provide: { [projectCenterAccessKey as symbol]: permissions },
-        stubs: { ElDrawer: { props: ['modelValue'], template: '<section v-if="modelValue" role="dialog"><slot/><slot name="footer"/></section>' } },
       } })
     await flushPromises()
     const panel = wrapper.get('[aria-label="电气图纸发布"]')
     await panel.findAll('button').find(button => button.text() === '新建发布')!.trigger('click')
     expect(panel.find('form').exists()).toBe(false)
     expect(api.requestJson).toHaveBeenCalledTimes(1)
-    const drawer = wrapper.get('[role="dialog"]')
-    await drawer.get('input[type="checkbox"]').setValue(true)
-    await drawer.get('form').trigger('submit')
-    await flushPromises()
-    expect(api.requestJson).toHaveBeenCalledWith('/api/projects/p/electrical-drawing-releases',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ versionIds: ['v1'], note: '' }) }), 't')
-    expect(panel.text()).toContain('ED-001')
-    expect(panel.text()).not.toContain('自审并提交')
-    await drawer.findAll('button').find(button => button.text() === '自审并提交')!.trigger('click')
-    await flushPromises()
-    expect(api.requestJson).toHaveBeenCalledWith('/api/projects/p/electrical-drawing-releases/draft/submit',
-      expect.objectContaining({ method: 'POST' }), 't')
-    expect(panel.text()).toContain('待终审')
-    expect(drawer.get('[aria-label="发布详情"]').text()).toContain('待终审')
+    await panel.get('.drawing-release-row').trigger('click')
+    expect(wrapper.findComponent({ name: 'ElectricalDrawingReleasePanel' }).emitted('open')).toEqual([[''], ['draft']])
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     expect(api.listReleasePreviewItems).not.toHaveBeenCalled()
     wrapper.unmount()
   })

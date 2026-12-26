@@ -25,7 +25,7 @@ public sealed class ApprovalInboxDirectoryTests
     public async Task ApprovalInboxesUseCompanyHeadersWithoutDocumentStatistics()
     {
         var repository = new InMemoryPdmRepository(TimeProvider.System);
-        var proxy = DispatchProxy.Create<IPdmRepository, DirectoryRepositoryProxy>();
+        IPdmRepository proxy = DispatchProxy.Create<IInboxRepository, DirectoryRepositoryProxy>();
         var requests = (DirectoryRepositoryProxy)proxy;
         requests.Repository = repository;
         await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -147,6 +147,8 @@ public sealed class ApprovalInboxDirectoryTests
     private static MySqlException DatabaseFailure(MySqlErrorCode code) => (MySqlException)typeof(MySqlException)
         .GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, null, [typeof(MySqlErrorCode), typeof(string)], null)!
         .Invoke([code, "raw-diagnostic"]);
+
+    public interface IInboxRepository : IPdmRepository, IReleaseReviewStore { }
 
     public class DirectoryRepositoryProxy : DispatchProxy
     {

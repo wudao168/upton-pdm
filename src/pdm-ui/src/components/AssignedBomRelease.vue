@@ -5,6 +5,7 @@ import { decideElectricalApproval, PdmApiError, readAssignedBomRelease, requestJ
 import { userErrorMessage } from '../userErrorMessage'
 import type { MyApprovalTask } from '../types'
 import ReleaseCenter from './ReleaseCenter.vue'
+import ReleaseSurface from './ReleaseSurface.vue'
 
 const props = defineProps<{ task: MyApprovalTask; token: string; username: string; showProjectHeading?: boolean }>()
 const emit = defineEmits<{ done: [message?: string]; invalid: []; back: [] }>()
@@ -64,22 +65,27 @@ defineExpose({ canLeave: () => !saving.value })
 </script>
 
 <template>
-  <section class="pdm-panel pdm-manager-panel" aria-label="项目发布审批" :aria-busy="loading || saving">
-    <header class="pdm-panel-topbar">
-      <div class="pdm-panel-topbar-title">
+  <ReleaseSurface inline :model-value="true" title="项目发布审批" :busy="saving" class="assigned-release" aria-label="项目发布审批" :aria-busy="loading || saving">
+    <template #tabs>
+      <div class="assigned-release__heading">
         <strong v-if="showProjectHeading">{{ task.projectCode }} · {{ task.projectName }} · 发布</strong>
         <strong v-else>{{ task.releasePackageNumber }}</strong>
+        <button type="button" class="pdm-secondary-action" :disabled="saving" @click="$emit('back')">返回待办</button>
       </div>
-      <div class="pdm-panel-header-actions"><button type="button" class="pdm-secondary-action" :disabled="saving" @click="$emit('back')">返回待办</button></div>
-    </header>
+    </template>
     <p v-if="loading" role="status">正在读取发布审批明细…</p>
     <p v-if="error" class="pdm-inline-error" role="alert">{{ error }} <button v-if="!detail" type="button" class="pdm-secondary-action" @click="load">重试</button></p>
     <ReleaseCenter v-if="detail" :release-package="detail.release" :previous-version-items="detail.removedItems"
       :username="username" :pending="saving" :progress="0" error="" :can-manage="false" :can-decide="false"
-      :assigned-approval-task-id="task.id" :token="token" @decide="decide" />
+      :assigned-approval-task-id="task.id" :initiator-name="task.initiatorName" :token="token" @decide="decide" />
     <details v-if="detail?.release.confirmedRemovedBomItemIds?.length">
       <summary>本次确认移除 {{ detail.release.confirmedRemovedBomItemIds.length }} 个实例</summary>
       <ul v-if="detail.removedItems.length"><li v-for="item in detail.removedItems" :key="item.id">{{ item.drawingNumber }} {{ item.name }}</li></ul>
     </details>
-  </section>
+  </ReleaseSurface>
 </template>
+
+<style scoped>
+.assigned-release {height:100%;box-sizing:border-box;padding:8px}
+.assigned-release__heading {display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+</style>

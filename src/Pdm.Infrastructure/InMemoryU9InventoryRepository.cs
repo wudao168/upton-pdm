@@ -5,7 +5,7 @@ namespace Upton.Pdm.Infrastructure;
 public sealed class InMemoryU9InventoryRepository(IMaterialRepository? materials = null) : IU9InventoryRepository
 {
     private readonly object gate = new();
-    private U9InventorySyncSettings settings = new(true, 60, "/webapi/Invtrans/QueryQohAndAvailable", null, null, null);
+    private U9InventorySyncSettings settings = new(true, 60, U9MaterialContract.InventoryQueryPath, null, null, null);
     private U9InventorySyncRun? latestRun;
     private readonly List<U9InventorySnapshotRow> rows = [];
 

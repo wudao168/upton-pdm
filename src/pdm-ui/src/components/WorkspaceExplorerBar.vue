@@ -35,6 +35,7 @@ const emit = defineEmits<{
       </button>
       <span class="pdm-workspace-explorer__trust"><FolderLock :size="14" /><span>PLM受控工作区</span></span>
       <button v-if="desktopAvailable && canReleaseEditPermission" type="button" class="pdm-danger-action" :disabled="releasePending" @click="emit('releaseEditPermission')">释放权限</button>
+      <slot />
     </div>
   </header>
 </template>
