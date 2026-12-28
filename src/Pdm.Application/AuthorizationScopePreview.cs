@@ -13,8 +13,12 @@ public static partial class AuthorizationPolicy
     {
         var settings = await repository.GetAuthorizationSettingsAsync(ct);
         if (settings.Revision != change.Revision) throw new PdmConflictException("权限配置已变更，请刷新后重试。");
-        if (change.Scopes is not ["company"] and not [AuthorizationRoleProjectScope.AssignedProjects])
-            throw new PdmRuleException("请选择不限项目分工或按项目分工限制。");
+        var masterApplication = change.Permission == PermissionCodes.BomMasterApply;
+        if (change.Scopes is not ["company"] and not [AuthorizationRoleProjectScope.AssignedProjects]
+            && !(masterApplication && change.Scopes is [ProjectPermissionPositions.MainDesigner]))
+            throw new PdmRuleException(masterApplication
+                ? "请选择不限项目分工、按项目分工限制或本人担任主设计（含子项目）。"
+                : "请选择不限项目分工或按项目分工限制。");
         var template = settings.Templates.FirstOrDefault(item => item.Key == change.TemplateKey)
             ?? throw new PdmRuleException("该角色尚未保存或已删除，请刷新后核对。");
         var old = template.Grants.FirstOrDefault(item => item.Permission == change.Permission);

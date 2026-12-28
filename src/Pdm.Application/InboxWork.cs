@@ -88,7 +88,8 @@ public static class InboxWork
     {
         var apply = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectApplicationSubmit, ct);
         var approve = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectApplicationApprove, ct);
-        var confirm = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectApplicationPresalesConfirm, ct);
+        var confirm = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectApplicationPresalesConfirm, ct)
+            || await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectApplicationPresalesMaintain, ct);
         if (!apply && !approve && !confirm) return [];
         var result = new List<UserNotification>();
         foreach (var a in await applications.ListApplicationsAsync(company, approve ? null : actor, ct, confirm, !apply && !approve))

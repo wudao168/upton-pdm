@@ -13,7 +13,8 @@ public static class ManufacturingProcurementTracking
         var batches = state.Lots.Where(lot => lot.LineId == line.Id).Select(lot =>
         {
             decimal Total(string kind) => ProductionTrackingRules.Total(state, lot.Id, kind);
-            var quantity = Math.Max(0, lot.Quantity - Total("Cancelled") - Total("Transferred") - Total("TaskCancelled"));
+            var quantity = state.FlowStatus == "Cancelled" ? Total("Issue")
+                : Math.Max(0, lot.Quantity - Total("Cancelled") - Total("Transferred") - Total("TaskCancelled"));
             return new ManufacturingBatch(lot.Id, lot.Route, quantity, ProductionFlowRules.Stage(state, lot),
                 lot.Supplier, lot.Assignee, lot.PromisedOn, Math.Min(quantity, Total("ExternalDelivered")),
                 Math.Min(quantity, Total("QualityReceived")), ProductionQuantityFlow.Qualified(state, lot), Math.Min(quantity, Total("Issue")),
@@ -21,19 +22,20 @@ public static class ManufacturingProcurementTracking
         }).ToArray();
         var active = batches.Where(b => b.Quantity > 0).ToArray();
         var assigned = ProductionTrackingRules.Assigned(state, line.Id);
-        var pending = state.Lots.Any(lot => lot.LineId == line.Id && lot.Frozen)
-            || line.ReleaseDemandLimit.HasValue && assigned > demand;
+        var pending = state.FlowStatus != "Cancelled" && (state.Lots.Any(lot => lot.LineId == line.Id && lot.Frozen)
+            || line.ReleaseDemandLimit.HasValue && assigned > demand);
         var qualified = Math.Min(demand, active.Sum(b => b.QualifiedQuantity));
         var issued = Math.Min(demand, active.Sum(b => b.IssuedQuantity));
         var submitted = Math.Min(demand, active.Sum(b => b.SubmittedQuantity));
         var remaining = active.Where(b => b.QualifiedQuantity < b.Quantity).ToArray();
         var forecastBatches = remaining.Length > 0 ? remaining : active;
-        var forecast = assigned >= demand && forecastBatches.Length > 0 && forecastBatches.All(b => b.PromisedOn.HasValue)
+        var forecast = ProductionTrackingRules.IsActive(state) && assigned >= demand && forecastBatches.Length > 0 && forecastBatches.All(b => b.PromisedOn.HasValue)
             ? forecastBatches.Max(b => b.PromisedOn) : null;
         var movements = state.Lots.Where(lot => lot.LineId == line.Id)
             .SelectMany(lot => ProductionFlowRules.ActiveMovements(state, lot.Id)).ToArray();
         var statuses = active.Select(b => b.Status).Distinct().ToArray();
-        var status = pending ? "变更待处理" : demand <= 0 ? "已取消／转版" : state.ReceivedAt is null ? "待生产接收" : assigned <= 0 ? "待分配"
+        var status = !ProductionTrackingRules.IsActive(state) ? ProductionTrackingRules.FlowStatusText(state)
+            : pending ? "变更待处理" : demand <= 0 ? "已取消／转版" : state.ReceivedAt is null ? "待生产接收" : assigned <= 0 ? "待分配"
             : active.Any(b => b.Status is "变更待处理" or "已暂停" or "部分暂停" or "返工中") ? string.Join("、", statuses)
             : issued >= demand ? "已领用" : qualified >= demand ? "合格齐套待领用"
             : ProductionTrackingRules.Unassigned(state, line) > 0 && movements.Any(m => m.Kind is "Scrap" or "StageScrap" or "TaskCancelled") ? "数量不足，待补齐"
@@ -45,7 +47,7 @@ public static class ManufacturingProcurementTracking
             status, assigned, submitted, qualified, issued, line.RequiredOn, forecast,
             Join(active.Select(b => b.Assignee)), Join(active.Select(b => b.Supplier)),
             movements.Where(m => !string.IsNullOrWhiteSpace(m.Note)).OrderByDescending(m => m.OccurredAt).FirstOrDefault()?.Note,
-            Last("Pass"), Last("Issue"), batches);
+            Last("Pass"), Last("Issue"), batches) { FlowStatus = state.FlowStatus };
         return new(0, root.Code, project.ParentProjectId is null ? null : project.Code,
             line.MaterialCode, line.Name, line.DrawingNumber, item?.Remark, item?.Brand, demand,
             "非标件", package.Number, [], "", null, [], "", 0, 0, null, null, null, null, null, [])
@@ -54,7 +56,7 @@ public static class ManufacturingProcurementTracking
             AssemblyStartDate = assembly, CommissioningStartDate = commissioning,
             IsFullyReceived = !pending && demand > 0 && qualified >= demand,
             IsDemandCanceled = !pending && demand <= 0,
-            HasDeliveryDelay = qualified < demand && line.RequiredOn.HasValue
+            HasDeliveryDelay = ProductionTrackingRules.IsActive(state) && qualified < demand && line.RequiredOn.HasValue
                 && remaining.Any(b => b.PromisedOn.HasValue && b.PromisedOn > line.RequiredOn)
         };
     }

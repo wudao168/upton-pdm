@@ -67,7 +67,7 @@ public static class ReleaseQuantityComparison
         var previous=previousPackage is not null ? FrozenItems(previousPackage,kind) : [];
         var previousItems=previousPackage is not null ? Scale(previous,previousPackage.WholeSetMultiplier) : [];
         var previousTotals=BomReleaseAggregation.PriorQuantities(previousItems,current);
-        var early=package.Scope==normalScopes[0] || isSupplement && baselines.Length>0 ? packages.Where(previous=>previous.Scope==earlyScope)
+        var early=package.Scope==normalScopes[0] || isSupplement ? packages.Where(previous=>previous.Scope==earlyScope)
             .SelectMany(previous=>Scale(FrozenItems(previous,kind),previous.WholeSetMultiplier)).ToArray() : [];
         var earlyTotals=BomReleaseAggregation.PriorQuantities(early,current);
         var covered=isSupplement && earlyTotals.Count>0

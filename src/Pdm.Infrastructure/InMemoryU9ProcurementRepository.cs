@@ -8,6 +8,33 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
     private U9ProcurementSyncSettings settings = new(true, 15, "/webapi/QueryCommon/QueryInfoBySql", null, null, null);
     private U9ProcurementSyncRun? latestRun;
     private readonly List<U9ProcurementSnapshotRow> rows = [];
+    private readonly Dictionary<(Guid Project, string Org, string Material, string PoLine), ProcurementReturnReview> latestReviews = [];
+    private readonly Dictionary<Guid, ProcurementReturnReview> reviewHistory = [];
+
+    public Task<IReadOnlyList<ProcurementReturnReview>> ListReturnReviewsAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult<IReadOnlyList<ProcurementReturnReview>>(
+                latestReviews.Values.Where(review => review.ProjectId == projectId).ToArray());
+        }
+    }
+
+    public Task<bool> SaveReturnReviewAsync(ProcurementReturnReview review, Guid? expectedReviewId, Guid snapshotRunId,
+        CancellationToken cancellationToken)
+    {
+        var key = (review.ProjectId, review.OrganizationCode.ToUpperInvariant(), review.MaterialCode.ToUpperInvariant(),
+            review.PoLineId.ToUpperInvariant());
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (settings.CurrentSnapshotRunId != snapshotRunId || latestReviews.GetValueOrDefault(key)?.Id != expectedReviewId
+                || !reviewHistory.TryAdd(review.Id, review)) return Task.FromResult(false);
+            latestReviews[key] = review;
+            return Task.FromResult(true);
+        }
+    }
 
     public Task<U9ProcurementSyncSettings> GetSettingsAsync(CancellationToken cancellationToken)
     {
@@ -80,9 +107,10 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
                 : (string.Equals(row.ProjectCode, rootProjectCode, StringComparison.OrdinalIgnoreCase)
                     && string.Equals(row.Subproject, subprojectCode, StringComparison.OrdinalIgnoreCase))
                   || string.Equals(row.ProjectCode, subprojectCode, StringComparison.OrdinalIgnoreCase);
+            static (string Organization, string Line) PrKey(U9ProcurementSnapshotRow row, string? lineId) =>
+                (row.OrganizationCode.Trim().ToUpperInvariant(), lineId?.Trim().ToUpperInvariant() ?? "");
             var requisitionIds = rows.Where(row => row.RecordKind == U9ProcurementRecordKinds.PurchaseRequisition && Matches(row))
-                .Select(row => row.LineId)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .Select(row => PrKey(row, row.LineId)).ToHashSet();
             bool MovementMatches(U9ProcurementSnapshotRow row) => !string.IsNullOrWhiteSpace(subprojectCode)
                 && row.RecordKind is U9ProcurementRecordKinds.Receipt or U9ProcurementRecordKinds.MaterialIssue or U9ProcurementRecordKinds.MiscShipment or U9ProcurementRecordKinds.TransferReceipt or U9ProcurementRecordKinds.DirectStockIssue
                 && string.IsNullOrWhiteSpace(row.ProjectCode)
@@ -91,7 +119,7 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
                 .Where(row => Matches(row)
                     || MovementMatches(row)
                     || (row.RecordKind == U9ProcurementRecordKinds.PurchaseOrder
-                        && requisitionIds.Contains(row.SourcePrLineId ?? string.Empty)))
+                        && requisitionIds.Contains(PrKey(row, row.SourcePrLineId))))
                 .ToArray();
             return Task.FromResult(result);
         }

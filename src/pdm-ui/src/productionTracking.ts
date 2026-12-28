@@ -44,6 +44,7 @@ export interface ProductionLot {
   schedule: ProductionScheduleSlot[]
 }
 export interface ProductionMovement {
+  cancelledPauseQuantity?: number
   id: string
   requestId: string
   lotId: string
@@ -67,7 +68,53 @@ export interface ProductionMovement {
   sourceKind?: string | null
   flowCredits?: { kind: string; quantity: number; resourceGroup?: string | null }[]
 }
+export type ProductionPackageFlow = 'Active' | 'Paused' | 'Offline' | 'Cancelled'
+export type ProductionPackageAction = 'Pause' | 'Resume' | 'Offline' | 'Reopen' | 'Cancel'
+export interface ProductionPackageEvent {
+  action: ProductionPackageAction
+  reason: string
+  disposition?: string | null
+  actorName?: string | null
+  occurredAt: string
+  remainingQuantity: number
+  issuedQuantity: number
+}
+export interface ProductionPackagePreview {
+  targetStatus: ProductionPackageFlow
+  releasePackageId: string
+  packageNumber: string
+  action: ProductionPackageAction
+  rowVersion: number
+  lineCount: number
+  lotCount: number
+  remainingQuantity: number
+  issuedQuantity: number
+  requiresDisposition: boolean
+  blockers: string[]
+}
+export interface ProductionPackageControl {
+  action: ProductionPackageAction
+  expectedRowVersion: number
+  requestId: string
+  reason: string
+  disposition?: string
+}
+export interface ProductionTrackingSettings { enabled: boolean; rowVersion: number }
+export const packageActionLabel: Record<ProductionPackageAction, string> = {
+  Pause: '整包暂停', Resume: '整包恢复', Offline: '转线下执行', Reopen: '恢复跟踪', Cancel: '取消剩余生产需求',
+}
+export function packageFlowLabel(flow?: ProductionPackageFlow) {
+  switch (flow) {
+    case undefined: case 'Active': return ''
+    case 'Paused': return '已暂停'
+    case 'Offline': return '线下执行'
+    case 'Cancelled': return '已取消'
+    default: return '状态待核实'
+  }
+}
 export interface ProductionReleaseState {
+  flowStatus?: ProductionPackageFlow
+  packageEvents?: ProductionPackageEvent[] | null
   flowMode?: 'ResourceOperations' | 'DepartmentHandover'
   flowNodes?: ProductionFlowNode[] | null
   releasePackageId: string
@@ -91,7 +138,7 @@ export interface ProductionWorkstation { id: string; name: string; resourceGroup
 export interface ProductionPostBinding { id: string; subjectType: 'User' | 'Role'; subject: string; post: string; workstationIds: string[]; isActive: boolean; flowNodeId?: string | null }
 export interface ProductionFlowNode { id: string; name: string; stage: string; post: string; kind: string; required: boolean; afterNodeId?: string | null }
 export interface ProductionScanCatalog { companyId: string; workstations: ProductionWorkstation[]; bindings: ProductionPostBinding[]; rowVersion: number; flowMode?: 'ResourceOperations' | 'DepartmentHandover'; flowNodes?: ProductionFlowNode[] | null; controlRoleCodes?: string[]; labelWidthMm?: number; labelHeightMm?: number }
-export interface ProductionScanAction { lotId: string; kind: ProductionMovementKind; label: string; remainingQuantity: number; bindingId: string; post: string; workstationId: string; workstationName: string; resourceGroup: string; sourceKind?: string | null; sourceName?: string | null }
+export interface ProductionScanAction { lotId: string; kind: ProductionMovementKind; label: string; remainingQuantity: number; bindingId: string; post: string; workstationId: string; workstationName: string; resourceGroup: string; sourceKind?: string | null; sourceName?: string | null; pausedQuantity?: number }
 export interface ProductionScanContext { actions: ProductionScanAction[]; hint: string; relatedDemands?: ProductionScanResult[]; canControl?: boolean; canCancelUnassignedDemand?: boolean; controlCancellationHint?: string; canPrintLabels?: boolean; labelWidthMm?: number; labelHeightMm?: number }
 
 export type ProductionBatchControlKind = 'Pause' | 'Resume' | 'TaskCancelled' | 'Cancelled'
@@ -132,6 +179,8 @@ export function allocationChangeBlockReason(state: ProductionReleaseState, lot: 
     ? '该批次已有加工、交付、取消或转版记录，不能修改分配。' : ''
 }
 export interface ProductionReleaseSummary {
+  flowStatus?: ProductionPackageFlow
+  allowedPackageActions?: ProductionPackageAction[]
   releasePackageId: string
   projectId: string
   projectCode: string
@@ -208,12 +257,19 @@ function activeProductionMovements(state: ProductionReleaseState, lotId: string)
   return state.movements.slice(reset + 1).filter(item => item.lotId === lotId)
 }
 export function lotStage(state: ProductionReleaseState, lot: ProductionLot) {
+  if (state.flowStatus === 'Cancelled') return '已取消'
   const sum = (kind: string) => movementTotal(state, lot.id, kind)
   const reworkSettled = sum('ReworkCompleted') + activeProductionMovements(state, lot.id)
     .reduce((total, item) => total + (item.flowCredits || []).filter(credit => credit.kind === 'ReworkCompleted').reduce((value, credit) => value + credit.quantity, 0), 0)
   const demand = lot.quantity - sum('Cancelled') - sum('Transferred') - sum('TaskCancelled')
-  const paused = activeProductionMovements(state, lot.id).filter(item => item.sourceKind)
-    .reduce((total, item) => total + (item.kind === 'Pause' ? item.quantity : item.kind === 'Resume' ? -item.quantity : 0), 0)
+  const held = new Map<string, number>()
+  for (const movement of activeProductionMovements(state, lot.id)) {
+    if (!movement.sourceKind) continue
+    const delta = movement.kind === 'Pause' ? movement.quantity
+      : movement.kind === 'Resume' ? -movement.quantity : -(movement.cancelledPauseQuantity ?? 0)
+    if (delta) held.set(movement.sourceKind, Math.max(0, (held.get(movement.sourceKind) ?? 0) + delta))
+  }
+  const paused = [...held.values()].reduce((total, quantity) => total + quantity, 0)
   if (state.flowMode === 'DepartmentHandover' && lot.route === 'Self') {
     const nodes = state.flowNodes?.filter(node => node.required), terminal = nodes?.[nodes.length - 1]
     const outstanding = Math.max(0, demand - sum(terminal?.kind || 'Issue') - sum('Scrap'))
@@ -269,10 +325,12 @@ function qualifiedQuantity(state: ProductionReleaseState, lot: ProductionLot) {
 }
 
 export function unassignedQuantity(state: ProductionReleaseState, line: ProductionLine) {
+  if (state.flowStatus === 'Cancelled') return 0
   if (line.sourceUnassignedQuantity != null) return line.sourceUnassignedQuantity
   return Math.max(0, effectiveDemand(state, line) - assignedQuantity(state, line))
 }
 function assignedQuantity(state: ProductionReleaseState, line: ProductionLine) {
+  if (state.flowStatus === 'Cancelled') return lineTotal(state, line.id, 'Issue')
   return state.lots.filter(lot => lot.lineId === line.id).reduce((sum, lot) => sum + Math.max(0,
     lot.quantity - movementTotal(state, lot.id, 'Scrap') - movementTotal(state, lot.id, 'TaskCancelled')
       - movementTotal(state, lot.id, 'Transferred') - movementTotal(state, lot.id, 'Cancelled')), 0)
@@ -284,11 +342,13 @@ export function isProductionLineOpen(state: ProductionReleaseState, line: Produc
     || (line.releaseDemandLimit != null && assignedQuantity(state, line) > remaining)
 }
 export function isProductionLotOpen(state: ProductionReleaseState, lot: ProductionLot) {
+  if (state.flowStatus === 'Cancelled') return false
   const remaining = Math.max(0, lot.quantity - movementTotal(state, lot.id, 'Cancelled') - movementTotal(state, lot.id, 'Transferred')
     - movementTotal(state, lot.id, 'TaskCancelled') - movementTotal(state, lot.id, 'Scrap'))
   return remaining - movementTotal(state, lot.id, 'Issue') > 1e-9
 }
 export function lineState(state: ProductionReleaseState, line: ProductionLine) {
+  if (state.flowStatus === 'Cancelled') return '已取消'
   if (state.lots.some(lot => lot.lineId === line.id && lot.frozen)) return '变更待处理'
   if (line.releaseDemandLimit != null) {
     const required = effectiveDemand(state, line)
@@ -319,6 +379,7 @@ export function lineState(state: ProductionReleaseState, line: ProductionLine) {
 }
 
 export function effectiveDemand(state: ProductionReleaseState, line: ProductionLine) {
+  if (state.flowStatus === 'Cancelled') return lineTotal(state, line.id, 'Issue')
   const limit = line.releaseDemandLimit != null && line.sourceUnassignedQuantity == null
     ? line.releaseDemandLimit - (state.demandCancellations || []).filter(item => item.lineId === line.id
       && item.reductionPackageId === line.reductionPackageId).reduce((sum, item) => sum + item.quantity, 0)

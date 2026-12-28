@@ -1,4 +1,4 @@
-export const productionStatusFilters = ['待接收', '待分配', '待排产', '进行中', '待质检', '待领用', '变更待处理', '已暂停'] as const
+export const productionStatusFilters = ['待接收', '待分配', '待排产', '进行中', '待质检', '待领用', '变更待处理', '已暂停', '线下执行', '已取消'] as const
 export const productionTrackingStatusFilters = [...productionStatusFilters, '已领用'] as const
 
 const issued = new Set(['领料完成', '已领用', '已领用／含报废'])
@@ -15,6 +15,7 @@ export function productionStatusGroup(status: string) {
 }
 
 export function matchesProductionStatus(status: string, filter: string, includeComplete: boolean, issuedLines = 0) {
+  if (status === '线下执行' || status === '已取消' && filter === '已取消') return filter === status
   if (filter === '已领用') return issued.has(status) || issuedLines > 0 && (status === '已完结' || status === '变更已结案')
   if (!includeComplete && completed.has(status)) return false
   return !filter || productionStatusGroup(status) === filter

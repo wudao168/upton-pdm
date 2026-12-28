@@ -16,7 +16,7 @@ import { createClientUuid } from '../clientId'
 import { applicationApprovalReserve, completeApplicationBudget, copyApplicationBudget } from '../applicationBudget'
 import { applicationSettlementError, copyApplicationSettlement, newApplicationSettlementLine } from '../applicationSettlement'
 import { PdmApiError, readProjectApplications, readProjectApplication, saveProjectApplication, actProjectApplication, approveProjectApplication, supplementProjectApplicationContract, uploadProjectApplicationPresalesFile, cancelProjectApplicationPresalesUpload, saveProjectApplicationPresales, supplementProjectApplicationPresales, downloadProjectApplicationPresalesFile } from '../api'
-import { contractDraftError, copyContractDraft, copyPresalesItems, maxProjectApplicationPresalesFiles, pendingApplicationContract, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile, type ProjectApplicationPresalesItem } from '../projectApplications'
+import { contractDraftError, copyContractDraft, copyPresalesItems, maxProjectApplicationPresalesFiles, pendingApplicationContract, presalesFileDragType, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile, type ProjectApplicationPresalesItem } from '../projectApplications'
 
 const props = defineProps<{ token: string; currentUsername: string; active: boolean; requestedId?: string; canOpenProject?: (id: string, tab: 'budget' | 'files') => boolean; openProject?: (id: string, tab: 'budget' | 'files') => Promise<boolean> }>()
 const emit = defineEmits<{ open: [projectId: string]; changed: [] }>()
@@ -214,6 +214,11 @@ function cancelPresalesTransfer() {
 function warnOnFormTab(tab: 'info' | 'budget' | 'presales', message: string) {
   formTab.value = tab
   ElMessage.warning(message)
+}
+function startPresalesFileDrag(event: DragEvent, file: ProjectApplicationPresalesFile) {
+  if (formBusy.value || presalesMode.value === 'supplement' || !event.dataTransfer) return
+  event.dataTransfer.effectAllowed = 'copy'
+  event.dataTransfer.setData(presalesFileDragType, file.id)
 }
 async function removePresalesFile(file: ProjectApplicationPresalesFile) {
   if (formBusy.value) return
@@ -468,13 +473,15 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
                 <el-progress :percentage="presalesProgress" aria-label="售前资料上传进度" />
                 <button type="button" class="pdm-text-action" aria-label="取消上传" title="取消上传" :disabled="presalesCancelling || presalesProgress >= 95" @click="cancelPresalesTransfer"><X :size="15" /></button>
               </div>
+              <p v-if="presalesFiles.length && presalesMode !== 'supplement'" class="application-hint">将已上传的文件拖到下方资料项。</p>
               <div v-if="presalesFiles.length" class="pdm-file-table-wrap">
                 <table class="pdm-file-detail-table" aria-label="售前资料文件">
                   <colgroup><col><col class="application-file-size"><col class="application-file-actions"></colgroup>
                   <thead><tr><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
                   <tbody>
                     <tr v-for="file in presalesFiles" :key="file.id">
-                      <td><span class="pdm-file-name" :title="file.fileName"><File :size="15" /><span>{{ file.fileName }}</span></span></td>
+                      <td><span class="pdm-file-name" :title="file.fileName" :draggable="!formBusy && presalesMode !== 'supplement'"
+                        @dragstart="startPresalesFileDrag($event, file)"><File :size="15" /><span>{{ file.fileName }}</span></span></td>
                       <td>{{ file.length.toLocaleString('zh-CN') }} B</td>
                       <td><button v-if="presalesMode !== 'collaborate' || unboundPresalesFiles.has(file.id)" type="button" class="pdm-danger-action" title="移除" :disabled="formBusy" :aria-label="`移除 ${file.fileName}`" @click="removePresalesFile(file)"><Trash2 :size="14" /></button></td>
                     </tr>
@@ -677,4 +684,5 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
 .application-form.application-create-form{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px 14px;margin:0;overflow-x:hidden;padding:1px 2px 8px}.application-create-form>label{gap:4px;font-size:12px}.application-create-form>label>input,.application-create-form>label>textarea{padding:5px 8px}.application-create-form>label>textarea{min-height:44px;max-height:70px;resize:vertical}.application-create-form small{font-size:11px}
 .project-applications{display:flex;flex-direction:column;min-width:0;min-height:0;flex:1;padding:12px;gap:10px;overflow:hidden}.application-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.application-search{display:flex;align-items:center;flex:0 1 250px;min-width:0;max-width:100%}.application-search input{border:0!important;min-width:0}.application-count{margin-left:auto;color:var(--pdm-muted);font-size:12px}.application-hint{margin:0;font-size:12px;color:var(--pdm-muted)}.application-error{color:var(--el-color-danger)}.application-table-wrap{flex:1;min-width:0;min-height:0;overflow:auto}.application-table{width:100%;min-width:980px;table-layout:fixed;border-collapse:collapse;font-size:12px}.application-table th,.application-table td{padding:9px 8px;border-bottom:1px solid var(--pdm-border-soft);text-align:center;vertical-align:middle;white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis}.application-table th{position:sticky;top:0;background:var(--pdm-table-header);z-index:1}.application-table tbody tr:nth-child(even){background:var(--pdm-row-stripe)}.application-empty{text-align:center!important;height:120px;color:var(--pdm-muted)}.application-special{display:inline-block;color:var(--el-color-warning-dark-2);background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-5);padding:2px 5px;border-radius:3px;font-size:11px}.application-form{display:grid;grid-template-columns:1fr 1fr;gap:14px 18px;margin:12px 0}.application-form>label,.application-return label{display:flex;flex-direction:column;gap:6px;align-items:stretch;font-size:13px;min-width:0}.application-form em{display:contents;color:var(--el-color-danger);font-style:normal}.application-wide{grid-column:1/-1}.application-form small,h3 small{font-size:12px;color:var(--pdm-muted);font-weight:400}.application-form>label>input,.application-form>label>select,.application-form>label>textarea,.application-return textarea,.application-toolbar select,.application-toolbar input{padding:7px 9px;font:inherit;color:var(--pdm-text);background:var(--pdm-surface);border:1px solid var(--pdm-border);border-radius:4px;min-width:0}.application-special-note{margin:0;padding:10px;background:var(--el-color-warning-light-9);font-size:12px}.application-detail-title{display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px}.application-data{display:grid;grid-template-columns:95px 1fr 95px 1fr;border-top:1px solid var(--pdm-border-soft);border-left:1px solid var(--pdm-border-soft);font-size:12px}.application-data dt,.application-data dd{margin:0;padding:9px;border-right:1px solid var(--pdm-border-soft);border-bottom:1px solid var(--pdm-border-soft);white-space:pre-wrap;overflow-wrap:anywhere}.application-data dt{background:var(--pdm-table-header);color:var(--pdm-muted)}.application-data .application-wide{grid-column:2/-1}.application-return{display:flex;gap:12px;align-items:flex-end;margin-top:16px;padding-top:12px;border-top:1px solid var(--pdm-border)}.application-return label{flex:1}.application-history details{border:1px solid var(--pdm-border);border-radius:4px;margin-bottom:8px;padding:10px;font-size:12px}.application-history summary{cursor:pointer}.application-history summary span{float:right;color:var(--pdm-muted)}.application-history p{white-space:pre-wrap;overflow-wrap:anywhere}h3{font-size:14px;margin:20px 0 10px}button{display:inline-flex;align-items:center;gap:4px} :deep(.el-select){width:100%}
 @media(max-width:700px){.application-form.application-create-form{grid-template-columns:repeat(2,minmax(0,1fr))}.application-form{grid-template-columns:1fr}.application-data{grid-template-columns:90px 1fr}.application-toolbar{align-items:stretch}.application-search{flex:1 1 250px}.application-history summary span{float:none;display:block;margin-top:5px}}
+.pdm-file-name[draggable="true"] { cursor: grab; }
 </style>

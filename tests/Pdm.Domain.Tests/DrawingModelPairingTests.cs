@@ -25,7 +25,7 @@ public sealed class DrawingModelPairingTests
 
         var select = typeof(PdmWorkflowService).GetMethod("SelectScopedReleaseItemsAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var selected = await (Task<BomItem[]>)select.Invoke(workflow,
-            [project.Id, ReleaseScope.NonStandardWithDrawing, BomKind.NonStandard, rows, rows.Select(item => item.Id).ToArray(), null, 1, CancellationToken.None])!;
+            [project.Id, ReleaseScope.NonStandardWithDrawing, BomKind.NonStandard, rows, rows.Select(item => item.Id).ToArray(), null, 1, null, CancellationToken.None])!;
         Assert.Equal(independentPartDrawing ? 2 : 1, selected.Length);
         var snapshot = (await repo.GetLatestReferenceSnapshotAsync(project.Id, default))!;
         var package = new ReleasePackage(Guid.NewGuid(), project.Id, "PAIRING-RELEASE", ReleasePackageState.Draft,
@@ -66,7 +66,7 @@ public sealed class DrawingModelPairingTests
         var workflow=new PdmWorkflowService(repo,null!,null!,TimeProvider.System);
         var select=typeof(PdmWorkflowService).GetMethod("SelectScopedReleaseItemsAsync",BindingFlags.NonPublic|BindingFlags.Instance)!;
         await Assert.ThrowsAsync<PdmRuleException>(async ()=>await (Task<BomItem[]>)select.Invoke(workflow,
-            [project.Id,ReleaseScope.NonStandardWithDrawing,BomKind.NonStandard,rows,rows.Select(item=>item.Id).ToArray(),null,1,CancellationToken.None])!);
+            [project.Id,ReleaseScope.NonStandardWithDrawing,BomKind.NonStandard,rows,rows.Select(item=>item.Id).ToArray(),null,1,null,CancellationToken.None])!);
     }
 
     private static async Task<(InMemoryPdmRepository,Project,PdmDocument,PdmDocument,PdmDocument,PdmDocument,PdmDocument?,BomItem[])> Prepare(bool independentPartDrawing,bool nested=true)

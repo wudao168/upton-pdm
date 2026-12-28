@@ -2363,7 +2363,7 @@ describe('BomManager', () => {
     await wrapper.findAll('button[role="tab"]')[tabIndex].trigger('click')
     expect(wrapper.get('.pdm-bom-quantity-audit').text()).toBe('10')
     expect(wrapper.get('.pdm-bom-quantity-reference').text()).toBe('010/10')
-    expect(wrapper.find('.pdm-bom-quantity-reference img[alt="手工新增"]').exists()).toBe(false)
+    expect(wrapper.find('.pdm-bom-quantity-reference [role="img"][aria-label="手工新增"]').exists()).toBe(false)
     expect(wrapper.get('.pdm-bom-quantity-reference-line span').text()).toBe('0')
     expect(wrapper.get('.pdm-bom-quantity-reference .is-published-quantity-lower').text()).toBe('10')
     expect(wrapper.find('.pdm-bom-quantity-reference .is-published').exists()).toBe(false)
@@ -2392,7 +2392,7 @@ describe('BomManager', () => {
       await wrapper.findAll('button[role="tab"]')[1].trigger('click')
       const quantity = wrapper.get('.pdm-bom-quantity-reference')
       expect(quantity.text()).toBe('23/')
-      expect(quantity.get('img[alt="手工新增"]').attributes('src')).toMatch(/^data:image\/svg\+xml/)
+      expect(quantity.get('[role="img"][aria-label="手工新增"]').classes()).toContain('pdm-bom-manual-source-icon')
       expect(quantity.get('.is-published-quantity-lower').text()).toBe('3')
       expect(quantity.attributes('title')).toContain('手工新增，未关联图档源数据')
       await wrapper.setProps({ versions: [{ ...version, items: [{ ...item, quantity: 3 }] }] })
@@ -2400,7 +2400,7 @@ describe('BomManager', () => {
       const source = { ...item, sourceDocumentId: 'cad-document', sourceInstancePath: 'root/1', quantity: 5 }
       await wrapper.setProps({ standard: [{ ...source, quantity: 3 }], sourceData: [source] })
       expect(quantity.text()).toBe('33/5')
-      expect(quantity.find('img[alt="手工新增"]').exists()).toBe(false)
+      expect(quantity.find('[role="img"][aria-label="手工新增"]').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
 
@@ -3076,9 +3076,8 @@ describe('BomManager', () => {
     await wrapper.get('.pdm-bom-publish-actions [data-pdm-primary]').trigger('click')
     await flushPromises()
     expect((wrapper.get('.pdm-release-type-row select').element as HTMLSelectElement).value).toBe('StandardFormal')
-    // 首次正式发布前不提供增补/变更。
     expect(wrapper.findAll('.pdm-release-type-row option').map(option => option.text()))
-      .toEqual(['标准件 · 长交期BOM发布', '标准件 · 正式发布', '普通', '优先', '紧急'])
+      .toEqual(['标准件 · 长交期BOM发布', '标准件 · 正式发布', '标准件 · 增补/变更', '普通', '优先', '紧急'])
 
     await wrapper.setProps({ releasePackages: [longLead, formal] })
     await wrapper.get('.release-workspace__history header button').trigger('click')
@@ -3907,7 +3906,7 @@ describe('BomManager', () => {
     expect(wrapper.findAll('.pdm-bom-quantity-audit').map(item => item.text())).toEqual(['2', '1', '1'])
     const references = wrapper.findAll('.pdm-bom-quantity-reference')
     expect(references.map(item => item.text())).toEqual(['02/2', '01/1', '01/'])
-    expect(references.map(item => item.find('img[alt="手工新增"]').exists())).toEqual([false, false, true])
+    expect(references.map(item => item.find('[role="img"][aria-label="手工新增"]').exists())).toEqual([false, false, true])
   })
 
   describe('历史BOM图纸版本', () => {
@@ -6373,7 +6372,7 @@ describe('BomManager', () => {
     expect(modifiedRow.classes()).toContain('is-release-modified')
     expect(modifiedRow.get('.pdm-bom-quantity-audit').text()).toBe('6')
     expect(modifiedRow.get('.pdm-bom-quantity-reference').text()).toBe('46/')
-    expect(modifiedRow.get('.pdm-bom-quantity-reference img').attributes('alt')).toBe('手工新增')
+    expect(modifiedRow.get('.pdm-bom-quantity-reference [role="img"]').attributes('aria-label')).toBe('手工新增')
     expect(modifiedRow.get('.pdm-bom-quantity-reference .is-published').text()).toBe('4')
     expect(modifiedRow.attributes('title')).toContain('数量 4 → 6')
     expect(addedRow.classes()).toContain('is-release-added')

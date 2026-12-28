@@ -8,7 +8,8 @@ const displayUserName = usePersonDisplayName()
 import SearchField from './SearchField.vue'
 import MoreActions from './MoreActions.vue'
 import { useProjectCenterAccess } from '../projectCenterAccess'
-const { export: projectExport, write: projectWritable } = useProjectCenterAccess()
+const { export: projectExport, write: projectWritable, procurementReturnEdit } = useProjectCenterAccess()
+import ProcurementReturnDialog from './ProcurementReturnDialog.vue'
 import { ElMessage } from '../statusMessage'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { getProjectExportMetadata, getProjectProcurementTracking, listBom, listMaterialInventory, refreshProjectProcurementTracking } from '../api'
@@ -18,7 +19,7 @@ import SquareLoader from './SquareLoader.vue'
 import BomFilesDialog from './BomFilesDialog.vue'
 import { downloadProcurementWorkbook } from '../procurementWorkbook'
 import { isManufacturing, manufacturingValue, manufacturingStats } from '../procurementManufacturing'
-import { deliveryDay, isProcurementRiskMetric, matchesProcurementMetric, summarizeProcurementTracking, type ProcurementMetric } from '../procurementMetrics'
+import { deliveryDay, isProcurementRiskMetric, matchesProcurementMetric, purchaseBalanceValue, summarizeProcurementTracking, type ProcurementMetric } from '../procurementMetrics'
 import { productionMovementLabels } from '../productionTracking'
 import { readTablePreference, tablePreferenceVersion, writeTablePreference } from '../plmTablePreferences'
 import { materialStockPlan } from '../materialStockPlans'
@@ -27,7 +28,7 @@ const props = defineProps<{ projectId: string; token: string; username: string }
 
 type ColumnKey = keyof Pick<ProjectProcurementTrackingItem,
   'sequence' | 'projectCode' | 'subprojectCode' | 'materialCode' | 'materialName' | 'impactStage' | 'specification' | 'remark' | 'brand' |
-  'quantity' | 'purchaseRequisitionNumbers' | 'purchaseRequisitionStatus' | 'purchaseRequisitionCreatedAt' | 'purchaseRequisitionDeliveryDate' |
+  'quantity' | 'purchaseGap' | 'purchaseRequisitionNumbers' | 'purchaseRequisitionStatus' | 'purchaseRequisitionCreatedAt' | 'purchaseRequisitionDeliveryDate' |
   'purchaseOrderNumbers' | 'purchaseOrderStatus' | 'buyerName' | 'purchaseQuantity' | 'arrivedQuantity' | 'purchaseRemark' |
   'purchaseDeliveryDate' | 'latestDeliveryDate' | 'bomKind' | 'releasePackageNumber' | 'requestedQuantity' | 'approvedQuantity' |
   'assemblyStartDate' | 'commissioningStartDate'> | 'inventoryQuantity' | MovementColumn | 'dataSource' | 'revision' | 'supplier' | 'productionReceivedAt' | 'files'
@@ -51,6 +52,7 @@ const columnDefinitions: ColumnDefinition[] = [
   { key: 'files', label: '图纸附件', width: 100, fixedWidth: 90, defaultVisible: false, align: 'center' },
   { key: 'quantity', label: '数量', width: 88, fixedWidth: 40, defaultVisible: true, align: 'right' },
   { key: 'inventoryQuantity', label: '库存', width: 100, fixedWidth: 40, defaultVisible: true, align: 'right' },
+  { key: 'purchaseGap', label: '补购缺口', width: 110, fixedWidth: 84, defaultVisible: true, align: 'center' },
   { key: 'assemblyStartDate', label: '装配日期', width: 132, fixedWidth: 70, defaultVisible: true },
   { key: 'commissioningStartDate', label: '调试日期', width: 132, fixedWidth: 70, defaultVisible: true },
   { key: 'purchaseRequisitionNumbers', label: 'PR', width: 170, defaultVisible: false },
@@ -80,23 +82,29 @@ const columnDefinitions: ColumnDefinition[] = [
 ]
 
 const manufacturingColumnHints: Partial<Record<ColumnKey, string>> = {
-  inventoryQuantity: '非标件显示检验合格且尚未领用的数量。',
-  purchaseRequisitionNumbers: '非标件显示发布包号。',
-  purchaseRequisitionStatus: '非标件显示生产接收状态。',
-  purchaseRequisitionCreatedAt: '非标件显示发布日期。',
-  purchaseOrderNumbers: '非标件显示制造批次。',
-  purchaseOrderStatus: '非标件显示制造进度。',
-  buyerName: '非标件显示制造负责人。',
-  purchaseQuantity: '非标件显示已分配数量。',
-  arrivedQuantity: '非标件显示已交检数量，尚不代表检验合格。',
-  purchaseRemark: '非标件显示制造备注。',
-  purchaseDeliveryDate: '非标件显示预计完成或交货日期。',
-  receiptDate: '非标件显示最近一次检验合格日期。',
-  receiptQuantity: '非标件显示累计检验合格数量。',
-  issueDate: '非标件显示最近一次实际领用日期。',
-  issueQuantity: '非标件显示累计实际领用数量。',
-  requestedQuantity: '非标件显示需求数量。',
-  approvedQuantity: '非标件显示已发布数量。',
+  inventoryQuantity: '检验合格且尚未领用的数量。',
+  purchaseRequisitionNumbers: '发布包号。',
+  purchaseRequisitionStatus: '生产接收状态。',
+  purchaseRequisitionCreatedAt: '发布日期。',
+  purchaseOrderNumbers: '制造批次。',
+  purchaseOrderStatus: '制造进度。',
+  buyerName: '制造负责人。',
+  purchaseQuantity: '已分配数量。',
+  arrivedQuantity: '已交检数量，尚不代表检验合格。',
+  purchaseRemark: '制造备注。',
+  purchaseDeliveryDate: '预计完成或交货日期。',
+  receiptDate: '最近一次检验合格日期。',
+  receiptQuantity: '累计检验合格数量。',
+  issueDate: '最近一次实际领用日期。',
+  issueQuantity: '累计实际领用数量。',
+  requestedQuantity: '需求数量。',
+  approvedQuantity: '已发布数量。',
+}
+function columnHint(key: ColumnKey) {
+  if (key === 'purchaseGap') return gapHint
+  const hint = manufacturingColumnHints[key]
+  if (!hasManufacturing.value || !hint) return undefined
+  return `${manufacturingOnly.value ? '非标件' : '制造件'}显示${hint}`
 }
 
 const loading = ref(false)
@@ -105,6 +113,18 @@ const refreshStarting = ref(false)
 const refreshCoolingDown = ref(false)
 const result = ref<ProjectProcurementTrackingResult | null>(null)
 const selectedFiles = ref<ProjectProcurementTrackingItem | null>(null)
+const returnRow = ref<ProjectProcurementTrackingItem | null>(null)
+const gapHint = '每种物料仅显示一次补购缺口，优先显示在未采购的需求行。库存不自动抵扣。点击查看采购退货明细。'
+function purchaseSummary(row: ProjectProcurementTrackingItem) {
+  return procurementStats.value.followUp.get(row)?.purchaseSummary
+}
+function openReturnReview(row: ProjectProcurementTrackingItem) {
+  returnRow.value = purchaseSummary(row) ?? null
+}
+function returnSaved() {
+  ElMessage.success('退货核实已保存')
+  void load()
+}
 const inventory = ref<Record<string, { rows?: U9InventoryRow[]; hint: string }>>({})
 const selectedInventoryWarehouses = ref<string[] | null>(null)
 const draftInventoryWarehouses = ref<string[]>([])
@@ -238,7 +258,7 @@ function filterValues(row: ProjectProcurementTrackingItem, key: FilterKey) {
   return key === 'buyerName' ? value.split('；').map(name => name.trim()).filter(Boolean) : value ? [value] : []
 }
 function filterOptions(key: FilterKey) {
-  return [...new Set((result.value?.items ?? []).filter(matchesBomKind).flatMap(row => filterValues(row, key)))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  return [...new Set(categoryItems.value.flatMap(row => filterValues(row, key)))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
 }
 const brandOptions = computed(() => filterOptions('brand'))
 const multiFilterOptions = computed(() => ({
@@ -252,8 +272,9 @@ function matchesBomKind(row: ProjectProcurementTrackingItem) {
   return (row.bomKind ?? '').split(/[、，,;；]/).some(kind => (bomKindLabels[kind.trim()] ?? kind.trim()) === filters.bomKind)
 }
 // 卡片及其明细共用同一批需求行，统计范围跟随物料分类。
+const categoryItems = computed(() => (result.value?.items ?? []).filter(matchesBomKind))
 const procurementStats = computed(() => summarizeProcurementTracking(
-  (result.value?.items ?? []).filter(matchesBomKind),
+  categoryItems.value,
   deliveryDay(new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })),
 ))
 function multiFilterSummary(field: typeof multiFilterFields[number]) {
@@ -263,10 +284,9 @@ function multiFilterSummary(field: typeof multiFilterFields[number]) {
 }
 const filteredItems = computed(() => {
   const keyword = filters.keyword.trim().toLocaleLowerCase()
-  return (result.value?.items ?? []).filter(row =>
+  return categoryItems.value.filter(row =>
     (!keyword || [row.materialCode, row.materialName, row.specification].some(value => value?.toLocaleLowerCase().includes(keyword)))
     && (!filters.brand || filterValues(row, 'brand').some(value => value.toLocaleLowerCase().includes(filters.brand.trim().toLocaleLowerCase())))
-    && matchesBomKind(row)
     && (!filters.metric || matchesProcurementMetric(procurementStats.value.followUp.get(row), filters.metric))
     && multiFilterFields.every(({ key }) => !filters[key].length || filterValues(row, key).some(value => filters[key].includes(value)))
     && (!filters.delayedOnly || hasDeliveryDelay(row))
@@ -304,13 +324,15 @@ let refreshTimer: number | undefined
 let refreshCooldownTimer: number | undefined
 
 const storageKey = computed(() => `upton-plm:procurement-columns:${props.username || 'anonymous'}`)
-const hasManufacturing = computed(() => !!result.value?.items.some(isManufacturing))
-const manufacturingOnly = computed(() => filters.bomKind === '非标件' || !!result.value?.items.length && result.value.items.every(isManufacturing))
-const mixedSources = computed(() => hasManufacturing.value && !manufacturingOnly.value && !filters.bomKind)
+const hasManufacturing = computed(() => categoryItems.value.some(isManufacturing))
+const manufacturingOnly = computed(() => hasManufacturing.value && categoryItems.value.every(isManufacturing))
 const manufacturingColumns = ['dataSource','revision','supplier','productionReceivedAt']
+const supportsPurchaseGap = computed(() => result.value?.canConfirmReturns != null
+  || categoryItems.value.some(row => row.purchaseGap != null || row.purchaseExcess != null || row.returnReviewRequired || row.returnLines?.length))
 const columns = computed(() => orderColumns(columnDefinitions, columnOrder.value).filter(column => visibleKeys.value.includes(column.key)
-  && (manufacturingOnly.value || mixedSources.value || !manufacturingColumns.includes(column.key))
-  && (!manufacturingOnly.value || column.key !== 'latestDeliveryDate')))
+  && (column.key !== 'purchaseGap' || supportsPurchaseGap.value)
+  && (hasManufacturing.value || !manufacturingColumns.includes(column.key))
+  && (!manufacturingOnly.value || !['latestDeliveryDate', 'purchaseGap'].includes(column.key))))
 const manufacturingDetail = ref<ProjectProcurementTrackingItem | null>(null), manufacturingDetailOpen = ref(false)
 function showManufacturing(row: ProjectProcurementTrackingItem) { manufacturingDetail.value=row; manufacturingDetailOpen.value=true }
 
@@ -325,6 +347,13 @@ function restoreColumns() {
     if ((saved?.version ?? 0) >= 5) columnOrder.value = savedOrder
     if (savedVisible.length) visibleKeys.value = savedVisible
     const savedVersion = saved?.version ?? 0
+    if (saved && savedVersion < 6) {
+      if (!visibleKeys.value.includes('purchaseGap')) visibleKeys.value.push('purchaseGap')
+      if (columnOrder.value.length && !columnOrder.value.includes('purchaseGap')) {
+        const position = columnOrder.value.indexOf('inventoryQuantity')
+        columnOrder.value.splice(1 + (position >= 0 ? position : columnOrder.value.indexOf('quantity')), 0, 'purchaseGap')
+      }
+    }
     for (const key of manufacturingColumns as ColumnKey[]) if (saved && savedVersion < 4 && !visibleKeys.value.includes(key)) visibleKeys.value.push(key)
     if (saved && savedVersion < 2 && !savedOrder.includes('inventoryQuantity')) {
       if (!visibleKeys.value.includes('inventoryQuantity')) visibleKeys.value.push('inventoryQuantity')
@@ -357,7 +386,7 @@ async function saveColumns() {
   }
   columnSettings.applyDraft()
   let synced: boolean
-  try { synced = await writeTablePreference(storageKey.value, JSON.stringify({ version: 5, visible: visibleKeys.value, order: columnOrder.value })) }
+  try { synced = await writeTablePreference(storageKey.value, JSON.stringify({ version: 6, visible: visibleKeys.value, order: columnOrder.value })) }
   catch { ElMessage.error('列设置同步失败，当前选择已保留在本机，请重试保存。'); return }
   settingsVisible.value = false
   if (synced) ElMessage.success('采购跟踪列设置已保存到当前账号')
@@ -370,6 +399,7 @@ function resetColumns() {
 
 async function load(showError = true) {
   const version = ++loadVersion
+  returnRow.value = null
   selectedFiles.value = null
   inventoryRequests = new Map()
   inventory.value = {}
@@ -441,10 +471,11 @@ function formatDate(value?: string | null, withTime = false) {
 
 function formatNumber(value?: number | null) {
   if (value === null || value === undefined) return '—'
-  return Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  return Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 9 })
 }
 
 function statusType(status: string) {
+  if (status === '线下执行' || status === '已暂停') return 'warning'
   if (status.includes('取消') || status.includes('未请购')) return 'danger'
   if (status.includes('未采购') || status.includes('审核') || status.includes('开立')) return 'warning'
   if (status.includes('关闭') || status.includes('核准') || status.includes('执行')) return 'success'
@@ -453,13 +484,14 @@ function statusType(status: string) {
 
 function rowClassName({ row }: { row: ProjectProcurementTrackingItem }) {
   if (row.isDemandCanceled) return ''
-  if (row.manufacturing?.status === '变更待处理') return 'is-procurement-warning'
+  if (row.manufacturing?.flowStatus === 'Offline' || row.manufacturing?.flowStatus === 'Paused' || row.manufacturing?.status === '变更待处理') return 'is-procurement-warning'
   if (isManufacturing(row)) return isFullyReceived(row) ? '' : !row.manufacturing?.receivedAt ? 'is-procurement-missing'
     : !row.manufacturing.assignedQuantity ? 'is-procurement-warning' : deliveryDay(row.manufacturing.forecastOn) < deliveryDay(new Date().toISOString()) ? 'is-procurement-late' : ''
   if (row.isWarehouseMovementRow || isFullyReceived(row)) return ''
   if (!materialStockPlan(row.materialCode) && !row.purchaseRequisitionNumbers.length) return 'is-procurement-missing'
   if (!materialStockPlan(row.materialCode) && !row.purchaseOrderNumbers.length) return 'is-procurement-warning'
-  if (row.latestDeliveryDate && row.arrivedQuantity < row.purchaseQuantity && new Date(row.latestDeliveryDate).getTime() < Date.now()) return 'is-procurement-late'
+  if (row.latestDeliveryDate && (row.effectiveArrivedQuantity ?? row.arrivedQuantity) < (row.effectivePurchaseQuantity ?? row.purchaseQuantity)
+    && new Date(row.latestDeliveryDate).getTime() < Date.now()) return 'is-procurement-late'
   return ''
 }
 
@@ -528,7 +560,7 @@ const statsCards = computed<ProcurementSummaryCard[]>(() => {
   const stats = procurementStats.value
   const tone = (value: number) => value > 0 ? 'is-danger' : 'is-success'
   const nodeRisk = stats.assembly + stats.commissioning
-  const pending = stats.pendingPurchase + stats.pendingManufacturing
+  const pending = stats.pendingPurchase + stats.pendingManufacturing + stats.pendingReview
   return [
     {
       key: 'ready', label: '齐套进度', value: percentText(stats.total ? stats.complete / stats.total : null),
@@ -562,14 +594,19 @@ const statsCards = computed<ProcurementSummaryCard[]>(() => {
       key: 'pending', label: '待落实物料', value: String(pending), tone: tone(pending),
       detail: [
         { text: `采购 ${stats.pendingPurchase} 项`, metric: 'pending-purchase' },
-        { text: `制造 ${stats.pendingManufacturing} 项`, metric: 'pending-manufacturing' },
+        ...(!stats.pendingReview || stats.pendingManufacturing ? [{ text: `制造 ${stats.pendingManufacturing} 项`, metric: 'pending-manufacturing' as const }] : []),
+        ...(stats.pendingReview ? [{ text: `退货待核实 ${stats.pendingReview} 项`, metric: 'pending-review' as const }] : []),
       ],
-      title: '未齐套且采购订单未覆盖，或制造未接收、分配未覆盖的物料。点击查看明细。',
+      title: '显示采购缺口、制造未接收或分配不足、退货待核实的物料。待核实物料不计入待采购。',
     },
   ]
 })
 
 function cellText(row: ProjectProcurementTrackingItem, key: ColumnKey) {
+  if (key === 'purchaseGap') {
+    const value = purchaseBalanceValue(purchaseSummary(row))
+    return typeof value === 'number' ? formatNumber(value) : value
+  }
   if (key === 'purchaseRequisitionStatus' && row.isDemandCanceled) return '已取消'
   if (key === 'files') return row.files?.map(file => file.fileName).join('、') || '—'
   if (['purchaseRequisitionStatus', 'purchaseOrderStatus'].includes(key) && materialStockPlan(row.materialCode)) return '常备件'
@@ -629,6 +666,7 @@ async function exportExcel() {
     const metadata = await getProjectExportMetadata(props.projectId, props.token)
     if (version !== loadVersion) return
     const rows = items.map(row => exportColumns.map(({ key }) => {
+      if (key === 'purchaseGap') return purchaseBalanceValue(purchaseSummary(row))
       if (isMovementColumn(key)) {
         if (isManufacturing(row)) return key.endsWith('Quantity') ? manufacturingValue(row,key) as number : movementText(row,key)
         if (key.endsWith('Quantity')) return movementFor(row, key)?.quantity ?? '—'
@@ -704,7 +742,7 @@ onBeforeUnmount(() => {
         </div>
       </el-popover>
       <label class="procurement-tracking__kind-filter">
-        <select v-model="filters.movement" aria-label="筛选出入库状态" :title="manufacturingOnly ? '非标件按检验合格与实际领用记录筛选' : hasManufacturing ? '采购件按出入库记录筛选；非标件按检验合格与实际领用记录筛选' : '按U9C出入库记录筛选'">
+        <select v-model="filters.movement" aria-label="筛选出入库状态" :title="manufacturingOnly ? '制造件按检验合格与实际领用记录筛选' : hasManufacturing ? '采购件按出入库记录筛选，制造件按检验合格与实际领用记录筛选' : '按U9C出入库记录筛选'">
           <option value="">全部出入库</option>
           <option value="unreceived">未入库</option>
           <option value="unissued">未出库</option>
@@ -785,9 +823,15 @@ onBeforeUnmount(() => {
         :align="column.align ?? 'left'"
         show-overflow-tooltip
       >
-        <template #header><span :title="hasManufacturing ? manufacturingColumnHints[column.key] : undefined">{{ column.label }}</span></template>
+        <template #header><span :title="columnHint(column.key)">{{ column.label }}</span></template>
         <template #default="{ row }">
           <template v-if="column.key === 'files'"><button v-if="row.files?.length" type="button" class="pdm-bom-files-link procurement-tracking__files-link" :aria-label="`${row.materialCode} · 图纸附件`" @click="selectedFiles = row">查看（{{ row.files.length }}）</button><span v-else>—</span></template>
+          <button v-else-if="column.key === 'purchaseGap' && (row.returnReviewRequired || purchaseSummary(row)?.returnLines?.length)"
+            type="button" class="procurement-return-link" :class="{ 'is-pending': row.returnReviewRequired, 'is-excess': (purchaseSummary(row)?.purchaseExcess ?? 0) > 0 }"
+            :title="row.returnReviewRequired ? '请先核对采购退货和补发记录，再决定是否下单' : gapHint"
+            :aria-label="`${row.materialCode} 采购退货核实，补购缺口${cellText(row, column.key)}`"
+            @click="openReturnReview(row)">{{ cellText(row, column.key) }}</button>
+          <span v-else-if="column.key === 'purchaseGap' && (purchaseSummary(row)?.purchaseExcess ?? 0) > 0" class="is-excess">{{ cellText(row, column.key) }}</span>
           <span v-else-if="isMovementColumn(column.key)" class="procurement-tracking__movement" :class="movementTone(row, column.key)" :title="movementHint(row, column.key)">{{ movementText(row, column.key) }}</span>
           <el-tag v-else-if="column.key === 'purchaseRequisitionStatus' && row.isDemandCanceled" type="danger" size="small" title="该物料需求已在BOM正式发布中取消，历史请购、采购单据的实际状态保留在明细中。">已取消</el-tag>
           <span v-else-if="(column.key === 'purchaseRequisitionStatus' || column.key === 'purchaseOrderStatus') && materialStockPlan(row.materialCode)" v-stocked-material="row.materialCode">常备件</span>
@@ -813,6 +857,8 @@ onBeforeUnmount(() => {
       </template>
     </div>
 
+    <ProcurementReturnDialog v-if="returnRow" :row="returnRow" :project-id="projectId" :token="token"
+      :can-edit="procurementReturnEdit && !!result?.canConfirmReturns" @close="returnRow = null" @saved="returnSaved" />
     <el-dialog class="procurement-tracking-dialog" v-model="inventorySettingsVisible" title="库存汇总设置" width="520px" append-to-body>
       <p class="procurement-tracking__settings-note">打开时从最新库存快照更新全部仓库清单，可逐仓勾选。默认选择项目仓、呆滞仓、常备仓、退料仓、应急仓。项目仓仅统计当前项目号（含子项目），其他仓库汇总该仓现存量；库存快照不表示实时可用量。</p>
       <p v-if="inventoryWarehousesLoading">正在更新仓库清单…</p>
@@ -844,6 +890,7 @@ onBeforeUnmount(() => {
       <template v-if="manufacturingDetail">
         <p>{{ manufacturingDetail.materialCode }} · {{ manufacturingDetail.materialName }} · {{ manufacturingDetail.specification }} · {{ manufacturingDetail.manufacturing?.revision || '无版次' }}</p>
         <p>发布包：{{ manufacturingDetail.releasePackageNumber }}　需求：{{ formatNumber(manufacturingDetail.quantity) }}　合格：{{ formatNumber(manufacturingDetail.manufacturing?.qualifiedQuantity ?? 0) }}　已领用：{{ formatNumber(manufacturingDetail.manufacturing?.issuedQuantity ?? 0) }}</p>
+        <p v-if="manufacturingDetail.manufacturing?.flowStatus === 'Offline'">线下执行，仅展示转线下前的制造记录。齐套按已记录的合格数量判断。</p>
         <p>制造状态：{{ manufacturingDetail.manufacturing?.status || '待生产接收' }}　生产接收：{{ formatDate(manufacturingDetail.manufacturing?.receivedAt,true) }}</p>
         <p>交货、交检不代表检验合格；合格待领用来自制造记录，不是U9C仓库库存。</p>
         <p v-if="!manufacturingDetail.manufacturing?.batches.length">尚未分配制造批次。</p>
@@ -859,6 +906,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.procurement-return-link { color: var(--pdm-blue); font: inherit; cursor: pointer; padding: 0 4px; height: 24px; background: transparent; border: 0; border-radius: 999px; text-decoration: underline; text-underline-offset: 3px; }
+.procurement-return-link.is-pending { color: var(--pdm-orange); }
+.is-excess { color: var(--pdm-orange); font-weight: 600; }
 .procurement-manufacturing-batch{margin-top:14px;padding:12px;border:1px solid var(--pdm-border);border-radius:6px}.procurement-manufacturing-history{width:100%;border-collapse:collapse;font-size:12px}.procurement-manufacturing-history th,.procurement-manufacturing-history td{padding:7px;border-bottom:1px solid var(--pdm-border);text-align:left}
 .procurement-tracking__heading{font-size:11px;--el-font-size-base:11px}
 .procurement-tracking__heading :deep(.el-button){font-size:11px}

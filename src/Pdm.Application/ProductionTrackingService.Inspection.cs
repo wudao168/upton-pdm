@@ -12,6 +12,7 @@ public sealed partial class ProductionTrackingService
         var state = record.State;
         if (state.ProjectId != result.ProjectId || state.CompanyId != TenantContext.CompanyId)
             throw new UnauthorizedAccessException("生产批次与当前项目或公司不一致。");
+        ProductionTrackingRules.RequireActive(state);
         var lot = state.Lots.SingleOrDefault(item => item.Id == result.LotId)
             ?? throw new PdmNotFoundException("未找到检验批次，请重新扫码。");
         var line = state.Lines.Single(item => item.Id == lot.LineId);

@@ -67,10 +67,12 @@ public sealed class ProductionExceptionApiTests(PdmApiFactory factory) : IClassF
         var key = Guid.NewGuid();
         var cancelled = await Move("TaskCancelled", 2, "Assigned", key);
         Assert.Equal(cancelled.RowVersion, (await Move("TaskCancelled", 2, "Assigned", key)).RowVersion);
-        var oversized = await client.PostAsJsonAsync(endpoint + "/movements", new RecordProductionMovement(lotId, "StageScrap", 6, Guid.NewGuid(), "超量模拟", SourceKind: "Assigned"));
+        // 取消优先抵扣本环节暂停的 2 件。剩余 8 件中仍暂停 1 件，只有 7 件可报废。
+        Assert.Equal(2, cancelled.State.Movements.Single(m => m.RequestId == key).CancelledPauseQuantity);
+        var oversized = await client.PostAsJsonAsync(endpoint + "/movements", new RecordProductionMovement(lotId, "StageScrap", 8, Guid.NewGuid(), "超量模拟", SourceKind: "Assigned"));
         Assert.Equal(HttpStatusCode.BadRequest, oversized.StatusCode);
         await Move("StageScrap", 2, "Assigned");
-        await Move("Resume", 3, "Assigned");
+        await Move("Resume", 1, "Assigned");
         async Task Finish()
         {
             for (var step = 0; step < 12; step++)

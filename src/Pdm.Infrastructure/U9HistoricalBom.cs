@@ -9,31 +9,8 @@ public sealed partial class U9OpenApiClient
     public async Task<HistoricalBomSnapshot> ReadHistoricalHeadersAsync(U9AuthenticationRequest auth,
         IReadOnlyList<string> projects, CancellationToken ct)
     {
-        if (projects.Count is < 1 or > HistoricalBomService.BatchSize || projects.Any(p => !HistoricalBomService.ValidKey(p)))
-            throw new PdmRuleException("历史项目号或本次查询数量不正确。");
-        async Task<string> Login(CancellationToken token) => (await AuthenticateAsync(auth, token)).Token;
-        var session = new ProcurementReadSession(await Login(ct), Login);
-        var rows = await QueryProcurementEntityPagesAsync(auth.BaseUrl, session, "UFIDA.U9.CBO.SCM.Item.ItemMaster",
-            ["ID", "Code", "Org.Code", "Name", "SPECS", "MainItemCategory.Code", "InventoryUOM.Code", "Effective.IsEffective", "Description"],
-            [new { Field = "Org.Code", Operator = "eq", Value = auth.OrganizationCode },
-             new { Field = "SPECS", Operator = "in", Value = string.Join(',', projects) }], ct);
-        var allowed = projects.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var items = new List<U9ItemReference>();
-        foreach (var row in rows)
-        {
-            var spec = EntityText(row, "SPECS")?.Trim();
-            if (EntityText(row, "Org.Code") != auth.OrganizationCode || spec is null || !allowed.Contains(spec))
-                throw new PdmRuleException("U9C 返回了所选公司或项目以外的料品。");
-            var category = EntityText(row, "MainItemCategory.Code");
-            if (category is not ("0301" or "0302" or "0201")) continue;
-            var code = EntityText(row, "Code")?.Trim();
-            if (code is null || !HistoricalBomService.ValidKey(code)) throw new PdmRuleException("U9C 料号格式异常。");
-            items.Add(new(EntityText(row, "ID"), code, EntityText(row, "Name")?.Trim(), spec, category,
-                U9UnitCode: EntityText(row, "InventoryUOM.Code"), U9Description: EntityText(row, "Description"))
-            {
-                CreationAttributes = new Dictionary<string, string?> { ["Effective.IsEffective"] = EntityText(row, "Effective.IsEffective") }
-            });
-        }
+        var session = await OpenHistoryReadAsync(auth, projects, ct);
+        var items = await ReadHistoricalItemsAsync(auth, projects, session, ct);
         var masters = items.Where(i => i.U9CategoryCode is "0301" or "0302").Select(i => i.U9ItemCode!).Distinct().ToArray();
         var edges = new List<HistoricalBomEdge>();
         foreach (var codes in masters.Chunk(HistoricalBomService.BatchSize))
@@ -56,5 +33,45 @@ public sealed partial class U9OpenApiClient
             }
         }
         return new(items, edges);
+    }
+
+    public async Task<IReadOnlyList<U9ItemReference>> ReadHistoricalHeaderItemsAsync(U9AuthenticationRequest auth,
+        IReadOnlyList<string> projects, CancellationToken ct) =>
+        await ReadHistoricalItemsAsync(auth, projects, await OpenHistoryReadAsync(auth, projects, ct), ct);
+
+    private async Task<ProcurementReadSession> OpenHistoryReadAsync(U9AuthenticationRequest auth,
+        IReadOnlyList<string> projects, CancellationToken ct)
+    {
+        if (projects.Count is < 1 or > HistoricalBomService.BatchSize || projects.Any(p => !HistoricalBomService.ValidKey(p)))
+            throw new PdmRuleException("历史项目号或本次查询数量不正确。");
+        async Task<string> Login(CancellationToken token) => (await AuthenticateAsync(auth, token)).Token;
+        return new(await Login(ct), Login);
+    }
+
+    private async Task<IReadOnlyList<U9ItemReference>> ReadHistoricalItemsAsync(U9AuthenticationRequest auth,
+        IReadOnlyList<string> projects, ProcurementReadSession session, CancellationToken ct)
+    {
+        var rows = await QueryProcurementEntityPagesAsync(auth.BaseUrl, session, "UFIDA.U9.CBO.SCM.Item.ItemMaster",
+            ["ID", "Code", "Org.Code", "Name", "SPECS", "MainItemCategory.Code", "InventoryUOM.Code", "Effective.IsEffective", "Description"],
+            [new { Field = "Org.Code", Operator = "eq", Value = auth.OrganizationCode },
+             new { Field = "SPECS", Operator = "in", Value = string.Join(',', projects) }], ct);
+        var allowed = projects.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var items = new List<U9ItemReference>();
+        foreach (var row in rows)
+        {
+            var spec = EntityText(row, "SPECS")?.Trim();
+            if (EntityText(row, "Org.Code") != auth.OrganizationCode || spec is null || !allowed.Contains(spec))
+                throw new PdmRuleException("U9C 返回了所选公司或项目以外的料品。");
+            var category = EntityText(row, "MainItemCategory.Code");
+            if (category is not ("0301" or "0302" or "0201")) continue;
+            var code = EntityText(row, "Code")?.Trim();
+            if (code is null || !HistoricalBomService.ValidKey(code)) throw new PdmRuleException("U9C 料号格式异常。");
+            items.Add(new(EntityText(row, "ID"), code, EntityText(row, "Name")?.Trim(), spec, category,
+                U9UnitCode: EntityText(row, "InventoryUOM.Code"), U9Description: EntityText(row, "Description"))
+            {
+                CreationAttributes = new Dictionary<string, string?> { ["Effective.IsEffective"] = EntityText(row, "Effective.IsEffective") }
+            });
+        }
+        return items;
     }
 }

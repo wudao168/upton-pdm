@@ -1,4 +1,5 @@
 import { processInspectionPermissions } from './authorizationNavigation'
+import { bomMasterApplyPermission } from './authorizationRelations'
 
 interface PermissionForDisplay {
   code: string
@@ -46,14 +47,14 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['图档回收站', ['document.recycle']],
   ['标准件／非标件BOM', ['bom.mechanical.']],
   ['电气件BOM', ['bom.electrical.']],
-  ['BOM公共维护', ['bom.edit', 'bom.entry-options.']],
+  ['BOM公共维护', ['bom.edit', bomMasterApplyPermission, 'bom.entry-options.']],
   ['发布包', ['release.create', 'release.edit', 'release.delete', 'release.submit', 'release.withdraw', 'release.view', 'release.node.approve']],
   ['BOM发布', ['release.mechanical', 'release.electrical', 'release.finalize', 'release.outside.create']],
   ['电气 BOM 待办审批', ['release.electrical.approve.']],
   ['电气件 BOM 发布', ['release.electrical.']],
   ['业务审批', ['approval.']],
   ['场地操作', ['workshop.assign', 'workshop.manage']],
-  ['生产状态与流程', ['production.status.', 'production.flow.']],
+  ['生产状态与流程', ['production.status.', 'production.flow.', 'production.tracking.manage', 'production.package.cancel']],
   ['自制与外协分配', ['production.assign']],
   ['自制排产', ['production.schedule']],
   ['生产资源工时', ['production.capacity.manage']],
@@ -91,6 +92,7 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['项目岗位目录', ['system.project-permission.']],
   ['人员账号', ['system.user.']],
   ['生产扫码岗位', ['production.scan.']],
+  ['制造跟踪设置', ['production.tracking.settings']],
   ['登录安全策略', ['system.login-policy.']],
   ['AI对话与模型', ['ai.chat.', 'ai.cloud.']],
   ['AI业务查询', ['ai.business.']],

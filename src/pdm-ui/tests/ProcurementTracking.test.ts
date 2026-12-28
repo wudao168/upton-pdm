@@ -825,7 +825,7 @@ describe('ProcurementTracking', () => {
     for (const label of optionalLabels) expect(headerText()).toContain(label)
     const savedColumns = JSON.parse(window.localStorage.getItem('upton-plm:procurement-columns:engineer')!)
     expect(savedColumns.visible).toEqual(expect.arrayContaining(['projectCode', 'subprojectCode', 'purchaseRequisitionNumbers']))
-    expect(savedColumns).toEqual(expect.objectContaining({ version: 5 }))
+    expect(savedColumns).toEqual(expect.objectContaining({ version: 6 }))
     expect(savedColumns.order.slice(0, 2)).toEqual(['projectCode', 'sequence'])
     expect(wrapper.findAll('.el-table__header-wrapper th').slice(0, 2).map(th => th.text())).toEqual(['项目号', '序号'])
     wrapper.unmount()

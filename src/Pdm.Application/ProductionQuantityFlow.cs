@@ -54,8 +54,20 @@ public static class ProductionQuantityFlow
 
     private static bool LegacyPaused(ProductionTrackingState state, ProductionLot lot) => lot.Paused
         && (Moves(state, lot).LastOrDefault(m => m.Kind is "Pause" or "Resume") is not { } last || last.Kind == "Pause" && last.SourceKind is null);
-    public static decimal Held(ProductionTrackingState state, ProductionLot lot, string source) => Math.Max(0,
-        Moves(state, lot).Where(m => m.SourceKind == source).Sum(m => m.Kind == "Pause" ? m.Quantity : m.Kind == "Resume" ? -m.Quantity : 0));
+    public static decimal Held(ProductionTrackingState state, ProductionLot lot, string source)
+    {
+        // 旧取消记录只扣非暂停量。历史整批暂停没有分环节的暂停流水，冲抵不得穿透到后续新暂停。
+        var held = 0m;
+        foreach (var move in Moves(state, lot).Where(m => m.SourceKind == source))
+            held = move.Kind switch
+            {
+                "Pause" => held + move.Quantity,
+                "Resume" => Math.Max(0, held - move.Quantity),
+                "Cancelled" or "TaskCancelled" or "Transferred" => Math.Max(0, held - move.CancelledPauseQuantity),
+                _ => held
+            };
+        return held;
+    }
     public static decimal Paused(ProductionTrackingState state, ProductionLot lot) => LegacyPaused(state, lot) ? Outstanding(state, lot)
         : Moves(state, lot).Where(m => m.Kind == "Pause").Select(m => m.SourceKind).OfType<string>().Distinct().Sum(source => Held(state, lot, source));
 
@@ -96,14 +108,22 @@ public static class ProductionQuantityFlow
 
     public static decimal ControlRemaining(ProductionTrackingState state, ProductionLot lot, string kind, string? source)
     {
+        if (!ProductionTrackingRules.IsActive(state)) return 0;
         if (source is null) return kind == "Resume" && LegacyPaused(state, lot) ? Outstanding(state, lot) : 0;
         var pool = Pools(state, lot).FirstOrDefault(p => p.Kind == source);
-        return pool is null ? 0 : kind == "Resume" ? pool.PausedQuantity : pool.Quantity - pool.PausedQuantity;
+        return pool is null ? 0 : ControlRemaining(pool, kind);
     }
+
+    internal static decimal ControlRemaining(ProductionQuantityPool pool, string kind) => kind switch
+    {
+        "Resume" => pool.PausedQuantity,
+        "Cancelled" or "TaskCancelled" => pool.Quantity,
+        _ => pool.Quantity - pool.PausedQuantity
+    };
 
     public static decimal Remaining(ProductionTrackingState state, ProductionLot lot, string kind, string group = "")
     {
-        if (!state.ReceivedAt.HasValue || lot.Frozen || LegacyPaused(state, lot)
+        if (!ProductionTrackingRules.IsActive(state) || !state.ReceivedAt.HasValue || lot.Frozen || LegacyPaused(state, lot)
             || state.Scope == ReleaseScope.NonStandardLongLead && state.FormalReleasePackageId is null) return 0;
         var pools = Pools(state, lot);
         decimal Available(string source) => pools.Where(p => p.Kind == source).Sum(p => p.Quantity - p.PausedQuantity);

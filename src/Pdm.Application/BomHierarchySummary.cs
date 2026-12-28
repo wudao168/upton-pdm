@@ -35,7 +35,8 @@ public sealed partial class BomHeaderService
         {
             try
             {
-                var headers = await ListForProjectAsync(project, project.EffectiveProjectPermissions.Contains(PermissionCodes.BomEdit), actor, ct);
+                var headers = await ListForProjectAsync(project, project.EffectiveProjectPermissions.Contains(PermissionCodes.BomEdit),
+                    project.EffectiveProjectPermissions.Contains(PermissionCodes.BomMasterApply), ct);
                 result.Add(new(project.Id, metrics.Where(item => item.ProjectId == project.Id).ToArray(), headers));
             }
             catch (OperationCanceledException) { throw; }

@@ -5,16 +5,22 @@ public static class ProcurementTrackingAggregation
     // Demand belongs to the material, PR quantity to the source line, and PO quantities to the batch.
     // Null on continuation rows means "already counted", never zero or proportional allocation.
     public static IReadOnlyList<ProjectProcurementTrackingItem> Group(
-        IReadOnlyList<ProjectProcurementTrackingItem> items, IReadOnlyList<U9ProcurementSnapshotRow> source)
+        IReadOnlyList<ProjectProcurementTrackingItem> items, IReadOnlyList<U9ProcurementSnapshotRow> source,
+        IReadOnlyList<ProcurementReturnReview>? reviews = null)
     {
         var result = new List<ProjectProcurementTrackingItem>();
+        var byMaterial = source.ToLookup(row => Code(row.MaterialCode));
+        var reviewsByMaterial = (reviews ?? []).ToLookup(row => Code(row.MaterialCode));
         foreach (var material in items.GroupBy(row => (row.ProjectCode, row.SubprojectCode, Code(row.MaterialCode))))
         {
             var first = material.First() with { IsDemandCanceled = material.All(row => row.IsDemandCanceled), Files = material.SelectMany(row => row.Files).DistinctBy(file => file.Id).ToArray(), FilesFromCurrentBom = material.Any(row => row.FilesFromCurrentBom) };
-            var rows = source.Where(row => Code(row.MaterialCode) == material.Key.Item3)
+            // 采购批次和独立出入库行按同一组 BOM 分类筛选。
+            first = first with { BomKind = Join(material.Select(row => row.BomKind)) ?? first.BomKind };
+            var rows = byMaterial[material.Key.Item3]
                 .DistinctBy(row => (Code(row.OrganizationCode), row.RecordKind, Code(row.LineId))).ToArray();
             var prs = rows.Where(row => row.RecordKind == "PR").ToArray();
             var pos = rows.Where(row => row.RecordKind == "PO").ToArray();
+            var coverage = new ProcurementReturnCoverage(pos, rows, reviewsByMaterial[material.Key.Item3]);
             var movements = rows.Where(row =>
                     row.RecordKind is U9ProcurementRecordKinds.Receipt or U9ProcurementRecordKinds.MaterialIssue or U9ProcurementRecordKinds.MiscShipment or U9ProcurementRecordKinds.TransferReceipt or U9ProcurementRecordKinds.DirectStockIssue
                     && !row.IsCanceled && row.MovementDate.HasValue && row.MovementQuantity.HasValue)
@@ -44,37 +50,46 @@ public static class ProcurementTrackingAggregation
             IReadOnlyList<WarehouseMovementDetail> MovementDetails(U9ProcurementSnapshotRow row) =>
                 deemedReceipts.TryGetValue(row, out var deemed) ? [deemed, Movement(row)] : [Movement(row)];
             var purchaseRowIndexes = new List<int>();
-            decimal Received(U9ProcurementSnapshotRow po) => movements.Where(row => row.RecordKind == U9ProcurementRecordKinds.Receipt
-                && Code(row.SourcePoLineId) == Code(po.LineId) && Code(row.OrganizationCode) == Code(po.OrganizationCode))
-                .Sum(row => row.MovementQuantity!.Value);
             // Unlinked project stock must cover the whole organization's outstanding balance.
             // Do not allocate the same transfer to every PO or guess which partial batch it covers.
             var coveredOrganizations = pos.Where(po => !po.IsCanceled).GroupBy(po => Code(po.OrganizationCode))
                 .Where(group => movements.Where(row => row.RecordKind == U9ProcurementRecordKinds.TransferReceipt
                         && Code(row.OrganizationCode) == group.Key).Sum(row => row.MovementQuantity!.Value)
                         + deemedReceipts.Where(pair => Code(pair.Key.OrganizationCode) == group.Key).Sum(pair => pair.Value.Quantity)
-                    >= group.Sum(po => Math.Max(0, po.PurchaseQuantity - Received(po))))
+                    >= group.Sum(po => Math.Max(0, coverage.Ordered(po) - coverage.Received(po))))
                 .Select(group => group.Key).ToHashSet();
-            var pairs = new List<(U9ProcurementSnapshotRow? Pr, U9ProcurementSnapshotRow? Po)>();
-            foreach (var po in pos)
-            {
-                var pr = prs.SingleOrDefault(pr => Code(pr.LineId) == Code(po.SourcePrLineId)
-                    && Code(pr.OrganizationCode) == Code(po.OrganizationCode));
-                pairs.Add((pr, po));
-            }
-            foreach (var pr in prs)
-            {
-                var linked = pairs.Where(pair => pair.Pr == pr).Select(pair => pair.Po!).ToArray();
-                if (linked.Length == 0 || (!pr.IsCanceled
-                    && linked.Where(po => !po.IsCanceled).Sum(po => po.PurchaseQuantity) < pr.RequestedQuantity))
-                    pairs.Add((pr, null));
-            }
+            // 原单已转采购的数量不因退款重新变成未转采购。先给有效订单分配需求，
+            // 剩余需求再分给未转采购的请购行，避免空单号排序靠前抢占已到货数量。
             var demand = material.Sum(row => row.Quantity) ?? 0;
-            var remainingPrDemand = Math.Min(demand, prs.Where(pr => !pr.IsCanceled).Sum(pr => Math.Max(0, pr.RequestedQuantity)));
-            var remainingOrderOnlyDemand = Math.Min(demand - remainingPrDemand, pairs.Where(pair => pair.Pr is null && pair.Po is { IsCanceled: false })
-                .Sum(pair => Math.Max(0, pair.Po!.PurchaseQuantity)));
-            var unrequested = demand - remainingPrDemand - remainingOrderOnlyDemand;
-            if (pairs.Count == 0 || unrequested > 0) pairs.Add((null, null));
+            var effectiveQuantity = coverage.EffectiveQuantity;
+            var allocations = demand > 0 && effectiveQuantity > demand
+                ? coverage.AllocateExcessOrders(pos, demand) : null;
+            var prByLine = prs.ToDictionary(pr => (Code(pr.OrganizationCode), Code(pr.LineId)));
+            var orderedByPr = new Dictionary<(string, string), decimal>();
+            var combined = new HashSet<U9ProcurementSnapshotRow>();
+            var pairs = new List<(U9ProcurementSnapshotRow? Pr, U9ProcurementSnapshotRow? Po, decimal Ordered, decimal OpenRequest)>();
+            foreach (var group in pos.GroupBy(po => (Code(po.OrganizationCode), Code(po.SourcePrLineId))))
+            {
+                var pr = prByLine.GetValueOrDefault(group.Key);
+                var ordered = group.Where(po => !po.IsCanceled).Sum(po => Math.Max(0, po.PurchaseQuantity));
+                if (pr is not null) orderedByPr[group.Key] = ordered;
+                // 同一请购已足额转单且没有退货时，延续原有首行显示、续行留空的方式。
+                var whole = allocations is null && pr is { IsCanceled: false } && ordered == pr.RequestedQuantity
+                    && group.All(po => !po.IsCanceled && !coverage.Adjusted(po));
+                if (whole) combined.Add(pr!);
+                foreach (var po in group)
+                    pairs.Add((pr, po, whole || po.IsCanceled ? 0 : allocations?.GetValueOrDefault(po) ?? coverage.Ordered(po), 0));
+            }
+            foreach (var (key, pr) in prByLine)
+            {
+                if (!orderedByPr.TryGetValue(key, out var ordered) || (!pr.IsCanceled && ordered < pr.RequestedQuantity))
+                    pairs.Add((pr, null, 0, pr.IsCanceled ? 0 : Math.Max(0, pr.RequestedQuantity - ordered)));
+            }
+            var remainingOrdered = Math.Min(demand, effectiveQuantity);
+            var gap = demand - remainingOrdered;
+            var remainingOpen = Math.Min(gap, pairs.Sum(pair => pair.OpenRequest));
+            var unrequested = gap - remainingOpen;
+            if (pairs.Count == 0 || unrequested > 0) pairs.Add((null, null, 0, 0));
             var countedPr = new HashSet<(string, string)>();
             var firstBatch = true;
             foreach (var batch in pairs.GroupBy(pair => new
@@ -83,6 +98,7 @@ public static class ProcurementTrackingAggregation
                 PrStatus = Status(pair.Pr, pair.Po is null ? "未请购" : "未关联请购"),
                 PoNumber = Code(pair.Po?.DocumentNumber),
                 PoStatus = Status(pair.Po, "未采购"),
+                ReturnPending = coverage.IsPending(pair.Po),
                 Arrival = Arrival(pair.Po),
                 Delivery = pair.Po?.DeliveryDate?.Date,
                 Organization = Code(pair.Pr?.OrganizationCode ?? pair.Po?.OrganizationCode)
@@ -93,24 +109,21 @@ public static class ProcurementTrackingAggregation
                 var newPr = batchPr.Where(pr => countedPr.Add((Code(pr.OrganizationCode), Code(pr.LineId)))).ToArray();
                 var activePr = newPr.Where(pr => !pr.IsCanceled).ToArray();
                 var activePo = batchPo.Where(po => !po.IsCanceled).ToArray();
-                decimal allocated;
-                if (batchPr.Length > 0)
-                {
-                    allocated = Math.Min(remainingPrDemand, activePr.Sum(pr => Math.Max(0, pr.RequestedQuantity)));
-                    remainingPrDemand -= allocated;
-                }
-                else if (batchPo.Length > 0)
-                {
-                    allocated = Math.Min(remainingOrderOnlyDemand, activePo.Sum(po => Math.Max(0, po.PurchaseQuantity)));
-                    remainingOrderOnlyDemand -= allocated;
-                }
-                else allocated = unrequested;
+                var fromPr = Math.Min(remainingOpen, batch.Sum(pair => pair.OpenRequest));
+                var fromOrder = Math.Min(remainingOrdered, batch.Sum(pair => pair.Ordered)
+                    + activePr.Where(combined.Contains).Sum(pr => pr.RequestedQuantity));
+                remainingOpen -= fromPr;
+                remainingOrdered -= fromOrder;
+                var allocated = batchPr.Length == 0 && batchPo.Length == 0 ? unrequested : fromPr + fromOrder;
+                var adjusted = activePo.Any(coverage.Adjusted);
+                var effectiveOrdered = activePo.Sum(coverage.Ordered);
                 var batchRow = first with
                 {
+                    EffectivePurchaseQuantity = adjusted ? effectiveOrdered : null,
+                    EffectiveArrivedQuantity = adjusted ? activePo.Sum(coverage.Arrived) : null,
                     Sequence = result.Count + 1,
                     Quantity = allocated > 0 || firstBatch && demand == 0 ? allocated : null,
                     Remark = Join(material.Select(row => row.Remark)),
-                    BomKind = Join(material.Select(row => row.BomKind)) ?? first.BomKind,
                     ImpactStage = material.Any(row => row.ImpactStage == "Assembly") ? "Assembly"
                         : material.Any(row => row.ImpactStage == "Commissioning") ? "Commissioning" : null,
                     ReleasePackageNumber = Join(material.SelectMany(row => (row.ReleasePackageNumber ?? "").Split('、'))),
@@ -131,23 +144,39 @@ public static class ProcurementTrackingAggregation
                     Details = batchPr.Select(pr => U9ProcurementService.Detail(pr, "请购", "项目+子项目+料号"))
                         .Concat(batchPo.Select(po => U9ProcurementService.Detail(po, "采购", batchPr.Length > 0 ? "源请购行" : "未关联请购"))).ToArray(),
                     HasDeliveryDelay = !first.IsDemandCanceled && batch.Any(pair => pair.Po is { IsCanceled: false }
+                        && coverage.Ordered(pair.Po) > 0
                         && pair.Pr is { IsCanceled: false }
                         && pair.Po.DeliveryDate?.Date > pair.Pr.DeliveryDate?.Date),
-                    IsFullyReceived = activePo.Length > 0 && activePo.Sum(po => po.PurchaseQuantity) > 0
-                        && activePo.All(po => Received(po) >= po.PurchaseQuantity || coveredOrganizations.Contains(Code(po.OrganizationCode)))
+                    IsReturnLinePending = batch.Key.ReturnPending,
+                    IsOutsideDemand = allocations is not null && allocated == 0 && effectiveOrdered > 0,
+                    IsFullyReceived = !batch.Key.ReturnPending && effectiveOrdered > 0
+                        && activePo.All(po => coverage.Received(po) >= (allocations?.GetValueOrDefault(po) ?? coverage.Ordered(po))
+                            || coveredOrganizations.Contains(Code(po.OrganizationCode)))
+                        && (allocations is null || allocated > 0)
                 };
                 var receipts = movements.Where(row => row.RecordKind == U9ProcurementRecordKinds.Receipt
                     && !string.IsNullOrWhiteSpace(row.SourcePoLineId)
                     && batchPo.Any(po => Code(po.LineId) == Code(row.SourcePoLineId)
                         && Code(po.OrganizationCode) == Code(row.OrganizationCode))).ToArray();
                 purchaseRowIndexes.Add(result.Count);
-                result.Add(receipts.Length == 0 ? batchRow : batchRow with { WarehouseMovements = [Movement(receipts[0])] });
+                var display = receipts.Length == 0 ? batchRow : batchRow with { WarehouseMovements = [Movement(receipts[0])] };
+                if (firstBatch && !first.IsDemandCanceled)
+                    display = display with
+                    {
+                        ReturnLines = coverage.Lines,
+                        ReturnReviewRequired = coverage.Pending,
+                        PurchaseDemand = demand,
+                        PurchaseExcess = coverage.Pending ? null : Math.Max(0, effectiveQuantity - demand),
+                        PurchaseGap = coverage.Pending ? null : gap
+                    };
+                result.Add(display);
                 foreach (var receipt in receipts) linkedMovements.Add(receipt);
                 foreach (var receipt in receipts.Skip(1))
                     result.Add(batchRow with
                     {
                         Sequence = result.Count + 1,
                         Quantity = null, RequestedQuantity = null, ApprovedQuantity = null,
+                        EffectivePurchaseQuantity = null, EffectiveArrivedQuantity = null,
                         PurchaseQuantity = 0, ArrivedQuantity = 0, IsWarehouseMovementRow = true,
                         WarehouseMovements = [Movement(receipt)]
                     });

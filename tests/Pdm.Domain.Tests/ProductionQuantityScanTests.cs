@@ -139,10 +139,26 @@ public sealed class ProductionQuantityScanTests
         await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.RecordAsync(f.Original.Id, input with { RequestId = Guid.NewGuid(), Quantity = 6 }, "admin", UserRole.Administrator, default));
         await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.RecordAsync(f.Original.Id, input with { RequestId = Guid.NewGuid(), Quantity = 1.5m }, "admin", UserRole.Administrator, default));
         var labels = new ProductionLabelService(f.Repository, f.Store, f.Service, TimeProvider.System);
+        async Task SetFlow(string status)
+        {
+            var record = (await f.Store.FindAsync(f.Original.Id, default))!;
+            Assert.True(await f.Store.SaveAsync(record with { State = record.State with { FlowStatus = status } }, record.RowVersion, default));
+        }
+        foreach (var status in new[] { "Paused", "Offline", "Cancelled" })
+        {
+            await SetFlow(status);
+            Assert.Null(await labels.ClaimAsync(printer.Id, "admin", default));
+            var blocked = await Assert.ThrowsAsync<PdmRuleException>(() => labels.ReprintAsync(f.Original.Id, label.Id,
+                new(printer.Id, Guid.NewGuid(), "标签破损"), "admin", UserRole.Administrator, default));
+            Assert.Equal(ProductionTrackingRules.InactiveHint(packed.State with { FlowStatus = status }), blocked.Message);
+        }
+        await SetFlow("Active");
         var claimed = await labels.ClaimAsync(printer.Id, "admin", default);
         Assert.NotNull(claimed); Assert.Equal(5, claimed.Label.Quantity);
         Assert.Null(await labels.ClaimAsync(printer.Id, "admin", default));
+        await SetFlow("Paused");
         await labels.CompleteAsync(f.Original.Id, claimed.Job.Id, new(claimed.Job.ClaimToken!.Value, "Submitted", null), "admin", UserRole.Administrator, default);
+        await SetFlow("Active");
         var reprintInput = new ReprintProductionLabel(printer.Id, Guid.NewGuid(), "标签破损");
         var reprinted = await labels.ReprintAsync(f.Original.Id, label.Id, reprintInput, "admin", UserRole.Administrator, default);
         Assert.Equal(2, reprinted.State.PrintJobs.Count);

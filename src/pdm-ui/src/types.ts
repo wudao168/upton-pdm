@@ -2100,7 +2100,7 @@ export interface ProjectBomHeader {
   applicationId?: string | null
   requestedBy?: string | null
   requestedAt?: string | null
-  automaticStatus?: 'NotRequested' | 'ApprovalQueued' | 'Running' | 'Rejected' | 'Completed' | 'Failed' | 'WaitingRetry' | 'Queued'
+  automaticStatus?: 'NotRequested' | 'ApprovalQueued' | 'Running' | 'Rejected' | 'Completed' | 'Failed' | 'WaitingRetry' | 'Queued' | 'Paused'
   automaticMessage?: string | null
   canRetryAutomatic?: boolean
   applicationRowVersion?: number
@@ -2722,7 +2722,39 @@ export interface WarehouseMovementDetail {
   unit?: string | null
 }
 
+export interface ProcurementReturnLine {
+  organizationCode: string
+  poLineId: string
+  poNumber: string
+  lineNumber: number
+  purchaseQuantity: number
+  receivedQuantity: number
+  returnedQuantity: number
+  confirmedReplacementQuantity: number
+  status: 'None' | 'Pending' | 'Refund' | 'Exchange' | 'NoReturn'
+  evidenceKey: string
+  reviewId: string | null
+  note: string | null
+  canReview: boolean
+}
+
+export type ProcurementReturnInput = Pick<ProcurementReturnLine,
+  'organizationCode' | 'poLineId' | 'evidenceKey' | 'reviewId' | 'returnedQuantity' | 'confirmedReplacementQuantity'> & {
+  materialCode: string
+  status: Exclude<ProcurementReturnLine['status'], 'None'>
+  note: string
+}
+
 export interface ProjectProcurementTrackingItem {
+  isPurchase?: boolean
+  purchaseDemand?: number | null
+  purchaseExcess?: number | null
+  purchaseGap?: number | null
+  effectivePurchaseQuantity?: number | null
+  effectiveArrivedQuantity?: number | null
+  returnReviewRequired?: boolean
+  isReturnLinePending?: boolean | null
+  returnLines?: ProcurementReturnLine[] | null
   isDemandCanceled?: boolean
   files?: import('./bomFiles').BomFileReference[]
   filesFromCurrentBom?: boolean
@@ -2763,6 +2795,7 @@ export interface ProjectProcurementTrackingItem {
 }
 
 export interface ProcurementManufacturing {
+  flowStatus?: import('./productionTracking').ProductionPackageFlow
   releasePackageId: string; lineId: string; revision: string; publishedAt: string; receivedAt?: string | null
   status: string; assignedQuantity: number; submittedQuantity: number; qualifiedQuantity: number; issuedQuantity: number
   requiredOn?: string | null; forecastOn?: string | null; responsible?: string | null; suppliers?: string | null; latestNote?: string | null
@@ -2775,6 +2808,7 @@ export interface ProcurementManufacturingBatch {
 }
 
 export interface ProjectProcurementTrackingResult {
+  canConfirmReturns?: boolean
   projectId: string
   projectCode: string
   subprojectCode?: string | null

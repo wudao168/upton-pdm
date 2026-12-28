@@ -49,7 +49,7 @@ function decide(confirmed: boolean) {
         </tbody>
       </table>
       <p class="pdm-u9-blocker__path">
-        请检查料品审批、正式料号与单位。若上次写入结果未确认，请先在多级总览查看同步记录，避免重复下发。
+        请检查料品审批、正式料号与单位。若上次写入结果未确认，请点击多级总览中「U9C BOM」表头旁的同步记录图标。
       </p>
     </div>
     <template #footer>

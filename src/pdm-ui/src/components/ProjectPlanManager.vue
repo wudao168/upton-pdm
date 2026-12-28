@@ -2573,7 +2573,32 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
 .pdm-plan-form{display:flex;flex-direction:column;gap:14px}.pdm-plan-form label{display:flex;flex-direction:column;gap:6px;color:var(--pdm-text);font-size:12px}.pdm-plan-form__grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.pdm-plan-form p{margin:0;padding:9px;border-radius:6px;color:var(--pdm-muted);background:var(--pdm-surface-muted);font-size:11px;line-height:1.4}.pdm-plan-stage-duration-preview{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-surface-muted);font-size:11px}.pdm-plan-stage-duration-preview>header{display:flex;align-items:center;justify-content:space-between;gap:12px}.pdm-plan-stage-duration-preview>header small{color:var(--pdm-muted)}.pdm-plan-stage-duration-preview>div{display:flex;flex-wrap:wrap;gap:6px}.pdm-plan-stage-duration-preview>div>span{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface)}.pdm-plan-stage-duration-preview b{ color:var(--pdm-text);font-weight:600}.pdm-plan-progress-input{padding:0 8px}.pdm-plan-checkbox{justify-content:flex-end}.pdm-plan-version-list{display:flex;flex-direction:column;gap:8px}.pdm-plan-version-list article{display:grid;grid-template-columns:1fr auto;gap:4px 14px;padding:11px;border:1px solid var(--pdm-border);border-radius:6px}.pdm-plan-version-list span,.pdm-plan-version-list small{color:var(--pdm-muted);font-size:11px}.pdm-plan-version-list small{grid-column:1/-1}
 
 
-.pdm-gantt-action-head,.pdm-gantt-action-cell{display:grid;place-items:center;height:100%}.pdm-gantt-action-head{color:var(--pdm-muted)}.pdm-gantt-action-cell>button{display:inline-grid;place-items:center;padding:0;border:1px solid var(--pdm-border);border-radius:4px;background:var(--pdm-surface); color:var(--pdm-text);cursor:pointer}.pdm-gantt-action-cell>button{width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact)}.pdm-gantt-action-cell>.pdm-gantt-delete-task{width:var(--pdm-symbol-small);height:var(--pdm-symbol-small)}.pdm-gantt-action-cell>button:hover:not(:disabled),.pdm-gantt-action-cell>button:focus-visible{border-color:var(--plan-accent);background:var(--plan-accent-soft);outline:0}.pdm-gantt-action-cell>button:disabled{cursor:not-allowed;color:var(--pdm-muted);opacity:.55}.pdm-gantt-info-row.is-sortable,.pdm-gantt-timeline-row.is-sortable{cursor:grab}.pdm-gantt-info-row.is-sortable:active,.pdm-gantt-timeline-row.is-sortable:active{cursor:grabbing}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{content:'';position:absolute;z-index:10;left:0;right:0;height:3px;background:var(--plan-accent);pointer-events:none}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after{top:0}.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{bottom:-1px}
+.pdm-gantt-action-head,.pdm-gantt-action-cell{display:grid;place-items:center;height:100%}
+.pdm-gantt-action-head{color:var(--pdm-muted)}
+.pdm-gantt-action-cell > button {
+  display:inline-grid;
+  place-items:center;
+  padding:0;
+  border:1px solid var(--pdm-border);
+  border-radius:var(--pdm-radius-control);
+  background:var(--pdm-surface);
+  color:var(--pdm-text);
+  cursor:pointer;
+}
+@layer pdm-button-sizing {
+  :root body .pdm-gantt-table .pdm-gantt-info-row .pdm-gantt-action-cell > button {
+    --pdm-gantt-action-size:20px;
+    width:var(--pdm-gantt-action-size) !important;
+    min-width:var(--pdm-gantt-action-size) !important;
+    max-width:var(--pdm-gantt-action-size) !important;
+    height:var(--pdm-gantt-action-size) !important;
+    min-height:var(--pdm-gantt-action-size) !important;
+    max-height:var(--pdm-gantt-action-size) !important;
+  }
+}
+.pdm-gantt-action-cell>button:hover:not(:disabled),.pdm-gantt-action-cell>button:focus-visible{border-color:var(--plan-accent);background:var(--plan-accent-soft);outline:0}
+.pdm-gantt-action-cell>button:disabled{cursor:not-allowed;color:var(--pdm-muted);opacity:.55}
+.pdm-gantt-info-row.is-sortable,.pdm-gantt-timeline-row.is-sortable{cursor:grab}.pdm-gantt-info-row.is-sortable:active,.pdm-gantt-timeline-row.is-sortable:active{cursor:grabbing}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{content:'';position:absolute;z-index:10;left:0;right:0;height:3px;background:var(--plan-accent);pointer-events:none}.pdm-gantt-info-row[data-task-drop="before"]::after,.pdm-gantt-timeline-row[data-task-drop="before"]::after{top:0}.pdm-gantt-info-row[data-task-drop="after"]::after,.pdm-gantt-timeline-row[data-task-drop="after"]::after{bottom:-1px}
 .pdm-gantt-date-lines{display:block;font-size:0!important;line-height:0}.pdm-gantt-date-lines time{display:block;font-size:11px;line-height:16px}.pdm-gantt-inline-editor.is-duration{left:396px;width:250px}
 .pdm-gantt-info-row>span{text-align:center}.pdm-gantt-name>.pdm-gantt-indent{display:none}
 .pdm-gantt-cell-edit{text-align:center!important}.pdm-gantt-inline-editor{text-align:left;white-space:normal}.pdm-gantt-inline-editor.is-actual-finish{left:376px;width:290px}.pdm-gantt-inline-editor label{display:block;margin-bottom:8px}.pdm-gantt-inline-editor small{display:block;line-height:1.4}
@@ -2726,8 +2751,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
   background:var(--gantt-progress-tone);
   pointer-events:none;
 }
-.pdm-gantt-bar.is-project { height:16px; }
-.pdm-gantt-bar.is-stage { height:8px; top:calc(50% - 5px); --gantt-progress-tone:var(--pdm-muted); }
+.pdm-gantt-bar.is-stage { --gantt-progress-tone:var(--pdm-muted); }
 .pdm-gantt-bar.is-risk { --gantt-progress-tone:var(--pdm-orange); }
 .pdm-gantt-bar.is-lagging { --gantt-progress-tone:var(--pdm-danger); }
 .pdm-gantt-table .pdm-gantt-bar.is-neutral { --gantt-progress-tone:var(--pdm-muted); }

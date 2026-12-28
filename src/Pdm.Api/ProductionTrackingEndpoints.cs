@@ -81,6 +81,18 @@ public static class ProductionTrackingEndpoints
             var (actor, role) = User(context);
             return Results.Ok(await service.IncludeExistingAsync(id, input, actor, role, ct));
         });
+        api.MapPost("/releases/{id:guid}/control-preview", async (Guid id, PreviewProductionPackage input,
+            HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.PreviewPackageControlAsync(id, input, actor, role, ct));
+        });
+        api.MapPost("/releases/{id:guid}/control", async (Guid id, ControlProductionPackage input,
+            HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.ControlPackageAsync(id, input, actor, role, ct));
+        });
         api.MapPost("/releases/{id:guid}/receive", async (Guid id, ReceiveProductionRelease input,
             HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
         {

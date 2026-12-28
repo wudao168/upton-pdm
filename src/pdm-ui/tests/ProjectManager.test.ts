@@ -262,12 +262,14 @@ describe('ProjectManager', () => {
     expect(wrapper.text()).toContain('分配执行事业部 · P700001')
     const choices = wrapper.get('[aria-label="可分配的事业部"]').findAll('button')
     expect(choices.map(choice => choice.text())).toEqual(['T1事业部', 'T2事业部'])
-    expect(choices[0].attributes('aria-pressed')).toBe('true')
+    expect(choices.every(choice => choice.attributes('aria-pressed') === 'false')).toBe(true)
+    expect(userFilter(wrapper, '执行事业部').props('modelValue')).toBe('')
+    const confirm = wrapper.findAll('button').find(button => button.text() === '确认分配')!
+    expect(confirm.attributes()).toHaveProperty('disabled')
     await choices[1].trigger('click')
     expect(choices[1].attributes('aria-pressed')).toBe('true')
     expect(userFilter(wrapper, '执行事业部').props('modelValue')).toBe('division-2')
     expect(wrapper.props('onUpdateExecutionUnit')).not.toHaveBeenCalled()
-    const confirm = wrapper.findAll('button').find(button => button.text() === '确认分配')!
     await confirm.trigger('click')
     expect(wrapper.props('onUpdateExecutionUnit')).toHaveBeenCalledExactlyOnceWith(parent.id, 'division-2')
     wrapper.unmount()

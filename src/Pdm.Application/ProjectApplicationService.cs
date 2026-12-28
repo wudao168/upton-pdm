@@ -176,17 +176,20 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         var apply = await CanApply(actor, role, ct);
         var approve = await CanApprove(actor, role, ct);
         var collaborate = await CanCollaboratePresales(actor, role, ct);
-        if (!apply && !approve && !collaborate) throw new UnauthorizedAccessException("当前账号没有立项申请权限。");
+        var maintain = await CanMaintainPresales(actor, role, ct);
+        if (!apply && !approve && !collaborate && !maintain) throw new UnauthorizedAccessException("当前账号没有立项申请权限。");
         var companyId = await Company(ct);
         var context = await CreateContextAsync(companyId, actor, ct);
         var directory = context.Financial.Directory;
         var options = await repository.GetProjectNumberingOptionsAsync(ct);
         var visible = new List<ProjectApplication>();
-        foreach (var application in await applications.ListApplicationsAsync(companyId, approve ? null : actor, ct, collaborate, !apply && !approve))
+        var companyWide = approve || maintain;
+        foreach (var application in await applications.ListApplicationsAsync(companyId, companyWide ? null : actor, ct,
+            !companyWide && collaborate, !apply && !companyWide))
         {
             if (approve || (apply && application.IsApplicant(actor)))
                 visible.Add(await Visible(application, actor, ct, context, approve));
-            else if (collaborate && ProjectApplicationPresalesChecklist.CanCollaborate(application, actor))
+            else if (maintain || (collaborate && ProjectApplicationPresalesChecklist.CanCollaborate(application, actor)))
                 visible.Add(PresalesOnly(application));
         }
         return new(visible, apply, approve,
@@ -236,14 +239,15 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         var approve = await CanApprove(actor, role, ct);
         var apply = await CanApply(actor, role, ct);
         var collaborate = await CanCollaboratePresales(actor, role, ct);
-        if (!approve && !apply && !collaborate) throw new UnauthorizedAccessException("当前账号没有立项申请权限。");
-        var value = await ReadInCompany(id, await Company(ct), actor, approve || collaborate, ct);
+        var maintain = await CanMaintainPresales(actor, role, ct);
+        if (!approve && !apply && !collaborate && !maintain) throw new UnauthorizedAccessException("当前账号没有立项申请权限。");
+        var value = await ReadInCompany(id, await Company(ct), actor, approve || collaborate || maintain, ct);
         var own = apply && value.IsApplicant(actor);
-        var assigned = collaborate && ProjectApplicationPresalesChecklist.CanCollaborate(value, actor);
-        if (!approve && !own && !assigned) throw new UnauthorizedAccessException("仅可查看本人发起或获指定协同的立项申请。");
+        var canMaintain = own || maintain || (collaborate && ProjectApplicationPresalesChecklist.CanCollaborate(value, actor));
+        if (!approve && !canMaintain) throw new UnauthorizedAccessException("仅可查看本人发起、获指定协同或授权公司内可维护的立项申请。");
         var people = PresalesPeople(value).Select(person => new ProjectApplicationPerson(person.Key, person.Value)).ToArray();
-        var canConfirm = (own || assigned) && ProjectApplicationPresalesChecklist.CanConfirm(value);
-        var canSupplement = (own || assigned) && value.HasApprovedProject();
+        var canConfirm = canMaintain && ProjectApplicationPresalesChecklist.CanConfirm(value);
+        var canSupplement = canMaintain && value.HasApprovedProject();
         if (!approve && !own)
             return new(PresalesOnly(value), [], false, false, false)
             { CanConfirmPresales = canConfirm, CanSupplementPresales = canSupplement, PresalesPeople = people };

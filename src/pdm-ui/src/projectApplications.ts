@@ -58,6 +58,7 @@ export interface ProjectApplicationData extends ProjectApplicationBudgetAccess {
 export interface ProjectApplicationPresalesFile { id: string; fileName: string; length: number }
 export const maxProjectApplicationPresalesFiles = 20
 export type ProjectApplicationPresalesStatus = 'unconfirmed' | 'provided' | 'pending' | 'notApplicable'
+export const presalesFileDragType = 'application/x-uplm-presales-file'
 export interface ProjectApplicationPresalesItem {
   key: string; name: string; status: ProjectApplicationPresalesStatus
   note?: string | null; responsible?: string | null; responsibleName?: string | null; dueDate?: string | null

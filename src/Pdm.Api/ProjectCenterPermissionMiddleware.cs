@@ -44,8 +44,10 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
 
         var useProductionFlowGrant = tab == "procurement" && projectId.HasValue
             && (!Allows(ProjectCenterPermissions.Tab(tab)) || !read && !Allows(ProjectCenterPermissions.Write))
-            && Allows(PermissionCodes.ProjectContentView) && Allows(PermissionCodes.ProductionFlowControl)
+            && Allows(PermissionCodes.ProjectContentView)
             && AuthorizationResource.TryProductionFlowRelease(context.Request, out _, out var productionAction)
+            && (Allows(PermissionCodes.ProductionFlowControl) || productionAction is "control" or "control-preview" or ""
+                && (Allows(PermissionCodes.ProductionTrackingManage) || Allows(PermissionCodes.ProductionPackageCancel)))
             && (productionAction != "movements" || await IsProductionFlowMovementAsync(context.Request));
         // 该专用授权只用于已核实所属项目的制造流程和所需的发布包读取。
         if (tab is not null && !useProductionFlowGrant)

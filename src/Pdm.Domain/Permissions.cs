@@ -17,6 +17,7 @@ public static class PermissionCodes
     public const string ProjectBudgetExecutionEdit = "project.budget.execution.edit";
     public const string ProjectBudgetAssessmentEdit = "project.budget.assessment.edit";
     public const string ProjectBudgetPurchaseCorrectionEdit = "project.budget.assessment.purchase-correction.edit";
+    public const string ProjectProcurementReturnEdit = "project.procurement.return.edit";
     public const string ProjectExpenseView = "project.expense.view";
     public const string ProjectExpenseSubmit = "project.expense.submit";
     public const string ProjectExpenseApprove = "project.expense.approve";
@@ -50,6 +51,7 @@ public static class PermissionCodes
     public const string ProjectHistoricalImport = "project.history.import";
     public const string ProjectApplicationSubmit = "project.application.submit";
     public const string ProjectApplicationPresalesConfirm = "project.application.presales.confirm";
+    public const string ProjectApplicationPresalesMaintain = "project.application.presales.maintain";
     public const string ProjectApplicationApprove = "project.application.approve";
     public const string ProjectApplicationBudgetView = "project.application.budget.view";
     public const string ProjectApplicationBudgetEdit = "project.application.budget.edit";
@@ -74,6 +76,7 @@ public static class PermissionCodes
     public const string DocumentLockEmergencyRelease = "document.lock.emergency-release";
     public const string HistoricalBomSync = "material.bom-history.sync";
     public const string BomEdit = "bom.edit";
+    public const string BomMasterApply = "bom.master.apply";
     public const string BomEntryOptionsManage = "bom.entry-options.manage";
     public const string BomMechanicalEdit = "bom.mechanical.edit";
     public const string ElectricalDrawingUpload = "project.file.electrical-drawing.upload";
@@ -93,6 +96,9 @@ public static class PermissionCodes
     public const string ProductionAssign = "production.assign";
     public const string ProductionStatusView = "production.status.view";
     public const string ProductionFlowControl = "production.flow.control";
+    public const string ProductionTrackingManage = "production.tracking.manage";
+    public const string ProductionPackageCancel = "production.package.cancel";
+    public const string ProductionTrackingSettings = "production.tracking.settings";
     public const string ProductionSupplierView = "production.supplier.view";
     public const string ProductionSupplierManage = "production.supplier.manage";
     public const string ProductionExecute = "production.execute";
@@ -175,6 +181,8 @@ public static class RolePermissionCatalog
             { Scope = "company" },
         new(PermissionCodes.ProjectApplicationPresalesConfirm, "协同确认售前资料", "立项申请",
             "在本人被指定协同的立项申请中逐项确认、上传资料，并在建项后补件。仅可访问对应清单和附件。", Sensitive: true) { Scope = "company" },
+        new(PermissionCodes.ProjectApplicationPresalesMaintain, "维护售前资料", "立项申请",
+            "在授权公司内查看、确认可维护的立项申请售前清单和附件，建项后可补件。待审批期间由申请人修改并重新提交。", Sensitive: true) { Scope = "company" },
         new(PermissionCodes.ProjectApplicationBudgetView, "查看立项预算", "立项申请", "在有权访问的立项申请及历史记录中查看预算。", Sensitive: true),
         new(PermissionCodes.ProjectApplicationBudgetEdit, "维护立项预算", "立项申请", "在申请可填写或可审批时维护预算金额。", Sensitive: true),
         new(PermissionCodes.ProjectEdit, "编辑项目基本信息", "项目管理", "可修改创建项目时填写的业务信息；涉及编号字段时由系统校验并重新生成。"),

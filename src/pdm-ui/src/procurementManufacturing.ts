@@ -1,8 +1,13 @@
+import { packageFlowLabel } from './productionTracking'
 import type { ProjectProcurementTrackingItem } from './types'
 
-export const isManufacturing = (row: ProjectProcurementTrackingItem) => !!row.manufacturing || /非标件|NonStandard/.test(row.bomKind)
+// 计划外采购也可归到非标件。只有旧版本缺少来源标志时才按分类兼容。
+export const isManufacturing = (row: ProjectProcurementTrackingItem) =>
+  !!row.manufacturing || (row.isPurchase == null ? /非标件|NonStandard/.test(row.bomKind) : !row.isPurchase)
 export function manufacturingValue(row: ProjectProcurementTrackingItem, key: string): unknown {
   const m = row.manufacturing
+  const flow = packageFlowLabel(m?.flowStatus)
+  if (flow && (key === 'purchaseRequisitionStatus' || key === 'purchaseOrderStatus')) return flow
   switch (key) {
     case 'dataSource': return isManufacturing(row) ? '制造中心' : 'U9C'
     case 'revision': return m?.revision
@@ -36,7 +41,7 @@ export function manufacturingStats(items: ProjectProcurementTrackingItem[], toda
   const rows = items.filter(r => isManufacturing(r) && (r.quantity ?? 0) > 0)
   const complete = (r: ProjectProcurementTrackingItem) => (r.manufacturing?.qualifiedQuantity ?? 0) >= (r.quantity ?? 0)
   const open = rows.filter(r => !complete(r))
-  const pendingDates = (r: ProjectProcurementTrackingItem) => r.manufacturing?.batches.filter(b=>b.quantity>b.qualifiedQuantity&&b.promisedOn).map(b=>b.promisedOn!) ?? []
+  const pendingDates = (r: ProjectProcurementTrackingItem) => packageFlowLabel(r.manufacturing?.flowStatus) ? [] : r.manufacturing?.batches.filter(b=>b.quantity>b.qualifiedQuantity&&b.promisedOn).map(b=>b.promisedOn!) ?? []
   const late = (r: ProjectProcurementTrackingItem, target?: string | null) => !!target && [r.manufacturing?.forecastOn,...pendingDates(r)].some(date=>!!date&&date.slice(0,10)>target.slice(0,10))
   const critical = rows.filter(r => r.impactStage === 'Assembly' || r.impactStage === 'Commissioning')
   return {

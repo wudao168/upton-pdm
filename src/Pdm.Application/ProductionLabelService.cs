@@ -88,6 +88,7 @@ public sealed class ProductionLabelService(IPdmRepository repository, IProductio
         {
             var current = await tracking.FindAsync(releaseId, actor, role, ct);
             await RequireProjectAsync(current.State, actor, ct);
+            ProductionTrackingRules.RequireActive(current.State);
             var label = current.State.Movements.Select(item => item.Label).FirstOrDefault(item => item?.Id == labelId)
                 ?? throw new PdmNotFoundException("原包装标签不存在，请刷新记录。");
             await ProductionDocumentGuard.RequireAsync(repository, current.State, label.LineId, ct);
@@ -131,6 +132,8 @@ public sealed class ProductionLabelService(IPdmRepository repository, IProductio
                     { Status = "Unknown", Message = "工作站未回传结果，请检查实物标签后决定是否补打。" } : item).ToArray() } }, record.RowVersion, ct);
                 continue;
             }
+            // 已派发的任务仍可回传实际打印结果，暂停或终止后不再派新任务。
+            if (!ProductionTrackingRules.IsActive(record.State)) continue;
             foreach (var pending in record.State.PrintJobs.Where(item => item.PrinterId == printerId && item.Status == "Pending"))
             {
                 var label = record.State.Movements.Select(item => item.Label).FirstOrDefault(item => item?.Id == pending.LabelId);

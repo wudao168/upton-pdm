@@ -63,7 +63,10 @@ it('基本信息不提供项目编辑，缺少执行事业部时仍可分配', a
   expect(table.findAll('thead th').map(column => column.text())).not.toContain('操作')
   expect(table.text()).toContain(child.name)
   await wrapper.findAll('button').find(button => button.text() === '分配事业部')!.trigger('click')
-  await wrapper.findAll('button').find(button => button.text() === '确认分配')!.trigger('click')
+  const confirm = wrapper.findAll('button').find(button => button.text() === '确认分配')!
+  expect(confirm.attributes()).toHaveProperty('disabled')
+  await wrapper.get('[aria-label="可分配的事业部"]').get('button').trigger('click')
+  await confirm.trigger('click')
   expect(onUpdateExecutionUnit).toHaveBeenCalledWith(root.id, 'unit')
   await flushPromises()
 })

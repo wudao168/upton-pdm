@@ -11,8 +11,11 @@ namespace Upton.Pdm.Infrastructure;
 /// <summary>从本次冻结的发布工作簿生成采购清单，保持原有提前抵扣及净变更列。</summary>
 public static class BomPurchaseListPdf
 {
-    public const string Suffix = "-采购清单.pdf";
-    public static byte[] Write(byte[] workbook, Project project, ReleasePackage package, string title)
+    public const string Suffix = ReleaseDeliveryFiles.PurchaseListSuffix;
+    public static byte[] Write(byte[] workbook, Project project, ReleasePackage package, string title) =>
+        Write(workbook, project.Code, project.Name, package.Number, title);
+
+    public static byte[] Write(byte[] workbook, string projectCode, string projectName, string packageNumber, string title)
     {
         using var archive = new ZipArchive(new MemoryStream(workbook));
         XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -36,8 +39,8 @@ public static class BomPurchaseListPdf
         {
             GlobalFontSettings.FontResolver ??= new PdfReleaseFontResolver();
             using var pdf = new PdfDocument();
-            pdf.Info.Title = $"{project.Code} {title} 采购清单";
-            pdf.Info.Subject = package.Number;
+            pdf.Info.Title = $"{projectCode} {title} 采购清单";
+            pdf.Info.Subject = packageNumber;
             var font = new XFont("UPLM-YaHei", 8, XFontStyleEx.Regular);
             var bold = new XFont("UPLM-YaHei", 8, XFontStyleEx.Bold);
             var heading = new XFont("UPLM-YaHei", 14, XFontStyleEx.Bold);
@@ -72,7 +75,7 @@ public static class BomPurchaseListPdf
                 graphics=XGraphics.FromPdfPage(page); bottom=page.Height.Point-35;
                 widths=weights.Select(w=>(page.Width.Point-56)*w/weights.Sum()).ToArray();
                 graphics.DrawString($"{title} · 采购清单",heading,XBrushes.Black,new XRect(28,20,page.Width.Point-56,22),XStringFormats.TopLeft);
-                graphics.DrawString($"项目：{project.Code} · {project.Name}    发布包：{package.Number}",font,XBrushes.Black,new XRect(28,47,page.Width.Point-56,16),XStringFormats.TopLeft);
+                graphics.DrawString($"项目：{projectCode} · {projectName}    发布包：{packageNumber}",font,XBrushes.Black,new XRect(28,47,page.Width.Point-56,16),XStringFormats.TopLeft);
                 graphics.DrawString("本清单取自本次发布冻结BOM，数量和净变更以各列含义为准。",font,XBrushes.Gray,new XRect(28,65,page.Width.Point-56,14),XStringFormats.TopLeft);
                 graphics.DrawString($"第 {pdf.PageCount} 页",font,XBrushes.Gray,new XRect(28,page.Height.Point-24,page.Width.Point-56,12),XStringFormats.TopLeft);
                 y=86; var cells=table[0].Select((v,i)=>Wrap(v,widths[i])).ToArray();Draw(cells,0,cells.Max(c=>c.Length),true);

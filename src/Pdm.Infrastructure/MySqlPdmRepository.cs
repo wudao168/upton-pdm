@@ -2155,8 +2155,14 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                    MAX(CASE WHEN package.state='Published' AND package.release_scope IN ('StandardFormal','StandardSupplement','StandardLongLead',
                        'ElectricalFormal','ElectricalSupplement','ElectricalLongLead') THEN package.published_at END) latest_purchased_bom_published_at,
                    MAX(CASE WHEN package.state='Published' AND package.release_scope IN ('NonStandardWithDrawing','NonStandardSupplement','NonStandardLongLead','Nameplate')
-                       AND (supply.release_package_id IS NOT NULL OR package.published_at >= tracking_activation.activated_at)
-                       AND COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(supply.payload_json,'$.receivedAt')),'null'),'')=''
+                       AND CASE WHEN supply.release_package_id IS NOT NULL THEN
+                           COALESCE(JSON_UNQUOTE(JSON_EXTRACT(supply.payload_json,'$.receivedAt')),'') IN ('null','')
+                           AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(supply.payload_json,'$.flowStatus')),'Active')='Active'
+                       ELSE package.published_at >= tracking_activation.activated_at
+                           AND COALESCE((SELECT policy.enabled FROM production_tracking_policy policy
+                               WHERE policy.company_id=p.organization_id AND policy.effective_at <= package.published_at
+                               ORDER BY policy.effective_at DESC, policy.row_version DESC LIMIT 1),1)=1
+                       END
                        THEN 1 ELSE 0 END) has_unreceived_non_standard_release,
                    MAX(CASE WHEN package.state='PublishFailed' OR (package.state IN ('Published','Publishing')
                        AND (package.release_scope IN ('NonStandardLongLead','NonStandardWithDrawing','NonStandardSupplement')

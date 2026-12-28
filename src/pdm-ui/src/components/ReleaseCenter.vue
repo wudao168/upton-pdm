@@ -114,12 +114,13 @@ const releaseTypes: { value: Exclude<ReleaseScope, 'LegacyCombined'>; label: str
 const isLongLeadScope = (value: ReleaseScope) => value === 'StandardLongLead' || value === 'NonStandardLongLead' || value === 'ElectricalLongLead'
 const isSupplementScope = (value: ReleaseScope) => value === 'StandardSupplement' || value === 'ElectricalSupplement' || value === 'NonStandardSupplement'
 const isNonStandardScope = (value: ReleaseScope) => value === 'NonStandardWithDrawing' || value === 'NonStandardLongLead' || value === 'NonStandardSupplement'
-const formalScopeForSupplement = (value: ReleaseScope): ReleaseScope =>
-  value === 'StandardSupplement' ? 'StandardFormal'
-  : value === 'ElectricalSupplement' ? 'ElectricalFormal'
-  : 'NonStandardWithDrawing'
-const hasPublishedFormalFor = (value: ReleaseScope) => props.releasePackages
-  .some(previous => previous.scope === formalScopeForSupplement(value) && previous.state === '已发布')
+const formalScopeFor = (value: ReleaseScope): ReleaseScope => isNonStandardScope(value) ? 'NonStandardWithDrawing'
+  : value.startsWith('Electrical') ? 'ElectricalFormal' : 'StandardFormal'
+const publishedScopes = computed(() => new Set(props.releasePackages
+  .filter(previous => previous.state === '已发布').map(previous => previous.scope)))
+const hasPublishedBaseline = (value: ReleaseScope) => publishedScopes.value.has(formalScopeFor(value))
+  || publishedScopes.value.has(isNonStandardScope(value) ? 'NonStandardSupplement'
+    : value.startsWith('Electrical') ? 'ElectricalSupplement' : 'StandardSupplement')
 const scopeLabels = { ...Object.fromEntries(releaseTypes.map(item => [item.value, item.label])), Nameplate: '铭牌内容发布', PlannedOutsidePurchase: '计划外购买' } as Record<string, string>
 const outside = computed(() => props.releasePackage?.scope === 'PlannedOutsidePurchase')
 const releaseInitiator = computed(() => {
@@ -144,14 +145,7 @@ const workflowNames: Record<string, string> = {
 }
 const visibleReleaseTypes = computed(() => releaseTypes.filter(item =>
   (!props.allowedScopes.length || props.allowedScopes.includes(item.value))
-  // 增补/变更仅在对应BOM完成首次正式发布后可选（与后端规则一致）。
-  && !(isSupplementScope(item.value) && !hasPublishedFormalFor(item.value))
-  && !((item.value === 'StandardLongLead' || item.value === 'StandardFormal')
-    && props.releasePackages.some(previous => previous.scope === 'StandardFormal' && previous.state === '已发布'))
-  && !((item.value === 'NonStandardLongLead' || item.value === 'NonStandardWithDrawing')
-    && props.releasePackages.some(previous => previous.scope === 'NonStandardWithDrawing' && previous.state === '已发布'))
-  && !((item.value === 'ElectricalLongLead' || item.value === 'ElectricalFormal')
-    && props.releasePackages.some(previous => previous.scope === 'ElectricalFormal' && previous.state === '已发布'))))
+  && (isSupplementScope(item.value) || !hasPublishedBaseline(item.value))))
 const releaseNote = ref('')
 const selectedChangeReasons = ref<string[]>([])
 const otherChangeReason = ref('')
@@ -171,7 +165,7 @@ const changeReasonGroups = computed(() => defaultChangeReasonGroups
   .filter(group => group.category !== '其他' || legacyOutsideDraft.value).map(group => ({ ...group,
   reasons: props.changeReasonTypes == null ? group.reasons : props.changeReasonTypes.filter(key => key === group.category || key.startsWith(group.category + ' / ')).map(value => ({ value, label: props.changeReasonLabels?.[value] || group.reasons.find(item => item.value === value)?.label || value.split(' / ').slice(1).join(' / ') })),
 })))
-const scope = ref<Exclude<ReleaseScope, 'LegacyCombined'>>(props.preferredScope ?? visibleReleaseTypes.value[0]?.value ?? 'StandardLongLead')
+const scope = ref<Exclude<ReleaseScope, 'LegacyCombined'>>(visibleReleaseTypes.value.find(item => item.value === props.preferredScope)?.value ?? visibleReleaseTypes.value[0]?.value ?? 'StandardLongLead')
 const drawingPriority = ref<DrawingPriority>('Normal')
 const drawingRequiredOn = ref('')
 const bomItemDeliveryOverrides = ref<Record<string, DrawingDeliveryOverride>>({})
@@ -336,6 +330,8 @@ const releaseBomRevisionLabel = computed(() => {
 const canPrepare = computed(() => !props.releasePackage || ['草稿', '已退回'].includes(props.releasePackage.state)
   || props.releasePackage.state === '发布失败' && !props.releasePackage.canResumePreviewRetry)
 const isSupplement = computed(() => isSupplementScope(scope.value))
+// 老项目没有正式发布记录时，历史物料可能已线下下单。首次及后续增补都须在发布单中主动选择。
+const manualSupplement = computed(() => isSupplement.value && !publishedScopes.value.has(formalScopeFor(scope.value)))
 // 增补时为共图工艺、数量表头、勾选标记和交期保留可读宽度，窄屏在表内滚动。
 const deliveryDateWidth = 144
 const supplementWidths = computed(() => [66, 38, 98, 138, 134, 44, 66, 78, 44, 88, 98, ...(deliveryScope.value ? [70, deliveryDateWidth] : [])])
@@ -350,13 +346,12 @@ const isFormalSupplementReason = (releasePackage: ReleasePackageSummary) =>
   || (releasePackage.changeReason || '').split('；').some(reason => reason.trim() === '正式补充')
 const formalSupplementAvailability = computed(() => {
   const standardPolicy = scope.value !== 'ElectricalSupplement'
-  const formalScope: ReleaseScope = scope.value === 'StandardSupplement' ? 'StandardFormal'
-    : scope.value === 'NonStandardSupplement' ? 'NonStandardWithDrawing' : 'ElectricalFormal'
+  const formalScope = formalScopeFor(scope.value)
   const supplementScope: ReleaseScope = scope.value
   const formal = props.releasePackages
     .filter(item => item.scope === formalScope && item.state === '已发布' && item.publishedAt)
     .sort((left, right) => new Date(left.publishedAt!).getTime() - new Date(right.publishedAt!).getTime())[0]
-  if (!formal) return { allowed: false, status: '尚未完成首次正式发布', used: 0, active: 0, maximum: 0 as number | null, validUntil: '' }
+  if (!formal) return { allowed: false, status: '无正式发布记录，请选择实际变更原因并勾选本次物料。', used: 0, active: 0, maximum: 0 as number | null, validUntil: '' }
   const configured = standardPolicy ? props.formalSupplementPolicies.standard : props.formalSupplementPolicies.electrical
   const maximum = formal.formalSupplementPolicySnapshotted ? formal.formalSupplementMaximumCount ?? null : configured.maximumCount ?? null
   const validDays = formal.formalSupplementPolicySnapshotted ? formal.formalSupplementValidDays ?? null : configured.validDays ?? null
@@ -414,8 +409,9 @@ function upgradeFor(item: BomItem) {
   return drawingUpgrades.value.get(releaseInstanceIds(item)[0] ?? '')
 }
 const draftUpgrade = computed(() => selectedDrawingUpgrades(drawingUpgrades.value, props.releasePackage?.selectedBomItemIds ?? []))
-const availableReleaseItems = computed(() => (props.releaseItems.length ? props.releaseItems
+const currentReleaseItems = computed(() => props.releaseItems.length ? props.releaseItems
   : scope.value.startsWith('Standard') ? props.standardItems : [])
+const availableReleaseItems = computed(() => currentReleaseItems.value
   .filter(row => !row.manuallyExcluded && !row.releaseExcluded && !row.pendingRemoval && !row.releaseConfirmation
     && (!isMaterialCopy(row) || scope.value === 'NonStandardSupplement')
     && (isLongLeadScope(scope.value) || !isNonStandardScope(scope.value)
@@ -631,9 +627,9 @@ const pagedFormalReleaseRows = computed(() => {
   const start = (formalPage.value - 1) * releasePageSize
   return visibleFormalRows.value.slice(start, start + releasePageSize)
 })
-const retainedSupplementItems = computed(() => (props.releaseItems.length ? props.releaseItems : props.standardItems)
+const retainedSupplementItems = computed(() => currentReleaseItems.value
   .filter(item => !item.manuallyExcluded && !item.pendingRemoval && (item.releaseConfirmation || item.releaseExcluded)))
-const previousSupplementItems = computed(() => (props.releaseItems.length ? props.releaseItems : props.standardItems).some(item => item.summaryItemIds?.length)
+const previousSupplementItems = computed(() => currentReleaseItems.value.some(item => item.summaryItemIds?.length)
   ? props.previousSummaryItems ?? props.previousVersionItems : props.previousVersionItems)
 const comparedSupplementRows = computed(() => changedRows([...availableReleaseItems.value, ...retainedSupplementItems.value],
   previousSupplementItems.value, Number(wholeSetMultiplier.value), props.previousVersionMultiplier ?? 1))
@@ -736,7 +732,9 @@ const supplementProcess = computed(() => sharedDrawingLabel(availableReleaseItem
 const copyProcessProblem = computed(() => scope.value === 'NonStandardSupplement'
   ? duplicateCopyProcess(supplementRows.value.filter(row => row.change !== '删除' && !isDeferredSupplementRow(row)).map(row => row.item))
   : '')
-const supplementMultiplierChanged = computed(() => isSupplement.value && Number(wholeSetMultiplier.value) !== (props.previousVersionMultiplier ?? 1))
+const supplementMultiplierChanged = computed(() => isSupplement.value
+  && (hasPublishedBaseline(scope.value) || previousSupplementItems.value.length > 0)
+  && Number(wholeSetMultiplier.value) !== (props.previousVersionMultiplier ?? 1))
 const blockedMultiplierRows = computed(() => supplementMultiplierChanged.value ? comparedSupplementRows.value
   .filter(row => row.change !== '删除' && row.previousItem && (row.item.releaseConfirmation || row.item.releaseExcluded)) : [])
 const hasUnconfirmedMultiplierChanges = computed(() => supplementMultiplierChanged.value
@@ -757,7 +755,7 @@ const checkReleaseItems = computed(() => isLongLeadRelease.value || isFormalRele
 const selectedScopedBomItemIds = computed<string[] | undefined>(() => isLongLeadRelease.value
   ? selectedBomItemIds.value
   : isFormalRelease.value ? selectedFormalBomItemIds.value : selectedSupplementBomItemIds.value)
-const initialBomItemIds = computed(() => props.releasePackage || !props.initialBomItemIds
+const initialBomItemIds = computed(() => props.releasePackage || !props.initialBomItemIds || manualSupplement.value
   ? undefined : new Set(props.initialBomItemIds))
 const formalDraftIds = computed(() => props.releasePackage && editingDraft.value ? new Set(props.releasePackage.selectedBomItemIds) : undefined)
 const selectedFormalRows = computed(() => eligibleFormalRows.value.filter(row => {
@@ -817,7 +815,7 @@ const releaseDetailEmptyText = computed(() => {
   if (checkReleaseItems.value && releaseIssuesError.value) return releaseIssuesError.value
   if (isLongLeadRelease.value) return `当前没有剩余可发布数量的${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}。`
   if (isFormalRelease.value) return '当前没有可发布的物料。'
-  return '与上一正式发布版相比，当前没有增补或变更内容。'
+  return '当前没有增补或变更内容。'
 })
 const hasInvalidLongLeadQuantity = computed(() => selectedLongLeadRows.value.some(row => {
   const requested = Number(longLeadRequestedQuantities.value[row.key])
@@ -1031,7 +1029,8 @@ const selectedItemComments = computed(() => itemCommentTarget.value
   ? releaseItemComments.value.filter(item => normalizeCommentMaterialKey(item.materialKey) === itemCommentTarget.value!.materialKey)
   : [])
 
-watch([visibleReleaseTypes, () => props.preferredScope], ([items, preferred]) => {
+watch([visibleReleaseTypes, () => props.preferredScope], ([items, preferred], previous) => {
+  if (editingDraft.value || previous?.[1] === preferred && items.some(item => item.value === scope.value)) return
   const preferredItem = items.find(item => item.value === preferred)
   if (preferredItem) scope.value = preferredItem.value
   else if (items.length && !items.some(item => item.value === scope.value)) scope.value = items[0].value
@@ -1089,12 +1088,12 @@ watch([scope, releaseIssueDraftId, initialBomItemIds], () => {
   showUnavailableRows.value = false
   formalPage.value = 1
 }, { flush: 'sync' })
-watch([scope, () => readySupplementKeys.value.join('\n')], ([mode],previous) => {
+watch([scope, () => readySupplementKeys.value.join('\n'), manualSupplement], ([mode, , manual], previous) => {
   if (initialBomItemIds.value) return
   const prior = previous?.[0]===mode ? new Set(previous[1]?.split('\n')) : new Set<string>()
-  const chosen = new Set(selectedSupplementKeys.value)
+  const chosen = new Set(previous?.[0] === mode && previous[2] === manual ? selectedSupplementKeys.value : [])
   selectedSupplementKeys.value = isSupplement.value ? [
-    ...readySupplementKeys.value.filter(key=>!prior.has(key)||chosen.has(key)),
+    ...readySupplementKeys.value.filter(key => chosen.has(key) || !manual && !prior.has(key)),
     ...(previous?.[0]===mode ? supplementRows.value.filter(row=>row.change==='删除' && chosen.has(supplementRowKey(row))).map(supplementRowKey) : [])
   ] : []
 }, { immediate: true, flush: 'sync' })
@@ -1109,7 +1108,7 @@ watch([scope, initialBomItemIds, awaitingInitialInstances], ([nextScope, ids, wa
     if (previous?.[1] && !props.releasePackage) {
       selectedLongLeadKeys.value = []
       longLeadRequestedQuantities.value = {}
-      selectedSupplementKeys.value = isSupplement.value ? [...readySupplementKeys.value] : []
+      selectedSupplementKeys.value = isSupplement.value && !manualSupplement.value ? [...readySupplementKeys.value] : []
     }
     return
   }
@@ -1588,7 +1587,7 @@ async function saveItemComment() {
               </template>
               <template v-else>
                 <tr v-for="(row, index) in pagedSupplementRows" :key="`${row.change}-${row.item.id}-${index}`" :class="{ 'is-release-unselected': supplementRowSelectable(row) && !selectedSupplementKeys.includes(supplementRowKey(row)) }">
-                  <td class="is-release-centered"><input v-if="supplementRowSelectable(row)" :disabled="pending || !supplementRowReady(row)" :checked="selectedSupplementKeys.includes(supplementRowKey(row))" type="checkbox" :aria-label="`本次纳入 ${deliveryItemLabel(row.item)}`" :title="row.change === '删除' ? '明确确认本次删除；未勾选时保留上一正式值' : '取消勾选后顺延到下一次增补/变更'" @change="toggleSupplementSelection(row, ($event.target as HTMLInputElement).checked)"><input v-else type="checkbox" checked disabled :title="row.change === '修改' ? '已发布物料的修改随本次变更单一起发布，不能单独顺延' : '删除项必须明确确认后才生效'"><span :class="`release-change-tag is-${row.change}`">{{ row.change }}</span></td><td class="is-release-centered">{{ (supplementPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || (isMaterialCopy(row.item) ? '待分配料号' : '—') }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small><small v-if="supplementProcess(row.item)" class="pdm-release-process" :title="supplementProcess(row.item)">{{ supplementProcess(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ row.item.quantity }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': row.change !== '删除' && Number(wholeSetMultiplier) !== 1 }">{{ row.change === '删除' || isDeferredSupplementRow(row) ? '—' : releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered"><span v-if="supplementRowReady(row) && !selectedSupplementKeys.includes(supplementRowKey(row))" class="release-status-tag">本次不发布</span><span v-else class="release-status-tag" :class="{ 'is-blocked': scope === 'NonStandardSupplement' && row.change !== '删除' && !itemDrawingReviewReady(row.item) }">{{ scope === 'NonStandardSupplement' && row.change !== '删除' ? drawingReviewStatusForItem(row.item) : '待纳入变更' }}</span></td>
+                  <td class="is-release-centered"><input v-if="supplementRowSelectable(row)" :disabled="pending || !supplementRowReady(row)" :checked="selectedSupplementKeys.includes(supplementRowKey(row))" type="checkbox" :aria-label="`本次纳入 ${deliveryItemLabel(row.item)}`" :title="row.change === '删除' ? '明确确认本次删除；未勾选时沿用上次发布值' : '取消勾选后顺延到下一次增补/变更'" @change="toggleSupplementSelection(row, ($event.target as HTMLInputElement).checked)"><input v-else type="checkbox" checked disabled :title="row.change === '修改' ? '已发布物料的修改随本次变更单一起发布，不能单独顺延' : '删除项必须明确确认后才生效'"><span :class="`release-change-tag is-${row.change}`">{{ row.change }}</span></td><td class="is-release-centered">{{ (supplementPage - 1) * releasePageSize + index + 1 }}</td><td v-stocked-material.highlight="row.item.drawingNumber">{{ row.item.drawingNumber || (isMaterialCopy(row.item) ? '待分配料号' : '—') }}</td><td v-stocked-material="row.item.drawingNumber">{{ row.item.name || '—' }}<small class="pdm-release-unit">{{ releaseUnitLabel(row.item) }}</small><small v-if="supplementProcess(row.item)" class="pdm-release-process" :title="supplementProcess(row.item)">{{ supplementProcess(row.item) }}</small></td><td>{{ row.item.specification || '—' }}</td><td class="is-release-centered">{{ row.item.brand || '—' }}</td><td class="is-release-centered">{{ row.item.quantity }}</td><td class="is-release-centered" :class="{ 'is-release-multiplied': row.change !== '删除' && Number(wholeSetMultiplier) !== 1 }">{{ row.change === '删除' || isDeferredSupplementRow(row) ? '—' : releaseQuantity(Number(row.item.quantity) * Number(wholeSetMultiplier)) }}</td><td :title="row.item.remark || undefined">{{ row.item.remark || '—' }}</td><td class="is-release-centered"><span v-if="supplementRowReady(row) && !selectedSupplementKeys.includes(supplementRowKey(row))" class="release-status-tag">本次不发布</span><span v-else class="release-status-tag" :class="{ 'is-blocked': scope === 'NonStandardSupplement' && row.change !== '删除' && !itemDrawingReviewReady(row.item) }">{{ scope === 'NonStandardSupplement' && row.change !== '删除' ? drawingReviewStatusForItem(row.item) : '待纳入变更' }}</span></td>
                   <td class="release-change-details" :title="row.details?.join('；')"><div>{{ supplementBefore(row) }} → {{ supplementAfter(row) }}（{{ supplementDelta(row)>0?'+':'' }}{{ supplementDelta(row) }}）</div><div v-if="productionImpactText(row)">{{ productionImpactText(row) }}</div><div v-for="detail in row.details" :key="detail">{{ detail }}</div></td>
                   <td><select :value="itemDeliveryOverride(row.item.id!).priority" :aria-label="`${deliveryItemLabel(row.item)}紧急程度`" @change="setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></td>
                   <td><ElDatePicker type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :clearable="false" :model-value="itemDeliveryOverride(row.item.id!).requiredOn" :aria-label="`${deliveryItemLabel(row.item)}需求时间`" @change="setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)" /></td>
@@ -1624,7 +1623,7 @@ async function saveItemComment() {
           <details v-if="frozenUnitTotals.length" class="release-totals">
             <summary>数量核对</summary>
             <p class="pdm-inline-info" aria-label="发布数量核对" :tabindex="frozenUnitTotals.length > 1 ? 0 : undefined"><span v-for="total in frozenUnitTotals" :key="total.code">单位 {{ total.name }}：完整目标 {{ total.target }}；新增需求 {{ total.added }}；减少需求 {{ total.reduced }}。 </span></p>
-            <div class="pdm-release-diff-summary"><span class="is-added">新增 {{ frozenDiff.added }}</span><span class="is-modified">修改 {{ frozenDiff.modified }}</span><span class="is-removed">减少 {{ frozenDiff.removed }}</span><small>对比上一正式发布版</small></div>
+            <div class="pdm-release-diff-summary"><span class="is-added">新增 {{ frozenDiff.added }}</span><span class="is-modified">修改 {{ frozenDiff.modified }}</span><span class="is-removed">减少 {{ frozenDiff.removed }}</span><small v-if="previousVersionItems.length">对比上次发布基准</small></div>
           </details>
         </div>
         <p v-if="frozenExportError" class="pdm-inline-error" role="alert">{{ frozenExportError }}</p>

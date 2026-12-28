@@ -15,10 +15,7 @@
   }
   function inspect(kind, action, quantity) {
     if (!canInspect(kind) || inspection) return;
-    if (localStorage.getItem(pendingKey())) {
-      modal('上次提交待核对', '<p class="body">检验前请先核对上次操作，避免重复计数。</p>', button('返回', 'close') + button('核对并重试', 'retry', 'primary'));
-      return;
-    }
+    if (showPending()) return;
     var r = state.record, task;
     if (action) {
       var lot = r.lots.find(function (x) { return x.id === action.lotId; });
@@ -45,10 +42,29 @@
   };
   var state = { page: 'login', session: null, profile: null, record: null, selected: null,
     action: null, quantity: 0, printer: localStorage.getItem('production.printer') || '', printers: [],
-    busy: false, attempt: null, drawings: [], chosen: {}, filter: '', completed: false, result: '', panel: null };
+    busy: false, drawings: [], chosen: {}, filter: '', completed: false, result: '', panel: null };
   var server = bridge ? bridge.server() : location.origin;
-  function pendingKey() { return 'production.pending.' + (state.session ? state.session.username || 'current' : ''); }
-  function resetBusinessState() { if (inspection) inspection.destroy(); inspection = null; state.record = state.selected = state.action = state.attempt = null; state.quantity = 0; state.drawings = []; state.chosen = {}; state.completed = false; state.result = ''; close(); }
+  function pendingKey() {
+    var legacy = 'production.pending.' + state.session.username;
+    // Keep an earlier installation's unacknowledged operation visible until it is reconciled.
+    return localStorage.getItem(legacy) ? legacy : legacy + '|' + server + '|' + (state.session.activeCompanyId || '');
+  }
+  function showPending() {
+    var pending = JSON.parse(localStorage.getItem(pendingKey()) || 'null');
+    if (!pending) return false;
+    var description = [pending.packageNumber, '批次 ' + pending.input.lotId.slice(0, 8), pending.label, pending.input.quantity].filter(Boolean).join(' · ');
+    modal('上次提交待核对', '<p class="body">' + esc(description) + '</p><p class="body">尚未确认办理结果。重试将按原操作编号办理该笔业务，已成功的不会重复计数。</p>',
+      button('稍后处理', 'close') + button('核对并重试', 'retry', 'primary'));
+    return true;
+  }
+  function resetSelection() {
+    clearNotice();
+    state.record = state.selected = state.action = state.pendingAction = state.controlInput = null;
+    state.matches = state.controlChoices = [];
+    state.quantity = 0; state.completed = false; state.result = '';
+    close();
+  }
+  function resetBusinessState() { if (inspection) inspection.destroy(); inspection = null; resetSelection(); state.drawings = []; state.chosen = {}; }
   var clientId = localStorage.getItem('production.client');
   if (!clientId) { clientId = uuid(); localStorage.setItem('production.client', clientId); }
   function uuid() { var a = new Uint8Array(16); window.crypto.getRandomValues(a); a[6] = a[6] & 15 | 64; a[8] = a[8] & 63 | 128;
@@ -56,7 +72,8 @@
     return s.slice(0, 8) + '-' + s.slice(8, 12) + '-' + s.slice(12, 16) + '-' + s.slice(16, 20) + '-' + s.slice(20); }
   function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function button(text, action, cls, disabled) { return '<button type="button" data-act="' + action + '" class="' + (cls || '') + '"' + (disabled ? ' disabled' : '') + '>' + esc(text) + '</button>'; }
-  function notice(text) { $('notice').textContent = text; $('notice').hidden = false; clearTimeout(notice.timer); notice.timer = setTimeout(function () { $('notice').hidden = true; }, 5500); }
+  function clearNotice() { clearTimeout(notice.timer); $('notice').hidden = true; $('notice').textContent = ''; }
+  function notice(text) { clearNotice(); $('notice').textContent = text; $('notice').hidden = false; notice.timer = setTimeout(clearNotice, 5500); }
   async function api(path, method, body) {
     var raw, status;
     if (bridge) {
@@ -64,8 +81,10 @@
       var result = await new Promise(function (resolve) { callbacks[id] = resolve; bridge.request(id, path, method || 'GET', body == null ? '' : JSON.stringify(body)); });
       raw = result.body; status = result.status;
     } else {
-      try { var response = await fetch(path, { method: method || 'GET', headers: { 'Content-Type': 'application/json',
-        Authorization: state.session ? 'Bearer ' + state.session.accessToken : '' }, body: body == null ? undefined : JSON.stringify(body) });
+      var headers = { Accept: 'application/json' };
+      if (body != null) headers['Content-Type'] = 'application/json';
+      if (state.session) headers.Authorization = 'Bearer ' + state.session.accessToken;
+      try { var response = await fetch(path, { method: method || 'GET', headers: headers, body: body == null ? undefined : JSON.stringify(body) });
         raw = await response.text(); status = response.status;
       } catch (_) { throw new Error('无法连接服务器，请检查局域网连接后重试。'); }
     }
@@ -74,7 +93,7 @@
       if (status === 401) { state.session = state.profile = null; resetBusinessState(); state.page = 'login'; render(); }
       var message = data && (data.message || data.detail || data.title);
       var failure = new Error(typeof message === 'string' && /[\u3400-\u9fff]/.test(message) ? message : status === 403 ? '当前账号没有操作权限，请联系管理员。' : '操作未完成，请检查连接并重试；重复提交不会重复计数。');
-      failure.status = status; throw failure;
+      failure.status = status; failure.code = data && data.code; throw failure;
     }
     return data;
   }
@@ -87,13 +106,18 @@
     $('nav').innerHTML = state.session ? button(text, canChoose ? 'choose-action' : 'submit', 'primary',
       state.completed || reservedPackaging(a) || !canChoose && (!a || state.quantity <= 0 || isPack(a) && !state.record.canPrint)) : '';
   }
-  function summary() { var r = state.record, l = r.line, lot = r.lots.find(function (x) { return state.action && x.id === state.action.lotId; });
+  function summary() { var r = state.record, l = r.line, lot = r.lots.find(function (x) { return x.id === (state.selected.lotId || (state.action && state.action.lotId)); });
     return '<div class="card summary"><div class="drawing">' + esc(l.drawingNumber) + '</div><div class="name">' + esc(l.name) + '</div><div class="meta"><span>项目 ' + esc(r.projectCode) + '</span><span>版本 ' + esc(l.displayRevision || l.revision) + '</span></div><div class="batch">发布批次 ' + esc(r.packageNumber) + '</div><div class="meta"><span>批次数量 ' + esc(lot ? lot.quantity : l.requiredQuantity) + ' ' + esc(unitName(l.unit)) + '</span><span>可办理 ' + (state.action ? state.action.remainingQuantity : 0) + '</span></div></div>'; }
   function isControl(a) { return ['Pause', 'Resume', 'Cancelled', 'TaskCancelled', 'StageScrap'].indexOf(a.kind) >= 0; }
   function isException(a) { return isControl(a) || a.kind === 'Rework' || a.kind === 'Scrap'; }
   function isPack(a) { return a && a.createsPackageLabel === true; }
   function reservedPackaging(a) { return a && !isException(a) && !DEVICE_PACKAGING_ENABLED && (a.post === 'Packing' || a.kind === 'PackingStarted' || a.kind === 'Packed' || isPack(a)); }
-  function availableActions() { return state.record ? state.record.actions.filter(function (a) { return !isException(a) && (!state.selected.lotId || state.selected.lotId === a.lotId); }) : []; }
+  function packageRestriction(record) {
+    if (!record || !record.flowStatus || record.flowStatus === 'Active') return '';
+    var status = { Paused: '已整包暂停', Offline: '已转线下执行', Cancelled: '已取消剩余生产需求' }[record.flowStatus];
+    return '该发布包' + (status || '状态待核实') + '，仅可查看。';
+  }
+  function availableActions() { return state.record ? state.record.actions.filter(function (a) { return !isException(a); }) : []; }
   function actionText(a) { var lot = state.record.lots.find(function (l) { return l.id === a.lotId; }); return a.label + ' · ' + (a.workstationName || '默认工位') + (state.record.lots.length > 1 ? ' · ' + (lot ? lot.id.slice(0, 6) : '') : ''); }
   function render() {
     nav(); $('operator').hidden = !state.session; $('operator').textContent = '更多';
@@ -106,7 +130,9 @@
         html += summary();
         html += '<div class="card step"><span class="small">本次工序</span><strong>' + esc(a ? a.label : availableActions().length > 1 ? '需核对工序或加工任务' : '暂无可执行工序') + '</strong><span class="small">' + esc(a ? a.workstationName || '默认工位' : '请核对岗位、前序交接及暂停状态') + '</span></div>';
         html += reservedPackaging(a) ? '<div class="card reserved"><h3>包装扫码入口已预留</h3><p>请在电脑端登记实际包装数量并打印标签。</p><p>本次扫码仅核对批次，不提交包装数量。</p></div>' : '<div><div class="caption">' + (isPack(a) ? '本箱／袋数量' : '本次数量') + '<span>需要时可修改</span></div><div class="quantity">' + button('−', 'minus', '', !a || state.completed) + button(state.quantity, 'quantity', 'value', !a || state.completed) + button('+', 'plus', '', !a || state.completed) + '</div></div>';
-        var hint = state.result || (reservedPackaging(a) ? '无需在 PDA 配置打印机，可继续扫描其他图纸。' : isPack(a) ? state.printer ? '确认后打印一张标签 · ' + printerName() : '请在“更多 → 工作站设置”选择打印机' : a ? '核对后点确认，完成本次工序交接。' : availableActions().length > 1 ? '存在多个可执行任务，请先核对选择。' : r.hint || '当前工序尚不可执行。');
+        var restriction = packageRestriction(r);
+        var hint = restriction || state.result || (reservedPackaging(a) ? '无需在 PDA 配置打印机，可继续扫描其他图纸。' : isPack(a) ? state.printer ? '确认后打印一张标签 · ' + printerName() : '请在“更多 → 工作站设置”选择打印机' : a ? '核对后点确认，完成本次工序交接。' : availableActions().length > 1 ? '存在多个可执行任务，请先核对选择。' : r.hint || '当前工序尚不可执行。');
+        if (restriction && state.completed && state.result) hint = state.result + restriction;
         html += '<div class="feedback' + (state.completed ? ' success' : '') + '" role="status">' + esc(hint) + '</div>';
       } else {
         if (canInspect('incoming') || canInspect('assembly')) html += '<div class="row">' +
@@ -153,11 +179,26 @@
   function restoreBusy() { Array.prototype.forEach.call(document.querySelectorAll('[data-busy-disabled]'), function (b) { b.disabled = false; b.removeAttribute('data-busy-disabled'); }); }
   function modal(title, body, buttons) { $('overlay').hidden = false; $('overlay').innerHTML = '<section class="dialog" role="dialog" aria-modal="true" aria-label="' + esc(title) + '"><h2>' + esc(title) + '</h2>' + body + '<div class="row">' + (buttons || button('返回', 'close')) + '</div></section>'; }
   function close() { state.panel = null; $('overlay').hidden = true; $('overlay').innerHTML = ''; }
-  async function refresh() { if (!state.selected) return; var prior = state.action; state.record = await api('/api/production-mobile/releases/' + state.selected.releasePackageId + '?lineId=' + state.selected.lineId); var actions = availableActions(); state.action = actions.find(function (a) { return prior && a.kind === prior.kind && a.lotId === prior.lotId && a.workstationId === prior.workstationId; }) || (actions.length === 1 ? actions[0] : null); state.quantity = state.action ? state.action.remainingQuantity : 0; }
-  async function scan(code) { if (!code.trim()) throw new Error('请先扫描二维码。'); state.record = state.selected = state.action = null; state.completed = false; state.quantity = 0; state.result = ''; render(); var matches = await api('/api/production-mobile/scan?code=' + encodeURIComponent(code.trim())); if (!matches.length) throw new Error('未找到可访问的有效批次，请核对图纸和项目权限。');
+  async function refresh() {
+    if (!state.selected) return;
+    clearNotice();
+    var prior = state.action;
+    state.record = await api('/api/production-mobile/releases/' + state.selected.releasePackageId + '?lineId=' + state.selected.lineId);
+    // The API returns all lots for this line. Apply a bound QR code to every choice, including exceptions.
+    if (state.selected.lotId) {
+      state.record.actions = state.record.actions.filter(function (a) { return a.lotId === state.selected.lotId; });
+    }
+    if (packageRestriction(state.record)) {
+      state.record.actions = [];
+      state.record.canPrint = state.record.canReprint = false;
+      state.pendingAction = state.controlInput = null;
+      state.controlChoices = [];
+    }
+    var actions = availableActions(); state.action = actions.find(function (a) { return prior && a.kind === prior.kind && a.lotId === prior.lotId && a.workstationId === prior.workstationId; }) || (actions.length === 1 ? actions[0] : null); state.quantity = state.action ? state.action.remainingQuantity : 0; }
+  async function scan(code) { if (!code.trim()) throw new Error('请先扫描二维码。'); resetSelection(); render(); var matches = await api('/api/production-mobile/scan?code=' + encodeURIComponent(code.trim())); if (!matches.length) throw new Error('未找到可访问的有效批次，请核对图纸和项目权限。');
     if (matches.length > 1) { state.matches = matches; modal('请选择发布批次', '<select id="scan-match" aria-label="发布批次">' + matches.map(function (m, i) { return '<option value="' + i + '">' + esc(m.packageNumber + ' · ' + m.drawingNumber + ' · ' + m.status) + '</option>'; }).join('') + '</select><p class="muted">此二维码对应多条记录，请按纸质图纸的发布批次核对。</p>', button('返回', 'close') + button('选择', 'choose-scan', 'primary')); return; }
     await select(matches[0]); }
-  async function select(item) { state.selected = item; state.action = null; state.attempt = null; await refresh(); if (DEVICE_PACKAGING_ENABLED && isPack(state.action)) await loadPrinters(); state.page = 'scan'; close(); }
+  async function select(item) { state.selected = item; state.action = null; await refresh(); if (DEVICE_PACKAGING_ENABLED && isPack(state.action)) await loadPrinters(); state.page = 'scan'; close(); }
   function labelPreview() { var r = state.record; return '<div class="label-preview"><div class="company">昆山市阿普顿自动化系统有限公司</div>' + [['项目号', r.projectCode], ['名称', r.line.name], ['图号', r.line.drawingNumber], ['数量', state.quantity + ' ' + unitName(r.line.unit)], ['日期', date(new Date()).split(' ')[0]], ['版本', r.line.displayRevision || r.line.revision], ['批次', r.packageNumber]].map(function (x) { return '<div class="label-row"><span>' + x[0] + '</span><b>' + esc(x[1]) + '</b></div>'; }).join('') + '<p class="codehint">正式二维码按此次箱袋记录生成，关联该发布批次与实际数量。</p></div>'; }
   function quantityDialog(max, initial, callback) { state.number = String(initial); state.numberMax = max; state.numberCallback = callback; state.numberFresh = true;
     modal('本次数量 · 最多 ' + max, '<div class="big-number" id="number-value">' + esc(initial) + '</div><div class="keypad">' + ['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '退格'].map(function (k) { return button(k, 'key:' + k); }).join('') + '</div>', button('取消', 'close') + button('确定', 'number-ok', 'primary')); }
@@ -167,34 +208,56 @@
   async function loadPrinters() { var p = await api('/api/production-mobile/printers'); state.printerCatalog = p; state.printers = p.printers.filter(function (x) { return x.isActive; }); if (!state.printers.some(function (x) { return x.id === state.printer; })) state.printer = state.printers.length === 1 ? state.printers[0].id : ''; }
   function printerDialog() { modal('包装打印机', '<select id="printer-choice" aria-label="打印机"><option value="">请选择打印机</option>' + state.printers.map(function (p) { return '<option value="' + p.id + '"' + (p.id === state.printer ? ' selected' : '') + '>' + esc(p.name) + '</option>'; }).join('') + '</select><p class="muted">电脑工作站运行打印助手。PDA 与服务器在局域网内连接，打印机通过电脑驱动打印。</p>' + (state.profile.canManagePrinters ? button('新增打印工作站', 'printer-new') : '') + '<p class="muted">打印尺寸使用制造中心扫码配置。</p>', button('返回', 'close') + button('保存选择', 'printer-save', 'primary')); }
   async function submit(action, qty, note, recipient) {
+    if (packageRestriction(state.record)) throw new Error(packageRestriction(state.record));
+    if (!state.record || state.record.actions.indexOf(action) < 0) throw new Error('批次或工序已变更，请重新扫码。');
     if (reservedPackaging(action)) throw new Error('包装扫码在本机为预留入口，请在电脑端完成包装和打印。');
+    if (showPending()) return;
     validateQuantity(qty, action.remainingQuantity);
     var input = { lotId: action.lotId, kind: action.kind, quantity: qty, workstationId: action.workstationId,
       sourceKind: action.sourceKind, note: note || null, recipient: recipient || null,
-      labelPrinterId: isPack(action) ? state.printer : null };
+      labelPrinterId: isPack(action) ? state.printer : null, requestId: uuid() };
     if (isPack(action) && !state.printer) throw new Error('请先在“更多 → 工作站设置”中选择包装打印机。');
-    var identity = JSON.stringify(input);
-    var previous = localStorage.getItem(pendingKey());
-    if (previous) {
-      previous = JSON.parse(previous);
-      var priorInput = Object.assign({}, previous.input); delete priorInput.requestId;
-      if (previous.releaseId !== state.selected.releasePackageId || JSON.stringify(priorInput) !== identity) {
-        modal('请先核对上次提交', '<p class="body">上次提交未收到结果，请先按原操作编号核对。确认后才能登记新数量，不会重复计数。</p>', button('返回', 'close') + button('核对并重试', 'retry', 'primary'));
-        return;
-      }
-      state.attempt = { identity: identity, requestId: previous.input.requestId };
-    }
-    if (!state.attempt || state.attempt.identity !== identity) state.attempt = { identity: identity, requestId: uuid() };
-    input.requestId = state.attempt.requestId;
-    // Keep the exact request until the server confirms it, including across process restarts.
-    var pending = { releaseId: state.selected.releasePackageId, lineId: state.selected.lineId, input: input };
+    var pending = { releaseId: state.selected.releasePackageId, lineId: state.selected.lineId, input: input,
+      packageNumber: state.record.packageNumber, label: action.label };
     localStorage.setItem(pendingKey(), JSON.stringify(pending));
-    await api('/api/production-mobile/releases/' + pending.releaseId + '/movements', 'POST', input);
-    localStorage.removeItem(pendingKey()); state.attempt = null; close(); state.completed = true; state.page = 'scan';
-    state.result = '已确认' + action.label + ' ' + qty + ' ' + unitName(state.record.line.unit) + (isPack(action) ? '，标签已进入打印队列。' : '。') + '请继续扫码。';
+    await sendMovement(pending, false);
+  }
+  async function sendMovement(pending, retry) {
+    var key = pendingKey(), input = pending.input;
+    var sameSelection = !retry || state.selected && state.selected.releasePackageId === pending.releaseId &&
+      state.selected.lineId === pending.lineId && (state.selected.lotId || (state.action && state.action.lotId)) === input.lotId;
+    function clearPending() {
+      var stored = JSON.parse(localStorage.getItem(key) || 'null');
+      if (stored && stored.input.requestId === input.requestId) localStorage.removeItem(key);
+    }
+    try {
+      var receipt = await api('/api/production-mobile/releases/' + pending.releaseId + '/movements', 'POST', input);
+      if (!receipt || receipt.requestId !== input.requestId || receipt.lotId !== input.lotId) throw new Error('未收到匹配的操作回执，请核对上次提交。');
+    } catch (error) {
+      // A legacy rejection on a retry cannot disprove an earlier commit with a lost response.
+      var refused = error.code === 'production_tracking_inactive' || !retry && [400, 401, 403, 404, 409, 422].indexOf(error.status) >= 0;
+      if (refused) {
+        clearPending();
+        close();
+        if (sameSelection && state.session) {
+          try { await refresh(); } catch (_) { resetSelection(); }
+        }
+      } else if (state.session) showPending();
+      throw error;
+    }
+    clearPending();
+    close();
+    if (!sameSelection) {
+      notice('上次操作已核对成功。' + (state.record ? '当前扫码任务尚未提交。' : '请继续扫码。'));
+      return;
+    }
+    state.completed = true; state.page = 'scan';
+    state.result = retry ? '已确认上次操作结果，未重复计数。请继续扫码。' :
+      '已确认' + pending.label + ' ' + input.quantity + ' ' + unitName(state.record.line.unit) + (input.labelPrinterId ? '，标签已进入打印队列。' : '。') + '请继续扫码。';
     try { await refresh(); } catch (_) { /* Confirmed submission remains locked until a fresh scan, even if refresh fails. */ }
   }
   async function act(key) {
+    if (packageRestriction(state.record) && /^(submit|control|reprint)/.test(key)) throw new Error(packageRestriction(state.record));
     if (key === 'incoming' || key === 'assembly') { inspect(key); return; }
     if (key.indexOf('page:') === 0) { showPanel(key.slice(5)); return; }
     if (key === 'more') { more(); return; }
@@ -213,9 +276,13 @@
         throw error;
       }
       state.page = 'scan';
-      var pending = localStorage.getItem(pendingKey()); if (pending) modal('上次提交待核对', '<p class="body">上次提交未收到结果。可使用相同操作编号重试，服务器不会重复计数。</p>', button('稍后处理', 'close') + button('核对并重试', 'retry', 'primary')); return;
+      showPending(); return;
     }
-    if (key === 'retry') { var pending = JSON.parse(localStorage.getItem(pendingKey()) || 'null'); if (!pending) return; await api('/api/production-mobile/releases/' + pending.releaseId + '/movements', 'POST', pending.input); localStorage.removeItem(pendingKey()); state.attempt = null; close(); state.completed = true; state.result = '已确认上次操作结果，未重复计数。请继续扫码。'; if (state.selected && state.selected.releasePackageId === pending.releaseId) { try { await refresh(); } catch (_) {} } return; }
+    if (key === 'retry') {
+      var pending = JSON.parse(localStorage.getItem(pendingKey()) || 'null');
+      if (!pending) { close(); return; }
+      await sendMovement(pending, true); return;
+    }
     if (key === 'logout') { try { await api('/api/auth/logout', 'POST'); } catch (_) {} if (bridge) bridge.logout(); resetBusinessState(); state.session = state.profile = null; state.page = 'login'; return; }
     if (key === 'scan') { await scan($('scan-code').value); return; }
     if (key === 'camera') { if (bridge) bridge.scan(); return; }
@@ -237,22 +304,42 @@
     }
     if (key === 'submit-extra') { var text = $('operation-text').value.trim(); if (!text) throw new Error('请填写领料人或原因。'); await submit(state.pendingAction, state.quantity, state.pendingAction.kind === 'Issue' ? null : text, state.pendingAction.kind === 'Issue' ? text : null); return; }
     if (key.indexOf('control:') === 0) { var controls = state.record.actions.filter(function (a) { return a.kind === key.slice(8); }); state.controlChoices = controls;
+      if (!controls.length) throw new Error('所选批次暂无该操作，请重新扫码。');
       if (opensInspection(controls[0])) {
-        var eligible = controls.filter(function (a) { return !state.selected.lotId || state.selected.lotId === a.lotId; });
-        if (eligible.length !== 1) {
-          state.controlChoices = eligible;
-          if (!eligible.length) throw new Error('所选批次暂无可办理的检验任务。');
-          modal('选择检验任务', '<select id="inspect-choice" aria-label="检验任务"><option value="">请选择批次和工位</option>' + eligible.map(function (a, i) { return '<option value="' + i + '">' + esc(actionText(a)) + '</option>'; }).join('') + '</select>', button('返回', 'close') + button('填写检验', 'inspect-choice', 'primary'));
-        } else inspect('incoming', eligible[0], eligible[0].remainingQuantity);
+        if (controls.length > 1) {
+          modal('选择检验任务', '<select id="inspect-choice" aria-label="检验任务"><option value="">请选择批次和工位</option>' + controls.map(function (a, i) { return '<option value="' + i + '">' + esc(actionText(a)) + '</option>'; }).join('') + '</select>', button('返回', 'close') + button('填写检验', 'inspect-choice', 'primary'));
+        } else inspect('incoming', controls[0], controls[0].remainingQuantity);
         return;
       }
-      modal(controls[0].label, '<select id="control-choice" aria-label="异常环节">' + controls.map(function (a, i) { return '<option value="' + i + '">' + esc((a.sourceName || a.label) + ' · 可办 ' + a.remainingQuantity) + '</option>'; }).join('') + '</select><input id="control-quantity" type="number" step="any" inputmode="decimal" aria-label="异常数量" value="' + controls[0].remainingQuantity + '"><textarea id="control-reason" placeholder="原因及实物处理说明（必填）" maxlength="120"></textarea><p class="muted">仅影响选中环节和数量，保留全部追溯记录。</p>', button('返回', 'close') + button('核对操作', 'control-confirm', 'danger')); return; }
+      var chooseLot = controls.some(function (a) { return a.lotId !== controls[0].lotId; });
+      var options = controls.map(function (a, i) {
+        var title = (chooseLot ? a.lotId.slice(0, 8) + ' · ' : '') + (a.sourceName || a.label) + ' · 可办 ' + a.remainingQuantity;
+        if (a.pausedQuantity && ['Cancelled', 'TaskCancelled'].indexOf(a.kind) >= 0) title += ' · 优先扣减已暂停 ' + a.pausedQuantity;
+        return '<option value="' + i + '">' + esc(title) + '</option>';
+      }).join('');
+      modal(controls[0].label, '<select id="control-choice" aria-label="异常环节">' +
+        (chooseLot ? '<option value="">请选择批次和环节</option>' : '') + options + '</select>' +
+        '<input id="control-quantity" type="number" step="any" inputmode="decimal" aria-label="异常数量" value="' + (chooseLot ? '' : controls[0].remainingQuantity) + '">' +
+        '<textarea id="control-reason" placeholder="原因及实物处理说明（必填）" maxlength="120"></textarea><p class="muted">仅影响选中环节和数量，保留全部追溯记录。</p>',
+        button('返回', 'close') + button('核对操作', 'control-confirm', 'danger'));
+      return;
+    }
     if (key === 'inspect-choice') {
       var picked = state.controlChoices[$('inspect-choice').value];
       if (!picked) throw new Error('请选择批次和工位。');
       inspect('incoming', picked, picked.remainingQuantity); return;
     }
-    if (key === 'control-confirm') { var a = state.controlChoices[Number($('control-choice').value)], q = Number($('control-quantity').value), reason = $('control-reason').value.trim(); validateQuantity(q, a.remainingQuantity); if (!reason) throw new Error('请填写原因及实物处理说明。'); state.controlInput = { action: a, quantity: q, note: reason }; modal('确认' + a.label, '<p class="body">' + esc(state.record.line.drawingNumber) + '<br>本次数量：' + q + '<br>' + esc(a.sourceName || '') + '</p><p class="body">' + esc(reason) + '</p>', button('返回', 'close') + button('确认执行', 'control-submit', 'danger')); return; }
+    if (key === 'control-confirm') {
+      var a = state.controlChoices[$('control-choice').value], q = Number($('control-quantity').value), reason = $('control-reason').value.trim();
+      if (!a) throw new Error('请选择批次和环节。');
+      validateQuantity(q, a.remainingQuantity);
+      if (!reason) throw new Error('请填写原因及实物处理说明。');
+      state.controlInput = { action: a, quantity: q, note: reason };
+      modal('确认' + a.label, '<p class="body">' + esc(state.record.line.drawingNumber) + '<br>批次 ' + esc(a.lotId.slice(0, 8)) +
+        ' · 本次数量 ' + q + '<br>' + esc(a.sourceName || '') + '</p><p class="body">' + esc(reason) + '</p>',
+        button('返回', 'close') + button('确认执行', 'control-submit', 'danger'));
+      return;
+    }
     if (key === 'control-submit') { var c = state.controlInput; await submit(c.action, c.quantity, c.note); return; }
     if (key.indexOf('reprint:') === 0) { state.reprintId = key.slice(8); var m = state.record.movements.find(function (x) { return x.id === state.reprintId; }); modal('补打原箱／袋标签', '<p class="body">原包装数量 ' + esc(m.label.quantity) + ' ' + esc(unitName(m.label.unit)) + '<br>补打不增加生产数量。</p><input id="reprint-reason" placeholder="补打原因（必填）" maxlength="120"><p class="muted">' + esc(printerName()) + '，请先核对实物，避免重复贴标。</p>', button('返回', 'close') + button('确认补打', 'reprint-submit', 'primary')); return; }
     if (key === 'reprint-submit') { var reason = $('reprint-reason').value.trim(); if (!reason) throw new Error('请填写补打原因。'); if (!state.printer) throw new Error('请先选择打印机。'); var payload = { printerId: state.printer, requestId: state.reprintRequest || (state.reprintRequest = uuid()), reason: reason }; await api('/api/production-mobile/releases/' + state.selected.releasePackageId + '/labels/' + state.reprintId + '/reprint', 'POST', payload); state.reprintRequest = null; close(); await refresh(); notice('补打任务已保存，生产数量未增加。'); return; }
@@ -265,11 +352,19 @@
   }
   async function run(key) { if (state.busy || inspection) return; state.busy = true; disableBusy(); try { await act(key); } catch (e) { notice(/[\u3400-\u9fff]/.test(e.message) ? e.message : '操作未完成，请重试。'); } finally { state.busy = false; render(); restoreBusy(); } }
   document.addEventListener('click', function (e) { var target = e.target.closest('[data-act]'); if (target) run(target.getAttribute('data-act')); });
-  document.addEventListener('change', function (e) { if (e.target.id === 'action') { state.action = availableActions()[Number(e.target.value)]; state.quantity = state.action.remainingQuantity; state.attempt = null; render(); } if (e.target.hasAttribute('data-document')) { state.chosen[e.target.getAttribute('data-document')] = e.target.checked; showPanel('drawings'); } if (e.target.id === 'control-choice') $('control-quantity').value = state.controlChoices[Number(e.target.value)].remainingQuantity; if (e.target.id === 'record-filter') { state.filter = e.target.value.trim(); showPanel('records'); } });
+  document.addEventListener('change', function (e) {
+    if (e.target.id === 'action') { state.action = availableActions()[Number(e.target.value)]; state.quantity = state.action.remainingQuantity; render(); }
+    if (e.target.hasAttribute('data-document')) { state.chosen[e.target.getAttribute('data-document')] = e.target.checked; showPanel('drawings'); }
+    if (e.target.id === 'control-choice') {
+      var control = state.controlChoices[e.target.value];
+      $('control-quantity').value = control ? control.remainingQuantity : '';
+    }
+    if (e.target.id === 'record-filter') { state.filter = e.target.value.trim(); showPanel('records'); }
+  });
   var scanTimer, keyBuffer = '';
   document.addEventListener('keydown', function (e) { if (e.target.id === 'scan-code' && e.key === 'Enter') { clearTimeout(scanTimer); scanTimer = setTimeout(function () { run('scan'); }, 120); return; }
     if (state.session && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && $('overlay').hidden) { if (e.key.length === 1) { keyBuffer += e.key; clearTimeout(scanTimer); scanTimer = setTimeout(function () { keyBuffer = ''; }, 800); } else if (e.key === 'Enter' && keyBuffer) { var code = keyBuffer; keyBuffer = ''; window.productionScan(code); } } });
-  window.productionScan = async function (code) { if (state.busy || inspection || !$('overlay').hidden) return; state.busy = true; disableBusy(); try { await scan(code); } catch (e) { notice(e.message); } finally { state.busy = false; render(); restoreBusy(); } };
+  window.productionScan = async function (code) { if (state.busy || inspection || !$('overlay').hidden) return; state.busy = true; disableBusy(); try { await scan(code); } catch (e) { notice(/[\u3400-\u9fff]/.test(e.message) ? e.message : '扫码未完成，请重新扫码。'); } finally { state.busy = false; render(); restoreBusy(); } };
   window.productionBack = function () { if (inspection) inspection.back(); else if (!$('overlay').hidden) close(); else { state.page = state.session ? 'scan' : 'login'; render(); } };
   setInterval(async function () {
     if (!state.session || state.busy) return;

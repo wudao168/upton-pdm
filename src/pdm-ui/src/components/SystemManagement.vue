@@ -16,6 +16,7 @@ import ApprovalWorkflowSettings from './ApprovalWorkflowSettings.vue'
 import FolderTemplateSettings from './FolderTemplateSettings.vue'
 import UserSettings from './UserSettings.vue'
 import PermissionCenter from './PermissionCenter.vue'
+import ProductionTrackingSettings from './ProductionTrackingSettings.vue'
 import ProductionScanSettings from './ProductionScanSettings.vue'
 import { ElMessage } from '../statusMessage'
 import type { AuditEntry, CreateRoleInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, EquipmentTypeDefinition, OrganizationDirectory, OrganizationUnit, PdmCustomer, PdmSystemSettings, PdmUser, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, RolePermissionDirectory, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, UpdateCrmIntegrationInput } from '../types'
@@ -128,7 +129,10 @@ defineExpose({ canLeave })
       </template>
     </UserSettings>
     <AiProviderSettings v-else-if="activeTab === 'ai'" :key="activeOrganizationId" :token="token" />
-    <ProductionScanSettings v-else-if="activeTab === 'production-scan'" :key="activeOrganizationId" :token="token" />
+    <section v-else-if="activeTab === 'production-scan'" :key="activeOrganizationId" class="production-settings-layout">
+      <ProductionTrackingSettings v-if="hasPermission('production.tracking.settings')" :token="token" />
+      <ProductionScanSettings v-if="hasPermission('production.scan.manage')" :token="token" />
+    </section>
     <WorkHoursSettings v-else-if="activeTab === 'work-hours' && availableTabs.includes('work-hours')" ref="workHoursSettings" :token="token" :company-id="companyId || activeOrganizationId" @changed="$emit('workHoursSettingsChanged')" />
     <StorageSettings :active="active" :administrator="administrator || platformAdministrator" v-else-if="activeTab === 'settings'" :settings="settings" :token="token" :company-id="activeOrganizationId" :equipment-types="equipmentTypes" :numbering-options="numberingOptions" :pending="pending" :on-save-settings="onSaveSettings" :on-save-equipment-type="onSaveEquipmentType" :on-set-equipment-types-active="onSetEquipmentTypesActive" :on-update-counters="onUpdateCounters" :can-manage-storage="hasPermission('settings.storage.manage')" :can-manage-folders="hasPermission('settings.folder.manage')">
       <template #folders>
@@ -149,6 +153,9 @@ defineExpose({ canLeave })
 </template>
 
 <style scoped>
+.production-settings-layout{display:flex;flex-direction:column;gap:var(--pdm-container-gap);flex:1;min-height:0;overflow:auto}
+.production-settings-layout > .production-scan-settings{flex:1;min-height:0}
+
 .pdm-admin-header {
   display: flex;
   align-items: flex-start;

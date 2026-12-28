@@ -26,7 +26,7 @@ const assignableUnits = computed(() => companyUnits.value.filter(unit => unit.ca
 function configure(item: ProjectSummary) {
   if (busy.value || item.parentProjectId || !item.canAssignExecutionUnit) return
   selected.value = item
-  executionUnitId.value = item.executionUnitId ?? assignableUnits.value[0]?.id ?? ''
+  executionUnitId.value = ''
   open.value = true
 }
 
@@ -55,7 +55,7 @@ defineExpose({ configure })
   <el-dialog v-model="open" :title="`分配执行事业部 · ${project?.code ?? ''}`" width="560px"
     :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @closed="selected = undefined">
     <label class="pdm-dialog-field">执行事业部
-      <el-select v-model="executionUnitId" aria-label="执行事业部" filterable :disabled="busy" style="width:100%">
+      <el-select v-model="executionUnitId" aria-label="执行事业部" placeholder="请选择执行事业部" filterable :disabled="busy" style="width:100%">
         <template #label="{ label }"><DepartmentName :name="label" /></template>
         <el-option v-for="unit in companyUnits" :key="unit.id" :label="unit.name" :value="unit.id" :disabled="!unit.canManufacture"><DepartmentName :name="unit.name" /></el-option>
       </el-select>
@@ -67,8 +67,8 @@ defineExpose({ configure })
       </button>
     </div>
     <p v-else class="pdm-counter-note">当前公司暂无可分配的事业部。</p>
-    <p v-if="project?.executionUnitId && project.executionUnitId !== executionUnitId" class="pdm-counter-note">更换事业部会清空项目经理、主设计和子项目设计人员。</p>
-    <template #footer><button type="button" class="pdm-secondary-action" :disabled="busy" @click="open = false">取消</button><button type="button" class="pdm-primary-action" data-pdm-primary :disabled="busy || !assignableUnits.length" @click="save">确认分配</button></template>
+    <p v-if="executionUnitId && project?.executionUnitId && project.executionUnitId !== executionUnitId" class="pdm-counter-note">更换事业部会清空项目经理、主设计和子项目设计人员。</p>
+    <template #footer><button type="button" class="pdm-secondary-action" :disabled="busy" @click="open = false">取消</button><button type="button" class="pdm-primary-action" data-pdm-primary :disabled="busy || !executionUnitId" @click="save">确认分配</button></template>
   </el-dialog>
 </template>
 

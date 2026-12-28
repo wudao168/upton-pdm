@@ -5,7 +5,7 @@ const displayUserName = usePersonDisplayName()
 import { vQuantity } from '../quantityInput'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { PdmApiError, cancelUnassignedProductionDemand, readProductionActions, readProductionTrackingRelease, recordProductionMovement } from '../api'
-import { effectiveDemand, lotStage, unassignedQuantity, productionMovementLabels, productionPosts, productionRequestId, productionScanQuantityLabel, type ProductionMovementKind, type ProductionReleaseRecord, type ProductionScanContext, type ProductionScanResult } from '../productionTracking'
+import { packageFlowLabel, effectiveDemand, lotStage, unassignedQuantity, productionMovementLabels, productionPosts, productionRequestId, productionScanQuantityLabel, type ProductionMovementKind, type ProductionReleaseRecord, type ProductionScanContext, type ProductionScanResult } from '../productionTracking'
 import { isFractionalCount, requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
 import { openProductionLabel } from '../productionLabel'
@@ -15,6 +15,7 @@ const props = defineProps<{ token: string; username: string; record: ProductionR
 const emit = defineEmits<{ updated: [record: ProductionReleaseRecord]; selectDemand: [demand: ProductionScanResult] }>()
 const context = ref<ProductionScanContext>({ actions: [], hint: '' }), lotId = ref(''), kind = ref<ProductionMovementKind>(), workstationId = ref('')
 const quantity = ref(1), recipient = ref(''), note = ref(''), loading = ref(false), pending = ref(false), error = ref(''), notice = ref('')
+const flowLock = computed(() => packageFlowLabel(props.record.state.flowStatus))
 const controlReason = ref(''), printing = ref(false)
 const controlSelection = ref(''), controlQuantity = ref(1)
 const demandQuantity = ref(1), demandReason = ref('')
@@ -54,6 +55,12 @@ function storeDemandAttempt(value?: typeof demandAttempt.value) {
 }
 async function load() {
   const current = ++generation; loading.value = true; error.value = ''
+  if (flowLock.value) {
+    context.value = { actions: [], hint: '' }
+    loading.value = false
+    lotId.value = lots.value.find(item => item.id === props.preferredLotId)?.id || (lots.value.length === 1 ? lots.value[0]!.id : '')
+    return
+  }
   try {
     const value = await readProductionActions(props.record.state.releasePackageId, props.token)
     if (current !== generation) return
@@ -73,7 +80,7 @@ watch([() => props.token, () => props.lineId, () => props.preferredLotId, () => 
   if (attempt.value) lotId.value = attempt.value.lotId
   void load()
 }, { immediate: true })
-watch(() => props.record.rowVersion, () => { void load() })
+watch([flowLock, () => props.record.rowVersion], () => { void load() })
 watch(kinds, values => { if (!values.some(([value]) => value === kind.value)) kind.value = values[0]?.[0] })
 watch(stations, values => { if (!values.some(item => item.workstationId === workstationId.value)) workstationId.value = values.length === 1 ? values[0]!.workstationId : '' })
 watch(action, value => { if (value && !attempt.value) quantity.value = value.remainingQuantity })
@@ -89,6 +96,7 @@ async function refresh() {
   } catch (cause) { error.value = userErrorMessage(cause instanceof Error ? cause.message : '') }
 }
 async function save() {
+  if (flowLock.value) return
   if (pending.value) return
   if (demandAttempt.value) { error.value = '请先核实或重试未分配需求取消操作。'; return }
   if (!attempt.value) {
@@ -113,6 +121,7 @@ async function save() {
   finally { pending.value = false }
 }
 async function manage() {
+  if (flowLock.value) return
   if (pending.value || attempt.value || demandAttempt.value) return
   const control = controlAction.value
   if (!control) { error.value = '请选择处理操作及发生环节。'; return }
@@ -128,6 +137,7 @@ async function manage() {
   await save(); if (!attempt.value) controlReason.value = ''
 }
 async function cancelDemand() {
+  if (flowLock.value) return
   if (pending.value || attempt.value) return
   if (!demandAttempt.value) {
     if (!Number.isFinite(demandQuantity.value) || demandQuantity.value <= 0 || demandQuantity.value > unassigned.value || !demandReason.value.trim()) {
@@ -147,6 +157,7 @@ async function cancelDemand() {
   } finally { pending.value = false }
 }
 async function printLabel() {
+  if (flowLock.value) return
   if (!lot.value || printing.value) return
   printing.value = true; error.value = ''
   try { await openProductionLabel(props.record, lot.value.id, props.token, context.value.labelWidthMm, context.value.labelHeightMm); notice.value = '标签预览已打开，请选择已连接的标签打印机并打印。' }
@@ -164,12 +175,14 @@ async function printLabel() {
     <p v-if="lot">当前环节：{{ lotStage(record.state, lot) }}</p>
     <p v-if="line">本发布包{{ record.state.scope === 'NonStandardSupplement' ? '增补需求' : '需求' }}：{{ effectiveDemand(record.state, line) }} {{ u9UnitName(line.unit) }}<template v-if="lot">；当前批次：{{ lot.quantity }}</template>；待分配：{{ unassigned }}</p>
     <p v-if="line && line.releaseDemandLimit != null">原发布数量 {{ line.requiredQuantity }}，变更后上限 {{ line.releaseDemandLimit }}。已执行批次请核对变更处置记录。</p>
-    <p v-if="!lots.length && unassigned > 0">该需求尚未分配生产批次，请在制造中心接收发布包并分配自制或外协。</p>
+    <p v-if="!flowLock && !lots.length && unassigned > 0">该需求尚未分配生产批次，请在制造中心接收发布包并分配自制或外协。</p>
     <div v-if="relatedDemands.length" class="production-operation__related" aria-label="同版本已发布需求">
       <strong>另有同版本已发布需求</strong>
       <p v-for="item in relatedDemands" :key="`${item.releasePackageId}-${item.lineId}`">{{ item.packageNumber }} · {{ productionScanQuantityLabel(item) }} <button type="button" :disabled="pending || Boolean(attempt) || Boolean(demandAttempt)" @click="emit('selectDemand', item)">查看需求</button></p>
       <p>各发布包分别办理；待分配的增补数量需在制造中心接收并分配生产批次。</p>
     </div>
+    <p v-if="flowLock" role="status">发布包{{ flowLock }}，当前仅可查看，不能办理生产操作。</p>
+    <template v-else>
     <p v-if="kind === 'Trace'">资源组扫码仅保留追溯记录，不推进阶段，也不作为后续交接的前置条件。</p>
     <p v-if="!loading && !options.length">{{ !context.actions.length ? context.hint : lotId ? '该批次暂无本岗位可办理的步骤，请核对前序交接及本岗权限。' : '请选择本次实际办理的生产批次。' }}</p>
     <form v-if="options.length || attempt" @submit.prevent="save">
@@ -190,6 +203,7 @@ async function printLabel() {
       <summary v-if="compact">流程管理与异常处理</summary><strong v-else>流程管理与异常处理</strong>
       <p>自制、外协均可按环节处理部分数量。取消加工任务和报废保留需求；取消业务需求会减少需求。已暂停数量须先恢复再取消或报废。</p>
       <label>处理操作及发生环节<select v-model="controlSelection" aria-label="处理操作及发生环节" :disabled="pending || Boolean(attempt)"><option value="">请选择操作及环节</option><option v-for="control in controls" :key="controlKey(control)" :value="controlKey(control)">{{ control.label }} · {{ control.sourceName || '历史整批暂停' }} · 可处理 {{ control.remainingQuantity }}</option></select></label>
+      <p v-if="controlAction?.pausedQuantity && ['TaskCancelled', 'Cancelled'].includes(controlAction.kind)">可直接取消，优先扣减已暂停的 {{ controlAction.pausedQuantity }} {{ u9UnitName(line?.unit || '') }}。</p>
       <label>本次处理数量<input v-quantity="wholeQuantity" v-model.number="controlQuantity" aria-label="本次处理数量" type="number" min="0.001" step="any" :max="controlAction?.remainingQuantity" :disabled="pending || Boolean(attempt)"></label>
       <label>处理原因及实物去向<input v-model="controlReason" aria-label="处理原因及实物去向" :disabled="pending || Boolean(attempt)" placeholder="例如：加工损坏2件，已隔离，待补制"></label>
       <button type="button" :disabled="pending || Boolean(attempt)" @click="manage">确认处理</button>
@@ -201,6 +215,7 @@ async function printLabel() {
       <p v-if="demandAttempt">待核实上次需求取消：{{ demandAttempt.quantity }}。重试沿用同一操作编号，不重复扣减。</p>
       <button type="button" :disabled="pending || Boolean(attempt)" @click="cancelDemand">{{ demandAttempt ? '重试取消未分配需求' : '确认取消未分配需求' }}</button>
     </details>
+    </template>
     <details v-if="demandHistory.length"><summary>未分配需求取消记录（{{ demandHistory.length }}）</summary><p v-for="item in demandHistory" :key="item.requestId">取消 {{ item.quantity }} · <PersonName :name="displayUserName(item.actor)" /> · {{ item.reason }} · {{ new Date(item.occurredAt).toLocaleString('zh-CN', { hour12: false }) }}</p></details>
     <details v-if="lot" class="production-operation__history"><summary>完整操作记录（{{ history.length }}）</summary><ol><li v-for="item in history" :key="item.id"><strong>{{ item.operationName || productionMovementLabels[item.kind] || '流程办理' }} · {{ item.quantity }}</strong><p><PersonName :name="item.actorName || displayUserName(item.actor)" />（<PersonName :name="displayUserName(item.actor)" />） · {{ new Date(item.occurredAt).toLocaleString('zh-CN', { hour12: false }) }}</p><p v-if="item.workstationName">{{ productionPosts[item.post || ''] }} · {{ item.workstationName }}{{ item.resourceGroup ? ` · ${item.resourceGroup}` : '' }}</p><p v-if="item.fromStage || item.toStage">{{ item.fromStage }} → {{ item.toStage }}</p><p v-if="item.recipient">实际领用人：{{ item.recipient }}</p><p v-if="item.note">{{ item.note }}</p><small>记录编号：{{ item.id }}</small></li></ol><p v-if="!history.length">暂无操作记录</p></details>
   </section>

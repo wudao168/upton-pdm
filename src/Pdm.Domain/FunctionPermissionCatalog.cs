@@ -21,10 +21,13 @@ public static class FunctionPermissionCatalog
         or ElectricalDrawingReleasePermissions.View or ElectricalDrawingReleasePermissions.Submit or ElectricalDrawingReleasePermissions.Final
         or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
+        or PermissionCodes.ProductionTrackingManage or PermissionCodes.ProductionPackageCancel or PermissionCodes.ProductionTrackingSettings
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or PermissionCodes.ProjectApplicationPresalesConfirm or AuthorizationActions.ProjectReporting
+        or PermissionCodes.ProjectApplicationPresalesMaintain
         or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
         or PermissionCodes.HistoricalBomSync or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
-        or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit
+        or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit or PermissionCodes.BomMasterApply
+        or PermissionCodes.ProjectProcurementReturnEdit
         or PurchaseCostPermissions.StandardView or PurchaseCostPermissions.Manage
         or PermissionCodes.ProjectOriginalBudgetView
         or PermissionCodes.ProjectMaterialBudgetAmountEdit or PermissionCodes.ProjectMaterialActualAmountEdit
@@ -65,6 +68,16 @@ public static class FunctionPermissionCatalog
             ]
         });
         result.AddRange([
+            new(PermissionCodes.BomMasterApply, "申请一级 BOM 料号", "项目内容",
+                "批量或单独申请主项目、子项目的一级 BOM 料号，自动核对并关联可唯一匹配的历史料号，重试原一级申请。", Sensitive: true)
+            {
+                Scope = "project", Action = "create", ProjectAuthorization = "role",
+                Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("bom"), ProjectCenterPermissions.Write],
+                Routes = [
+                    new("POST", "/api/projects/{projectId:guid}/bom-headers/apply-master") { ProjectAuthorizedByHandler = true },
+                    new("POST", "/api/projects/{projectId:guid}/bom-headers/Master/retry-automatic") { ProjectAuthorizedByHandler = true }
+                ]
+            },
             new(PermissionCodes.NotificationRemindersManage, "设置公司消息提醒", "系统设置",
                 "设置当前授权公司的默认提醒渠道和消息类型。", Sensitive: true)
                 { Scope = "company", Action = "edit", Routes = [new("PUT", "/api/notification-reminders/popup/company")] },
@@ -78,13 +91,26 @@ public static class FunctionPermissionCatalog
             new(PermissionCodes.ProjectGalleryPin, "置顶图库媒体", "项目图库", "在获准查看的项目图库目录中置顶或取消置顶媒体。", Sensitive: true)
                 { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [ProjectCenterPermissions.GalleryView],
                     Routes = [new("POST", "/api/projects/{projectId}/gallery/pin"), new("POST", "/api/projects/{projectId}/gallery/unpin")] },
-            new(PermissionCodes.ProductionFlowControl, "暂停、恢复与取消生产", "生产跟踪", "在授权项目中暂停、恢复或取消生产批次及需求，支持单项与批量操作。取消还需分配非标件自制与外协权限。", Sensitive: true)
+            new(PermissionCodes.ProductionFlowControl, "暂停、恢复与取消生产", "生产跟踪", "在授权项目中暂停或恢复整包、生产批次及需求。单项及批量取消还需分配非标件自制与外协权限，整包取消单独授权。", Sensitive: true)
                 { Scope = "project", Action = "edit", ProjectAuthorization = "role",
                     Dependencies = [PermissionCodes.ProjectContentView],
                     Routes = [
                         new("POST", "/api/production-tracking/releases/{id:guid}/batch-controls") { ProjectAuthorizedByHandler = true },
                         new("POST", "/api/production-tracking/releases/{id:guid}/cancel-unassigned-demand") { ProjectAuthorizedByHandler = true }
                     ] },
+            // 整包预览和提交共用路由，服务层按实际发布包及所选动作分别核验项目授权。
+            new(PermissionCodes.ProductionTrackingManage, "转线下执行与重新纳入制造跟踪", "生产跟踪",
+                "将授权项目的发布包转线下执行，或重新纳入制造中心跟踪。", Sensitive: true)
+                { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectContentView] },
+            new(PermissionCodes.ProductionPackageCancel, "取消发布包剩余生产需求", "生产跟踪",
+                "取消授权项目中整包剩余的生产需求，保留发布记录和已发生的实绩。", Sensitive: true)
+                { Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectContentView] },
+            new(PermissionCodes.ProductionTrackingSettings, "设置公司制造流程跟踪", "生产跟踪",
+                "查看和设置当前公司新发布的制造任务是否自动纳入跟踪，不改变既有发布包。", Sensitive: true)
+                { Scope = "company", Action = "edit", Routes = [
+                    new("GET", "/api/production-tracking/settings"),
+                    new("PUT", "/api/production-tracking/settings")
+                ] },
             new(PermissionCodes.BomEntryOptionsManage, "维护BOM属性候选项", "标准件／非标件BOM", "维护当前公司的材质、表面处理和热处理候选项。", Sensitive: true)
                 { Scope = "company", Action = "edit", Dependencies = [PermissionCodes.ProjectView], Routes = [new("PUT", "/api/bom-entry-options/{projectId:guid}")] },
             new(PermissionCodes.ProjectHistoricalImport, "导入历史项目", "项目管理", "在当前公司按原项目号、设备型号和序列号整批导入项目。", Sensitive: true)
@@ -253,6 +279,13 @@ public static class FunctionPermissionCatalog
             Scope = "project", Action = "edit", ProjectAuthorization = "role",
             Dependencies = [PermissionCodes.ProjectContentView, PermissionCodes.MaterialView]
         });
+        result.Add(new(PermissionCodes.ProjectProcurementReturnEdit, "登记采购退货处理结果", "项目备料",
+            "在授权项目的备料页核实并登记采购退货数量、退款或补发情况。", Sensitive: true)
+        {
+            Scope = "project", Action = "edit", ProjectAuthorization = "role",
+            Dependencies = [PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("procurement"), ProjectCenterPermissions.Write],
+            Routes = [Route("PUT", "/projects/{projectId}/procurement-tracking/returns")]
+        });
         result.Add(new("release.finalize", "设为设备定版", "审批发布",
             "在授权项目中选定已正式发布的 BOM 版本作为复制设备的依据，保留历次定版。", Sensitive: true)
         {
@@ -316,7 +349,7 @@ public static class FunctionPermissionCatalog
     private static PermissionDefinition Describe(PermissionDefinition item)
     {
         // 立项申请先于项目存在，按当前公司授权。项目清单仍是入口前置，立项预算单独授权。
-        if (item.Code == PermissionCodes.ProjectApplicationPresalesConfirm)
+        if (item.Code is PermissionCodes.ProjectApplicationPresalesConfirm or PermissionCodes.ProjectApplicationPresalesMaintain)
             return item with { Action = Action(item.Code, item.Name) };
         if (item.Code is PermissionCodes.ProjectApplicationSubmit or PermissionCodes.ProjectApplicationApprove)
             return item with { Dependencies = [PermissionCodes.ProjectView], Action = Action(item.Code, item.Name) };

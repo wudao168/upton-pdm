@@ -7,6 +7,13 @@ public sealed partial class ProjectApplicationService
     private Task<bool> CanCollaboratePresales(string actor, UserRole role, CancellationToken ct) =>
         repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectApplicationPresalesConfirm, ct);
 
+    private Task<bool> CanMaintainPresales(string actor, UserRole role, CancellationToken ct) =>
+        repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProjectApplicationPresalesMaintain, ct);
+
+    private async Task<bool> HasPresalesAccess(ProjectApplication application, string actor, UserRole role, CancellationToken ct) =>
+        await CanMaintainPresales(actor, role, ct) ||
+        (ProjectApplicationPresalesChecklist.CanCollaborate(application, actor) && await CanCollaboratePresales(actor, role, ct));
+
     private static Dictionary<string, string> PresalesPeople(string applicant, string applicantName, IEnumerable<ProjectApplicationPerson> presales)
     {
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [applicant] = DisplayName(applicantName) };
@@ -31,8 +38,8 @@ public sealed partial class ProjectApplicationService
             throw new UnauthorizedAccessException("请先选择立项申请所在公司。");
         var application = await ReadInCompany(id, company, actor, true, ct);
         var own = application.IsApplicant(actor) && await CanApply(actor, role, ct);
-        var assigned = ProjectApplicationPresalesChecklist.CanCollaborate(application, actor) && await CanCollaboratePresales(actor, role, ct);
-        if (!own && !assigned) throw new UnauthorizedAccessException("仅申请人或有权限且被指定的协同人员可以维护本申请的售前资料。");
+        if (!own && !await HasPresalesAccess(application, actor, role, ct))
+            throw new UnauthorizedAccessException("维护本申请的售前资料需要公司内维护权限，或获指定并具有协同确认权限。");
         if (!ProjectApplicationPresalesChecklist.CanConfirm(application) && !application.HasApprovedProject() &&
             !(own && allowPendingApplicant && application.Status == Pending))
             throw new PdmConflictException("当前申请状态无法修改售前清单。待审批时请由申请人修改并重新提交。");
@@ -45,7 +52,7 @@ public sealed partial class ProjectApplicationService
             throw new UnauthorizedAccessException("请先选择立项申请所在公司。");
         var application = await ReadInCompany(id, company, actor, true, ct);
         if (await CanApprove(actor, role, ct) || (application.IsApplicant(actor) && await CanApply(actor, role, ct)) ||
-            (ProjectApplicationPresalesChecklist.CanCollaborate(application, actor) && await CanCollaboratePresales(actor, role, ct)))
+            await HasPresalesAccess(application, actor, role, ct))
             return application;
         throw new UnauthorizedAccessException("当前账号无权下载本申请的售前资料。");
     }
@@ -123,7 +130,8 @@ public sealed partial class ProjectApplicationService
             if (value.IsApplicant(username)) continue;
             var user = await repository.FindUserAsync(username, ct);
             if (user is null || !await NotificationRecipientPolicy.InBusinessCompanyAsync(repository, user, value.CompanyId, ct)) continue;
-            if (await NotificationRecipientPolicy.HasBusinessPermissionAsync(repository, user, PermissionCodes.ProjectApplicationPresalesConfirm, ct))
+            if (await NotificationRecipientPolicy.HasBusinessPermissionAsync(repository, user, PermissionCodes.ProjectApplicationPresalesConfirm, ct) ||
+                await NotificationRecipientPolicy.HasBusinessPermissionAsync(repository, user, PermissionCodes.ProjectApplicationPresalesMaintain, ct))
                 await Notify(value, user.Username, "待确认售前资料", "请逐项确认是否提供售前资料。", ct);
         }
     }

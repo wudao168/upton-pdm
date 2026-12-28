@@ -14,11 +14,12 @@ interface RelationGroup {
 }
 
 export const assignedProjectScope = 'role-project.assigned'
+export const bomMasterApplyPermission = 'bom.master.apply'
 
 const projectStaffingRecommendations = new Set([
   // 图档、BOM 与发布包
   'document.register', 'document.checkout', 'document.archive', 'document.archive.submit', 'document.restore',
-  'document.recycle', 'document.obsolete', 'drawing-review.submit', 'bom.edit',
+  'document.recycle', 'document.obsolete', 'drawing-review.submit', 'bom.edit', bomMasterApplyPermission,
   'bom.mechanical.row.create', 'bom.mechanical.row.update', 'bom.mechanical.row.delete', 'bom.mechanical.row.restore', 'bom.mechanical.row.import',
   'bom.electrical.row.create', 'bom.electrical.row.update', 'bom.electrical.row.delete', 'bom.electrical.row.restore', 'bom.electrical.row.import',
   'release.create', 'release.edit', 'release.delete', 'release.submit', 'release.withdraw', 'release.mechanical',
@@ -52,7 +53,20 @@ export const authorizationProjectRelationModes = [
   { key: 'restricted', scope: assignedProjectScope, label: '按项目分工限制', description: '仅适用于本人实际承担分工的项目。项目经理、设计、阶段岗位、业务联系人等任一有效分工均可匹配。' },
 ] as const
 
-export type ProjectRelationMode = typeof authorizationProjectRelationModes[number]['key']
+export const mainDesignerMode = {
+  key: 'main-designer', scope: 'MainDesigner', label: '本人担任主设计（含子项目）',
+  description: '本人是主项目的主设计时，适用于主项目及其子项目。本人是子项目的主设计时，只适用于该子项目。',
+} as const
+const masterApplicationModes = [...authorizationProjectRelationModes, mainDesignerMode] as const
+export type ProjectRelationMode = typeof masterApplicationModes[number]['key']
+
+export function projectRelationModesFor(code?: string) {
+  return code === bomMasterApplyPermission ? masterApplicationModes : authorizationProjectRelationModes
+}
+
+export function projectScopeForMode(mode: ProjectRelationMode) {
+  return masterApplicationModes.find(option => option.key === mode)!.scope
+}
 
 export const authorizationRoleProjectScopes = [
   { key: 'role-project.main-and-children', label: '负责的主项目及其子项目', description: '本人在主项目承担该角色对应分工时，权限覆盖该主项目及其子项目。' },
@@ -88,30 +102,33 @@ interface RelationDraft {
   mode: ProjectRelationMode
 }
 
-export function createRelationDraft(scopes: readonly string[]): RelationDraft {
+export function createRelationDraft(scopes: readonly string[], code?: string): RelationDraft {
   return {
     scopes: [...scopes],
-    mode: projectRelationMode(scopes),
+    mode: projectRelationMode(scopes, code),
   }
 }
 
 export function applyProjectRelationMode(draft: RelationDraft, mode: ProjectRelationMode) {
   draft.mode = mode
-  draft.scopes = [mode === 'unrestricted' ? 'company' : assignedProjectScope]
+  draft.scopes = [projectScopeForMode(mode)]
 }
 
-function projectRelationMode(scopes: readonly string[]): ProjectRelationMode {
+function projectRelationMode(scopes: readonly string[], code?: string): ProjectRelationMode {
+  if (code === bomMasterApplyPermission && scopes.length === 1 && scopes[0] === mainDesignerMode.scope)
+    return mainDesignerMode.key
   return scopes.includes('company') ? 'unrestricted' : 'restricted'
 }
 
-export function projectRelationDisplayScopes(scopes: readonly string[]) {
+export function projectRelationDisplayScopes(scopes: readonly string[], code?: string) {
   if (!scopes.length || scopes.some(isNamedCompanyScope)) return [...scopes]
-  return [projectRelationMode(scopes) === 'unrestricted' ? 'company' : assignedProjectScope]
+  return [projectScopeForMode(projectRelationMode(scopes, code))]
 }
 
 export function historicalScopeDescription(
-  scopes: readonly string[], positions: readonly string[], labels: Record<string, string>,
+  scopes: readonly string[], positions: readonly string[], labels: Record<string, string>, code?: string,
 ) {
+  if (projectRelationMode(scopes, code) === mainDesignerMode.key) return ''
   if (scopes.some(scope => scope === 'company' || scope === assignedProjectScope || isNamedCompanyScope(scope))) return ''
   return scopes.map(scope => {
     if (scope === 'project-manager') return '本人担任项目经理或协同项目经理的当前项目'
@@ -144,7 +161,7 @@ export function scopesForRelationOptions(options: readonly string[]) {
 
 const groups: RelationGroup[] = [
   { title: '主设计', options: [
-    { key: 'MainDesigner', label: '本人负责的项目', description: '本人是主项目的主设计时，适用于主项目及其子项目。本人是子项目的主设计时，只适用于该子项目。', summary: '主设计（负责的项目）' },
+    { key: mainDesignerMode.scope, label: '本人负责的项目', description: mainDesignerMode.description, summary: '主设计（负责的项目）' },
   ] },
   { title: '设计与电气', options: [
     { key: 'current-designer', label: '仅本项目设计人员', description: '只看正在操作的项目的设计人员名单。' },
@@ -185,7 +202,8 @@ const companyDivisionManagerScope = 'company-division-manager'
 const applicationBudgetPermissions = new Set(['project.application.budget.view', 'project.application.budget.edit'])
 export const isNamedCompanyScope = (key: string) => key.startsWith('company:')
 
-export function authorizationRelationLabel(key: string, permissionScope: string | undefined, available: Record<string, string>) {
+export function authorizationRelationLabel(key: string, permissionScope: string | undefined, available: Record<string, string>, code?: string) {
+  if (code === bomMasterApplyPermission && key === mainDesignerMode.scope) return mainDesignerMode.label
   if (key === 'company') return permissionScope === 'project' ? authorizationProjectRelationModes[0].label : '授权公司内'
   if (key === assignedProjectScope) return authorizationProjectRelationModes[1].label
   return authorizationRoleProjectScopes.find(scope => scope.key === key)?.label ?? labels.get(key) ?? available[key] ?? key

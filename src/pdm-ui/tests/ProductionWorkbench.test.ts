@@ -55,7 +55,7 @@ it('发布跟踪右侧只为已勾选物料读取可办动作，并在整批回�
     await flushPromises()
     const tree = wrapper.get('.production-workbench__tree')
     const statuses = tree.get<HTMLSelectElement>('[aria-label="筛选生产状态"]')
-    const packageNumbers = () => tree.findAll('.production-workbench__package-number').map(item => item.text())
+    const packageNumbers = () => tree.findAll('.production-workbench__package-number').map(item => [item.get('strong').text(), item.get('.package-identifier').text()].join(' · '))
     expect(tree.find('.production-workbench__toolbar input[type="checkbox"]').exists()).toBe(false)
     expect(statuses.text()).toContain('已领用')
     expect(packageNumbers()).toEqual(['P-001 · RP-001'])

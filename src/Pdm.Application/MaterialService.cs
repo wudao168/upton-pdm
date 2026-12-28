@@ -1113,7 +1113,8 @@ public sealed class MaterialService(
         return await CreateApplicationDraftCoreAsync(command, actor, cancellationToken);
     }
 
-    internal Task<PdmMaterial> CreateApplicationDraftAfterBomApprovalAsync(
+    // 仅由 BOM 表头服务在按项目核验申请权限或发布获批后调用。
+    internal Task<PdmMaterial> CreateAuthorizedBomHeaderDraftAsync(
         SaveMaterialCommand command,
         string actor,
         CancellationToken cancellationToken) =>

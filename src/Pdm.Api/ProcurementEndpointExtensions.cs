@@ -25,6 +25,15 @@ public static class ProcurementEndpointExtensions
             return Results.Ok(await service.ListProjectAsync(projectId, actor, role, cancellationToken));
         });
 
+        api.MapPut("/projects/{projectId:guid}/procurement-tracking/returns", async (
+            Guid projectId, ProcurementReturnReviewRequest request, HttpContext context,
+            U9ProcurementService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            await service.SaveReturnReviewAsync(projectId, request, actor, role, ct);
+            return Results.NoContent();
+        });
+
         api.MapGet("/projects/{projectId:guid}/procurement-files", async (Guid projectId, string materialCode, HttpContext context, U9ProcurementService service, CancellationToken ct) =>
         {
             var (actor, role) = CurrentUser(context.User);

@@ -21,7 +21,7 @@ const systemTabs = {
   approval: ['settings.storage.manage'],
   'notification-reminders': [notificationRemindersManagePermission],
   'work-hours': [workHoursSettingsPermission],
-  'production-scan': ['production.scan.manage'],
+  'production-scan': ['production.scan.manage', 'production.tracking.settings'],
   audit: ['audit.view'],
   'client-logs': ['system.client-logs.view'],
   'login-security': ['system.login-policy.manage'],
@@ -59,6 +59,7 @@ export function canViewNavigation(key: NavigationKey | 'workspace', can: Permiss
         can('project.summary.view') || ['overview', 'information', 'files', 'project-plan', 'opl', 'budget', 'validation-plan', 'documents', 'bom', 'release', 'procurement', 'records'].some(tab => can(`project.tab.${tab}.view`)))
     case 'project-applications':
       return can('project.application.submit') || can('project.application.approve') || can('project.application.presales.confirm')
+        || can('project.application.presales.maintain')
     case 'standard-library': case 'standard-structure':
       return can('standard-library.view')
     case 'stocked-materials': return can('stock.view')

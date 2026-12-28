@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import HistoricalBomSync from './HistoricalBomSync.vue'
+import { History } from '@lucide/vue'
 import BomStructureToggle from './BomStructureToggle.vue'
+import { bomMasterApplyPermission } from '../authorizationRelations'
 import { canAccessBomRows, canReadGeneralReleases, projectCenterPermissions } from '../projectCenterAccess'
 import { compareProjectChildren } from '../projectOrder'
 import { computed, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -8,8 +9,8 @@ import { ElMessage } from '../statusMessage'
 import { ElMessageBox } from 'element-plus'
 import U9BomSyncPreview from './U9BomSyncPreview.vue'
 import U9SyncBlockerDrawer from './U9SyncBlockerDrawer.vue'
-import { executeProjectBomU9Sync, listBom, listBomVersions, listProjectBomHeaders, listReleasePackages, listU9SyncBlockers, listProjectBomU9History, previewProjectBomU9Sync, retryProjectBomHeaderAutomatic } from '../api'
-import type { U9SyncBlocker, U9BomHistoryRow } from '../api'
+import { applyMasterBomHeaders, executeProjectBomU9Sync, listBom, listBomVersions, listProjectBomHeaders, listReleasePackages, listU9SyncBlockers, listProjectBomU9History, previewProjectBomU9Sync, retryProjectBomHeaderAutomatic } from '../api'
+import type { MasterBomApplicationItem, U9SyncBlocker, U9BomHistoryRow } from '../api'
 import type { BomHeaderKind, BomItem, BomKind, BomVersion, ProjectBomHeader, ProjectSummary, ReleasePackageSummary, ReleaseScope } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import { userErrorMessage } from '../userErrorMessage'
@@ -40,6 +41,17 @@ function canEditRow(project: ProjectSummary, kind: BomHeaderKind) {
     && (kind === 'Master' || canAccessBomRows(projectCenterPermissions(project, []), kind, 'update'))
 }
 
+// editable 取自当前专业明细的编辑授权。主 BOM 取号按每个实际项目的有效授权判断。
+const masterReadPermissions = ['project.view', 'project.content.view', 'project.tab.bom.view']
+const masterApplyPermissions = [...masterReadPermissions, 'project.content.write', bomMasterApplyPermission]
+function canApplyMaster(project: ProjectSummary) {
+  return project.canReadContent && project.stage !== '已停用' && masterApplyPermissions.every(code => project.effectiveProjectPermissions?.includes(code))
+}
+
+// 项目列保留层级标识与项目号；窄屏和旧列宽偏好下仍要能读完整料号、操作和状态。
+const overviewMinimums = [260, 80, 108, 108, 58, 72, 74, 58, 136, 120, 72, 104]
+const overviewMinWidth = overviewMinimums.reduce((sum, width) => sum + width, 0)
+
 const categoryOrder: VisibleBomKind[] = ['Standard', 'NonStandard', 'Electrical']
 const categoryLabels: Record<VisibleBomKind, string> = {
   Standard: '标准件BOM',
@@ -54,7 +66,6 @@ const longLeadScopes: Record<VisibleBomKind, ReleaseScope> = {
 const detailCache = ref<Record<string, ProjectDetail>>({})
 const detailErrors = ref<Record<string, string>>({})
 const expandedProjects = ref<Record<string, boolean>>({})
-const categoryRowsCollapsed = ref(false)
 const loading = ref(false)
 const overviewRoot = ref<HTMLElement>()
 const checkedU9Rows = new Map<string, { at: number; fingerprint: string }>()
@@ -66,31 +77,40 @@ const error = ref('')
 const syncingRowKey = ref('')
 const deniedU9Rows = new Set<string>()
 const retryingApplicationId = ref('')
+const applyingMaster = ref<{ projectId: string; batch: boolean }>()
+const masterResults = ref<Record<string, MasterBomApplicationItem>>({})
+const applicationBusy = computed(() => !!applyingMaster.value || !!retryingApplicationId.value || loading.value || !props.token || !props.active)
+let applicationScope = 0
 
 function automaticText(header?: ProjectBomHeader) {
   if (header?.materialCode && !header.applicationId && header.approvalStatus === 'Approved' && header.automaticStatus === 'Completed') return '已关联原料号'
-  if (header?.automaticStatus) return ({ NotRequested: '待BOM发布', ApprovalQueued: '自动审批排队', Running: '自动处理中', Rejected: '申请已退回', Completed: '已自动批准', Failed: '失败待重试', WaitingRetry: '待重试', Queued: '已批准待同步' })[header.automaticStatus]
+  if (header?.automaticStatus) return ({ NotRequested: '待BOM发布', ApprovalQueued: '自动审批排队', Running: '自动处理中', Rejected: '申请已退回', Completed: '已自动批准', Failed: '失败待重试', WaitingRetry: '待重试', Queued: '已批准待同步', Paused: '等待 U9C 恢复' })[header.automaticStatus]
   return header?.applicationStatus === 'Approved' ? '已自动批准' : header?.applicationStatus === 'Rejected' ? '自动处理失败' : header?.applicationId ? '待确认状态' : '待BOM发布'
 }
 
 async function retryAutomatic(header: ProjectBomHeader) {
-  if (!header.canRetryAutomatic || !header.applicationId || retryingApplicationId.value) return
+  if (!header.canRetryAutomatic || !header.applicationId || applicationBusy.value) return
+  const scope = applicationScope
   retryingApplicationId.value = header.applicationId
   try {
     try {
       await ElMessageBox.confirm(`${header.materialName ?? '当前BOM'}：${header.automaticMessage ?? '自动流程未完成'}。重试将复用原申请及料品，执行自动批准并排队同步U9C，可能写入U9C正式料号。是否确认？`, '重试料号自动处理', { type: 'warning', confirmButtonText: '确认重试', cancelButtonText: '取消' })
     } catch { return }
+    if (disposed || scope !== applicationScope || !props.active) return
     const updated = await retryProjectBomHeaderAutomatic(header.projectId, header.kind, header.applicationId, header.applicationRowVersion ?? 0, props.token)
+    if (disposed || scope !== applicationScope) return
     const detail = detailCache.value[header.projectId]
     if (detail) detail.headers = detail.headers.map(item => item.kind === updated.kind ? updated : item)
+    if (header.kind === 'Master') delete masterResults.value[header.projectId]
     ElMessage.success(updated.automaticMessage ?? '已提交原申请重试，请刷新查看进度')
   } catch (reason) {
+    if (disposed || scope !== applicationScope) return
     ElMessage.error(reason instanceof Error ? reason.message : '料号自动处理重试失败')
     const detail = detailCache.value[header.projectId]
     if (detail) {
       try { detail.headers = await listProjectBomHeaders(header.projectId, props.token) } catch { /* 保留原失败状态。 */ }
     }
-  } finally { retryingApplicationId.value = '' }
+  } finally { if (scope === applicationScope) retryingApplicationId.value = '' }
 }
 type U9BomViewState = 'checking' | 'synced' | 'empty' | 'approval-pending' | 'waiting-components' | 'create-pending' | 'modify-pending' | 'blocked' | 'failed' | 'historical'
 const u9BomStates = ref<Record<string, U9BomViewState>>({})
@@ -111,7 +131,7 @@ let pollingAutomatic = false
 let automaticPollCount = 0
 onMounted(() => {
   automaticPoll = setInterval(async () => {
-    if (props.active === false || document.hidden || pollingAutomatic || loading.value) return
+    if (document.hidden || pollingAutomatic || applicationBusy.value) return
     const checkBoms = ++automaticPollCount % 6 === 0
     const targets = Object.entries(detailCache.value).filter(([, detail]) => checkBoms ||
       detail.headers.some(header => ['ApprovalQueued', 'Running', 'Queued', 'Failed', 'WaitingRetry'].includes(header.automaticStatus ?? '')))
@@ -125,20 +145,27 @@ onMounted(() => {
 })
 onUnmounted(() => { disposed = true; clearInterval(automaticPoll); clearTimeout(visibleU9Timer) })
 
-const rootProjectId = computed(() => props.project.rootProjectId || props.project.id)
+const rootProjectId = computed(() => props.project.rootProjectId || props.project.parentProjectId || props.project.id)
+const isMainProject = computed(() => !props.project.parentProjectId && props.project.id === rootProjectId.value)
 const hierarchyProjects = computed(() => props.projects
-  .filter(project => props.project.id === rootProjectId.value
-    ? (project.rootProjectId || project.id) === rootProjectId.value
+  .filter(project => isMainProject.value
+    ? (project.rootProjectId || project.parentProjectId || project.id) === rootProjectId.value
     : project.id === props.project.id)
+  .filter(project => project.canReadContent && (!props.project.organizationId || !project.organizationId || props.project.organizationId === project.organizationId)
+    && ((project.permissionSchemaVersion ?? 0) < 2 || masterReadPermissions.every(code => project.effectiveProjectPermissions?.includes(code))))
   .sort(compareProjectChildren))
 const hierarchySignature = computed(() => JSON.stringify(hierarchyProjects.value.map(project => ({
   id: project.id,
   code: project.code,
   name: project.name,
+  stage: project.stage,
   parentProjectId: project.parentProjectId,
   rootProjectId: project.rootProjectId,
   childSequence: project.childSequence,
   bomItemCategoryCode: project.bomItemCategoryCode,
+  organizationId: project.organizationId,
+  permissions: project.effectiveProjectPermissions,
+  permissionSchemaVersion: project.permissionSchemaVersion,
 }))))
 const projectById = computed(() => new Map(hierarchyProjects.value.map(project => [project.id, project])))
 const childrenByParent = computed(() => {
@@ -207,11 +234,24 @@ const orderedProjects = computed(() => {
 const rootHasChildren = computed(() => hierarchyProjects.value.some(project => project.parentProjectId === rootProjectId.value))
 
 function isProjectExpanded(project: ProjectSummary) {
-  return !project.parentProjectId || (expandedProjects.value[project.id] ?? true)
+  return expandedProjects.value[project.id] ?? true
 }
 
 function toggleProject(project: ProjectSummary) {
-  expandedProjects.value[project.id] = !isProjectExpanded(project)
+  const expanded = isProjectExpanded(project)
+  expandedProjects.value[project.id] = !expanded
+  if (!expanded) scheduleVisibleU9Check()
+}
+
+function toggleProjectRow(event: MouseEvent, project: ProjectSummary) {
+  if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea, [role="button"]')) return
+  toggleProject(project)
+}
+
+function toggleAllCategories() {
+  const expand = !hasExpandedCategories.value
+  expandedProjects.value = expand ? {} : Object.fromEntries(hierarchyProjects.value.map(project => [project.id, false]))
+  if (expand) scheduleVisibleU9Check()
 }
 
 function includedRows(items: BomItem[]) {
@@ -250,9 +290,47 @@ function headerCategoryLabel(project: ProjectSummary, kind: BomHeaderKind) {
   return kind === 'Master' ? projectTypeLabel(project) : '0201'
 }
 
+const applicationLabels = {
+  Queued: '已提交', Linked: '已关联历史料号', Existing: '已有料号', Processing: '处理中', RetryRequired: '待重试',
+  NeedsReview: '待人工核对', VerificationFailed: '历史料号查询失败', Skipped: '已跳过', Failed: '申请失败',
+} satisfies Record<MasterBomApplicationItem['status'], string>
+
+function masterPresentation(project: ProjectSummary, header?: ProjectBomHeader) {
+  const canManage = canApplyMaster(project) && (project.id !== props.project.id || canApplyMaster(props.project))
+  const rejectedDraft = header?.applicationStatus === 'Rejected' && header.approvalStatus === 'Draft' && !!header.materialId
+  const existing = !!header?.materialCode
+  const failed = header?.automaticStatus === 'Failed' || header?.automaticStatus === 'WaitingRetry' || header?.canRetryAutomatic
+  const processing = ['ApprovalQueued', 'Running', 'Queued', 'Paused'].includes(header?.automaticStatus ?? '')
+  const unrequested = !header?.applicationId && !header?.applicationStatus
+    && (!header?.materialId || header.approvalStatus === 'Draft' && header.automaticStatus === 'NotRequested')
+  if (!existing && !processing && !failed && header?.materialId && !header.applicationId && !header.applicationStatus && !unrequested) {
+    return { canManage, canApply: false, pending: false, label: '待核对料品', flow: '待核对料品', title: '已关联的料品尚未取得正式料号，请核对原料品。' }
+  }
+  if (existing || failed || processing || !unrequested && !rejectedDraft) {
+    return {
+      canManage, canApply: false, pending: !existing && !failed && header?.applicationStatus !== 'Rejected',
+      label: header?.materialCode || (failed || header?.automaticStatus === 'Paused' ? automaticText(header) : header?.applicationStatus === 'Rejected' ? '已退回' : '处理中'),
+      flow: automaticText(header), title: headerCodeTitle(header),
+    }
+  }
+  if (project.bomItemCategoryCode !== '0302' && (project.parentProjectId || project.bomItemCategoryCode !== '0301')) {
+    return { canManage, canApply: false, pending: false, label: '待配置分类', flow: '待配置分类', title: '请先配置项目主BOM料号分类。' }
+  }
+  const result = masterResults.value[project.id]
+  const pending = result?.status === 'Queued' || result?.status === 'Processing' || result?.status === 'Existing'
+  const label = result ? applicationLabels[result.status] : rejectedDraft ? '已退回' : '待申请'
+  const title = result?.message ? userErrorMessage(result.message)
+    : canManage ? '申请一级料号时自动核对历史料号。' : '请联系有权限的项目人员申请一级料号。'
+  return {
+    canManage, canApply: canManage && !pending && result?.status !== 'Linked' && result?.status !== 'RetryRequired', pending,
+    label, flow: label, title, needsReview: result?.status === 'NeedsReview',
+  }
+}
+
 const overviewRows = computed(() => orderedProjects.value.flatMap(({ project, depth }) => {
   const detail = detailCache.value[project.id]
   const masterHeader = detail?.headers.find(header => header.kind === 'Master')
+  const master = masterPresentation(project, masterHeader)
   const permissions = projectCenterPermissions(project, [])
   const categoryRows = categoryOrder.filter(kind => canAccessBomRows(permissions, kind)).map(kind => {
     const summary = detail?.categories?.find(item => item.kind === kind)
@@ -269,6 +347,8 @@ const overviewRows = computed(() => orderedProjects.value.flatMap(({ project, de
       headerKind: kind as BomHeaderKind,
       label: categoryLabels[kind],
       isMaster: false,
+      canExpand: false,
+      master: undefined,
       itemCount: summary?.itemCount ?? currentItems.length,
       unresolvedCount: summary?.unresolvedCount ?? unresolvedCount,
       version: summary?.version || released?.label || '工作区',
@@ -278,11 +358,12 @@ const overviewRows = computed(() => orderedProjects.value.flatMap(({ project, de
         .sort((left, right) => Date.parse(right) - Date.parse(left))[0],
       header,
       parentHeader: masterHeader,
+      parentLabel: master.label,
     }
   })
   const releasedDates = categoryRows.map(row => row.releasedAt).filter((value): value is string => !!value)
   const activeCategoryRows = categoryRows.filter(row => (detail?.categories?.find(item => item.kind === row.kind)?.effectiveCount ?? effectiveRows(detail?.current[row.kind] ?? []).length) > 0)
-  const directChildren = props.projects.filter(item => item.parentProjectId === project.id)
+  const directChildren = childrenByParent.value.get(project.id) ?? []
   const masterItemCount = activeCategoryRows.length + directChildren.length
   const masterUnresolvedCount = activeCategoryRows.filter(row => !row.header?.materialCode).length
     + directChildren.filter(child => !detailCache.value[child.id]?.headers.find(header => header.kind === 'Master')?.materialCode).length
@@ -298,6 +379,8 @@ const overviewRows = computed(() => orderedProjects.value.flatMap(({ project, de
     headerKind: 'Master' as BomHeaderKind,
     label: '项目主BOM',
     isMaster: true,
+    canExpand: categoryRows.length > 0 && !detailErrors.value[project.id],
+    master,
     itemCount: masterItemCount,
     unresolvedCount: masterUnresolvedCount,
     version: '三类汇总',
@@ -305,17 +388,70 @@ const overviewRows = computed(() => orderedProjects.value.flatMap(({ project, de
     releasedAt: releasedDates.sort((left, right) => new Date(right).getTime() - new Date(left).getTime())[0],
     header: masterHeader,
     parentHeader: undefined,
+    parentLabel: undefined,
   }, ...categoryRows]
 }))
 const visibleOverviewRows = computed(() => overviewRows.value.filter(row => row.isMaster
-  || (!categoryRowsCollapsed.value && !detailErrors.value[row.project.id] && isProjectExpanded(row.project))))
+  || (!detailErrors.value[row.project.id] && isProjectExpanded(row.project))))
+const expandableRows = computed(() => overviewRows.value.filter(row => row.canExpand))
+const hasExpandedCategories = computed(() => expandableRows.value.some(row => isProjectExpanded(row.project)))
 
 function isHeaderEligible(row: (typeof overviewRows.value)[number]) {
   return !rootHasChildren.value || row.project.id !== rootProjectId.value || row.headerKind === 'Master'
 }
-const eligibleHeaderRows = computed(() => overviewRows.value.filter(row => !detailErrors.value[row.project.id] && isHeaderEligible(row)))
-const missingHeaderCount = computed(() => eligibleHeaderRows.value.filter(row => !row.header?.materialId || row.header.applicationStatus === 'Rejected').length)
-const pendingHeaderCount = computed(() => eligibleHeaderRows.value.filter(row => row.header?.materialId && !row.header.materialCode).length)
+const masterRows = computed(() => overviewRows.value.filter(row => row.master && detailCache.value[row.project.id]))
+const masterSummary = computed(() => {
+  if (error.value || !masterRows.value.length) return ''
+  const missing = masterRows.value.filter(row => !row.header?.materialCode && !row.master?.pending).length
+  const paused = masterRows.value.filter(row => row.master?.pending && row.header?.automaticStatus === 'Paused').length
+  const pending = masterRows.value.filter(row => row.master?.pending).length - paused
+  const summary = [
+    missing && `缺少 ${missing} 个一级料号`,
+    pending && `${pending} 个一级料号处理中`,
+    paused && `${paused} 个一级料号等待 U9C 恢复`,
+    masterRows.value.some(row => row.master?.needsReview) && '有历史料号需人工核对',
+  ].filter(Boolean).join('，')
+  return summary || (Object.keys(detailErrors.value).length ? '已读取项目的一级料号已齐全' : '一级料号已齐全')
+})
+const showBatchApplication = computed(() => masterRows.value.some(row => row.project.id === props.project.id && row.master?.canManage))
+const canApplyBatch = computed(() => showBatchApplication.value && masterRows.value.some(row => row.master?.canApply))
+
+async function applyMaster(projectId?: string) {
+  if (applicationBusy.value || error.value) return
+  const batch = !projectId
+  if (batch ? !canApplyBatch.value : !masterRows.value.some(row => row.project.id === projectId && row.master?.canApply)) return
+  const scope = applicationScope
+  const target = projectId ?? props.project.id
+  applyingMaster.value = { projectId: target, batch }
+  try {
+    const { items, automaticProcessingPaused } = await applyMasterBomHeaders(target, batch && isMainProject.value, props.token)
+    if (scope !== applicationScope || disposed) return
+    const counts = new Map<MasterBomApplicationItem['status'], number>()
+    for (const item of items) {
+      if (!projectById.value.has(item.projectId) || !batch && item.projectId !== target) continue
+      masterResults.value[item.projectId] = item
+      counts.set(item.status, (counts.get(item.status) ?? 0) + 1)
+    }
+    const message = [...counts].map(([status, count]) => `${applicationLabels[status]} ${count} 项`).join('，')
+      + (automaticProcessingPaused && counts.has('Queued') ? '，等待 U9C 恢复' : '')
+    if (counts.has('NeedsReview') || counts.has('VerificationFailed') || counts.has('Failed') || counts.has('RetryRequired') || counts.has('Skipped'))
+      ElMessage.warning(`${message}。请查看各项目的自动流程。`)
+    else if (message) ElMessage.success(message)
+    else ElMessage.info('没有可申请的一级料号。')
+  } catch (reason) {
+    if (scope !== applicationScope || disposed) return
+    ElMessage.error(reason instanceof PdmApiError && reason.status === 403 ? '当前账号没有该项目的一级料号申请权限。'
+      : reason instanceof PdmApiError && reason.status === 404 ? '服务暂不支持申请一级料号，请联系管理员更新服务。'
+      : reason instanceof Error ? reason.message : '一级料号申请结果未确认，请刷新后核对。')
+  } finally {
+    if (scope === applicationScope && !disposed) {
+      // 即使请求中断也先核对持久化状态，避免重复提交。
+      overviewLoadedAt = 0
+      await loadOverview(true)
+      if (scope === applicationScope) applyingMaster.value = undefined
+    }
+  }
+}
 
 function u9BomStateText(row: (typeof overviewRows.value)[number]) {
   if (!isHeaderEligible(row)) return '不纳入'
@@ -508,6 +644,7 @@ async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
 }
 
 function headerCodeText(header?: ProjectBomHeader, eligible = true) {
+  if (header?.automaticStatus === 'Paused' && !header.materialCode) return automaticText(header)
   if (!eligible && !header?.materialId) return '不申请'
   if (!header?.materialId) return '待BOM发布'
   if (header.materialCode) return header.materialCode
@@ -559,8 +696,9 @@ async function loadOverview(force = false) {
     let legacy = false
     try {
       const summaries = await readBomHierarchyOverview(props.project.id, props.token)
+      const byProject = new Map(summaries.map(item => [item.projectId, item]))
       loaded = projectsToLoad.map(project => {
-        const summary = summaries.find(item => item.projectId === project.id)
+        const summary = byProject.get(project.id)
         return summary && !summary.error ? { status: 'fulfilled', value: { categories: summary.categories, headers: summary.headers, current: { Standard: [], NonStandard: [], Electrical: [] }, versions: [], releases: [] } }
           : { status: 'rejected', reason: new Error(summary?.error || '当前项目没有BOM内容查看权限。') }
       })
@@ -579,7 +717,7 @@ async function loadOverview(force = false) {
         delete nextErrors[project.id]
       } else {
         delete nextDetails[project.id]
-        nextErrors[project.id] = result.reason instanceof Error ? result.reason.message : '读取失败'
+        nextErrors[project.id] = result.reason instanceof Error ? userErrorMessage(result.reason.message) : '读取失败'
       }
     })
     detailCache.value = nextDetails
@@ -588,14 +726,15 @@ async function loadOverview(force = false) {
     if (legacy) await refreshU9BomStates()
     else void nextTick().then(scheduleVisibleU9Check)
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : 'BOM层级状态加载失败'
+    if (generation === overviewLoadGeneration) error.value = reason instanceof Error ? userErrorMessage(reason.message) : 'BOM层级状态加载失败'
   } finally {
     if (generation === overviewLoadGeneration) loading.value = false
   }
 }
 
 function refreshOverview() {
-  if (loading.value || syncingRowKey.value) return
+  if (applicationBusy.value || syncingRowKey.value) return
+  masterResults.value = {}
   void loadOverview(true).then(() => refreshU9BomStates())
 }
 
@@ -611,7 +750,13 @@ watch([rootProjectId, () => props.token, () => props.projects.map(project => `${
   checkedU9Rows.clear()
 })
 
-watch([rootProjectId, hierarchySignature, () => props.token], () => {
+watch([rootProjectId, hierarchySignature, () => props.token, () => props.project.id, () => props.project.organizationId], () => {
+  applicationScope++
+  applyingMaster.value = undefined
+  retryingApplicationId.value = ''
+  masterResults.value = {}
+  loading.value = false
+  error.value = ''
   detailCache.value = {}
   detailErrors.value = {}
   void loadOverview(true)
@@ -628,45 +773,67 @@ watch(() => props.active, (active, previous) => {
     <div v-if="error" class="bom-overview__error" role="alert">{{ error }}</div>
     <div v-if="Object.keys(detailErrors).length" class="bom-overview__error" role="alert">部分项目BOM读取失败：{{ hierarchyProjects.filter(project => detailErrors[project.id]).map(project => project.code).join('、') }}。其他项目仍可查看，请刷新重试。</div>
     <div class="bom-overview__generation">
-      <span v-if="editable">{{ Object.keys(detailErrors).length && !eligibleHeaderRows.length ? '项目BOM读取失败，暂无法统计自动流程' : missingHeaderCount ? `缺少 ${missingHeaderCount} 个 BOM 料号，历史项目请先核对 U9C` : pendingHeaderCount ? `${pendingHeaderCount} 个BOM料号尚未完成自动处理，请查看各行状态` : '全部 BOM 料号已就绪' }}</span>
-      <HistoricalBomSync v-if="['project.view', 'project.content.view', 'bom.edit'].every(code => project.effectiveProjectPermissions?.includes(code))" :token="token" :project-id="project.id" @updated="refreshOverview" />
-      <button v-if="historyProjects.length" type="button" class="pdm-secondary-action" :disabled="!token"
-        @click="loadHistory(historyProjects.find(item => item.id === project.id)?.id ?? historyProjects[0]!.id)">同步记录</button>
-      <button type="button" class="pdm-secondary-action pdm-capsule-action" :aria-label="categoryRowsCollapsed ? '展开全部三类BOM' : '折叠全部三类BOM'"
-        :aria-expanded="!categoryRowsCollapsed" @click="categoryRowsCollapsed = !categoryRowsCollapsed">{{ categoryRowsCollapsed ? '展开' : '折叠' }}</button>
-      <button type="button" class="pdm-secondary-action" aria-label="刷新多级BOM" :disabled="loading || !!syncingRowKey || !token" @click="refreshOverview">刷新</button>
+      <span role="status">{{ masterSummary }}</span>
+      <button v-if="showBatchApplication" type="button" data-pdm-primary
+        :title="isMainProject ? '申请当前主项目及有权限的子项目的一级料号，跳过已有料号和处理中的项目。' : '仅申请当前子项目的一级料号。'"
+        :disabled="applicationBusy || !!error || !canApplyBatch" @click="applyMaster()">{{ applyingMaster?.batch ? '正在申请…' : '申请料号' }}</button>
+      <button type="button" class="pdm-secondary-action pdm-capsule-action" :aria-label="hasExpandedCategories ? '折叠全部三类BOM' : '展开全部三类BOM'"
+        :aria-expanded="hasExpandedCategories" :disabled="expandableRows.length === 0"
+        @click="toggleAllCategories">{{ hasExpandedCategories ? '折叠' : '展开' }}</button>
+      <button type="button" class="pdm-secondary-action" aria-label="刷新多级BOM" :disabled="applicationBusy || !!syncingRowKey" @click="refreshOverview">刷新</button>
     </div>
 
     <div class="bom-overview__table-wrap" @scroll.passive="scheduleVisibleU9Check">
-      <table>
+      <table data-pdm-column-layout="custom" :data-pdm-min-width="overviewMinWidth"
+        :data-pdm-column-minimums="overviewMinimums.join(',')" :style="{ minWidth: overviewMinWidth + 'px' }">
         <thead>
-          <tr><th>层级 / BOM</th><th>料号分类</th><th>本级BOM料号</th><th>上级BOM料号</th><th>物料数</th><th>PLM版本</th><th>发布状态</th><th>待处理</th><th>最近发布</th><th>自动流程</th><th>U9C料品</th><th>U9C BOM</th></tr>
+          <tr><th>层级 / BOM</th><th>料号分类</th><th>本级BOM料号</th><th>上级BOM料号</th><th>物料数</th><th>PLM版本</th><th>发布状态</th><th>待处理</th><th>最近发布</th><th>自动流程</th><th>U9C料品</th>
+            <th>
+              <span class="bom-overview__history-heading">
+                U9C BOM
+                <button v-if="historyProjects.length" type="button" class="bom-overview__history-trigger"
+                  aria-label="查看同步记录" title="查看同步记录" :disabled="!token"
+                  @click.stop="loadHistory(historyProjects.find(item => item.id === project.id)?.id ?? historyProjects[0]!.id)">
+                  <History :size="14" aria-hidden="true" />
+                </button>
+              </span>
+            </th>
+          </tr>
         </thead>
         <tbody>
-          <tr v-for="row in visibleOverviewRows" :key="row.key" :data-overview-key="row.key" :class="{ 'is-master-row': row.isMaster }" :data-bom-type="row.isMaster ? (row.project.parentProjectId ? 'ChildProject' : 'MainProject') : row.kind">
+          <tr v-for="row in visibleOverviewRows" :key="row.key" :data-overview-key="row.key"
+            :class="{ 'is-master-row': row.isMaster, 'is-expandable-row': row.canExpand }"
+            :data-bom-type="row.isMaster ? (row.project.parentProjectId ? 'ChildProject' : 'MainProject') : row.kind"
+            @click="row.canExpand && toggleProjectRow($event, row.project)">
             <td v-if="detailErrors[row.project.id]" colspan="12" class="bom-overview__project-error" :style="{ paddingLeft: `${row.depth * 18 + 8}px` }">{{ row.project.code }} · {{ row.project.name }}：{{ detailErrors[row.project.id] }}</td>
             <template v-else>
             <td :title="`${row.project.code} · ${row.project.name}`">
               <span class="bom-overview__project" :style="{ paddingLeft: `${row.depth * 18}px` }">
-                <BomStructureToggle v-if="!categoryRowsCollapsed && row.isMaster && row.project.parentProjectId"
+                <BomStructureToggle v-if="row.canExpand"
                   class="bom-overview__toggle" :expanded="isProjectExpanded(row.project)"
                   :aria-label="`${isProjectExpanded(row.project) ? '折叠' : '展开'}${row.project.code}的三类BOM`"
-                  @click="toggleProject(row.project)" />
+                  @click.stop="toggleProject(row.project)" />
                 <i v-if="!row.isMaster">↳</i><strong v-if="row.isMaster">{{ row.project.code }}</strong><span v-if="row.isMaster">{{ row.project.name }} · 项目主BOM</span><button v-else type="button" class="bom-overview__link" :aria-label="`进入${row.project.code}的${row.label}`" :title="`进入${row.project.code}的${row.label}`" @click="emit('openBom', row.project.id, row.kind as VisibleBomKind)">{{ row.label }}</button></span>
             </td>
             <td>{{ headerCategoryLabel(row.project, row.headerKind) }}</td>
-            <td><span v-stocked-material.highlight="row.header?.materialCode" :class="row.header?.materialCode ? '' : isHeaderEligible(row) ? 'is-warning' : 'is-muted'" :title="isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不申请料号'">{{ headerCodeText(row.header, isHeaderEligible(row)) }}</span></td>
-            <td><span v-stocked-material.highlight="row.parentHeader?.materialCode" :class="row.parentHeader?.materialCode ? '' : row.parentHeader?.materialId ? 'is-warning' : 'is-muted'">{{ row.parentHeader ? headerCodeText(row.parentHeader) : '—' }}</span></td>
+            <td>
+              <button v-if="row.master?.canApply && detailCache[row.project.id]" type="button" data-pdm-primary
+                :aria-label="`为${row.project.code}申请料号`" :title="row.master.title" :disabled="applicationBusy || !!error"
+                @click="applyMaster(row.project.id)">{{ applyingMaster && !applyingMaster.batch && applyingMaster.projectId === row.project.id ? '正在申请…' : '申请料号' }}</button>
+              <span v-else v-stocked-material.highlight="row.header?.materialCode" :class="row.header?.materialCode ? '' : isHeaderEligible(row) ? 'is-warning' : 'is-muted'"
+                :title="row.master?.title ?? (isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不申请料号')">{{ row.master?.label ?? headerCodeText(row.header, isHeaderEligible(row)) }}</span>
+            </td>
+            <td><span v-stocked-material.highlight="row.parentHeader?.materialCode" :class="row.parentHeader?.materialCode ? '' : row.parentHeader?.materialId ? 'is-warning' : 'is-muted'">{{ row.parentHeader ? row.parentLabel : '—' }}</span></td>
             <td>{{ row.itemCount }}</td>
             <td>{{ row.version }}</td>
             <td><span :class="row.releaseStatus === '正式发布' ? 'is-success' : row.releaseStatus === '未发布' ? 'is-warning' : 'is-muted'">{{ row.releaseStatus }}</span></td>
             <td><span :class="row.unresolvedCount ? 'is-warning' : 'is-success'">{{ row.unresolvedCount ? `${row.unresolvedCount} 项` : '正常' }}</span></td>
             <td :title="formatDate(row.releasedAt)">{{ formatDate(row.releasedAt) }}</td>
-            <td :title="isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不生成料号'">
-              <button v-if="canEditRow(row.project, row.headerKind) && row.header?.canRetryAutomatic" type="button" class="bom-overview__sync is-warning" :disabled="!!retryingApplicationId" :aria-label="`重试 ${row.project.code} ${row.headerKind} 料号自动处理`" @click="retryAutomatic(row.header)">{{ retryingApplicationId === row.header.applicationId ? '正在重试…' : automaticText(row.header) }}</button>
-              <span v-else :class="row.header?.materialCode ? 'is-success' : row.header?.applicationId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : automaticText(row.header) }}</span>
+            <td :title="row.master?.title ?? (isHeaderEligible(row) ? headerCodeTitle(row.header) : '主项目已有子项目，本级三类BOM不生成料号')">
+              <button v-if="(row.master?.canManage ?? canEditRow(row.project, row.headerKind)) && row.header?.canRetryAutomatic" type="button" class="bom-overview__sync is-warning" :disabled="applicationBusy || !!error" :aria-label="`重试 ${row.project.code} ${row.headerKind} 料号自动处理`" @click="retryAutomatic(row.header)">{{ retryingApplicationId === row.header.applicationId ? '正在重试…' : automaticText(row.header) }}</button>
+              <span v-else :class="row.header?.materialCode ? 'is-success' : row.header?.applicationId ? 'is-warning' : 'is-muted'">{{ row.master?.flow ?? (!isHeaderEligible(row) && !row.header?.materialId ? '不生成' : automaticText(row.header)) }}</span>
             </td>
-            <td :title="headerCodeTitle(row.header)"><span :class="row.header?.materialCode ? 'is-success' : row.header?.materialId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : row.header?.materialCode ? '已回写' : row.header?.automaticStatus === 'Failed' || row.header?.automaticStatus === 'WaitingRetry' ? '未同步' : row.header?.materialId ? '待同步' : '待生成' }}</span></td>
+            <td :title="row.master?.title ?? headerCodeTitle(row.header)"><span :class="row.header?.materialCode ? 'is-success' : row.header?.materialId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : row.header?.materialCode ? '已回写' : row.header?.automaticStatus === 'Failed' || row.header?.automaticStatus === 'WaitingRetry' ? '未同步' : row.header?.materialId ? '待同步' : '待生成' }}</span></td>
             <td :title="u9Reasons[row.key]">
               <span v-if="row.header?.materialCode && u9BomStates[row.key] === 'historical'" class="is-muted">历史只读</span>
               <button v-else-if="row.header?.materialCode && u9BomStates[row.key] === 'failed'" type="button" class="bom-overview__reason"
@@ -721,6 +888,14 @@ watch(() => props.active, (active, previous) => {
 .bom-overview__reason { border:0; padding:0; background:transparent; color:var(--pdm-danger); cursor:help; max-width:100%; font:inherit }
 .bom-overview__reason small { display:block; font-size:var(--pdm-font-size-caption); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .bom-overview__generation { flex-wrap:wrap }
+.bom-overview__history-heading { display: inline-flex; align-items: center; gap: 4px; }
+.bom-overview__history-trigger {
+  display: inline-grid; place-items: center; inline-size: 22px; block-size: 22px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--pdm-muted); cursor: pointer;
+}
+.bom-overview__history-trigger:hover:not(:disabled) { background: var(--pdm-surface-muted); color: var(--pdm-text); }
+.bom-overview__history-trigger:focus-visible { outline: 2px solid var(--pdm-blue); outline-offset: -2px; }
+.bom-overview__history-trigger:disabled { opacity: .5; cursor: default; }
 .bom-history { font-size: var(--pdm-font-size-body); overflow-wrap: anywhere; }
 .bom-history p { margin: 6px 0; color: var(--pdm-text-soft); }
 .bom-history .el-select { flex: 1; min-width: 150px; }
@@ -740,6 +915,8 @@ watch(() => props.active, (active, previous) => {
 .bom-overview__table-wrap tr.is-master-row > td span,
 .bom-overview__table-wrap tr.is-master-row > td button { color: var(--pdm-text); }
 .bom-overview__table-wrap tr[data-bom-type] > td { background: var(--bom-row-background) !important; }
+.bom-overview__table-wrap tr.is-expandable-row { cursor: pointer; }
+.bom-overview__table-wrap tr.is-expandable-row:hover > td { background: var(--pdm-table-header) !important; }
 .bom-overview__table-wrap tr[data-bom-type] .bom-overview__project,
 .bom-overview__table-wrap tr[data-bom-type] .bom-overview__project span,
 .bom-overview__table-wrap tr[data-bom-type] .bom-overview__link { color: var(--bom-name-color); }

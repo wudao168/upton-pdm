@@ -111,8 +111,10 @@ public sealed class ProductionExceptionFlowTests : IDisposable
     {
         await Create(route, mode);
         await Reach(source);
-        await Move("Pause", 3, source);
-        await Move("TaskCancelled", 2, source);
+        await Move("Pause", 5, source);
+        var cancelled = await Move("TaskCancelled", 2, source);
+        Assert.Equal(2, cancelled.State.Movements.Last().CancelledPauseQuantity);
+        Assert.Equal(3, ProductionQuantityFlow.Held(cancelled.State, cancelled.State.Lots[0], source));
         await Move("StageScrap", 2, source);
         await Assert.ThrowsAsync<PdmRuleException>(() => Move("StageScrap", 99, source));
         await FinishAvailable();
@@ -170,7 +172,14 @@ public sealed class ProductionExceptionFlowTests : IDisposable
     {
         await Create(route, mode);
         await Reach(source);
-        await Move("Cancelled", 2, source);
+        await Move("Pause", 10, source);
+        var partial = await Move("Cancelled", 2, source);
+        Assert.Equal(2, partial.State.Movements.Last().CancelledPauseQuantity);
+        Assert.Equal(8, ProductionQuantityFlow.Paused(partial.State, partial.State.Lots[0]));
+        Assert.True(partial.State.Lots[0].Paused);
+        Assert.DoesNotContain(partial.State.Movements, m => m.Kind == "Resume");
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Resume", 9, source));
+        await Move("Resume", 8, source);
         await FinishAvailable();
         var record = await Read();
         Assert.Equal(8, ProductionTrackingRules.EffectiveDemand(record.State, record.State.Lines[0]));
@@ -178,6 +187,46 @@ public sealed class ProductionExceptionFlowTests : IDisposable
         Assert.Equal(0, ProductionTrackingRules.Unassigned(record.State, record.State.Lines[0]));
         Assert.Equal("变更已结案", ProductionTrackingRules.Status(record.State));
         await Assert.ThrowsAsync<PdmRuleException>(() => Move("StageScrap", 1, "Issue"));
+    }
+
+    [Fact]
+    public async Task HistoricalCancellationsDoNotConsumePausedStockAndIssuedStockCannotBeCancelled()
+    {
+        await Create("External", "DepartmentHandover");
+        await Reach("Pass");
+        await Move("Issue", 4);
+        await Move("Pause", 3, "Pass");
+        var current = await Move("Cancelled", 2, "Pass");
+        var legacy = current.State with { Movements = current.State.Movements.Select(m => m with { CancelledPauseQuantity = 0 }).ToArray() };
+        Assert.Equal(3, ProductionQuantityFlow.Paused(legacy, legacy.Lots[0]));
+        Assert.Equal(1, ProductionQuantityFlow.Paused(current.State, current.State.Lots[0]));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Cancelled", 5, "Pass"));
+        var cancelled = await Move("Cancelled", 4, "Pass");
+        var line = cancelled.State.Lines[0];
+        Assert.Equal(1, cancelled.State.Movements.Last().CancelledPauseQuantity);
+        Assert.Equal(0, ProductionQuantityFlow.Paused(cancelled.State, cancelled.State.Lots[0]));
+        Assert.Equal(4, ProductionTrackingRules.Issued(cancelled.State, line.Id));
+        Assert.Equal(4, ProductionTrackingRules.EffectiveDemand(cancelled.State, line));
+        Assert.Equal(10, ProductionTrackingRules.Total(cancelled.State, lotId, "Pass"));
+        Assert.Equal(4, ProductionTrackingRules.Qualified(cancelled.State, line.Id));
+        Assert.DoesNotContain(cancelled.State.Movements, m => m.Kind == "Resume");
+    }
+
+    [Fact]
+    public async Task LegacyPauseCanCancelWithoutResumingAndLaterNewHoldsAreIndependent()
+    {
+        var current = await Create("External", "DepartmentHandover");
+        var old = current.State with { Lots = [current.State.Lots[0] with { Paused = true }],
+            Movements = [.. current.State.Movements, new(Guid.NewGuid(), Guid.NewGuid(), lotId, "Pause", 10, "admin", DateTimeOffset.UtcNow)] };
+        Assert.True(await store.SaveAsync(current with { State = old }, current.RowVersion, default));
+        var partial = await Move("TaskCancelled", 3, "Assigned");
+        Assert.True(partial.State.Lots[0].Paused);
+        Assert.Equal(7, ProductionQuantityFlow.Paused(partial.State, partial.State.Lots[0]));
+        Assert.Equal(3, partial.State.Movements.Last().CancelledPauseQuantity);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Resume", 5));
+        await Move("Resume", 7);
+        var held = await Move("Pause", 2, "Assigned");
+        Assert.Equal(2, ProductionQuantityFlow.Paused(held.State, held.State.Lots[0]));
     }
 
     [Fact]
@@ -200,6 +249,164 @@ public sealed class ProductionExceptionFlowTests : IDisposable
         await Move("StageScrap", 1, "ExternalDelivered");
         await Move("Resume", 1, "Pass");
         CheckConservation((await Read()).State);
+    }
+
+    [Fact]
+    public async Task FrozenChangeCanConsumeHeldStockDuringPackagePauseWithoutReopeningProduction()
+    {
+        await Create("External", "DepartmentHandover");
+        await Move("ExternalDelivered", 6);
+        await Move("QualityReceived", 4);
+        await Move("Pass", 2);
+        await Move("Issue", 1);
+        await Move("Pause", 2, "Assigned");
+        await Move("Pause", 1, "Pass");
+        var original = (await repository.FindReleasePackageAsync(releaseId, default))!;
+        var changed = original with
+        {
+            Id = Guid.NewGuid(), Number = "EX-REDUCE", Scope = ReleaseScope.NonStandardSupplement,
+            PublishedAt = original.PublishedAt!.Value.AddMinutes(1),
+            NonStandardBomSnapshot = [original.NonStandardBomSnapshot[0] with { Quantity = 6 }]
+        };
+        await repository.CreateReleasePackageAsync(changed, default);
+        var frozen = await Read();
+        Assert.True(frozen.State.Lots[0].Frozen);
+        Assert.True(await store.SaveAsync(frozen with { State = frozen.State with { FlowStatus = "Paused" } }, frozen.RowVersion, default));
+        var request = new ResolveProductionRevision(lotId, changed.Id, "CancelRemaining", "退回三件暂停件及一件在制品", Guid.NewGuid(), 4);
+        var resolved = await Service.ResolveRevisionAsync(releaseId, request, "admin", UserRole.Administrator, default);
+        Assert.Equal("Paused", resolved.State.FlowStatus);
+        Assert.False(resolved.State.Lots[0].Frozen);
+        Assert.Equal(3, resolved.State.Movements.Sum(m => m.CancelledPauseQuantity));
+        Assert.Equal(4, ProductionTrackingRules.Total(resolved.State, lotId, "Cancelled"));
+        Assert.Equal(0, ProductionQuantityFlow.Paused(resolved.State, resolved.State.Lots[0]));
+        Assert.Equal(1, ProductionTrackingRules.Total(resolved.State, lotId, "Issue"));
+        Assert.Equal(1, ProductionTrackingRules.Qualified(resolved.State, resolved.State.Lines[0].Id));
+        Assert.DoesNotContain(resolved.State.Movements, m => m.Kind == "Resume");
+        CheckConservation(resolved.State);
+        var inactive = await Assert.ThrowsAsync<ProductionMovementInactiveException>(() => Move("ExternalDelivered", 1));
+        Assert.Equal("Paused", inactive.FlowStatus);
+        Assert.Equal(resolved.RowVersion, (await Service.ResolveRevisionAsync(releaseId, request, "admin", UserRole.Administrator, default)).RowVersion);
+        Assert.True(await store.SaveAsync(resolved with { State = resolved.State with { FlowStatus = "Active" } }, resolved.RowVersion, default));
+        await FinishAvailable();
+        Assert.Equal(6, ProductionTrackingRules.Total((await Read()).State, lotId, "Issue"));
+    }
+
+    [Theory]
+    [InlineData("Offline", "Active")]
+    [InlineData("Cancelled", "Active")]
+    [InlineData("Active", "Offline")]
+    [InlineData("Active", "Paused")]
+    [InlineData("Active", "Cancelled")]
+    public async Task FrozenTransferHonorsStatusOnBothPackages(string oldStatus, string newStatus)
+    {
+        await Create("Self", "DepartmentHandover");
+        var original = (await repository.FindReleasePackageAsync(releaseId, default))!;
+        var changed = original with
+        {
+            Id = Guid.NewGuid(), Number = "EX-TRANSFER", Scope = ReleaseScope.NonStandardSupplement,
+            PublishedAt = original.PublishedAt!.Value.AddMinutes(1),
+            NonStandardBomSnapshot = [original.NonStandardBomSnapshot[0] with { Revision = "C" }]
+        };
+        await repository.CreateReleasePackageAsync(changed, default);
+        var target = await Service.ReceiveAsync(changed.Id, Guid.NewGuid(), "admin", UserRole.Administrator, default);
+        var frozen = await Read();
+        Assert.True(frozen.State.Lots[0].Frozen);
+        Assert.True(await store.SaveAsync(frozen with { State = frozen.State with { FlowStatus = oldStatus } }, frozen.RowVersion, default));
+        Assert.True(await store.SaveAsync(target with { State = target.State with { FlowStatus = newStatus } }, target.RowVersion, default));
+        var request = new ResolveProductionRevision(lotId, changed.Id, "TransferNew", "转入新版", Guid.NewGuid());
+        await Assert.ThrowsAsync<PdmRuleException>(() => Service.ResolveRevisionAsync(releaseId, request, "admin", UserRole.Administrator, default));
+        Assert.Empty((await Read()).State.RevisionDecisions);
+        Assert.Empty((await store.FindAsync(changed.Id, default))!.State.RevisionDecisions);
+    }
+
+    [Fact]
+    public async Task CancelledLotCannotBeScheduledAgainAfterCapacityIsReleased()
+    {
+        await Create("Self", "ResourceOperations");
+        await Move("ProductionReceived", 10);
+        await Move("Pause", 10, "ProductionReceived");
+        var record = await Move("TaskCancelled", 10, "ProductionReceived");
+        Assert.Empty(record.State.Lots[0].Schedule);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Service.ScheduleAsync(releaseId,
+            new(lotId, [new("CNC组", date, 1)], date, Guid.NewGuid()), "admin", UserRole.Administrator, default));
+    }
+
+    [Theory]
+    [InlineData("Paused")]
+    [InlineData("Offline")]
+    [InlineData("Cancelled")]
+    public async Task AcceptedMovementCanBeReconciledAfterPackageStopsWithoutNewWork(string status)
+    {
+        await Create("Self", "DepartmentHandover");
+        var moved = Guid.NewGuid();
+        var paused = Guid.NewGuid();
+        await Move("ProductionReceived", 5, request: moved);
+        var prior = await Move("Pause", 2, "ProductionReceived", paused);
+        Assert.True(await store.SaveAsync(prior with { State = prior.State with { FlowStatus = status } }, prior.RowVersion, default));
+        var locked = await Read();
+        var confirmed = await Move("ProductionReceived", 5, request: moved);
+        Assert.Equal(locked.RowVersion, confirmed.RowVersion);
+        Assert.Equal(locked.RowVersion, (await Move("Pause", 2, "ProductionReceived", paused)).RowVersion);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Move("ProductionReceived", 4, request: moved));
+        await Assert.ThrowsAsync<PdmConflictException>(() => Move("Pause", 2, "Assigned", paused));
+        await Assert.ThrowsAsync<PdmConflictException>(() => Move("ProductionReceived", 5, request: moved, workstationId: Guid.NewGuid()));
+        var stopped = await Assert.ThrowsAsync<ProductionMovementInactiveException>(() => Move("ProductionReceived", 1));
+        Assert.Equal(status, stopped.FlowStatus);
+        var saved = await Read();
+        Assert.Equal(locked.RowVersion, saved.RowVersion);
+        Assert.Equal(locked.State.Movements.Select(m => m.Id), saved.State.Movements.Select(m => m.Id));
+    }
+
+    [Theory]
+    [InlineData("Paused", 1)]
+    [InlineData("Offline", 0)]
+    [InlineData("Cancelled", 0)]
+    public async Task StoppedPackagesProtectExistingDetailsAndRejectStaleProductionRequests(string status, int hours)
+    {
+        var record = await Create("Self", "ResourceOperations");
+        var lineId = record.State.Lines[0].Id;
+        const UserRole role = UserRole.Administrator;
+        const string actor = "admin";
+        var date = DateOnly.FromDateTime(DateTime.UtcNow);
+        var state = record.State with { FlowStatus = status };
+        Assert.True(await store.SaveAsync(record with { State = state }, record.RowVersion, default));
+        var blocked = await Read();
+        async Task Blocked(Func<Task> action)
+        {
+            var ex = await Assert.ThrowsAsync<PdmRuleException>(action);
+            Assert.Equal(ProductionTrackingRules.InactiveHint(state), ex.Message);
+        }
+        var actions = await Service.ActionsAsync(releaseId, actor, role, default);
+        Assert.Empty(actions.Actions);
+        Assert.False(actions.CanControl);
+        Assert.False(actions.CanPrintLabels);
+        Assert.Equal(ProductionTrackingRules.InactiveHint(state), actions.Hint);
+        Assert.Empty((await Service.BatchControlActionsAsync(releaseId, actor, role, default)).Actions);
+        Assert.Equal(0, ProductionQuantityFlow.Remaining(state, state.Lots[0], "ProductionReceived"));
+        Assert.Equal(0, ProductionQuantityFlow.ControlRemaining(state, state.Lots[0], "Cancelled", "Assigned"));
+        await Blocked(() => Service.ResolveScanAsync($"UPLM-PRODUCTION|{releaseId:N}|{lotId:N}", actor, role, default));
+        await Blocked(() => Service.ReceiveAsync(releaseId, Guid.NewGuid(), actor, role, default));
+        await Blocked(() => Service.AssignAsync(releaseId, new(lineId, "Self", 1, null, null, null, Guid.NewGuid()), actor, role, default));
+        await Blocked(() => Service.BatchAllocateAsync(releaseId, new([lineId], "Self", null, null, null, "重新分配",
+            Guid.NewGuid(), blocked.RowVersion), actor, role, default));
+        await Blocked(() => Service.UpdateAllocationAsync(releaseId, new(lotId, "Self", 1, null, null, null, "调整",
+            Guid.NewGuid(), blocked.RowVersion), actor, role, default));
+        await Blocked(() => Service.ScheduleAsync(releaseId, new(lotId, [new("CNC组", date, 1)], date, Guid.NewGuid()), actor, role, default));
+        await Blocked(() => Service.UpdateLotPromiseAsync(releaseId, new(lotId, date, "调整", Guid.NewGuid()), actor, role, default));
+        await Blocked(() => Service.UpdateDeliveryAsync(releaseId, new(lineId, "Urgent", date, "调整", Guid.NewGuid()), actor, role, default));
+        foreach (var kind in new[] { "ProductionReceived", "Cancelled" })
+        {
+            var error = await Assert.ThrowsAsync<ProductionMovementInactiveException>(() =>
+                Move(kind, 1, kind == "Cancelled" ? "Assigned" : null));
+            Assert.Equal(status, error.FlowStatus);
+            Assert.Equal(ProductionTrackingRules.InactiveHint(state), error.Message);
+        }
+        await Blocked(() => Service.BatchControlsAsync(releaseId, new("Cancelled", [new(lotId, "Assigned", 1)], "退回",
+            Guid.NewGuid(), blocked.RowVersion), actor, role, default));
+        await Blocked(() => Service.CancelUnassignedDemandAsync(releaseId, new(lineId, 1, "退回", Guid.NewGuid()), actor, role, default));
+        Assert.Equal(hours, (await Service.CapacityAsync(actor, role, default)).Usage.Single().CommittedHours);
+        Assert.Equal(blocked.RowVersion, (await Read()).RowVersion);
     }
 
     [Fact]

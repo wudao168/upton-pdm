@@ -25,7 +25,7 @@ public sealed partial class HistoricalBomService
 
     // 预览、确认以及发布前检查共用同一套母件和合集规则。手选不能改变组织、规格、类型或 A1 关系。
     internal static HistoricalBomMatch MatchSource(HistoricalBomState state, U9ItemReference[] items,
-        ILookup<string, HistoricalBomEdge> edges, IReadOnlyDictionary<string, string>? choices = null)
+        ILookup<string, HistoricalBomEdge> edges, IReadOnlyDictionary<string, string>? choices = null, bool masterOnly = false)
     {
         var result = new HistoricalBomMatch();
         if (!ValidKey(state.Code)) return result.Block("项目号格式需人工核对");
@@ -61,6 +61,7 @@ public sealed partial class HistoricalBomService
         if (master is null) return result.Block(state.Current.ContainsKey(ProjectBomHeaderKind.Master)
             ? "已有主料号与 U9C 不同，不覆盖" : "主料号不唯一，请选择后重新核对");
         if (master.U9CategoryCode != state.Category) return result.Block("主料号分类与项目不符");
+        if (masterOnly) return EffectiveHeader(master) ? result : result.Block($"{master.U9ItemCode} 已停用或料品资料不完整");
         result.Contents = edges[master.U9ItemCode!].ToArray();
         if (result.Contents.Any(e => string.IsNullOrWhiteSpace(e.Component) || string.IsNullOrWhiteSpace(e.BomId)))
             return result.Block("主 BOM 关系不完整，请核对 U9C");
@@ -93,9 +94,12 @@ public sealed partial class HistoricalBomService
         if (state.Current.Any(kv => result.Codes.GetValueOrDefault(kv.Key.ToString()) != kv.Value))
             return result.Block("现有绑定不同，不覆盖");
         foreach (var item in result.Mapped.Values)
-            if (U9MaterialContract.EffectiveState(item) != true || string.IsNullOrWhiteSpace(item.U9ItemName)
-                || string.IsNullOrWhiteSpace(item.U9UnitCode) || string.IsNullOrWhiteSpace(item.U9ItemId))
+            if (!EffectiveHeader(item))
                 return result.Block($"{item.U9ItemCode} 已停用或料品资料不完整");
         return result;
     }
+
+    private static bool EffectiveHeader(U9ItemReference item) =>
+        U9MaterialContract.EffectiveState(item) == true && !string.IsNullOrWhiteSpace(item.U9ItemName)
+        && !string.IsNullOrWhiteSpace(item.U9UnitCode) && !string.IsNullOrWhiteSpace(item.U9ItemId);
 }

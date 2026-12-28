@@ -144,8 +144,8 @@ public sealed class ProductionDrawingQuantitiesTests
         Assert.Equal(3, quantity.PriorReleasedQuantity);
         Assert.Equal(0, quantity.NetIssueQuantity);
         var supplement = Assert.Single(ProductionDrawingQuantities.Build(package with { Scope = ReleaseScope.NonStandardSupplement }, history));
-        Assert.Equal(0, supplement.PriorReleasedQuantity);
-        Assert.Equal(2, supplement.NetIssueQuantity);
+        Assert.Equal(3, supplement.PriorReleasedQuantity);
+        Assert.Equal(0, supplement.NetIssueQuantity);
     }
 
     [Fact]

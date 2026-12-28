@@ -23,7 +23,7 @@ export function releaseEarlyCredits(release: ReleasePackageSummary, history: Rel
   const baseline = previous.filter(item => [formalScope, `${kind}Supplement`, 'LegacyCombined'].includes(item.scope))
   const covered = new Set(supplement ? baseline.flatMap(item => itemsFor(item).map(keyFor)) : [])
   const credits = new Map<string, number>()
-  if (release.scope !== formalScope && !(supplement && baseline.length)) return credits
+  if (release.scope !== formalScope && !supplement) return credits
   for (const item of previous.filter(item => item.scope === `${kind}LongLead`)) {
     for (const row of itemsFor(item)) {
       const key = keyFor(row)

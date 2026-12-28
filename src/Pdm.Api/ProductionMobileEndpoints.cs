@@ -34,6 +34,7 @@ public static class ProductionMobileEndpoints
             {
                 var record = await tracking.FindAsync(item.ReleasePackageId, actor, role, ct);
                 if (!await AuthorizationPolicy.CanAsync(repository, record.State.ProjectId, actor, ProductionMobilePermissions.Use, ct)) continue;
+                ProductionTrackingRules.RequireActive(record.State);
                 await ProductionDocumentGuard.RequireAsync(repository, record.State, item.LineId, ct);
                 results.Add(item);
             }
@@ -59,9 +60,10 @@ public static class ProductionMobileEndpoints
             var lots = record.State.Lots.Where(item => item.LineId == lineId).ToArray();
             var lotIds = lots.Select(item => item.Id).ToHashSet();
             var actions = await tracking.ActionsAsync(id, actor, role, ct);
-            var canManageLabels = await ProductionLabelService.CanManageProjectAsync(repository, record.State.ProjectId, actor, ct);
+            var canManageLabels = ProductionTrackingRules.IsActive(record.State)
+                && await ProductionLabelService.CanManageProjectAsync(repository, record.State.ProjectId, actor, ct);
             return Results.Ok(new {
-                record.State.ReleasePackageId, record.State.ProjectId, record.State.ProjectCode, record.State.PackageNumber,
+                record.State.ReleasePackageId, record.State.ProjectId, record.State.ProjectCode, record.State.PackageNumber, record.State.FlowStatus,
                 Line = record.State.Lines.Single(item => item.Id == lineId), Lots = lots,
                 Actions = actions.Actions.Where(item => lotIds.Contains(item.LotId)).Select(item => item with
                     { CreatesPackageLabel = ProductionLabelRules.IsPackaging(record.State, lots.Single(lot => lot.Id == item.LotId), item.Kind) }), actions.Hint,
@@ -76,8 +78,16 @@ public static class ProductionMobileEndpoints
         {
             await Record(id, context, repository, tracking, ct);
             var (actor, role) = User(context);
-            var result = await tracking.RecordAsync(id, input, actor, role, ct);
-            return Results.Ok(result.State.Movements.Single(item => item.RequestId == input.RequestId));
+            try
+            {
+                var result = await tracking.RecordAsync(id, input, actor, role, ct);
+                return Results.Ok(result.State.Movements.Single(item => item.RequestId == input.RequestId));
+            }
+            catch (ProductionMovementInactiveException error)
+            {
+                // PDA 可据此解除本次未受理请求，超时或其他未知结果仍使用原编号核对。
+                return Results.BadRequest(new { code = "production_tracking_inactive", message = error.Message, error.FlowStatus });
+            }
         });
         api.MapGet("/printers", async (HttpContext context, ProductionLabelService labels, CancellationToken ct) =>
         { var (actor, role) = User(context); return Results.Ok(await labels.PrintersAsync(actor, role, ct)); });

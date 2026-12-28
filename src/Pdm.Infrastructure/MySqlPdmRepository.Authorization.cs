@@ -48,6 +48,7 @@ public sealed partial class MySqlPdmRepository
                 && stored.ProjectDingTalkBindingDefaultsApplied && stored.ProjectDingTalkBindingAdministratorDefaultsApplied
             && stored.BomEntryOptionsDefaultsApplied
             && stored.ProductionFlowControlDefaultsApplied
+            && stored.ProductionPackageControlDefaultsApplied
             && stored.ProductionStatusViewDefaultsApplied
             && stored.ProductionCenterViewDefaultsApplied
             && stored.WorkshopDefaultsApplied
@@ -65,7 +66,10 @@ public sealed partial class MySqlPdmRepository
             && stored.IndependentStaffingApplied
                 && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied && stored.StockPurchaseCycleViewDefaultsApplied
                 && stored.NotificationReminderDefaultsApplied && stored.BudgetPurchaseCorrectionDefaultsApplied && stored.BomPurchaseReleaseDefaultsApplied
-                && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied && stored.HistoricalBomSyncDefaultsApplied) return stored;
+                && stored.ProcurementReturnDefaultsApplied
+                && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied && stored.HistoricalBomSyncDefaultsApplied
+                && stored.ProjectApplicationPresalesMaintenanceDefaultsApplied
+                && stored.BomMasterApplyDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
                 AuthorizationMigration.EnableMaterialValidationDefaults(AuthorizationMigration.EnableDocumentReleaseDefaults(AuthorizationMigration.EnableUserManagementDefaults(defaults))));
@@ -88,12 +92,16 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProjectMemberTodoDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectApplicationPresalesMaintenanceDefaults(upgraded);
             upgraded = AuthorizationMigration.EnablePurchaseCostDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableHistoricalBomSyncDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableBomMasterApplyDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBudgetPurchaseCorrectionDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProcurementReturnDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomPurchaseReleaseDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomEntryOptionsDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProductionPackageControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkshopDefaults(upgraded);
@@ -172,12 +180,16 @@ public sealed partial class MySqlPdmRepository
             ProjectMemberTodoDefaultsApplied = previous.ProjectMemberTodoDefaultsApplied || settings.ProjectMemberTodoDefaultsApplied,
             StockPurchaseCycleViewDefaultsApplied = previous.StockPurchaseCycleViewDefaultsApplied || settings.StockPurchaseCycleViewDefaultsApplied,
             ProjectApplicationPresalesDefaultsApplied = previous.ProjectApplicationPresalesDefaultsApplied || settings.ProjectApplicationPresalesDefaultsApplied,
+            ProjectApplicationPresalesMaintenanceDefaultsApplied = previous.ProjectApplicationPresalesMaintenanceDefaultsApplied || settings.ProjectApplicationPresalesMaintenanceDefaultsApplied,
             HistoricalBomSyncDefaultsApplied = previous.HistoricalBomSyncDefaultsApplied || settings.HistoricalBomSyncDefaultsApplied,
+            BomMasterApplyDefaultsApplied = previous.BomMasterApplyDefaultsApplied || settings.BomMasterApplyDefaultsApplied,
             PurchaseCostDefaultsApplied = previous.PurchaseCostDefaultsApplied || settings.PurchaseCostDefaultsApplied,
             BudgetPurchaseCorrectionDefaultsApplied = previous.BudgetPurchaseCorrectionDefaultsApplied || settings.BudgetPurchaseCorrectionDefaultsApplied,
+            ProcurementReturnDefaultsApplied = previous.ProcurementReturnDefaultsApplied || settings.ProcurementReturnDefaultsApplied,
             BomPurchaseReleaseDefaultsApplied = previous.BomPurchaseReleaseDefaultsApplied || settings.BomPurchaseReleaseDefaultsApplied,
             BomEntryOptionsDefaultsApplied = previous.BomEntryOptionsDefaultsApplied || settings.BomEntryOptionsDefaultsApplied,
             ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied,
+            ProductionPackageControlDefaultsApplied = previous.ProductionPackageControlDefaultsApplied || settings.ProductionPackageControlDefaultsApplied,
             ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,
             ProductionCenterViewDefaultsApplied = previous.ProductionCenterViewDefaultsApplied || settings.ProductionCenterViewDefaultsApplied,
             WorkshopDefaultsApplied = previous.WorkshopDefaultsApplied || settings.WorkshopDefaultsApplied,

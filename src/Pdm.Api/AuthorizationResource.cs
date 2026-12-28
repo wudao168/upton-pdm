@@ -16,7 +16,7 @@ internal static class AuthorizationResource
         action = match.Groups[2].Value.ToLowerInvariant();
         if (!Guid.TryParse(match.Groups[1].Value, out releaseId)) return false;
         return HttpMethods.IsGet(request.Method) && action is "" or "actions" or "batch-control-actions"
-            || HttpMethods.IsPost(request.Method) && action is "batch-controls" or "cancel-unassigned-demand" or "movements";
+            || HttpMethods.IsPost(request.Method) && action is "batch-controls" or "cancel-unassigned-demand" or "movements" or "control-preview" or "control";
     }
 
     public static async Task<Guid?> ProjectAsync(HttpContext http, IPdmRepository repository)

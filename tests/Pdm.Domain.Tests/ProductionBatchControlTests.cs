@@ -199,6 +199,42 @@ public sealed class ProductionBatchControlTests(ITestOutputHelper output) : IDis
     }
 
     [Fact]
+    public async Task HeldPoolsCanBeCancelledDirectlyAcrossMixedStagesAndLegacyLots()
+    {
+        var initial = await Create(2);
+        var first = initial.State.Lots[0];
+        var legacy = initial.State.Lots[1];
+        var changed = initial.State with
+        {
+            Lots = [first, legacy with { Paused = true }],
+            Movements = [.. initial.State.Movements, new(Guid.NewGuid(), Guid.NewGuid(), first.Id, "ProductionReceived", 4, "admin", DateTimeOffset.UtcNow)]
+        };
+        Assert.True(await store.SaveAsync(initial with { State = changed }, initial.RowVersion, default));
+        initial = (await store.FindAsync(initial.State.ReleasePackageId, default))!;
+        ProductionControlItem[] holds = [new(first.Id, "Assigned", 6), new(first.Id, "ProductionReceived", 4)];
+        var paused = await Batch(initial, new("Pause", holds, "待核对", Guid.NewGuid(), initial.RowVersion));
+        var options = await Service.BatchControlActionsAsync(paused.State.ReleasePackageId, "admin", UserRole.Administrator, default);
+        var cancel = options.Actions.Where(a => a.Kind == "Cancelled").ToArray();
+        Assert.Equal(3, cancel.Length);
+        Assert.All(cancel, option => Assert.Equal(option.RemainingQuantity, option.PausedQuantity));
+        var request = new BatchProductionControl("Cancelled", [.. holds, new(legacy.Id, "Assigned", 10)],
+            "订单撤回，已签收实物已退库", Guid.NewGuid(), paused.RowVersion);
+        store.Reset();
+        await Assert.ThrowsAsync<PdmRuleException>(() => Batch(paused, request with { Reason = " " }));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Batch(paused, request with
+            { Items = [.. holds, new(legacy.Id, "Assigned", 11)] }));
+        Assert.Equal(0, store.Saves);
+        var saved = await Batch(paused, request);
+        Assert.Equal(saved.RowVersion, (await Batch(paused, request)).RowVersion);
+        Assert.Equal(1, store.Saves);
+        Assert.Equal(20, saved.State.Movements.Sum(m => m.CancelledPauseQuantity));
+        Assert.All(saved.State.Lots, lot => Assert.False(lot.Paused));
+        Assert.DoesNotContain(saved.State.Movements, m => m.Kind == "Resume");
+        Assert.Equal(4, ProductionTrackingRules.Total(saved.State, first.Id, "ProductionReceived"));
+        Assert.All(saved.State.Lines, line => Assert.Equal(0, ProductionTrackingRules.EffectiveDemand(saved.State, line)));
+    }
+
+    [Fact]
     public async Task LegacyWholeLotPauseRequiresFullResumeWithExplicitNullSource()
     {
         var initial = await Create(1);
@@ -262,6 +298,8 @@ public sealed class ProductionBatchControlTests(ITestOutputHelper output) : IDis
         public Task<ProductionScanCatalog> ScanCatalogAsync(Guid id, CancellationToken ct) { CatalogReads++; return inner.ScanCatalogAsync(id, ct); }
         public Task<bool> SaveScanCatalogAsync(ProductionScanCatalog value, long version, CancellationToken ct) => inner.SaveScanCatalogAsync(value, version, ct);
         public Task<DateTimeOffset> ActivationAtAsync(CancellationToken ct) => inner.ActivationAtAsync(ct);
+        public Task<IReadOnlyList<ProductionTrackingSettingChange>> TrackingHistoryAsync(Guid id, CancellationToken ct) => inner.TrackingHistoryAsync(id, ct);
+        public Task<bool> AppendTrackingSettingAsync(Guid id, ProductionTrackingSettingChange change, CancellationToken ct) => inner.AppendTrackingSettingAsync(id, change, ct);
         public Task<IReadOnlyList<ProductionTrackingRecord>> ListProjectAsync(Guid id, CancellationToken ct) => inner.ListProjectAsync(id, ct);
         public Task<IReadOnlyList<ProductionTrackingRecord>> ListCompanyAsync(Guid id, CancellationToken ct) => inner.ListCompanyAsync(id, ct);
         public Task<IReadOnlyList<ProductionTrackingRecord>> FindNameplateSerialAsync(string serial, Guid? id, CancellationToken ct) => inner.FindNameplateSerialAsync(serial, id, ct);

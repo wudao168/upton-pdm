@@ -11242,6 +11242,62 @@ for (const historyFails of [false, true]) test(`direct BOM entry loads release h
   expectNoRuntimeErrors(errors)
 })
 
+test('first supplement without a formal release requires explicit selection over LAN HTTP', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1916, height: 1080 })
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  const project = { id: projectId, code: 'PRJ-REAL-001', name: '历史项目首次增补验收', owner: 'admin', vaultLocation: 'D:/PDM', releaseLocation: 'D:/Release',
+    isActive: true, quantity: 1, serialNumbers: ['70000001'], designers: [], canReadContent: true, effectiveProjectPermissions: ['project.edit', 'bom.mechanical.edit', 'release.manage', 'release.mechanical'] }
+  await page.route('**/api/projects', route => route.fulfill({ json: [project] }))
+  await page.route(`**/api/projects/${projectId}`, route => route.fulfill({ json: project }))
+  await mockReleaseBomReads(page)
+  const rows = Array.from({ length: 43 }, (_, index) => ({
+    id: 'material-' + index, kind: 'Standard', sequence: index + 1, drawingNumber: String(1020003283 + index).padStart(11,'0'),
+    name: '接头' + (index + 1), quantity: index + 1, unit: '001', revision: 'W1', isComplete: true, specification: 'H08-01', brand: 'SMC',
+  }))
+  await page.route('**/api/projects/*/release-packages', route => route.fulfill({ json: [] }))
+  await page.route('**/api/projects/*/boms/Standard?summary=true', route => route.fulfill({ json: rows }))
+  await page.route(`**/api/projects/${projectId}/boms/Standard`, route => route.fulfill({ json: rows }))
+  await page.route('**/release-packages/formal-issues/Standard**', route => route.fulfill({ json: {} }))
+  let submitted: { scope: string; selectedBomItemIds: string[]; changeReason: string } | undefined
+  await page.route('**/api/release-packages', async route => {
+    submitted = route.request().postDataJSON()
+    await route.fulfill({ status: 400, json: { detail: '验收请求已捕获，未写入实际发布数据。' } })
+  })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('button', { name: 'BOM', exact: true }).click()
+  await page.getByRole('tab', { name: '标准件' }).click()
+  await page.locator('.pdm-bom-publish-actions').getByRole('button', { name: '发布', exact: true }).click()
+  const release = page.locator('.release-surface-drawer:not([data-pdm-genie-layer] *)')
+  const type = release.getByRole('combobox', { name: '发布类型', exact: true })
+  await expect(type).toBeVisible()
+  const started = Date.now()
+  await type.selectOption('StandardSupplement')
+  const changes = release.getByRole('checkbox', { name: /^本次纳/ })
+  await expect(changes).toHaveCount(rows.length)
+  await expect(changes.and(release.locator(':checked'))).toHaveCount(0)
+  console.log('旧项目增补初始选择', rows.length, '行', Date.now() - started, 'ms')
+  const create = release.getByRole('button', { name: '创建草稿', exact: true })
+  await setReleaseDate(release, '2027-01-05')
+  await selectReleaseDesignChange(release)
+  await expect(create).toBeDisabled()
+  await release.screenshot({ path: testInfo.outputPath('first-supplement-empty.png'), animations: 'disabled' })
+  await changes.nth(2).check()
+  await expect(changes.and(release.locator(':checked'))).toHaveCount(1)
+  await expect(create).toBeEnabled()
+  await release.screenshot({ path: testInfo.outputPath('first-supplement-selected.png'), animations: 'disabled' })
+  await create.click()
+  await expect.poll(() => submitted?.selectedBomItemIds).toEqual(['material-2'])
+  expect(submitted?.scope).toBe('StandardSupplement')
+  expect(submitted?.changeReason).toContain('设计变更')
+  expectNoRuntimeErrors(errors)
+})
+
 test('supplement release links multiple OPL issues and exposes complete publication history over LAN HTTP', async ({ page }) => {
   await page.setViewportSize({ width: 1916, height: 1080 })
   const errors: string[] = []

@@ -123,6 +123,117 @@ public sealed class ReleaseDeliveryArchiveTests
         Assert.Equal(0, await service.ArchiveAsync(Guid.NewGuid(), "admin", default));
     }
 
+    [Theory]
+    [InlineData(ReleaseScope.StandardLongLead, BomKind.Standard, "long-lead-standard-parts-bom", "mechanical.release")]
+    [InlineData(ReleaseScope.StandardFormal, BomKind.Standard, "standard-parts-bom", "mechanical.release")]
+    [InlineData(ReleaseScope.StandardSupplement, BomKind.Standard, "standard-parts-bom", "mechanical.release")]
+    [InlineData(ReleaseScope.NonStandardLongLead, BomKind.NonStandard, "long-lead-nonstandard-parts-bom", "mechanical.release")]
+    [InlineData(ReleaseScope.NonStandardWithDrawing, BomKind.NonStandard, "nonstandard-parts-bom", "mechanical.release")]
+    [InlineData(ReleaseScope.NonStandardSupplement, BomKind.NonStandard, "nonstandard-parts-bom", "mechanical.release")]
+    [InlineData(ReleaseScope.ElectricalLongLead, BomKind.Electrical, "long-lead-electrical-bom", "electrical.release")]
+    [InlineData(ReleaseScope.ElectricalFormal, BomKind.Electrical, "electrical-bom", "electrical.release")]
+    [InlineData(ReleaseScope.ElectricalSupplement, BomKind.Electrical, "electrical-bom", "electrical.release")]
+    [InlineData(ReleaseScope.PlannedOutsidePurchase, BomKind.Standard, "outside-purchase", "mechanical.release")]
+    public async Task FrozenPurchasePdfSurvivesPublicationRestoreAndPreviewRefresh(
+        ReleaseScope scope, BomKind kind, string stem, string folderKey)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pdm-purchase-publish-test", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var repository = new InMemoryPdmRepository(TimeProvider.System);
+            var files = new InMemoryProjectFileRepository(TimeProvider.System);
+            var archive = new ReleaseDeliveryArchiveService(repository, files, TimeProvider.System);
+            var project = (await repository.FindProjectAsync(ProjectId, default))! with
+                { VaultLocation = Path.Combine(root, "vault"), ReleaseLocation = Path.Combine(root, "release") };
+            var item = new BomItem(Guid.NewGuid(), project.Id, kind, 1, "TEST-01", "采购件", 1, "个", null, "M3", "W1", true);
+            var package = new ReleasePackage(Guid.NewGuid(), project.Id, "RP-QA-1", ReleasePackageState.Publishing,
+                Guid.NewGuid(), "M1", "E1", [], DateTimeOffset.UtcNow, null, null)
+            {
+                Scope = scope,
+                MechanicalBomSnapshot = kind == BomKind.Electrical ? [] : [item],
+                StandardBomSnapshot = kind == BomKind.Standard ? [item] : [],
+                NonStandardBomSnapshot = kind == BomKind.NonStandard ? [item] : [],
+                ElectricalBomSnapshot = kind == BomKind.Electrical ? [item] : []
+            };
+            var publisher = new AtomicReleasePackagePublisher(TimeProvider.System);
+            await publisher.PrepareAsync(package, project, default);
+            var staging = Path.Combine(project.VaultLocation, ".release-staging", package.Number);
+            var pdf = $"{package.Number}-{stem}-采购清单.pdf";
+            Assert.True(File.Exists(Path.Combine(staging, pdf)));
+            Directory.CreateDirectory(Path.Combine(staging, "previews"));
+            foreach (var stale in new[] { "unbound.pdf", "old.step", "old.stp", "RP-OTHER-" + stem + "-采购清单.pdf",
+                Path.Combine("previews", pdf) })
+                await File.WriteAllTextAsync(Path.Combine(staging, stale), "stale");
+
+            var published = (await publisher.PublishAsync(package, project, [], default)).PublishedPath;
+            var pdfPath = Path.Combine(published, pdf);
+            Assert.True(File.Exists(pdfPath), "采购清单在暂存目录已生成，正式发布目录缺失。");
+            var frozen = await File.ReadAllBytesAsync(pdfPath);
+            Assert.Equal(published, (await publisher.PublishAsync(package, project, [], default)).PublishedPath);
+            package = await repository.CreateReleasePackageAsync(package with
+                { PublishedPath = published, State = ReleasePackageState.Published, PublishedAt = DateTimeOffset.UtcNow }, default);
+            for (var pass = 0; pass < 2; pass++)
+            {
+                if (pass == 1) await ReleaseDeliveryFiles.RefreshManifestAsync(package, new Dictionary<Guid, DocumentPreviewArtifact>(), default);
+                await ReleaseDeliveryFiles.VerifyChecksumsAsync(published, default);
+                Assert.Equal(new[] { pdf, stem + ".xlsx" }.Order(), (await ReleaseDeliveryFiles.ManifestFilesAsync(published, default))
+                    .Select(path => Path.GetRelativePath(published, path)).Order());
+                Assert.Equal(frozen, await File.ReadAllBytesAsync(pdfPath));
+                Assert.Equal(pass == 0 ? 2 : 0, await archive.ArchiveAsync(package.Id, "system", default));
+            }
+            foreach (var (key, name) in new[] { ("purchase", pdf), (folderKey, stem + ".xlsx") })
+            {
+                var folder = (await repository.FindProjectFolderByKeyAsync(project.Id, key, default))!;
+                var file = Assert.Single(await files.ListAsync(folder.RootProjectId, folder.Id, false, default));
+                Assert.Equal(name, file.FileName);
+                Assert.Single(await files.ListVersionsAsync(file.Id, default));
+            }
+            await File.WriteAllTextAsync(pdfPath, "tampered");
+            await Assert.ThrowsAsync<PdmConflictException>(() => ReleaseDeliveryFiles.RefreshManifestAsync(
+                package, new Dictionary<Guid, DocumentPreviewArtifact>(), default));
+            await Assert.ThrowsAsync<PdmConflictException>(() => publisher.PublishAsync(package, project, [], default));
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task CombinedReleaseKeepsEachPurchaseListAndSeparatesSameSuffixAttachments()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pdm-combined-purchase", Guid.NewGuid().ToString("N"));
+        try
+        {
+            var repository = new InMemoryPdmRepository(TimeProvider.System);
+            var files = new InMemoryProjectFileRepository(TimeProvider.System);
+            var archive = new ReleaseDeliveryArchiveService(repository, files, TimeProvider.System);
+            var project = (await repository.FindProjectAsync(ProjectId, default))! with
+                { VaultLocation = Path.Combine(root, "vault"), ReleaseLocation = Path.Combine(root, "release") };
+            var batch = new ReleasePackage(Guid.NewGuid(), project.Id, "RP-COMBINED", ReleasePackageState.Publishing,
+                null, "M1", "E1", [], DateTimeOffset.UtcNow, null, null) { Scope = ReleaseScope.LegacyCombined };
+            var publisher = new AtomicReleasePackagePublisher(TimeProvider.System);
+            var attachments = Path.Combine(project.VaultLocation, ".release-staging", batch.Number, "standard-files");
+            Directory.CreateDirectory(attachments);
+            const string attachment = "附件-采购清单.pdf";
+            await File.WriteAllTextAsync(Path.Combine(attachments, attachment), "attachment");
+            var published = (await publisher.PublishAsync(batch, project, [], default)).PublishedPath;
+            var package = await repository.CreateReleasePackageAsync(batch with
+                { PublishedPath = published, State = ReleasePackageState.Published, PublishedAt = DateTimeOffset.UtcNow }, default);
+            await ReleaseDeliveryFiles.RefreshManifestAsync(package, new Dictionary<Guid, DocumentPreviewArtifact>(), default);
+            Assert.Equal(7, await archive.ArchiveAsync(package.Id, "system", default));
+            var purchase = (await repository.FindProjectFolderByKeyAsync(project.Id, "purchase", default))!;
+            var mechanical = (await repository.FindProjectFolderByKeyAsync(project.Id, "mechanical.release", default))!;
+            var pdfs = await files.ListAsync(purchase.RootProjectId, purchase.Id, false, default);
+            var other = await files.ListAsync(mechanical.RootProjectId, mechanical.Id, false, default);
+            Assert.Contains(other, file => file.FileName == attachment);
+            Assert.Equal(3, pdfs.Count);
+            foreach (var stem in new[] { "standard-parts-bom", "nonstandard-parts-bom", "electrical-bom" })
+            {
+                Assert.Contains(other, file => file.FileName == stem + ".xlsx");
+                Assert.Contains(pdfs, file => file.FileName == $"{batch.Number}-{stem}-采购清单.pdf");
+            }
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
     [Fact]
     public async Task PurchasePdfPreservesEveryReleaseAndIsIdempotent()
     {

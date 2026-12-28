@@ -83,6 +83,31 @@ public static class AuthorizationMigration
                 : role).ToArray()
         };
 
+    public static AuthorizationSettings EnableProjectApplicationPresalesMaintenanceDefaults(AuthorizationSettings settings) =>
+        settings.ProjectApplicationPresalesMaintenanceDefaultsApplied ? settings : settings with
+        {
+            ProjectApplicationPresalesMaintenanceDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectApplicationPresalesMaintain)
+        };
+
+    public static AuthorizationSettings EnableBomMasterApplyDefaults(AuthorizationSettings settings)
+    {
+        if (settings.BomMasterApplyDefaultsApplied) return settings;
+        const string code = PermissionCodes.BomMasterApply;
+        return settings with
+        {
+            BomMasterApplyDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode switch
+            {
+                "ProjectManager" or nameof(UserRole.PlanningManager) or nameof(UserRole.Administrator)
+                    or "MechanicalManager" or "TechnicalAssistant" => AddCompanyDefaults(role, code),
+                nameof(UserRole.Engineer) when !role.Grants.Any(grant => grant.Permission == code) =>
+                    role with { Grants = [..role.Grants, new(code, [ProjectPermissionPositions.MainDesigner])] },
+                _ => role
+            }).ToArray()
+        };
+    }
+
     public static AuthorizationSettings EnableHistoricalBomSyncDefaults(AuthorizationSettings settings) =>
         settings.HistoricalBomSyncDefaultsApplied ? settings : settings with
         {
@@ -102,6 +127,13 @@ public static class AuthorizationMigration
         {
             BudgetPurchaseCorrectionDefaultsApplied = true,
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectBudgetPurchaseCorrectionEdit)
+        };
+
+    public static AuthorizationSettings EnableProcurementReturnDefaults(AuthorizationSettings settings) =>
+        settings.ProcurementReturnDefaultsApplied ? settings : settings with
+        {
+            ProcurementReturnDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectProcurementReturnEdit)
         };
 
     public static AuthorizationSettings EnableBomPurchaseReleaseDefaults(AuthorizationSettings settings) =>
@@ -297,6 +329,14 @@ public static class AuthorizationMigration
         {
             ProductionFlowControlDefaultsApplied = true,
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductionFlowControl)
+        };
+
+    public static AuthorizationSettings EnableProductionPackageControlDefaults(AuthorizationSettings settings) =>
+        settings.ProductionPackageControlDefaultsApplied ? settings : settings with
+        {
+            ProductionPackageControlDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductionTrackingManage,
+                PermissionCodes.ProductionPackageCancel, PermissionCodes.ProductionTrackingSettings)
         };
 
     public static AuthorizationSettings EnableProductionStatusViewDefaults(AuthorizationSettings settings) =>

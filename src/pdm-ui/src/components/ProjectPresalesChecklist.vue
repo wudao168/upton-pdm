@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { createClientUuid } from '../clientId'
-import { isDefaultPresalesItem, type ProjectApplicationPerson, type ProjectApplicationPresalesFile, type ProjectApplicationPresalesItem, type ProjectApplicationPresalesStatus } from '../projectApplications'
+import { isDefaultPresalesItem, presalesFileDragType, type ProjectApplicationPerson, type ProjectApplicationPresalesFile, type ProjectApplicationPresalesItem, type ProjectApplicationPresalesStatus } from '../projectApplications'
 import UserSelect from './UserSelect'
 import PersonName from './PersonName.vue'
 
@@ -18,6 +18,29 @@ const statusLabels = { unconfirmed: '未确认', provided: '已提供', pending:
 const pendingCount = computed(() => items.value.filter(item => item.status === 'pending').length)
 const confirmedCount = computed(() => items.value.filter(item => item.status !== 'unconfirmed').length)
 const filesById = computed(() => new Map(props.files.map(file => [file.id, file])))
+const dropItem = ref<string>()
+
+function allowFileDrop(event: DragEvent, item: ProjectApplicationPresalesItem) {
+  const data = event.dataTransfer
+  if (!props.editable || props.disabled || !data?.types.includes(presalesFileDragType)) return
+  event.preventDefault()
+  data.dropEffect = 'copy'
+  dropItem.value = item.key
+}
+
+function leaveFileDrop(event: DragEvent, item: ProjectApplicationPresalesItem) {
+  const next = event.relatedTarget
+  if (dropItem.value === item.key && !(next instanceof Node && (event.currentTarget as HTMLElement).contains(next)))
+    dropItem.value = undefined
+}
+
+function linkDroppedFile(event: DragEvent, item: ProjectApplicationPresalesItem) {
+  dropItem.value = undefined
+  const id = event.dataTransfer?.getData(presalesFileDragType)
+  if (!props.editable || props.disabled || !id || !filesById.value.has(id)) return
+  event.preventDefault()
+  if (!item.fileIds.includes(id)) change(item, { fileIds: [...item.fileIds, id] })
+}
 
 function change(item: ProjectApplicationPresalesItem, update: Partial<ProjectApplicationPresalesItem>) {
   items.value = items.value.map(row => row.key === item.key ? { ...row, ...update, confirmedByName: null, confirmedAt: null } : row)
@@ -39,7 +62,10 @@ function fileLabel(id: string) { return filesById.value.get(id)?.fileName ?? '�
       <button v-if="editable" type="button" data-pdm-primary class="pdm-primary-action" :disabled="disabled || items.length >= 40" @click="addItem">添加资料项</button>
     </header>
     <ul>
-      <li v-for="(item, index) in items" :key="item.key" :data-presales-key="item.key" tabindex="-1">
+      <li v-for="(item, index) in items" :key="item.key" :data-presales-key="item.key" tabindex="-1"
+        :class="{ 'is-file-drop-target': dropItem === item.key }"
+        @dragenter="allowFileDrop($event, item)" @dragover="allowFileDrop($event, item)"
+        @dragleave="leaveFileDrop($event, item)" @drop="linkDroppedFile($event, item)">
         <div class="presales-checklist__heading">
           <label v-if="editable && !isDefaultPresalesItem(item.key)">
             <el-input :model-value="item.name" :maxlength="100" :disabled="disabled" :aria-label="`第 ${index + 1} 项资料名称`" placeholder="资料名称"
@@ -54,7 +80,7 @@ function fileLabel(id: string) { return filesById.value.get(id)?.fileName ?? '�
           <button v-if="editable && !isDefaultPresalesItem(item.key)" type="button" class="pdm-danger-action" :disabled="disabled" @click="remove(item)">移除</button>
           <button v-if="supplementable && (item.status === 'pending' || item.status === 'unconfirmed')" type="button" class="pdm-secondary-action" :disabled="disabled" @click="$emit('supplement', item)">补充资料</button>
         </div>
-        <div v-if="editable && item.status !== 'unconfirmed'" class="presales-checklist__fields">
+        <div v-if="editable && (item.status !== 'unconfirmed' || files.length || item.fileIds.length)" class="presales-checklist__fields">
           <label v-if="item.status === 'pending' || item.status === 'notApplicable'" class="presales-checklist__wide">
             <span>{{ item.status === 'pending' ? '待补原因' : '不适用原因' }}</span>
             <el-input :model-value="item.note ?? ''" type="textarea" :maxlength="500" :disabled="disabled" :aria-label="`${item.name}的原因`"
@@ -71,7 +97,7 @@ function fileLabel(id: string) { return filesById.value.get(id)?.fileName ?? '�
                 :aria-label="`${item.name}的预计日期`" @update:model-value="(dueDate: unknown) => change(item, { dueDate: typeof dueDate === 'string' ? dueDate : null })" />
             </label>
           </template>
-          <label v-if="item.status === 'provided' || item.status === 'pending'" class="presales-checklist__wide"><span>关联已上传文件</span>
+          <label v-if="files.length || item.fileIds.length || item.status === 'provided' || item.status === 'pending'" class="presales-checklist__wide"><span>关联已上传文件</span>
             <el-select :model-value="item.fileIds" multiple filterable collapse-tags collapse-tags-tooltip :disabled="disabled" :aria-label="`${item.name}的附件`"
               placeholder="选择已上传文件" @update:model-value="(fileIds: string[]) => change(item, { fileIds })">
               <el-option v-for="file in files" :key="file.id" :value="file.id" :label="file.fileName" />
@@ -102,6 +128,7 @@ function fileLabel(id: string) { return filesById.value.get(id)?.fileName ?? '�
 .presales-checklist ul { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0; }
 .presales-checklist li { display: grid; min-width: 0; gap: 6px; border: 1px solid var(--pdm-container-border, var(--pdm-border)); border-radius: 8px; padding: 8px; }
 .presales-checklist li:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+.presales-checklist li.is-file-drop-target { border-color: var(--pdm-theme-accent); background: var(--pdm-theme-accent-soft); }
 .presales-checklist p { margin: 0; overflow-wrap: anywhere; }
 .presales-checklist__heading strong, .presales-checklist__heading label { margin-inline-end: auto; min-width: 0; }
 .presales-checklist__heading :deep(.el-select) { width: 130px; }

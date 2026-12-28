@@ -35,7 +35,10 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
     {
     }
 
-    public async Task PrepareAsync(ReleasePackage package, Project project, CancellationToken cancellationToken)
+    public Task PrepareAsync(ReleasePackage package, Project project, CancellationToken cancellationToken) =>
+        PrepareFilesAsync(package, project, null, cancellationToken);
+
+    private async Task PrepareFilesAsync(ReleasePackage package, Project project, HashSet<string>? purchaseLists, CancellationToken cancellationToken)
     {
         var vaultRoot = StorageLocationPolicy.Normalize(project.VaultLocation);
         var stagingDirectory = StorageLocationPolicy.ResolveUnder(vaultRoot, Path.Combine(".release-staging", package.Number));
@@ -139,8 +142,10 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
             var content = await File.ReadAllBytesAsync(path, cancellationToken);
             var frozenWorkbook = ProjectWorkbookHeader.Apply(content, metadata);
             await File.WriteAllBytesAsync(path, frozenWorkbook, cancellationToken);
-            await File.WriteAllBytesAsync(Path.Combine(stagingDirectory, $"{package.Number}-{Path.GetFileNameWithoutExtension(path)}{BomPurchaseListPdf.Suffix}"),
+            var pdfName = ReleaseDeliveryFiles.PurchaseListFileName(package.Number, fileName);
+            await File.WriteAllBytesAsync(Path.Combine(stagingDirectory, pdfName),
                 BomPurchaseListPdf.Write(frozenWorkbook, project, package, title), cancellationToken);
+            purchaseLists?.Add(pdfName);
         }
     }
 
@@ -240,11 +245,12 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
             package = await PdfTitleBlockSnapshotBuilder.RestoreMissingLongLeadSnapshotAsync(repository, package, project, cancellationToken);
         var publishedAt = package.PublishedAt ?? timeProvider.GetUtcNow();
         var conversionPackage = package with { PublishedAt = publishedAt };
+        var purchaseLists = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // Refresh legacy in-review packages as well; the approved full BOM snapshot is unchanged.
         if (package.Scope != ReleaseScope.ElectricalDrawing)
         {
             ReleasePublishingProgress.Set(package.Id, "生成BOM发布文件");
-            await PrepareAsync(package with { State = ReleasePackageState.Publishing }, project, cancellationToken);
+            await PrepareFilesAsync(package with { State = ReleasePackageState.Publishing }, project, purchaseLists, cancellationToken);
         }
         if (repository is not null && package.PdfTitleBlockSnapshot is { QuantitiesFrozen: false })
         {
@@ -335,11 +341,19 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
             return File.Exists(path) ? path : Path.Combine(stagingDirectory, "previews", Path.GetFileName(preview.StorageRelativePath));
         }).ToHashSet(StringComparer.OrdinalIgnoreCase);
         ReleasePublishingProgress.Set(package.Id, "投放生产资料");
+        // 只放行本次由冻结工作簿生成的采购清单，防止旧暂存文件或同名图纸混入。
+        bool IncludeFile(string path)
+        {
+            if (path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return false;
+            var relative = Path.GetRelativePath(stagingDirectory, path);
+            if (ReleaseDeliveryFiles.IsPurchaseList(relative)) return purchaseLists.Remove(relative);
+            return !ReleaseDeliveryFiles.IsPreview(relative) || activePreviewFiles.Contains(path);
+        }
         var sourceFiles = package.Scope == ReleaseScope.ElectricalDrawing
             ? package.ElectricalDrawingFiles.Select(file => ElectricalDrawingPath(stagingDirectory, file)).ToArray()
-            : Directory.GetFiles(stagingDirectory, "*", SearchOption.AllDirectories)
-            .Where(path => !ReleaseDeliveryFiles.IsPreview(path) || activePreviewFiles.Contains(path))
-            .Where(path => !path.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)).ToArray();
+            : Directory.EnumerateFiles(stagingDirectory, "*", SearchOption.AllDirectories).Where(IncludeFile).ToArray();
+        if (purchaseLists.Count > 0)
+            throw new PdmConflictException("本次冻结的采购清单缺失，已停止发布。请检查暂存目录后重试。");
         ValidateFiles(package.Scope, sourceFiles, previewSources, previews, requirePreviews: previewError is null);
 
         Directory.CreateDirectory(releaseRoot);

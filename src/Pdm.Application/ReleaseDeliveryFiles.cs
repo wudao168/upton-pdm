@@ -8,6 +8,16 @@ namespace Upton.Pdm.Application;
 /// <summary>发布目录与补齐预览共用的文件校验、清单更新规则。</summary>
 public static class ReleaseDeliveryFiles
 {
+    public const string PurchaseListSuffix = "-采购清单.pdf";
+
+    public static string PurchaseListFileName(string packageNumber, string workbook) =>
+        $"{packageNumber}-{Path.GetFileNameWithoutExtension(workbook)}{PurchaseListSuffix}";
+
+    // 仅发布包根目录存放采购清单。预览和标准件附件即使同名，也按原目录用途处理。
+    public static bool IsPurchaseList(string relativePath) =>
+        relativePath.EndsWith(PurchaseListSuffix, StringComparison.OrdinalIgnoreCase)
+        && !relativePath.Contains('/') && !relativePath.Contains('\\');
+
     public static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     public static async Task<bool> MatchesAsync(string path, long length, string sha256, CancellationToken cancellationToken)
@@ -87,7 +97,9 @@ public static class ReleaseDeliveryFiles
         return Directory.GetFiles(root, "*", SearchOption.AllDirectories);
     }
 
-    public static bool IsPreview(string path) => !path.Replace('\\', '/').Split('/').Contains("standard-files", StringComparer.OrdinalIgnoreCase)
+    /// <summary>按包内相对路径区分图纸预览与冻结交付文件。</summary>
+    public static bool IsPreview(string path) =>
+        !IsPurchaseList(path) && !path.Replace('\\', '/').Split('/').Contains("standard-files", StringComparer.OrdinalIgnoreCase)
         && new[] { ".pdf", ".step", ".stp" }.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
 
     public static async Task VerifyChecksumsAsync(string root, CancellationToken cancellationToken, bool updatingPreviews = false)

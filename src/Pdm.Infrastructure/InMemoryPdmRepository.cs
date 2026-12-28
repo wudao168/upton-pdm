@@ -122,18 +122,31 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         if (!HasUserPermission(actor, role, PermissionCodes.ProjectView)) return [];
         var result = new List<Project>();
         var activation = productionTracking is null ? DateTimeOffset.MaxValue : await productionTracking.ActivationAtAsync(cancellationToken);
+        var published = productionTracking is null ? null : packages.Values
+            .Where(item => item.State == ReleasePackageState.Published
+                && item.Scope is ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement
+                    or ReleaseScope.NonStandardLongLead or ReleaseScope.Nameplate)
+            .ToLookup(item => item.ProjectId);
+        var policies = new Dictionary<Guid, Func<DateTimeOffset, bool>>();
         foreach (var project in projects.Values.Where(IsInActiveCompany))
             if (await AuthorizationPolicy.CanAsync(this, project.Id, actor, PermissionCodes.ProjectView, cancellationToken))
             {
                 var summary = ApplyCapabilities(project, actor, role);
-                if (productionTracking is not null)
+                if (productionTracking is not null && published!.Contains(project.Id))
                 {
-                    var tracked = (await productionTracking.ListProjectAsync(project.Id, cancellationToken)).ToDictionary(item => item.State.ReleasePackageId);
-                    summary = summary with { HasUnreceivedNonStandardRelease = packages.Values.Any(item => item.ProjectId == project.Id
-                        && item.State == ReleasePackageState.Published
-                        && item.Scope is ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement or ReleaseScope.NonStandardLongLead
-                        && (tracked.ContainsKey(item.Id) || item.PublishedAt >= activation)
-                        && tracked.GetValueOrDefault(item.Id)?.State.ReceivedAt is null) };
+                    var company = project.OrganizationId ?? TenantContext.CompanyId ?? Guid.Empty;
+                    if (!policies.TryGetValue(company, out var tracks))
+                        policies[company] = tracks = ProductionTrackingPolicy.ForReleases(
+                            await productionTracking.TrackingHistoryAsync(company, cancellationToken));
+                    var tracked = (await productionTracking.ListProjectAsync(project.Id, cancellationToken))
+                        .Where(item => item.State.CompanyId == company).ToDictionary(item => item.State.ReleasePackageId);
+                    summary = summary with
+                    {
+                        HasUnreceivedNonStandardRelease = published[project.Id].Any(item =>
+                            tracked.TryGetValue(item.Id, out var record)
+                                ? ProductionTrackingRules.IsActive(record.State) && record.State.ReceivedAt is null
+                                : item.PublishedAt is { } at && at >= activation && tracks(at))
+                    };
                 }
                 result.Add(summary);
             }

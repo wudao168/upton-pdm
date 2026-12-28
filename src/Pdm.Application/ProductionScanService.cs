@@ -36,6 +36,7 @@ public sealed record ProductionScanAction(Guid LotId, string Kind, string Label,
     public bool CreatesPackageLabel { get; init; }
     public string? SourceKind { get; init; }
     public string? SourceName { get; init; }
+    public decimal PausedQuantity { get; init; }
 }
 public sealed record ProductionScanContext(IReadOnlyList<ProductionScanAction> Actions, string Hint)
 {
@@ -221,6 +222,7 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
         state = ProductionDepartmentFlow.ApplyCatalog(state, catalog);
         var account = operatorAccount ?? await repository.FindUserAsync(actor, ct);
         if (account is not null && !account.IsActive) throw new UnauthorizedAccessException("当前账号已停用。");
+        if (!ProductionTrackingRules.IsActive(state)) return new([], ProductionTrackingRules.InactiveHint(state));
         var personal = catalog.Bindings.Where(item => item.SubjectType == "User" && item.Subject.Equals(actor, StringComparison.OrdinalIgnoreCase)).ToArray();
         var roleCodes = account?.EffectiveRoleCodes ?? [role.ToString()];
         var bindings = (personal.Length > 0 ? personal : catalog.Bindings.Where(item => item.SubjectType == "Role"
@@ -289,24 +291,34 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
 
     internal static bool RequiresAssignmentPermission(string kind) => kind is "TaskCancelled" or "Cancelled";
 
-    internal static IEnumerable<ProductionScanAction> ControlActions(ProductionTrackingState state,
-        IEnumerable<ProductionLot> lots, IReadOnlyList<string> kinds)
+    // 环节可办数量和流转抵扣只依赖当前批次的有序流水。一次分组，避免每个批次反复扫描整包历史。
+    internal static IEnumerable<(ProductionLot Lot, ProductionTrackingState State)> ControlLotStates(
+        ProductionTrackingState state, IReadOnlyList<ProductionLot> lots)
     {
+        var byLot = lots.Count > 1 ? state.Movements.ToLookup(m => m.LotId) : null;
         foreach (var lot in lots)
+            yield return (lot, state with { Lots = [lot], Movements = byLot is null ? state.Movements : byLot[lot.Id].ToArray() });
+    }
+
+    internal static IEnumerable<ProductionScanAction> ControlActions(ProductionTrackingState state,
+        IReadOnlyList<ProductionLot> lots, IReadOnlyList<string> kinds)
+    {
+        if (!ProductionTrackingRules.IsActive(state)) yield break;
+        foreach (var (lot, scoped) in ControlLotStates(state, lots))
         {
-            var legacyRemaining = kinds.Contains("Resume") ? ProductionQuantityFlow.ControlRemaining(state, lot, "Resume", null) : 0;
+            var legacyRemaining = kinds.Contains("Resume") ? ProductionQuantityFlow.ControlRemaining(scoped, lot, "Resume", null) : 0;
             if (legacyRemaining > 0)
                 yield return new(lot.Id, "Resume", ProductionFlowRules.Labels["Resume"], legacyRemaining, Guid.Empty, "Control", Guid.Empty, "流程管理", "");
-            var pools = ProductionQuantityFlow.Pools(state, lot);
+            var pools = ProductionQuantityFlow.Pools(scoped, lot);
             foreach (var kind in kinds)
             {
                 if (kind == "Resume" && legacyRemaining > 0) continue;
                 foreach (var pool in pools)
                 {
-                    var remaining = ProductionQuantityFlow.ControlRemaining(state, lot, kind, pool.Kind);
+                    var remaining = ProductionQuantityFlow.ControlRemaining(pool, kind);
                     if (remaining > 0)
                         yield return new(lot.Id, kind, ProductionFlowRules.Labels[kind], remaining, Guid.Empty, "Control", Guid.Empty, "流程管理", "")
-                        { SourceKind = pool.Kind, SourceName = pool.Name };
+                        { SourceKind = pool.Kind, SourceName = pool.Name, PausedQuantity = pool.PausedQuantity };
                 }
             }
         }

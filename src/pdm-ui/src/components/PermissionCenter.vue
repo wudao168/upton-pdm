@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import PersonName from './PersonName.vue'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toRaw, watch } from 'vue'
 import { ChevronRight } from '@lucide/vue'
 import { ElMessageBox } from 'element-plus'
 import { ElMessage } from '../statusMessage'
@@ -10,8 +10,9 @@ import { diagnosticRequestId } from '../clientDiagnostics'
 import { getAuthorization, saveAuthorization, previewAuthorization, previewAuthorizationScope, type AuthorizationScopePreview, type AuthorizationAssignment, type AuthorizationDirectory, type AuthorizationSettings, type AuthorizationDecision, type AuthorizationGrant, type AuthorizationRoleCategory } from '../authorization'
 import { compareRoleNames } from '../roleOrder'
 import {
-  applyProjectRelationMode, assignedProjectScope, authorizationProjectRelationModes, authorizationRelationGroups, authorizationRelationLabel,
+  applyProjectRelationMode, assignedProjectScope, authorizationRelationGroups, authorizationRelationLabel, bomMasterApplyPermission,
   createRelationDraft, historicalScopeDescription, isApplicationBudgetPermission, isNamedCompanyScope, isRoleProjectScope, projectRelationDisplayScopes,
+  mainDesignerMode, projectRelationModesFor, projectScopeForMode,
   recommendsProjectStaffingRestriction, relationOptionSelection, scopesForRelationOptions, type ProjectRelationMode,
 } from '../authorizationRelations'
 import { authorizationNavigationGroups, permissionNavigationLocation } from '../authorizationNavigation'
@@ -240,7 +241,7 @@ const historicalScopes = computed(() => {
   const descriptions = new Map<string, string>()
   for (const current of template.value?.grants ?? []) {
     if (permissionByCode.value.get(current.permission)?.scope !== 'project') continue
-    const text = historicalScopeDescription(current.scopes, positions, scopes.value)
+    const text = historicalScopeDescription(current.scopes, positions, scopes.value, current.permission)
     if (text) descriptions.set(current.permission, text)
   }
   return descriptions
@@ -382,15 +383,17 @@ async function load() {
   finally { if (run === generation) loading.value = false }
 }
 function grant(code: string) { return grantsByCode.value.get(code) }
+// 仅跟随本次申请权限自动补入的前置。已有授权和用户单独编辑过的前置保留原范围。
+const masterDraftPrerequisites = new WeakSet<AuthorizationGrant>()
 function openRelations(code: string) {
   const current = grant(code)
-  if (current) relationEdit.value = { code, ...createRelationDraft(current.scopes) }
+  if (current) relationEdit.value = { code, ...createRelationDraft(current.scopes, code) }
 }
 function editProjectRelationMode(mode: ProjectRelationMode) {
   const edit = relationEdit.value
   if (!editable.value || !edit) return
   if (!scopeError.value && edit.mode === mode && edit.scopes.length === 1
-    && edit.scopes[0] === (mode === 'restricted' ? assignedProjectScope : 'company')) return
+    && edit.scopes[0] === projectScopeForMode(mode)) return
   applyProjectRelationMode(edit, mode)
 }
 function setRelationScopes(options: string[]) {
@@ -406,6 +409,13 @@ function finishRelations() {
   if (editable.value && edit) {
     const current = grant(edit.code)
     if (current) {
+      if (current.scopes.join() !== edit.scopes.join()) {
+        masterDraftPrerequisites.delete(toRaw(current))
+        if (edit.code === bomMasterApplyPermission) {
+          for (const item of template.value?.grants ?? [])
+            if (masterDraftPrerequisites.has(toRaw(item))) item.scopes = [...edit.scopes]
+        }
+      }
       current.scopes = [
         ...current.scopes.filter(key => edit.scopes.includes(key)),
         ...edit.scopes.filter(key => !current.scopes.includes(key)),
@@ -420,6 +430,7 @@ function defaultPermissionScopes(code: string): string[] {
   const saved = savedByPermission.value.get(code) ?? []
   if (saved.some(isNamedCompanyScope)) return saved.filter(scope => isNamedCompanyScope(scope) && isEditableScope(scope))
   const permission = permissionByCode.value.get(code)
+  if (code === bomMasterApplyPermission) return saved.length ? saved : [mainDesignerMode.scope]
   if (permission && recommendsProjectStaffingRestriction(permission)) return saved.length ? saved : [assignedProjectScope]
   return ['company']
 }
@@ -431,7 +442,7 @@ function enablePermissions(codes: string[], include: (permission: PermissionDefi
   const seen = new Set<string>()
   const additions: AuthorizationGrant[] = []
   let activated = 0
-  const add = (code: string, projectScopes?: string[]) => {
+  const add = (code: string, projectScopes?: string[], masterPrerequisite = false) => {
     const permission = permissionByCode.value.get(code)
     if (!permission || !include(permission) || seen.has(code)) return
     seen.add(code)
@@ -443,15 +454,20 @@ function enablePermissions(codes: string[], include: (permission: PermissionDefi
       const selectedScopes = explicit?.permission === code ? explicit.scopes
         : usesInheritedScopes ? projectScopes : defaultPermissionScopes(code)
       if (!selectedScopes.length) return
-      if (!current) additions.push({ permission: code, scopes: [...selectedScopes] })
+      if (!current) {
+        const item = { permission: code, scopes: [...selectedScopes] }
+        additions.push(item)
+        if (masterPrerequisite && usesInheritedScopes) masterDraftPrerequisites.add(item)
+      }
       else {
         current.scopes = [...current.scopes, ...selectedScopes]
         activated++
       }
       grantedScopes = selectedScopes.filter(isEditableScope)
     }
-    const dependencyScopes = isNameplateFieldPermission(code) ? grantedScopes : projectScopes
-    permission.dependencies?.forEach(dependency => add(dependency, dependencyScopes))
+    const master = code === bomMasterApplyPermission
+    const dependencyScopes = master || isNameplateFieldPermission(code) ? grantedScopes : projectScopes
+    permission.dependencies?.forEach(dependency => add(dependency, dependencyScopes, master || masterPrerequisite))
   }
   codes.forEach(code => add(code))
   if (additions.length) target.grants.push(...additions)
@@ -676,18 +692,18 @@ function assignmentTarget(a: AuthorizationAssignment) {
   const project = projectById.value.get(a.targetId)
   return project ? `${project.code} · ${project.name}` : ''
 }
-function scopeLabel(key: string, permissionScope?: string) {
-  return authorizationRelationLabel(key, permissionScope, scopes.value)
+function scopeLabel(key: string, permissionScope?: string, code?: string) {
+  return authorizationRelationLabel(key, permissionScope, scopes.value, code)
 }
 function displayedScopes(code: string, permissionScope?: string) {
   const chosen = grant(code)?.scopes ?? []
-  return permissionScope === 'project' ? projectRelationDisplayScopes(chosen) : relationOptionSelection(chosen)
+  return permissionScope === 'project' ? projectRelationDisplayScopes(chosen, code) : relationOptionSelection(chosen)
 }
 function relationSummary(code: string, permissionScope?: string) {
   const chosen = displayedScopes(code, permissionScope)
   if (!chosen.length) return '选择适用关系'
   if (permissionScope === 'project' && chosen.includes('company')) return scopeLabel('company', permissionScope)
-  const first = scopeLabel(chosen[0]!, permissionScope)
+  const first = scopeLabel(chosen[0]!, permissionScope, code)
   return chosen.length > 1 ? first + ' +' + (chosen.length - 1) : first
 }
 const changes = computed(() => {
@@ -720,7 +736,7 @@ const changes = computed(() => {
       const before = old.grants.find(g => g.permission === code)?.scopes ?? []; const after = t.grants.find(g => g.permission === code)?.scopes ?? []
       if (JSON.stringify(before) !== JSON.stringify(after)) {
         const permission = permissionByCode.value.get(code)
-        const describeScopes = (keys: string[]) => keys.map(key => scopeLabel(key, permission?.scope)).join('、') || '未授权'
+        const describeScopes = (keys: string[]) => keys.map(key => scopeLabel(key, permission?.scope, code)).join('、') || '未授权'
         rows.push(`${t.name} · ${permission?.name ?? code}：${describeScopes(before)} → ${describeScopes(after)}`)
       }
     }
@@ -873,7 +889,7 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
         <fieldset v-if="chooseProjectRelationMode" class="authorization-scope-group">
           <legend>适用范围</legend>
           <div class="authorization-scope-mode-options">
-            <label v-for="mode in authorizationProjectRelationModes" :key="mode.key" class="authorization-scope-mode">
+            <label v-for="mode in projectRelationModesFor(relationEdit.code)" :key="mode.key" class="authorization-scope-mode">
               <input type="radio" name="authorization-project-relation-mode" :checked="relationEdit.mode === mode.key"
                 :disabled="!editable" :aria-label="mode.label" @click="editProjectRelationMode(mode.key)" @change="editProjectRelationMode(mode.key)" />
               <span><strong>{{ mode.label }}</strong><small>{{ mode.description }}</small></span>
@@ -1091,7 +1107,7 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
                     <td data-label="适用关系">
                       <span v-if="template.automaticRelationship && grant(p.code)?.scopes.length">{{ scopeLabel(template.automaticRelationship, p.scope) }}</span>
                       <el-button v-else-if="grant(p.code)" link type="primary" aria-haspopup="dialog"
-                        :aria-label="p.name + '适用关系'" :title="displayedScopes(p.code, p.scope).map(key => scopeLabel(key, p.scope)).join('、')"
+                        :aria-label="p.name + '适用关系'" :title="displayedScopes(p.code, p.scope).map(key => scopeLabel(key, p.scope, p.code)).join('、')"
                         class="authorization-scope-trigger" @click="openRelations(p.code)">
                         <span>{{ relationSummary(p.code, p.scope) }}</span>
                       </el-button>
@@ -1103,11 +1119,12 @@ watch(() => [props.token, props.companyId], () => { void load() }, { immediate: 
                     <td data-label="说明">
                       <small v-if="p.description">{{ p.description }}</small>
                       <div v-if="!grant(p.code) && !savedByPermission.has(p.code) && recommendsProjectStaffingRestriction(p)">
-                        <small>勾选时默认按项目分工限制</small>
+                        <small v-if="p.code === bomMasterApplyPermission">勾选时默认仅限本人担任主设计的项目（含子项目）</small>
+                        <small v-else>勾选时默认按项目分工限制</small>
                       </div>
                       <div v-if="missingPrerequisites.get(p.code)?.length">
                         <small>本角色缺少：{{ missingPrerequisites.get(p.code)?.map(code => permissionByCode.get(code)?.name).join('、') }}</small>
-                        <button v-if="editable && isNameplateFieldPermission(p.code)" type="button" class="pdm-text-action" @click="enablePermissions([p.code], canGrantInRole)">补齐前置</button>
+                        <button v-if="editable && (isNameplateFieldPermission(p.code) || p.code === bomMasterApplyPermission)" type="button" class="pdm-text-action" @click="enablePermissions([p.code], canGrantInRole)">补齐前置</button>
                       </div>
                     </td>
                   </tr>

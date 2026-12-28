@@ -31,8 +31,10 @@ public sealed class ProjectApplicationApiTests
         client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(jwt));
     }
 
-    [Fact]
-    public async Task AssignedSalesManagerConfirmsAndSupplementsOnlyTheDesignatedApplication()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PresalesAccessAllowsAssignedCollaborationOrCompanyMaintenance(bool companyMaintenance)
     {
         using var factory = new PdmApiFactory();
         using var applicant = factory.CreateClient();
@@ -40,11 +42,14 @@ public sealed class ProjectApplicationApiTests
         using var unrelated = factory.CreateClient();
         using var approver = factory.CreateClient();
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
-        var company = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.First().Id;
+        var companies = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.Where(item => item.IsActive).ToArray();
+        var company = companies.First().Id;
+        var otherCompany = companies.First(item => item.Id != company).Id;
+        var collaboratorRole = companyMaintenance ? "SalesAssistant" : "SalesManager";
         foreach (var (client, name, role, roleCode) in new[]
         {
             (applicant, "checklist-applicant", UserRole.ProductionViewer, "SalesAssistant"),
-            (collaborator, "checklist-collaborator", UserRole.ProductionViewer, "SalesManager"),
+            (collaborator, "checklist-collaborator", UserRole.ProductionViewer, collaboratorRole),
             (unrelated, "checklist-unrelated", UserRole.ProductionViewer, "PresalesEngineer"),
             (approver, "checklist-approver", UserRole.PlanningManager, "PlanningManager")
         })
@@ -54,10 +59,29 @@ public sealed class ProjectApplicationApiTests
             Authenticate(client, name, role.ToString());
         }
 
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.True(settings.ProjectApplicationPresalesMaintenanceDefaultsApplied);
+        Assert.Contains(settings.Templates.Single(role => role.RoleCode == "Administrator").Grants,
+            grant => grant.Permission == PermissionCodes.ProjectApplicationPresalesMaintain);
+        Assert.DoesNotContain(settings.Templates.Single(role => role.RoleCode == "SalesAssistant").Grants,
+            grant => grant.Permission == PermissionCodes.ProjectApplicationPresalesMaintain);
+        if (companyMaintenance)
+        {
+            await repository.SetUserCompanyScopeAsync("checklist-collaborator", company, false, [otherCompany], "fixture", default);
+            await repository.SaveAuthorizationSettingsAsync(settings with
+            {
+                Templates = settings.Templates.Select(template => template.RoleCode != collaboratorRole ? template : template with
+                {
+                    Grants = [.. template.Grants, new(PermissionCodes.ProjectApplicationPresalesMaintain, [$"company:{company:D}"])]
+                }).ToArray()
+            }, settings.Revision, default);
+        }
+
         const string path = "/api/project-applications";
         var customer = (await applicant.GetFromJsonAsync<ProjectApplicationView>(path))!.Customers.First();
         var input = new ProjectApplicationInput(customer.Id, customer.Name, "售前清单端到端", null, new(2027, 2, 20),
-            "checklist-collaborator", ["checklist-collaborator"], "内部备注", false) { Contract = new("HT-001", "交付设备"), SettlementLines = [new("设备", "套", 1, 10)] };
+            "checklist-collaborator", companyMaintenance ? [] : ["checklist-collaborator"], "内部备注", false)
+            { Contract = new("HT-001", "交付设备"), SettlementLines = [new("设备", "套", 1, 10)] };
         Assert.Equal(HttpStatusCode.BadRequest, (await applicant.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0, true))).StatusCode);
         var created = await applicant.PostAsJsonAsync(path, new SaveProjectApplicationInput(input, 0));
         Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
@@ -68,11 +92,22 @@ public sealed class ProjectApplicationApiTests
         Assert.Single((await collaborator.GetFromJsonAsync<ProjectApplicationView>(path))!.Applications);
         var visible = (await collaborator.GetFromJsonAsync<ProjectApplicationDetail>(route))!;
         Assert.True(visible.CanConfirmPresales);
+        Assert.False(visible.CanEdit);
+        Assert.False(visible.CanApprove);
         Assert.True(visible.Application.PresalesOnly);
         Assert.Null(visible.Application.Data.Input.Contract);
         Assert.Null(visible.Application.Data.Input.SettlementLines);
         Assert.Empty(visible.History);
         Assert.Equal(HttpStatusCode.Forbidden, (await collaborator.PutAsJsonAsync(route, ApplicationRequest(input, draft.RowVersion, true))).StatusCode);
+        if (companyMaintenance)
+        {
+            using var crossCompany = new HttpRequestMessage(HttpMethod.Put, route + "/presales")
+            {
+                Content = JsonContent.Create(new SaveProjectApplicationPresalesChecklist(draft.RowVersion, [], []))
+            };
+            crossCompany.Headers.Add("X-Company-Id", otherCompany.ToString());
+            Assert.Equal(HttpStatusCode.Unauthorized, (await collaborator.SendAsync(crossCompany)).StatusCode);
+        }
 
         var uploads = route + "/presales-uploads";
         async Task<Guid> Upload(string name, byte[] content)
@@ -91,7 +126,7 @@ public sealed class ProjectApplicationApiTests
         var original = await Upload("品牌清单.txt", "品牌资料"u8.ToArray());
         var rows = ApplicationRequest(input, draft.RowVersion).PresalesItems!.Select(item => item.Key switch
         {
-            "technical-agreement" => item with { Status = "pending", Note = "等客户签回", Responsible = "checklist-collaborator", DueDate = new(2027, 1, 15) },
+            "technical-agreement" => item with { Status = "pending", Note = "等客户签回", Responsible = companyMaintenance ? "checklist-applicant" : "checklist-collaborator", DueDate = new(2027, 1, 15) },
             "brand-list" => item with { Status = "provided", Note = null, FileIds = [original] },
             _ => item
         }).ToArray();
@@ -141,13 +176,14 @@ public sealed class ProjectApplicationApiTests
         Assert.True(custom.IsSuccessStatusCode, await custom.Content.ReadAsStringAsync());
         var withExtra = (await custom.Content.ReadFromJsonAsync<ProjectApplicationDetail>())!.Application;
         Assert.Contains(withExtra.PresalesItems!, item => item.Name == "验收标准" && item.FileIds.Single() == extra);
-        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        settings = await repository.GetAuthorizationSettingsAsync(default);
         Assert.True(settings.ProjectApplicationPresalesDefaultsApplied);
+        var permission = companyMaintenance ? PermissionCodes.ProjectApplicationPresalesMaintain : PermissionCodes.ProjectApplicationPresalesConfirm;
         await repository.SaveAuthorizationSettingsAsync(settings with
         {
-            Templates = settings.Templates.Select(template => template.RoleCode != "SalesManager" ? template : template with
+            Templates = settings.Templates.Select(template => template.RoleCode != collaboratorRole ? template : template with
             {
-                Grants = template.Grants.Where(grant => grant.Permission != PermissionCodes.ProjectApplicationPresalesConfirm).ToArray()
+                Grants = template.Grants.Where(grant => grant.Permission != permission).ToArray()
             }).ToArray()
         }, settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await collaborator.GetAsync(route)).StatusCode);

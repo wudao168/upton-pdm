@@ -2,7 +2,6 @@
 import { resolveBomSourceQuantity } from '../api'
 import type { BomSourceQuantityDifference } from '../types'
 import BomStructureToggle from './BomStructureToggle.vue'
-import manualSourceIcon from '../assets/bom-manual-source.svg?inline'
 import { drawingsForMaterial, indexReleaseDrawingReviews, releaseDrawingApprovalForMaterial } from '../drawingReviewLabels'
 import { bomMaterialKey, readBomEntryOptions, saveBomEntryOptions } from '../bomEntryOptions'
 import type { BomEntryOptions, BomTreatmentField } from '../bomEntryOptions'
@@ -1802,37 +1801,13 @@ const allowedReleaseScopes = computed<Array<Exclude<ReleaseScope, 'LegacyCombine
   ? ['StandardLongLead', 'StandardFormal', 'StandardSupplement']
   : releaseKind.value === 'NonStandard' ? ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement']
     : releaseKind.value === 'Electrical' ? ['ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'] : [])
-const formalScopeForCurrentKind = computed<ReleaseScope>(() => releaseKind.value === 'NonStandard'
-  ? 'NonStandardWithDrawing'
-  : releaseKind.value === 'Electrical' ? 'ElectricalFormal' : 'StandardFormal')
-const hasPublishedFormal = computed(() => props.releasePackages.some(item => item.scope === formalScopeForCurrentKind.value && item.state === '已发布'))
-const shouldShowDrawingApprovalStatus = computed(() => releaseKind.value === 'NonStandard' && !hasPublishedFormal.value)
-const supplementScopeForCurrentKind = computed<Exclude<ReleaseScope, 'LegacyCombined'> | undefined>(() => {
-  if (releaseKind.value === 'Standard') return 'StandardSupplement'
-  if (releaseKind.value === 'NonStandard') return 'NonStandardSupplement'
-  if (releaseKind.value === 'Electrical') return 'ElectricalSupplement'
-  return undefined
-})
-// 与后端一致：首次正式发布前只能长交期/正式发布；正式发布后只能增补/变更。
-const createReleaseScopes = computed<Array<Exclude<ReleaseScope, 'LegacyCombined'>>>(() => {
-  const supplement = supplementScopeForCurrentKind.value
-  if (!supplement) return []
-  return hasPublishedFormal.value ? [supplement] : allowedReleaseScopes.value.filter(scope => scope !== supplement)
-})
+const hasCurrentReleaseBaseline = computed(() => !!previousReleaseBaseline(releaseKind.value, null, props.releasePackages))
+const shouldShowDrawingApprovalStatus = computed(() => releaseKind.value === 'NonStandard' && !hasCurrentReleaseBaseline.value)
+// 首次渲染就使用实际发布类型，避免已建立基准时误发长交期或正式发布的物料校验请求。
 const preferredReleaseScope = computed<Exclude<ReleaseScope, 'LegacyCombined'> | undefined>(() => {
-  if (releaseKind.value === 'Standard') {
-    if (hasPublishedFormal.value) return 'StandardSupplement'
-    return props.releasePackages.some(item => item.scope === 'StandardLongLead' && item.state === '已发布') ? 'StandardFormal' : 'StandardLongLead'
-  }
-  if (releaseKind.value === 'NonStandard') {
-    if (hasPublishedFormal.value) return 'NonStandardSupplement'
-    return props.releasePackages.some(item => item.scope === 'NonStandardLongLead' && item.state === '已发布') ? 'NonStandardWithDrawing' : 'NonStandardLongLead'
-  }
-  if (releaseKind.value === 'Electrical') {
-    if (hasPublishedFormal.value) return 'ElectricalSupplement'
-    return props.releasePackages.some(item => item.scope === 'ElectricalLongLead' && item.state === '已发布') ? 'ElectricalFormal' : 'ElectricalLongLead'
-  }
-  return undefined
+  const [longLead, formal, supplement] = allowedReleaseScopes.value
+  if (hasCurrentReleaseBaseline.value) return supplement
+  return props.releasePackages.some(item => item.scope === longLead && item.state === '已发布') ? formal : longLead
 })
 const publishedLongLeadItems = computed(() => props.releasePackages
   .filter(item => item.scope === (releaseKind.value === 'NonStandard' ? 'NonStandardLongLead' : releaseKind.value === 'Electrical' ? 'ElectricalLongLead' : 'StandardLongLead') && item.state === '已发布')
@@ -6838,7 +6813,7 @@ async function submitBatchUpdate() {
         <colgroup>
           <col class="is-select" :style="bomColumnWidth('select')"><col class="is-row-actions" data-pdm-fixed-width="80" :style="bomColumnWidth('actions')"><col class="is-sequence" :style="bomColumnWidth('sequence')"><col v-for="column in displayedBomColumns" :key="column.key" :class="bomColumnClasses[column.key]" :style="bomColumnWidth(column.key)">
         </colgroup>
-          <thead><tr><th><input type="checkbox" :aria-label="isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料'" :checked="allRowsSelected" :disabled="!canSelectCurrentView || selectableIds.length === 0" @change="toggleAllRows"></th><th aria-label="行排序与插入操作"></th><th>序号</th><template v-for="column in displayedBomColumns" :key="column.key"><th v-if="column.key === 'kind'">物料分类</th><th v-else-if="column.key === 'wearPart'" aria-label="易损件" title="易损件，在正式BOM中明确选择是或否；图档来源行保存后会生成属性写回任务">易损</th><th v-else-if="column.key === 'impact'">关键</th><th v-else-if="column.key === 'unit'">单位</th><th v-else-if="column.key === 'drawingNumber'">物料编码</th><th v-else-if="column.key === 'name'">物料名称</th><th v-else-if="column.key === 'parentDrawingNumber'">上级物料编码</th><th v-else-if="column.key === 'specification'">型号</th><th v-else-if="column.key === 'revision'">发布版本</th><th v-else-if="column.key === 'remark'">备注信息</th><th v-else-if="column.key === 'brand'">品牌</th><th v-else-if="column.key === 'material'">材质</th><th v-else-if="column.key === 'surfaceTreatment'">表面处理</th><th v-else-if="column.key === 'heatTreatment'">热处理</th><th v-else-if="column.key === 'weight'">重量</th><th v-else-if="column.key === 'quantity'">{{ isSourceView ? '源数量' : column.label }}</th><th v-else-if="column.key === 'quantityReference'" :title="isWearPartView ? '易损件统计视图不参与发布' : '已发布冻结基线总量 / 当前BOM单套合计 / 源数据合计；不是本次新增需求'">{{ isWearPartView ? '发布状态' : '发布  总/源' }}</th><th v-else-if="column.key === 'attachments'">图纸附件</th><th v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-header" :title="shouldShowDrawingApprovalStatus ? '非标件BOM正式发布前显示图纸审批状态；正式发布后显示2D/3D图纸。' : undefined">{{ shouldShowDrawingApprovalStatus ? '图纸审批' : '图纸' }}</th><th v-else-if="column.key === 'issue'" class="pdm-bom-reconciliation-header">{{ isWearPartView ? '数据来源' : usesMergedBomStatus() ? '状态' : '信息' }}</th><th v-else-if="column.key === 'dataStatus'">资料状态</th></template></tr></thead>
+          <thead><tr><th><input type="checkbox" :aria-label="isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料'" :checked="allRowsSelected" :disabled="!canSelectCurrentView || selectableIds.length === 0" @change="toggleAllRows"></th><th aria-label="行排序与插入操作"></th><th>序号</th><template v-for="column in displayedBomColumns" :key="column.key"><th v-if="column.key === 'kind'">物料分类</th><th v-else-if="column.key === 'wearPart'" aria-label="易损件" title="易损件，在正式BOM中明确选择是或否；图档来源行保存后会生成属性写回任务">易损</th><th v-else-if="column.key === 'impact'">关键</th><th v-else-if="column.key === 'unit'">单位</th><th v-else-if="column.key === 'drawingNumber'">物料编码</th><th v-else-if="column.key === 'name'">物料名称</th><th v-else-if="column.key === 'parentDrawingNumber'">上级物料编码</th><th v-else-if="column.key === 'specification'">型号</th><th v-else-if="column.key === 'revision'">发布版本</th><th v-else-if="column.key === 'remark'">备注信息</th><th v-else-if="column.key === 'brand'">品牌</th><th v-else-if="column.key === 'material'">材质</th><th v-else-if="column.key === 'surfaceTreatment'">表面处理</th><th v-else-if="column.key === 'heatTreatment'">热处理</th><th v-else-if="column.key === 'weight'">重量</th><th v-else-if="column.key === 'quantity'">{{ isSourceView ? '源数量' : column.label }}</th><th v-else-if="column.key === 'quantityReference'" :title="isWearPartView ? '易损件统计视图不参与发布' : '已发布冻结基线总量 / 当前BOM单套合计 / 源数据合计；不是本次新增需求'">{{ isWearPartView ? '发布状态' : '发布  总/源' }}</th><th v-else-if="column.key === 'attachments'">图纸附件</th><th v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-header" :title="shouldShowDrawingApprovalStatus ? '非标件 BOM 首次正式或增补发布前显示图纸审批状态，发布后显示 2D/3D 图纸。' : undefined">{{ shouldShowDrawingApprovalStatus ? '图纸审批' : '图纸' }}</th><th v-else-if="column.key === 'issue'" class="pdm-bom-reconciliation-header">{{ isWearPartView ? '数据来源' : usesMergedBomStatus() ? '状态' : '信息' }}</th><th v-else-if="column.key === 'dataStatus'">资料状态</th></template></tr></thead>
         <tbody @keydown.esc="hideFieldTooltip">
           <template v-for="({ row, index, depth, hasChildren, expanded, structureKey, kitGroup, relationGroup, childCount }, pageIndex) in pagedRows" :key="kitGroup || relationGroup || row._configurationChild ? structureKey : (row.id && flatPageKeys.keys.get(row.id)) || row.id || row._clientKey">
           <tr v-if="windowSummaryPage && componentBomHighlight !== structureKey && (kitGroup || relationGroup || windowFlatPage && row.id) && !rowWindow.visible(pageIndex, kitGroup || relationGroup ? structureKey : index)"
@@ -7038,7 +7013,8 @@ async function submitBatchUpdate() {
                 <span :class="{ 'is-published': publishedQuantityTotal(row) !== undefined }">{{ quantityReferenceDisplay(publishedQuantityTotal(row) ?? 0) }}</span>
                 <span :class="{ 'is-total-source-mismatch': sourceQuantityDiffers(row) }">
                   <span :class="{ 'is-published-quantity-lower': publishedQuantityIsLower(row) }">{{ quantityReferenceDisplay(bomQuantityTotal(row)) }}</span><span>/</span>
-                  <img v-if="isManualBomEntry(row) && sourceQuantityTotal(row) === undefined" :src="manualSourceIcon" class="pdm-bom-manual-source-icon" alt="手工新增" width="14" height="14">
+                  <i v-if="isManualBomEntry(row) && sourceQuantityTotal(row) === undefined"
+                    class="pdm-bom-manual-source-icon" role="img" aria-label="手工新增" />
                   <span v-else>{{ quantityReferenceDisplay(sourceQuantityTotal(row)) }}</span>
                 </span>
               </div>
@@ -7589,7 +7565,7 @@ async function submitBatchUpdate() {
           :can-manage-action="outsideMode ? undefined : canManageReleaseAction"
           :can-decide="canDecideApproval"
           :can-emergency-decide="canEmergencyDecide"
-          :allowed-scopes="createReleaseScopes"
+          :allowed-scopes="allowedReleaseScopes"
           :preferred-scope="preferredReleaseScope"
           :change-reason-types="releaseChangeReasonTypes"
           :change-reason-labels="changeReasonLabels"
@@ -7841,7 +7817,14 @@ async function submitBatchUpdate() {
   color: var(--pdm-text);
   font-weight: 600;
 }
-.pdm-bom-manual-source-icon { vertical-align: -2px; }
+.pdm-bom-manual-source-icon {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+  background-color: var(--pdm-action-confirm);
+  mask: url('../assets/bom-manual-source.svg') center / contain no-repeat;
+}
 .pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table tr.is-release-excluded .pdm-bom-data-status) {
   background: var(--pdm-border-soft);
 }

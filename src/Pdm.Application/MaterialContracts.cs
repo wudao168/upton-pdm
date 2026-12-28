@@ -315,6 +315,9 @@ public interface IU9OpenApiClient
         throw new PdmRuleException("当前接口不支持核对 U9C 料品和引用，已阻止删除。");
     Task<HistoricalBomSnapshot> ReadHistoricalHeadersAsync(U9AuthenticationRequest auth, IReadOnlyList<string> projects, CancellationToken ct)
         => throw new NotSupportedException();
+    async Task<IReadOnlyList<U9ItemReference>> ReadHistoricalHeaderItemsAsync(U9AuthenticationRequest auth,
+        IReadOnlyList<string> projects, CancellationToken ct) =>
+        (await ReadHistoricalHeadersAsync(auth, projects, ct)).Items;
     Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(U9AuthenticationRequest authentication, DateOnly from, DateOnly through, CancellationToken ct) => throw new NotSupportedException();
     Task<IReadOnlyList<SparePurchasePrice>> QuerySparePurchasePricesAsync(string baseUrl, string token,
         string organizationCode, IReadOnlyList<string> materialCodes, DateTimeOffset synchronizedAt, CancellationToken ct) =>

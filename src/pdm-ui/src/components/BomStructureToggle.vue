@@ -15,7 +15,8 @@ defineProps<{ expanded: boolean }>()
   flex: none;
   width: var(--bom-arrow-size);
   height: var(--bom-arrow-size);
-  background: url('../assets/bom-relation-arrow.svg') center / contain no-repeat;
+  background-color: var(--pdm-action-confirm);
+  mask: url('../assets/bom-relation-arrow.svg') center / contain no-repeat;
   transform: rotate(-90deg);
 }
 .pdm-bom-structure-toggle[aria-expanded="true"] > .pdm-bom-structure-arrow {

@@ -3,7 +3,7 @@ import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProjectApplications from '../src/components/ProjectApplications.vue'
 import * as api from '../src/api'
-import { copyPresalesItems, type ProjectApplication, type ProjectApplicationDetail, type ProjectApplicationView } from '../src/projectApplications'
+import { copyPresalesItems, presalesFileDragType, type ProjectApplication, type ProjectApplicationDetail, type ProjectApplicationView } from '../src/projectApplications'
 import ProjectPresalesChecklist from '../src/components/ProjectPresalesChecklist.vue'
 import { budgetCategories } from '../src/projectBudget'
 import ProjectApplicationBudget from '../src/components/ProjectApplicationBudget.vue'
@@ -196,7 +196,7 @@ describe('立项申请', () => {
     } else expect(api.supplementProjectApplicationContract).not.toHaveBeenCalled()
     expect(api.saveProjectApplication).not.toHaveBeenCalled()
   })
-  it('选择售前资料即上传，移除后仅保存保留的资料', async () => {
+  it('售前文件统一上传，拖入资料项后保存关联并保留确认状态', async () => {
     const keep = new File(['测试资料'], '售前资料.txt', { type: 'text/plain' })
     const remove = new File(['临时资料'], '临时资料.txt', { type: 'text/plain' })
     vi.mocked(api.uploadProjectApplicationPresalesFile)
@@ -222,6 +222,22 @@ describe('立项申请', () => {
     expect(wrapper.get('[aria-label="售前资料文件"]').text()).toContain(remove.name)
     expect(api.saveProjectApplication).not.toHaveBeenCalled()
 
+    const checklist = wrapper.get('[data-presales-key="technical-agreement"]')
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      types: [presalesFileDragType],
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+    }
+    const file = wrapper.get('[draggable="true"][title="售前资料.txt"]')
+    await file.trigger('dragstart', { dataTransfer })
+    await checklist.trigger('dragover', { dataTransfer })
+    expect(checklist.classes()).toContain('is-file-drop-target')
+    await checklist.trigger('drop', { dataTransfer })
+    await checklist.trigger('drop', { dataTransfer })
+    expect(checklist.classes()).not.toContain('is-file-drop-target')
+    expect(api.uploadProjectApplicationPresalesFile).toHaveBeenCalledTimes(2)
+
     await wrapper.get(`[aria-label="移除 ${remove.name}"]`).trigger('click')
     await flushPromises()
     expect(api.cancelProjectApplicationPresalesUpload).toHaveBeenCalledWith('remove', 'token', undefined)
@@ -230,6 +246,9 @@ describe('立项申请', () => {
     await flushPromises()
     expect(api.saveProjectApplication).toHaveBeenCalledWith(undefined, expect.objectContaining({
       submit: false, presalesFileIds: ['keep'],
+      presalesItems: expect.arrayContaining([expect.objectContaining({
+        key: 'technical-agreement', status: 'unconfirmed', fileIds: ['keep'],
+      })]),
     }), 'token')
     expect(api.cancelProjectApplicationPresalesUpload).toHaveBeenCalledTimes(1)
   })

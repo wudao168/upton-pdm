@@ -45,7 +45,8 @@ public sealed class ReleaseDeliveryArchiveService(
         // 存储根取发布包上一级目录、相对路径带上发布包号：同一图档在后续增补/变更发布里重名也不会撞唯一索引。
         var packageDirectory = Path.GetDirectoryName(package.PublishedPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? package.PublishedPath;
         var relativePrefix = Path.GetFileName(package.PublishedPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        var missing = new List<ReleaseArchiveFile>();
+        var regular = new List<ReleaseArchiveFile>();
+        var purchase = new List<ReleaseArchiveFile>();
         foreach (var path in await ReleaseDeliveryFiles.ManifestFilesAsync(package.PublishedPath, cancellationToken))
         {
             var fileName = Path.GetFileName(path);
@@ -55,13 +56,11 @@ public sealed class ReleaseDeliveryArchiveService(
             if (info.Length == 0) throw new PdmRuleException($"发布成品{fileName}为空，请重新生成后重试归档。");
             await using var input = File.OpenRead(path);
             var sha256 = Convert.ToHexString(await SHA256.HashDataAsync(input, cancellationToken));
-            missing.Add(new ReleaseArchiveFile(fileName, Path.Combine(relativePrefix, Path.GetRelativePath(package.PublishedPath, path)), info.Length, sha256));
+            var relative = Path.GetRelativePath(package.PublishedPath, path);
+            var destination = ReleaseDeliveryFiles.IsPurchaseList(relative) ? purchase : regular;
+            destination.Add(new ReleaseArchiveFile(fileName, Path.Combine(relativePrefix, relative), info.Length, sha256));
         }
-        if (missing.Count == 0) return 0;
-
-        var purchase = missing.Where(item => item.FileName.EndsWith("-采购清单.pdf", StringComparison.Ordinal)).ToArray();
-        var regular = missing.Except(purchase).ToArray();
-        var count = await files.ArchiveReleaseAsync(
+        var count = regular.Count == 0 ? 0 : await files.ArchiveReleaseAsync(
             folder.RootProjectId,
             folder.Id,
             packageDirectory,
@@ -70,7 +69,7 @@ public sealed class ReleaseDeliveryArchiveService(
             actor,
             package.PublishedAt ?? timeProvider.GetUtcNow(),
             cancellationToken);
-        if (purchase.Length > 0)
+        if (purchase.Count > 0)
         {
             var purchaseFolder = await repository.FindProjectFolderByKeyAsync(project.Id, "purchase", cancellationToken)
                 ?? throw new PdmRuleException("项目采购清单文件夹不存在，请刷新项目目录后重试发布归档。");

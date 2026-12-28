@@ -12,6 +12,88 @@ const fixture = (): api.AuthorizationDirectory => ({
 })
 describe('统一权限中心', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.mocked(api.getAuthorization).mockResolvedValue(fixture()); vi.mocked(api.previewAuthorizationScope).mockResolvedValue({ added: [], removed: [] }) })
+  const masterDependencies = ['project.view', 'project.content.view', 'project.tab.bom.view', 'project.content.write']
+  const masterPermission = 'bom.master.apply'
+  const designer = '本人担任主设计（含子项目）'
+  function masterDirectory(savedScope?: string) {
+    const directory = fixture()
+    directory.permissions.push(
+      ...masterDependencies.slice(1).map(code => ({ code, name: code, module: '项目内容', scope: 'project' as const, sensitive: false })),
+      { code: 'bom.edit', name: 'BOM表头维护', module: '项目内容', scope: 'project', sensitive: true },
+      { code: masterPermission, name: '申请一级 BOM 料号', module: '项目内容', scope: 'project', sensitive: true, dependencies: masterDependencies },
+    )
+    if (savedScope) directory.settings.templates[0]!.grants.push(
+      ...masterDependencies.slice(1).map(permission => ({ permission, scopes: ['company'] })),
+      { permission: masterPermission, scopes: [savedScope] },
+    )
+    return directory
+  }
+  it.each([false, true])('一级料号申请归入项目中心 BOM 公共维护，独立于 BOM 编辑授权，保留已有范围（已授权=%s）', async granted => {
+    vi.mocked(api.getAuthorization).mockResolvedValue(masterDirectory(granted ? 'company' : undefined))
+    const wrapper = mount(PermissionCenter, { props: { token: 'token', companyId: 'company' }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      const group = wrapper.findAll('tbody').find(body => body.find('[scope="rowgroup"]').exists()
+        && body.get('[scope="rowgroup"]').text() === '项目中心 → BOM · BOM公共维护')!
+      const apply = group.get<HTMLInputElement>('[aria-label="授权申请一级 BOM 料号"]')
+      expect(apply.element.checked).toBe(granted)
+      if (!granted) await apply.setValue(true)
+      expect(group.get('[aria-label="申请一级 BOM 料号适用关系"]').text()).toBe(granted ? '不限项目分工' : designer)
+      expect(group.get<HTMLInputElement>('[aria-label="授权维护 BOM 表头料号与关联数据"]').element.checked).toBe(false)
+      expect(group.text()).not.toContain('本角色缺少')
+      await apply.setValue(false)
+      expect(apply.element.checked).toBe(false)
+      expect(api.saveAuthorization).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+  it.each([
+    { previous: 'company', mode: designer, scope: 'MainDesigner' },
+    { previous: 'MainDesigner', mode: '按项目分工限制', scope: 'role-project.assigned' },
+    { previous: undefined, mode: designer, scope: 'MainDesigner' },
+    { previous: undefined, mode: '按项目分工限制', scope: 'role-project.assigned' },
+  ])('申请一级料号保存范围 $previous → $scope，撤销保存后重勾仅限主设计', async ({ previous, mode, scope }) => {
+    vi.mocked(api.getAuthorization).mockResolvedValue(masterDirectory(previous))
+    vi.mocked(api.saveAuthorization).mockImplementation(async settings => JSON.parse(JSON.stringify(settings)))
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(async () => 'confirm' as never)
+    const wrapper = mount(PermissionCenter, { props: { token: 'token', companyId: 'company' },
+      global: { plugins: [ElementPlus], stubs: { teleport: true } } })
+    const save = async () => {
+      await wrapper.findAll('button').find(button => button.text() === '保存生效')!.trigger('click')
+      await flushPromises()
+      return vi.mocked(api.saveAuthorization).mock.lastCall![0].templates[0]!.grants
+    }
+    const toggle = () => wrapper.get<HTMLInputElement>('[aria-label="授权申请一级 BOM 料号"]')
+    const relation = () => wrapper.get('[aria-label="申请一级 BOM 料号适用关系"]')
+    try {
+      await flushPromises()
+      if (!previous) await toggle().setValue(true)
+      await relation().trigger('click')
+      const dialog = wrapper.get('[role="dialog"]')
+      expect(dialog.findAll('input[type="radio"]')).toHaveLength(3)
+      expect(dialog.find('input:checked').attributes('aria-label')).toBe(previous === 'company' ? '不限项目分工' : designer)
+      expect(dialog.text()).not.toContain('历史规则')
+      await dialog.get('[aria-label="' + mode + '"]').setValue(true)
+      await flushPromises()
+      if (previous) expect(api.previewAuthorizationScope).toHaveBeenCalledWith(
+        expect.objectContaining({ permission: masterPermission, scopes: [scope] }), 'token', expect.anything())
+      await dialog.get('[data-pdm-primary]').trigger('click')
+      const grants = await save()
+      expect(grants).toHaveLength(5)
+      expect(grants).toContainEqual({ permission: masterPermission, scopes: [scope] })
+      for (const permission of masterDependencies)
+        expect(grants).toContainEqual({ permission, scopes: [previous || permission === 'project.view' ? 'company' : scope] })
+      expect(relation().text()).toBe(mode)
+      await toggle().setValue(false)
+      expect((await save()).map(grant => grant.permission)).not.toContain(masterPermission)
+      await toggle().setValue(true)
+      expect(relation().text()).toBe(designer)
+      expect(await save()).toContainEqual({ permission: masterPermission, scopes: ['MainDesigner'] })
+      expect(relation().text()).toBe(designer)
+    } finally {
+      wrapper.unmount()
+      confirm.mockRestore()
+    }
+  })
   it('仅保留只读先展示增减和敏感项，取消无变化，应用后仅改草稿', async () => {
     const directory = fixture()
     directory.settings.templates[0]!.grants.push({ permission: 'project.edit', scopes: ['company'] })

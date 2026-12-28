@@ -21,6 +21,7 @@ interface ControlRow {
   key: string
   line: ProductionLine
   lot: ProductionLot
+  pausedQuantity: number
   sourceKind: string | null
   stage: string
   available: number
@@ -69,7 +70,7 @@ function initialize() {
     const sourceKind = action.sourceKind ?? null
     const key = `${lot.id}:${sourceKind ?? ''}`
     if (!rowByKey.has(key)) rowByKey.set(key, {
-      key, line, lot, sourceKind, stage: action.sourceName || (sourceKind === null ? '历史整批暂停' : '当前环节'),
+      key, line, lot, sourceKind, pausedQuantity: action.pausedQuantity ?? 0, stage: action.sourceName || (sourceKind === null ? '历史整批暂停' : '当前环节'),
       available: action.remainingQuantity, quantity: action.remainingQuantity, checked: false,
     })
   }
@@ -106,7 +107,7 @@ async function submit() {
         error.value = `${row.line.drawingNumber || row.line.name} 的处理数量必须填写整数。`
         return
       }
-      if (row.sourceKind === null && row.quantity !== row.available) {
+      if (target.kind === 'Resume' && row.sourceKind === null && row.quantity !== row.available) {
         error.value = '历史整批暂停需一次恢复该批次的全部可恢复数量。'
         return
       }
@@ -155,10 +156,10 @@ async function submit() {
                   :aria-label="`选择 ${row.line.drawingNumber || row.line.name} ${row.lot.id.slice(0, 8)} ${row.stage}`"></td>
                 <td>{{ row.line.drawingNumber || row.line.name }}<small v-if="row.line.drawingNumber && row.line.name">{{ row.line.name }}</small></td>
                 <td :title="row.lot.id">{{ row.lot.route === 'Self' ? '自制' : '外协' }} · {{ row.lot.id.slice(0, 8) }}</td>
-                <td>{{ row.stage }}</td>
+                <td>{{ row.stage }}<small v-if="destructive && row.pausedQuantity > 0">优先扣减已暂停的 {{ row.pausedQuantity }} {{ u9UnitName(row.line.unit) }}</small></td>
                 <td>{{ row.available }} {{ u9UnitName(row.line.unit) }}</td>
                 <td><input v-quantity="requiresWholeQuantity(row.line.unit)" v-model.number="row.quantity" class="pdm-table-input" type="number" step="any" :max="row.available"
-                  :disabled="!row.checked || pending || !!attempt || stale" :readonly="row.sourceKind === null"
+                  :disabled="!row.checked || pending || !!attempt || stale" :readonly="scope?.kind === 'Resume' && row.sourceKind === null"
                   :aria-label="`处理数量 ${row.line.drawingNumber || row.line.name} ${row.lot.id.slice(0, 8)} ${row.stage}`"></td>
               </tr>
             </tbody>

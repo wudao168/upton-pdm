@@ -119,7 +119,7 @@ internal static class ProductionScheduleCapacity
 {
     public static void Validate(ProductionCapacityState capacity, IReadOnlyList<ProductionTrackingState> releases)
     {
-        var usage = releases.SelectMany(item => item.Lots)
+        var usage = releases.Where(item => !ProductionTrackingRules.IsTerminal(item)).SelectMany(item => item.Lots)
             .Where(lot => lot.Route == "Self")
             .SelectMany(lot => lot.Schedule)
             .GroupBy(slot => (slot.ResourceGroupId, slot.Date));

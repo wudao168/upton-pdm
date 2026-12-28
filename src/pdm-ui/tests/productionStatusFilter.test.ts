@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { matchesProductionStatus, productionStatusFilters, productionStatusGroup, productionTrackingStatusFilters } from '../src/productionStatusFilter'
 
 describe('生产状态快捷筛选', () => {
-  it('保留8个业务阶段及全部状态入口所需的选项', () => {
-    expect(productionStatusFilters).toEqual(['待接收', '待分配', '待排产', '进行中', '待质检', '待领用', '变更待处理', '已暂停'])
+  it('支持线下执行和已取消的独立筛选', () => {
+    expect(productionStatusFilters).toEqual(['待接收', '待分配', '待排产', '进行中', '待质检', '待领用', '变更待处理', '已暂停', '线下执行', '已取消'])
     expect(productionTrackingStatusFilters).toEqual([...productionStatusFilters, '已领用'])
   })
   it.each([

@@ -460,7 +460,6 @@ describe('ReleaseCenter', () => {
     }
     wrapper.unmount()
   })
-  // 增补/变更仅在对应BOM完成首次正式发布后可选，需要该已发布正式单作为前置。
   const publishedFormal = (scope: ReleasePackageSummary['scope']): ReleasePackageSummary => ({
     id: `published-${scope}`, number: `RP-${scope}`, state: '已发布', scope, workflowVersion: 1, selectedBomItemIds: [],
     createsManufacturingBaseline: false, locksDocuments: false, publishedAt: '2026-09-01T00:00:00Z',
@@ -858,7 +857,7 @@ describe('ReleaseCenter', () => {
     })
 
     expect(wrapper.findAll('.pdm-release-type-row > label:first-child option').map(option => option.text())).toEqual([
-      '非标件 · 长交期BOM发布', '非标件BOM + 图纸 · 正式发布',
+      '非标件 · 长交期BOM发布', '非标件BOM + 图纸 · 正式发布', '非标件 · 增补/变更',
     ])
     expect(wrapper.get('.pdm-release-detail-title').text()).toContain('长交期 BOM')
     await wrapper.get('input[aria-label="选择长交期物料 NS-001"]').setValue(true)
@@ -1132,7 +1131,7 @@ describe('ReleaseCenter', () => {
     expect((wrapper.get('.pdm-release-type-row select').element as HTMLSelectElement).value).toBe('StandardSupplement')
   })
 
-  it('只允许在对应BOM首次正式发布后选择增补/变更，正式发布后不再提供长交期与正式发布', async () => {
+  it('首次发布可选增补/变更，正式发布后不再提供长交期与正式发布', async () => {
     const wrapper = mount(ReleaseCenter, {
       props: {
         releasePackage: null,
@@ -1142,9 +1141,8 @@ describe('ReleaseCenter', () => {
       },
     })
 
-    // 尚未首次正式发布：只有长交期与正式发布。
     expect(wrapper.findAll('.pdm-release-type-row > label:first-child option').map(option => option.text()))
-      .toEqual(['标准件 · 长交期BOM发布', '标准件 · 正式发布'])
+      .toEqual(['标准件 · 长交期BOM发布', '标准件 · 正式发布', '标准件 · 增补/变更'])
 
     // 首次正式发布完成后：只剩增补/变更，长交期不再可选。
     await wrapper.setProps({
@@ -1156,6 +1154,101 @@ describe('ReleaseCenter', () => {
     })
     expect(wrapper.findAll('.pdm-release-type-row > label:first-child option').map(option => option.text()))
       .toEqual(['标准件 · 增补/变更'])
+  })
+
+  it.each([
+    ['Standard', 'StandardLongLead', 'StandardFormal', 'StandardSupplement'],
+    ['Electrical', 'ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement'],
+    ['NonStandard', 'NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement'],
+  ] as const)('%s 无正式版时增补始终由用户勾选，草稿只回填原单范围，首次增补成功后不再显示长交期或正式发布', async (kind, longLead, formal, scope) => {
+    const items = ['A', 'B'].map(id => ({ ...frozenItem(id), kind }))
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null,
+      preferredScope: longLead, allowedScopes: [longLead, formal, scope], releaseItems: items,
+      bomMultiplier: 3, initialBomItemIds: ['A'], releasePackages: [
+        publishedFormal(kind === 'Standard' ? 'ElectricalFormal' : 'StandardFormal'),
+        { ...publishedFormal(formal), state: '已退回' },
+        { ...publishedFormal(scope), state: '审批中' },
+      ] } })
+    const type = wrapper.get('select[aria-label="发布类型"]')
+    const selection = () => wrapper.findAll('.is-supplement tbody input[type="checkbox"]').map(input => (input.element as HTMLInputElement).checked)
+    await type.setValue(scope)
+    expect(selection()).toEqual([false, false])
+    expect(wrapper.get('input[aria-label="变更原因 正式补充"]').attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ initialBomItemIds: undefined, drawingReviewCandidates: items.map(item => ({
+      candidateId: item.id!, bomItemId: item.id, drawingDocumentId: 'drawing-' + item.id,
+      drawingNumber: item.drawingNumber, name: item.name, bomKinds: [kind], modelRevision: 'W1',
+      state: 'ApprovedCurrent' as const, selectable: false,
+    })) })
+    expect(selection()).toEqual([false, false])
+    await wrapper.get('input[aria-label="变更原因 设计问题 / 设计变更"]').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('create')).toBeUndefined()
+    await wrapper.get('input[aria-label="本次纳入 B"]').setValue(true)
+    const extra = { ...frozenItem('C'), kind }
+    await wrapper.setProps({ releaseItems: [...items, extra], releasePackages: [] })
+    expect(selection()).toEqual([false, true, false])
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ scope, selectedBomItemIds: ['B'], wholeSetMultiplier: 3 })
+    await type.setValue(formal)
+    await type.setValue(scope)
+    expect(selection()).toEqual([false, false, false])
+    const draft = { ...frozenPackage([items[1]!], scope), selectedBomItemIds: ['B'], changeReason: '设计问题 / 设计变更' }
+    await wrapper.setProps({ releasePackage: draft })
+    await wrapper.findAll('button').find(button => button.text() === '编辑草稿')!.trigger('click')
+    expect(selection()).toEqual([false, true, false])
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('updateDraft')?.[0]?.[1]).toMatchObject({ selectedBomItemIds: ['B'] })
+    wrapper.unmount()
+
+    const next = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null, preferredScope: longLead,
+      allowedScopes: [longLead, formal, scope], releaseItems: items, previousVersionItems: [items[1]!],
+      releasePackages: [{ ...draft, state: '已发布', publishedAt: '2026-12-26T11:00:00Z' }] } })
+    expect(next.findAll('select[aria-label="发布类型"] option').map(item => item.attributes('value'))).toEqual([scope])
+    expect(next.findAll('.is-supplement tbody tr')).toHaveLength(1)
+    expect(next.get('input[aria-label="本次纳入 A"]').element).toHaveProperty('checked', false)
+    expect(next.get('input[aria-label="变更原因 正式补充"]').attributes('disabled')).toBeDefined()
+    next.unmount()
+  })
+
+  it.each(['StandardFormal', 'StandardSupplement'] as const)('已有 %s 发布基准时直接进入增补，不触发长交期或正式发布的物料校验', async baseline => {
+    const check = vi.spyOn(api, 'getReleaseItemIssues').mockResolvedValue({})
+    const plan = vi.spyOn(api, 'readProjectPlan').mockResolvedValue(null)
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, projectId: 'p1', token: 'token',
+      releasePackage: null, releasePackages: [publishedFormal(baseline)], releaseItems: [frozenItem('A')],
+      preferredScope: 'StandardLongLead', allowedScopes: ['StandardLongLead', 'StandardFormal', 'StandardSupplement'],
+    } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('select[aria-label="发布类型"]').element).toHaveProperty('value', 'StandardSupplement')
+      expect(wrapper.get('input[aria-label="本次纳入 A"]').element).toHaveProperty('checked', baseline === 'StandardFormal')
+      expect(check).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      check.mockRestore()
+      plan.mockRestore()
+    }
+  })
+
+  it('首次增补直接抵扣已发长交期，第二次以首次增补总量比较，不重复抵扣', async () => {
+    const item = { ...frozenItem('B'), quantity: 6 }
+    const early = { ...publishedFormal('StandardLongLead'), standardBomSnapshot: [{ ...item, quantity: 4 }] }
+    const first = { ...frozenPackage([item]), selectedBomItemIds: ['B'], state: '已发布', publishedAt: '2026-12-01T00:00:00Z' }
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: first, releasePackages: [early, first] } })
+    const value = (header: string) => {
+      const labels = wrapper.findAll('.pdm-release-frozen-table th').map(cell => cell.text())
+      return wrapper.get('.pdm-release-frozen-table tbody tr').findAll('td')[labels.indexOf(header)]!.text()
+    }
+    expect(value('原数量')).toBe('0')
+    expect(wrapper.text()).not.toContain('对比上次发布基准')
+    expect(value('首次提前抵扣')).toBe('4')
+    expect(value('增减')).toBe('+2')
+    await wrapper.setProps({ previousVersionItems: [item], releasePackage: {
+      ...frozenPackage([{ ...item, quantity: 7 }]), id: 'second', selectedBomItemIds: ['B'],
+    } })
+    expect(value('原数量')).toBe('6')
+    expect(wrapper.text()).toContain('对比上次发布基准')
+    expect(value('增减')).toBe('+1')
+    wrapper.unmount()
   })
 
   it('keeps one fixed header and detail table while switching standard release types', async () => {
@@ -1191,7 +1284,7 @@ describe('ReleaseCenter', () => {
     expect(wrapper.get('.pdm-release-detail-title').text()).toContain('正式发布 · 已选')
     expect(wrapper.findAll('.release-detail-picker tbody tr').at(0)!.findAll('td.is-release-centered')).toHaveLength(6)
 
-    // 正式发布完成后增补/变更才可选，并继续保留逐项交付字段。
+    // 正式发布完成后增补/变更继续保留逐项交付字段。
     await wrapper.setProps({ releasePackages: [publishedFormal('StandardFormal')] })
     await wrapper.get('.pdm-release-type-row select').setValue('StandardSupplement')
     expect(wrapper.get('.pdm-release-create-header').element).toBe(header)

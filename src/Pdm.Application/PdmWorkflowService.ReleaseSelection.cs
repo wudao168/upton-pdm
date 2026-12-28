@@ -134,8 +134,7 @@ public sealed partial class PdmWorkflowService
         var published = (await repository.ListReleasePackagesAsync(package.ProjectId, ct))
             .Where(other => other.Id != package.Id && other.State == ReleasePackageState.Published
                 && (!package.RootDocumentId.HasValue || !other.RootDocumentId.HasValue || package.RootDocumentId == other.RootDocumentId)).ToArray();
-        if (published.Any(other => other.Scope == FormalScopeForKind(kind)))
-            throw new PdmRuleException($"{BomKindLabel(kind)}正式版已发布，不能再提前发布长交期件，请使用增补/变更。");
+        RequireNoPublishedBaseline(published, kind, package.Scope);
         RequireLongLeadCapacity(package.Scope, kind, requested, current, published);
     }
 

@@ -14,11 +14,16 @@ public sealed class U9ProcurementService(
     ProductionTrackingService? production = null,
     BomFileService? bomFiles = null)
 {
-    public async Task<ProjectProcurementTrackingResult> ListProjectAsync(
+    public Task<ProjectProcurementTrackingResult> ListProjectAsync(
+        Guid projectId, string actor, UserRole role, CancellationToken cancellationToken) =>
+        ReadProjectAsync(projectId, actor, role, cancellationToken, true);
+
+    internal async Task<ProjectProcurementTrackingResult> ReadProjectAsync(
         Guid projectId,
         string actor,
         UserRole role,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool checkReviewAccess = false)
     {
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
@@ -34,6 +39,7 @@ public sealed class U9ProcurementService(
         var published = await ListPublishedBomAsync(projectId, releases, cancellationToken);
         var hasPurchased = published.Any(line => line.IsPurchase);
         var sourceRows = hasPurchased ? await procurement.ListForProjectAsync(root.Code, subprojectCode, cancellationToken) : [];
+        var reviews = hasPurchased ? await procurement.ListReturnReviewsAsync(projectId, cancellationToken) : [];
         // 装配、调试起始日期取自项目计划对应阶段的主任务计划开始日期。
         var plan = await plans.FindPlanAsync(projectId, cancellationToken);
         var assemblyStartDate = StageStartDate(plan, ProjectPlanStage.Assembly);
@@ -45,27 +51,7 @@ public sealed class U9ProcurementService(
         {
             var material = line.IsDemandCanceled || line.Item.OutsidePurchaseOrigin is not null ? null : await materials.FindMaterialBySourceBomItemAsync(line.Item.Id, cancellationToken);
             var materialCode = Clean(material?.U9ItemCode) ?? Clean(material?.MaterialCode) ?? line.Item.DrawingNumber.Trim();
-            var matching = sourceRows
-                .Where(row => string.Equals(row.MaterialCode, materialCode, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            var requisitions = matching
-                .Where(row => row.RecordKind == U9ProcurementRecordKinds.PurchaseRequisition)
-                .ToArray();
-            var requisitionIds = requisitions.Select(row => row.LineId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var orders = matching
-                .Where(row => row.RecordKind == U9ProcurementRecordKinds.PurchaseOrder
-                    && (string.IsNullOrWhiteSpace(row.SourcePrLineId) || requisitionIds.Count == 0 || requisitionIds.Contains(row.SourcePrLineId)))
-                .ToArray();
-
-            var activeRequisitions = requisitions.Where(row => !row.IsCanceled).ToArray();
-            var activeOrders = orders.Where(row => !row.IsCanceled).ToArray();
-            var details = requisitions.Select(row => Detail(row, "请购", "项目+子项目+料号"))
-                .Concat(orders.Select(row => Detail(row, "采购", requisitionIds.Contains(row.SourcePrLineId ?? string.Empty) ? "源请购行" : "项目+子项目+料号")))
-                .OrderBy(detail => detail.Kind)
-                .ThenBy(detail => detail.DocumentNumber, StringComparer.OrdinalIgnoreCase)
-                .ThenBy(detail => detail.LineNumber)
-                .ToArray();
-
+            // Project the BOM once. The material aggregation joins PRs, POs, receipts and reviews together.
             output.Add(new ProjectProcurementTrackingItem(
                 output.Count + 1,
                 root.Code,
@@ -78,19 +64,7 @@ public sealed class U9ProcurementService(
                 line.Quantity,
                 line.BomKind,
                 line.PackageNumbers,
-                DistinctDocuments(requisitions),
-                line.IsDemandCanceled ? "已取消" : AggregateStatus(requisitions, "未请购"),
-                Latest(requisitions.Select(row => row.DeliveryDate)),
-                DistinctDocuments(orders),
-                AggregateStatus(orders, "未采购"),
-                activeOrders.Sum(row => row.PurchaseQuantity),
-                activeOrders.Sum(row => row.ArrivedQuantity),
-                JoinText(activeOrders.Select(row => row.PurchaseRemark)),
-                Latest(activeOrders.Select(row => row.DeliveryDate)),
-                Latest(activeOrders.Select(row => row.LatestDeliveryDate ?? row.DeliveryDate)),
-                activeRequisitions.Sum(row => row.RequestedQuantity),
-                activeRequisitions.Sum(row => row.ApprovedQuantity),
-                details)
+                [], "", null, [], "", 0, 0, null, null, null, 0, 0, [])
             {
                 IsDemandCanceled = line.IsDemandCanceled,
                 Files = line.Files,
@@ -131,8 +105,10 @@ public sealed class U9ProcurementService(
                 line.Item.Material, line.Item.SurfaceTreatment, line.Item.HeatTreatment, line.Item.SourceDocumentId) { MaterialCode = line.Item.DrawingNumber };
             manufacturing.Add(ManufacturingProcurementTracking.Row(root, project, package, pending, null, line.Item, assemblyStartDate, commissioningStartDate));
         }
-        var rows = ProcurementTrackingAggregation.Group(output, sourceRows).Concat(manufacturing)
+        var rows = ProcurementTrackingAggregation.Group(output, sourceRows, reviews).Concat(manufacturing)
             .Select((row, index) => row with { Sequence = index + 1 }).ToArray();
+        var canReview = checkReviewAccess && rows.Any(row => row.ReturnLines.Count > 0)
+            && await CanReviewAsync(projectId, actor, cancellationToken);
         return new ProjectProcurementTrackingResult(
             projectId,
             root.Code,
@@ -140,7 +116,40 @@ public sealed class U9ProcurementService(
             rows,
             latestRun?.Status == U9InventorySyncStatus.Succeeded ? latestRun.CompletedAt : null,
             latestRun?.Status == U9InventorySyncStatus.Failed ? latestRun.LastError : null,
-            published.Count > 0 || manufacturing.Count > 0) { ManufacturingReadAt = manufacturing.Count > 0 ? timeProvider.GetUtcNow() : null };
+            published.Count > 0 || manufacturing.Count > 0)
+        {
+            ManufacturingReadAt = manufacturing.Count > 0 ? timeProvider.GetUtcNow() : null,
+            CanConfirmReturns = canReview
+        };
+    }
+
+    private async Task<bool> CanReviewAsync(Guid projectId, string actor, CancellationToken ct)
+    {
+        var grants = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, ct);
+        return grants is not null && grants.Allows(PermissionCodes.ProjectContentView)
+            && grants.Allows(ProjectCenterPermissions.Tab("procurement")) && grants.Allows(ProjectCenterPermissions.Write)
+            && grants.Allows(PermissionCodes.ProjectProcurementReturnEdit);
+    }
+
+    public async Task SaveReturnReviewAsync(Guid projectId, ProcurementReturnReviewRequest request,
+        string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        if (!await CanReviewAsync(projectId, actor, cancellationToken))
+            throw new UnauthorizedAccessException("当前账号无权核实本项目的采购退货。");
+        var view = await ReadProjectAsync(projectId, actor, role, cancellationToken);
+        var item = view.Items.SingleOrDefault(row => row.ReturnLines.Count > 0
+            && string.Equals(row.MaterialCode.Trim(), request.MaterialCode?.Trim(), StringComparison.OrdinalIgnoreCase));
+        var line = item?.ReturnLines.SingleOrDefault(row =>
+            string.Equals(row.OrganizationCode, request.OrganizationCode, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(row.PoLineId, request.PoLineId, StringComparison.OrdinalIgnoreCase));
+        if (item is null || line is null)
+            throw new PdmRuleException("本项目的当前需求中没有对应的有效采购行，请刷新后核对。");
+        ProcurementReturnCoverage.Validate(request, line);
+        var review = new ProcurementReturnReview(Guid.NewGuid(), projectId, line.OrganizationCode, item.MaterialCode.Trim(),
+            line.PoLineId, line.EvidenceKey, request.Status, request.ReturnedQuantity, request.ConfirmedReplacementQuantity,
+            request.Note?.Trim() ?? "", actor, timeProvider.GetUtcNow());
+        if (!await procurement.SaveReturnReviewAsync(review, request.ReviewId, line.SnapshotRunId, cancellationToken))
+            throw new PdmRuleException("采购快照或退货核实记录已更新，请刷新后重新核对。");
     }
 
     private static DateOnly? StageStartDate(ProjectPlan? plan, string stage)
@@ -458,9 +467,6 @@ public sealed class U9ProcurementService(
         row.LatestDeliveryDate,
         matchKind);
 
-    private static string AggregateStatus(IReadOnlyList<U9ProcurementSnapshotRow> rows, string empty) => rows.Count == 0
-        ? empty
-        : string.Join("、", rows.Select(row => DescribeStatus(row.RecordKind, row.LineStatus, row.IsCanceled)).Distinct());
 
     internal static string DescribeStatus(string recordKind, int status, bool canceled)
     {
@@ -469,28 +475,6 @@ public sealed class U9ProcurementService(
         return recordKind == U9ProcurementRecordKinds.PurchaseRequisition
             ? status switch { 0 => "开立", 1 => "核准中", 2 => "已核准", 3 => "自然关闭", 4 => "短缺关闭", 5 => "超额关闭", _ => $"状态{status}" }
             : status switch { 0 => "开立", 1 => "审核中", 2 => "已核准", 3 => "自然关闭", 4 => "短缺关闭", 5 => "超额关闭", _ => $"状态{status}" };
-    }
-
-    private static IReadOnlyList<string> DistinctDocuments(IEnumerable<U9ProcurementSnapshotRow> rows) => rows
-        .Select(row => row.DocumentNumber)
-        .Where(number => !string.IsNullOrWhiteSpace(number))
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .OrderBy(number => number, StringComparer.OrdinalIgnoreCase)
-        .ToArray();
-
-    private static DateTimeOffset? Latest(IEnumerable<DateTimeOffset?> values) => values
-        .Where(value => value.HasValue)
-        .Select(value => value!.Value)
-        .DefaultIfEmpty()
-        .Max() is var maximum && maximum == default ? null : maximum;
-
-    private static string? JoinText(IEnumerable<string?> values)
-    {
-        var items = values.Where(value => !string.IsNullOrWhiteSpace(value))
-            .Select(value => value!.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        return items.Length == 0 ? null : string.Join("；", items);
     }
 
     private static IEnumerable<BomItem> EffectiveItems(IEnumerable<BomItem> items) =>

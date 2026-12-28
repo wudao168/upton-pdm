@@ -16,6 +16,59 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         DefaultTypeMap.MatchNamesWithUnderscores = true;
     }
 
+    public async Task<IReadOnlyList<ProcurementReturnReview>> ListReturnReviewsAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        var reviews = await connection.QueryAsync<ReturnReviewRow>(new CommandDefinition("""
+            SELECT r.* FROM procurement_return_review r
+            INNER JOIN (
+                SELECT MAX(sequence_no) AS latest FROM procurement_return_review
+                WHERE project_id=@ProjectId GROUP BY organization_code, material_code, po_line_id
+            ) selected ON selected.latest=r.sequence_no
+            """, new { ProjectId = projectId }, cancellationToken: cancellationToken));
+        return reviews.Select(row => new ProcurementReturnReview(row.Id, row.ProjectId, row.OrganizationCode,
+            row.MaterialCode, row.PoLineId, row.EvidenceKey, row.Status, row.ReturnedQuantity, row.ConfirmedReplacementQuantity,
+            row.Note, row.ReviewedBy, Utc(row.ReviewedAt))).ToArray();
+    }
+
+    public async Task<bool> SaveReturnReviewAsync(ProcurementReturnReview review, Guid? expectedReviewId, Guid snapshotRunId,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        // 与采购快照切换锁定同一行，首次登记时也不能让两个请求同时通过版本校验。
+        var current = await connection.QuerySingleAsync<Guid?>(new CommandDefinition(
+            "SELECT current_snapshot_run_id FROM u9_procurement_sync_setting WHERE id=1 FOR UPDATE",
+            transaction: transaction, cancellationToken: cancellationToken));
+        if (current != snapshotRunId) return false;
+        var latest = await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition("""
+            SELECT id FROM procurement_return_review
+            WHERE project_id=@ProjectId AND organization_code=@OrganizationCode
+              AND material_code=@MaterialCode AND po_line_id=@PoLineId
+            ORDER BY sequence_no DESC LIMIT 1 FOR UPDATE
+            """, review, transaction, cancellationToken: cancellationToken));
+        if (latest != expectedReviewId) return false;
+        try
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO procurement_return_review(
+                    id,project_id,organization_code,material_code,po_line_id,snapshot_run_id,evidence_key,
+                    status,returned_quantity,confirmed_replacement_quantity,note,reviewed_by,reviewed_at)
+                VALUES(@Id,@ProjectId,@OrganizationCode,@MaterialCode,@PoLineId,@SnapshotRunId,@EvidenceKey,
+                    @Status,@ReturnedQuantity,@ConfirmedReplacementQuantity,@Note,@ReviewedBy,@ReviewedAt)
+                """, new
+                {
+                    review.Id, review.ProjectId, review.OrganizationCode, review.MaterialCode, review.PoLineId,
+                    SnapshotRunId = snapshotRunId, review.EvidenceKey, review.Status, review.ReturnedQuantity,
+                    review.ConfirmedReplacementQuantity, review.Note, review.ReviewedBy, ReviewedAt = review.ReviewedAt.UtcDateTime
+                }, transaction, cancellationToken: cancellationToken));
+        }
+        catch (MySqlException ex) when (ex.Number == 1062) { return false; }
+        cancellationToken.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(CancellationToken.None);
+        return true;
+    }
+
     public async Task<U9ProcurementSyncSettings> GetSettingsAsync(CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -98,7 +151,7 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
                 .Where(row => !string.IsNullOrWhiteSpace(row.LineId)
                     && !string.IsNullOrWhiteSpace(row.MaterialCode)
                     && !string.IsNullOrWhiteSpace(row.DocumentNumber))
-                .GroupBy(row => (row.RecordKind, row.LineId))
+                .GroupBy(row => (row.OrganizationCode.Trim().ToUpperInvariant(), row.RecordKind, row.LineId.Trim().ToUpperInvariant()))
                 .Select(group => group.Last())
                 .Select(row => new
                 {
@@ -209,6 +262,7 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
                     SELECT requisition.line_id
                     FROM u9_procurement_snapshot requisition
                     WHERE requisition.snapshot_run_id=snapshot.snapshot_run_id
+                      AND requisition.organization_code=snapshot.organization_code
                       AND requisition.record_kind='PR'
                       AND
             """ + projectMatch.Replace("snapshot.", "requisition.", StringComparison.Ordinal) + """
@@ -248,6 +302,22 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         OrderNetAmount = row.OrderNetAmount,
         SourcePoLineId = row.SourcePoLineId
     };
+
+    private sealed class ReturnReviewRow
+    {
+        public Guid Id { get; init; }
+        public Guid ProjectId { get; init; }
+        public string OrganizationCode { get; init; } = string.Empty;
+        public string MaterialCode { get; init; } = string.Empty;
+        public string PoLineId { get; init; } = string.Empty;
+        public string EvidenceKey { get; init; } = string.Empty;
+        public string Status { get; init; } = string.Empty;
+        public decimal ReturnedQuantity { get; init; }
+        public decimal ConfirmedReplacementQuantity { get; init; }
+        public string Note { get; init; } = string.Empty;
+        public string ReviewedBy { get; init; } = string.Empty;
+        public DateTime ReviewedAt { get; init; }
+    }
 
     private sealed class SettingsRow
     {

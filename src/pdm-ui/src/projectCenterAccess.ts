@@ -81,6 +81,8 @@ export function useProjectCenterAccess() {
   const allows = (action: string) => canPerformProjectOperation(permissions.value, action)
   return {
     canViewTab: (tab: string) => canViewProjectTab(permissions.value, tab),
+    procurementReturnEdit: computed(() => canViewProjectTab(permissions.value, 'procurement')
+      && allows('write') && permissions.value.includes('project.procurement.return.edit')),
     generalReleases: computed(() => canReadGeneralReleases(permissions.value)),
     electricalReleases: computed(() => canReadElectricalReleases(permissions.value)),
     electricalDrawingReleases: computed(() => canReadElectricalDrawingReleases(permissions.value)),

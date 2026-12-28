@@ -91,6 +91,14 @@ public sealed partial class ProductionTrackingService
         return limits;
     }
 
+    private static Dictionary<string, BomItem[]> RevisionGroups(ReleasePackage change)
+    {
+        var selected = change.SelectedBomItemIds.ToHashSet();
+        return ProductionDrawingQuantities.FrozenItems(change).GroupBy(BomReleaseAggregation.MaterialKey)
+            .Where(group => group.Any(item => selected.Contains(item.Id)) && group.Select(item => item.Revision).Distinct().Count() == 1)
+            .ToDictionary(group => group.Key, group => group.ToArray());
+    }
+
     // 同料号升版不一定有增量。只把未分配余额转给新版，已分配的批次仍走原变更处置流程。
     // 新旧两张跟踪单同时做版本校验和提交，旧行保留原始数量和承接包标记，避免刷新时重复结转。
     private async Task RouteRevisionRemaindersAsync(ReleasePackage[] packages,
@@ -99,16 +107,15 @@ public sealed partial class ProductionTrackingService
         for (var index = 1; index < packages.Length; index++)
         {
             var change = packages[index];
-            if (change.Scope != ReleaseScope.NonStandardSupplement || !records.TryGetValue(change.Id, out var next)) continue;
-            var selected = change.SelectedBomItemIds.ToHashSet();
-            var groups = ProductionDrawingQuantities.FrozenItems(change).GroupBy(BomReleaseAggregation.MaterialKey)
-                .Where(group => group.Any(item => selected.Contains(item.Id)) && group.Select(item => item.Revision).Distinct().Count() == 1)
-                .ToDictionary(group => group.Key, group => group.ToArray());
+            if (change.Scope != ReleaseScope.NonStandardSupplement || !records.TryGetValue(change.Id, out var next)
+                || !ProductionTrackingRules.IsActive(next.State)) continue;
+            var groups = RevisionGroups(change);
             if (groups.Count == 0) continue;
             Dictionary<Guid, Reduction>? applied = null;
             foreach (var previous in ReleaseQuantityComparison.PreviousPublishedPackages(change, packages))
             {
-                if (previous.Scope == ReleaseScope.Nameplate || !records.TryGetValue(previous.Id, out var old)) continue;
+                if (previous.Scope == ReleaseScope.Nameplate || !records.TryGetValue(previous.Id, out var old)
+                    || !ProductionTrackingRules.IsActive(old.State)) continue;
                 var oldLines = old.State.Lines.ToArray();
                 var newLines = next.State.Lines.ToList();
                 var changed = false;
@@ -154,6 +161,15 @@ public sealed partial class ProductionTrackingService
             throw new PdmConflictException("该物料已升版，旧单不能重新分配，请按最新发布包操作。");
         if (releases.Any(p => p.Id != own.Id && p.PublishedAt >= own.PublishedAt && p.Scope != ReleaseScope.Nameplate))
         {
+            // 暂停、线下或取消会阻止余额结转，但不能使旧版图纸重新可分配。
+            foreach (var change in releases.Where(p => p.Scope == ReleaseScope.NonStandardSupplement &&
+                p.Id != own.Id && p.PublishedAt >= own.PublishedAt))
+            {
+                if (!ReleaseQuantityComparison.PreviousPublishedPackages(change, releases).Any(p => p.Id == own.Id)) continue;
+                var groups = RevisionGroups(change);
+                if (lines.Any(line => groups.TryGetValue(line.MaterialKey, out var group) && line.Revision != group[0].Revision))
+                    throw new PdmConflictException("该物料已升版，旧版余额尚未结转。请核对新版发布包的跟踪状态后再分配。");
+            }
             var records = (await store.ListProjectAsync(state.ProjectId, ct)).ToDictionary(r => r.State.ReleasePackageId);
             var latest = DemandLimits(releases, records);
             if (lines.Any(line => ApplyLimit(line, latest) != line))

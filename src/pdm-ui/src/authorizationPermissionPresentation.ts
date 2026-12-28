@@ -25,7 +25,7 @@ const wording: Record<string, Wording> = {
   'document.lock.request-release': ['催办并申请释放图档编辑权', '向占用人发起催办或释放申请。强制释放和紧急接管分别授权。'],
   'document.lock.force-release': ['强制释放超时的图档编辑权', '编辑超时并满足释放条件后，说明原因并释放占用。在线紧急接管另行授权。'],
 
-  'bom.edit': ['维护 BOM 表头料号与关联数据', '维护 BOM 关联配置及表头料号。标准件、非标件和电气件的行级操作按对应明细权限校验。'],
+  'bom.edit': ['维护 BOM 表头料号与关联数据', '维护 BOM 关联配置及表头料号。一级料号申请和重试需另行授权。标准件、非标件和电气件的行级操作按对应明细权限校验。'],
 
   'validation-plan.edit': ['编制验证计划及处理指定审核', '维护项目验证计划，按节点资格参与验证计划审核。检查项库维护与导出打印另行授权。'],
   'validation-plan.export': ['导出或打印项目验证计划', '从质量页签输出验证计划，需要通用项目导出权限。'],
@@ -169,6 +169,9 @@ const wording: Record<string, Wording> = {
   'purchase-analysis.synchronize': ['', '手动触发采购分析数据同步，刷新可供查询的采购记录。'],
 
   'production.tracking.view': ['', '查看已授权项目中发布后的执行与跟踪情况。'],
+  'production.tracking.manage': ['', '将已授权项目的发布包转为线下执行，或恢复制造跟踪。'],
+  'production.package.cancel': ['', '取消已授权发布包的剩余生产需求，保留已领用记录。'],
+  'production.tracking.settings': ['', '设置当前公司新发布包是否默认启用制造跟踪，已有发布包保持原状态。'],
   'production.external.view': ['', '查看已授权项目外协批次和追溯信息。'],
   'production.self.view': ['', '查看已授权项目内部加工批次和追溯信息。'],
   'production.capacity.view': ['', '查看生产资源和产能分析，维护可用工时另行授权。'],

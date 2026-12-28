@@ -271,7 +271,7 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
             {
                 try
                 {
-                    var value = await procurement.ListProjectAsync(project.Id, actor, role, ct);
+                    var value = await procurement.ReadProjectAsync(project.Id, actor, role, ct);
                     var delayed = ProcurementDemandRows(value).Where(IsDelayedProcurement)
                         .Select(item => new ProjectRiskMaterial(item.Sequence, item.MaterialCode, item.MaterialName, item.Specification, item.Quantity,
                             item.Manufacturing?.RequiredOn ?? ToDate(item.PurchaseRequisitionDeliveryDate),
@@ -318,16 +318,20 @@ public sealed class ProjectWorkbenchService(IPdmRepository repository, IProjectP
 
     private async Task<WorkbenchProcurement> ReadProcurementSummaryAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
-        var value = await procurement.ListProjectAsync(projectId, actor, role, ct);
+        var value = await procurement.ReadProjectAsync(projectId, actor, role, ct);
         var items = ProcurementDemandRows(value).ToArray();
-        return new(value.HasPublishedBom, items.Count(item => !item.IsFullyReceived && (item.Manufacturing is { } m
-                ? m.AssignedQuantity < item.Quantity : item.PurchaseOrderNumbers.Count == 0)),
+        // The material gap appears once, even if that first row is the original refunded PO.
+        var pending = value.Items.Count(item => !item.IsDemandCanceled && item.PurchaseGap > 0)
+            + items.Count(item => !item.IsFullyReceived && item.Manufacturing is { } m && m.AssignedQuantity < item.Quantity);
+        return new(value.HasPublishedBom, pending,
             items.Count(item => !item.IsFullyReceived), items.Count(IsDelayedProcurement),
             value.LastSuccessfulRefreshAt ?? value.ManufacturingReadAt, value.LastRefreshError);
     }
 
+    // 待核实是料号汇总标记，可能落在已全额退款的首行。该行无需求时不再计入缺料。
     private static IEnumerable<ProjectProcurementTrackingItem> ProcurementDemandRows(ProjectProcurementTrackingResult value) =>
-        value.Items.Where(item => !item.IsWarehouseMovementRow && (item.Manufacturing is null || item.Quantity > 0));
+        value.Items.Where(item => !item.IsDemandCanceled && !item.IsWarehouseMovementRow && !item.IsOutsideDemand
+            && (item.Quantity > 0 || item.Manufacturing is null && (item.EffectivePurchaseQuantity ?? item.PurchaseQuantity) > 0));
 
     private static bool IsDelayedProcurement(ProjectProcurementTrackingItem item) => item.HasDeliveryDelay && !item.IsFullyReceived;
 

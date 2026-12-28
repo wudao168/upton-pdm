@@ -44,6 +44,7 @@ public sealed partial class BomHeaderService(
     HistoricalBomProtectionService? historyProtection = null)
 {
     private const string ChildBomCategoryCode = "0201";
+    private const string PausedMasterMessage = "申请已保存，U9C 自动处理已暂停，恢复后继续。";
     private static readonly ProjectBomHeaderKind[] AllKinds =
         [ProjectBomHeaderKind.Master, ProjectBomHeaderKind.Standard, ProjectBomHeaderKind.NonStandard, ProjectBomHeaderKind.Electrical];
     private static readonly ProjectBomHeaderKind[] MasterOnly = [ProjectBomHeaderKind.Master];
@@ -58,18 +59,17 @@ public sealed partial class BomHeaderService(
 
     public async Task<IReadOnlyList<ProjectBomHeader>> ListAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        if (!await repository.HasProjectReadAccessAsync(projectId, actor, role, cancellationToken))
+        var grant = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (grant?.Allows(PermissionCodes.ProjectView) != true)
             throw new UnauthorizedAccessException("当前用户没有项目查看权限。");
-        var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
-        var canRetry = await ProjectPermissionPolicy.CanAsync(repository, projectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
-        return await ListForProjectAsync(project, canRetry, actor, cancellationToken);
+        return await ListForProjectAsync(grant.Resource.Project, grant.Allows(PermissionCodes.BomEdit), CanApplyMaster(grant), cancellationToken);
     }
 
-    private async Task<IReadOnlyList<ProjectBomHeader>> ListForProjectAsync(Project project, bool canRetry, string actor, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<ProjectBomHeader>> ListForProjectAsync(Project project, bool canRetry, bool canRetryMaster, CancellationToken cancellationToken)
     {
         var projectId = project.Id;
         var bindings = (await repository.ListProjectBomHeaderBindingsAsync(projectId, cancellationToken)).ToDictionary(item => item.Kind);
-        var applications = (await materials.ListMaterialCodeApplicationsAsync(projectId, null, cancellationToken)).ToList();
+        var applications = await materials.ListMaterialCodeApplicationsAsync(projectId, null, cancellationToken);
         // 兼容旧版本仅在发布包审计中记录失败、申请仍为 Pending 的历史数据。
         var legacyAudits = applications.Any(application => application.Status == MaterialCodeApplicationStatus.Pending
             && string.IsNullOrWhiteSpace(application.WorkflowMessage))
@@ -80,22 +80,23 @@ public sealed partial class BomHeaderService(
             bindings.TryGetValue(kind, out var binding);
             var material = binding is null ? null : await materials.FindMaterialAsync(binding.MaterialId, cancellationToken);
             var application = LatestHeaderApplication(applications, kind);
-            if (material?.ApprovalStatus == MaterialApprovalStatus.Draft && application is null)
-            {
-                application = await CreateHeaderApplicationAsync(project, kind, material, actor, cancellationToken);
-                applications.Add(application);
-            }
+            // 刷新总览或展开项目只读。中断时留下的草稿由对应的申请或发布流程接续。
             var legacyFailure = legacyAudits.FirstOrDefault(audit => audit.Action == "bom.header.application.auto-trigger-failed"
                 && application is not null && audit.OccurredAt >= application.RequestedAt
                 && (kind == ProjectBomHeaderKind.Master || audit.Detail.StartsWith($"{kind}BOM", StringComparison.Ordinal)));
             var batch = material?.U9SyncConfirmed == true ? null : await CurrentHeaderSyncBatchAsync(application, cancellationToken);
             var automatic = AutomaticState(material, application, legacyFailure?.Detail, batch);
+            if (kind == ProjectBomHeaderKind.Master && automatic.Status == "NotRequested")
+                automatic.Message = "尚未申请一级 BOM 料号";
+            if (kind == ProjectBomHeaderKind.Master && materialService.U9WritesPaused
+                && automatic.Status is "ApprovalQueued" or "Queued")
+                automatic = ("Paused", PausedMasterMessage, false);
             result.Add(new ProjectBomHeader(
                 projectId, kind, kind == ProjectBomHeaderKind.Master ? null : ProjectBomHeaderKind.Master,
                 material?.Id, VisibleMaterialCode(material, application), material?.Name, material?.CategoryCode,
                 material?.ApprovalStatus, binding?.RowVersion ?? 0, application?.Status, application?.Id,
                 application?.RequestedBy, application?.RequestedAt,
-                automatic.Status, automatic.Message, canRetry && automatic.Retry,
+                automatic.Status, automatic.Message, (kind == ProjectBomHeaderKind.Master ? canRetryMaster : canRetry) && automatic.Retry,
                 application?.RowVersion ?? 0));
         }
         return result;
@@ -144,7 +145,10 @@ public sealed partial class BomHeaderService(
             .ToArray();
         if (projects.Length == 0) throw new PdmNotFoundException("当前项目层级不存在或无权访问。");
         foreach (var project in projects)
+        {
             await ProjectPermissionPolicy.RequireAsync(repository, project.Id, actor, role, PermissionCodes.BomEdit, cancellationToken);
+            await ProjectPermissionPolicy.RequireAsync(repository, project.Id, actor, role, PermissionCodes.BomMasterApply, cancellationToken);
+        }
 
         var generatedCount = 0;
         var existingCount = 0;
@@ -185,7 +189,7 @@ public sealed partial class BomHeaderService(
                     continue;
                 }
                 applicationsToApprove.Add(await GenerateMaterialAsync(
-                    project, kind, binding?.RowVersion ?? 0, actor, role, cancellationToken));
+                    project, kind, binding?.RowVersion ?? 0, actor, cancellationToken));
                 generatedCount++;
             }
         }
@@ -273,8 +277,8 @@ public sealed partial class BomHeaderService(
                         continue;
                     }
 
-                    applicationsToApprove.Add(await GenerateMaterialAfterBomApprovalAsync(
-                        project, kind, binding?.RowVersion ?? 0, actor, cancellationToken));
+                    applicationsToApprove.Add(await GenerateMaterialAsync(
+                        project, kind, binding?.RowVersion ?? 0, actor, cancellationToken, afterBomApproval: true));
                     generatedCount++;
                 }
             }
@@ -290,40 +294,16 @@ public sealed partial class BomHeaderService(
         }
     }
 
-    private async Task<MaterialCodeApplication> GenerateMaterialAsync(Project project, ProjectBomHeaderKind kind, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
-    {
-        var categoryCode = RequiredCategoryCode(project, kind);
-        var material = await materialService.CreateApplicationDraftAsync(new SaveMaterialCommand(
-            null,
-            $"{project.Code} {KindLabel(kind)}",
-            MaterialKind.Product,
-            MaterialSupplyMode.Manufacture,
-            "001",
-            null,
-            null,
-            $"{project.Name} · {KindLabel(kind)}",
-            null,
-            null,
-            null,
-            null,
-            CategoryCode: categoryCode), actor, role, cancellationToken);
-        await repository.SaveProjectBomHeaderBindingAsync(project.Id, kind, material.Id, expectedRowVersion, actor, cancellationToken);
-        var application = await CreateHeaderApplicationAsync(project, kind, material, actor, cancellationToken);
-        await repository.AppendAuditAsync(new AuditEntry(
-            Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "bom.header.generate", nameof(ProjectBomHeaderBinding),
-            $"{project.Id}:{kind}", $"为{KindLabel(kind)}生成料号并进入自动U9C处理，料号分类{categoryCode}"), cancellationToken);
-        return application;
-    }
-
-    private async Task<MaterialCodeApplication> GenerateMaterialAfterBomApprovalAsync(
+    private async Task<MaterialCodeApplication> GenerateMaterialAsync(
         Project project,
         ProjectBomHeaderKind kind,
         long expectedRowVersion,
         string actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool afterBomApproval = false)
     {
         var categoryCode = RequiredCategoryCode(project, kind);
-        var material = await materialService.CreateApplicationDraftAfterBomApprovalAsync(new SaveMaterialCommand(
+        var material = await materialService.CreateAuthorizedBomHeaderDraftAsync(new SaveMaterialCommand(
             null,
             $"{project.Code} {KindLabel(kind)}",
             MaterialKind.Product,
@@ -340,8 +320,10 @@ public sealed partial class BomHeaderService(
         await repository.SaveProjectBomHeaderBindingAsync(project.Id, kind, material.Id, expectedRowVersion, actor, cancellationToken);
         var application = await CreateHeaderApplicationAsync(project, kind, material, actor, cancellationToken);
         await repository.AppendAuditAsync(new AuditEntry(
-            Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "bom.header.application.auto-create", nameof(ProjectBomHeaderBinding),
-            $"{project.Id}:{kind}", $"{KindLabel(kind)}批准后自动生成料号并进入U9C处理，料号分类{categoryCode}"), cancellationToken);
+            Guid.NewGuid(), timeProvider.GetUtcNow(), actor, afterBomApproval ? "bom.header.application.auto-create" : "bom.header.generate", nameof(ProjectBomHeaderBinding),
+            $"{project.Id}:{kind}", afterBomApproval
+                ? $"{KindLabel(kind)}批准后自动生成料号并进入U9C处理，料号分类{categoryCode}"
+                : $"为{KindLabel(kind)}生成料号并进入自动U9C处理，料号分类{categoryCode}"), cancellationToken);
         return application;
     }
 
@@ -436,7 +418,8 @@ public sealed partial class BomHeaderService(
         CancellationToken cancellationToken)
     {
         if (confirmation != "确认重试料号自动处理") throw new PdmRuleException("请确认重试料号自动处理后再执行。");
-        if (!await ProjectPermissionPolicy.CanAsync(repository, projectId, actor, role, PermissionCodes.BomEdit, cancellationToken))
+        var permission = kind == ProjectBomHeaderKind.Master ? PermissionCodes.BomMasterApply : PermissionCodes.BomEdit;
+        if (!await ProjectPermissionPolicy.CanAsync(repository, projectId, actor, role, permission, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的BOM料号重试权限。");
         var project = await repository.FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目不存在。");
         var gate = AutomaticApplicationLocks.GetOrAdd(project.RootProjectId ?? project.Id, static _ => new SemaphoreSlim(1, 1));

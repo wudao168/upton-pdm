@@ -40,11 +40,13 @@ public static class BomHeaderEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.BindMaterialAsync(projectId, parsed, request.MaterialId, request.ExpectedRowVersion, actor, role, cancellationToken));
         });
-        api.MapPost("/generate-hierarchy", async (Guid projectId, HttpContext context, BomHeaderService service, CancellationToken cancellationToken) =>
+        api.MapPost("/apply-master", async (Guid projectId, ApplyMasterRequest request, HttpContext context, BomHeaderService service, CancellationToken ct) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await service.GenerateHierarchyMaterialsAsync(projectId, actor, role, cancellationToken));
+            return Results.Ok(await service.ApplyMasterAsync(projectId, request.IncludeChildren, actor, role, ct));
         });
+        // 原整树接口会提前申请三类料号，旧客户端须刷新后明确选择申请范围。
+        api.MapPost("/generate-hierarchy", () => Results.Json(new { message = "请刷新页面，使用多级总览中的一级料号申请。" }, statusCode: StatusCodes.Status410Gone));
         api.MapPost("/{kind}/retry-automatic", async (Guid projectId, string kind, RetryBomHeaderRequest request, HttpContext context, BomHeaderService service, CancellationToken cancellationToken) =>
         {
             if (!Enum.TryParse<ProjectBomHeaderKind>(kind, true, out var parsed) || !Enum.IsDefined(parsed)) return Results.BadRequest(new { message = "BOM层级类型无效。" });
@@ -77,6 +79,7 @@ public static class BomHeaderEndpointExtensions
     }
 
     private sealed record HistoryScope(Guid CompanyId, Guid? ProjectId);
+    private sealed record ApplyMasterRequest(bool IncludeChildren);
     private sealed record BindBomHeaderMaterialRequest(Guid MaterialId, long ExpectedRowVersion);
     private sealed record RetryBomHeaderRequest(Guid ApplicationId, long ExpectedRowVersion, string Confirmation);
     private sealed record ProjectBomU9ExecuteRequest(string RequestSha256, string Confirmation);

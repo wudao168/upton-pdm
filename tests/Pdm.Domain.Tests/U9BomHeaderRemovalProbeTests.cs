@@ -20,6 +20,29 @@ public sealed class U9BomHeaderRemovalProbeTests
     private static string Success(params object[] rows) => JsonSerializer.Serialize(new { ResCode = 0, Success = true, Data = rows });
 
     [Fact]
+    public async Task MasterHistoryReadsItemsInOneOrganizationWithoutReadingBomComponents()
+    {
+        using var stub = new ReadOnlyStub((_, _) => Success(new
+        {
+            ID = 101, Code = "03021000000", Org = new { Code = Org }, Name = "设备", SPECS = "P701791",
+            MainItemCategory = new { Code = "0302" }, InventoryUOM = new { Code = "001" },
+            Effective = new { IsEffective = true }
+        }));
+        using var http = new HttpClient(stub, disposeHandler: false);
+        var api = new U9OpenApiClient(http, new(ReadOnly: true));
+        var items = await api.ReadHistoricalHeaderItemsAsync(new("http://u9.invalid", "01", Org, "test", "test", "simulated"),
+            ["P701791", "P701791-1"], default);
+        Assert.Equal("03021000000", Assert.Single(items).U9ItemCode);
+        Assert.Equal(1, stub.Logins);
+        var request = Assert.Single(stub.Requests);
+        Assert.Equal(Identity, request.Key);
+        var filters = request.Payload.GetProperty("Filters").EnumerateArray().ToArray();
+        Assert.Equal(Org, filters[0].GetProperty("Value").GetString());
+        Assert.Equal("SPECS", filters[1].GetProperty("Field").GetString());
+        Assert.Equal("P701791,P701791-1", filters[1].GetProperty("Value").GetString());
+    }
+
+    [Fact]
     public async Task MissingItemChecksAbsenceInSameOrganizationOnly()
     {
         using var stub = new ReadOnlyStub((_, _) => Empty);
@@ -191,9 +214,19 @@ public sealed class U9BomHeaderRemovalProbeTests
     {
         public readonly ConcurrentQueue<(string Key, JsonElement Payload)> Requests = new();
         public int Peak;
+        public int Logins;
         private int active;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.AbsolutePath == "/webapi/OAuth2/AuthLogin")
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Interlocked.Increment(ref Logins);
+                return new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"ResCode":0,"Data":{"Token":"test-token"}}""", Encoding.UTF8, "application/json")
+                };
+            }
             Assert.Equal(HttpMethod.Post, request.Method);
             Assert.Equal("test-token", request.Headers.GetValues("token").Single());
             var path = request.RequestUri!.AbsolutePath;

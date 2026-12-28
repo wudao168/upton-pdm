@@ -130,6 +130,42 @@ public sealed class ProductionBatchControlApiTests
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(first) + "/batch-control-actions")).StatusCode);
         settings = await repository.SaveAuthorizationSettingsAsync(settings with { Assignments = [.. settings.Assignments, assignment] }, settings.Revision, default);
+        // 用同一实物批次验证三项独立授权，不能借用项目或批次权限取消整包。
+        Task<HttpResponseMessage> Preview(ProductionTrackingRecord item, string action) =>
+            client.PostAsJsonAsync(Path(item) + "/control-preview", new { action });
+        Task<HttpResponseMessage> Submit(ProductionTrackingRecord item, ControlProductionPackage command) =>
+            client.PostAsJsonAsync(Path(item) + "/control", command);
+        async Task GrantOnly(string permission)
+        {
+            var replacement = Template(controller.Key, permission) with { ProjectAssignable = true };
+            settings = await repository.SaveAuthorizationSettingsAsync(settings with
+            { Templates = settings.Templates.Select(t => t.Key == controller.Key ? replacement : t).ToArray() }, settings.Revision, default);
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await Preview(first, "Offline")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Preview(first, "Cancel")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Preview(first, "Pause")).StatusCode);
+        await GrantOnly(PermissionCodes.ProductionTrackingManage);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Preview(first, "Pause")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Preview(second, "Offline")).StatusCode);
+        var preview = await Preview(first, "Offline");
+        Assert.True(preview.IsSuccessStatusCode, await preview.Content.ReadAsStringAsync());
+        var impact = (await preview.Content.ReadFromJsonAsync<ProductionPackageImpact>())!;
+        var offline = new ControlProductionPackage("Offline", impact.RowVersion, Guid.NewGuid(), "外部登记", "现场已核实");
+        Assert.Equal(HttpStatusCode.Forbidden, (await Submit(second, offline)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Submit(first, offline with { Action = "Cancel" })).StatusCode);
+        var closed = await Submit(first, offline);
+        Assert.True(closed.IsSuccessStatusCode, await closed.Content.ReadAsStringAsync());
+        var record = (await closed.Content.ReadFromJsonAsync<ProductionTrackingRecord>())!;
+        Assert.Equal("Offline", record.State.FlowStatus);
+        Assert.Equal(HttpStatusCode.OK, (await Submit(first, offline)).StatusCode);
+        var reopen = new ControlProductionPackage("Reopen", record.RowVersion, Guid.NewGuid(), "重新纳入");
+        var opened = (await (await Submit(first, reopen)).Content.ReadFromJsonAsync<ProductionTrackingRecord>())!;
+        Assert.Equal("Active", opened.State.FlowStatus);
+        await GrantOnly(PermissionCodes.ProductionPackageCancel);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Submit(first, offline)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Preview(first, "Cancel")).StatusCode);
+        var cancel = new ControlProductionPackage("Cancel", opened.RowVersion, Guid.NewGuid(), "取消剩余需求", "已核实处置");
+        Assert.Equal(HttpStatusCode.OK, (await Submit(first, cancel)).StatusCode);
         var assignmentOnly = Template(controller.Key, ProjectCenterPermissions.Write, PermissionCodes.ProductionAssign) with { ProjectAssignable = true };
         settings = await repository.SaveAuthorizationSettingsAsync(settings with
         { Templates = settings.Templates.Select(template => template.Key == controller.Key ? assignmentOnly : template).ToArray() }, settings.Revision, default);
@@ -137,8 +173,10 @@ public sealed class ProductionBatchControlApiTests
         Assert.True(await store.SaveScanCatalogAsync(catalog with { ControlRoleCodes = [roleCode] }, catalog.RowVersion, default));
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(Path(first) + "/batch-control-actions")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Submit(first, cancel)).StatusCode);
         client.DefaultRequestHeaders.Remove("X-Company-Id");
         client.DefaultRequestHeaders.Add("X-Company-Id", Guid.NewGuid().ToString());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Submit(first, cancel)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(Path(first) + "/batch-controls", request)).StatusCode);
         Assert.Equal(second.RowVersion, (await store.FindAsync(second.State.ReleasePackageId, default))!.RowVersion);
     }

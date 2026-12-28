@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.Tokens;
 using Upton.Pdm.Application;
@@ -60,12 +61,60 @@ public sealed class ProductionMobileApiTests(PdmApiFactory factory) : IClassFixt
         Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync("/api/production-mobile/printers", printerSettings)).StatusCode);
         var before = await client.GetStringAsync(path + "?lineId=" + line.Id);
         Assert.True(before.Contains("PackingStarted", StringComparison.Ordinal), before);
+        async Task SetFlow(string status)
+        {
+            var current = (await store.FindAsync(release.Id, default))!;
+            Assert.True(await store.SaveAsync(current with { State = current.State with { FlowStatus = status },
+                RowVersion = current.RowVersion + 1 }, current.RowVersion, default));
+        }
+        foreach (var status in new[] { "Paused", "Offline", "Cancelled" })
+        {
+            await SetFlow(status);
+            var detail = await client.GetFromJsonAsync<JsonElement>(path + "?lineId=" + line.Id);
+            Assert.Equal(status, detail.GetProperty("flowStatus").GetString());
+            Assert.Empty(detail.GetProperty("actions").EnumerateArray());
+            Assert.False(detail.GetProperty("canPrint").GetBoolean());
+            Assert.False(detail.GetProperty("canReprint").GetBoolean());
+            Assert.Equal(ProductionTrackingRules.InactiveHint(state with { FlowStatus = status }), detail.GetProperty("hint").GetString());
+            var scan = Uri.EscapeDataString($"UPLM-PRODUCTION|{release.Id:N}|{lot.Id:N}");
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/production-mobile/scan?code=" + scan)).StatusCode);
+            var stopped = await client.PostAsJsonAsync(path + "/movements", input);
+            Assert.Equal(HttpStatusCode.BadRequest, stopped.StatusCode);
+            var problem = await stopped.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("production_tracking_inactive", problem.GetProperty("code").GetString());
+            Assert.Equal(status, problem.GetProperty("flowStatus").GetString());
+            Assert.Equal(ProductionTrackingRules.InactiveHint(state with { FlowStatus = status }), problem.GetProperty("message").GetString());
+            Assert.Empty((await store.FindAsync(release.Id, default))!.State.PrintJobs);
+        }
+        await SetFlow("Active");
         var response = await client.PostAsJsonAsync(path + "/movements", input);
         Assert.True(response.IsSuccessStatusCode, before + "\n" + await response.Content.ReadAsStringAsync());
         response = await client.PostAsJsonAsync(path + "/movements", input);
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var packed = (await store.FindAsync(release.Id, default))!;
         Assert.Single(packed.State.PrintJobs); Assert.Equal(5, Assert.Single(packed.State.Movements, m => m.Label is not null).Quantity);
+        var accepted = await response.Content.ReadFromJsonAsync<ProductionMovement>();
+        foreach (var status in new[] { "Paused", "Offline", "Cancelled" })
+        {
+            // PDA 的成功回执在传输中丢失，重新核对时桌面已办理整包操作。
+            await SetFlow(status);
+            var locked = (await store.FindAsync(release.Id, default))!;
+            var retry = await client.PostAsJsonAsync(path + "/movements", input);
+            Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+            Assert.Equal(accepted!.Id, (await retry.Content.ReadFromJsonAsync<ProductionMovement>())!.Id);
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(path + "/movements", input with { Quantity = 4 })).StatusCode);
+            var refused = await client.PostAsJsonAsync(path + "/movements", input with { RequestId = Guid.NewGuid() });
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.Equal("production_tracking_inactive", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+            var afterRetry = (await store.FindAsync(release.Id, default))!;
+            Assert.Equal(locked.RowVersion, afterRetry.RowVersion);
+            Assert.Single(afterRetry.State.PrintJobs);
+            Assert.Single(afterRetry.State.Movements, m => m.RequestId == input.RequestId);
+        }
+        await repository.SetRolePermissionsAsync(role, permissions, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path + "/movements", input)).StatusCode);
+        await repository.SetRolePermissionsAsync(role, permissions.Append(ProductionMobilePermissions.ManageLabels).ToArray(), default);
+        await SetFlow("Active");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync($"/api/production-mobile/printers/{Guid.NewGuid()}/claim", new { })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync($"/api/production-mobile/printers/{printer.Id}/claim", new { })).StatusCode);
         await repository.SetRolePermissionsAsync(role, permissions, default);

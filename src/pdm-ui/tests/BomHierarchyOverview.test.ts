@@ -5,13 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import BomHierarchyOverview from '../src/components/BomHierarchyOverview.vue'
 import type { BomItem, ProjectSummary } from '../src/types'
 import { PdmApiError } from '../src/api'
+import { ElMessage } from '../src/statusMessage'
 
 const api = vi.hoisted(() => ({
   listBom: vi.fn(), listBomVersions: vi.fn(), listProjectBomHeaders: vi.fn(), listReleasePackages: vi.fn(),
   previewProjectBomU9Sync: vi.fn(), executeProjectBomU9Sync: vi.fn(),
   retryProjectBomHeaderAutomatic: vi.fn(), listU9SyncBlockers: vi.fn(),
   readBomHierarchyOverview: vi.fn(), listProjectBomU9History: vi.fn(),
+  applyMasterBomHeaders: vi.fn(),
 }))
+
+const masterPermissions = ['project.view', 'project.content.view', 'project.tab.bom.view', 'project.content.write', 'bom.master.apply']
 
 vi.mock('../src/api', async importOriginal => ({ ...await importOriginal<typeof import('../src/api')>(), ...api }))
 
@@ -39,7 +43,8 @@ describe('BomHierarchyOverview', () => {
     try {
       await flushPromises()
       expect(api.listProjectBomU9History).not.toHaveBeenCalled()
-      await wrapper.findAll('button').find(button => button.text() === '同步记录')!.trigger('click')
+      expect(wrapper.get('.bom-overview__generation').text()).not.toMatch(/同步历史料号|同步记录/)
+      await wrapper.get('th button[aria-label="查看同步记录"]').trigger('click')
       await flushPromises()
       expect(api.listProjectBomU9History).toHaveBeenCalledWith(root.id, 'one')
       for (const text of ['测试公司', 'RP-01', 'B-01', '待复核', '删除']) expect(wrapper.text()).toContain(text)
@@ -112,6 +117,189 @@ describe('BomHierarchyOverview', () => {
   })
   afterEach(() => vi.restoreAllMocks())
 
+  describe('项目主BOM一级料号', () => {
+    const root = project({ id: 'root', code: 'ROOT', name: '产线', organizationId: 'company',
+      bomItemCategoryCode: '0301', permissionSchemaVersion: 2,
+      effectiveProjectPermissions: [...masterPermissions, 'bom.mechanical.row.view', 'bom.electrical.row.view'] })
+    const child = { ...root, id: 'child', code: 'CHILD', parentProjectId: root.id, rootProjectId: root.id, bomItemCategoryCode: '0302' as const }
+    const summary = (projectId: string, header: object = {}) => ({ projectId, categories: [], headers: [
+      { projectId, kind: 'Master', rowVersion: 0, automaticStatus: 'NotRequested', automaticMessage: '待BOM发布后生成料号', ...header },
+    ] })
+    const batch = '.bom-overview__generation [data-pdm-primary]'
+    const single = '.is-master-row td:nth-child(3) [data-pdm-primary]'
+    const render = (project = root, projects: ProjectSummary[] = [project]) => mount(BomHierarchyOverview, {
+      props: { project, projects, token: 'token', editable: false }, global: { stubs: { U9SyncBlockerDrawer: true, ElDrawer: true, ElSelect: true, ElOption: true } },
+    })
+
+    it('仅有独立申请权限、没有 BOM 编辑权限时可批量申请，四个空项目只提交一次并刷新一份摘要', async () => {
+      const projects = [root, child, { ...child, id: 'c2', code: 'C2' }, { ...child, id: 'c3', code: 'C3' }]
+      api.readBomHierarchyOverview.mockResolvedValue(projects.map(p => summary(p.id)))
+      const confirm = vi.spyOn(ElMessageBox, 'confirm')
+      let resolve!: (value: object) => void
+      api.applyMasterBomHeaders.mockImplementation(() => new Promise(done => { resolve = done }))
+      const wrapper = render(root, projects)
+      try {
+        await flushPromises()
+        expect(wrapper.get('[role=status]').text()).toBe('缺少 4 个一级料号')
+        expect(wrapper.findAll(single)).toHaveLength(4)
+        expect(wrapper.findAll('tbody tr:not(.is-master-row) [data-pdm-primary]')).toHaveLength(0)
+        expect(wrapper.get('tr[data-bom-type=ChildProject] + tr td:nth-child(3)').text()).toBe('待BOM发布')
+        expect(wrapper.get(batch).text()).toBe('申请料号')
+        expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['申请料号', '折叠', '刷新'])
+        await wrapper.get(batch).trigger('click')
+        expect(wrapper.get(single).attributes('disabled')).toBeDefined()
+        await wrapper.get(single).trigger('click')
+        await wrapper.get(batch).trigger('click')
+        expect(api.applyMasterBomHeaders).toHaveBeenCalledExactlyOnceWith('root', true, 'token')
+        api.readBomHierarchyOverview.mockResolvedValue(projects.map(p => summary(p.id, { materialId: p.id, applicationId: 'a', automaticStatus: 'ApprovalQueued' })))
+        resolve({ items: projects.map(p => ({ projectId: p.id, projectCode: p.code, status: 'Queued', message: '已提交' })) })
+        await flushPromises()
+        expect(confirm).not.toHaveBeenCalled()
+        expect(api.readBomHierarchyOverview).toHaveBeenCalledTimes(2)
+        expect(wrapper.get('[role=status]').text()).toBe('4 个一级料号处理中')
+        expect(wrapper.find(single).exists()).toBe(false)
+        expect(wrapper.get(batch).attributes('disabled')).toBeDefined()
+        expect(api.executeProjectBomU9Sync).not.toHaveBeenCalled()
+      } finally { wrapper.unmount() }
+    })
+
+    it('主项目下只申请指定子项目，子项目顶部也仅申请本项目，保留历史核对提示', async () => {
+      api.readBomHierarchyOverview.mockResolvedValue([summary('root'), summary('child')])
+      api.applyMasterBomHeaders.mockResolvedValue({ items: [{ projectId: 'child', status: 'NeedsReview', message: '主料号不唯一，请人工核对。' }] })
+      const wrapper = render(root, [root, child])
+      try {
+        await flushPromises()
+        const childToggle = '[aria-label="折叠CHILD的三类BOM"]'
+        expect(wrapper.get(childToggle).attributes('aria-expanded')).toBe('true')
+        await wrapper.get('[aria-label="为CHILD申请料号"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.get(childToggle).attributes('aria-expanded')).toBe('true')
+        expect(api.applyMasterBomHeaders).toHaveBeenCalledExactlyOnceWith('child', false, 'token')
+        expect(wrapper.get('[role=status]').text()).toContain('有历史料号需人工核对')
+        expect(wrapper.get('[data-bom-type=ChildProject] td:nth-child(10)').text()).toBe('待人工核对')
+        await wrapper.setProps({ project: child })
+        await flushPromises()
+        expect(wrapper.text()).not.toContain('ROOT')
+        expect(wrapper.findAll(single)).toHaveLength(1)
+        api.readBomHierarchyOverview.mockResolvedValue([summary('child', { materialId: 'm', materialCode: '03020001', automaticStatus: 'Completed' })])
+        api.applyMasterBomHeaders.mockResolvedValue({ items: [{ projectId: 'child', status: 'Linked', message: '已关联历史料号 03020001。' }] })
+        await wrapper.get(batch).trigger('click')
+        await flushPromises()
+        expect(api.applyMasterBomHeaders).toHaveBeenNthCalledWith(2, 'child', false, 'token')
+        expect(wrapper.get('[role=status]').text()).toBe('一级料号已齐全')
+        expect(wrapper.get('.is-master-row td:nth-child(3)').text()).toBe('03020001')
+        expect(wrapper.find(single).exists()).toBe(false)
+      } finally { wrapper.unmount() }
+    })
+
+    it.each(masterPermissions)('缺少或撤销 %s 时禁止申请，跨公司和不可读项目不展示', async code => {
+      api.readBomHierarchyOverview.mockResolvedValue([summary('root'), summary('child')])
+      const wrapper = render(root, [root, { ...child, organizationId: 'other' }, { ...child, id: 'unread', canReadContent: false }])
+      try {
+        await flushPromises()
+        expect(wrapper.findAll(single)).toHaveLength(1)
+        const revoked = { ...root, effectiveProjectPermissions: [...root.effectiveProjectPermissions!.filter(item => item !== code), 'bom.edit'] }
+        await wrapper.setProps({ project: revoked, projects: [revoked], editable: true })
+        await flushPromises()
+        expect(wrapper.find(batch).exists()).toBe(false)
+        expect(wrapper.find(single).exists()).toBe(false)
+        expect(api.applyMasterBomHeaders).not.toHaveBeenCalled()
+      } finally { wrapper.unmount() }
+    })
+
+    it('只保留 BOM 编辑权限时不能重试一级料号，三类重试仍按原权限处理', async () => {
+      const project = { ...root, effectiveProjectPermissions: [
+        ...root.effectiveProjectPermissions!.filter(code => code !== 'bom.master.apply'), 'bom.edit', 'bom.mechanical.row.update',
+      ] }
+      const retry = { applicationId: 'original', materialId: 'draft', automaticStatus: 'Failed', canRetryAutomatic: true }
+      api.readBomHierarchyOverview.mockResolvedValue([{ projectId: root.id, categories: [], headers: [
+        { projectId: root.id, kind: 'Master', ...retry }, { projectId: root.id, kind: 'Standard', ...retry },
+      ] }])
+      const wrapper = render(project)
+      try {
+        await wrapper.setProps({ editable: true })
+        await flushPromises()
+        expect(wrapper.find(batch).exists()).toBe(false)
+        expect(wrapper.find(single).exists()).toBe(false)
+        expect(wrapper.find('[aria-label="重试 ROOT Master 料号自动处理"]').exists()).toBe(false)
+        expect(wrapper.find('[aria-label="重试 ROOT Standard 料号自动处理"]').exists()).toBe(true)
+        expect(api.retryProjectBomHeaderAutomatic).not.toHaveBeenCalled()
+      } finally { wrapper.unmount() }
+    })
+
+    it('按实际项目权限处理，已有、处理中、原申请失败、无分类及只读行均不能新建，退回的原草稿可再申请', async () => {
+      const projects = [root, child, { ...child, id: 'retry' }, { ...child, id: 'missing', bomItemCategoryCode: undefined },
+        { ...child, id: 'readonly', effectiveProjectPermissions: ['project.view', 'project.tab.bom.view', 'project.content.view'] },
+        { ...child, id: 'rejected', code: 'DRAFT' }]
+      api.readBomHierarchyOverview.mockResolvedValue([
+        summary('root', { materialCode: '03010001', automaticStatus: 'Completed' }),
+        summary('child', { applicationId: 'pending', automaticStatus: 'Running' }),
+        summary('retry', { applicationId: 'old', automaticStatus: 'Failed', canRetryAutomatic: true }),
+        summary('missing'), summary('readonly'),
+        summary('rejected', { materialId: 'draft', approvalStatus: 'Draft', applicationStatus: 'Rejected', automaticStatus: 'Rejected' }),
+      ])
+      const wrapper = render(root, projects)
+      try {
+        await flushPromises()
+        expect(wrapper.findAll(single).map(button => button.attributes('aria-label'))).toEqual(['为DRAFT申请料号'])
+        expect(wrapper.get('[data-overview-key=retry-Master] td:nth-child(10) button').attributes('aria-label')).toContain('重试')
+        expect(wrapper.get('[data-overview-key=missing-Master]').text()).toContain('待配置分类')
+        expect(wrapper.get('[data-overview-key=readonly-Master] td:nth-child(3)').text()).toBe('待申请')
+      } finally { wrapper.unmount() }
+    })
+
+    it('已有草稿且没有申请记录时允许申请，U9C 暂停后不重复提交，子项目分类非设备时提示配置', async () => {
+      const message = vi.spyOn(ElMessage, 'success')
+      api.readBomHierarchyOverview.mockResolvedValueOnce([
+        summary('root', { materialId: 'draft', approvalStatus: 'Draft' }), summary('child'),
+      ]).mockResolvedValue([
+        summary('root', { materialId: 'draft', applicationId: 'a', automaticStatus: 'Paused', automaticMessage: '申请已保存，U9C 自动处理已暂停，恢复后继续。' }),
+        summary('child'),
+      ])
+      api.applyMasterBomHeaders.mockResolvedValue({ items: [{ projectId: 'root', status: 'Queued' }], automaticProcessingPaused: true })
+      const wrapper = render(root, [root, { ...child, bomItemCategoryCode: '0301' }])
+      try {
+        await flushPromises()
+        expect(wrapper.findAll(single)).toHaveLength(1)
+        expect(wrapper.get('[data-bom-type=ChildProject]').text()).toContain('待配置分类')
+        await wrapper.get(single).trigger('click')
+        await flushPromises()
+        expect(api.applyMasterBomHeaders).toHaveBeenCalledExactlyOnceWith('root', false, 'token')
+        expect(message).toHaveBeenCalledWith('已提交 1 项，等待 U9C 恢复')
+        expect(wrapper.get('[role=status]').text()).toContain('1 个一级料号等待 U9C 恢复')
+        expect(wrapper.get('[data-bom-type=MainProject] td:nth-child(3)').text()).toBe('等待 U9C 恢复')
+        expect(wrapper.find(single).exists()).toBe(false)
+        expect(wrapper.get(batch).attributes('disabled')).toBeDefined()
+      } finally { wrapper.unmount() }
+    })
+
+    it('请求中断后核对持久化状态，切换账号后不展示旧请求返回的历史提示', async () => {
+      const message = vi.spyOn(ElMessage, 'warning')
+      api.readBomHierarchyOverview.mockResolvedValue([summary('root')])
+      api.applyMasterBomHeaders.mockRejectedValueOnce(new PdmApiError('连接中断', 0))
+      const wrapper = render()
+      try {
+        await flushPromises()
+        api.readBomHierarchyOverview.mockResolvedValueOnce([summary('root', { materialId: 'm', applicationId: 'inflight', automaticStatus: 'Running' })])
+        await wrapper.get(single).trigger('click')
+        await flushPromises()
+        expect(api.applyMasterBomHeaders).toHaveBeenCalledExactlyOnceWith('root', false, 'token')
+        expect(wrapper.find(single).exists()).toBe(false)
+        await wrapper.get('[aria-label="刷新多级BOM"]').trigger('click')
+        await flushPromises()
+        let resolve!: (value: object) => void
+        api.applyMasterBomHeaders.mockImplementation(() => new Promise(done => { resolve = done }))
+        await wrapper.get(single).trigger('click')
+        await wrapper.setProps({ token: 'new' })
+        resolve({ items: [{ projectId: 'root', status: 'NeedsReview', message: '待核对历史料号' }] })
+        await flushPromises()
+        expect(message).not.toHaveBeenCalled()
+        expect(wrapper.text()).not.toContain('待核对历史料号')
+        expect(wrapper.get(batch).attributes('disabled')).toBeUndefined()
+      } finally { wrapper.unmount() }
+    })
+  })
+
   it('历史 A1 只读，展示保护原因且不提供发起写入的入口', async () => {
     const root = project({ id: 'root', code: 'P701791', name: '测试历史' })
     api.listBom.mockResolvedValue([])
@@ -146,7 +334,7 @@ describe('BomHierarchyOverview', () => {
       await flushPromises()
       expect(wrapper.findAll('tbody tr')).toHaveLength(4)
       expect(wrapper.findAll('.is-master-row').map(row => row.text())).toEqual([expect.stringContaining(selected.code)])
-      expect(wrapper.text()).toContain('缺少 4 个 BOM 料号，历史项目请先核对 U9C')
+      expect(wrapper.text()).toContain('缺少 1 个一级料号')
       expect(api.listBom.mock.calls.map(call => call[0])).toEqual([selected.id, selected.id, selected.id])
       for (const label of ['标准件BOM', '非标件BOM', '电气件BOM']) {
         expect(wrapper.find(`button[aria-label="进入${selected.code}的${label}"]`).exists()).toBe(true)
@@ -229,17 +417,17 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.text()).toContain('P700004-2 · 子项目二：BOM版本：PLM服务发生内部错误')
     expect(wrapper.findAll('tbody tr')).toHaveLength(9)
     expect(wrapper.text()).toContain('P700004-1')
-    expect(wrapper.text()).toContain('缺少 5 个 BOM 料号，历史项目请先核对 U9C')
+    expect(wrapper.text()).toContain('缺少 2 个一级料号')
 
     api.listBomVersions.mockResolvedValue([])
     await wrapper.get('[aria-label="刷新多级BOM"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).not.toContain('部分项目BOM读取失败')
-    expect(wrapper.text()).toContain('缺少 9 个 BOM 料号，历史项目请先核对 U9C')
+    expect(wrapper.text()).toContain('缺少 3 个一级料号')
     wrapper.unmount()
   })
 
-  it('collapses all category rows while retaining master rows and the individual collapse state through refresh', async () => {
+  it('applies the toolbar action to every project and keeps it synchronized with individual row actions', async () => {
     const root = project({ id: 'root', code: 'ROOT', name: '主项目' })
     const child = project({ id: 'child', code: 'CHILD', name: '子项目', parentProjectId: 'root', rootProjectId: 'root' })
     const grandchild = project({ id: 'grandchild', code: 'GRANDCHILD', name: '下级项目', parentProjectId: 'child', rootProjectId: 'root' })
@@ -251,9 +439,10 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(12)
     expect(wrapper.findAll('.is-master-row')).toHaveLength(3)
     expect(wrapper.get('[aria-label="折叠CHILD的三类BOM"] .pdm-bom-structure-arrow').attributes('aria-hidden')).toBe('true')
-    expect(wrapper.text()).toContain('缺少 9 个 BOM 料号，历史项目请先核对 U9C')
+    expect(wrapper.text()).toContain('缺少 3 个一级料号')
     expect(wrapper.find('[aria-label="进入CHILD的标准件BOM"]').exists()).toBe(true)
-    await wrapper.get('[aria-label="折叠CHILD的三类BOM"]').trigger('click')
+    const masterCell = (id: string) => wrapper.get(`[data-overview-key="${id}-Master"] td:nth-child(2)`)
+    await masterCell('child').trigger('click')
     expect(wrapper.findAll('tbody tr')).toHaveLength(9)
     expect(wrapper.get('[aria-label="展开CHILD的三类BOM"]').attributes('aria-expanded')).toBe('false')
     const toolbarToggle = wrapper.get('[aria-label="折叠全部三类BOM"]')
@@ -263,20 +452,37 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(3)
     expect(wrapper.findAll('.is-master-row')).toHaveLength(3)
     expect(wrapper.get('[aria-label="展开全部三类BOM"]').attributes('aria-expanded')).toBe('false')
+    await masterCell('root').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(6)
+    expect(wrapper.get('[aria-label="折叠ROOT的三类BOM"]').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('[aria-label="展开CHILD的三类BOM"]').attributes('aria-expanded')).toBe('false')
+    await masterCell('child').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(9)
+    await wrapper.get('[aria-label="折叠ROOT的三类BOM"]').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(6)
+    await masterCell('child').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(3)
     expect(api.readBomHierarchyOverview).toHaveBeenCalledTimes(1)
     await wrapper.get('[aria-label="刷新多级BOM"]').trigger('click')
     await flushPromises()
     expect(wrapper.findAll('tbody tr')).toHaveLength(3)
-    expect(wrapper.text()).toContain('缺少 9 个 BOM 料号，历史项目请先核对 U9C')
+    expect(wrapper.text()).toContain('缺少 3 个一级料号')
     await wrapper.get('[aria-label="展开全部三类BOM"]').trigger('click')
-    expect(wrapper.findAll('tbody tr')).toHaveLength(9)
-    expect(wrapper.get('[aria-label="展开CHILD的三类BOM"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(12)
+    expect(wrapper.get('[aria-label="折叠CHILD的三类BOM"]').attributes('aria-expanded')).toBe('true')
     expect(wrapper.find('[aria-label="进入ROOT的标准件BOM"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="进入GRANDCHILD的电气件BOM"]').exists()).toBe(true)
     expect(api.readBomHierarchyOverview).toHaveBeenCalledTimes(2)
-    await wrapper.get('[aria-label="展开CHILD的三类BOM"]').trigger('click')
+    for (const id of ['root', 'child', 'grandchild']) await masterCell(id).trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(3)
+    await wrapper.get('[aria-label="展开全部三类BOM"]').trigger('click')
     expect(wrapper.findAll('tbody tr')).toHaveLength(12)
-    expect(wrapper.findAll('.is-master-row')).toHaveLength(3)
+    await wrapper.get('[aria-label="折叠全部三类BOM"]').trigger('click')
+    await masterCell('child').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(6)
+    await wrapper.get('[aria-label="折叠全部三类BOM"]').trigger('click')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(3)
+    expect(api.readBomHierarchyOverview).toHaveBeenCalledTimes(2)
     expect(api.executeProjectBomU9Sync).not.toHaveBeenCalled()
     expect(api.retryProjectBomHeaderAutomatic).not.toHaveBeenCalled()
     wrapper.unmount()
@@ -436,8 +642,8 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.find('.bom-overview__header').exists()).toBe(false)
     expect(wrapper.find('input[type="search"]').exists()).toBe(false)
     expect(wrapper.findAll('.bom-overview__link')).toHaveLength(6)
-    expect(wrapper.findAll('button')).toHaveLength(10)
-    expect(wrapper.findAll('button').some(button => button.text() === '同步记录')).toBe(true)
+    expect(wrapper.findAll('button')).toHaveLength(11)
+    expect(wrapper.find('th button[aria-label="查看同步记录"]').exists()).toBe(true)
     expect(wrapper.get('button[aria-label="刷新多级BOM"]').text()).toBe('刷新')
   })
 
@@ -496,7 +702,7 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.findAll('tbody tr')).toHaveLength(4)
   })
 
-  it('shows automatic application status without a manual BOM code application entry', async () => {
+  it('旧版权限摘要缺少写入授权时保留只读状态', async () => {
     const root = project({ id: 'root', code: 'P-0302', name: '气密设备', rootProjectId: 'root', bomItemCategoryCode: '0302' })
     api.listBom.mockResolvedValue([])
     api.listBomVersions.mockResolvedValue([])
@@ -507,11 +713,11 @@ describe('BomHierarchyOverview', () => {
     const wrapper = mount(BomHierarchyOverview, { props: { project: root, projects: [root], token: 'token', editable: true }, global: { plugins: [ElementPlus] } })
     await flushPromises()
 
-    expect(wrapper.text()).toContain('缺少 4 个 BOM 料号，历史项目请先核对 U9C')
+    expect(wrapper.text()).toContain('缺少 1 个一级料号')
     expect(wrapper.text()).toContain('自动流程')
     expect(wrapper.findAll('tbody tr')[0].text()).toContain('设备 0302')
     expect(wrapper.findAll('tbody tr')[1].text()).toContain('0201')
-    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['同步记录', '折叠', '刷新'])
+    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['折叠', '刷新'])
   })
 
   it('excludes the main project category BOMs when child projects exist', async () => {
@@ -531,11 +737,11 @@ describe('BomHierarchyOverview', () => {
     })
     await flushPromises()
 
-    expect(wrapper.text()).toContain('缺少 5 个 BOM 料号，历史项目请先核对 U9C')
+    expect(wrapper.text()).toContain('缺少 2 个一级料号')
     const rootRows = wrapper.findAll('tbody tr').slice(0, 4)
-    expect(rootRows[0].text()).toContain('待BOM发布')
+    expect(rootRows[0].text()).toContain('待申请')
     expect(rootRows.slice(1).every(row => row.text().includes('不生成'))).toBe(true)
-    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['同步记录', '折叠', '刷新'])
+    expect(wrapper.findAll('.bom-overview__generation button').map(button => button.text())).toEqual(['折叠', '刷新'])
   })
 
   it('shows an unfinished automatic empty-BOM creation without requiring a second manual operation', async () => {
@@ -658,7 +864,7 @@ describe('BomHierarchyOverview', () => {
   })
 
   it('失败状态显示原因，仅确认后重试原申请，取消和只读查看不发起写入', async () => {
-    const root = project({ id: 'root', code: 'P700005-4', name: '项目', rootProjectId: 'root' })
+    const root = project({ id: 'root', code: 'P700005-4', name: '项目', rootProjectId: 'root', effectiveProjectPermissions: masterPermissions })
     const header = { projectId: 'root', kind: 'Master', materialId: 'material', rowVersion: 1,
       applicationId: 'application', applicationStatus: 'Pending', applicationRowVersion: 3,
       automaticStatus: 'Failed', automaticMessage: 'U9C客户参照查询请求超时。', canRetryAutomatic: true }
@@ -684,7 +890,8 @@ describe('BomHierarchyOverview', () => {
     expect(wrapper.text()).toContain('已批准待同步')
     expect(wrapper.find('[aria-label="重试 P700005-4 Master 料号自动处理"]').exists()).toBe(false)
     wrapper.unmount()
-    const readonly = mount(BomHierarchyOverview, { props: { project: root, projects: [root], token: 'token', editable: false } })
+    const revoked = { ...root, effectiveProjectPermissions: [...masterPermissions.filter(code => code !== 'bom.master.apply'), 'bom.edit'] }
+    const readonly = mount(BomHierarchyOverview, { props: { project: revoked, projects: [revoked], token: 'token', editable: false } })
     await flushPromises()
     expect(readonly.text()).toContain('失败待重试')
     expect(readonly.find('[aria-label="重试 P700005-4 Master 料号自动处理"]').exists()).toBe(false)
@@ -721,7 +928,7 @@ describe('BomHierarchyOverview', () => {
     expect(rows[0].text()).toContain('气缸')
     expect(rows[0].text()).toContain('尚未完成分类或料号确认')
     expect(drawer.text()).not.toContain('导杆立柱')
-    expect(drawer.text()).toContain('多级总览查看同步记录')
+    expect(drawer.text()).toContain('「U9C BOM」表头旁的同步记录图标')
     expect(drawer.text()).not.toContain('重新发布这张')
     wrapper.unmount()
   })

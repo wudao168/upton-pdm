@@ -175,11 +175,7 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
                     if (!categories.TryGetValue(item.U9CategoryCode!, out var category))
                         return Result("conflict", $"{code} 对应的本地分类不可用");
                     var found = local.TryGetValue(code, out var material);
-                    if (material is not null && (material.IsArchived || material.U9IsEffective == false || !material.U9SyncConfirmed
-                        || material.Kind != MaterialKind.Product || material.ApprovalStatus != MaterialApprovalStatus.Approved
-                        || material.CategoryCode != item.U9CategoryCode || material.U9ItemId != item.U9ItemId || material.U9ItemCode != code
-                        || !string.Equals(material.Specification?.Trim(), state.Code, StringComparison.OrdinalIgnoreCase)
-                        || material.Name.Trim() != item.U9ItemName || material.UnitCode != U9UnitCatalog.NormalizeInbound(item.U9UnitCode)
+                    if (material is not null && (!MatchesHistoricalMaterial(material, item, state.Code)
                         || used[material.Id].Any(l => l.ProjectId != project.Id || l.Kind != kind)))
                         return Result("conflict", $"{code} 本地资料不一致、已停用或另有占用");
                     if (!state.Current.ContainsKey(kind))
@@ -220,6 +216,13 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
         }
         return rows.ToArray();
     }
+
+    internal static bool MatchesHistoricalMaterial(PdmMaterial material, U9ItemReference item, string projectCode) =>
+        !material.IsArchived && material.U9IsEffective != false && material.U9SyncConfirmed
+        && material.Kind == MaterialKind.Product && material.ApprovalStatus == MaterialApprovalStatus.Approved
+        && material.CategoryCode == item.U9CategoryCode && material.U9ItemId == item.U9ItemId && material.U9ItemCode == item.U9ItemCode
+        && string.Equals(material.Specification?.Trim(), projectCode, StringComparison.OrdinalIgnoreCase)
+        && material.Name.Trim() == item.U9ItemName && material.UnitCode == U9UnitCatalog.NormalizeInbound(item.U9UnitCode);
 
     internal static bool SameSource(U9MaterialIntegrationConfiguration a, U9MaterialIntegrationConfiguration b) =>
         a.BaseUrl == b.BaseUrl && a.EnterpriseCode == b.EnterpriseCode && a.OrganizationCode == b.OrganizationCode

@@ -638,6 +638,7 @@ app.MapProjectContentResetEndpoints();
 app.MapU9BomEndpoints();
 app.MapReleaseDeliveryEndpoints();
 app.MapProductionTrackingEndpoints();
+app.MapProductionTrackingSettingsEndpoints();
 app.MapProductionMobileEndpoints();
 app.MapProductionSupplierEndpoints();
 app.MapWorkshopLayoutEndpoints();

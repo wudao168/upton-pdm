@@ -193,13 +193,20 @@ public sealed class BomHeaderServiceTests
         Assert.Equal(first.Headers.Select(header => header.MaterialId), second.Headers.Select(header => header.MaterialId));
     }
 
+    private static Task<MaterialCodeApplication> SeedPendingMasterAsync(InMemoryMaterialRepository materials, Guid materialId) =>
+        materials.CreateMaterialCodeApplicationAsync(new(Guid.NewGuid(), ProjectId, null,
+            MaterialCodeApplicationStatus.Pending, "admin", DateTimeOffset.UtcNow, null, null, null,
+            materialId, null, 1, ProjectBomHeaderKind.Master), default);
+
     [Fact]
     public async Task PublishedBomRecovery_CompletesAnInterruptedPartialHeaderGenerationIdempotently()
     {
         var service = CreateService(out var materials, out var repository, out _);
         var draft = await AddMaterial(materials, MaterialKind.Product, MaterialApprovalStatus.Draft, "0302", "PDM-PENDING-INTERRUPTED");
         await repository.SaveProjectBomHeaderBindingAsync(ProjectId, ProjectBomHeaderKind.Master, draft.Id, 0, "admin", default);
+        var original = await SeedPendingMasterAsync(materials, draft.Id);
         var before = (await service.ListAsync(ProjectId, "admin", UserRole.Administrator, default)).First();
+        Assert.Equal(original.Id, before.ApplicationId);
         Assert.Equal("WaitingRetry", before.AutomaticStatus);
         var now = DateTimeOffset.UtcNow;
         await repository.CreateReleasePackageAsync(new ReleasePackage(Guid.NewGuid(), ProjectId, "RP-INTERRUPTED",
@@ -422,7 +429,9 @@ public sealed class BomHeaderServiceTests
         var service = CreateService(out var materials, out var repository);
         var draft = await AddMaterial(materials, MaterialKind.Product, MaterialApprovalStatus.Draft, "0302", "PDM-PENDING-TEST");
         await repository.SaveProjectBomHeaderBindingAsync(ProjectId, ProjectBomHeaderKind.Master, draft.Id, 0, "admin", default);
+        var original = await SeedPendingMasterAsync(materials, draft.Id);
         var pending = (await service.ListAsync(ProjectId, "admin", UserRole.Administrator, default)).First();
+        Assert.Equal(original.Id, pending.ApplicationId);
         await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), DateTimeOffset.UtcNow.AddSeconds(1), "admin",
             "bom.header.application.auto-trigger-failed", nameof(Project), ProjectId.ToString(),
             "StandardBOM已批准发布，但自动生成或排队同步BOM料号失败：U9C客户参照查询请求超时。"), default);
@@ -479,7 +488,7 @@ public sealed class BomHeaderServiceTests
     private static BomHeaderService CreateService(out InMemoryMaterialRepository materials, out InMemoryPdmRepository repository)
         => CreateService(out materials, out repository, out _);
 
-    private static BomHeaderService CreateService(
+    internal static BomHeaderService CreateService(
         out InMemoryMaterialRepository materials,
         out InMemoryPdmRepository repository,
         out AvailableCodeClient u9Client,
@@ -1611,7 +1620,7 @@ public sealed class BomHeaderServiceTests
         Assert.Empty(await service.ListU9SyncBlockersAsync(ProjectId, default, canView: _ => false));
     }
 
-    private static async Task ReleaseCategoryAsync(
+    internal static async Task ReleaseCategoryAsync(
         InMemoryPdmRepository repository,
         Guid projectId,
         BomKind kind,
@@ -1626,7 +1635,7 @@ public sealed class BomHeaderServiceTests
         await repository.SetBomVersionStateAsync([version.Id], BomVersionState.Released, "reviewer", time.GetUtcNow(), default);
     }
 
-    private static async Task<PdmMaterial> AddMaterial(InMemoryMaterialRepository repository, MaterialKind kind, MaterialApprovalStatus approval, string categoryCode, string code, string? u9ItemCode = null, bool u9SyncConfirmed = false, DateTimeOffset? lastU9SyncedAt = null)
+    internal static async Task<PdmMaterial> AddMaterial(InMemoryMaterialRepository repository, MaterialKind kind, MaterialApprovalStatus approval, string categoryCode, string code, string? u9ItemCode = null, bool u9SyncConfirmed = false, DateTimeOffset? lastU9SyncedAt = null)
     {
         var category = await repository.FindCategoryAsync(categoryCode, default) ?? throw new InvalidOperationException();
         var now = DateTimeOffset.UtcNow;
@@ -1651,9 +1660,16 @@ public sealed class BomHeaderServiceTests
 
     internal sealed class AvailableCodeClient : IU9OpenApiClient
     {
+        public bool WritesPaused { get; set; }
         public HistoricalBomSnapshot History { get; set; } = new([], []);
+        public Func<IReadOnlyList<string>, HistoricalBomSnapshot>? BeforeHistoryRead { get; set; }
+        public int HistoryReadCount { get; private set; }
         public Task<HistoricalBomSnapshot> ReadHistoricalHeadersAsync(U9AuthenticationRequest auth,
-            IReadOnlyList<string> projects, CancellationToken ct) => Task.FromResult(History);
+            IReadOnlyList<string> projects, CancellationToken ct)
+        {
+            HistoryReadCount++;
+            return Task.FromResult(BeforeHistoryRead?.Invoke(projects) ?? History);
+        }
         public Exception? ReferenceFailure { get; set; }
         public Action? BeforeReferenceQuery { get; set; }
         public List<string> ReferenceCodes { get; } = [];

@@ -12,7 +12,7 @@ public interface IHistoricalBomReviews
     Task<AuditEntry[]> ReadHistoricalBomReviewsAsync(Guid[] ids, CancellationToken ct);
 }
 
-// 只读检查历史项目。允许取新号的唯一凭据是当前公司、账套、项目和该类表头的人工复核记录。
+// 允许取新号的凭据须对应当前公司、账套、项目和表头。一级申请可在查询完整后自动记录无旧号。
 // 切换组织、修改项目号或移除绑定都会使旧凭据失效。即使有凭据，每次取号仍要再查 U9C。
 public sealed class HistoricalBomProtectionService(IPdmRepository repository, IMaterialRepository materials,
     HistoricalBomService history, IU9OpenApiClient client, IU9BomQueryClient query, IU9SecretProtector protector, TimeProvider clock)
@@ -22,8 +22,11 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
     public static string[] ReviewActions => [Imported, Confirmed, "bom.header.remove", "bom.header.unlink"];
     private static readonly byte[] PreviewKey = RandomNumberGenerator.GetBytes(32);
     private IHistoricalBomReviews Reviews => (IHistoricalBomReviews)repository;
-    private sealed record Row(ProjectBomHeaderKind Kind, HistoricalBomReviewRow View, string Proof, bool Managed, U9ItemReference? Candidate);
+    private sealed record Row(ProjectBomHeaderKind Kind, HistoricalBomReviewRow View, string Proof, bool Managed,
+        U9ItemReference? Candidate, PdmMaterial? LocalCandidate);
     private sealed record Inspection(HistoricalBomState State, U9MaterialIntegrationConfiguration Config, Row[] Rows);
+    internal sealed record MasterHistoryDecision(string? Status, string? Message, HistoricalBomState? Before = null,
+        U9MaterialIntegrationConfiguration? Config = null, HistoricalBomChange? Link = null, AuditEntry? Absence = null);
     private static string Proof(HistoricalBomState state, Guid company, U9MaterialIntegrationConfiguration config,
         IEnumerable<AuditEntry> audits, ProjectBomHeaderKind kind) =>
         Digest(new { company, state.ProjectId, state.Code, state.Category, state.Parent, kind,
@@ -68,10 +71,11 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
             throw new PdmRuleException("历史项目请在“同步历史项目 BOM 料号”中核对后关联，不可直接更换表头。");
     }
 
-    private async Task<Inspection[]> InspectAsync(IReadOnlyList<Project> projects, string? actor, CancellationToken ct)
+    private async Task<Inspection[]> InspectAsync(IReadOnlyList<Project> projects, string? actor, CancellationToken ct,
+        ILookup<Guid, AuditEntry>? knownReviews = null)
     {
-        var records = (await Reviews.ReadHistoricalBomReviewsAsync(projects.Select(p => p.Id).ToArray(), ct))
-            .ToLookup(a => Guid.Parse(a.EntityId));
+        var masterOnly = knownReviews is not null;
+        var records = knownReviews ?? await ReadReviewsAsync(projects, ct);
         var imported = projects.Where(p => records[p.Id].Any(a => a.Action == Imported)).ToArray();
         if (imported.Length == 0) return [];
         if (imported[0].OrganizationId is not Guid company || projects.Any(p => !p.IsActive || p.OrganizationId != company)
@@ -91,7 +95,11 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
             HistoricalBomSnapshot source;
             try
             {
-                source = await client.ReadHistoricalHeadersAsync(Authentication(config), states.Select(s => s.Code).ToArray(), ct);
+                var authentication = Authentication(config);
+                var keys = states.Select(s => s.Code).ToArray();
+                source = masterOnly
+                    ? new(await client.ReadHistoricalHeaderItemsAsync(authentication, keys, ct), [])
+                    : await client.ReadHistoricalHeadersAsync(authentication, keys, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
@@ -120,12 +128,12 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
                     || !local.TryGetValue(i.U9ItemCode!, out var own) || !own.U9SyncConfirmed
                     || own.U9ItemId != i.U9ItemId || own.U9ItemCode != i.U9ItemCode
                     || own.CategoryCode != i.U9CategoryCode || U9MaterialContract.EffectiveState(i) != true).ToArray();
-                var match = HistoricalBomService.MatchSource(original, originals, edges);
+                var match = HistoricalBomService.MatchSource(original, originals, edges, masterOnly: masterOnly);
                 var conflict = match.Conflict ?? (state.Category is not ("0301" or "0302") ? "项目缺少有效的主 BOM 料号分类。" : null);
                 var rows = new List<Row>();
                 foreach (var kind in Enum.GetValues<ProjectBomHeaderKind>())
                 {
-                    if (state.Parent && kind != ProjectBomHeaderKind.Master) continue;
+                    if ((state.Parent || masterOnly) && kind != ProjectBomHeaderKind.Master) continue;
                     var code = state.Current.GetValueOrDefault(kind);
                     var target = code is null ? null : local.GetValueOrDefault(code);
                     var proof = RowProof(kind);
@@ -151,7 +159,7 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
                     else if (actor is not null)
                         view = view with { Stamp = Convert.ToHexString(HMACSHA256.HashData(PreviewKey,
                             JsonSerializer.SerializeToUtf8Bytes(new { actor, proof, state, candidates, match.Contents, config.UpdatedAt }))) };
-                    rows.Add(new(kind, view, proof, managed, item));
+                    rows.Add(new(kind, view, proof, managed, item, candidate));
                 }
                 if (conflict is not null)
                     rows = rows.Select(r => r with { View = r.View with { State = "conflict", Stamp = null,
@@ -163,6 +171,9 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
             throw new PdmConflictException("U9C 组织或账套已变化，请重新核对。");
         return results.ToArray();
     }
+
+    private async Task<ILookup<Guid, AuditEntry>> ReadReviewsAsync(IReadOnlyList<Project> projects, CancellationToken ct) =>
+        (await Reviews.ReadHistoricalBomReviewsAsync(projects.Select(p => p.Id).ToArray(), ct)).ToLookup(a => Guid.Parse(a.EntityId));
 
     private U9AuthenticationRequest Authentication(U9MaterialIntegrationConfiguration config) =>
         new(config.BaseUrl, config.EnterpriseCode, config.OrganizationCode, config.UserCode, config.ClientId,
@@ -207,6 +218,91 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
         await CheckGenerationAsync(projects, [ProjectBomHeaderKind.Master, ..kinds], ct, package.ProjectId, package);
     }
 
+    private static string? GenerationBlocker(Inspection check, IEnumerable<Row> required)
+    {
+        var blocked = check.Rows.FirstOrDefault(r => r.View.State is "conflict" or "existing")
+            ?? required.FirstOrDefault(r => r.View.State == "missing");
+        return blocked is null ? null
+            : $"{check.State.Code} {BomHeaderService.KindLabel(blocked.Kind)}：{blocked.View.Message} 请在“同步历史项目 BOM 料号”中处理。";
+    }
+
+    internal async Task<Dictionary<Guid, MasterHistoryDecision>> ReviewMasterApplicationsAsync(
+        IReadOnlyList<Project> projects, string actor, CancellationToken ct)
+    {
+        var decisions = new Dictionary<Guid, MasterHistoryDecision>();
+        if (projects.Count == 0) return decisions;
+        var reviews = await ReadReviewsAsync(projects, ct);
+        var imported = projects.Where(p => reviews[p.Id].Any(a => a.Action == Imported)).ToArray();
+        var categories = new Lazy<Task<IReadOnlyList<MaterialCategory>>>(() => materials.ListCategoriesAsync(true, ct));
+        foreach (var project in imported.Where(p => !HistoricalBomService.ValidKey(p.Code)))
+            decisions.Add(project.Id, new("NeedsReview", "项目号格式异常，请核对后重试。"));
+        foreach (var group in imported.Where(p => !decisions.ContainsKey(p.Id)).Chunk(HistoricalBomService.BatchSize))
+        {
+            Inspection[] checks;
+            try { checks = await InspectAsync(group, null, ct, reviews); }
+            catch (Exception error) when (!ct.IsCancellationRequested)
+            {
+                System.Diagnostics.Trace.TraceError("一级 BOM 历史核对失败：{0}", error);
+                var reason = error is PdmRuleException or PdmConflictException ? error.Message : "历史料号核对未完成，请稍后重试。";
+                foreach (var project in group) decisions.Add(project.Id, new("VerificationFailed", reason));
+                continue;
+            }
+            foreach (var check in checks)
+                decisions.Add(check.State.ProjectId, await PlanMasterHistoryAsync(check, actor, categories));
+        }
+        return decisions;
+    }
+
+    private async Task<MasterHistoryDecision> PlanMasterHistoryAsync(Inspection check, string actor,
+        Lazy<Task<IReadOnlyList<MaterialCategory>>> categories)
+    {
+        const ProjectBomHeaderKind kind = ProjectBomHeaderKind.Master;
+        var row = check.Rows.Single();
+        var state = check.State;
+        var config = check.Config;
+        if (row.View.State is "conflict")
+            return new("NeedsReview", row.View.Message);
+        if (row.View.State is "confirmed")
+            return new(null, null, state, config);
+        var now = clock.GetUtcNow();
+        AuditEntry Audit(string action, string detail) =>
+            new(Guid.NewGuid(), now, actor, action, nameof(Project), state.ProjectId.ToString(), detail) { ProjectScopeId = state.ProjectId };
+        if (row.View.State is "missing")
+        {
+            var absence = Audit(Confirmed, $"{state.Code} {BomHeaderService.KindLabel(kind)} 一级申请已从 U9C 账套 {config.EnterpriseCode} 组织 {config.OrganizationCode} 自动确认无历史料号。核对标识 {row.Proof}");
+            return new(null, null, state, config, Absence: absence);
+        }
+        if (row.View.State is "linked" && row.Managed)
+            return new(null, null, state, config);
+        if (row is not { View.State: "existing", Candidate: { } item } || state.Blocked)
+            return new("NeedsReview", "项目已有绑定、发布或申请记录，请核对历史料号。");
+        var category = (await categories.Value).SingleOrDefault(c => c.Code == item.U9CategoryCode && c.IsActive && c.PdmKind == MaterialKind.Product);
+        if (category is null || row.LocalCandidate is { } existing && !HistoricalBomService.MatchesHistoricalMaterial(existing, item, state.Code))
+            return new("NeedsReview", "历史料号的本地分类或料品资料不一致，请核对。");
+        var draft = row.LocalCandidate ?? U9MaterialFullSyncService.FromU9(item, category, actor, now);
+        var audit = Audit("bom.header.history.sync", $"{state.Code} 一级申请自动关联 U9C 组织 {config.OrganizationCode} 的项目主 BOM 料号 {draft.MaterialCode}。");
+        return new("Linked", $"已关联历史料号 {draft.MaterialCode}。", state, config,
+            new(state, [new(kind, draft, row.LocalCandidate is null)], audit));
+    }
+
+    internal async Task CommitMasterHistoryAsync(Project project, MasterHistoryDecision decision, CancellationToken ct)
+    {
+        var company = project.OrganizationId ?? throw new PdmConflictException("项目公司已变化，请重新申请。");
+        if (decision.Config is null || decision.Before is null
+            || !HistoricalBomService.SameSource(decision.Config, await materials.GetIntegrationConfigurationAsync(ct)))
+            throw new PdmConflictException("U9C 设置已变化，请重新核对。");
+        var store = (IHistoricalBomStore)repository;
+        if (decision.Link is { } link)
+        {
+            await store.SaveHistoricalBomAsync(company, [link], materials, ct);
+            return;
+        }
+        var current = (await store.HistoricalBomStatesAsync(company, [project.Id], ct)).SingleOrDefault();
+        if (current is null || Digest(current) != Digest(decision.Before))
+            throw new PdmConflictException("项目或料号绑定已变化，请刷新后重试。");
+        if (decision.Absence is { } audit) await repository.AppendAuditAsync(audit, ct);
+    }
+
     internal async Task CheckGenerationAsync(IReadOnlyList<Project> projects, ProjectBomHeaderKind[] kinds, CancellationToken ct,
         Guid? selected = null, ReleasePackage? package = null)
     {
@@ -222,10 +318,7 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
                 throw new PdmRuleException("该历史主项目有下级项目，仅可关联主 BOM 料号，请从对应子项目发布。");
             var required = check.Rows.Where(r => kinds.Contains(r.Kind)
                 && (selected is null || state.ProjectId == selected || r.Kind == ProjectBomHeaderKind.Master)).ToArray();
-            var blocked = check.Rows.FirstOrDefault(r => r.View.State is "conflict" or "existing")
-                ?? required.FirstOrDefault(r => r.View.State == "missing");
-            if (blocked is not null)
-                throw new PdmRuleException($"{state.Code} {BomHeaderService.KindLabel(blocked.Kind)}：{blocked.View.Message} 请在“同步历史项目 BOM 料号”中处理。");
+            if (GenerationBlocker(check, required) is string reason) throw new PdmRuleException(reason);
             if (package is null || state.ProjectId != selected) continue;
             var protectedRows = required.Where(r => !r.Managed && r.Candidate is not null && r.Kind != ProjectBomHeaderKind.Master).ToArray();
             if (protectedRows.Length > 0)

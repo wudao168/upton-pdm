@@ -59,6 +59,15 @@ import type { ProjectExportMetadata } from './exportFormat'
 import type { ReleaseExecutionView } from './releaseDelivery'
 import type { ProductionProject, ProductionReleaseRecord, ProductionCapacityView, ProductionScanResult, ProductionScheduleSlot, ProductionMovementKind, ProductionRoute } from './productionTracking'
 import { productionRequestId } from './productionTracking'
+import type { ProductionPackageAction, ProductionPackageControl, ProductionPackagePreview, ProductionTrackingSettings } from './productionTracking'
+export const readProductionTrackingSettings = (token: string) =>
+  requestJson<ProductionTrackingSettings>('/api/production-tracking/settings', {}, token)
+export const saveProductionTrackingSettings = (enabled: boolean, expectedRowVersion: number, token: string) =>
+  requestJson<ProductionTrackingSettings>('/api/production-tracking/settings', { method: 'PUT', body: JSON.stringify({ enabled, expectedRowVersion }) }, token)
+export const previewProductionPackage = (id: string, action: ProductionPackageAction, token: string, signal?: AbortSignal) =>
+  requestJson<ProductionPackagePreview>(`/api/production-tracking/releases/${id}/control-preview`, { method: 'POST', body: JSON.stringify({ action }), signal }, token)
+export const controlProductionPackage = (id: string, input: ProductionPackageControl, token: string) =>
+  requestJson<ProductionReleaseRecord>(`/api/production-tracking/releases/${id}/control`, { method: 'POST', body: JSON.stringify(input) }, token)
 const productionStatusQuery = (selfOnly: boolean, externalOnly: boolean) => externalOnly ? '?externalOnly=true' : selfOnly ? '?selfOnly=true' : ''
 export const listProductionTrackingProjects = (token: string, selfOnly = false, externalOnly = false, executionOnly = false) => requestJson<ProductionProject[]>('/api/production-tracking/projects' + (executionOnly ? '?executionOnly=true' : productionStatusQuery(selfOnly, externalOnly)), {}, token)
 export const readProductionStatusRelease = (id: string, token: string, selfOnly = false, externalOnly = false) => requestJson<ProductionReleaseRecord>('/api/production-tracking/status/releases/' + id + productionStatusQuery(selfOnly, externalOnly), {}, token)
@@ -1076,6 +1085,19 @@ export function listProjectBomHeaders(projectId: string, token: string): Promise
   return requestJson<ProjectBomHeader[]>(`/api/projects/${projectId}/bom-headers`, {}, token)
 }
 
+export type MasterBomApplicationItem = {
+  projectId: string
+  projectCode: string
+  status: 'Queued' | 'Linked' | 'Existing' | 'Processing' | 'RetryRequired' | 'NeedsReview' | 'VerificationFailed' | 'Skipped' | 'Failed'
+  message: string
+}
+
+export function applyMasterBomHeaders(projectId: string, includeChildren: boolean, token: string) {
+  return requestJson<{ items: MasterBomApplicationItem[]; automaticProcessingPaused?: boolean }>(`/api/projects/${projectId}/bom-headers/apply-master`, {
+    method: 'POST', body: JSON.stringify({ includeChildren }),
+  }, token)
+}
+
 export function retryProjectBomHeaderAutomatic(projectId: string, kind: BomHeaderKind, applicationId: string, expectedRowVersion: number, token: string): Promise<ProjectBomHeader> {
   return requestJson<ProjectBomHeader>(`/api/projects/${projectId}/bom-headers/${kind}/retry-automatic`, {
     method: 'POST', body: JSON.stringify({ applicationId, expectedRowVersion, confirmation: '确认重试料号自动处理' }),
@@ -1611,6 +1633,10 @@ export function startU9InventoryFullSync(token: string): Promise<{ message: stri
 
 export function getProjectProcurementTracking(projectId: string, token: string): Promise<ProjectProcurementTrackingResult> {
   return requestJson<ProjectProcurementTrackingResult>(`/api/projects/${projectId}/procurement-tracking`, {}, token)
+}
+
+export function saveProcurementReturn(projectId: string, input: import('./types').ProcurementReturnInput, token: string) {
+  return requestJson<void>(`/api/projects/${projectId}/procurement-tracking/returns`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 
 export function readProcurementFiles(projectId: string, materialCode: string, token: string): Promise<import('./bomFiles').BomFileReference[]> {

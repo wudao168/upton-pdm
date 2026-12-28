@@ -120,8 +120,25 @@ public sealed record U9ProcurementSnapshotRow(
     public string? MovementUnit { get; init; }
 }
 
+public sealed record ProcurementReturnReview(Guid Id, Guid ProjectId, string OrganizationCode, string MaterialCode,
+    string PoLineId, string EvidenceKey, string Status, decimal ReturnedQuantity, decimal ConfirmedReplacementQuantity,
+    string Note, string ReviewedBy, DateTimeOffset ReviewedAt);
+
+public sealed record ProcurementReturnReviewRequest(string OrganizationCode, string MaterialCode, string PoLineId,
+    string EvidenceKey, Guid? ReviewId, string Status, decimal ReturnedQuantity, decimal ConfirmedReplacementQuantity, string Note);
+
+public sealed record ProcurementReturnLine(string OrganizationCode, string PoLineId, string PoNumber, int LineNumber,
+    decimal PurchaseQuantity, decimal ReceivedQuantity, decimal ReturnedQuantity, decimal ConfirmedReplacementQuantity,
+    string Status, string EvidenceKey, Guid? ReviewId, string Note, bool CanReview)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Guid SnapshotRunId { get; init; }
+}
+
 public interface IU9ProcurementRepository
 {
+    Task<IReadOnlyList<ProcurementReturnReview>> ListReturnReviewsAsync(Guid projectId, CancellationToken cancellationToken);
+    Task<bool> SaveReturnReviewAsync(ProcurementReturnReview review, Guid? expectedReviewId, Guid snapshotRunId, CancellationToken cancellationToken);
     Task<U9ProcurementSyncSettings> GetSettingsAsync(CancellationToken cancellationToken);
     Task<U9ProcurementSyncSettings> SaveSettingsAsync(U9ProcurementSyncSettings settings, CancellationToken cancellationToken);
     Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken);
@@ -180,6 +197,16 @@ public sealed record ProjectProcurementTrackingItem(
     IReadOnlyList<ProcurementDocumentDetail> Details)
 {
     public bool IsDemandCanceled { get; init; }
+    public bool IsPurchase => Manufacturing is null;
+    public decimal? PurchaseDemand { get; init; }
+    public decimal? PurchaseGap { get; init; }
+    public decimal? PurchaseExcess { get; init; }
+    public decimal? EffectivePurchaseQuantity { get; init; }
+    public decimal? EffectiveArrivedQuantity { get; init; }
+    public bool ReturnReviewRequired { get; init; }
+    public bool IsReturnLinePending { get; init; }
+    internal bool IsOutsideDemand { get; init; }
+    public IReadOnlyList<ProcurementReturnLine> ReturnLines { get; init; } = [];
     public bool HasDeliveryDelay { get; init; }
     public IReadOnlyList<BomFileReference> Files { get; init; } = [];
     public bool FilesFromCurrentBom { get; init; }
@@ -203,7 +230,10 @@ public sealed record ManufacturingTracking(Guid ReleasePackageId, Guid LineId, s
     DateTimeOffset PublishedAt, DateTimeOffset? ReceivedAt, string Status,
     decimal AssignedQuantity, decimal SubmittedQuantity, decimal QualifiedQuantity, decimal IssuedQuantity,
     DateOnly? RequiredOn, DateOnly? ForecastOn, string? Responsible, string? Suppliers, string? LatestNote,
-    DateTimeOffset? QualifiedAt, DateTimeOffset? IssuedAt, IReadOnlyList<ManufacturingBatch> Batches);
+    DateTimeOffset? QualifiedAt, DateTimeOffset? IssuedAt, IReadOnlyList<ManufacturingBatch> Batches)
+{
+    public string FlowStatus { get; init; } = "Active";
+}
 
 public sealed record ProjectProcurementTrackingResult(
     Guid ProjectId,
@@ -215,4 +245,5 @@ public sealed record ProjectProcurementTrackingResult(
     bool HasPublishedBom)
 {
     public DateTimeOffset? ManufacturingReadAt { get; init; }
+    public bool CanConfirmReturns { get; init; }
 }
