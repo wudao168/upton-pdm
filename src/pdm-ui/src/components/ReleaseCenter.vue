@@ -1783,7 +1783,10 @@ async function saveItemComment() {
   box-sizing: border-box; width: 64px; min-width: 0; height: 28px; padding-inline: 8px;
   border: 1px solid var(--pdm-container-border, var(--pdm-border)); border-radius: 999px;
   background: var(--pdm-surface); color: var(--pdm-text); font: inherit;
+  text-align: center; appearance: textfield;
 }
+.release-set-counts input::-webkit-inner-spin-button,
+.release-set-counts input::-webkit-outer-spin-button { appearance: none; margin: 0; }
 .release-set-counts input[aria-invalid="true"] { border-color: var(--pdm-danger); }
 .pdm-release-type-row :deep(.el-date-editor),.release-detail-picker :deep(.el-date-editor) {width:100%;min-width:0}
 .pdm-release-type-row select,.release-detail-picker select {width:100%;min-width:0;height:28px;border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);border:1px solid var(--pdm-container-border,var(--pdm-border));padding:0 7px}
