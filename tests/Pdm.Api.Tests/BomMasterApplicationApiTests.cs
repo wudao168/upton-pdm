@@ -19,8 +19,8 @@ public sealed class BomMasterApplicationApiTests
         client.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         var settings = await repo.GetAuthorizationSettingsAsync(default);
         var engineer = settings.Templates.Single(t => t.RoleCode == nameof(UserRole.Engineer));
-        var updated = engineer with { Grants = engineer.Grants.Select(g => g.Permission == PermissionCodes.BomMasterApply
-            ? new AuthorizationGrant(g.Permission, ["company"]) : g).ToArray() };
+        Assert.DoesNotContain(engineer.Grants, g => g.Permission == PermissionCodes.BomMasterApply);
+        var updated = engineer with { Grants = [..engineer.Grants, new(PermissionCodes.BomMasterApply, ["company"])] };
         settings = await repo.SaveAuthorizationSettingsAsync(settings with
         {
             Templates = settings.Templates.Select(t => t.Key == updated.Key ? updated : t).ToArray()
@@ -65,8 +65,10 @@ public sealed class BomMasterApplicationApiTests
         Assert.Equal("申请一级 BOM 料号", entry.GetProperty("name").GetString());
         var settings = editor.GetProperty("settings").Deserialize<AuthorizationSettings>(JsonSerializerOptions.Web)!;
         var engineer = settings.Templates.Single(t => t.RoleCode == nameof(UserRole.Engineer));
-        var master = Assert.Single(engineer.Grants, g => g.Permission == code);
-        Assert.Equal(ProjectPermissionPositions.MainDesigner, Assert.Single(master.Scopes));
+        Assert.DoesNotContain(engineer.Grants, g => g.Permission == code);
+        var administrator = Assert.Single(settings.Templates, t => t.Grants.Any(g => g.Permission == code));
+        Assert.Equal(nameof(UserRole.Administrator), administrator.RoleCode);
+        var withLead = engineer with { Grants = [..engineer.Grants, new(code, [ProjectPermissionPositions.MainDesigner])] };
         async Task Save(AuthorizationTemplate changed)
         {
             using var response = await client.PutAsJsonAsync(endpoint, settings with
@@ -76,9 +78,12 @@ public sealed class BomMasterApplicationApiTests
             Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
             settings = (await response.Content.ReadFromJsonAsync<AuthorizationSettings>())!;
         }
-        await Save(engineer with { Grants = engineer.Grants.Where(g => g.Permission != code).ToArray() });
-        Assert.DoesNotContain(settings.Templates.Single(t => t.Key == engineer.Key).Grants, g => g.Permission == code);
+        await Save(withLead);
+        var added = settings.Templates.Single(t => t.Key == engineer.Key).Grants.Single(g => g.Permission == code);
+        Assert.Equal(ProjectPermissionPositions.MainDesigner, Assert.Single(added.Scopes));
         await Save(engineer);
+        Assert.DoesNotContain(settings.Templates.Single(t => t.Key == engineer.Key).Grants, g => g.Permission == code);
+        await Save(withLead);
         var repo = factory.Services.GetRequiredService<IPdmRepository>();
         var saved = (await repo.GetAuthorizationSettingsAsync(default)).Templates.Single(t => t.Key == engineer.Key);
         Assert.Equal(ProjectPermissionPositions.MainDesigner, Assert.Single(saved.Grants.Single(g => g.Permission == code).Scopes));
@@ -103,7 +108,8 @@ public sealed class BomMasterApplicationApiTests
         await repo.SaveAuthorizationSettingsAsync(settings with
         {
             Templates = settings.Templates.Select(t => t.RoleCode == "Engineer"
-                ? t with { Grants = t.Grants.Where(g => g.Permission != PermissionCodes.BomEdit).ToArray() } : t).ToArray()
+                ? t with { Grants = [..t.Grants.Where(g => g.Permission != PermissionCodes.BomEdit),
+                    new(PermissionCodes.BomMasterApply, [ProjectPermissionPositions.MainDesigner])] } : t).ToArray()
         }, settings.Revision, default);
         HistoricalProjectImportApiTests.Authenticate(client, actor, UserRole.Engineer);
         await repo.SetChildProjectDesignersAsync(child.Id, [actor], "admin", default);

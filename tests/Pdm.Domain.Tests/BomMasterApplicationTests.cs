@@ -315,7 +315,7 @@ public sealed class BomMasterApplicationTests
     }
 
     [Fact]
-    public async Task FreshInstallAndUpgradeGrantOnlySixRolesWithoutChangingPrerequisitesOrRestoringRevocations()
+    public async Task FreshInstallAndUpgradeGrantOnlyAdministratorWithoutChangingPrerequisitesOrRestoringRevocations()
     {
         var entry = Assert.Single(RolePermissionCatalog.Permissions, item => item.Code == ApplyPermission);
         Assert.Equal("project", entry.Scope);
@@ -333,18 +333,13 @@ public sealed class BomMasterApplicationTests
             }).ToArray()
         };
         var upgraded = AuthorizationMigration.EnableBomMasterApplyDefaults(before);
-        string[] companyRoles = ["Administrator", "MechanicalManager", "PlanningManager", "ProjectManager", "TechnicalAssistant"];
         foreach (var settings in new[] { initial, upgraded })
         {
             Assert.True(settings.BomMasterApplyDefaultsApplied);
-            var roles = settings.Templates.Where(t => t.Grants.Any(g => g.Permission == ApplyPermission)).ToArray();
-            Assert.Equal(companyRoles.Append("Engineer").Order(), roles.Select(t => t.RoleCode).Order());
-            foreach (var role in roles)
-            {
-                var grant = Assert.Single(role.Grants, g => g.Permission == ApplyPermission);
-                Assert.Equal(role.RoleCode == "Engineer" ? ProjectPermissionPositions.MainDesigner : "company",
-                    Assert.Single(grant.Scopes));
-            }
+            var role = Assert.Single(settings.Templates, t => t.Grants.Any(g => g.Permission == ApplyPermission));
+            Assert.Equal(nameof(UserRole.Administrator), role.RoleCode);
+            var grant = Assert.Single(role.Grants, g => g.Permission == ApplyPermission);
+            Assert.Equal("company", Assert.Single(grant.Scopes));
         }
         foreach (var template in before.Templates)
         {
@@ -433,6 +428,13 @@ public sealed class BomMasterApplicationTests
     {
         var projects = await Family(2);
         const string actor = "engineer";
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.RoleCode == nameof(UserRole.Engineer)
+                ? t with { Grants = [..t.Grants, new(ApplyPermission, [ProjectPermissionPositions.MainDesigner])] }
+                : t).ToArray()
+        }, settings.Revision, default);
         await repository.SetChildProjectDesignersAsync(projects[1].Id, [actor], "admin", default);
         Task<BomMasterApplicationResult> Request(Project project) =>
             service.ApplyMasterAsync(project.Id, true, actor, UserRole.Engineer, default);

@@ -90,23 +90,12 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectApplicationPresalesMaintain)
         };
 
-    public static AuthorizationSettings EnableBomMasterApplyDefaults(AuthorizationSettings settings)
-    {
-        if (settings.BomMasterApplyDefaultsApplied) return settings;
-        const string code = PermissionCodes.BomMasterApply;
-        return settings with
+    public static AuthorizationSettings EnableBomMasterApplyDefaults(AuthorizationSettings settings) =>
+        settings.BomMasterApplyDefaultsApplied ? settings : settings with
         {
             BomMasterApplyDefaultsApplied = true,
-            Templates = settings.Templates.Select(role => role.RoleCode switch
-            {
-                "ProjectManager" or nameof(UserRole.PlanningManager) or nameof(UserRole.Administrator)
-                    or "MechanicalManager" or "TechnicalAssistant" => AddCompanyDefaults(role, code),
-                nameof(UserRole.Engineer) when !role.Grants.Any(grant => grant.Permission == code) =>
-                    role with { Grants = [..role.Grants, new(code, [ProjectPermissionPositions.MainDesigner])] },
-                _ => role
-            }).ToArray()
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.BomMasterApply)
         };
-    }
 
     public static AuthorizationSettings EnableHistoricalBomSyncDefaults(AuthorizationSettings settings) =>
         settings.HistoricalBomSyncDefaultsApplied ? settings : settings with
