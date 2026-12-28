@@ -134,11 +134,11 @@ export function frozenNetChange(row: ReturnType<typeof frozenBomChanges>[number]
   return releaseQuantity((row.change === '删除' ? 0 : row.item.quantity) - (row.previousItem?.quantity ?? 0) - earlyCredit)
 }
 
-export function previousReleaseBaseline(kind: string, selected: ReleasePackageSummary | null, history: ReleasePackageSummary[]) {
+export function previousReleaseBaseline(kind: string, selected: ReleasePackageSummary | null, history: ReleasePackageSummary[], includeLegacy = false) {
   const scopes = kind === 'Standard' ? ['StandardFormal','StandardSupplement']
     : kind === 'NonStandard' ? ['NonStandardWithDrawing','NonStandardSupplement'] : ['ElectricalFormal','ElectricalSupplement']
   const time = selected?.publishedAt
-  return history.filter(item => item.state === '已发布' && scopes.includes(item.scope) && item.id !== selected?.id
+  return history.filter(item => item.state === '已发布' && (scopes.includes(item.scope) || includeLegacy && item.scope === 'LegacyCombined') && item.id !== selected?.id
     && (!selected?.rootDocumentId || !item.rootDocumentId || item.rootDocumentId === selected.rootDocumentId)
     && (!time || Date.parse(item.publishedAt || item.createdAt || '') < Date.parse(time)
       || Date.parse(item.publishedAt || item.createdAt || '') === Date.parse(time)

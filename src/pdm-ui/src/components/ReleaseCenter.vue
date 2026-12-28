@@ -77,6 +77,7 @@ const props = withDefaults(defineProps<{
   longLeadPublishedItems?: BomItem[]
   previousVersionItems?: BomItem[]
   previousVersionMultiplier?: number
+  previousPublishedSets?: number
   bomMultiplier?: number
   previousSummaryItems?: BomItem[]
   drawingReviewCandidates?: DrawingReviewCandidate[]
@@ -228,8 +229,21 @@ const selectedDrawingDeliveryOverrides = computed(() => Object.fromEntries(selec
   .filter((item): item is [string, DrawingDeliveryOverride] => item !== null)))
 const deliveryItemLabel = (item: BomItem) => item.drawingNumber
   || (isMaterialCopy(item) ? `${item.name} · ${copyDescription(item)}` : item.name || '当前物料')
-const wholeSetMultiplier = computed(() => isLongLeadScope(scope.value) ? 1
-  : editingDraft.value || !props.releasePackage ? props.bomMultiplier ?? props.releasePackage?.wholeSetMultiplier ?? 1 : props.releasePackage.wholeSetMultiplier ?? 1)
+const demandSets = computed(() => props.bomMultiplier ?? props.releasePackage?.setSelection?.demandSets ?? props.releasePackage?.wholeSetMultiplier ?? 1)
+const publishedSets = computed(() => isSupplementScope(scope.value)
+  ? props.previousPublishedSets ?? (props.previousVersionItems.length ? props.previousVersionMultiplier ?? 1 : 0)
+  : 0)
+const minimumReleaseSets = computed(() => publishedSets.value ? 0 : 1)
+const maximumReleaseSets = computed(() => Math.max(0, Math.min(demandSets.value, 1000) - publishedSets.value))
+const releaseSetsInput = ref<number | string | null>(null)
+const releaseSets = computed(() => releaseSetsInput.value ?? maximumReleaseSets.value)
+const validReleaseSets = computed(() => typeof releaseSets.value === 'number' && Number.isInteger(releaseSets.value)
+  && releaseSets.value >= minimumReleaseSets.value && releaseSets.value <= maximumReleaseSets.value)
+const wholeSetMultiplier = computed(() => {
+  if (isLongLeadScope(scope.value)) return 1
+  if (props.releasePackage && !editingDraft.value) return props.releasePackage.wholeSetMultiplier ?? 1
+  return Math.max(1, publishedSets.value + (validReleaseSets.value ? Number(releaseSets.value) : 0))
+})
 const effectiveRootPath = computed(() => {
   const root = props.releasePackage?.rootDocumentId
   return root ? `roots/${root.replaceAll('-', '').toLowerCase()}/` : ''
@@ -821,8 +835,7 @@ const hasInvalidLongLeadQuantity = computed(() => selectedLongLeadRows.value.som
   const requested = Number(longLeadRequestedQuantities.value[row.key])
   return !Number.isFinite(requested) || requested <= 0 || requested > Number(row.item.quantity)
 }))
-const hasInvalidWholeSetMultiplier = computed(() => !isLongLeadRelease.value
-  && (!Number.isInteger(Number(wholeSetMultiplier.value)) || Number(wholeSetMultiplier.value) < 1 || Number(wholeSetMultiplier.value) > 1000))
+const hasInvalidWholeSetMultiplier = computed(() => !isLongLeadRelease.value && !validReleaseSets.value)
 const hasBlockedNonStandardDrawingReview = computed(() => scope.value === 'NonStandardSupplement'
   && supplementRows.value.some(row => row.change !== '删除' && !isDeferredSupplementRow(row) && !itemDrawingReviewReady(row.item)))
 const drawingReviewBlockMessage = computed(() => hasBlockedNonStandardDrawingReview.value
@@ -933,7 +946,7 @@ async function exportFrozenBom() {
       headers, rows,
       { ...metadata, title: supplement ? '发布BOM变更清单' : '发布BOM清单', versionLabel: '发布包', version: release.number,
         notes: supplement ? '需求净变更＝变更后总量－变更前总量－首次提前抵扣；提前量仅在首次纳入正式基线时抵扣。负数表示减少需求，不代表已退料。'
-          : formal ? '使用本发布包冻结BOM，数量包含整套倍率；本次新增下发为BOM总量减去前期长交期已发布数量，不足0时按0计算。'
+          : formal ? '本次新增下发数量按冻结 BOM 和发布套数计算，并扣除前期长交期已发布数量。'
             : '使用本长交期发布包冻结BOM，数量为本包实际发布数量。' },
     )
     await downloadGeneratedFile(workbook, `${release.number}-${supplement ? 'BOM变更' : 'BOM'}.xlsx`.replace(/[<>:"/\\|?*]/g, '_'))
@@ -1056,12 +1069,18 @@ watch(() => props.releasePackage?.id, () => {
 watch(showFrozenChanges, () => { frozenPage.value = 1 })
 watch([() => props.releasePackage?.id, () => props.token, generalReleases], () => { void loadReleaseItemComments() }, { immediate: true })
 watch(scope, () => {
-  if (!editingDraft.value) relatedOplIssueIds.value = []
+  if (!editingDraft.value) {
+    relatedOplIssueIds.value = []
+    releaseSetsInput.value = null
+  }
   longLeadPage.value = 1
   formalPage.value = 1
   supplementPage.value = 1
 })
-watch(() => props.projectId, () => { relatedOplIssueIds.value = [] })
+watch(() => props.projectId, () => {
+  relatedOplIssueIds.value = []
+  releaseSetsInput.value = null
+})
 watch([scope, defaultDrawingRequiredOn], ([nextScope, nextDefault], [previousScope, previousDefault]) => {
   if (!deliveryScope.value || props.releasePackage || editingDraft.value) return
   const isNewScope = nextScope !== previousScope
@@ -1153,6 +1172,7 @@ function create() {
     relatedOplIssueIds: isSupplement.value ? relatedOplIssueIds.value : [],
     selectedBomItemQuantities: isLongLeadRelease.value ? selectedBomItemQuantities.value : undefined,
     wholeSetMultiplier: isLongLeadRelease.value ? 1 : Number(wholeSetMultiplier.value),
+    ...(!isLongLeadRelease.value ? { releaseSets: Number(releaseSets.value), expectedPublishedSets: publishedSets.value } : {}),
     ...(deliveryScope.value ? {
       drawingPriority: drawingPriority.value,
       drawingRequiredOn: drawingRequiredOn.value,
@@ -1168,6 +1188,7 @@ function create() {
       relatedOplIssueIds: input.relatedOplIssueIds,
       selectedBomItemQuantities: input.selectedBomItemQuantities,
       wholeSetMultiplier: input.wholeSetMultiplier,
+      ...(input.releaseSets === undefined ? {} : { releaseSets: input.releaseSets, expectedPublishedSets: input.expectedPublishedSets }),
       ...(deliveryScope.value ? {
         drawingPriority: input.drawingPriority,
         drawingRequiredOn: input.drawingRequiredOn,
@@ -1232,6 +1253,8 @@ function startDraftEdit() {
   if (!canManageReleaseAction('edit') || !releasePackage || releasePackage.state !== '草稿' || releasePackage.scope === 'LegacyCombined') return
   relatedOplIssueIds.value = [...(releasePackage.relatedOplIssueIds ?? [])]
   scope.value = releasePackage.scope
+  releaseSetsInput.value = releasePackage.setSelection?.releaseSets
+    ?? Math.max(0, (releasePackage.wholeSetMultiplier ?? demandSets.value) - publishedSets.value)
   drawingPriority.value = releasePackage.drawingPriority ?? 'Normal'
   drawingRequiredOn.value = releasePackage.drawingRequiredOn ?? defaultDrawingRequiredOn.value
   const savedDeliveryOverrides = { ...releasePackage.bomItemDeliveryOverrides }
@@ -1448,9 +1471,17 @@ async function saveItemComment() {
               <option v-for="item in visibleReleaseTypes" :key="item.value" :value="item.value">{{ item.label }}</option>
             </select>
           </label>
-          <label v-if="!isLongLeadRelease" title="在BOM页面维护；发布包冻结创建时的BOM倍率。">整套倍率
-            <output aria-label="发布采用的BOM整套倍率">×{{ wholeSetMultiplier }}</output>
-          </label>
+          <div v-if="!isLongLeadRelease" class="release-set-counts" aria-label="发布套数">
+            <div>需求 <strong>{{ demandSets }}</strong> 套</div>
+            <div>已发布 <strong>{{ publishedSets }}</strong> 套</div>
+            <label title="填写本次新增套数。已发布的套数计入发布后的累计数量。">
+              <span>本次发布</span>
+              <input type="number" aria-label="本次发布套数" :min="minimumReleaseSets" :max="maximumReleaseSets" step="1"
+                :value="releaseSets" :disabled="pending" :aria-invalid="!validReleaseSets"
+                @input="releaseSetsInput = ($event.target as HTMLInputElement).value === '' ? '' : ($event.target as HTMLInputElement).valueAsNumber">
+              <span>套</span>
+            </label>
+          </div>
           <label v-if="deliveryScope">整包紧急程度
             <select v-model="drawingPriority" aria-label="整包紧急程度"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select>
           </label>
@@ -1461,8 +1492,9 @@ async function saveItemComment() {
         <div class="pdm-release-parameter-slot">
           <p v-if="releaseInstancesLoading" class="pdm-inline-info" role="status">正在核对BOM结构实例及可发布数量…</p>
           <p v-if="releaseInstancesError" class="pdm-inline-warning" role="status">{{ releaseInstancesError }}</p>
-          <p v-if="supplementMultiplierChanged" class="pdm-inline-warning" role="status">BOM整套倍率由 ×{{ previousVersionMultiplier ?? 1 }} 调整为 ×{{ wholeSetMultiplier }}，必须确认全部受影响的变更和删除项，不能将部分变更顺延。</p>
-          <p v-if="blockedMultiplierRows.length" class="pdm-inline-warning" role="alert">{{ blockedMultiplierRows.length }} 项已发布物料当前设为不发布或本次无需发布。请先在BOM中恢复发布或撤销确认，再确认倍率变化涉及的全部物料。</p>
+          <p v-if="hasInvalidWholeSetMultiplier" class="pdm-inline-warning" role="alert">本次发布可填写 {{ minimumReleaseSets }} 至 {{ maximumReleaseSets }} 套。</p>
+          <p v-else-if="supplementMultiplierChanged" class="pdm-inline-warning" role="status">发布后累计 {{ wholeSetMultiplier }} 套。请确认本次套数变化涉及的全部物料变更和删除项。</p>
+          <p v-if="blockedMultiplierRows.length" class="pdm-inline-warning" role="alert">{{ blockedMultiplierRows.length }} 项已发布物料当前设为不发布或本次无需发布。请先在 BOM 中恢复发布或撤销确认，再核对套数变化涉及的全部物料。</p>
           <p v-if="drawingReviewBlockMessage" class="pdm-inline-warning" role="status">{{ drawingReviewBlockMessage }}</p>
           <label v-if="!isSupplement" class="pdm-release-reason">备注<textarea v-model.trim="releaseNote" rows="3" maxlength="500" placeholder="可填写本次发布备注（选填）"></textarea></label>
           <ReleaseReasonPicker v-else :key="releasePackage?.id || scope" v-model="selectedChangeReasons" v-model:other="otherChangeReason"
@@ -1478,7 +1510,12 @@ async function saveItemComment() {
             <div v-if="releasePackage.state === '已退回' && rejectedReason"><small>退回原因</small><strong>{{ rejectedReason }}</strong></div>
             <div><small>发布类型</small><strong>{{ scopeLabels[releasePackage.scope] || '旧版组合发布' }}</strong></div>
             <div v-if="!outside && releaseBomRevisionLabel"><small>发布版本</small><strong>{{ packageVersion }}</strong></div>
-            <div v-if="!outside && !isLongLeadScope(releasePackage.scope) && releasePackage.scope !== 'Nameplate'"><small>整套倍率</small><strong>× {{ releasePackage.wholeSetMultiplier ?? 1 }}</strong></div>
+            <template v-if="releasePackage.setSelection">
+              <div><small>需求</small><strong>{{ releasePackage.setSelection.demandSets }} 套</strong></div>
+              <div><small>已发布</small><strong>{{ releasePackage.setSelection.publishedSets }} 套</strong></div>
+              <div><small>本次发布</small><strong>{{ releasePackage.setSelection.releaseSets }} 套</strong></div>
+            </template>
+            <div v-else-if="!outside && !isLongLeadScope(releasePackage.scope) && releasePackage.scope !== 'Nameplate'"><small>发布套数</small><strong>{{ releasePackage.wholeSetMultiplier ?? 1 }} 套</strong></div>
             <div v-if="!outside && releasePackage.drawingPriority"><small>紧急程度</small><strong>{{ releasePackage.drawingPriority === 'Urgent' ? '紧急' : releasePackage.drawingPriority === 'Priority' ? '优先' : '普通' }}</strong></div>
           <div v-if="!outside"><small>整包需求日期</small><strong>{{ releasePackage.drawingRequiredOn || '未设置' }}</strong></div>
           <div v-if="releasePackage.changeNumber && releasePackage.changeNumber !== releasePackage.number"><small>变更单号</small><strong>{{ releasePackage.changeNumber }}</strong></div>
@@ -1739,6 +1776,15 @@ async function saveItemComment() {
 .release-editor-heading span {font-size:var(--pdm-font-size-caption);color:var(--pdm-muted)}
 .pdm-release-type-row label {display:grid;grid-template-columns:82px minmax(0,1fr);gap:6px;align-items:center}
 .pdm-release-type-row label:first-child {grid-template-columns:minmax(0,1fr);gap:4px}
+.release-set-counts { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; }
+.release-set-counts > div { white-space: nowrap; }
+.pdm-release-type-row .release-set-counts label { display: inline-flex; gap: 5px; white-space: nowrap; }
+.release-set-counts input {
+  box-sizing: border-box; width: 64px; min-width: 0; height: 28px; padding-inline: 8px;
+  border: 1px solid var(--pdm-container-border, var(--pdm-border)); border-radius: 999px;
+  background: var(--pdm-surface); color: var(--pdm-text); font: inherit;
+}
+.release-set-counts input[aria-invalid="true"] { border-color: var(--pdm-danger); }
 .pdm-release-type-row :deep(.el-date-editor),.release-detail-picker :deep(.el-date-editor) {width:100%;min-width:0}
 .pdm-release-type-row select,.release-detail-picker select {width:100%;min-width:0;height:28px;border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);border:1px solid var(--pdm-container-border,var(--pdm-border));padding:0 7px}
 .pdm-release-draft-actions {display:flex;gap:6px}

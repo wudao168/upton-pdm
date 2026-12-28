@@ -2554,6 +2554,34 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     }
 
     [Fact]
+    public async Task ReleaseSetsFreezeDemandAndOnlyIssueNewSetsOnSupplement()
+    {
+        var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        await ConfigureApprovalWorkflowsAsync(repository);
+        var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
+        var row = (await repository.GetBomAsync(ProjectId, BomKind.Standard, default)).First() with { Quantity = 2 };
+        await repository.ReplaceBomAsync(ProjectId, BomKind.Standard, [row], default);
+        await workflow.UpdateBomMultiplierAsync(ProjectId, BomKind.Standard, 5, 1, "admin", UserRole.Administrator, default);
+        Task<ReleasePackage> Create(ReleaseScope scope, int sets, int publishedSets) => workflow.CreateScopedReleasePackageAsync(
+            ProjectId, null, "", "", scope == ReleaseScope.StandardFormal ? "" : "设计问题 / 设计变更", "未指定", null,
+            scope, [row.Id], "admin", UserRole.Administrator, default, releaseSets: sets, expectedPublishedSets: publishedSets);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Create(ReleaseScope.StandardFormal, 6, 0));
+        var formal = await PublishThroughAllStepsAsync(workflow, await Create(ReleaseScope.StandardFormal, 2, 0));
+        Assert.Equal(new ReleaseSetSelection(5, 0, 2, null), formal.SetSelection);
+        Assert.Equal(4m, Assert.Single(BomReleaseAggregation.BuildForHistory(formal, []).PurchaseDemand).Quantity);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Create(ReleaseScope.StandardSupplement, 1, 1));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Create(ReleaseScope.StandardSupplement, 4, 2));
+        var supplement = await Create(ReleaseScope.StandardSupplement, 1, 2);
+        var updated = await workflow.UpdateReleasePackageDraftAsync(supplement.Id, "设计问题 / 设计变更", [row.Id], null,
+            "admin", UserRole.Administrator, default, releaseSets: 1, expectedPublishedSets: 2);
+        Assert.Equal(3, updated.WholeSetMultiplier);
+        Assert.Equal(new ReleaseSetSelection(5, 2, 1, formal.Id), updated.SetSelection);
+        var released = await PublishThroughAllStepsAsync(workflow, updated);
+        Assert.Equal(2m, Assert.Single(BomReleaseAggregation.BuildForHistory(released, [formal]).PurchaseDemand).Quantity);
+        Assert.Equal(2, (await repository.FindReleasePackageAsync(formal.Id, default))!.WholeSetMultiplier);
+    }
+
+    [Fact]
     public async Task BomMultiplierIsVersionedAndRequiresAllChangesBeforeCreatingOrSubmittingSupplement()
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);

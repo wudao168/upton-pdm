@@ -2178,7 +2178,8 @@ public static class PdmEndpointExtensions
                     "未指定", null,
                     request.Scope, request.SelectedBomItemIds,
                     actor, role, cancellationToken, request.SelectedBomItemQuantities, request.WholeSetMultiplier,
-                    request.DrawingPriority, request.DrawingRequiredOn, request.DrawingDeliveryOverrides, request.BomItemDeliveryOverrides, request.RootDocumentId, request.ConfirmedRemovedBomItemIds, request.RelatedOplIssueIds);
+                    request.DrawingPriority, request.DrawingRequiredOn, request.DrawingDeliveryOverrides, request.BomItemDeliveryOverrides, request.RootDocumentId, request.ConfirmedRemovedBomItemIds, request.RelatedOplIssueIds,
+                    request.ReleaseSets, request.ExpectedPublishedSets);
             return await ProjectBomAccess.ReleaseResultAsync(repository, actor, result, cancellationToken);
         });
 
@@ -2204,7 +2205,9 @@ public static class PdmEndpointExtensions
                 request.DrawingDeliveryOverrides,
                 request.BomItemDeliveryOverrides,
                 request.ConfirmedRemovedBomItemIds,
-                request.RelatedOplIssueIds);
+                request.RelatedOplIssueIds,
+                request.ReleaseSets,
+                request.ExpectedPublishedSets);
             return await ProjectBomAccess.ReleaseResultAsync(repository, actor, result, cancellationToken);
         });
 

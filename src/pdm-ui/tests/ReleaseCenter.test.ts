@@ -979,7 +979,8 @@ describe('ReleaseCenter', () => {
 
     expect(wrapper.get('.release-workspace__info [aria-label="发布参数"]').classes()).toContain('pdm-release-create-header')
     expect(wrapper.findAll('.pdm-release-type-row > label').map(label => label.text().replace(/\s+/g, '')))
-      .toEqual(['发布类型非标件BOM+图纸·正式发布', '整套倍率×1', '整包紧急程度普通优先紧急', '整包需求日期'])
+      .toEqual(['发布类型非标件BOM+图纸·正式发布', '整包紧急程度普通优先紧急', '整包需求日期'])
+    expect(wrapper.get<HTMLInputElement>('[aria-label="本次发布套数"]').element.value).toBe('1')
     expect(wrapper.get('.release-workspace__actions .pdm-release-draft-actions button').attributes('form')).toBe(wrapper.get('form').attributes('id'))
     wrapper.unmount()
   })
@@ -1448,7 +1449,7 @@ describe('ReleaseCenter', () => {
     })
 
     expect(wrapper.text()).toContain('正式发布 · 已选 2 / 2 项')
-    expect(wrapper.get('output[aria-label="发布采用的BOM整套倍率"]').text()).toBe('×1')
+    expect(wrapper.get<HTMLInputElement>('input[aria-label="本次发布套数"]').element.value).toBe('1')
     const rows = wrapper.findAll('.release-detail-picker tbody tr')
     expect(rows).toHaveLength(2)
     expect(rows.at(0)!.findAll('td').map(cell => cell.text())).toEqual(['', '1', 'STD-001', '提前采购件个', 'M12', 'SMC', '4', '3', '—', '已发布 1/4', '普通优先紧急', ''])
@@ -1509,7 +1510,7 @@ describe('ReleaseCenter', () => {
     })
   })
 
-  it('uses the BOM multiplier without offering a second release multiplier or changing source quantities', async () => {
+  it('defaults to the BOM demand and recomputes the release when fewer sets are selected', async () => {
     const wrapper = mount(ReleaseCenter, {
       props: {
         releasePackage: null, allowedScopes: ['StandardFormal'], preferredScope: 'StandardFormal',
@@ -1519,15 +1520,18 @@ describe('ReleaseCenter', () => {
     })
 
     await wrapper.setProps({ bomMultiplier: 3 })
-    expect(wrapper.find('input[aria-label="整套倍率"]').exists()).toBe(false)
-    expect(wrapper.get('output[aria-label="发布采用的BOM整套倍率"]').text()).toBe('×3')
-    expect(wrapper.get('.pdm-release-detail-title').text()).not.toContain('整套倍率')
+    const count = wrapper.get<HTMLInputElement>('[aria-label="本次发布套数"]')
+    expect(count.element.value).toBe('3')
+    expect(wrapper.get('.release-set-counts').text()).toContain('需求 3 套')
+    await count.setValue(4)
+    expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes('disabled')).toBeDefined()
+    await count.setValue(2)
     const totalQuantityCell = wrapper.findAll('.release-detail-picker tbody td').at(7)!
-    expect(totalQuantityCell.text()).toBe('6')
+    expect(totalQuantityCell.text()).toBe('4')
     expect(totalQuantityCell.classes()).toContain('is-release-multiplied')
     await wrapper.get('.pdm-release-draft-actions .pdm-primary-action').trigger('submit')
 
-    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ wholeSetMultiplier: 3 })
+    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ wholeSetMultiplier: 2, releaseSets: 2, expectedPublishedSets: 0 })
     expect((wrapper.props('standardItems') ?? [])[0]?.quantity).toBe(2)
   })
 
@@ -1638,9 +1642,11 @@ describe('ReleaseCenter', () => {
   it('changing the BOM multiplier lists all affected quantities and prevents deferring any of them', async () => {
     const items = [{ ...frozenItem('mult-a'), quantity: 1 }, { ...frozenItem('mult-b'), quantity: 2 }]
     const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null,
-      allowedScopes: ['StandardSupplement'], preferredScope: 'StandardSupplement', bomMultiplier: 2, previousVersionMultiplier: 1,
+      allowedScopes: ['StandardSupplement'], preferredScope: 'StandardSupplement', bomMultiplier: 5, previousVersionMultiplier: 1, previousPublishedSets: 1,
       releasePackages: [publishedFormal('StandardFormal')], releaseItems: items, previousVersionItems: items } })
     expect(wrapper.findAll('.release-detail-picker tbody tr')).toHaveLength(2)
+    await wrapper.get('[aria-label="本次发布套数"]').setValue(1)
+    expect(wrapper.get('.release-set-counts').text()).toContain('已发布 1 套')
     expect(wrapper.text()).toContain('数量：1 → 2')
     expect(wrapper.text()).toContain('数量：2 → 4')
     await wrapper.get('input[aria-label="变更原因 设计问题 / 设计变更"]').setValue(true)
@@ -1650,7 +1656,7 @@ describe('ReleaseCenter', () => {
     await box.setValue(true)
     expect(wrapper.get('.pdm-release-draft-actions .pdm-primary-action').attributes('disabled')).toBeUndefined()
     await wrapper.get('form').trigger('submit')
-    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({selectedBomItemIds:['mult-a','mult-b'],wholeSetMultiplier:2})
+    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({selectedBomItemIds:['mult-a','mult-b'],wholeSetMultiplier:2,releaseSets:1,expectedPublishedSets:1})
     wrapper.unmount()
   })
 

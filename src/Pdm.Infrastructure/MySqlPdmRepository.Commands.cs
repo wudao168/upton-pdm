@@ -339,7 +339,7 @@ public sealed partial class MySqlPdmRepository
             INSERT INTO release_package(
                 id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json,
                 selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier,
-                electrical_drawing_files_json, reference_snapshot_id, mechanical_bom_revision,
+                electrical_drawing_files_json, release_set_selection_json, reference_snapshot_id, mechanical_bom_revision,
                 electrical_bom_revision, mechanical_bom_snapshot_json, electrical_bom_snapshot_json,
                 standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id,
                 standard_bom_revision, non_standard_bom_revision, standard_bom_snapshot_json, non_standard_bom_snapshot_json,
@@ -350,7 +350,7 @@ public sealed partial class MySqlPdmRepository
             VALUES (
                 @Id, @ProjectId, @PackageNumber, @State, @Scope, @WorkflowCode, @WorkflowVersion, @EmergencyRolesJson,
                 @SelectedBomItemIds, @ConfirmedRemovedBomItemIds, @RelatedOplIssueIds, @DrawingDocumentCount, @VersionBindings, @CreatesManufacturingBaseline, @LocksDocuments, @WholeSetMultiplier,
-                @ElectricalDrawingFiles, @ReferenceSnapshotId, @MechanicalBomRevision,
+                @ElectricalDrawingFiles, @ReleaseSetSelection, @ReferenceSnapshotId, @MechanicalBomRevision,
                 @ElectricalBomRevision, @MechanicalBomSnapshot, @ElectricalBomSnapshot,
                 @StandardBomVersionId, @NonStandardBomVersionId, @ElectricalBomVersionId,
                 @StandardBomRevision, @NonStandardBomRevision, @StandardBomSnapshot, @NonStandardBomSnapshot,
@@ -378,6 +378,7 @@ public sealed partial class MySqlPdmRepository
                 package.CreatesManufacturingBaseline,
                 package.LocksDocuments,
                 package.WholeSetMultiplier,
+                ReleaseSetSelection = package.SetSelection is null ? null : JsonSerializer.Serialize(package.SetSelection, jsonOptions),
                 package.ReferenceSnapshotId,
                 package.MechanicalBomRevision,
                 package.ElectricalBomRevision,
@@ -462,8 +463,10 @@ public sealed partial class MySqlPdmRepository
                 drawing_delivery_overrides_json=@DrawingDeliveryOverrides,
                 bom_item_delivery_overrides_json=@BomItemDeliveryOverrides,
                 whole_set_multiplier=@WholeSetMultiplier,
+                release_set_selection_json=@ReleaseSetSelection,
                 row_version=row_version+1
-            WHERE id=@Id AND state='Draft' AND (release_scope<>'PlannedOutsidePurchase' OR row_version=@RowVersion)
+            WHERE id=@Id AND state='Draft'
+                AND ((release_scope<>'PlannedOutsidePurchase' AND @ReleaseSetSelection IS NULL) OR row_version=@RowVersion)
             """,
             new
             {
@@ -492,7 +495,8 @@ public sealed partial class MySqlPdmRepository
                 DrawingRequiredOn = package.DrawingRequiredOn?.ToString("yyyy-MM-dd"),
                 DrawingDeliveryOverrides = JsonSerializer.Serialize(package.DrawingDeliveryOverrides, jsonOptions),
                 BomItemDeliveryOverrides = JsonSerializer.Serialize(package.BomItemDeliveryOverrides, jsonOptions),
-                package.WholeSetMultiplier
+                package.WholeSetMultiplier,
+                ReleaseSetSelection = package.SetSelection is null ? null : JsonSerializer.Serialize(package.SetSelection, jsonOptions)
             },
             cancellationToken: cancellationToken));
         if (affected != 1) throw new PdmConflictException("只有草稿发布包可以编辑，请刷新后重试。");

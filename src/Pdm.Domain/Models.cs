@@ -994,6 +994,11 @@ public static class ReleasePreviewState
     public const string Failed = "Failed";
 }
 
+public sealed record ReleaseSetSelection(int DemandSets, int PublishedSets, int ReleaseSets, Guid? BaselineReleaseId)
+{
+    public int TargetSets => PublishedSets + ReleaseSets;
+}
+
 public sealed record ReleasePackage(
     Guid Id,
     Guid ProjectId,
@@ -1077,6 +1082,7 @@ public sealed record ReleasePackage(
     public IReadOnlyList<Guid> ConfirmedRemovedBomItemIds { get; init; } = [];
 
     public IReadOnlyList<Guid> RelatedOplIssueIds { get; init; } = [];
+    public ReleaseSetSelection? SetSelection { get; init; }
     public int DrawingDocumentCount { get; init; }
 
     /// <summary>本次发布固定使用的源版本；引用文件仅用于恢复打开，只有Publish项转正式版。</summary>

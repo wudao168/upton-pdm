@@ -23,8 +23,8 @@ function description(item: HistoryItem) {
     </header>
     <button v-for="item in records" :key="item.id" class="release-record" type="button" :disabled="busy"
       :aria-current="item.id === selected" :class="{ 'is-active': item.id === selected }" @click="$emit('select',item.id)">
-      <strong>{{ item.number }}</strong>
-      <small>{{ description(item) }}</small>
+      <strong :title="item.number">{{ item.number }}</strong>
+      <small :title="description(item)">{{ description(item) }}</small>
       <span :class="{ 'is-success': item.state==='已发布', 'is-danger-state':['已退回','发布失败'].includes(item.state) }">{{ item.state }}</span>
     </button>
     <p v-if="!records.length" class="pdm-muted">暂无记录</p>
@@ -33,8 +33,15 @@ function description(item: HistoryItem) {
 
 <style scoped>
 .release-records header { position:sticky;top:-12px;background:var(--pdm-surface);padding-block:6px;z-index:1; }
-.release-records .release-record {border:none;background:transparent;color:var(--pdm-text);display:grid;grid-template-columns:1fr auto;width:100%;align-items:center;gap:5px;text-align:left;padding:8px 10px;border-radius:8px;font-size:var(--pdm-font-size-body);cursor:pointer}
-.release-record strong {grid-column:1/-1;overflow-wrap:anywhere;font-weight:550}
+.release-records .release-record {
+  box-sizing: border-box; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content) auto;
+  width: 100%; height: 40px; align-items: center; gap: 6px; padding: 0 8px;
+  border: none; border-radius: 8px; background: transparent; color: var(--pdm-text);
+  font-size: var(--pdm-font-size-body); text-align: left; cursor: pointer; white-space: nowrap;
+}
+.release-record :is(strong, small) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.release-record strong { font-weight: 550; }
+.release-record small { max-width: 7em; }
 .release-record small,.release-record span {font-size:var(--pdm-font-size-caption);color:var(--pdm-muted)}
 .release-record span {color:var(--pdm-blue);border-radius:6px;padding:2px 6px;background:var(--pdm-blue-soft)}
 .release-record span.is-success {color:var(--pdm-green);background:var(--pdm-green-soft)}

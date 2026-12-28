@@ -363,7 +363,9 @@ public sealed record CreateReleasePackageRequest(
     IReadOnlyDictionary<Guid, DrawingDeliveryOverride>? BomItemDeliveryOverrides = null,
     Guid? RootDocumentId = null,
     IReadOnlyList<Guid>? ConfirmedRemovedBomItemIds = null,
-    IReadOnlyList<Guid>? RelatedOplIssueIds = null);
+    IReadOnlyList<Guid>? RelatedOplIssueIds = null,
+    int? ReleaseSets = null,
+    int? ExpectedPublishedSets = null);
 
 public sealed record UpdateReleasePackageDraftRequest(
     string? ChangeReason = null,
@@ -375,7 +377,9 @@ public sealed record UpdateReleasePackageDraftRequest(
     IReadOnlyDictionary<Guid, DrawingDeliveryOverride>? DrawingDeliveryOverrides = null,
     IReadOnlyDictionary<Guid, DrawingDeliveryOverride>? BomItemDeliveryOverrides = null,
     IReadOnlyList<Guid>? ConfirmedRemovedBomItemIds = null,
-    IReadOnlyList<Guid>? RelatedOplIssueIds = null);
+    IReadOnlyList<Guid>? RelatedOplIssueIds = null,
+    int? ReleaseSets = null,
+    int? ExpectedPublishedSets = null);
 
 public sealed record UpdateDrawingDeliveryRequest(string Priority, DateOnly RequiredOn);
 

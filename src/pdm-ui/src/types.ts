@@ -1312,6 +1312,8 @@ export interface ProductionDrawingItem {
 }
 
 export interface CreateReleasePackageInput {
+  releaseSets?: number
+  expectedPublishedSets?: number
   relatedOplIssueIds?: string[]
   confirmedRemovedBomItemIds?: string[]
   rootDocumentId?: string
@@ -1327,6 +1329,8 @@ export interface CreateReleasePackageInput {
 }
 
 export interface UpdateReleasePackageDraftInput {
+  releaseSets?: number
+  expectedPublishedSets?: number
   relatedOplIssueIds?: string[]
   confirmedRemovedBomItemIds?: string[]
   changeReason: string
@@ -1363,7 +1367,14 @@ export interface OutsidePurchase extends OutsidePurchaseInput {
   items: OutsidePurchaseItem[]
 }
 
+export interface ReleaseSetSelection {
+  demandSets: number
+  publishedSets: number
+  releaseSets: number
+}
+
 export interface ReleasePackageSummary {
+  setSelection?: ReleaseSetSelection | null
   plannedOutsidePurchase?: OutsidePurchase | null
   drawingReview?: ReleaseDrawingReview | null
   relatedOplIssueIds?: string[]

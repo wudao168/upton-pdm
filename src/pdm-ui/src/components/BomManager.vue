@@ -828,18 +828,16 @@ const multiplierEditEnabled = ref(false), multiplierConfirmationPending = ref(fa
 const multiplierInput = ref<HTMLInputElement>()
 const multiplierContext = () => JSON.stringify([props.projectId, kind.value, selectedVersionId.value, categoryVersions.value[0]?.id, currentBomMultiplier.value])
 async function requestMultiplierEdit() {
-  if (multiplierLocked.value || multiplierEditEnabled.value || multiplierConfirmationPending.value || props.pending || !canOperateCurrentView.value || hasStagedEdits.value) return
+  if (multiplierLocked.value || multiplierEditEnabled.value || multiplierConfirmationPending.value || props.pending || !canEditCurrentView.value || hasStagedEdits.value) return
   const context = multiplierContext()
   multiplierConfirmationPending.value = true
   try {
-    await ElMessageBox.confirm('修改整套倍率会影响后续发布总数量（单套数量×倍率），历史发布快照不变。请核对项目套数，确认后才能修改；离开输入框时保存。', '修改整套倍率确认', {
+    await ElMessageBox.confirm('修改需求数量会影响后续发布总数量。请核对需求套数，确认后修改，离开输入框时保存。', '修改需求数量确认', {
       type: 'warning', confirmButtonText: '确认修改', cancelButtonText: '取消', closeOnClickModal: false,
     })
-    if (!multiplierLocked.value && context === multiplierContext() && !props.pending && canOperateCurrentView.value && !hasStagedEdits.value) {
+    if (!multiplierLocked.value && context === multiplierContext() && !props.pending && canEditCurrentView.value && !hasStagedEdits.value) {
       const input = multiplierInput.value
       if (!input) return
-      const menu = input.closest('details')
-      if (menu) menu.open = true
       input.setCustomValidity('')
       multiplierEditEnabled.value = true
       await nextTick()
@@ -854,11 +852,11 @@ function lockMultiplierEdit() {
 }
 function saveMultiplier(event: Event) {
   const input = event.target as HTMLInputElement
-  if (multiplierLocked.value || !multiplierEditEnabled.value || props.pending || !canOperateCurrentView.value || hasStagedEdits.value) { lockMultiplierEdit(); return }
+  if (multiplierLocked.value || !multiplierEditEnabled.value || props.pending || !canEditCurrentView.value || hasStagedEdits.value) { lockMultiplierEdit(); return }
   multiplierEditEnabled.value = false
   const multiplier = Number(input.value)
   if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 1000) {
-    input.setCustomValidity('整套倍率必须是1到1000之间的整数。')
+    input.setCustomValidity('需求数量须为 1 至 1000 的整数。')
     input.reportValidity()
   } else {
     input.setCustomValidity('')
@@ -1835,7 +1833,7 @@ const previousReleaseVersion = computed(() => {
   if (!selected) return releaseVersions.value.find(version => version.state === 'Released')
   return releaseVersions.value.find(version => version.state === 'Released' && version.versionNumber < selected.versionNumber)
 })
-const previousReleaseBaselinePackage = computed(() => previousReleaseBaseline(releaseKind.value, selectedReleasePackage.value, props.releasePackages))
+const previousReleaseBaselinePackage = computed(() => previousReleaseBaseline(releaseKind.value, selectedReleasePackage.value, props.releasePackages, true))
 const previousReleaseVersionItems = computed(() => {
   const release = previousReleaseBaselinePackage.value
   return release ? releaseKind.value === 'Standard' ? release.standardBomSnapshot : releaseKind.value === 'NonStandard'
@@ -6705,9 +6703,7 @@ async function submitBatchUpdate() {
         </template>
         <template v-if="isSourceView"><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" title="已保存的零件无需发布即可加入备件" @click="addSelectedSpareParts">加入备件</button></template>
         <span v-if="canSelectSpareParts && sparePartMessage" role="status">{{ sparePartMessage }}</span>
-        <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="withUnlockedSelection(() => deleteItems(selectedPersistedIds))">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template><div class="pdm-bom-operation-menu"><MoreActions><label v-if="kind === 'Standard' || kind === 'NonStandard' || kind === 'Electrical'" class="pdm-bom-multiplier-control" :title="'整套倍率：单套数量乘以此倍率得到发布总量，历史版本保留冻结值。' + (selectedVersion ? '版本冻结' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认')">
-        <span>倍率</span><input ref="multiplierInput" class="pdm-bom-multiplier" type="number" min="1" max="1000" step="1" aria-label="BOM整套倍率" :value="selectedVersion?.wholeSetMultiplier ?? currentBomMultiplier" :readonly="!multiplierEditEnabled" :disabled="multiplierLocked || pending || !canOperateCurrentView || hasStagedEdits" :title="multiplierLocked ? '此类BOM含审批或发布中的物料，暂不可修改整套倍率。' : canOperateCurrentView ? multiplierEditEnabled ? '修改后离开输入框保存；按Esc取消' : '点击确认后修改整套倍率' : undefined" @click="requestMultiplierEdit" @keydown.enter.prevent="multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit()" @keydown.esc.stop.prevent="lockMultiplierEdit" @blur="lockMultiplierEdit" @change="saveMultiplier">
-      </label><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))]))">申请料号</button>
+        <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="withUnlockedSelection(() => deleteItems(selectedPersistedIds))">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template><div class="pdm-bom-operation-menu"><MoreActions><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))]))">申请料号</button>
           <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="withUnlockedSelection(retainSelected)">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>
           <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="withUnlockedSelection(() => setSelectedReleaseExclusion(!selectedPublishConfirmed))">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="withUnlockedSelection(restoreLegacyExclusion)">恢复旧的不发布设置</button>
@@ -6731,7 +6727,19 @@ async function submitBatchUpdate() {
           :disabled="pending || materialCodeResolving || !selectedRows.length || masterFillBusy"
           title="查看勾选物料的型号、品牌差异，确认后按料品主档填入" @click="withUnlockedSelection(openMasterFill)">按主档填入</button>
         <span v-if="selectedIds.length" class="pdm-bom-selection-summary" role="status" aria-live="polite">已选择 {{ selectedIds.length }} 项</span>
-        <div v-if="!isSourceView && (canEditCurrentView || canManageReleaseAction('create'))" class="pdm-bom-publish-actions">
+        <div v-if="!isSourceView && (usesMergedBomStatus() || canEditCurrentView || canManageReleaseAction('create'))" class="pdm-bom-publish-actions">
+          <label v-if="usesMergedBomStatus()" class="pdm-bom-multiplier-control"
+            :title="selectedVersion ? '历史版本的冻结需求数量' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认'">
+            <span>需求数量</span>
+            <input ref="multiplierInput" class="pdm-bom-multiplier" type="number" min="1" max="1000" step="1"
+              aria-label="BOM需求数量" :value="selectedVersion?.wholeSetMultiplier ?? currentBomMultiplier" :readonly="!multiplierEditEnabled"
+              :disabled="multiplierLocked || pending || !canEditCurrentView || hasStagedEdits"
+              :title="multiplierLocked ? '此类BOM含审批或发布中的物料，暂不可修改需求数量。' : canEditCurrentView ? multiplierEditEnabled ? '修改后离开输入框保存；按Esc取消' : '点击确认后修改需求数量' : undefined"
+              @click="requestMultiplierEdit"
+              @keydown.enter.prevent="multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit()"
+              @keydown.esc.stop.prevent="lockMultiplierEdit" @blur="lockMultiplierEdit" @change="saveMultiplier">
+            <span>套</span>
+          </label>
           <select v-if="canEditCurrentView" :value="autoSaveMinutes" aria-label="BOM 自动保存间隔" :disabled="pending"
             @change="changeAutoSaveMinutes">
             <option v-for="minutes in autoSaveIntervals" :key="minutes" :value="minutes">{{ minutes ? `自动保存 ${minutes} 分钟` : '关闭自动保存' }}</option>
@@ -7577,6 +7585,7 @@ async function submitBatchUpdate() {
           :long-lead-published-items="publishedLongLeadItems"
           :previous-version-items="previousReleaseVersionItems"
           :previous-version-multiplier="previousReleaseVersionMultiplier"
+          :previous-published-sets="previousReleaseBaselinePackage ? Math.max(1, previousReleaseBaselinePackage.wholeSetMultiplier ?? 1) : 0"
           :previous-summary-items="previousReleaseSummaryItems"
           :drawing-review-candidates="currentDrawingReviewCandidates"
           :drawing-reviews="drawingReviews"
@@ -7618,7 +7627,7 @@ async function submitBatchUpdate() {
 .pdm-bom-removal-scopes{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;color:var(--pdm-muted);font-size:12px}.pdm-bom-removal-scopes button[aria-pressed=true]{background:var(--pdm-theme-accent-soft); color:var(--pdm-text);border-color:var(--pdm-theme-accent)}.pdm-bom-removed-table{min-width:1000px!important}.pdm-bom-removed-table td{overflow-wrap:anywhere}.pdm-bom-comparison-summary .is-history-removed{color:var(--pdm-danger)}
 .pdm-bom-manager-panel .pdm-bom-comparison-filters>button{flex:0 0 auto!important;width:auto!important;min-width:max-content!important;white-space:nowrap}
 .pdm-bom-manager-panel .pdm-bom-summary-actions .pdm-bom-comparison-filters{flex-wrap:wrap!important;overflow:visible!important;height:auto!important}
-.pdm-bom-multiplier-control{box-sizing:border-box;display:inline-flex;flex:0 0 auto;align-items:center;justify-content:flex-start;gap:2px;width:max-content;min-width:max-content;height:28px;padding:0 4px;border:1px solid var(--pdm-theme-accent-border);border-radius:999px;background:var(--pdm-surface); color:var(--pdm-text);white-space:nowrap}
+.pdm-bom-multiplier-control{box-sizing:border-box;display:inline-flex;flex:0 0 auto;align-items:center;justify-content:flex-start;gap:2px;width:max-content;min-width:max-content;height:28px;padding:0 8px;border:1px solid var(--pdm-theme-accent-border);border-radius:999px;background:var(--pdm-surface); color:var(--pdm-text);white-space:nowrap}
 .pdm-bom-multiplier-control>span{flex:none;font-size:11px}
 .pdm-bom-multiplier-control>.pdm-bom-multiplier{box-sizing:border-box;width:26px;min-width:0;max-width:26px;padding:0;border:0;background:transparent;box-shadow:none;font-size:11px!important;font-weight:600!important;text-align:center;color:inherit;appearance:textfield}
 .pdm-bom-multiplier::-webkit-inner-spin-button,.pdm-bom-multiplier::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
@@ -8079,6 +8088,7 @@ async function submitBatchUpdate() {
   max-width: 100%;
   justify-content: flex-end;
 }
+:root body .pdm-bom-publish-actions .pdm-bom-multiplier-control { padding-inline: 8px; gap: 4px; }
 .pdm-bom-publish-actions > select {
   min-width: 132px;
   text-align: center;

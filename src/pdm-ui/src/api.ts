@@ -637,6 +637,8 @@ interface ApiApprovalTask {
 }
 
 interface ApiReleasePackage {
+  setSelection?: ReleasePackageSummary['setSelection']
+  mechanicalBomSnapshot?: ApiBomItem[]
   plannedOutsidePurchase?: ReleasePackageSummary['plannedOutsidePurchase']
   drawingReview?: ReleasePackageSummary['drawingReview']
   versionBindings?: ReleasePackageSummary['versionBindings']
@@ -3998,6 +4000,7 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
     drawingDocumentCount: releasePackage.drawingDocumentCount,
     confirmedRemovedBomItemIds: releasePackage.confirmedRemovedBomItemIds ?? [],
     relatedOplIssueIds: releasePackage.relatedOplIssueIds ?? [],
+    setSelection: releasePackage.setSelection,
     createsManufacturingBaseline: releasePackage.createsManufacturingBaseline ?? true,
     locksDocuments: releasePackage.locksDocuments ?? true,
     wholeSetMultiplier: releasePackage.wholeSetMultiplier ?? 1,
@@ -4012,8 +4015,8 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
     standardBomVersionId: releasePackage.standardBomVersionId ?? undefined,
     nonStandardBomVersionId: releasePackage.nonStandardBomVersionId ?? undefined,
     electricalBomVersionId: releasePackage.electricalBomVersionId ?? undefined,
-    standardBomSnapshot: (releasePackage.standardBomSnapshot ?? []).map(mapBomItem),
-    nonStandardBomSnapshot: (releasePackage.nonStandardBomSnapshot ?? []).map(mapBomItem),
+    standardBomSnapshot: mapReleaseMechanicalSnapshot(releasePackage, 'Standard'),
+    nonStandardBomSnapshot: mapReleaseMechanicalSnapshot(releasePackage, 'NonStandard'),
     electricalBomSnapshot: (releasePackage.electricalBomSnapshot ?? []).map(mapBomItem),
     createdAt: releasePackage.createdAt ?? undefined,
     publishedAt: releasePackage.publishedAt ?? undefined,
@@ -4024,6 +4027,16 @@ function mapReleaseScope(value?: string | number): ReleaseScope {
   if (value === 12) return 'PlannedOutsidePurchase'
   if (typeof value === 'string') return value as ReleaseScope
   return ['LegacyCombined', 'StandardLongLead', 'StandardFormal', 'StandardSupplement', 'ElectricalFormal', 'ElectricalSupplement', 'NonStandardWithDrawing', 'NonStandardLongLead', 'NonStandardSupplement', 'ElectricalLongLead', 'Nameplate'][value ?? 0] as ReleaseScope
+}
+
+function mapReleaseMechanicalSnapshot(packageData: ApiReleasePackage, kind: 'Standard' | 'NonStandard') {
+  const snapshot = kind === 'Standard' ? packageData.standardBomSnapshot : packageData.nonStandardBomSnapshot
+  if (snapshot?.length || mapReleaseScope(packageData.scope) !== 'LegacyCombined') return (snapshot ?? []).map(mapBomItem)
+  return (packageData.mechanicalBomSnapshot ?? []).flatMap(item => {
+    const mapped = mapBomItem(item)
+    const historicalKind = item.kind === 0 || item.kind === 'Mechanical' ? 'NonStandard' : mapped.kind
+    return historicalKind === kind ? [{ ...mapped, kind }] : []
+  })
 }
 
 function mapBomVersionState(value: string | number): BomVersionState {

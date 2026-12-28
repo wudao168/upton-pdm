@@ -62,7 +62,6 @@ function toggle(id: string, checked: boolean) {
 <template>
   <details class="release-opl-picker" aria-label="关联OPL问题">
     <summary>关联 OPL 问题<span>已选 {{ modelValue.length }} 项{{ readonly ? '' : ' · 选填，可多选' }}</span></summary>
-    <p class="release-opl-note">每条关联问题均记录本发布包的图纸总数；发布成功后保留历史，问题仍需人工确认完成。</p>
     <div v-if="!readonly" class="release-opl-filters">
       <SearchField><input v-model="query" aria-label="搜索关联OPL问题" placeholder="编号、问题、项目号或责任人"></SearchField>
       <select v-model="state" aria-label="关联OPL问题状态"><option value="未完成">未完成</option><option value="">全部有效状态</option><option value="已完成">已完成</option></select>
@@ -89,7 +88,7 @@ function toggle(id: string, checked: boolean) {
 <style scoped>
 .release-opl-picker{min-width:0;border:1px solid var(--pdm-border);border-radius:6px;padding:8px;background:var(--pdm-surface)}
 summary{cursor:pointer;font-weight:600}summary span{margin-left:12px;font-weight:400;color:var(--pdm-muted)}
-.release-opl-note { margin: 8px 0; color: var(--pdm-muted); }
+.release-opl-picker[open] > summary { margin-bottom: 8px; }
 .release-opl-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
 .release-opl-filters > .pdm-search-field { grid-column: 1 / -1; min-width: 0; }
 .release-opl-filters select {

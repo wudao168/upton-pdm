@@ -2624,9 +2624,9 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         {
             if (!packages.TryGetValue(package.Id, out var current)) throw new PdmNotFoundException("发布包不存在。");
             if (current.State != ReleasePackageState.Draft) throw new PdmConflictException("只有草稿发布包可以编辑，请刷新后重试。");
-            if (current.Scope == ReleaseScope.PlannedOutsidePurchase)
+            if (current.Scope == ReleaseScope.PlannedOutsidePurchase || package.SetSelection is not null)
             {
-                if (current.RowVersion != package.RowVersion) throw new PdmConflictException("申请已变化，请刷新后重试。");
+                if (current.RowVersion != package.RowVersion) throw new PdmConflictException("草稿已变化，请刷新后重试。");
                 package = package with { RowVersion = current.RowVersion + 1 };
             }
             packages[package.Id] = package;

@@ -1583,7 +1583,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                    standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id, standard_bom_revision, non_standard_bom_revision,
                    standard_bom_snapshot_json, non_standard_bom_snapshot_json, change_number, change_reason, change_reason_selections_json,
                    formal_supplement_policy_snapshotted, formal_supplement_maximum_count, formal_supplement_valid_days, effective_serial_from, effective_serial_to,
-                   drawing_priority, drawing_required_on, drawing_delivery_overrides_json, bom_item_delivery_overrides_json,
+                   drawing_priority, drawing_required_on, drawing_delivery_overrides_json, bom_item_delivery_overrides_json, release_set_selection_json,
                    published_at, published_path, publish_error, preview_state, preview_error, preview_attempts, preview_updated_at, created_at, row_version
             FROM release_package
             WHERE project_id = @ProjectId
@@ -2604,7 +2604,8 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             PdfTitleBlockSnapshot = row.PdfTitleBlockSnapshotJson is null ? null : JsonSerializer.Deserialize<PdfTitleBlockSnapshot>(row.PdfTitleBlockSnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
             PdfDeliveryArtifacts = row.PdfDeliveryArtifactsJson is null ? new Dictionary<Guid, DocumentPreviewArtifact>() : JsonSerializer.Deserialize<Dictionary<Guid, DocumentPreviewArtifact>>(row.PdfDeliveryArtifactsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new(),
             ModelDeliveryArtifacts = row.ModelDeliveryArtifactsJson is null ? new Dictionary<Guid, DocumentPreviewArtifact>() : JsonSerializer.Deserialize<Dictionary<Guid, DocumentPreviewArtifact>>(row.ModelDeliveryArtifactsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new(),
-            WholeSetMultiplier = row.WholeSetMultiplier
+            WholeSetMultiplier = row.WholeSetMultiplier,
+            SetSelection = row.ReleaseSetSelectionJson is null ? null : JsonSerializer.Deserialize<ReleaseSetSelection>(row.ReleaseSetSelectionJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))
         };
     }
 
@@ -2882,6 +2883,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         public bool CreatesManufacturingBaseline { get; init; }
         public bool LocksDocuments { get; init; }
         public int WholeSetMultiplier { get; init; } = 1;
+        public string? ReleaseSetSelectionJson { get; init; }
         public Guid? ReferenceSnapshotId { get; init; }
         public Guid? ScopeRootDocumentId { get; init; }
         public string MechanicalBomRevision { get; init; } = string.Empty;
