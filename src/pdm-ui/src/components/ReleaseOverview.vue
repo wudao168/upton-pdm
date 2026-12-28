@@ -24,9 +24,11 @@ const props = defineProps<{
   token?: string
   canManageRelease?: boolean
   alignDetailHeading?: boolean
+  drawingRevision?: number
 }>()
 const emit = defineEmits<{
-  open: [releasePackageId: string]
+  open: [releasePackageId: string, origin?: ReleaseBomKind]
+  openCategory: [kind: ReleaseBomKind]
   openElectrical: [releaseId: string]
   retryPreview: [releasePackageId: string]
   previewAttention: [projectId: string, hasIssue: boolean]
@@ -42,6 +44,11 @@ watch(() => props.projectId, () => { expandedHistory.value = {} })
 const retryRequestedId = ref('')
 let previewRequestId = 0
 onBeforeUnmount(() => { previewRequestId++ })
+
+function openRecord(release: ReleasePackageSummary, kind: ReleaseBomKind) {
+  if (release.scope === 'LegacyCombined') emit('open', release.id, kind)
+  else emit('open', release.id)
+}
 
 function requestConversionRetry(releasePackageId: string) {
   retryRequestedId.value = releasePackageId
@@ -239,7 +246,13 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
     <div ref="overviewGrid" class="pdm-release-overview-grid">
       <article v-for="streamRef in streams" :key="streamRef.value.kind" class="pdm-panel pdm-release-stream-card">
         <header class="pdm-release-overview-heading pdm-release-stream-heading">
-          <div class="pdm-release-heading-text"><h3>{{ streamRef.value.label }}</h3><small>当前正式版 {{ streamRef.value.version?.label || '—' }}</small></div>
+          <div class="pdm-release-heading-text">
+            <h3>
+              <button type="button" class="pdm-link-button release-stream-link" :title="'打开' + streamRef.value.label + '发布记录'"
+                @click="emit('openCategory', streamRef.value.kind)">{{ streamRef.value.label }}</button>
+            </h3>
+            <small>当前正式版 {{ streamRef.value.version?.label || '—' }}</small>
+          </div>
           <dl class="pdm-release-stream-metrics" aria-label="发布统计">
             <div><dt>发布次数</dt><dd>{{ streamRef.value.metrics.published }} 次</dd></div>
             <div><dt>增补次数</dt><dd>{{ streamRef.value.metrics.supplements }} 次</dd></div>
@@ -254,7 +267,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
             <strong v-if="index === 0">待处理</strong>
             <ReleaseApprovalProgress :steps="release.steps" :state="release.state" :username="username" compact="inline" />
           </div>
-          <button type="button" class="pdm-release-package-row" @click="emit('open', release.id)">
+          <button type="button" class="pdm-release-package-row" @click="openRecord(release, streamRef.value.kind)">
             <span class="pdm-release-package-description"><span :title="release.number">{{ release.number }}</span><small :title="visibleChangeNumber(release)">{{ scopeLabel(release.scope) }}<template v-if="visibleChangeNumber(release)"> · {{ visibleChangeNumber(release) }}</template></small></span>
             <em class="pdm-release-package-status" :class="{ 'is-error': release.state === '发布失败' || release.previewState === 'Failed' }">{{ release.state === '发布中' && release.previewState === 'Failed' ? '转图失败' : release.state }}</em>
           </button>
@@ -274,7 +287,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
           </div>
           <div v-for="release in streamRef.value.published" :key="release.id" class="pdm-release-published-package" :data-release-package-id="release.id">
             <div class="pdm-final-release-row">
-            <button type="button" class="pdm-release-package-row" @click="emit('open', release.id)"><span class="pdm-release-package-description"><span :title="release.number">{{ release.number }}</span><small :title="visibleChangeNumber(release)">{{ scopeLabel(release.scope) }}<template v-if="visibleChangeNumber(release)"> · {{ visibleChangeNumber(release) }}</template></small></span><span class="pdm-release-row-tail pdm-release-package-status"><span class="pdm-release-published-state">已发布</span><em v-if="releasePreviewStateTag(release)" :class="{ 'is-error': releasePreviewNeedsAttention(release) }" :title="releasePreviewStateTag(release)">{{ releasePreviewStateTag(release) }}</em></span></button>
+            <button type="button" class="pdm-release-package-row" @click="openRecord(release, streamRef.value.kind)"><span class="pdm-release-package-description"><span :title="release.number">{{ release.number }}</span><small :title="visibleChangeNumber(release)">{{ scopeLabel(release.scope) }}<template v-if="visibleChangeNumber(release)"> · {{ visibleChangeNumber(release) }}</template></small></span><span class="pdm-release-row-tail pdm-release-package-status"><span class="pdm-release-published-state">已发布</span><em v-if="releasePreviewStateTag(release)" :class="{ 'is-error': releasePreviewNeedsAttention(release) }" :title="releasePreviewStateTag(release)">{{ releasePreviewStateTag(release) }}</em></span></button>
               <strong v-if="isFinalized(release, streamRef.value.kind)" class="pdm-final-badge" title="项目复制采用此版本">已定版</strong>
               <button v-else-if="canFinalize(streamRef.value.kind) && finalizationReady && canFinalizePackage(release, streamRef.value.kind)"
                 type="button" class="pdm-primary-action" :disabled="pending || finalizing"
@@ -290,7 +303,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
           <p v-if="!streamRef.value.latest">尚无已发布记录。</p>
         </div>
       </article>
-      <ElectricalDrawingReleasePanel v-if="electricalDrawingReleases && projectId && token" :project-id="projectId" :token="token"
+      <ElectricalDrawingReleasePanel v-if="electricalDrawingReleases && projectId && token" :key="drawingRevision" :project-id="projectId" :token="token"
         @open="emit('openElectrical', $event)" @view-published-drawings="emit('viewPublishedDrawings', $event)" />
     </div>
   </section>
@@ -338,6 +351,8 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 }
 .pdm-release-overview-grid :deep(.pdm-release-heading-text) { min-width: 0; }
 .pdm-release-overview-grid :deep(.pdm-release-heading-text h3) { margin: 0; }
+.release-stream-link { max-width: 100%; display: block; padding: 0; color: inherit; font: inherit; overflow: hidden; text-overflow: ellipsis; }
+.release-stream-link:is(:hover, :focus-visible) { color: var(--pdm-theme-accent); text-decoration: underline; }
 .pdm-release-heading-text small { display: block; color: var(--pdm-muted); }
 .pdm-release-overview-grid :deep(.pdm-release-heading-text :is(h3, small)) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pdm-release-stream-card { container: release-stream / inline-size; }
@@ -350,7 +365,7 @@ function visibleChangeNumber(release: ReleasePackageSummary) {
 }
 .pdm-release-pending-heading:empty { display: none; }
 .pdm-release-overview-heading.pdm-release-stream-heading {
-  grid-template-columns: minmax(0, 1fr) auto minmax(54px, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto minmax(54px, auto);
 }
 .pdm-release-stream-heading > span { justify-self: end; white-space: nowrap; }
 .pdm-release-stream-metrics { display: flex; margin: 0; text-align: center; white-space: nowrap; }

@@ -20,6 +20,7 @@ const emit = defineEmits<{
   viewPublishedDrawings: [drawings: PublishedElectricalDrawings]
   open: [releaseId: string]
   saving: [saving: boolean]
+  changed: []
   done: [message?: string]
 }>()
 const { projectFiles, projectFileDownload } = useProjectCenterAccess()
@@ -151,6 +152,7 @@ function selectRelease(id: string) {
 function finishTask(message?: string) {
   resolvedTask.value = activeTask.value?.id ?? ''
   taskSaving.value = false
+  emit('changed')
   emit('done', message)
   void load()
 }
@@ -162,7 +164,10 @@ async function run<T>(operation: () => Promise<T>, done: (result: T) => void) {
   actionError.value = ''
   try {
     const result = await operation()
-    if (scope === projectGeneration) done(result)
+    if (scope === projectGeneration) {
+      done(result)
+      emit('changed')
+    }
   } catch (cause) {
     if (scope === projectGeneration) actionError.value = userErrorMessage(cause instanceof Error ? cause.message : '电气图纸发布操作失败')
   } finally {

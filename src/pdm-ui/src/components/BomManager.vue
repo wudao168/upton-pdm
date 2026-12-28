@@ -239,12 +239,12 @@ const releaseLabels = { Standard:'标准件', NonStandard:'非标件', Electrica
 type ReleaseCategory = keyof typeof releaseLabels
 const releaseCategory = ref<ReleaseCategory>('Standard')
 const releaseDrawerOpen = ref(false)
-const showReleaseStats = ref(false)
+const drawingRevision = ref(0)
 const drawingSelection = ref('latest')
 const drawingSelectionEpoch = ref(0)
 const outsideMode = computed(() => releaseCategory.value === 'Outside')
 const releaseKind = computed<BomView>(() => {
-  if (!releaseDrawerOpen.value && kind.value !== 'Release') return kind.value
+  if (!releaseDrawerOpen.value) return kind.value
   const category = releaseCategory.value
   return category === 'Outside' || category === 'Drawing' ? 'Release' : category
 })
@@ -654,10 +654,10 @@ const historyProps = computed(() => ({
 
 function switchReleaseTab(category: ReleaseCategory, id?: string) {
   if (!releaseTabs.value.includes(category)) return
-  if (category === releaseCategory.value && id === undefined) return
+  if (releaseDrawerOpen.value && category === releaseCategory.value && id === undefined) return
   ++releaseDrawerRequest
   releaseCategory.value = category
-  showReleaseStats.value = false
+  releaseDrawerOpen.value = true
   drawingSelection.value = category === 'Drawing' ? id ?? 'latest' : 'latest'
   selectReleasePackage(category === 'Drawing' ? '' : id ?? drawerHistory.value[0]?.id ?? '')
 }
@@ -674,23 +674,15 @@ function cancelReleaseEdit() {
   if (previous) selectReleasePackage(previous.id)
   else releaseDrawerOpen.value = false
 }
-function openReleaseFromOverview(id: string) {
+function openReleaseFromOverview(id: string, origin?: Exclude<BomKind, 'Unclassified'>) {
   const release = props.releasePackages.find(item => item.id === id)
   if (!release) return
   const category = release.scope === 'PlannedOutsidePurchase' ? 'Outside'
     : release.scope === 'LegacyCombined'
-      ? releaseTabs.value.find(tab => tab !== 'Outside' && tab !== 'Drawing' && canFinalizePackage(release, tab))
+      ? origin && canFinalizePackage(release, origin) ? origin
+        : releaseTabs.value.find(tab => tab !== 'Outside' && tab !== 'Drawing' && canFinalizePackage(release, tab))
       : bomKindForReleaseScope(release.scope)
   if (category) switchReleaseTab(category, id)
-}
-function startReleaseView() {
-  const tabs = releaseTabs.value
-  const category = tabs.includes(releaseCategory.value) ? releaseCategory.value : tabs[0]
-  if (!category) { selectReleasePackage(''); return }
-  const current = selectedReleasePackageId.value
-  const keep = category === releaseCategory.value && !!current && drawerHistory.value.some(item => item.id === current)
-  if (category !== releaseCategory.value) switchReleaseTab(category)
-  else switchReleaseTab(category, keep ? current : category === 'Drawing' ? 'latest' : drawerHistory.value[0]?.id ?? '')
 }
 async function acceptOutsideDraft(release: ReleasePackageSummary, submit: boolean) {
   const context = props.projectId
@@ -702,7 +694,7 @@ async function acceptOutsideDraft(release: ReleasePackageSummary, submit: boolea
 }
 watch([() => props.projectId, () => props.token], () => {
   ++releaseDrawerRequest
-  releaseDrawerOpen.value = outsideEditing.value = outsideSaving.value = showReleaseStats.value = false
+  releaseDrawerOpen.value = outsideEditing.value = outsideSaving.value = false
   selectReleasePackage('')
   previousReleaseId.value = ''
   drawingSelection.value = 'latest'
@@ -2189,7 +2181,7 @@ function openMaterialCandidates(row: BomItem) {
 function selectReleasePackage(releasePackageId: string) {
   if (!releasePackageId) {
     previousReleaseId.value = selectedReleasePackageId.value
-    if (releaseCategory.value === 'NonStandard' && (isReleaseView.value || releaseDrawerOpen.value))
+    if (releaseCategory.value === 'NonStandard' && releaseDrawerOpen.value)
       void refreshCurrentDrawingReviewCandidates()
   }
   outsideEditing.value = false
@@ -5526,10 +5518,18 @@ watch([searchQuery, kindFilter, assemblyScope, brandFilter, materialFilter, show
 watch(() => displayEntries.value.length, () => {
   bomPage.value = Math.min(bomPage.value, bomPageCount.value)
 })
-watch([isReleaseView, releaseTabs], ([inline], previous) => {
-  if (!inline && !releaseDrawerOpen.value) return
-  if (inline && !previous?.[0]) releaseDrawerOpen.value = false
-  if (inline && !previous?.[0] || !releaseTabs.value.includes(releaseCategory.value)) startReleaseView()
+// 发布总览不预选单据。离开当前入口或失去分类权限时不保留单据抽屉。
+watch(isReleaseView, () => { releaseDrawerOpen.value = false }, { flush: 'sync' })
+watch([() => props.active, releaseTabs], ([active, tabs]) => {
+  if (!active || !tabs.includes(releaseCategory.value)) releaseDrawerOpen.value = false
+})
+watch(releaseDrawerOpen, open => {
+  if (open) return
+  ++releaseDrawerRequest
+  outsideEditing.value = outsideSaving.value = false
+  selectReleasePackage('')
+  previousReleaseId.value = ''
+  drawingSelection.value = 'latest'
 })
 watch([() => props.requestedReleasePackageId, () => props.releasePackages], async ([releasePackageId]) => {
   if (!releasePackageId || !props.releasePackages.some(item => item.id === releasePackageId)) return
@@ -5572,7 +5572,7 @@ watch(() => JSON.stringify([projectWritable.value, props.projectId, props.token,
   if (props.projectId && props.token && !pendingRelationOpen) void loadRelationCompleteness(false)
 }, { immediate: true })
 watch(() => props.releasePackages, (packages, previousPackages) => {
-  if ((!releaseDrawerOpen.value && !isReleaseView.value) || releaseCategory.value === 'Drawing') return
+  if (!releaseDrawerOpen.value || releaseCategory.value === 'Drawing') return
   if (selectedReleasePackageId.value && packages.some(item => item.id === selectedReleasePackageId.value)) return
   if (!selectedReleasePackageId.value && packages.length <= (previousPackages?.length ?? 0)) return
   if (outsideMode.value && !selectedReleasePackageId.value && previousPackages?.length) return
@@ -7495,22 +7495,11 @@ async function submitBatchUpdate() {
     </el-drawer>
 
     </template>
-    <ReleaseSurface v-if="isReleaseView || releaseDrawerOpen" v-model="releaseDrawerOpen" :inline="isReleaseView"
-      :busy="releaseBusy" :title="releaseTitle">
-      <template #tabs>
-        <div class="release-category-header">
-          <strong v-if="project?.code">{{ project.code }}</strong>
-          <nav class="pdm-tabs release-category-tabs" aria-label="发布分类">
-            <button v-for="tab in releaseTabs" :key="tab" type="button" :disabled="releaseBusy"
-              :aria-pressed="releaseCategory === tab" :class="{ 'is-active': releaseCategory === tab }"
-              @click="switchReleaseTab(tab)">{{ releaseLabels[tab] }}</button>
-          </nav>
-          <button v-if="isReleaseView" type="button" class="pdm-text-action" :aria-expanded="showReleaseStats" :disabled="releaseBusy"
-            @click="showReleaseStats = !showReleaseStats">{{ showReleaseStats ? '收起统计' : '发布统计' }}</button>
-        </div>
-      </template>
-      <template #default>
-        <div v-if="isReleaseView && showReleaseStats" class="pdm-bom-release-overview release-statistics" :class="{ 'has-change-overview': showReleaseChangeOverview }">
+    <div v-if="isReleaseView && releaseTabs.includes('Outside')" class="release-overview-actions">
+      <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="releaseBusy"
+        @click="switchReleaseTab('Outside')">计划外购买</button>
+    </div>
+    <section v-if="isReleaseView" class="pdm-bom-release-overview" :class="{ 'has-change-overview': showReleaseChangeOverview }" aria-label="发布管理">
       <ReleaseOverview
         :username="username"
         :align-detail-heading="showReleaseChangeOverview"
@@ -7523,17 +7512,31 @@ async function submitBatchUpdate() {
         :can-manage-release="canManageRelease"
         @preview-attention="(projectId, hasIssue) => emit('releasePreviewAttention', projectId, hasIssue)"
         @heading-layout="releaseHeadingLayout = $event"
-        @open="openReleaseFromOverview" @open-electrical="openElectricalRecord"
+        :drawing-revision="drawingRevision"
+        @open="openReleaseFromOverview" @open-category="switchReleaseTab" @open-electrical="openElectricalRecord"
         @view-published-drawings="emit('viewPublishedDrawings', $event)"
         @retry-preview="releasePackageId => emit('releaseRetryPreview', releasePackageId)"
       />
       <ProjectReleaseChangeOverview v-if="showReleaseChangeOverview" :project-id="projectId" :token="token"
         :style="releaseHeadingLayout && { '--release-detail-heading-height': `${releaseHeadingLayout.height}px`, '--release-detail-heading-offset': `${releaseHeadingLayout.offset}px` }"
         :active="active" :refresh-version="publishedSupplementCount" />
+    </section>
+    <ReleaseSurface v-if="releaseDrawerOpen" v-model="releaseDrawerOpen" :inline="false"
+      :busy="releaseBusy" :title="releaseTitle">
+      <template #tabs>
+        <div class="release-category-header">
+          <strong v-if="project?.code">{{ project.code }}</strong>
+          <nav class="pdm-tabs release-category-tabs" aria-label="发布分类">
+            <button v-for="tab in releaseTabs" :key="tab" type="button" :disabled="releaseBusy"
+              :aria-pressed="releaseCategory === tab" :class="{ 'is-active': releaseCategory === tab }"
+              @click="switchReleaseTab(tab)">{{ releaseLabels[tab] }}</button>
+          </nav>
         </div>
+      </template>
+      <template #default>
         <ElectricalDrawingReleasePanel v-if="releaseCategory === 'Drawing' && electricalDrawingReleases && projectId && token"
           :key="drawingSelection + ':' + drawingSelectionEpoch" embedded :initial-release-id="drawingSelection" :approval-tasks="approvalTasks"
-          :project-id="projectId" :token="token" @saving="outsideSaving = $event" @done="emit('electricalTaskDone', $event)"
+          :project-id="projectId" :token="token" @saving="outsideSaving = $event" @changed="drawingRevision++" @done="emit('electricalTaskDone', $event)"
           @view-published-drawings="drawings => { releaseDrawerOpen = false; emit('viewPublishedDrawings', drawings) }" />
         <OutsidePurchaseEditor v-else-if="outsideMode && canManageOutside && (!selectedReleasePackageId || outsideEditing && selectedReleasePackage?.state === '草稿')"
           :key="[projectId, selectedReleasePackageId, outsideKinds.join(',')].join('/')"
@@ -7599,11 +7602,10 @@ async function submitBatchUpdate() {
 
 <style scoped>
 .pdm-bom-release-overview.has-change-overview { display:grid; grid-template-columns:minmax(0,1fr) clamp(240px,26%,360px); gap:var(--pdm-container-gap); }
-.release-statistics {flex:0 1 42%;min-height:185px;overflow:auto}
+.release-overview-actions {display:flex;justify-content:flex-end;margin-bottom:var(--pdm-container-gap)}
 .release-category-header,.release-category-tabs {display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0;}
 .release-category-header strong {padding-right:10px;border-right:1px solid var(--pdm-border)}
 .release-category-tabs button {white-space:nowrap}
-.release-category-header .pdm-text-action {color:var(--pdm-muted)}
 
 @media(max-width:1100px) {
   .pdm-bom-release-overview.has-change-overview { display:flex; overflow:auto; }

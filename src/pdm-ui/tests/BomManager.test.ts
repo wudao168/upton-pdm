@@ -2696,7 +2696,7 @@ describe('BomManager', () => {
     expect(wrapper.emitted('save')).toBeUndefined();expect(data.map(row=>row.quantity)).toEqual([1,2]);wrapper.unmount()
   })
 
-  it('发布页直达共用工作区，切换分类和展开统计不离开当前发布单', async () => {
+  it('发布首页常驻总览，点击单据才打开抽屉，关闭后刷新数据仍保留总览', async () => {
     const release: ReleasePackageSummary = {
       id: 'release-tab-1', number: 'RP-P1-1', scope: 'NonStandardWithDrawing', state: '草稿',
       createdAt: '2026-09-20T00:00:00Z', changeNumber: 'RP-P1-1',
@@ -2715,18 +2715,26 @@ describe('BomManager', () => {
     expect(wrapper.findAll('.pdm-release-tab')).toHaveLength(0)
     expect(wrapper.find('.release-surface-drawer').exists()).toBe(false)
     const page = wrapper.get('[aria-label="发布管理"]')
-    await page.findAll('[aria-label="发布分类"] button').find(button => button.text() === '非标件')!.trigger('click')
+    expect(page.findAll('.pdm-release-stream-card')).toHaveLength(3)
+    expect(page.find('[aria-label="发布分类"]').exists()).toBe(false)
+    expect(page.find('.release-workspace').exists()).toBe(false)
+    expect(page.findAll('button').some(button => button.text() === '发布统计')).toBe(false)
+    const overview = page.get('.pdm-release-overview').element
+    await page.get('.pdm-release-package-row').trigger('click')
+    await flushPromises()
     const current = () => wrapper.get('.release-workspace__history .release-record[aria-current="true"]').text()
     expect(current()).toContain(release.number)
-    const stats = page.findAll('button').find(button => button.text() === '发布统计')!
-    expect(stats.attributes('aria-expanded')).toBe('false')
-    expect(wrapper.find('.pdm-bom-release-overview').exists()).toBe(false)
-    await stats.trigger('click')
-    expect(wrapper.find('.pdm-bom-release-overview').exists()).toBe(true)
+    expect(wrapper.get('.release-surface-drawer [aria-label="发布分类"] .is-active').text()).toBe('非标件')
+    wrapper.getComponent({ name: 'ReleaseSurface' }).vm.$emit('update:modelValue', false)
+    await flushPromises()
+    await wrapper.setProps({ releasePackages: [{ ...release, state: '已发布' }] })
+    expect(wrapper.find('.release-workspace').exists()).toBe(false)
+    expect(page.get('.pdm-release-overview').element).toBe(overview)
+    await page.findAll('.release-stream-link')[1]!.trigger('click')
+    await flushPromises()
     expect(current()).toContain(release.number)
-    await stats.trigger('click')
-    expect(wrapper.find('.pdm-bom-release-overview').exists()).toBe(false)
-    expect(current()).toContain(release.number)
+    await wrapper.setProps({ active: false })
+    expect(wrapper.find('.release-surface-drawer').exists()).toBe(false)
     expect(wrapper.emitted('kindChange')).toEqual([['Release']])
     expect(wrapper.emitted('bomRequestHandled')).toHaveLength(1)
     wrapper.unmount()
