@@ -988,7 +988,7 @@ test('counted BOM keeps released one and changes pending configuration total to 
 
 async function expectBomArrow(arrow: Locator, expanded: boolean) {
   await expect(arrow).toBeVisible()
-  await expect(arrow).toHaveCSS('background-image', /svg/)
+  await expect(arrow).toHaveCSS('mask-image', /svg/)
   await expect(arrow).toHaveCSS('transform', expanded ? 'none' : 'matrix(0, -1, 1, 0, 0, 0)')
   const { width, height, offset } = await arrow.evaluate(element => {
     const icon = element.getBoundingClientRect()
@@ -2286,7 +2286,7 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   dialog = page.getByRole('dialog', { name: '批量分配人员 · 2 个项目', exact: true })
   await expect(dialog.locator('.pdm-dialog-status')).toHaveCount(0)
   await expect(dialog.getByRole('combobox', { name: '批量分配岗位' })).toHaveCount(0)
-  await expect(dialog.getByRole('combobox')).toHaveCount(5)
+  await expect(dialog.getByRole('combobox')).toHaveCount(6)
   const roleRow = (role: string) => dialog.locator('label').filter({ has: page.getByRole('combobox', { name: role, exact: true }) })
   await expect(roleRow('设计人员')).toContainText('人员不一致')
   await expect(roleRow('电气装配')).toContainText('王一')
@@ -2347,6 +2347,24 @@ test('personnel initials search and bulk assignment keep selected projects, perm
   expect(heavyReads).toBe(readsBeforeBatchSave)
   await expect(page.locator('.pdm-global-status')).toContainText('已完成 3 个项目的人员分配')
   await expect(information).toContainText('已选 3 项')
+  const staff = page.getByLabel('项目人员信息列表', { exact: true })
+  await expect(staff.getByRole('columnheader', { name: '软件工程师' })).toBeVisible()
+  await expect(information.getByRole('button', { name: '分配软件工程师 P700030-3', exact: true })).toHaveCount(0)
+  await staff.getByRole('button', { name: '分配软件工程师', exact: true }).click()
+  dialog = page.getByRole('dialog', { name: '分配软件工程师 · P700030', exact: true })
+  await chooseBulkPerson('软件工程师', 'ZXL', '钟先鲁')
+  await dialog.getByRole('button', { name: '保存人员分配', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  await expect(staff.getByRole('button', { name: '分配软件工程师', exact: true })).toContainText('钟先鲁')
+  await staff.getByRole('button', { name: '分配软件工程师', exact: true }).click()
+  await expect(dialog).toContainText('钟先鲁')
+  await dialog.getByRole('button', { name: '取消人员分配', exact: true }).click()
+  await page.screenshot({ path: testInfo.outputPath('software-engineer-assigned.png') })
+  await page.setViewportSize({ width: 1024, height: 780 })
+  expect(await staff.locator('.project-information__table-wrap').evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true)
+  await staff.getByRole('columnheader', { name: '软件工程师' }).scrollIntoViewIfNeeded()
+  await expect(staff.getByRole('columnheader', { name: '软件工程师' })).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath('software-engineer-narrow.png') })
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   expectNoRuntimeErrors(errors)
 })
@@ -6258,10 +6276,11 @@ test('project switcher supports inline search while its magnifier keeps the proj
   await enterProject(page)
   const input=page.getByRole('textbox',{name:'快速搜索项目'})
   await expect(input).toBeVisible()
+  await expect.poll(() => input.evaluate(node => getComputedStyle(node, '::placeholder').fontWeight)).toBe('700')
   if ((await input.getAttribute('placeholder'))?.startsWith(legacy.code)) {
     await input.fill(first.code)
     await page.locator('.pdm-project-quick-search').getByRole('option').filter({hasText:first.code}).click()
-    await expect(input).toHaveAttribute('placeholder',`${first.code} · ${first.name}`)
+    await expect(input).toHaveAttribute('placeholder',first.code)
   }
   const original=(await input.getAttribute('placeholder'))!.startsWith(first.code)?first:second
   const destination=original.id===first.id?second:first
@@ -6270,21 +6289,21 @@ test('project switcher supports inline search while its magnifier keeps the proj
   await input.fill(destination.name)
   const suggestion=page.locator('.pdm-project-quick-search').getByRole('option').filter({hasText:destination.code})
   await expect(suggestion).toBeVisible()
-  await expect(input).toHaveAttribute('placeholder',`${original.code} · ${original.name}`)
+  await expect(input).toHaveAttribute('placeholder',original.code)
   await page.screenshot({path:join(tmpdir(),'pdm-project-quick-search.png'),animations:'disabled'})
   await suggestion.click()
-  await expect(input).toHaveAttribute('placeholder',`${destination.code} · ${destination.name}`)
+  await expect(input).toHaveAttribute('placeholder',destination.code)
   await expect(input).toBeEnabled()
   await expect(page.getByRole('dialog',{name:'浏览项目',exact:true})).toHaveCount(0)
   await input.fill(original.code.toLowerCase())
   await expect(page.locator('.pdm-project-quick-search').getByRole('option').filter({hasText:original.code})).toBeVisible()
   await input.press('Enter')
-  await expect(input).toHaveAttribute('placeholder',`${original.code} · ${original.name}`)
+  await expect(input).toHaveAttribute('placeholder',original.code)
   await expect(input).toBeEnabled()
   await input.fill('没有匹配的项目')
   await input.press('Escape')
   await expect(input).toHaveValue('')
-  await expect(input).toHaveAttribute('placeholder',`${original.code} · ${original.name}`)
+  await expect(input).toHaveAttribute('placeholder',original.code)
   await page.getByRole('button',{name:'浏览项目',exact:true}).click()
   const drawer=page.getByRole('dialog',{name:'浏览项目',exact:true})
   await expect(drawer).toBeVisible()
@@ -6314,7 +6333,7 @@ test('project switcher supports inline search while its magnifier keeps the proj
   await drawer.screenshot({ path: testInfo.outputPath('project-browser-names.png'), animations: 'disabled' })
   await projectOption.click()
   await expect(drawer).toHaveCount(0)
-  await expect(input).toHaveAttribute('placeholder',`${destination.code} · ${destination.name}`)
+  await expect(input).toHaveAttribute('placeholder',destination.code)
   await expect(input).toBeEnabled()
   for(const width of [1959,1000]){
     await page.setViewportSize({width,height:1080})
@@ -7084,6 +7103,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     ...(/project budget|budget viewers|assessment labor rates|approved settlement details/.test(testInfo.title) ? ['project.budget.view'] : []),
     ...(/release/.test(testInfo.title) ? ['release.manage', 'release.mechanical'] : []),
     ...(/drawing review/.test(testInfo.title) ? ['drawing-review.decide'] : []),
+    ...(/^wear-part BOM/.test(testInfo.title) ? ['project.content.export', 'bom.mechanical.row.export'] : []),
   ]
   let currentUsername = 'engineer'
   const tablePreferences = new Map<string, Record<string, string>>()
@@ -8352,6 +8372,18 @@ test('wear-part BOM aggregates categories and stays outside release', async ({ p
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  await page.route(`**/api/projects/${projectId}/bom-release-locks`, route => route.fulfill({ json: [] }))
+  const exports: string[] = []
+  await page.route(`**/api/projects/${projectId}/boms/wear-parts/export?*`, route => {
+    const query = new URL(route.request().url()).searchParams
+    const includeDrawings = query.get('includeDrawings') === 'true'
+    const mode = query.get('mode')
+    exports.push(`${mode}/${includeDrawings}`)
+    const zip = includeDrawings && mode === 'Summary'
+    const name = zip ? '易损件BOM_含图纸.zip' : '易损件BOM.xlsx'
+    return route.fulfill({ headers: { 'Content-Type': zip ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` }, body: 'download-response' })
+  })
   await page.addInitScript(() => { window.setInterval = (() => 0) as unknown as typeof window.setInterval })
   await page.setViewportSize({ width: 1988, height: 1114 })
   await page.goto('/')
@@ -8372,7 +8404,33 @@ test('wear-part BOM aggregates categories and stays outside release', async ({ p
   await expect(page.locator('.pdm-bom-publish-actions').getByRole('button', { name: '发布', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '保存BOM' })).toHaveCount(0)
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
-  await page.screenshot({ path: testInfo.outputPath('wear-part-bom-statistics.png'), fullPage: true })
+  const open = summary.getByRole('button', { name: '导出', exact: true })
+  const dialog = page.getByRole('dialog', { name: '导出BOM' })
+  const include = dialog.getByRole('checkbox', { name: '附带 2D PDF 图纸' })
+  const confirm = dialog.getByRole('button', { name: '确认导出' })
+  async function exportFile() {
+    const download = page.waitForEvent('download')
+    await confirm.click()
+    return (await download).suggestedFilename()
+  }
+
+  await open.click()
+  await expect(include).toBeChecked()
+  await page.screenshot({ path: testInfo.outputPath('wear-part-bom-export.png'), animations: 'disabled' })
+  expect(await exportFile()).toBe('易损件BOM_含图纸.zip')
+  await open.click()
+  await dialog.getByRole('radio', { name: /结构导出/ }).check()
+  await include.uncheck()
+  expect(await exportFile()).toBe('易损件BOM.xlsx')
+
+  await page.setViewportSize({ width: 1100, height: 760 })
+  await open.click()
+  await expect(include).toBeChecked()
+  await expect(confirm).toBeInViewport()
+  await dialog.getByRole('radio', { name: /结构导出/ }).check()
+  expect(await exportFile()).toBe('易损件BOM.xlsx')
+  await expect(page.getByText('没有可打包的 2D PDF，已导出 Excel。具体原因见「图纸清单」。')).toBeVisible()
+  expect(exports).toEqual(['Summary/true', 'Structure/false', 'Structure/true'])
   expectNoRuntimeErrors(errors)
 })
 
@@ -9610,6 +9668,12 @@ test('project plan toolbar uses uniform buttons and shows actual completion date
   const toolbar = page.locator('.pdm-plan-toolbar')
   await expect(toolbar).toBeVisible()
   await expect.poll(() => toolbar.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.clientHeight <= 44)).toBe(true)
+  const projectScheduleActions = toolbar.locator('.pdm-plan-toolbar__actions')
+  const monthScale = toolbar.getByRole('button', { name: '月', exact: true })
+  await expect(projectScheduleActions).toBeVisible()
+  const distanceToMonth = (await monthScale.boundingBox())!.x - (await projectScheduleActions.boundingBox())!.x - (await projectScheduleActions.boundingBox())!.width
+  expect(distanceToMonth).toBeGreaterThanOrEqual(0)
+  expect(distanceToMonth).toBeLessThanOrEqual(12)
   const buttonSizes = await toolbar.locator('.pdm-plan-view-tabs > button, .pdm-plan-toolbar__actions > button').evaluateAll(buttons => buttons.map(button => {
     const rect = button.getBoundingClientRect()
     return { text: button.textContent?.trim(), isTab: !!button.closest('.pdm-plan-view-tabs'), width: rect.width, height: rect.height }
@@ -15547,6 +15611,131 @@ test('system interface configuration starts with the customer interface', async 
   await expect(settings.locator('.u9-interface-group').first()).toHaveAccessibleName('客户接口')
   await expect(settings.getByRole('button', { name: '保存接口设置' })).toBeEnabled()
   await settings.screenshot({ path: testInfo.outputPath('interface-settings.png') })
+})
+
+test('system interfaces select material sync categories and compare local and U9C counts', async ({ page, baseURL }, testInfo) => {
+  test.setTimeout(60_000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  // 页面级模拟接口优先，未模拟的接口或站外请求不能落到服务端。
+  await page.context().route('**/*', route => {
+    const url = new URL(route.request().url())
+    return url.origin === baseURL && !url.pathname.startsWith('/api/') && url.pathname !== '/health'
+      ? route.continue() : route.abort()
+  })
+  await page.setViewportSize({ width: 1787, height: 982 })
+  const base = { parentCode: null, isActive: true, isVisible: true, allowCreate: true, pdmKind: 'Standard', selectable: true,
+    u9Count: null, plmCount: 0, differenceCount: null, checkedAt: null }
+  const checkedAt = '2026-12-28T07:58:09Z'
+  const options = [
+    { ...base, code: '01', name: '原材料', u9Count: 0, differenceCount: 0, checkedAt },
+    { ...base, code: '0101', name: '电气外购件', parentCode: '01', allowCreate: false, u9Count: 5155, plmCount: 1175, differenceCount: 3980, checkedAt },
+    { ...base, code: '0102', name: '机械外购件', parentCode: '01', u9Count: 412343, plmCount: 412368, differenceCount: 25, checkedAt },
+    { ...base, code: '0104', name: '生产辅料', parentCode: '01', allowCreate: false, pdmKind: null, selectable: false },
+    { ...base, code: '010403', name: '五金件（含装配、调试使用的各类连接紧固件）', parentCode: '0104', plmCount: 186 },
+    { ...base, code: '02', name: '半成品', isActive: false, selectable: false, allowCreate: false },
+    { ...base, code: '03', name: '产成品', isVisible: false, selectable: false, allowCreate: false },
+  ]
+  let material = { autoSyncEnabled: true, scheduleTime: '02:00', syncIntervalHours: 24, referencePageSize: 1000, detailBatchSize: 50, categoryCodes: ['01'] }
+  const saved: string[][] = []
+  let reads = 0
+  await page.route('**/api/u9-material-full-sync/status', route => {
+    reads++
+    const categoryOptions = options.map(item => ({ ...item, selected: material.categoryCodes.includes(item.code) }))
+    return route.fulfill({ json: { settings: material, categories: categoryOptions.filter(item => item.selected), categoryOptions, latestRun: null } })
+  })
+  await page.route('**/api/u9-material-full-sync/settings', route => {
+    expect(route.request().method()).toBe('PUT')
+    material = route.request().postDataJSON()
+    saved.push(material.categoryCodes)
+    return route.fulfill({ json: material })
+  })
+  const enter = async () => {
+    await page.goto('/')
+    const login = page.getByLabel('登录PLM')
+    const system = page.getByRole('button', { name: '系统设置', exact: true })
+    await expect(login.or(system).first()).toBeVisible()
+    if (await login.isVisible()) {
+      await login.getByRole('textbox', { name: '账号' }).fill('admin')
+      await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+      await login.getByRole('button', { name: '登录', exact: true }).click()
+    }
+    await system.click()
+    await page.getByRole('button', { name: '系统接口', exact: true }).click()
+    await page.getByRole('tab', { name: '料品同步', exact: true }).click()
+  }
+  const panel = page.getByRole('region', { name: 'U9C料品自动全量同步' })
+  const scope = panel.getByRole('region', { name: '同步范围', exact: true })
+  const choice = (code: string) => scope.getByRole('checkbox', { name: new RegExp('^参与同步 ' + code + ' ') })
+  const runNow = panel.getByRole('button', { name: '立即全量同步' })
+  const save = panel.getByRole('button', { name: '保存对账设置' })
+  const refresh = panel.getByRole('button', { name: '刷新', exact: true })
+  const clear = scope.getByRole('button', { name: '清空' })
+  await enter()
+  await expect(choice('01')).toBeChecked()
+  await expect(choice('0101')).not.toBeChecked()
+  await expect(scope.getByRole('row').filter({ hasText: '电气外购件' }).getByRole('cell')).toHaveText([
+    '0101 电气外购件', '否', '5,155', '1,175', '3,980', /15:58:09/,
+  ])
+  await expect(scope.getByRole('row').filter({ hasText: '原材料' }).getByRole('cell')).toHaveText([
+    '01 原材料', '是', '0', '0', '0', /15:58:09/,
+  ])
+  await expect(scope.getByRole('row').filter({ hasText: '五金件' }).getByText('待核对', { exact: true })).toHaveCount(2)
+  for (const code of ['0104', '02', '03']) await expect(choice(code)).toBeDisabled()
+  await choice('0101').check()
+  await choice('01').uncheck()
+  await expect(runNow).toBeDisabled()
+  const beforeRefresh = reads
+  await refresh.click()
+  await expect.poll(() => reads).toBeGreaterThan(beforeRefresh)
+  await expect(refresh).toBeEnabled()
+  await expect(choice('0101')).toBeChecked()
+  await expect(choice('01')).not.toBeChecked()
+  await scope.getByRole('button', { name: '折叠原材料' }).click()
+  await expect(choice('0101')).toHaveCount(0)
+  await clear.click()
+  await scope.getByRole('button', { name: '全选' }).click()
+  await scope.getByRole('button', { name: '展开原材料' }).click()
+  await expect(choice('010403')).toBeChecked()
+  await expect(scope).toContainText('已选 4 / 4')
+  await save.click()
+  await expect(runNow).toBeEnabled()
+  expect(saved).toEqual([['01', '0101', '0102', '010403']])
+  await enter()
+  await expect(scope).toContainText('已选 4 / 4')
+  await expect(save).toBeDisabled()
+  await expect(choice('0101')).toBeChecked()
+  await page.screenshot({ path: testInfo.outputPath('material-scope-1787.png'), animations: 'disabled' })
+
+  await page.setViewportSize({ width: 834, height: 982 })
+  const scroller = scope.locator('.pdm-table-scroll')
+  await expect.poll(() => scroller.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await expect.poll(() => panel.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  await expect(scope.getByRole('columnheader').last()).toBeInViewport({ ratio: 1 })
+  const lastChecked = scope.getByRole('row').filter({ hasText: '电气外购件' }).getByRole('cell').last()
+  await expect(lastChecked).toBeInViewport({ ratio: 1 })
+  expect(await lastChecked.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  const batch = await panel.locator('.u9-full-sync-form .el-input-number').last().boundingBox()
+  expect((await scope.boundingBox())!.y - batch!.y - batch!.height).toBeGreaterThanOrEqual(12)
+  await expect(scope.getByRole('cell').filter({ hasText: '五金件' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('material-scope-834.png'), animations: 'disabled' })
+  await clear.click()
+  await expect(panel).toContainText('保存后不再同步任何分类')
+  await save.click()
+  await expect(panel).toContainText('请勾选分类并保存后再同步')
+  await expect(runNow).toBeDisabled()
+  await enter()
+  await expect(scope).toContainText('已选 0 / 4')
+  await expect(runNow).toBeDisabled()
+  expect(saved[1]).toEqual([])
+  await page.screenshot({ path: testInfo.outputPath('material-scope-empty-834.png'), animations: 'disabled' })
+  await page.setViewportSize({ width: 700, height: 982 })
+  await expect(scope.getByRole('columnheader').last()).toBeInViewport({ ratio: 1 })
+  await page.setViewportSize({ width: 600, height: 982 })
+  await expect.poll(() => scroller.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+  await scroller.evaluate(el => { el.scrollLeft = el.scrollWidth })
+  await expect(lastChecked).toBeInViewport({ ratio: 1 })
+  expectNoRuntimeErrors(errors)
 })
 
 test('system interfaces save material schedule and purchase collection settings', async ({ page }, testInfo) => {

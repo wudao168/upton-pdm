@@ -10,6 +10,8 @@ public sealed class ProjectFileService(
     TimeProvider timeProvider,
     IServerStoragePaths? paths = null)
 {
+    private static readonly SemaphoreSlim SpreadsheetPreviewSlots = new(2);
+
     public async Task<IReadOnlyList<ProjectFile>> ListAsync(Guid projectId, Guid? folderId, bool includeDeleted, string actor, UserRole role, CancellationToken cancellationToken)
     {
         var folders = await VisibleFoldersAsync(projectId, actor, role, cancellationToken);
@@ -199,15 +201,7 @@ public sealed class ProjectFileService(
 
     public async Task<(ProjectFileDownload File, string ContentType)> OpenPreviewAsync(Guid projectId, Guid fileId, Guid? versionId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        var (file, folders) = await RequireFileAccessAsync(projectId, fileId, actor, role, FolderAccess.View, cancellationToken);
-        if (file.DeletedAt is not null) throw new PdmConflictException("回收站文件需恢复后才能预览。");
-        if (versionId.HasValue && !folders.Any(folder => folder.Id == file.FolderId && folder.IsSystem
-            && folder.FolderKey == ReleaseDeliveryArchiveService.ElectricalReleaseFolderKey))
-            throw new PdmRuleException("仅电气发布目录支持按归档版本预览图纸。");
-        var version = (versionId is Guid id ? await files.FindVersionAsync(fileId, id, cancellationToken) : file.CurrentVersion)
-            ?? throw new PdmNotFoundException("文件版本不存在。");
-        if (version.DownloadOnly || ProjectApplicationPresales.FolderIds(folders).Contains(file.FolderId))
-            throw new PdmRuleException("售前资料只提供原件下载。");
+        var (file, version) = await RequirePreviewAsync(projectId, fileId, versionId, actor, role, cancellationToken);
         var contentType = Path.GetExtension(version.FileName).ToLowerInvariant() switch
         {
             ".pdf" => "application/pdf",
@@ -218,6 +212,44 @@ public sealed class ProjectFileService(
             _ => throw new PdmRuleException("此文件格式暂不支持在线预览。")
         };
         return (await OpenContentAsync(file, version, actor, preview: true, cancellationToken), contentType);
+    }
+
+    public async Task<ProjectSpreadsheetPreview> ReadSpreadsheetPreviewAsync(Guid projectId, Guid fileId, Guid? versionId,
+        Guid? expectedVersionId, int sheet, int firstRow, int firstColumn, string actor, UserRole role, CancellationToken ct)
+    {
+        var (file, version) = await RequirePreviewAsync(projectId, fileId, versionId, actor, role, ct);
+        if (!string.Equals(Path.GetExtension(version.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase))
+            throw new PdmRuleException("此文件格式不支持 Excel 在线预览。");
+        if (expectedVersionId.HasValue && expectedVersionId != version.Id)
+            throw new PdmConflictException("文件版本已更新，请重新打开预览。");
+        if (version.FileLength > ProjectSpreadsheetReader.MaximumFileBytes)
+            throw new PdmRuleException("此 Excel 文件超过在线预览大小上限（24 MB）。");
+        await SpreadsheetPreviewSlots.WaitAsync(ct);
+        ProjectSpreadsheetPreview preview;
+        try
+        {
+            await using var content = await storage.OpenVerifiedMediaAsync(version, ct);
+            preview = ProjectSpreadsheetReader.Read(content, sheet, firstRow, firstColumn, ct);
+        }
+        finally { SpreadsheetPreviewSlots.Release(); }
+        await AuditAsync(actor, "project.file.preview", nameof(ProjectFile), file.Id,
+            $"预览项目文件：{version.FileName} · V{version.VersionNumber}", ct);
+        return preview;
+    }
+
+    private async Task<(ProjectFile File, ProjectFileVersion Version)> RequirePreviewAsync(Guid projectId, Guid fileId,
+        Guid? versionId, string actor, UserRole role, CancellationToken ct)
+    {
+        var (file, folders) = await RequireFileAccessAsync(projectId, fileId, actor, role, FolderAccess.View, ct);
+        if (file.DeletedAt is not null) throw new PdmConflictException("回收站文件需恢复后才能预览。");
+        if (versionId.HasValue && !folders.Any(folder => folder.Id == file.FolderId && folder.IsSystem
+            && folder.FolderKey == ReleaseDeliveryArchiveService.ElectricalReleaseFolderKey))
+            throw new PdmRuleException("仅电气发布目录支持按归档版本预览图纸。");
+        var version = (versionId is Guid id ? await files.FindVersionAsync(fileId, id, ct) : file.CurrentVersion)
+            ?? throw new PdmNotFoundException("文件版本不存在。");
+        if (version.DownloadOnly || ProjectApplicationPresales.FolderIds(folders).Contains(file.FolderId))
+            throw new PdmRuleException("售前资料只提供原件下载。");
+        return (file, version);
     }
 
     private async Task<ProjectFileDownload> OpenContentAsync(ProjectFile file, ProjectFileVersion version, string actor,

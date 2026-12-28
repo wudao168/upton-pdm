@@ -122,7 +122,7 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
     }
 
     [Fact]
-    public async Task U9MaterialFullSyncStatusApi_ReturnsDynamicCreatableCategoriesAndSchedule()
+    public async Task U9MaterialFullSyncStatusApi_ReturnsIndependentCategoryScopeCountsAndSchedule()
     {
         var response = await client.GetAsync("/api/u9-material-full-sync/status");
 
@@ -151,6 +151,82 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, updated with { detailBatchSize = 51 })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, updated with { scheduleTime = "25:00" })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, updated with { syncIntervalHours = 5 })).StatusCode);
+        const string runPath = "/api/u9-material-full-sync/run";
+        var options = configured.GetProperty("categoryOptions").EnumerateArray().ToArray();
+        Assert.Contains(options, category => category.GetProperty("code").GetString() == "01" && !category.GetProperty("selectable").GetBoolean());
+        var standard = Assert.Single(options, category => category.GetProperty("code").GetString() == "0102");
+        Assert.Equal("01", standard.GetProperty("parentCode").GetString());
+        Assert.True(standard.GetProperty("selected").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, standard.GetProperty("u9Count").ValueKind);
+        Assert.True(standard.GetProperty("plmCount").GetInt32() >= 0);
+        Assert.Equal(JsonValueKind.Null, standard.GetProperty("differenceCount").ValueKind);
+        Assert.Equal(JsonValueKind.Null, standard.GetProperty("checkedAt").ValueKind);
+        var scoped = new
+        {
+            updated.autoSyncEnabled, updated.scheduleTime, updated.syncIntervalHours, updated.referencePageSize,
+            updated.detailBatchSize, categoryCodes = new[] { "0102" }
+        };
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, scoped with { categoryCodes = ["01"] })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(settingsPath, scoped)).StatusCode);
+        var legacyResponse = await client.PutAsJsonAsync(settingsPath, updated);
+        Assert.Equal("0102", Assert.Single((await legacyResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("categoryCodes").EnumerateArray()).GetString());
+        var reloaded = await client.GetFromJsonAsync<JsonElement>(statusPath);
+        Assert.Equal("0102", Assert.Single(reloaded.GetProperty("categories").EnumerateArray()).GetProperty("code").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(settingsPath, scoped with { categoryCodes = [], autoSyncEnabled = true })).StatusCode);
+        var empty = await client.GetFromJsonAsync<JsonElement>(statusPath);
+        Assert.Empty(empty.GetProperty("settings").GetProperty("categoryCodes").EnumerateArray());
+        Assert.Empty(empty.GetProperty("categories").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, empty.GetProperty("nextRunAt").ValueKind);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsync(runPath, null)).StatusCode);
+
+        using var viewer = factory.CreateClient();
+        viewer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("production", "ProductionViewer"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync(statusPath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync(settingsPath, scoped)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsync(runPath, null)).StatusCode);
+    }
+
+    [Fact]
+    public async Task U9MaterialFullSyncStatusApi_RejectsCrossCompanyAndRevokedStorageAccess()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var operatorClient = isolated.CreateClient();
+        const string root = "/api/u9-material-full-sync";
+        const string actor = "material-scope-qa";
+        const string role = "material-scope-qa-role";
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var companies = (await repository.GetOrganizationDirectoryAsync(default)).Organizations;
+        var company = companies[0].Id;
+        await repository.CreateUserAsync(new(Guid.NewGuid(), actor, "料品同步验收", "unused", Upton.Pdm.Domain.UserRole.Engineer, true,
+            RoleCode: role, CompanyId: company), default);
+        await repository.SetUserCompanyScopeAsync(actor, company, false, [], "admin", default);
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        var template = new Upton.Pdm.Domain.AuthorizationTemplate(role, "同步验收角色", "",
+            [new(Upton.Pdm.Domain.PermissionCodes.StorageSettingsManage, ["company"])], role);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [.. settings.Templates, template] }, settings.Revision, default);
+        operatorClient.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken(actor, "Engineer"));
+        operatorClient.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        var request = new { autoSyncEnabled = false, scheduleTime = "02:00", syncIntervalHours = 24, referencePageSize = 1000, detailBatchSize = 50, categoryCodes = Array.Empty<string>() };
+        Assert.Equal(HttpStatusCode.OK, (await operatorClient.GetAsync(root + "/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await operatorClient.PutAsJsonAsync(root + "/settings", request)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await operatorClient.PostAsync(root + "/run", null)).StatusCode);
+        operatorClient.DefaultRequestHeaders.Remove("X-Company-Id");
+        operatorClient.DefaultRequestHeaders.Add("X-Company-Id", companies[1].Id.ToString());
+        await AssertBlockedAsync(HttpStatusCode.Unauthorized);
+        operatorClient.DefaultRequestHeaders.Remove("X-Company-Id");
+        operatorClient.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.Key == role ? t with { Grants = [] } : t).ToArray()
+        }, settings.Revision, default);
+        await AssertBlockedAsync(HttpStatusCode.Forbidden);
+
+        async Task AssertBlockedAsync(HttpStatusCode expected)
+        {
+            Assert.Equal(expected, (await operatorClient.GetAsync(root + "/status")).StatusCode);
+            Assert.Equal(expected, (await operatorClient.PutAsJsonAsync(root + "/settings", request)).StatusCode);
+            Assert.Equal(expected, (await operatorClient.PostAsync(root + "/run", null)).StatusCode);
+        }
     }
 
     [Fact]

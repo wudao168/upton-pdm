@@ -159,6 +159,31 @@ public sealed class BomFileService(IPdmRepository repository, IMaterialRepositor
         return await OpenReferenceAsync(projectId, reference, actor, ct);
     }
 
+    public static bool IsDrawing(BomFileReference file) => file.Kind == nameof(MaterialAttachmentKind.Drawing2D)
+        || file.Purpose is "配图" or "图纸";
+
+    public static IEnumerable<BomItem> PublishedStandardItems(ReleasePackage package) =>
+        (package.StandardBomSnapshot.Count > 0 ? package.StandardBomSnapshot : package.MechanicalBomSnapshot)
+        .Where(item => item.Kind == BomKind.Standard && !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval);
+
+    public async Task<bool> HasStandardDrawingAsync(BomItem item, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(item.DrawingNumber)) return false;
+        var catalog = await store.ReadAsync(Scope(item.ProjectId, item.DrawingNumber), ct);
+        if (Files(catalog).Any(IsDrawing)) return true;
+        return !catalog.HasLibrarySelection && (await Library(item.DrawingNumber, ct)).Any(IsDrawing);
+    }
+
+    public Task<MaterialAttachmentDownload> OpenPublishedStandardDrawingAsync(ReleasePackage package, BomFileReference reference,
+        string actor, CancellationToken ct)
+    {
+        if (package.State != ReleasePackageState.Published || !IsDrawing(reference)
+            || !Path.GetExtension(reference.FileName).Equals(".pdf", StringComparison.OrdinalIgnoreCase)
+            || !PublishedStandardItems(package).Any(item => item.Files?.Contains(reference) == true))
+            throw new PdmConflictException("所选 PDF 不属于发布包的标准件图纸记录。");
+        return OpenReferenceAsync(package.ProjectId, reference, actor, ct);
+    }
+
     // 仅供已完成项目权限及发布引用验证的业务服务调用；不接收外部传入的文件引用。
     internal async Task<MaterialAttachmentDownload> OpenReferenceAsync(Guid projectId, BomFileReference reference, string actor, CancellationToken ct)
     {

@@ -25,7 +25,7 @@ public sealed class ApprovalCopyRecipientsTests
         await repo.SetOrganizationUnitManagersAsync(department,"manager",["collaborative"],default);
         var project = new Project(Guid.NewGuid(),"COPY","抄送范围测试","author","unused","unused",true) {
             OrganizationId=company,PrimaryProjectManager="manager",CollaborativeProjectManagers=["collaborative"],Designers=["engineer"],
-            PhaseOwners=new Dictionary<string,string>{{"StandardProcurement","buyer"}},CustomPositionMembers=new Dictionary<string,IReadOnlyList<string>>{{"custom-position",["custom"]}}
+            PhaseOwners=new Dictionary<string,string>{{"StandardProcurement","buyer"},{"SoftwareEngineer","child、foreign、inactive"}},CustomPositionMembers=new Dictionary<string,IReadOnlyList<string>>{{"custom-position",["custom"]}}
         };
         await contacts.SaveAsync(new(project.Id,SalesPeople:"sales",PresalesPeople:"presales"),0,default);
         var directory = await repo.GetOrganizationDirectoryAsync(default);
@@ -36,6 +36,9 @@ public sealed class ApprovalCopyRecipientsTests
         Assert.Equal(["collaborative","manager"],await Resolve(new("Manager")));
         Assert.Equal(["collaborative","manager"],await Resolve(new("FixedManager",department.ToString())));
         Assert.Equal(["buyer"],await Resolve(new("ProjectRole","StandardProcurement")));
+        Assert.Equal(["child"], await Resolve(new("ProjectRole", "SoftwareEngineer")));
+        Assert.Contains(AuthorizationRoleProjectScope.Positions([]), position =>
+            position.Key == "phase:SoftwareEngineer" && position.Name == "软件工程师");
         Assert.Equal(["sales"],await Resolve(new("ProjectRole","SalesPeople")));
         Assert.Equal(["presales"],await Resolve(new("ProjectRole","PresalesPeople")));
         var all=await Resolve(new("ProjectMembers"));Assert.Contains("custom",all);Assert.Contains("sales",all);Assert.DoesNotContain("foreign",all);Assert.DoesNotContain("inactive",all);

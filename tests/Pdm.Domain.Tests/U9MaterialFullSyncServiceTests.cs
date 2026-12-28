@@ -8,6 +8,142 @@ namespace Pdm.Domain.Tests;
 public sealed class U9MaterialFullSyncServiceTests
 {
     [Fact]
+    public async Task IndependentScope_CanSelectClosedCategoriesWithoutOpeningCreationAndBlocksEmptyRuns()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        var client = new RecordingClient();
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(), client, clock);
+        await materials.SaveIntegrationConfigurationAsync(new("http://u9.test", "01", "7", "pdm", "PDM",
+            "protected:secret", U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        var initial = await service.GetStatusAsync(default);
+        Assert.Equal(U9MaterialFullSyncSettings.LegacyCategoryCodes(await materials.ListCategoriesAsync(true, default)), initial.Settings.CategoryCodes);
+        Assert.All(initial.CategoryOptions, option =>
+        {
+            Assert.Null(option.U9Count);
+            Assert.Null(option.DifferenceCount);
+            Assert.Null(option.CheckedAt);
+        });
+
+        var category = (await materials.FindCategoryAsync("0102", default))!;
+        await materials.SaveCategoryAsync(category with { AllowCreate = false }, category.RowVersion, default);
+        var saved = await service.SaveSettingsAsync(initial.Settings with { CategoryCodes = [" 0102 ", "0102"] }, "admin", default);
+        Assert.Equal(["0102"], saved.CategoryCodes);
+        var legacySave = await service.SaveSettingsAsync(U9MaterialFullSyncSettings.Default, "admin", default);
+        Assert.Equal(["0102"], legacySave.CategoryCodes);
+        var run = await service.SynchronizeAsync("admin", "Manual", default);
+        Assert.Equal(U9MaterialFullSyncStatus.Succeeded, run.Status);
+        Assert.Equal(["0102"], client.QueriedCategories);
+        Assert.Equal(2, Assert.Single(run.CategoryResults).U9Count);
+        var status = await service.GetStatusAsync(default);
+        var option = Assert.Single(status.CategoryOptions, entry => entry.Selected);
+        Assert.True(option.Selectable);
+        Assert.False(option.AllowCreate);
+        Assert.Equal(2, option.PlmCount);
+        Assert.Equal(2, option.U9Count);
+        Assert.Equal(0, option.DifferenceCount);
+        Assert.Equal(run.CompletedAt, option.CheckedAt);
+        var authCount = client.AuthenticationCallCount;
+        var empty = await service.SaveSettingsAsync(saved with { CategoryCodes = [] }, "admin", default);
+        Assert.Empty(empty.CategoryCodes!);
+        Assert.Null(empty.NextRunAt(null, clock.GetUtcNow()));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SynchronizeAsync("admin", "Manual", default));
+        Assert.Equal(authCount, client.AuthenticationCallCount);
+        Assert.Equal(run.Id, (await service.GetLatestRunAsync(default))?.Id);
+    }
+
+    [Fact]
+    public async Task SynchronizeAsync_UsesScopeAndLimitsCapturedBeforeAnOverlappingSettingsChange()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        var client = new RecordingClient();
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(), client, clock);
+        await materials.SaveIntegrationConfigurationAsync(new("http://u9.test", "01", "7", "pdm", "PDM",
+            "protected:secret", U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        await service.SaveSettingsAsync(U9MaterialFullSyncSettings.Default with
+        {
+            CategoryCodes = ["0102"], ReferencePageSize = 150, DetailBatchSize = 1
+        }, "admin", default);
+        var scheduled = await service.GetSettingsAsync(default);
+        await service.SaveSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0101"] }, "admin", default);
+        var first = await service.SynchronizeAsync("system:test", "Scheduled", default, scheduled);
+        Assert.Equal(["0102"], first.CategoryCodes);
+        Assert.Equal([150, 150], client.QueriedPageSizes["0102"]);
+        Assert.Equal([1, 1], client.DetailBatchSizes);
+        var second = await service.SynchronizeAsync("admin", "Manual", default);
+        Assert.Equal(["0101"], second.CategoryCodes);
+        Assert.Equal([1000], client.QueriedPageSizes["0101"]);
+    }
+
+    [Fact]
+    public async Task IndependentScope_InvalidOrInactiveCategoriesCannotBeSelectedOrRun()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        var client = new RecordingClient();
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(), client, clock);
+        var settings = await service.SaveSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0101", "0102"] }, "admin", default);
+        var electrical = (await materials.FindCategoryAsync("0101", default))!;
+        var standard = (await materials.FindCategoryAsync("0102", default))!;
+        await materials.SaveCategoryAsync(electrical with { IsVisible = false }, electrical.RowVersion, default);
+        await materials.SaveCategoryAsync(standard with { IsActive = false }, standard.RowVersion, default);
+        foreach (var code in new[] { "", "01", "0101", "0102", "missing" })
+            await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveSettingsAsync(settings with { CategoryCodes = ["0204", code] }, "admin", default));
+        var status = await service.GetStatusAsync(default);
+        Assert.Empty(status.Settings.CategoryCodes!);
+        Assert.Empty((await service.GetSettingsAsync(default)).CategoryCodes!);
+        Assert.All(status.CategoryOptions.Where(option => option.Code is "01" or "0101" or "0102"), option => Assert.False(option.Selectable));
+        await Assert.ThrowsAsync<PdmRuleException>(() => service.SynchronizeAsync("admin", "Scheduled", default, settings));
+        Assert.Equal(0, client.AuthenticationCallCount);
+        Assert.Null(await service.GetLatestRunAsync(default));
+    }
+
+    [Fact]
+    public async Task Status_UsesLastCompletedObservedCountsAndNeverMixesOrganizationsOrGuessesFailedCounts()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        var client = new RecordingClient();
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(), client, clock);
+        var now = clock.GetUtcNow();
+        var config = new U9MaterialIntegrationConfiguration("http://u9.test", "01", "7", "pdm", "PDM",
+            "protected:secret", U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", now);
+        await materials.SaveIntegrationConfigurationAsync(config, default);
+        var result = new U9MaterialFullSyncCategoryResult("0102", "机械外购件", 11, 0, 0, 0, 0, true, null,
+            U9Count: 12, EnterpriseCode: "01", OrganizationCode: "7");
+        var completed = new U9MaterialFullSyncRun(Guid.NewGuid(), "Manual", U9MaterialFullSyncStatus.Succeeded,
+            ["0102", "0101", "0204", "0301"], [result, result with { CategoryCode = "0101", U9Count = 0 },
+                result with { CategoryCode = "0204", Succeeded = false }, result with { CategoryCode = "0301", U9Count = null }],
+            4, 4, 0, 0, 0, 0, 1, null, now.AddMinutes(-10), now.AddMinutes(-5));
+        await materials.SaveU9MaterialFullSyncRunAsync(completed, default);
+        await materials.SaveU9MaterialFullSyncRunAsync(completed with
+        {
+            Id = Guid.NewGuid(), StartedAt = now, CompletedAt = null, Status = U9MaterialFullSyncStatus.Running,
+            CategoryResults = [result with { U9Count = 2 }]
+        }, default);
+        var status = await service.GetStatusAsync(default);
+        Assert.Equal(U9MaterialFullSyncStatus.Running, status.LatestRun?.Status);
+        var checkedOption = Assert.Single(status.CategoryOptions, item => item.Code == "0102");
+        Assert.Equal(12, checkedOption.U9Count);
+        Assert.Equal(12, checkedOption.DifferenceCount);
+        Assert.Equal(completed.CompletedAt, checkedOption.CheckedAt);
+        Assert.Equal(0, Assert.Single(status.CategoryOptions, item => item.Code == "0101").U9Count);
+        Assert.All(status.CategoryOptions.Where(item => item.Code is "0204" or "0301"), option => Assert.Null(option.U9Count));
+        foreach (var other in new[] { config with { EnterpriseCode = "02" }, config with { OrganizationCode = "8" } })
+        {
+            await materials.SaveIntegrationConfigurationAsync(other, default);
+            Assert.All((await service.GetStatusAsync(default)).CategoryOptions, option =>
+            {
+                Assert.Null(option.U9Count);
+                Assert.Null(option.DifferenceCount);
+                Assert.Null(option.CheckedAt);
+            });
+        }
+        Assert.Equal(0, client.AuthenticationCallCount);
+    }
+
+    [Fact]
     public void ConfiguredScheduleUsesBeijingTimeAndRetriesWithoutRepeatingSuccessfulSlots()
     {
         var settings = U9MaterialFullSyncSettings.Default with { ScheduleTime = new TimeOnly(4, 15), SyncIntervalHours = 6 };
@@ -50,8 +186,7 @@ public sealed class U9MaterialFullSyncServiceTests
     {
         var now=DateTimeOffset.UtcNow;var materials=new InMemoryMaterialRepository(TimeProvider.System);var repository=new InMemoryPdmRepository(TimeProvider.System);
         await materials.SaveIntegrationConfigurationAsync(new("http://u9.example.test/U9","01","7","pdm","PDM","protected:secret",U9MaterialContract.CreatePath,U9MaterialContract.QueryPath,false,"admin",now),default);
-        foreach(var category in await materials.ListCategoriesAsync(true,default))await materials.SaveCategoryAsync(category with{AllowCreate=category.Code=="0102"},category.RowVersion,default);
-        var rule=(await materials.FindCategoryAsync("0102",default))!;
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0102"] }, default);
         foreach(var code in new[]{"01020000148","01020000149"})
             await materials.UpsertU9MaterialAsync(new(Guid.NewGuid(),code,"同步漏料回查",MaterialKind.Standard,MaterialSupplyMode.Purchase,"001","MODEL-"+code,null,null,"U9品牌",null,null,null,null,
                 MaterialApprovalStatus.Approved,"admin",now,"0102","u9-"+code,code,MaterialSyncStatus.Succeeded,"admin",now,"admin",now,1,"0102",
@@ -66,6 +201,7 @@ public sealed class U9MaterialFullSyncServiceTests
         Assert.False((await materials.FindMaterialByCodeAsync("01020000148",default))!.U9IsEffective);
         Assert.Contains("启停", (await materials.FindMaterialByCodeAsync("01020000148",default))!.U9ReconciliationMessage);
         Assert.Equal(0,run.CategoryResults.Single(result=>result.CategoryCode=="0102").InactivatedCount);
+        Assert.Equal(4, Assert.Single(run.CategoryResults).U9Count);
     }
     [Fact]
     public async Task StockPlanning_StillRefreshesWhenAllMaterialCreationCategoriesAreClosed()
@@ -79,8 +215,9 @@ public sealed class U9MaterialFullSyncServiceTests
         var client = new RecordingClient { NonZeroStockPlans = [plan] };
         var run = await new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(TimeProvider.System), new TestProtector(), client, TimeProvider.System).SynchronizeAsync("admin", "Test", default);
         Assert.Equal(U9MaterialFullSyncStatus.Succeeded, run.Status);
-        Assert.Empty(client.QueriedCategories);
-        Assert.Single(await materials.ListStockedMaterialPlansAsync("01", "7", default));
+        Assert.Contains("0102", client.QueriedCategories);
+        var plans = await materials.ListStockedMaterialPlansAsync("01", "7", default);
+        Assert.Equal(["01020000150", "01020000151", plan.MaterialCode], plans.Select(item => item.MaterialCode).Order());
     }
     [Fact]
     public async Task StockPlanning_RechecksDisappearingCodesAndOnlyClearsConfirmedZeroOrInactive()
@@ -103,7 +240,7 @@ public sealed class U9MaterialFullSyncServiceTests
         Assert.DoesNotContain(client.StockPlanQueries.SelectMany(codes => codes), code => code == "fresh");
     }
     [Fact]
-    public async Task SynchronizeAsync_UsesDynamicCreatableCategoriesAndOnlyReadsU9()
+    public async Task SynchronizeAsync_UsesSavedScopeAndOnlyReadsU9()
     {
         var timeProvider = TimeProvider.System;
         var repository = new InMemoryPdmRepository(timeProvider);
@@ -114,8 +251,7 @@ public sealed class U9MaterialFullSyncServiceTests
             UnitCodeMappings: new Dictionary<string, string>()), default);
 
         var categories = await materials.ListCategoriesAsync(true, default);
-        var excluded = categories.Single(category => category.Code == "0101");
-        await materials.SaveCategoryAsync(excluded with { AllowCreate = false }, excluded.RowVersion, default);
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0102"] }, default);
         var standardCategory = categories.Single(category => category.Code == "0102");
         var now = timeProvider.GetUtcNow();
         await materials.CreateMaterialAsync(new(
@@ -141,9 +277,9 @@ public sealed class U9MaterialFullSyncServiceTests
         Assert.DoesNotContain("0101", client.QueriedCategories);
         Assert.Contains("0102", client.QueriedCategories);
         Assert.Equal(client.QueriedCategories.Count + 1, client.AuthenticationCallCount);
-        Assert.Equal([1, 1], client.QueriedPages["0102"]);
+        Assert.Equal([0, 1], client.QueriedPages["0102"]);
         Assert.DoesNotContain("Code >", client.QueriedFilters["0102"][0]);
-        Assert.Contains("Code > '01020000151'", client.QueriedFilters["0102"][1]);
+        Assert.Equal(client.QueriedFilters["0102"][0], client.QueriedFilters["0102"][1]);
         Assert.Equal(2, run.DiscoveredCount);
         Assert.Equal(1, run.CreatedCount);
         Assert.Equal(0, run.SkippedCount);
@@ -159,6 +295,10 @@ public sealed class U9MaterialFullSyncServiceTests
         Assert.Equal("U9品牌", imported?.Brand);
         Assert.Equal(151, (await materials.FindCategoryAsync("0102", default))?.CurrentSequence);
         Assert.Equal(run.Id, (await service.GetLatestRunAsync(default))?.Id);
+        var comparison = Assert.Single((await service.GetStatusAsync(default)).CategoryOptions, option => option.Selected);
+        Assert.Equal(3, comparison.PlmCount);
+        Assert.Equal(2, comparison.U9Count);
+        Assert.Equal(1, comparison.DifferenceCount);
         var stockPlans = await materials.ListStockedMaterialPlansAsync("01", "7", default);
         Assert.Equal(2, stockPlans.Count);
         Assert.Contains(stockPlans, plan => plan.MaterialCode == "01020000151"); // PLM主控也同步库存规划。
@@ -183,11 +323,7 @@ public sealed class U9MaterialFullSyncServiceTests
             "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:secret",
             U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", timeProvider.GetUtcNow(),
             UnitCodeMappings: new Dictionary<string, string>()), default);
-        foreach (var category in await materials.ListCategoriesAsync(true, default))
-        {
-            if (category.Code != "0102")
-                await materials.SaveCategoryAsync(category with { AllowCreate = false }, category.RowVersion, default);
-        }
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0102"] }, default);
 
         var client = new RecordingClient(expireFirstDetailToken: true);
         var service = new U9MaterialFullSyncService(materials, repository, new TestProtector(), client, timeProvider);
@@ -201,7 +337,7 @@ public sealed class U9MaterialFullSyncServiceTests
     }
 
     [Fact]
-    public async Task SynchronizeAsync_RetriesFailedReferenceQueryWithSmallerCursorPage()
+    public async Task SynchronizeAsync_RetriesFailedReferenceQueryWithSmallerFirstPage()
     {
         var timeProvider = TimeProvider.System;
         var repository = new InMemoryPdmRepository(timeProvider);
@@ -210,11 +346,7 @@ public sealed class U9MaterialFullSyncServiceTests
             "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:secret",
             U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", timeProvider.GetUtcNow(),
             UnitCodeMappings: new Dictionary<string, string>()), default);
-        foreach (var category in await materials.ListCategoriesAsync(true, default))
-        {
-            if (category.Code != "0102")
-                await materials.SaveCategoryAsync(category with { AllowCreate = false }, category.RowVersion, default);
-        }
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0102"] }, default);
 
         var client = new RecordingClient(failFirstReferenceRequest: true);
         var service = new U9MaterialFullSyncService(materials, repository, new TestProtector(), client, timeProvider);
@@ -237,11 +369,7 @@ public sealed class U9MaterialFullSyncServiceTests
             "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:secret",
             U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", timeProvider.GetUtcNow(),
             UnitCodeMappings: new Dictionary<string, string>()), default);
-        foreach (var category in await materials.ListCategoriesAsync(true, default))
-        {
-            if (category.Code != "0102")
-                await materials.SaveCategoryAsync(category with { AllowCreate = false }, category.RowVersion, default);
-        }
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0102"] }, default);
 
         var previousSync = timeProvider.GetUtcNow().AddDays(-1);
         await materials.UpsertU9MaterialAsync(new(
@@ -344,6 +472,14 @@ public sealed class U9MaterialFullSyncServiceTests
         public Task<U9UomQueryResult> QueryUomsAsync(string baseUrl, string token, string payloadJson, CancellationToken cancellationToken) =>
             Task.FromResult(new U9UomQueryResult(0, null, []));
 
+        public async Task<U9MaterialCodePage> QueryCategoryMaterialCodesAsync(string baseUrl, string token,
+            string organizationCode, string categoryCode, int pageOffset, int pageSize, CancellationToken cancellationToken)
+        {
+            var page = await QueryCustomerReferencesAsync(baseUrl, U9MaterialContract.CustomerReferencePath, token,
+                U9MaterialPayloadFactory.ReferencePayload(organizationCode,categoryCode,pageSize,pageOffset), cancellationToken);
+            return new(page.ResponseCode, page.ResponseMessage, page.Customers.Select(row => row.Code).ToArray(), page.TotalCount);
+        }
+
         public Task<U9CustomerQueryResult> QueryCustomerReferencesAsync(
             string baseUrl, string path, string token, string payloadJson, CancellationToken cancellationToken)
         {
@@ -376,12 +512,12 @@ public sealed class U9MaterialFullSyncServiceTests
                 referenceRequestFailed = true;
                 throw new PdmRuleException("U9C客户参照查询请求超时。");
             }
-            IReadOnlyList<U9CustomerReference> rows = categoryCode == "0102" && !filter.Contains("Code >", StringComparison.Ordinal)
+            IReadOnlyList<U9CustomerReference> rows = categoryCode == "0102" && pageIndex == 0
                 ? missingDetailCode is null
                     ? [new("01020000150", "U9标准件150"), new("01020000151", "U9标准件151")]
                     : [new(missingDetailCode, "U9暂缺明细料品")]
                 : [];
-            return Task.FromResult(new U9CustomerQueryResult(0, null, rows, rows.Count > 0 ? pageSize : 0));
+            return Task.FromResult(new U9CustomerQueryResult(0, null, rows, rows.Count));
         }
     }
 

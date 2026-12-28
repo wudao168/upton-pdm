@@ -5,11 +5,10 @@ namespace Upton.Pdm.Application;
 /// <summary>Shared recipient scopes for node copies and business-completion copies. Never grants project access.</summary>
 public static class ApprovalCopyRecipients
 {
-    public static readonly IReadOnlySet<string> ProjectRoles = new HashSet<string>(StringComparer.Ordinal) {
-        "ProjectManager", "CollaborativeProjectManager", "DesignLead", "Designer", "SalesPeople", "PresalesPeople",
-        "ElectricalEngineer", "ElectricalHardware", "StandardProcurement", "NonStandardProcurement", "NonStandardProduction",
-        "MechanicalAssembly", "ElectricalAssembly", "ElectricalCommissioning", "Acceptance"
-    };
+    public static readonly IReadOnlySet<string> ProjectRoles = new HashSet<string>(
+        ["ProjectManager", "CollaborativeProjectManager", "DesignLead", "Designer", "SalesPeople", "PresalesPeople",
+            .. ProjectPhasePersonnel.Positions.Select(position => position.Key)],
+        StringComparer.Ordinal);
     public static ApprovalCopyRecipient Normalize(ApprovalCopyRecipient input)
     {
         if (input is null) throw new PdmRuleException("抄送对象不能为空，请重新选择。");

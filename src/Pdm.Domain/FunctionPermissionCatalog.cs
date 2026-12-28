@@ -216,7 +216,10 @@ public static class FunctionPermissionCatalog
             Add("project.plan." + item.Item1, item.Item2, "项目计划", PermissionCodes.ProjectPlanEdit, false,
                 item.Item1 == "update" ? [route, Route("PUT", "/projects/{projectId}/plan/holidays")] : [route]);
         }
-        Add("project.plan.view", "查看项目计划", "项目计划", PermissionCodes.ProjectContentView, true, Route("GET", "/projects/{projectId}/plan"), Route("GET", "/projects/{projectId}/plan/portfolio"), Route("GET", "/projects/{projectId}/plan/versions"));
+        // 批量排期路由的项目号指向用于比较的主项目，服务逐个校验目标子项目的编辑权限。
+        Add("project.plan.view", "查看项目计划", "项目计划", PermissionCodes.ProjectContentView, true,
+            Route("GET", "/projects/{projectId}/plan"), Route("GET", "/projects/{projectId}/plan/portfolio"), Route("GET", "/projects/{projectId}/plan/versions"),
+            Route("POST", "/projects/{projectId}/plan/child-schedules/preview"), Route("PUT", "/projects/{projectId}/plan/child-schedules"));
         Add("project.file.view", "查看项目文件", "项目文件", PermissionCodes.ProjectContentView, true,
             Route("GET", "/projects/{projectId}/files"), Route("GET", "/projects/{projectId}/files/{fileId}/preview"));
         result.Add(new(PermissionCodes.ElectricalDrawingUpload, "上传电气图纸", "项目文件",

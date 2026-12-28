@@ -11,7 +11,7 @@ namespace Upton.Pdm.Api.Tests;
 public sealed class ProjectStaffAssignmentApiTests
 {
     [Fact]
-    public async Task ExistingPhaseOwnerEndpointPersistsFourIndependentProjectAssignmentsAndClearing()
+    public async Task ExistingPhaseOwnerEndpointPersistsIndependentProjectAssignmentsAndClearing()
     {
         using var factory = new PdmApiFactory();
         using var client = factory.CreateClient();
@@ -54,7 +54,7 @@ public sealed class ProjectStaffAssignmentApiTests
             client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(jwt));
         }
         Authenticate("staff-pm");
-        var keys = new[] { "ElectricalEngineer", "ElectricalHardware", "MechanicalAssembly", "ElectricalAssembly" };
+        var keys = new[] { "ElectricalEngineer", "ElectricalHardware", "SoftwareEngineer", "MechanicalAssembly", "ElectricalAssembly" };
         foreach (var project in new[] { root, child }) {
             var owner = project.Id == root.Id ? "staff-pm" : "staff-worker";
             var owners = keys.ToDictionary(key => key, _ => owner);
@@ -92,6 +92,17 @@ public sealed class ProjectStaffAssignmentApiTests
         Assert.False(afterPatch.PhaseOwners.ContainsKey("ElectricalAssembly"));
         Assert.Equal("staff-worker", afterPatch.PhaseOwners["ElectricalHardware"]);
         Assert.Equal("staff-pm", afterPatch.PhaseOwners["Acceptance"]);
+        var softwareScope = $"{patch}/SoftwareEngineer";
+        foreach (var ineligible in new[] { "staff-other-company", "staff-disabled" })
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(softwareScope,
+                new { phaseOwners = new Dictionary<string, string> { ["SoftwareEngineer"] = ineligible } })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(softwareScope,
+            new { phaseOwners = new Dictionary<string, string> { ["SoftwareEngineer"] = "" } })).StatusCode);
+        Assert.False((await repository.FindProjectAsync(child.Id, default))!.PhaseOwners.ContainsKey("SoftwareEngineer"));
+        Assert.Equal("staff-pm", (await repository.FindProjectAsync(root.Id, default))!.PhaseOwners["SoftwareEngineer"]);
+        Assert.Equal(HttpStatusCode.OK, (await client.PatchAsJsonAsync(patch,
+            new { phaseOwners = new { softwareengineer = "staff-worker" } })).StatusCode);
+        Assert.Equal("staff-worker", (await client.GetFromJsonAsync<Project>($"/api/projects/{child.Id}"))!.PhaseOwners["SoftwareEngineer"]);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PatchAsJsonAsync(patch, new { phaseOwners = new Dictionary<string, string>() })).StatusCode);
         var invalid = new { phaseOwners = new Dictionary<string, string> { ["ElectricalHardware"] = "", ["Unknown"] = "" } };
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PatchAsJsonAsync(patch, invalid)).StatusCode);
@@ -99,6 +110,8 @@ public sealed class ProjectStaffAssignmentApiTests
         Authenticate("staff-outsider");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PatchAsJsonAsync(patch, selected)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(scope, clear)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(softwareScope,
+            new { phaseOwners = new Dictionary<string, string> { ["SoftwareEngineer"] = "staff-outsider" } })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync($"/api/projects/{root.Id}/phase-owners", new { phaseOwners = childOwners })).StatusCode);
 
         await ApiTestAuthorization.GrantRoleAsync(repository, "Engineer", PermissionCodes.ProjectExecutionAssign, PermissionCodes.ProjectStaffingManage);

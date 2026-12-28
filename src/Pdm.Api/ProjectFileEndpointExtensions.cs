@@ -118,12 +118,16 @@ public static class ProjectFileEndpointExtensions
             var fileName = download == false && contentType != "application/octet-stream" ? null : result.File.FileName;
             return Results.File(result.Content, contentType, fileName, enableRangeProcessing: true);
         });
-        api.MapGet("/projects/{projectId:guid}/files/{fileId:guid}/preview", async (Guid projectId, Guid fileId, Guid? versionId, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>
+        api.MapGet("/projects/{projectId:guid}/files/{fileId:guid}/preview", async (Guid projectId, Guid fileId, Guid? versionId,
+            Guid? expectedVersionId, int? sheet, int? firstRow, int? firstColumn, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            var (file, contentType) = await service.OpenPreviewAsync(projectId, fileId, versionId, actor, role, cancellationToken);
             context.Response.Headers.CacheControl = "private, no-store";
             context.Response.Headers.XContentTypeOptions = "nosniff";
+            if (sheet is int sheetIndex)
+                return (IResult)Results.Ok(await service.ReadSpreadsheetPreviewAsync(projectId, fileId, versionId, expectedVersionId,
+                    sheetIndex, firstRow ?? 1, firstColumn ?? 1, actor, role, cancellationToken));
+            var (file, contentType) = await service.OpenPreviewAsync(projectId, fileId, versionId, actor, role, cancellationToken);
             return Results.File(file.Content, contentType, enableRangeProcessing: true);
         });
         api.MapPatch("/projects/{projectId:guid}/files/{fileId:guid}", async (Guid projectId, Guid fileId, RenameProjectEntryRequest request, HttpContext context, ProjectFileService service, CancellationToken cancellationToken) =>

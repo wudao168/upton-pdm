@@ -44,6 +44,8 @@ export const buttonContentSelector = [
   '.production-scan-settings__node', '.el-tag__close',
   '.wr-project', '.ws-project', '.wh-day', '.wh-bar-column', '.pc-day', '.all-category', '.all-categories', '.standard-library__all', '.material-category-all', '.material-category-nav__toggle',
   '.cover-button', '.cover-preview-button', '.material-image-add', '.material-image-card__preview',
+  '.presales-file-tile',
+  '.presales-file-tile',
   '.el-dialog__headerbtn', '.el-drawer__close-btn', '.el-message-box__headerbtn',
 ].join(', ')
 

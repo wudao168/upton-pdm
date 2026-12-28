@@ -12,6 +12,8 @@ const api = vi.hoisted(() => ({
   updateProjectPlanTaskProgress: vi.fn(), getProjectExportMetadata: vi.fn(),
 }))
 vi.mock('../src/api', () => api)
+const childSchedules = vi.hoisted(() => ({ previewChildPlanDates: vi.fn(), saveChildPlanDates: vi.fn() }))
+vi.mock('../src/childPlanSchedule', () => childSchedules)
 const statusContent = vi.hoisted(() => ({ loadGlobalStatusContent: vi.fn() }))
 vi.mock('../src/globalStatusContent', () => statusContent)
 const planExport = vi.hoisted(() => ({ exportProjectPlansExcel: vi.fn(), exportProjectPlansPdf: vi.fn() }))
@@ -55,6 +57,14 @@ async function clickText(text: string) {
   const button = [...document.querySelectorAll<HTMLElement>('button, [role=menuitem]')].find(item => item.textContent?.trim() === text)
   expect(button, text).toBeTruthy()
   button!.click()
+  await flushPromises()
+}
+async function openAllChildPlans() {
+  await clickText('编辑子计划')
+  const all = [...document.querySelectorAll<HTMLButtonElement>('.pdm-child-plan-tabs button')]
+    .find(button => button.textContent?.startsWith('全部子项目'))
+  expect(all).toBeTruthy()
+  all!.click()
   await flushPromises()
 }
 beforeEach(() => {
@@ -579,7 +589,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.find('[aria-label="编辑方案检查计划日期"]').exists()).toBe(true)
     expect(wrapper.find('.pdm-plan-toolbar').text()).toContain('更多操作')
     await clickText('查看子项目汇总')
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     expect(document.body.textContent).toContain('主项目同步')
     await clickText('同步跟随项目')
     expect(api.saveProjectPlan).toHaveBeenCalledWith('root', expect.objectContaining({ expectedRowVersion: 1, createMissingFollowers: true }), 'test')
@@ -629,7 +639,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.get('.pdm-gantt-info-row.is-project').attributes('aria-expanded')).toBe('false')
     expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(0)
     expect(wrapper.get('.pdm-plan-view-tabs').text()).toBe('项目计划（1）')
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     const children = document.querySelectorAll('.pdm-plan-management-list article')
     expect(children).toHaveLength(2)
     expect(children[0]!.textContent).toContain('跟随主项目计划')
@@ -652,7 +662,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.get('.pdm-plan-filters [role=status]').text()).toBe('4 项任务')
     await projectRows()[3]!.trigger('click')
     expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(2)
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     expect(document.querySelectorAll('.pdm-plan-management-list article')[2]!.textContent).toContain('已生效')
   })
 
@@ -916,10 +926,56 @@ describe('项目计划审批和配置', () => {
     expect(deleteMenuItem(wrapper).attributes('title')).toContain('已审批生效')
   })
 
+  it('默认只列出与主计划不同的子项目，统一平移后先预览再批量保存', async () => {
+    const master = { ...structuredClone(draft), id: 'master-plan', projectId: 'root', rowVersion: 4 }
+    const second = { ...structuredClone(draft), id: 'second-plan', projectId: 'target', rowVersion: 6, plannedStart: '2026-09-19' }
+    api.readProjectPlan.mockResolvedValue(master)
+    api.readProjectPlanPortfolio.mockResolvedValue({ rootProjectId: 'root', currentStage: 'Design', projects: [
+      { projectId: 'root', projectCode: 'P1', isRoot: true, hasPlan: true, plan: master },
+      { projectId: 'child', projectCode: 'P1-1', projectName: '设备一', hasPlan: true, plan: draft, scheduleDifferences: ['方案检查日期不同'] },
+      { projectId: 'target', projectCode: 'P1-2', projectName: '设备二', hasPlan: true, plan: second, scheduleDifferences: ['交付日期不同'] },
+      { projectId: 'approved', projectCode: 'P1-3', projectName: '设备三', hasPlan: true, scheduleDifferences: [], plan: draft },
+      { projectId: 'blocked', projectCode: 'P1-4', projectName: '设备四', hasPlan: true, plan: { ...draft, approvalStatus: 'Pending' },
+        scheduleDifferences: ['日期不同'], batchEditBlockedReason: '计划正在审批，请先处理审批。' },
+    ] })
+    render(root)
+    await flushPromises()
+    await clickText('编辑子计划')
+    const editor = document.querySelector<HTMLElement>('[aria-label="批量编辑子项目计划"]')!
+    expect(editor.textContent).not.toContain('设备三')
+    const rows = [...editor.querySelectorAll('.pdm-child-plan-card')]
+    expect(rows).toHaveLength(3)
+    expect(rows[2]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true)
+    rows[0]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    await flushPromises()
+    rows[1]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click()
+    const shift = editor.querySelector<HTMLInputElement>('input[aria-label="统一平移天数"]')!
+    shift.value = '3'
+    shift.dispatchEvent(new Event('input', { bubbles: true }))
+    shift.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushPromises()
+    await clickText('统一平移')
+    const input = { expectedRootRowVersion: 4, projects: [
+      { projectId: 'child', expectedRowVersion: 1, startDate: '2026-09-13' },
+      { projectId: 'target', expectedRowVersion: 6, startDate: '2026-09-22' },
+    ] }
+    childSchedules.previewChildPlanDates.mockResolvedValue(input.projects.map((item, index) => ({
+      projectId: item.projectId, projectCode: `P1-${index + 1}`, originalStart: '2026-09-10', originalFinish: '2026-09-15',
+      plannedStart: item.startDate, plannedFinish: '2026-09-25', tasks: [],
+    })))
+    childSchedules.saveChildPlanDates.mockResolvedValue([{ ...draft, rowVersion: 2 }, { ...second, rowVersion: 7 }])
+    await clickText('预览调整')
+    expect(childSchedules.previewChildPlanDates).toHaveBeenCalledWith('root', input, 'test')
+    expect(childSchedules.saveChildPlanDates).not.toHaveBeenCalled()
+    expect(editor.textContent).toContain('确认 2 个子项目的排期调整')
+    await clickText('确认保存')
+    expect(childSchedules.saveChildPlanDates).toHaveBeenCalledWith('root', input, 'test')
+  })
+
   it('总览提供子项目修改入口，已生效计划没有删除按钮', async () => {
     const wrapper = render(root)
     await flushPromises()
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     const rows = document.querySelectorAll('.pdm-plan-management-list article')
     expect(rows).toHaveLength(3)
     expect(rows[0]!.textContent).toContain('删除计划')
@@ -992,7 +1048,7 @@ describe('项目计划审批和配置', () => {
     api.generateProjectPlan.mockResolvedValue({ ...structuredClone(draft), projectId: 'target' })
     render(root)
     await flushPromises()
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     const targetRow = [...document.querySelectorAll<HTMLElement>('.pdm-plan-management-list article')].find(item => item.textContent?.includes('P1-2 · 设备二'))!
     expect(targetRow.textContent).toContain('默认跟随主项目计划 · 未单独建立')
     targetRow.querySelector<HTMLButtonElement>('button')!.click()
@@ -1028,7 +1084,7 @@ describe('项目计划审批和配置', () => {
     const wrapper = render(root)
     await wrapper.setProps({ canEdit: false, projects: [root, { ...child, primaryProjectManager: 'other', effectiveProjectPermissions: [] }, target, approvedTarget] })
     await flushPromises()
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     expect(document.querySelectorAll('.pdm-plan-management-list article')[0]!.textContent).toContain('查看计划')
     expect(document.querySelectorAll('.pdm-plan-management-list article')[0]!.textContent).not.toContain('删除计划')
     await clickText('关闭')
@@ -1056,7 +1112,7 @@ describe('项目计划审批和配置', () => {
     })
     await flushPromises()
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeDefined()
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     expect(document.querySelectorAll('.pdm-plan-management-list article')[0]!.textContent).toContain('查看计划')
     expect(document.querySelectorAll('.pdm-plan-management-list article')[0]!.textContent).not.toContain('删除计划')
   })
@@ -1077,7 +1133,7 @@ describe('项目计划审批和配置', () => {
     })
     await flushPromises()
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeUndefined()
-    await clickText('编辑子计划')
+    await openAllChildPlans()
     expect(document.querySelectorAll('.pdm-plan-management-list article')[0]!.textContent).toContain('删除计划')
   })
 

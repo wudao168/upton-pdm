@@ -223,7 +223,10 @@ public sealed record U9CustomerQueryResult(
     int ResponseCode,
     string? ResponseMessage,
     IReadOnlyList<U9CustomerReference> Customers,
-    int RawCount);
+    int RawCount,
+    int? TotalCount = null);
+
+public sealed record U9MaterialCodePage(int ResponseCode, string? ResponseMessage, IReadOnlyList<string> Codes, int? TotalCount = null);
 
 public sealed record U9MaterialSampleItem(
     string U9ItemId,
@@ -349,6 +352,10 @@ public interface IU9OpenApiClient
         string token,
         string payloadJson,
         CancellationToken cancellationToken);
+    Task<U9MaterialCodePage> QueryCategoryMaterialCodesAsync(string baseUrl, string token,
+        string organizationCode, string categoryCode, int pageOffset, int pageSize, CancellationToken cancellationToken) =>
+        throw new PdmRuleException("当前 U9C 客户端未提供按组织和分类读取料号的接口。");
+
     Task<U9CustomerQueryResult> QueryCustomerReferencesAsync(
         string baseUrl,
         string path,
@@ -518,6 +525,8 @@ public interface IMaterialRepository
         AuditEntry audit,
         CancellationToken cancellationToken);
     Task<U9MaterialFullSyncRun?> GetLatestU9MaterialFullSyncRunAsync(CancellationToken cancellationToken);
+    Task<U9MaterialFullSyncRun?> GetLatestCompletedU9MaterialFullSyncRunAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyDictionary<string, int>> CountMaterialsByCategoryAsync(CancellationToken cancellationToken);
     Task<U9MaterialFullSyncSettings> GetU9MaterialFullSyncSettingsAsync(CancellationToken cancellationToken);
     Task<U9MaterialFullSyncSettings> SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings settings, CancellationToken cancellationToken);
     Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken);

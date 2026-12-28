@@ -16,7 +16,7 @@ import { createClientUuid } from '../clientId'
 import { applicationApprovalReserve, completeApplicationBudget, copyApplicationBudget } from '../applicationBudget'
 import { applicationSettlementError, copyApplicationSettlement, newApplicationSettlementLine } from '../applicationSettlement'
 import { PdmApiError, readProjectApplications, readProjectApplication, saveProjectApplication, actProjectApplication, approveProjectApplication, supplementProjectApplicationContract, uploadProjectApplicationPresalesFile, cancelProjectApplicationPresalesUpload, saveProjectApplicationPresales, supplementProjectApplicationPresales, downloadProjectApplicationPresalesFile } from '../api'
-import { contractDraftError, copyContractDraft, copyPresalesItems, maxProjectApplicationPresalesFiles, pendingApplicationContract, presalesFileDragType, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile, type ProjectApplicationPresalesItem } from '../projectApplications'
+import { contractDraftError, copyContractDraft, copyPresalesItems, maxProjectApplicationPresalesFiles, pendingApplicationContract, type ProjectApplication, type ProjectApplicationInput, type ProjectApplicationDetail, type ProjectApplicationView, type ProjectApplicationApprovalInput, type ProjectApplicationContractDraft, type ProjectApplicationPresalesFile, type ProjectApplicationPresalesItem } from '../projectApplications'
 
 const props = defineProps<{ token: string; currentUsername: string; active: boolean; requestedId?: string; canOpenProject?: (id: string, tab: 'budget' | 'files') => boolean; openProject?: (id: string, tab: 'budget' | 'files') => Promise<boolean> }>()
 const emit = defineEmits<{ open: [projectId: string]; changed: [] }>()
@@ -49,6 +49,9 @@ const presalesCancelling = ref(false)
 let presalesUploadController: AbortController | null = null
 const unboundPresalesFiles = new Set<string>()
 const formBusy = computed(() => pending.value || presalesBusy.value)
+const canPickPresalesFiles = computed(() => !formBusy.value && presalesFiles.value.length < maxProjectApplicationPresalesFiles)
+const removablePresalesFileIds = computed(() => presalesFiles.value.filter(file =>
+  presalesMode.value !== 'collaborate' || unboundPresalesFiles.has(file.id)).map(file => file.id))
 const formBudgetAccess = computed(() => editing.value?.data ?? view.value)
 const canViewFormBudget = computed(() => formBudgetAccess.value?.canViewBudget === true)
 const canEditFormBudget = computed(() => canViewFormBudget.value && formBudgetAccess.value?.canEditBudget === true)
@@ -215,13 +218,8 @@ function warnOnFormTab(tab: 'info' | 'budget' | 'presales', message: string) {
   formTab.value = tab
   ElMessage.warning(message)
 }
-function startPresalesFileDrag(event: DragEvent, file: ProjectApplicationPresalesFile) {
-  if (formBusy.value || presalesMode.value === 'supplement' || !event.dataTransfer) return
-  event.dataTransfer.effectAllowed = 'copy'
-  event.dataTransfer.setData(presalesFileDragType, file.id)
-}
 async function removePresalesFile(file: ProjectApplicationPresalesFile) {
-  if (formBusy.value) return
+  if (formBusy.value || !removablePresalesFileIds.value.includes(file.id)) return
   presalesBusy.value = true
   try {
     if (unboundPresalesFiles.has(file.id)) {
@@ -458,13 +456,12 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           </el-tab-pane>
           <el-tab-pane label="售前资料" name="presales">
             <section class="application-tab-scroll application-tab-files" aria-label="售前资料">
-              <header class="pdm-folder-toolbar">
+              <header v-if="presalesMode === 'supplement'" class="pdm-folder-toolbar">
                 <p v-if="newSupplementName !== null">保存后归入主项目的售前资料目录。</p>
                 <p v-else-if="supplementItem">{{ supplementItem.name }} · 保存后归入主项目的售前资料目录。</p>
-                <p v-else>创建主项目后，资料自动归入「文件 → 售前资料」。</p>
-                <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="formBusy || presalesFiles.length >= maxProjectApplicationPresalesFiles" @click="presalesPicker?.click()"><Upload :size="15" />上传文件</button>
-                <input ref="presalesPicker" type="file" multiple hidden aria-label="上传售前资料" @change="uploadPresalesFiles">
+                <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="!canPickPresalesFiles" @click="presalesPicker?.click()"><Upload :size="15" />上传文件</button>
               </header>
+              <input ref="presalesPicker" type="file" multiple hidden aria-label="上传售前资料" @change="uploadPresalesFiles">
               <label v-if="presalesMode === 'supplement' && newSupplementName !== null" class="pdm-folder-toolbar">
                 <el-input v-model="newSupplementName" :maxlength="100" :disabled="formBusy" aria-label="补充资料名称" placeholder="补充资料名称" />
               </label>
@@ -473,24 +470,27 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
                 <el-progress :percentage="presalesProgress" aria-label="售前资料上传进度" />
                 <button type="button" class="pdm-text-action" aria-label="取消上传" title="取消上传" :disabled="presalesCancelling || presalesProgress >= 95" @click="cancelPresalesTransfer"><X :size="15" /></button>
               </div>
-              <p v-if="presalesFiles.length && presalesMode !== 'supplement'" class="application-hint">将已上传的文件拖到下方资料项。</p>
-              <div v-if="presalesFiles.length" class="pdm-file-table-wrap">
+              <ProjectPresalesChecklist v-if="presalesMode !== 'supplement'" v-model="presalesItems" :files="presalesFiles"
+                :people="formPresalesPeople" :disabled="formBusy" :removable-file-ids="removablePresalesFileIds" editable
+                @remove-file="removePresalesFile">
+                <template #upload>
+                  <button type="button" class="pdm-primary-action" data-pdm-primary :disabled="!canPickPresalesFiles" @click="presalesPicker?.click()"><Upload :size="15" />上传文件</button>
+                </template>
+              </ProjectPresalesChecklist>
+              <div v-else-if="presalesFiles.length" class="pdm-file-table-wrap">
                 <table class="pdm-file-detail-table" aria-label="售前资料文件">
                   <colgroup><col><col class="application-file-size"><col class="application-file-actions"></colgroup>
                   <thead><tr><th>文件名</th><th>大小</th><th>操作</th></tr></thead>
                   <tbody>
                     <tr v-for="file in presalesFiles" :key="file.id">
-                      <td><span class="pdm-file-name" :title="file.fileName" :draggable="!formBusy && presalesMode !== 'supplement'"
-                        @dragstart="startPresalesFileDrag($event, file)"><File :size="15" /><span>{{ file.fileName }}</span></span></td>
+                      <td><span class="pdm-file-name" :title="file.fileName"><File :size="15" /><span>{{ file.fileName }}</span></span></td>
                       <td>{{ file.length.toLocaleString('zh-CN') }} B</td>
-                      <td><button v-if="presalesMode !== 'collaborate' || unboundPresalesFiles.has(file.id)" type="button" class="pdm-danger-action" title="移除" :disabled="formBusy" :aria-label="`移除 ${file.fileName}`" @click="removePresalesFile(file)"><Trash2 :size="14" /></button></td>
+                      <td><button type="button" class="pdm-danger-action" title="移除" :disabled="formBusy" :aria-label="`移除 ${file.fileName}`" @click="removePresalesFile(file)"><Trash2 :size="14" /></button></td>
                     </tr>
                   </tbody>
                 </table>
               </div>
               <p v-else class="application-hint">暂无已上传文件</p>
-              <ProjectPresalesChecklist v-if="presalesMode !== 'supplement'" v-model="presalesItems" :files="presalesFiles"
-                :people="formPresalesPeople" :disabled="formBusy" editable />
               <el-checkbox v-if="presalesMode === 'application'" v-model="presalesReviewed" :disabled="formBusy">已核对售前资料</el-checkbox>
             </section>
           </el-tab-pane>
@@ -592,21 +592,10 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
                 <button v-if="detail.canConfirmPresales" type="button" class="pdm-primary-action" :disabled="pending" @click="openPresalesEditor()">确认清单</button>
                 <button v-if="detail.canSupplementPresales" type="button" class="pdm-primary-action" :disabled="pending || detailPresalesItems.length >= 40" @click="addPresalesSupplement">添加补充项</button>
               </div>
-              <ProjectPresalesChecklist v-if="detail.application.presalesItems || detail.canSupplementPresales"
-                v-model="detailPresalesItems" :files="detailPresalesFiles" :supplementable="detail.canSupplementPresales" :disabled="pending"
+              <ProjectPresalesChecklist v-if="detail.application.presalesItems || detail.canSupplementPresales || detailPresalesFiles.length"
+                :model-value="detail.application.presalesItems || detail.canSupplementPresales ? detailPresalesItems : []"
+                :files="detailPresalesFiles" :supplementable="detail.canSupplementPresales" :disabled="pending" show-inbox
                 @supplement="openPresalesEditor" @download="downloadPresales" />
-              <div v-if="detailPresalesFiles.length" class="pdm-file-table-wrap">
-                <table class="pdm-file-detail-table" aria-label="申请售前资料文件">
-                  <colgroup><col><col class="application-file-size"></colgroup>
-                  <thead><tr><th>文件名</th><th>大小</th></tr></thead>
-                  <tbody>
-                    <tr v-for="file in detailPresalesFiles" :key="file.id">
-                      <td><button type="button" class="pdm-text-action pdm-file-name" :title="file.fileName" @click="downloadPresales(file)"><File :size="15" /><span>{{ file.fileName }}</span></button></td>
-                      <td>{{ file.length.toLocaleString('zh-CN') }} B</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
               <p v-else class="application-hint">暂无已上传文件</p>
             </section>
           </el-tab-pane>

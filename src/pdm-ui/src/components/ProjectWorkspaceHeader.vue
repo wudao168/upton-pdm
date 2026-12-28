@@ -295,7 +295,7 @@ function drawingDocumentCount(project: ProjectSummary) {
       <section class="pdm-project-sidebar__context" aria-label="当前项目">
         <div class="pdm-project-switcher">
           <SearchField :compact-placeholder="false" class="pdm-project-switcher__display" :class="{ 'is-disabled': switchConfirmationPending || Boolean(switchingProjectId) }" @keydown.esc.capture="quickProjectQuery = ''">
-            <ElAutocomplete v-model="quickProjectQuery" class="pdm-project-switcher__input" aria-label="快速搜索项目" :placeholder="`${rootProject.code} · ${rootProject.name}`" :title="`${rootProject.code} · ${rootProject.name}`"
+            <ElAutocomplete v-model="quickProjectQuery" class="pdm-project-switcher__input" aria-label="快速搜索项目" :placeholder="rootProject.code" :title="rootProject.code"
               :fetch-suggestions="quickProjectSuggestions" :debounce="100" :highlight-first-item="true" popper-class="pdm-project-quick-search" :disabled="switchConfirmationPending || Boolean(switchingProjectId)"
               @select="item => selectQuickProject(item.id)">
               <template #default="{ item }"><strong :title="item.code">{{ item.code }}</strong><small :title="item.name">{{ item.name }}</small></template>
@@ -457,6 +457,7 @@ function drawingDocumentCount(project: ProjectSummary) {
 .pdm-project-switcher__display :deep(.pdm-project-switcher__input .el-input__wrapper) { height: var(--pdm-tab-primary); min-height: var(--pdm-tab-primary); padding: 0 0 0 15px; border: 1px solid #d0d7e1; border-radius: 6px; background: var(--pdm-surface); box-shadow: none !important; }
 .pdm-project-switcher__display :deep(.pdm-project-switcher__input .el-input__wrapper.is-focus) { border-color: #292524; }
 .pdm-project-switcher__display :deep(.pdm-project-switcher__input .el-input__inner) { height: calc(var(--pdm-tab-primary) - 2px); line-height: calc(var(--pdm-tab-primary) - 2px); font-size: .7em; color: #292524; }
+.pdm-project-switcher__display :deep(.pdm-project-switcher__input .el-input__inner::placeholder) { font-weight: 700; }
 .pdm-project-switcher__search-icon { width: var(--pdm-tab-primary); min-width: var(--pdm-tab-primary); height: var(--pdm-tab-primary); flex: 0 0 var(--pdm-tab-primary); padding: 0; border: none; border-radius: 6px; color: #fff; background: #292524; box-shadow: none; transition: all .3s; font-size: .7em; gap: 4px; }
 .pdm-project-switcher__search-icon:hover:not(:disabled) { color: #fff; }
 .pdm-project-switcher__search-icon:hover:not(:disabled) .arrow { margin-right: 0; animation: jello-vertical .9s both; transform-origin: left; }

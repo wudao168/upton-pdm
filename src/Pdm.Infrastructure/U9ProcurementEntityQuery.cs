@@ -169,7 +169,7 @@ public sealed partial class U9OpenApiClient
             var renew = session.Renew;
             while (true)
             {
-                using var response = await ReadProcurementPageAsync(baseUrl, session.Token, payload, cancellationToken);
+                using var response = await ReadCommonEntityPageAsync(baseUrl, session.Token, payload, cancellationToken);
                 if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
                 using var document = ParseJson(await response.Content.ReadAsStringAsync(cancellationToken), "U9C采购实体查询响应不是有效JSON。");
                 var root = document.RootElement;
@@ -203,7 +203,7 @@ public sealed partial class U9OpenApiClient
     }
 
     // 这里只处理固定实体读取的网络重试。令牌续期由上层根据 U9C 业务返回码发起。
-    private async Task<HttpResponseMessage> ReadProcurementPageAsync(
+    private async Task<HttpResponseMessage> ReadCommonEntityPageAsync(
         string baseUrl, string token, string payload, CancellationToken cancellationToken)
     {
         var endpoint = BuildEndpoint(baseUrl, "/webapi/CommonEntity/Query");

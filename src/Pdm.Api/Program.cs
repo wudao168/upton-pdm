@@ -360,6 +360,7 @@ builder.Services.AddSingleton<U9InventorySyncCoordinator>();
 builder.Services.AddScoped<U9ProcurementService>();
 builder.Services.AddScoped<ReleasePreviewService>();
 builder.Services.AddScoped<ProductionDrawingService>();
+builder.Services.AddScoped<WearPartDrawingExport>();
 builder.Services.AddScoped<ProductionTrackingService>();
 builder.Services.AddScoped<ProductionScanService>();
 builder.Services.AddScoped<ProductionLabelService>();
@@ -416,7 +417,7 @@ builder.Services.AddCors(options => options.AddPolicy("PlmClients", policy => po
     .WithOrigins("http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5175", "http://localhost:5175",
         $"https://{PlmHttpContract.UiHost}", $"https://{PlmHttpContract.LegacyUiHost}")
     .AllowAnyHeader()
-    .WithExposedHeaders("X-UPLM-Session-Final", PlmHttpContract.RequestIdHeader, PlmHttpContract.LegacyRequestIdHeader)
+    .WithExposedHeaders("Content-Disposition", "X-UPLM-Session-Final", PlmHttpContract.RequestIdHeader, PlmHttpContract.LegacyRequestIdHeader)
     .AllowAnyMethod()));
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options =>

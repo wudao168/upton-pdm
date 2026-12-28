@@ -139,16 +139,26 @@ public sealed class InMemoryProjectPlanningRepository : IProjectPlanningReposito
         }
     }
 
-    public Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken cancellationToken,
+        ProjectPlanReadGuard? readGuard = null)
     {
         lock (gate)
         {
+            if (readGuard is not null && (!plans.TryGetValue(readGuard.PlanId, out var checkedPlan)
+                || checkedPlan.IsDeleted || checkedPlan.RowVersion != readGuard.RowVersion || checkedPlan.ProjectId != readGuard.ProjectId))
+                throw new PdmConflictException("主项目计划已更新，请刷新后重新比对。");
             var originalPlans = plans.ToArray();
             var originalVersionCount = versions.Count;
             try
             {
                 return Task.FromResult<IReadOnlyList<ProjectPlan>>(writes.Select(write =>
-                    SavePlanAsync(write.Plan, write.ExpectedRowVersion, write.Version, cancellationToken).GetAwaiter().GetResult()).ToArray());
+                {
+                    try { return SavePlanAsync(write.Plan, write.ExpectedRowVersion, write.Version, cancellationToken).GetAwaiter().GetResult(); }
+                    catch (PdmConflictException) when (readGuard is not null)
+                    {
+                        throw new PdmConflictException($"子项目 {write.ProjectCode} 的计划在保存时已更新，本批未保存，请刷新后重试。");
+                    }
+                }).ToArray());
             }
             catch
             {

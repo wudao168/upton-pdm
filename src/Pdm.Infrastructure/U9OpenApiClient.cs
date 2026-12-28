@@ -464,15 +464,20 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         using var document = ParseJson(responseJson, "U9C客户参照查询响应不是有效JSON。");
         var root = document.RootElement;
         var responseCode = ReadInt(root, "ResCode") ?? throw new PdmRuleException("U9C客户参照查询响应缺少ResCode。");
-        var rows = ReadNestedDataRows(root);
+        var materialReference = ReadString(payload.RootElement, "ReferenceCode") == "ItemMaster";
+        if (responseCode != 0) return new(responseCode, ReadMessage(root), [], 0);
+        if (materialReference && ReadBool(root, "Success") == false)
+            throw new PdmRuleException("U9C料品参照未成功，请检查接口设置后重新对账。");
+        var rows = ReadNestedDataRows(root, materialReference, out var totalCount);
         var customers = rows
             .Select(row => new U9CustomerReference(
                 ReadString(row, "Code", "code") ?? string.Empty,
                 ReadString(row, "Name", "name") ?? string.Empty))
-            .Where(customer => !string.IsNullOrWhiteSpace(customer.Code) && !string.IsNullOrWhiteSpace(customer.Name))
+            .Where(customer => !string.IsNullOrWhiteSpace(customer.Code)
+                && (materialReference || !string.IsNullOrWhiteSpace(customer.Name)))
             .DistinctBy(customer => customer.Code, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        return new U9CustomerQueryResult(responseCode, ReadMessage(root), customers, rows.Count);
+        return new U9CustomerQueryResult(responseCode, ReadMessage(root), customers, rows.Count, totalCount);
     }
 
     public Task<U9BomQueryResult> QueryBomsAsync(
@@ -796,18 +801,24 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         return ReadDateTimeOffset(row, "MovementDate");
     }
 
-    private static IReadOnlyList<JsonElement> ReadNestedDataRows(JsonElement root)
+    private static IReadOnlyList<JsonElement> ReadNestedDataRows(JsonElement root, bool materialReference, out int? totalCount)
     {
+        totalCount = ReadInt(root, "TotalCount", "RecordCount");
+        IReadOnlyList<JsonElement> InvalidData() => materialReference
+            ? throw new PdmRuleException("U9C料品参照缺少有效的明细集合，无法确认料品数量，请重新对账。")
+            : [];
         if (!TryGet(root, "Data", out var outerData) || outerData.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            return [];
+            return InvalidData();
         if (outerData.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(outerData.GetString()))
             return [];
         using var outerDocument = outerData.ValueKind == JsonValueKind.String
             ? ParseNestedJson(outerData.GetString() ?? "{}", "U9C客户参照响应Data不是有效JSON。")
             : JsonDocument.Parse(outerData.GetRawText());
         var outer = outerDocument.RootElement;
+        if (outer.ValueKind != JsonValueKind.Object) return InvalidData();
+        totalCount ??= ReadInt(outer, "TotalCount", "RecordCount");
         if (!TryGet(outer, "Data", out var rows) || rows.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-            return [];
+            return InvalidData();
         if (rows.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(rows.GetString()))
             return [];
         using var rowsDocument = rows.ValueKind == JsonValueKind.String
@@ -816,7 +827,7 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         var value = rowsDocument.RootElement;
         return value.ValueKind == JsonValueKind.Array
             ? value.EnumerateArray().Select(row => row.Clone()).ToArray()
-            : value.ValueKind == JsonValueKind.Object ? [value.Clone()] : [];
+            : value.ValueKind == JsonValueKind.Object ? [value.Clone()] : InvalidData();
     }
 
     private static U9BomReference ReadBom(JsonElement row) => new(

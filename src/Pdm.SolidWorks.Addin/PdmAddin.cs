@@ -5508,6 +5508,7 @@ public sealed partial class PdmAddin : ISwAddin
         var selectionClient = apiClient;
         var selectionActor = authenticatedUsername;
         var selectionScope = selectionClient.EditJournalScope;
+        var mainDrawing = ReadArchiveMainDrawing(currentTree);
         var dialog = ShowArchiveSelection(() => CreateBatchOperationDialog(
             currentTree,
             items,
@@ -5517,7 +5518,7 @@ public sealed partial class PdmAddin : ISwAddin
             initialOperation,
             initiallySelectedPaths,
             inheritedDrawingProjects,
-            userDisplayNames, standardLibraryArchiveAllowed, initialStandardLibrary, initialStandardDrawingType));
+            userDisplayNames, standardLibraryArchiveAllowed, initialStandardLibrary, initialStandardDrawingType, mainDrawing));
         LogCheckInCheckpoint("batch-dialog-show", currentTree.FullPath);
         var dialogResult = dialog.Result;
         LogCheckInCheckpoint("batch-dialog-result-" + dialogResult, currentTree.FullPath);
@@ -5558,14 +5559,17 @@ public sealed partial class PdmAddin : ISwAddin
                     if (selectionClient != apiClient || selectionActor != authenticatedUsername || selectionScope != apiClient.EditJournalScope
                         || !PathsEqual(currentTree.FullPath, (application.ActiveDoc as IModelDoc2)?.GetPathName()))
                         throw new InvalidOperationException("确认范围期间活动图档或登录身份已切换，请从目标图档重新存档。");
+                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId);
                     if (session != null)
                     {
                         session.ArchiveProjectId = selectedProjectId;
+                        session.ConfirmedMainDrawing = dialog.ConfirmedMainDrawing;
                         session.ArchiveRootPath = currentTree.FullPath;
                         session.ConfirmedSourcePaths = selectedItems.Select(item => item.Node.FullPath)
                             .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                     }
-                    if (await TryResumePreparedArchiveAsync(currentTree.FullPath, selectedProjectId, selectedItems, operationToken)) return;
+                    if (await TryResumePreparedArchiveAsync(currentTree.FullPath, selectedProjectId, selectedItems,
+                        dialog.ConfirmedMainDrawing, operationToken)) return;
                     if (!await ReconcileArchiveBatchesAsync())
                     {
                         ShowError("上次整批存档结果尚未核对，请确认服务器连接后重试。本地文件和恢复记录已保留。");
@@ -5705,6 +5709,7 @@ public sealed partial class PdmAddin : ISwAddin
                     ValidateHistoricalReferenceScope(currentTree, checkInPlan.Items);
 
                     batchCancellation.Token.ThrowIfCancellationRequested();
+                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId);
                     reportBatchStage("正在准备全部文件权限…");
                     LogOperation(string.Concat("Batch check-in execution start items=", checkInPlan.Items.Count));
                     var result = await CheckInBatchAsync(
@@ -7466,6 +7471,8 @@ public sealed partial class PdmAddin : ISwAddin
                     ArchiveWarningGate.Check(Upton.Pdm.Domain.ArchiveWarningPolicy.CodeOf(warning), item.Node.FileName + "：" + warning);
             if (items.Any(item => item.Node.ReferenceWarnings.Any(warning => !Upton.Pdm.Domain.ArchiveWarningPolicy.IsToolboxReferenceWarning(warning))))
                 await apiClient.RequireReferenceWarningsSupportAsync(cancellationToken);
+            if (ArchiveSession.Current?.ConfirmedMainDrawing is ArchiveMainDrawingReview mainDrawingConfirmation)
+                VerifyArchiveMainDrawing(mainDrawingConfirmation, projectId);
             try { ArchiveBatchJournal.Begin(batchId, checkoutSessionId, apiClient.EditJournalScope, authenticatedUsername); }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             { throw new InvalidOperationException("无法保存本机存档恢复记录，尚未上传任何文件。请检查本机磁盘空间及缓存目录权限后重试。", error); }
@@ -7746,6 +7753,7 @@ public sealed partial class PdmAddin : ISwAddin
                             ProjectId = projectId,
                             ProjectCode = availableProjects.FirstOrDefault(project => project.Id == projectId)?.Code,
                             RootPath = originalDocumentPath,
+                            MainDrawing = ArchiveSession.Current?.ConfirmedMainDrawing,
                             ConfirmedSourcePaths = ArchiveSession.Current?.ConfirmedSourcePaths,
                             Files = staged.Select(file => new PreparedArchiveSource
                             {

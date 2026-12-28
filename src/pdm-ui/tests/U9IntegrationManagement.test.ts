@@ -2,10 +2,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import U9IntegrationManagement from '../src/components/U9IntegrationManagement.vue'
+import type { U9MaterialFullSyncSettings, U9MaterialSyncOption } from '../src/types'
 
 const api = vi.hoisted(() => ({
   getU9MaterialIntegration: vi.fn(),
   getU9MaterialFullSyncStatus: vi.fn(),
+  updateU9MaterialFullSyncSettings: vi.fn(),
   getU9InventorySyncStatus: vi.fn(),
   getU9ProcurementSyncStatus: vi.fn(),
   startU9MaterialFullSync: vi.fn(),
@@ -49,6 +51,23 @@ function mountPage() {
     },
     global: { plugins: [ElementPlus] },
   })
+}
+
+function syncStatus(categoryCodes: string[] = ['01']) {
+  const settings = { autoSyncEnabled: true, scheduleTime: '02:00', syncIntervalHours: 24, referencePageSize: 1000, detailBatchSize: 50, categoryCodes }
+  const base = {
+    parentCode: null, allowCreate: true, isVisible: true, isActive: true, pdmKind: 'Standard',
+    selectable: true, u9Count: null, plmCount: 0, differenceCount: null, checkedAt: null,
+  }
+  const categoryOptions: U9MaterialSyncOption[] = [
+    { ...base, code: '01', name: '原料', u9Count: 0, differenceCount: 0, checkedAt: '2026-12-28T01:00:00Z' },
+    { ...base, code: '0101', name: '电气外购件', parentCode: '01', allowCreate: false, u9Count: 5155, plmCount: 1175, differenceCount: 3980, checkedAt: '2026-12-28T02:00:00Z' },
+    { ...base, code: '02', name: '半成品' },
+    { ...base, code: '0201', name: '已失效', parentCode: '02', isActive: false, selectable: false },
+    { ...base, code: '0202', name: '已隐藏', parentCode: '02', isVisible: false, selectable: false },
+    { ...base, code: '03', name: '未设置', pdmKind: null, selectable: false },
+  ].map(item => ({ ...item, selected: categoryCodes.includes(item.code) }))
+  return { settings, categoryOptions, categories: categoryOptions.filter(item => item.selected) }
 }
 
 describe('U9IntegrationManagement', () => {
@@ -156,6 +175,78 @@ describe('U9IntegrationManagement', () => {
     expect(inventoryPanel.text()).not.toContain('库存查询接口路径')
     expect(inventoryPanel.find('input[name="u9InventoryQueryPath"]').exists()).toBe(false)
     expect(api.getU9InventorySyncStatus).toHaveBeenCalledWith('token')
+  })
+
+  it('同步范围独立于开放创建，父子分别勾选，全选含折叠分类，明确空范围且刷新不覆盖草稿', async () => {
+    let status = syncStatus()
+    api.getU9MaterialFullSyncStatus.mockImplementation(async () => status)
+    api.updateU9MaterialFullSyncSettings.mockImplementation(async (input: U9MaterialFullSyncSettings) => {
+      status = syncStatus(input.categoryCodes)
+      return status.settings
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+    await wrapper.get('#tab-material-sync').trigger('click')
+    const panel = wrapper.get('[aria-label="U9C料品自动全量同步"]')
+    const button = (name: string) => panel.findAll('button').find(item => item.text() === name)!
+    const checkbox = (code: string) => panel.get<HTMLInputElement>('input[aria-label^="参与同步 ' + code + ' "]')
+    const rows = panel.findAll('[aria-label="同步范围及数量"] tbody tr')
+    const columns = (row: number) => rows[row].findAll('td').map(item => item.text())
+    expect(columns(0).slice(1, 5)).toEqual(['是', '0', '0', '0'])
+    expect(columns(1).slice(1, 5)).toEqual(['否', '5,155', '1,175', '3,980'])
+    expect(columns(1)[5]).toContain('10:00:00')
+    expect(columns(2).slice(1)).toEqual(['是', '待核对', '0', '待核对', '—'])
+    expect(columns(3)[0]).toContain('U9C 无效')
+    expect(columns(4)[0]).toContain('PLM 不可见')
+    expect(columns(5)[0]).toContain('未映射业务分类')
+    for (const code of ['0201', '0202', '03']) expect(checkbox(code).element.disabled).toBe(true)
+    expect(checkbox('01').element.checked).toBe(true)
+    expect(checkbox('0101').element.checked).toBe(false)
+    expect(button('立即全量同步').attributes('disabled')).toBeUndefined()
+    await checkbox('0101').setValue(true)
+    await checkbox('01').setValue(false)
+    expect(button('立即全量同步').attributes('disabled')).toBeDefined()
+    await button('刷新').trigger('click')
+    await flushPromises()
+    expect(checkbox('0101').element.checked).toBe(true)
+    expect(checkbox('01').element.checked).toBe(false)
+    await panel.get('[aria-label="折叠原料"]').trigger('click')
+    expect(panel.find('[aria-label="参与同步 0101 电气外购件"]').exists()).toBe(false)
+    await button('清空').trigger('click')
+    await button('全选').trigger('click')
+    expect(panel.text()).toContain('已选 3 / 3')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.updateU9MaterialFullSyncSettings).toHaveBeenCalledWith({ ...syncStatus().settings, categoryCodes: ['01', '0101', '02'] }, 'token')
+    expect(button('立即全量同步').attributes('disabled')).toBeUndefined()
+    await button('清空').trigger('click')
+    await panel.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.updateU9MaterialFullSyncSettings).toHaveBeenLastCalledWith({ ...syncStatus().settings, categoryCodes: [] }, 'token')
+    expect(button('立即全量同步').attributes('disabled')).toBeDefined()
+    expect(panel.text()).toContain('请勾选分类并保存后再同步')
+    expect(api.startU9MaterialFullSync).not.toHaveBeenCalled()
+    expect(api.updateU9MaterialIntegration).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('切换公司后忽略旧响应，撤销权限后不再展示或加载同步范围', async () => {
+    let finishFirst!: (status: ReturnType<typeof syncStatus>) => void
+    api.getU9MaterialFullSyncStatus.mockReturnValueOnce(new Promise(resolve => { finishFirst = resolve }))
+      .mockResolvedValue(syncStatus(['02']))
+    const wrapper = mountPage()
+    await wrapper.setProps({ companyId: 'org-b', token: 'token-b' })
+    await flushPromises()
+    finishFirst(syncStatus())
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('[aria-label="参与同步 02 半成品"]').element.checked).toBe(true)
+    expect(wrapper.get<HTMLInputElement>('[aria-label="参与同步 01 原料"]').element.checked).toBe(false)
+    await wrapper.setProps({ canManageBase: false })
+    await flushPromises()
+    expect(wrapper.find('[aria-label="同步范围"]').exists()).toBe(false)
+    expect(api.getU9MaterialFullSyncStatus).toHaveBeenCalledTimes(2)
+    expect(api.getU9MaterialFullSyncStatus).toHaveBeenLastCalledWith('token-b')
+    wrapper.unmount()
   })
 
   it('保存基础设置时保留料品接口参数', async () => {

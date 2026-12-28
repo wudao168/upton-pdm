@@ -70,7 +70,10 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
         // 钉钉绑定服务按所选项目和主项目核验独立权限，无需额外授予项目全部编辑权限。
         var projectDingTalkBinding = HttpMethods.IsPut(context.Request.Method) && resource.TrimEnd('/') == "dingtalk"
             || HttpMethods.IsPost(context.Request.Method) && resource.TrimEnd('/') is "dingtalk/binding-command" or "dingtalk/entry";
-        if (!read && !readPost && !archive && !useProductionFlowGrant && !projectDingTalkBinding)
+        // 批量编辑以主项目定位范围，计划服务对每个实际写入的子项目校验编辑权限。
+        var childPlanBatch = HttpMethods.IsPost(context.Request.Method) && resource.TrimEnd('/') == "plan/child-schedules/preview"
+            || HttpMethods.IsPut(context.Request.Method) && resource.TrimEnd('/') == "plan/child-schedules";
+        if (!read && !readPost && !archive && !useProductionFlowGrant && !projectDingTalkBinding && !childPlanBatch)
         {
             if (HttpMethods.IsPost(context.Request.Method) && Regex.IsMatch(resource, @"^expense-requests/[0-9a-f-]{36}/decision/?$"))
                 Require(PermissionCodes.ProjectExpenseApprove, "当前账号没有该项目的费用审批权限。");

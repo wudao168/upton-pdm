@@ -1,10 +1,12 @@
+import type { ProjectPhaseOwnerKey } from './projectPersonnelRoles'
+
+export type { ProjectPhaseOwnerKey } from './projectPersonnelRoles'
 export type DocumentKind = 'Assembly' | 'Part' | 'Drawing'
 export type ReferenceStatus = 'Normal' | 'Suppressed' | 'Hidden' | 'Lightweight' | 'Virtual' | 'Missing' | 'Unregistered' | 'Unarchived'
 export type DocumentFilter = 'all' | 'model' | 'drawing' | 'issue'
 export type VersionAlignmentStatus = 'Synced' | 'StructureStale' | 'VersionConflict' | 'NotSnapshotted'
 export type PreviewMode = 'model' | 'drawing'
 export type SolidWorksOpenMode = 'LatestReadOnly' | 'LatestReleased' | 'LatestEdit' | 'SpecificReadOnly' | 'PropertyWriteback'
-export type ProjectPhaseOwnerKey = 'ElectricalEngineer' | 'ElectricalHardware' | 'StandardProcurement' | 'NonStandardProcurement' | 'NonStandardProduction' | 'MechanicalAssembly' | 'ElectricalAssembly' | 'ElectricalCommissioning' | 'Acceptance'
 export type ProjectPhaseOwners = Partial<Record<ProjectPhaseOwnerKey, string>>
 export type ProjectPhaseOwnerUpdateScope = ProjectPhaseOwnerKey | 'selected'
 
@@ -315,6 +317,8 @@ export interface ProjectPlanPortfolioItem {
   isLagging: boolean
   isAtRisk: boolean
   plan?: ProjectPlan
+  scheduleDifferences?: string[] | null
+  batchEditBlockedReason?: string | null
 }
 
 export interface ProjectPlanPortfolio {
@@ -2581,6 +2585,20 @@ export interface U9MaterialFullSyncCategory {
   name: string
 }
 
+export interface U9MaterialSyncOption extends U9MaterialFullSyncCategory {
+  parentCode?: string | null
+  allowCreate: boolean
+  isVisible: boolean
+  isActive: boolean
+  pdmKind?: string | null
+  selectable: boolean
+  selected: boolean
+  u9Count?: number | null
+  plmCount: number
+  differenceCount?: number | null
+  checkedAt?: string | null
+}
+
 export interface U9MaterialFullSyncCategoryResult {
   categoryCode: string
   categoryName: string
@@ -2621,6 +2639,7 @@ export interface U9MaterialFullSyncSettings {
   syncIntervalHours: number
   referencePageSize: number
   detailBatchSize: number
+  categoryCodes?: string[]
 }
 
 export interface U9MaterialFullSyncStatusResponse {
@@ -2628,6 +2647,7 @@ export interface U9MaterialFullSyncStatusResponse {
   lastSuccessAt?: string | null
   nextRunAt?: string | null
   categories: U9MaterialFullSyncCategory[]
+  categoryOptions?: U9MaterialSyncOption[]
   latestRun?: U9MaterialFullSyncRun | null
 }
 

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import PersonName from './PersonName.vue'
 import UserSelect from './UserSelect'
+import ProjectChildPlanBatchEditor from './ProjectChildPlanBatchEditor.vue'
+import { previewChildPlanDates, saveChildPlanDates, type BatchEditChildPlanDatesInput } from '../childPlanSchedule'
 import { canPerformPlanOperation, canWritePlan, useProjectCenterAccess, type PlanOperation } from '../projectCenterAccess'
 const { write: projectWritable, export: projectExport } = useProjectCenterAccess()
 import SquareLoader from './SquareLoader.vue'
@@ -222,6 +224,12 @@ const taskSortPreview = shallowRef<{ planId: string; rowVersion: number; stage: 
 onBeforeUnmount(clearTaskSortDrag)
 const reuseDialogOpen = ref(false)
 const manageDialogOpen = ref(false)
+const showAllChildPlans = ref(false)
+const childBatchWorking = ref(false)
+watch(manageDialogOpen, open => {
+  childBatchWorking.value = false
+  if (open) showAllChildPlans.value = false
+})
 const deleteDialogOpen = ref(false)
 const deleteSelectionDialogOpen = ref(false)
 const deleteTarget = ref<ProjectPlan | null>(null)
@@ -258,6 +266,8 @@ const portfolioMode = computed(() => isMasterWithChildren.value && !masterPlanMo
 const sourceProjectOptions = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.hasPlan && canManageProject(item.projectId, 'reuse')))
 const targetProjectOptions = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot && item.projectId !== reuseForm.sourceProjectId))
 const managedChildPlans = computed(() => (portfolio.value?.projects ?? []).filter(item => !item.isRoot))
+const divergentChildPlans = computed(() => managedChildPlans.value.filter(
+  (item): item is ProjectPlanPortfolioItem & { plan: ProjectPlan } => !!item.plan && !!item.scheduleDifferences?.length))
 const ownsDisplayedPlan = computed(() => Boolean(plan.value && !inheritedParentPlan.value && plan.value.projectId === props.project.id))
 const canEditHolidays = computed(() => ownsDisplayedPlan.value && projectWritable.value && canManageProject(props.project.id, 'update'))
 function openHolidays() {
@@ -363,6 +373,17 @@ const canDeleteSelectedTask = computed(() => Boolean(selectedTask.value && canEd
 function editChildPlan(projectId: string) {
   manageDialogOpen.value = false
   emit('switchProject', projectId)
+}
+
+function previewChildBatch(input: BatchEditChildPlanDatesInput) {
+  return previewChildPlanDates(rootProject.value.id, input, props.token)
+}
+
+async function saveChildBatch(input: BatchEditChildPlanDatesInput) {
+  const rootId = rootProject.value.id
+  const saved = await commitPlanUpdate(saveChildPlanDates(rootId, input, props.token))
+  if (rootProject.value.id === rootId) manageDialogOpen.value = false
+  ElMessage.success(`已保存 ${saved.length} 个子项目的排期`)
 }
 
 function openChildGenerate(item: ProjectPlanPortfolioItem) {
@@ -2019,51 +2040,53 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
               <small role="status"><template v-if="taskSortPreview">正在保存任务顺序…</template><template v-else-if="hasTimelineFilters">匹配 {{ matchingPlanTasks.length }} / {{ planTaskEntries.length }} 项任务</template><template v-else>{{ planTaskEntries.length }} 项任务</template></small>
             </div>
           </div>
-          <div class="pdm-plan-action-group">
-            <button type="button" class="pdm-secondary-action pdm-plan-toolbar-toggle" :aria-expanded="toolbarPopup === 'actions'" @click="toggleToolbarPopup('actions')">
-              计划操作<ChevronDown :size="13" />
-            </button>
-            <div class="pdm-plan-toolbar__actions" :class="{ 'is-revealed': toolbarPopup === 'actions' }" @click="onToolbarAction">
-              <template v-if="canApprove"><button type="button" class="pdm-primary-action" :disabled="saving" @click="decideApproval(true)">批准生效</button><button type="button" class="pdm-secondary-action" :disabled="saving" @click="decideApproval(false)">退回</button></template>
-              <button v-if="!portfolioMode && canStartChange" type="button" class="pdm-secondary-action pdm-danger-action" :disabled="saving" @click="openChangeRequest">变更计划</button>
-              <button v-if="!portfolioMode && ownsDisplayedPlan && plan?.changeRequest" type="button" class="pdm-secondary-action" @click="changeReviewOpen = true">{{ pendingChange ? '权限待审批' : '变更申请记录' }}</button>
-              <button v-if="!portfolioMode && canCompleteChange" type="button" class="pdm-primary-action" :disabled="saving" @click="completeChangeDraft">完成变更并生效</button>
-              <button v-if="!portfolioMode && canAbandonChange" type="button" class="pdm-secondary-action" :disabled="saving" @click="abandonChangeDraft">放弃变更</button>
-              <button v-if="!portfolioMode && canSubmitPlan" type="button" class="pdm-primary-action" :disabled="saving" @click="submitApproval">提交审批</button>
-              <button v-if="portfolioMode && isMasterWithChildren" type="button" class="pdm-primary-action" data-pdm-primary @click="masterPlanMode = true">编辑主计划</button>
-              <button v-if="portfolioMode && (managedChildPlans.length || plan?.childSyncResults?.length || canEditSchedule(plan))" type="button" class="pdm-secondary-action" @click="manageDialogOpen = true">编辑子计划</button>
-              <ElDropdown trigger="click" @command="closeToolbarPopup">
-                <button type="button" class="pdm-secondary-action">更多操作</button>
-                <template #dropdown>
-                  <ElDropdownMenu>
-                    <ElDropdownItem :disabled="saving || !canDeleteDisplayedPlan" :title="deleteDisabledReason || (isEffective(plan) ? '删除现行计划和变更草稿' : '删除未审批计划')" @click="openToolbarDelete">删除计划</ElDropdownItem>
-                    <ElDropdownItem v-if="canReusePlan" :disabled="sourceProjectOptions.length === 0" @click="openReuse">复制计划</ElDropdownItem>
-                    <ElDropdownItem v-if="canManageTemplates" @click="templatesDrawerOpen = true"><Settings :size="14" />计划模板</ElDropdownItem>
-                    <ElDropdownItem :disabled="!rootExportPlan && !childExportOptions.length" v-if="projectExport" @click="openExportDialog"><Download :size="14" />导出计划</ElDropdownItem>
-                    <ElDropdownItem @click="openHolidays">假期</ElDropdownItem>
-                  </ElDropdownMenu>
-                </template>
-              </ElDropdown>
-              <button type="button" class="pdm-secondary-action" :disabled="loading || saving || savingHolidays" @click="load"><RefreshCw :size="14" />刷新</button>
-              <button v-if="!portfolioMode && isMasterWithChildren" type="button" class="pdm-secondary-action" @click="masterPlanMode = false">查看子项目汇总</button>
-              <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" :data-pdm-primary="plan ? null : true" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
-              <label v-if="hasVisibleBaseline" class="pdm-plan-switch"><input v-model="showBaseline" type="checkbox">显示基线</label>
-              <label class="pdm-plan-switch"><input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">显示假期</label>
-              <div v-if="displayedPlans.length" class="pdm-plan-scale">
-                <button type="button" class="pdm-secondary-action" @click="changeScale('week')">全计划</button>
-                <button type="button" class="pdm-secondary-action" :aria-pressed="focusToday" @click="changeScale('day', true)">定位今天</button>
+          <div class="pdm-plan-toolbar__right">
+            <div class="pdm-plan-action-group">
+              <button type="button" class="pdm-secondary-action pdm-plan-toolbar-toggle" :aria-expanded="toolbarPopup === 'actions'" @click="toggleToolbarPopup('actions')">
+                计划操作<ChevronDown :size="13" />
+              </button>
+              <div class="pdm-plan-toolbar__actions" :class="{ 'is-revealed': toolbarPopup === 'actions' }" @click="onToolbarAction">
+                <template v-if="canApprove"><button type="button" class="pdm-primary-action" :disabled="saving" @click="decideApproval(true)">批准生效</button><button type="button" class="pdm-secondary-action" :disabled="saving" @click="decideApproval(false)">退回</button></template>
+                <button v-if="!portfolioMode && canStartChange" type="button" class="pdm-secondary-action pdm-danger-action" :disabled="saving" @click="openChangeRequest">变更计划</button>
+                <button v-if="!portfolioMode && ownsDisplayedPlan && plan?.changeRequest" type="button" class="pdm-secondary-action" @click="changeReviewOpen = true">{{ pendingChange ? '权限待审批' : '变更申请记录' }}</button>
+                <button v-if="!portfolioMode && canCompleteChange" type="button" class="pdm-primary-action" :disabled="saving" @click="completeChangeDraft">完成变更并生效</button>
+                <button v-if="!portfolioMode && canAbandonChange" type="button" class="pdm-secondary-action" :disabled="saving" @click="abandonChangeDraft">放弃变更</button>
+                <button v-if="!portfolioMode && canSubmitPlan" type="button" class="pdm-primary-action" :disabled="saving" @click="submitApproval">提交审批</button>
+                <button v-if="portfolioMode && isMasterWithChildren" type="button" class="pdm-primary-action" data-pdm-primary @click="masterPlanMode = true">编辑主计划</button>
+                <button v-if="portfolioMode && (managedChildPlans.length || plan?.childSyncResults?.length || canEditSchedule(plan))" type="button" class="pdm-secondary-action" @click="manageDialogOpen = true">编辑子计划</button>
+                <ElDropdown trigger="click" @command="closeToolbarPopup">
+                  <button type="button" class="pdm-secondary-action">更多操作</button>
+                  <template #dropdown>
+                    <ElDropdownMenu>
+                      <ElDropdownItem :disabled="saving || !canDeleteDisplayedPlan" :title="deleteDisabledReason || (isEffective(plan) ? '删除现行计划和变更草稿' : '删除未审批计划')" @click="openToolbarDelete">删除计划</ElDropdownItem>
+                      <ElDropdownItem v-if="canReusePlan" :disabled="sourceProjectOptions.length === 0" @click="openReuse">复制计划</ElDropdownItem>
+                      <ElDropdownItem v-if="canManageTemplates" @click="templatesDrawerOpen = true"><Settings :size="14" />计划模板</ElDropdownItem>
+                      <ElDropdownItem :disabled="!rootExportPlan && !childExportOptions.length" v-if="projectExport" @click="openExportDialog"><Download :size="14" />导出计划</ElDropdownItem>
+                      <ElDropdownItem @click="openHolidays">假期</ElDropdownItem>
+                    </ElDropdownMenu>
+                  </template>
+                </ElDropdown>
+                <button type="button" class="pdm-secondary-action" :disabled="loading || saving || savingHolidays" @click="load"><RefreshCw :size="14" />刷新</button>
+                <button v-if="!portfolioMode && isMasterWithChildren" type="button" class="pdm-secondary-action" @click="masterPlanMode = false">查看子项目汇总</button>
+                <button v-if="!portfolioMode && canGeneratePlan" type="button" class="pdm-primary-action" :data-pdm-primary="plan ? null : true" @click="openGenerate()"><Calendar :size="14" />{{ plan ? '重新生成' : '生成初始计划' }}</button>
+                <label v-if="hasVisibleBaseline" class="pdm-plan-switch"><input v-model="showBaseline" type="checkbox">显示基线</label>
+                <label class="pdm-plan-switch"><input v-model="showNonWorkingDays" aria-label="显示假期" type="checkbox">显示假期</label>
+                <div v-if="displayedPlans.length" class="pdm-plan-scale">
+                  <button type="button" class="pdm-secondary-action" @click="changeScale('week')">全计划</button>
+                  <button type="button" class="pdm-secondary-action" :aria-pressed="focusToday" @click="changeScale('day', true)">定位今天</button>
+                </div>
+                <button v-if="!portfolioMode && canEditSchedule(plan)" type="button" class="pdm-secondary-action" @click="shiftPlan">批量调整</button>
+                <button v-if="!portfolioMode && plan && canEditSchedule(plan) && !hasStageAllocation(plan.stages)" type="button" class="pdm-secondary-action" @click="openStageConfiguration">阶段配置</button>
+                <button v-if="!portfolioMode && ownsDisplayedPlan" type="button" class="pdm-secondary-action" @click="openVersions"><History :size="14" />版本对比</button>
               </div>
-              <button v-if="!portfolioMode && canEditSchedule(plan)" type="button" class="pdm-secondary-action" @click="shiftPlan">批量调整</button>
-              <button v-if="!portfolioMode && plan && canEditSchedule(plan) && !hasStageAllocation(plan.stages)" type="button" class="pdm-secondary-action" @click="openStageConfiguration">阶段配置</button>
-              <button v-if="!portfolioMode && ownsDisplayedPlan" type="button" class="pdm-secondary-action" @click="openVersions"><History :size="14" />版本对比</button>
             </div>
-          </div>
-          <div class="pdm-plan-view-actions" @click="closeToolbarPopup">
-            <div class="pdm-plan-zoom pdm-tabs" aria-label="甘特图缩放"><button v-for="item in ([['month','月'],['week','周'],['day','日']] as const)" :key="item[0]" :class="{ 'is-active': zoom === item[0] }" :aria-pressed="zoom === item[0]" @click="changeScale(item[0])">{{ item[1] }}</button></div>
-            <button type="button" class="pdm-secondary-action pdm-plan-fullscreen" :aria-pressed="fullscreen" :title="fullscreen ? '退出全屏（Esc）' : '全屏显示甘特图'" @click="fullscreen = !fullscreen">
-              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path :d="fullscreen ? 'M2 7h5V2M18 7h-5V2M2 13h5v5M18 13h-5v5' : 'M2 7V2h5M18 7V2h-5M2 13v5h5M18 13v5h-5'" /></svg>
-              {{ fullscreen ? '退出全屏' : '全屏' }}
-            </button>
+            <div class="pdm-plan-view-actions" @click="closeToolbarPopup">
+              <div class="pdm-plan-zoom pdm-tabs" aria-label="甘特图缩放"><button v-for="item in ([['month','月'],['week','周'],['day','日']] as const)" :key="item[0]" :class="{ 'is-active': zoom === item[0] }" :aria-pressed="zoom === item[0]" @click="changeScale(item[0])">{{ item[1] }}</button></div>
+              <button type="button" class="pdm-secondary-action pdm-plan-fullscreen" :aria-pressed="fullscreen" :title="fullscreen ? '退出全屏（Esc）' : '全屏显示甘特图'" @click="fullscreen = !fullscreen">
+                <svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path :d="fullscreen ? 'M2 7h5V2M18 7h-5V2M2 13h5v5M18 13h-5v5' : 'M2 7V2h5M18 7V2h-5M2 13v5h5M18 13v5h-5'" /></svg>
+                {{ fullscreen ? '退出全屏' : '全屏' }}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -2323,8 +2346,16 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
       <template #footer><button type="button" class="pdm-secondary-action" @click="exportDialogOpen = false">取消</button><button type="button" class="pdm-secondary-action" :disabled="!selectedExportItems.length" @click="exportPlans('pdf')">导出 PDF</button><button type="button" class="pdm-primary-action" :disabled="!selectedExportItems.length" @click="exportPlans('excel')">导出 Excel</button></template>
     </el-dialog>
 
-    <el-dialog v-model="manageDialogOpen" title="子项目计划" width="620px" destroy-on-close>
-      <div class="pdm-plan-form">
+    <el-dialog v-model="manageDialogOpen" title="子项目计划" width="min(920px, calc(100vw - 24px))" destroy-on-close
+      :show-close="!childBatchWorking" :close-on-press-escape="!childBatchWorking" :close-on-click-modal="!childBatchWorking">
+      <div class="pdm-tabs pdm-child-plan-tabs" aria-label="子项目计划范围">
+        <button type="button" :class="{ 'is-active': !showAllChildPlans }" :aria-pressed="!showAllChildPlans" :disabled="childBatchWorking" @click="showAllChildPlans = false">与主计划不同（{{ divergentChildPlans.length }}）</button>
+        <button type="button" :class="{ 'is-active': showAllChildPlans }" :aria-pressed="showAllChildPlans" :disabled="childBatchWorking" @click="showAllChildPlans = true">全部子项目（{{ managedChildPlans.length }}）</button>
+      </div>
+      <ProjectChildPlanBatchEditor v-if="!showAllChildPlans" :items="divergentChildPlans" :root-version="rootPortfolioItem?.plan?.rowVersion ?? 0"
+        :status-label="approvalLabel" :preview="previewChildBatch" :save="saveChildBatch"
+        @working="childBatchWorking = $event" @open-plan="editChildPlan" />
+      <div v-else class="pdm-plan-form">
         <p>全部子项目默认使用主项目计划；只有需要特殊排期时，项目经理才单独建立子项目计划。未批准的独立计划可修改或删除，已生效计划只能申请变更。</p>
         <div class="pdm-plan-management-list">
           <article v-for="item in managedChildPlans" :key="item.projectId">
@@ -2345,7 +2376,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
           <button v-if="canEditSchedule(plan)" type="button" class="pdm-primary-action" :disabled="saving" @click="syncChildren">同步跟随项目</button>
         </section>
       </div>
-      <template #footer><button type="button" class="pdm-secondary-action" @click="manageDialogOpen = false">关闭</button></template>
+      <template #footer><button type="button" class="pdm-secondary-action" :disabled="childBatchWorking" @click="manageDialogOpen = false">关闭</button></template>
     </el-dialog>
 
     <el-dialog v-model="deleteSelectionDialogOpen" title="选择要删除的计划" width="620px" destroy-on-close>
@@ -2430,6 +2461,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
 </template>
 
 <style scoped>
+.pdm-child-plan-tabs { margin-bottom: 8px; }
 .pdm-plan-required{margin-left:3px;color:var(--pdm-danger);font-weight:600}.pdm-plan-dialog-error{display:flex;align-items:flex-start;gap:8px;padding:9px 11px;border:1px solid color-mix(in srgb,var(--pdm-danger) 35%,var(--pdm-border));border-radius:6px;background:color-mix(in srgb,var(--pdm-danger) 8%,var(--pdm-surface));color:var(--pdm-danger);font-size:12px;line-height:1.4}.pdm-plan-dialog-error strong{flex-shrink:0}.pdm-plan-dialog-error span{min-width:0;overflow-wrap:anywhere}
 .pdm-plan-change-list,.pdm-plan-change-review{max-height:55vh;overflow:auto}.pdm-plan-change-list article{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px 0;border-bottom:1px solid var(--pdm-border)}.pdm-plan-change-list article>strong,.pdm-plan-change-list article>label:first-of-type{grid-column:1/-1}.pdm-plan-change-list .el-date-editor{width:100%;box-sizing:border-box}.pdm-plan-change-review article{display:flex;flex-direction:column;gap:8px;padding:12px;border-bottom:1px solid var(--pdm-border);font-size:12px}
 .pdm-progress-ruler{padding:0 12px 22px}.pdm-progress-ruler strong{float:right}.pdm-progress-ruler :deep(.el-slider__marks-text){font-size:11px;white-space:nowrap}.pdm-gantt-bar.is-draggable{cursor:grab;touch-action:none}.pdm-gantt-bar.is-stage-adjustable{cursor:move;touch-action:none}.pdm-gantt-bar.is-dragging{cursor:grabbing;z-index:4}.pdm-gantt-resize-handle{position:absolute;z-index:5;top:0;bottom:0;width:8px;padding:0;border:0;background:transparent;cursor:ew-resize;touch-action:none;opacity:.65}.pdm-gantt-resize-handle::after{content:'';position:absolute;top:4px;bottom:4px;width:2px;border-radius:2px;background:color-mix(in srgb,var(--plan-accent) 72%,var(--pdm-text))}.pdm-gantt-resize-handle.is-stage-handle{width:12px;opacity:.9}.pdm-gantt-resize-handle.is-stage-handle::after{top:2px;bottom:2px;width:3px}.pdm-gantt-resize-handle.is-start{left:0}.pdm-gantt-resize-handle.is-start::after{left:2px}.pdm-gantt-resize-handle.is-finish{right:0}.pdm-gantt-resize-handle.is-finish::after{right:2px}.pdm-gantt-bar:hover .pdm-gantt-resize-handle,.pdm-gantt-resize-handle:focus-visible{opacity:1}.pdm-gantt-resize-handle:focus-visible{outline:1px solid var(--plan-accent);outline-offset:-1px}
@@ -2503,7 +2535,12 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
   padding:2px 5px;
   border-bottom:1px solid var(--pdm-border);
 }
-.pdm-plan-action-group { margin-inline-start:auto; }
+.pdm-plan-toolbar__right {
+  display:flex;
+  align-items:center;
+  gap:var(--pdm-control-gap);
+  margin-inline-start:auto;
+}
 .pdm-plan-toolbar__actions, .pdm-plan-filters, .pdm-plan-scale, .pdm-plan-view-actions {
   display:grid;
   grid-auto-flow:column;

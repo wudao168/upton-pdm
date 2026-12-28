@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import PersonName from './PersonName.vue'
 import PdfDrawingViewer from './PdfDrawingViewer.vue'
+import ProjectSpreadsheetPreview from './ProjectSpreadsheetPreview.vue'
 import SearchField from './SearchField.vue'
 import UserSelect from './UserSelect'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
@@ -290,8 +291,10 @@ function kindLabel(kind: ManagedDocument['kind']) { return ({ Assembly: '装配�
 function stateLabel(state: string | number) { return state === 'Released' || state === 2 ? '已发布' : state === 'InReview' || state === 1 ? '审批中' : state === 'Obsolete' || state === 3 ? '已作废' : '工作版' }
 function formatSize(bytes = 0) { if (bytes < 1024) return `${bytes} B`; if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`; if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`; return `${(bytes / 1024 ** 3).toFixed(2)} GB` }
 function mediaKind(file: ProjectFile) { return /\.(png|jpe?g|gif|webp|bmp)$/i.test(file.fileName) ? 'image' : /\.(mp4|webm|ogv|mov)$/i.test(file.fileName) ? 'video' : null }
+function isSpreadsheet(file: ProjectFile) { return /\.xlsx$/i.test(file.fileName) }
 function canPreview(file: ProjectFile) {
-  return !file.deletedAt && !file.currentVersion?.downloadOnly && hasAccess(selectedFolder.value, 1) && (Boolean(mediaKind(file)) || /\.(pdf|txt|csv|md)$/i.test(file.fileName))
+  return !file.deletedAt && !file.currentVersion?.downloadOnly && hasAccess(selectedFolder.value, 1)
+    && (isSpreadsheet(file) || Boolean(mediaKind(file)) || /\.(pdf|txt|csv|md)$/i.test(file.fileName))
 }
 function clearMediaPreview() {
   previewGeneration++
@@ -307,6 +310,7 @@ async function openMediaPreview(file: ProjectFile) {
   const current = previewGeneration
   mediaPreviewFile.value = file
   mediaPreviewOpen.value = true
+  if (isSpreadsheet(file)) return
   mediaPreviewLoading.value = true
   try {
     const blob = await readProjectFileContent(props.projectId, file.id, props.token, publishedDrawings.value ? file.currentVersion?.id : undefined)
@@ -699,7 +703,10 @@ async function savePermissions() { if (!selectedFolder.value) return; try { awai
   </section>
   <el-dialog v-model="mediaPreviewOpen" :title="mediaPreviewFile?.fileName || '文件预览'" width="min(1440px, calc(100vw - 24px))" class="pdm-media-preview-dialog" append-to-body destroy-on-close @close="clearMediaPreview">
     <section class="pdm-project-file-preview" aria-label="项目文件预览">
-      <p v-if="mediaPreviewLoading" role="status">正在读取文件…</p>
+      <ProjectSpreadsheetPreview v-if="mediaPreviewFile && isSpreadsheet(mediaPreviewFile)" :project-id="projectId"
+        :file-id="mediaPreviewFile.id" :token="token" :expected-version-id="mediaPreviewFile.currentVersion?.id"
+        :version-id="publishedDrawings ? mediaPreviewFile.currentVersion?.id : undefined" />
+      <p v-else-if="mediaPreviewLoading" role="status">正在读取文件…</p>
       <PdfDrawingViewer v-else-if="mediaPreviewFile && /\.pdf$/i.test(mediaPreviewFile.fileName)" :url="mediaPreviewUrl" fill-height />
       <div v-else-if="mediaPreviewFile && mediaKind(mediaPreviewFile)" class="pdm-media-preview-stage"><img v-if="mediaKind(mediaPreviewFile) === 'image'" :src="mediaPreviewUrl" :alt="mediaPreviewFile.fileName"><video v-else :src="mediaPreviewUrl" controls preload="metadata">当前浏览器不支持此视频格式。</video></div>
       <pre v-else class="pdm-project-file-text">{{ previewText }}</pre>

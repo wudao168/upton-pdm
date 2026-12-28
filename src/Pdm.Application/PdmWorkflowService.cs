@@ -1139,12 +1139,12 @@ public sealed partial class PdmWorkflowService(
             throw new UnauthorizedAccessException("当前账号不能配置该项目的阶段负责人，请核对授权及主项目的执行事业部。");
         var (project, root, directory) = (access.Resource.Project, access.Resource.Root, access.Resource.Directory);
 
-        var allowedKeys = new HashSet<string>(["ElectricalEngineer", "ElectricalHardware", "StandardProcurement", "NonStandardProcurement", "NonStandardProduction", "MechanicalAssembly", "ElectricalAssembly", "ElectricalCommissioning", "Acceptance"], StringComparer.OrdinalIgnoreCase);
+        var positions = ProjectPhasePersonnel.ByKey;
         if (command.PhaseOwners is null) throw new PdmRuleException("请提供要调整的项目岗位。");
         var phase = command.Phase;
         if (phase is not null && (command.PhaseOwners.Count != 1 ||
             !string.Equals(command.PhaseOwners.Keys.Single(), phase, StringComparison.Ordinal) ||
-            !allowedKeys.Contains(phase, StringComparer.Ordinal)))
+            !positions.TryGetValue(phase, out var selectedPosition) || selectedPosition.Key != phase))
             throw new PdmRuleException("仅可修改指定的一个项目岗位。");
         if (command.ModifySelected && (phase is not null || command.PhaseOwners.Count == 0))
             throw new PdmRuleException("请指定要调整的项目岗位。");
@@ -1152,17 +1152,17 @@ public sealed partial class PdmWorkflowService(
         foreach (var (key, rawValue) in command.PhaseOwners)
         {
             if (!command.ModifySelected && phase is null && string.IsNullOrWhiteSpace(rawValue)) continue;
-            if (!allowedKeys.TryGetValue(key.Trim(), out var canonicalKey)) throw new PdmRuleException("包含未知的项目阶段。");
+            if (!positions.TryGetValue(key.Trim(), out var position)) throw new PdmRuleException("包含未知的项目阶段。");
             var value = string.IsNullOrWhiteSpace(rawValue) ? "" : string.Join('、', NormalizeUsers(rawValue.Split('、')));
-            if (!requested.TryAdd(canonicalKey, value)) throw new PdmRuleException("同一项目岗位请只提交一次。");
+            if (!requested.TryAdd(position.Key, value)) throw new PdmRuleException("同一项目岗位请只提交一次。");
         }
         var normalized = requested.Where(item => item.Value.Length > 0)
             .ToDictionary(item => item.Key, item => item.Value, StringComparer.OrdinalIgnoreCase);
         foreach (var (key, value) in normalized)
         {
-            var isEngineeringPosition = key is "ElectricalEngineer" or "ElectricalHardware" or "ElectricalCommissioning";
-            if (isEngineeringPosition && project.PhaseOwners.TryGetValue(key, out var previous) && string.Equals(value, previous, StringComparison.OrdinalIgnoreCase)) continue;
-            if (value.Split('、').Any(username => isEngineeringPosition
+            var usesCompanyAccount = positions[key].UsesCompanyAccount;
+            if (usesCompanyAccount && project.PhaseOwners.TryGetValue(key, out var previous) && string.Equals(value, previous, StringComparison.OrdinalIgnoreCase)) continue;
+            if (value.Split('、').Any(username => usesCompanyAccount
                 ? !IsActiveAccountInCompany(directory, username, root.OrganizationId)
                 : !IsActiveMemberOfOrganization(directory, username, root.OrganizationId!.Value)))
                 throw new PdmRuleException("阶段负责人必须是项目公司内的启用账号。");
@@ -3468,14 +3468,7 @@ public sealed partial class PdmWorkflowService(
 
     public async Task<IReadOnlyList<BomItem>> GetWearPartBomAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
-        if (access is null || !access.Allows(PermissionCodes.ProjectContentView) || !access.Allows(ProjectCenterPermissions.Export))
-            throw new UnauthorizedAccessException("当前账号没有该项目的数据导出权限。");
-        var kinds = new List<BomKind>();
-        if (access.Allows("bom.mechanical.row.export"))
-            kinds.AddRange([BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified]);
-        if (access.Allows("bom.electrical.row.export")) kinds.Add(BomKind.Electrical);
-        if (kinds.Count == 0) throw new UnauthorizedAccessException("当前账号没有该项目的BOM明细导出权限。");
+        var kinds = await ReadWearPartBomExportKindsAsync(projectId, actor, cancellationToken);
         var items = new List<BomItem>();
         foreach (var kind in kinds)
             items.AddRange(await ReadCurrentBomAsync(projectId, kind, cancellationToken));
@@ -3484,6 +3477,19 @@ public sealed partial class PdmWorkflowService(
             .OrderBy(item => item.Kind)
             .ThenBy(item => item.Sequence)
             .ToArray();
+    }
+
+    public async Task<IReadOnlyList<BomKind>> ReadWearPartBomExportKindsAsync(Guid projectId, string actor, CancellationToken cancellationToken)
+    {
+        var access = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, cancellationToken);
+        if (access is null || !access.Allows(PermissionCodes.ProjectContentView) || !access.Allows(ProjectCenterPermissions.Export))
+            throw new UnauthorizedAccessException("当前账号没有该项目的数据导出权限。");
+        var kinds = new List<BomKind>();
+        if (access.Allows("bom.mechanical.row.export"))
+            kinds.AddRange([BomKind.Standard, BomKind.NonStandard, BomKind.Unclassified]);
+        if (access.Allows("bom.electrical.row.export")) kinds.Add(BomKind.Electrical);
+        if (kinds.Count == 0) throw new UnauthorizedAccessException("当前账号没有该项目的BOM明细导出权限。");
+        return kinds;
     }
 
     public Task<BomItem> ApplyMaterialCodeToBomAsync(Guid projectId, Guid itemId, string materialCode, string actor, CancellationToken cancellationToken) =>

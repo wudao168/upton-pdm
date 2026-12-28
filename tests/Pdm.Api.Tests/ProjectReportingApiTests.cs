@@ -348,7 +348,8 @@ public sealed partial class ProjectReportingApiTests
     public Task<IReadOnlyList<ProjectWorkControl>> ListPendingWorkControlsAsync(CancellationToken ct) => inner.ListPendingWorkControlsAsync(ct);
     public Task CompleteWorkControlEffectsAsync(Guid projectId, long rowVersion, CancellationToken ct) => inner.CompleteWorkControlEffectsAsync(projectId, rowVersion, ct);
     public Task<ProjectPlan> SavePlanAsync(ProjectPlan plan, long? expected, ProjectPlanVersion? version, CancellationToken ct) => inner.SavePlanAsync(plan, expected, version, ct);
-    public Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken ct) => inner.SavePlansAsync(writes, ct);
+    public Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken ct,
+        ProjectPlanReadGuard? readGuard = null) => inner.SavePlansAsync(writes, ct, readGuard);
     public Task DeletePlansAsync(IReadOnlyDictionary<Guid, long> expected, CancellationToken ct) => inner.DeletePlansAsync(expected, ct);
     public Task<IReadOnlyList<ProjectPlanVersion>> ListVersionsAsync(Guid planId, CancellationToken ct) => inner.ListVersionsAsync(planId, ct);
  }

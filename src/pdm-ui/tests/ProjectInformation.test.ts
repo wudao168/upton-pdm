@@ -18,6 +18,7 @@ const users = [
   { username: 'mechanical', displayName: '机械员', role: 'Engineer', roles: [] },
   { username: 'electrical', displayName: '电气员', role: 'Engineer', roles: ['ElectricalEngineer'] },
   { username: 'hardware', displayName: '硬件员', role: 'HardwareEngineer', roles: [] },
+  { username: 'software', displayName: '软件员', role: 'Engineer', roles: [] },
   { username: 'fitter', displayName: '装配员', role: 'AssemblyFitter', roles: [] },
   { username: 'electrician', displayName: '接线员', role: 'AssemblyElectrician', roles: [] },
 ].map(user => ({ ...user, companyId: 'org', isActive: true, canBeDesigner: user.role === 'Engineer' })) as PdmUser[]
@@ -115,8 +116,8 @@ it('由人员信息的分配入口维护当前子项目的自定义岗位', asyn
   await wrapper.setProps({ projects: [root, editable] })
   const design = table.get('button[aria-label="分配设计人员 P1-1"]')
   const customEntry = 'button[aria-label="配置自定义岗位 P1-1"]'
-  expect(table.findAll('thead th')).toHaveLength(16)
-  expect(table.findAll('tbody tr').every(row => row.findAll('td').length === 16)).toBe(true)
+  expect(table.findAll('thead th')).toHaveLength(17)
+  expect(table.findAll('tbody tr').every(row => row.findAll('td').length === 17)).toBe(true)
   expect(table.find(customEntry).exists()).toBe(false)
   expect(wrapper.find(customEntry).exists()).toBe(false)
   await design.trigger('click')
@@ -158,24 +159,35 @@ it('项目族铭牌状态只请求一次，并按各项目保留编辑状态', a
   expect(api.readProjectNameplate).toHaveBeenCalledWith('root', 'test', true)
   expect(wrapper.find('button[aria-label="查看铭牌 P1-1"]').exists()).toBe(true)
 })
-it('shows the four clickable columns in order with independent child assignments', () => {
+it('shows the assignment columns in order with independent child assignments', () => {
   const { table, rows } = setup()
-  expect(table.findAll('th').map(cell => cell.text()).slice(7, 13)).toEqual(['设计人员', '电气工程师', '硬件工程师', '机械装配', '电气装配', '数量'])
-  expect(rows()[0]!.slice(7, 11)).toEqual(['电气员', '硬件员', '装配员', '接线员'])
-  expect(rows()[1]!.slice(6, 11)).toEqual(Array(5).fill('分配'))
-  expect(table.findAll('tbody tr')[1]!.findAll('button')).toHaveLength(5)
+  expect(table.findAll('th').map(cell => cell.text()).slice(7, 14)).toEqual(['设计人员', '电气工程师', '硬件工程师', '软件工程师', '机械装配', '电气装配', '数量'])
+  expect(rows()[0]!.slice(7, 12)).toEqual(['电气员', '硬件员', '分配', '装配员', '接线员'])
+  expect(rows()[1]!.slice(6, 12)).toEqual(Array(6).fill('分配'))
+  expect(table.findAll('tbody tr')[1]!.findAll('button')).toHaveLength(6)
+})
+it('在人员信息的团队弹窗保存软件工程师，并在主项目回显姓名', async () => {
+  const { root, child, save } = setup()
+  await wrapper.get('button[aria-label="分配团队人员"]').trigger('click')
+  await wrapper.get('select[aria-label="软件工程师"]').setValue(['software'])
+  await wrapper.get('button[aria-label="保存人员分配"]').trigger('click')
+  await flushPromises()
+  expect(save).toHaveBeenCalledWith('root', { SoftwareEngineer: 'software' }, 'selected')
+  expect(root.phaseOwners).toMatchObject({ SoftwareEngineer: 'software', ElectricalHardware: 'hardware' })
+  expect(child.phaseOwners?.SoftwareEngineer).toBeUndefined()
+  expect(wrapper.get('[aria-label="项目人员信息列表"]').text()).toContain('软件员')
 })
 it.each([
   ['电气工程师', 'ElectricalEngineer', 'electrical', 7], ['硬件工程师', 'ElectricalHardware', 'hardware', 8],
-  ['机械装配', 'MechanicalAssembly', 'fitter', 9], ['电气装配', 'ElectricalAssembly', 'electrician', 10],
+  ['软件工程师', 'SoftwareEngineer', 'software', 9], ['机械装配', 'MechanicalAssembly', 'fitter', 10], ['电气装配', 'ElectricalAssembly', 'electrician', 11],
 ] as const)('saves %s to the selected child and immediately displays the returned assignment', async (label, key, username, column) => {
   const { rows, save } = setup()
   await wrapper.get(`button[aria-label="分配${label} P1-1"]`).trigger('click')
   await wrapper.get(`select[aria-label="${label}"]`).setValue([username])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
-  expect(save).toHaveBeenCalledWith('child', { [key]: username })
+  expect(save).toHaveBeenCalledWith('child', { [key]: username }, key)
   expect(rows()[1]![column]).toBe(resolveUserDisplayName(users, username))
-  expect(rows()[0]!.slice(7, 11)).toEqual(['电气员', '硬件员', '装配员', '接线员'])
+  expect(rows()[0]!.slice(7, 12)).toEqual(['电气员', '硬件员', '分配', '装配员', '接线员'])
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
 })
 it('从子项目的空缺设计人员入口分配，保留主项目及其他岗位', async () => {
@@ -191,7 +203,7 @@ it('从子项目的空缺设计人员入口分配，保留主项目及其他岗�
   expect(save).not.toHaveBeenCalled()
   expect(rows()[1]![6]).toBe('电气员')
   expect(rows()[0]![6]).toBe(resolveUserDisplayName(users, 'mechanical'))
-  expect(rows()[1]!.slice(7, 11)).toEqual(Array(4).fill('分配'))
+  expect(rows()[1]!.slice(7, 12)).toEqual(Array(5).fill('分配'))
 })
 it('clears the root assignment without restoring legacy designers or changing other positions', async () => {
   const { rows, save } = setup()
@@ -199,8 +211,8 @@ it('clears the root assignment without restoring legacy designers or changing ot
   await wrapper.get('select[aria-label="电气工程师"]').setValue([])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
   expect(rows()[0]![7]).toBe('分配')
-  expect(rows()[0]!.slice(8, 11)).toEqual(['硬件员', '装配员', '接线员'])
-  expect(save.mock.calls[0]![1]).toMatchObject({ Acceptance: 'mechanical', ElectricalHardware: 'hardware' })
+  expect(rows()[0]!.slice(8, 12)).toEqual(['硬件员', '分配', '装配员', '接线员'])
+  expect(save.mock.calls).toEqual([['root', { ElectricalEngineer: '' }, 'ElectricalEngineer']])
 })
 it('preserves draft and existing data on failure and displays a Chinese error', async () => {
   const { rows, save } = setup(); save.mockRejectedValueOnce(new Error('ECONNREFUSED internal-host'))
@@ -253,7 +265,7 @@ it('assigns multiple engineers only to checked projects and leaves other positio
   expect(saveDesigners.mock.calls).toEqual([['child', ['mechanical', 'electrical']]])
   expect(save).not.toHaveBeenCalled()
   expect(rows()[1]![6]).toBe('机械员、电气员')
-  expect(rows()[0]!.slice(7, 11)).toEqual(['电气员', '硬件员', '装配员', '接线员'])
+  expect(rows()[0]!.slice(7, 12)).toEqual(['电气员', '硬件员', '分配', '装配员', '接线员'])
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
 })
 
@@ -315,7 +327,7 @@ it('keeps batch phase assignment available when none of the selected projects al
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')
   expect(wrapper.find('select[aria-label="设计人员"]').exists()).toBe(false)
-  expect(wrapper.findAll('select[multiple]')).toHaveLength(4)
+  expect(wrapper.findAll('select[multiple]')).toHaveLength(5)
   await wrapper.get('select[aria-label="机械装配"]').setValue(['fitter'])
   await wrapper.get('button[aria-label="保存人员分配"]').trigger('click'); await flushPromises()
   expect(save.mock.calls.map(call => call[0])).toEqual(['child'])
@@ -324,9 +336,11 @@ it('keeps batch phase assignment available when none of the selected projects al
 
 it.each([
   ['ElectricalEngineer', '电气工程师', 'electrical'], ['ElectricalHardware', '硬件工程师', 'hardware'],
+  ['SoftwareEngineer', '软件工程师', 'software'],
   ['MechanicalAssembly', '机械装配', 'fitter'], ['ElectricalAssembly', '电气装配', 'electrician'],
 ] as const)('assigns %s to all selected projects while preserving each project’s other positions', async (key, label, username) => {
   const { save, root, child } = setup()
+  root.phaseOwners = { ...root.phaseOwners, [key]: username }
   const before = { ...root.phaseOwners }
   await wrapper.get('input[aria-label="全选可分配项目"]').setValue(true)
   await wrapper.get('button[aria-label="批量分配人员"]').trigger('click')

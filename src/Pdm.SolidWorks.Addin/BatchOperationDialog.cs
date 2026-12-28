@@ -457,17 +457,19 @@ internal sealed partial class BatchOperationDialog : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(8),
             ColumnCount = 1,
-            RowCount = 5
+            RowCount = 6
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
         layout.Controls.Add(operationPanel, 0, 0);
-        layout.Controls.Add(selectionBar, 0, 1);
-        layout.Controls.Add(selectionSummary, 0, 2);
+        AddMainDrawingPanel(layout);
+        layout.Controls.Add(selectionBar, 0, 2);
+        layout.Controls.Add(selectionSummary, 0, 3);
         filesHeader.Dock = DockStyle.Top;
         filesHeader.Height = 25;
         filesHeader.BackColor = Color.FromArgb(242, 244, 247);
@@ -475,8 +477,8 @@ internal sealed partial class BatchOperationDialog : Form
         InitializeFileColumnResizing();
         fileDetails.Controls.Add(files);
         fileDetails.Controls.Add(filesHeader);
-        layout.Controls.Add(fileDetails, 0, 3);
-        layout.Controls.Add(footer, 0, 4);
+        layout.Controls.Add(fileDetails, 0, 4);
+        layout.Controls.Add(footer, 0, 5);
         Controls.Add(layout);
         selectionSummary.Text = SelectionCountText();
         SetSelectionHint(string.Empty);
@@ -491,10 +493,12 @@ internal sealed partial class BatchOperationDialog : Form
         FormClosed += (_, _) => standardLibraryTip.Dispose();
         Shown += async (_, _) =>
         {
+            if (mainDrawingReview?.RequiresReason == true) operationCancel.Focus();
             if (checkIn.Checked && !ArchiveToStandardLibrary) await AnalyzeArchiveSelectionAsync(false);
         };
         projectSelector.SelectedProjectChanged += async (_, _) =>
         {
+            RefreshMainDrawingReview();
             CancelArchiveAnalysis();
             archiveSelectionStates.Clear();
             archiveSelectionTouched = false;
@@ -786,6 +790,25 @@ internal sealed partial class BatchOperationDialog : Form
                 MessageBoxIcon.Information);
             eventArgs.Cancel = true;
             return;
+        }
+
+        if (RequiresMainDrawingReview)
+        {
+            if (mainDrawingReview?.ProjectId != SelectedProjectId
+                || mainDrawingReview.RequiresReason && string.IsNullOrWhiteSpace(MainDrawingConfirmationReason))
+            {
+                SetSelectionHint("请核对主图及目标项目。存在异常时须填写继续提交原因。");
+                eventArgs.Cancel = true;
+                return;
+            }
+            if (mainDrawingReview.RequiresReason && ArchiveMainDrawingReview.AppendOverrideReason(ChangeNote, MainDrawingConfirmationReason)
+                    .Length > ArchiveMainDrawingReview.ChangeNoteLimit)
+            {
+                SetSelectionHint("变更说明与继续提交原因合计超过存档记录长度，请缩短后再确认。");
+                eventArgs.Cancel = true;
+                return;
+            }
+            ConfirmedMainDrawing = mainDrawingReview;
         }
 
         var confirmationPaths = GetNewDocumentConfirmationPaths();

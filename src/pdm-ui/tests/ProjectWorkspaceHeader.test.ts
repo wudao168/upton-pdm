@@ -197,7 +197,7 @@ describe('ProjectWorkspaceHeader', () => {
     const context = sidebar.get('[aria-label="当前项目"]')
     expect(context.find('select[aria-label="切换项目"]').exists()).toBe(false)
     expect(context.find('input[aria-label="当前项目显示"]').exists()).toBe(false)
-    expect(context.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('P700002 · XXX设备')
+    expect(context.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('P700002')
     expect(context.get('button[aria-label="浏览项目"]').attributes('aria-haspopup')).toBe('dialog')
     expect(context.find('.pdm-project-switcher__search-icon').exists()).toBe(true)
     expect(context.find('.pdm-project-context__breadcrumb').exists()).toBe(false)
@@ -365,7 +365,7 @@ describe('ProjectWorkspaceHeader', () => {
       expect(confirm).not.toHaveBeenCalled()
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       await wrapper.setProps({ project: target })
-      expect(wrapper.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('P700003 · 检测设备')
+      expect(wrapper.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('P700003')
     } finally { wrapper.unmount() }
   })
 
@@ -471,7 +471,7 @@ describe('ProjectWorkspaceHeader', () => {
       await wrapper.get('button[aria-label="选择浏览项目 R700028"]').trigger('click')
       expect(wrapper.emitted('switch')).toEqual([['repair']])
       await wrapper.setProps({ project: repair })
-      expect(wrapper.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('R700028 · 检测设备')
+      expect(wrapper.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('R700028')
       expect(wrapper.get('.pdm-project-family__list').text()).toContain('R700028')
     } finally { wrapper.unmount() }
   })
@@ -514,7 +514,7 @@ describe('ProjectWorkspaceHeader', () => {
 
     expect(wrapper.emitted('switch')).toEqual([[otherRootProject.id]])
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-    expect(wrapper.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('P700002 · XXX设备')
+    expect(wrapper.get('input[aria-label="快速搜索项目"]').attributes('placeholder')).toBe('P700002')
   })
 
   it('图档页左侧只显示项目摘要和全部项目号', () => {

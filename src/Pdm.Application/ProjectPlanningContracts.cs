@@ -57,7 +57,17 @@ public sealed record ReuseProjectPlanCommand(
     bool ReplaceExisting,
     string ChangeReason);
 
-public sealed record ProjectPlanWrite(ProjectPlan Plan, long? ExpectedRowVersion, ProjectPlanVersion? Version);
+public sealed record ChildPlanDateEdit(Guid ProjectId, long ExpectedRowVersion, DateOnly? StartDate,
+    IReadOnlyList<ChildPlanTaskDateEdit>? Tasks = null);
+public sealed record ChildPlanTaskDateEdit(Guid TaskId, DateOnly PlannedStart, DateOnly PlannedFinish);
+public sealed record BatchEditChildPlanDatesCommand(long ExpectedRootRowVersion, IReadOnlyList<ChildPlanDateEdit> Projects);
+public sealed record ChildPlanDatePreview(Guid ProjectId, string ProjectCode,
+    DateOnly OriginalStart, DateOnly OriginalFinish, DateOnly PlannedStart, DateOnly PlannedFinish,
+    IReadOnlyList<ChildPlanTaskDateDifference> Tasks);
+public sealed record ChildPlanTaskDateDifference(Guid TaskId, string Name,
+    DateOnly OriginalStart, DateOnly OriginalFinish, DateOnly PlannedStart, DateOnly PlannedFinish);
+public sealed record ProjectPlanWrite(ProjectPlan Plan, long? ExpectedRowVersion, ProjectPlanVersion? Version, string? ProjectCode = null);
+public sealed record ProjectPlanReadGuard(Guid ProjectId, Guid PlanId, long RowVersion);
 
 // 只缓存随计划版本变化的未完成任务。日期、人员、项目状态及访问范围由每次请求实时判断。
 public sealed record PlanTodoSource(Guid ProjectId, DateTimeOffset UpdatedAt, IReadOnlyList<ProjectPlanTask> Tasks)
@@ -90,7 +100,8 @@ public interface IProjectPlanningRepository
     async Task<IReadOnlyList<ProjectPlan>> ListPendingWorkClosuresAsync(CancellationToken ct) =>
         (await ListPlansAsync(null, ct)).Where(plan => plan.ClosePendingWork || plan.PendingWorkNotice is not null).ToArray();
     Task<ProjectPlan> SavePlanAsync(ProjectPlan plan, long? expectedRowVersion, ProjectPlanVersion? version, CancellationToken cancellationToken);
-    Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken cancellationToken,
+        ProjectPlanReadGuard? readGuard = null);
     Task DeletePlansAsync(IReadOnlyDictionary<Guid, long> expectedRowVersions, CancellationToken cancellationToken);
     Task<IReadOnlyList<ProjectPlanVersion>> ListVersionsAsync(Guid planId, CancellationToken cancellationToken);
 }

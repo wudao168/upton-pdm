@@ -2457,19 +2457,27 @@ export async function exportBom(projectId: string, kind: BomKind, mode: BomExpor
   return { blob: await response.blob(), fileName }
 }
 
-export async function exportWearPartBom(projectId: string, mode: BomExportMode, token: string): Promise<{ blob: Blob; fileName: string }> {
-  const response = await fetch(`${apiBase}/api/projects/${projectId}/boms/wear-parts/export?mode=${mode}`, { headers: authenticatedHeaders(token), cache: 'no-store' })
-  if (!response.ok) throw new PdmApiError(`易损件BOM导出失败（${response.status}）`, response.status)
+export async function exportWearPartBom(projectId: string, mode: BomExportMode, includeDrawings: boolean, token: string): Promise<{ blob: Blob; fileName: string; hasDrawings: boolean }> {
+  const query = new URLSearchParams({ mode, includeDrawings: String(includeDrawings) })
+  const response = await fetch(`${apiBase}/api/projects/${projectId}/boms/wear-parts/export?${query}`, { headers: authenticatedHeaders(token), cache: 'no-store' })
+    .catch(() => { throw new PdmApiError('无法连接 PLM 服务，请检查网络后重新导出。', 0) })
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { detail?: string; message?: string } | null
+    const detail = body?.detail || body?.message || ''
+    throw new PdmApiError(response.status < 500 && /[\u3400-\u9fff]/.test(detail) ? detail : '易损件 BOM 导出失败，请稍后重试。', response.status)
+  }
+  const hasDrawings = response.headers.get('content-type')?.split(';')[0].trim() === 'application/zip'
   const disposition = response.headers.get('content-disposition') ?? ''
   const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
   const plainName = disposition.match(/filename="?([^";]+)"?/i)?.[1]
-  let fileName = 'wear-part-bom.xlsx'
+  let fileName = hasDrawings ? '易损件BOM_含图纸.zip' : '易损件BOM.xlsx'
   try {
     fileName = encodedName ? decodeURIComponent(encodedName) : plainName ?? fileName
   } catch {
     fileName = plainName ?? fileName
   }
-  return { blob: await response.blob(), fileName }
+  const blob = await response.blob().catch(() => { throw new PdmApiError('下载中断，请重新导出易损件 BOM。', 0) })
+  return { blob, fileName, hasDrawings }
 }
 
 export async function generateMechanicalBom(projectId: string, token: string): Promise<BomGenerationResult> {
@@ -3359,6 +3367,25 @@ export async function readProjectFileContent(projectId: string, fileId: string, 
   const response = await fetch(`${apiBase}/api/projects/${projectId}/files/${fileId}/preview${versionQuery}`, { headers: authenticatedHeaders(token) })
   if (!response.ok) throw new PdmApiError(`项目文件读取失败（${response.status}）`, response.status)
   return response.blob()
+}
+export interface ProjectSpreadsheetPreviewPage {
+  sheets: string[]
+  sheet: number
+  columns: number[]
+  rows: { number: number; cells: ({ text: string; rowSpan: number; columnSpan: number } | null)[] }[]
+  previousRow: number | null
+  nextRow: number | null
+  previousColumn: number | null
+  nextColumn: number | null
+}
+export function readProjectSpreadsheetPreview(projectId: string, fileId: string, token: string,
+  input: { sheet: number; firstRow: number; firstColumn: number; expectedVersionId?: string; versionId?: string },
+  signal: AbortSignal): Promise<ProjectSpreadsheetPreviewPage> {
+  const query = new URLSearchParams({ sheet: String(input.sheet), firstRow: String(input.firstRow), firstColumn: String(input.firstColumn) })
+  if (input.expectedVersionId) query.set('expectedVersionId', input.expectedVersionId)
+  if (input.versionId) query.set('versionId', input.versionId)
+  return requestJson(`/api/projects/${projectId}/files/${fileId}/preview?${query}`, { signal }, token,
+    30_000, 'Excel 预览加载超时，请稍后重试。')
 }
 export async function downloadProjectFile(projectId: string, file: ProjectFile, token: string, versionId?: string, preview = false, signal?: AbortSignal): Promise<void> {
   const query = new URLSearchParams({ download: preview ? 'false' : 'true' })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { projectPhasePersonnelRoles } from '../projectPersonnelRoles'
+import { projectEquipmentPersonnelRoles, projectPhasePersonnelRoles, projectTeamEngineeringRoles } from '../projectPersonnelRoles'
 import UserSelect from './UserSelect'
 import { computed, nextTick, reactive, ref } from 'vue'
 import { clearGlobalStatus, ElMessage } from '../statusMessage'
@@ -79,10 +79,10 @@ const engineers = ref<string[]>([])
 const originalEngineers = ref('[]')
 const phases = reactive<Partial<Record<keyof ProjectPhaseOwners, string[]>>>({})
 const definitions = projectPhasePersonnelRoles
-const batchPhaseRoles = definitions.filter(item => ['ElectricalEngineer', 'ElectricalHardware', 'MechanicalAssembly', 'ElectricalAssembly'].includes(item.key))
+const otherTeamPhaseRoles = definitions.filter(role => !('teamEngineering' in role))
 const batchRoles = computed<Array<{ key: BatchRole; label: string }>>(() => [
   ...(batchAllowsDesigners.value ? [{ key: 'designers' as const, label: '设计人员' }] : []),
-  ...(batchAllowsOwners.value ? batchPhaseRoles : []),
+  ...(batchAllowsOwners.value ? projectEquipmentPersonnelRoles : []),
 ])
 function readBatchMembers(project: ProjectSummary, key: BatchRole) {
   const members = key === 'designers' ? project.designers : (project.phaseOwners?.[key] ?? '').split('、')
@@ -104,7 +104,7 @@ const batchUpdates = computed(() => {
     return sameMembers(original ?? [], selected) ? undefined : selected
   }
   const owners: ProjectPhaseOwners = {}
-  for (const { key } of batchPhaseRoles) {
+  for (const { key } of projectEquipmentPersonnelRoles) {
     const selected = members(key)
     if (selected) owners[key] = selected.join('、')
   }
@@ -122,7 +122,7 @@ const companyUsers = computed(() => {
   return directory.value.users.filter(user => user.isActive && members.has(user.username))
 })
 function phaseCandidates(key: keyof ProjectPhaseOwners | 'designers') {
-  if (key === 'designers' || key === 'ElectricalEngineer' || key === 'ElectricalHardware' || key === 'ElectricalCommissioning') return engineeringCandidates.value
+  if (key === 'designers' || definitions.some(role => role.key === key && 'companyAccount' in role)) return engineeringCandidates.value
   return companyUsers.value.map(user => ({ ...user, label: user.displayName }))
 }
 const positionCandidates = computed(() => {
@@ -243,7 +243,7 @@ function changedRootPhaseOwners() {
     const value = (phases[key] ?? []).join('、')
     return value === (previous[key] ?? '') ? [] : [[key, value] as const]
   })
-  return changes.length ? { ...previous, ...Object.fromEntries(changes) } : undefined
+  return changes.length ? Object.fromEntries(changes) : undefined
 }
 async function saveBatch() {
   const { designers, owners } = batchUpdates.value
@@ -257,7 +257,7 @@ async function saveBatch() {
       emit('positionsUpdated', saved)
     }
     const changes: ProjectPhaseOwners = {}
-    for (const { key } of batchPhaseRoles) {
+    for (const { key } of projectEquipmentPersonnelRoles) {
       const value = owners[key]
       if (value !== undefined && !sameMembers(readBatchMembers(project, key), value ? value.split('、') : []))
         changes[key] = value
@@ -293,7 +293,7 @@ async function save() {
     else if (target.value && position.value) {
       const value = (phases[position.value] ?? []).join('、')
       if (canManageProjectPhaseOwners(target.value) && value !== (target.value.phaseOwners?.[position.value] ?? '')) {
-        const saved = await props.onUpdatePhaseOwners(target.value.id, { ...target.value.phaseOwners, [position.value]: value })
+        const saved = await props.onUpdatePhaseOwners(target.value.id, { [position.value]: value }, position.value)
         emit('phaseOwnersUpdated', saved)
       }
     }
@@ -320,7 +320,7 @@ async function save() {
         emit('positionsUpdated', saved)
       }
       const owners = allowRootPhaseOwners.value ? changedRootPhaseOwners() : undefined
-      if (owners) emit('phaseOwnersUpdated', await props.onUpdatePhaseOwners(props.root.id, owners))
+      if (owners) emit('phaseOwnersUpdated', await props.onUpdatePhaseOwners(props.root.id, owners, 'selected'))
     }
     if (customPositionsChanged && (accessChanged.value || !allowCustomPositions.value)) {
       error.value = '自定义岗位权限已变化，请刷新后重新确认。'
@@ -397,11 +397,11 @@ defineExpose({ configure, configureMany })
           <label>协同项目经理<UserSelect v-model="staffing.collaborativeProjectManagers" aria-label="协同项目经理" multiple filterable :disabled="saving || !allowMainStaffing"><el-option v-for="user in engineeringCandidates.filter(item => item.username.toLowerCase() !== staffing.primaryProjectManager.toLowerCase())" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
           <label>主设计<UserSelect v-model="staffing.designLeads" aria-label="主设计" multiple filterable :disabled="saving || !allowMainStaffing"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
 
-        <label>硬件工程师<UserSelect v-model="phases.ElectricalHardware" aria-label="硬件工程师" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
+        <label v-for="phase in projectTeamEngineeringRoles" :key="phase.key">{{ phase.label }}<UserSelect v-model="phases[phase.key]" :aria-label="phase.label" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
         <label>设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable clearable :disabled="saving || !allowRootDesigners"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
         <label>销售经理<UserSelect v-model="commercial.salesPeople" aria-label="团队销售经理" multiple filterable :disabled="saving || !canEditCommercial"><el-option v-for="user in companyUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
         <label>售前工程师<UserSelect v-model="commercial.presalesPeople" aria-label="团队售前工程师" multiple filterable :disabled="saving || !canEditCommercial"><el-option v-for="user in companyUsers" :key="user.username" :label="user.displayName" :value="user.username" /></UserSelect></label>
-        <label v-for="phase in definitions.filter(item => item.key !== 'ElectricalHardware')" :key="phase.key">{{ phase.label }}<UserSelect v-model="phases[phase.key]" :aria-label="phase.label" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in phaseCandidates(phase.key)" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
+        <label v-for="phase in otherTeamPhaseRoles" :key="phase.key">{{ phase.label }}<UserSelect v-model="phases[phase.key]" :aria-label="phase.label" multiple filterable clearable :disabled="saving || !allowRootPhaseOwners"><el-option v-for="user in phaseCandidates(phase.key)" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
       </template>
       <label v-else-if="target">设计人员<UserSelect v-model="engineers" aria-label="设计人员" multiple filterable clearable :disabled="saving || !canAssignProjectDesigners(target)"><el-option v-for="user in engineeringCandidates" :key="user.username" :label="user.label" :value="user.username" /></UserSelect></label>
       <strong v-if="teamProject && (customPositions.length || teamProject.id !== root.id)">自定义岗位 · {{ teamProject.code }}</strong>

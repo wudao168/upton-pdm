@@ -1,4 +1,5 @@
 using System.Net;
+using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -2357,6 +2358,10 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
             var imageId = await UploadPreviewFixture("现场照片.jpg");
             var videoId = await UploadPreviewFixture("现场视频.mp4");
             var unsupportedId = await UploadPreviewFixture("不支持预览的资料.docx");
+            var workbook = SpreadsheetPreviewFixture();
+            var workbookId = await UploadPreviewFixture("项目表格.xlsx", workbook);
+            var brokenWorkbookId = await UploadPreviewFixture("损坏的资料.xlsx");
+            var workbookPath = $"/api/projects/{project.Id}/files/{workbookId}";
             var readerCode = $"preview-reader-{Guid.NewGuid():N}";
             await ApiTestAuthorization.CreateUserAsync(repository, new(Guid.NewGuid(), readerCode, "项目文件只读测试", "unused",
                 UserRole.ProductionViewer, true, RoleCode: readerCode, CompanyId: project.OrganizationId), default);
@@ -2379,20 +2384,49 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(filePath + "/content?download=false")).StatusCode);
             }
             Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/projects/{project.Id}/files/{unsupportedId}/preview")).StatusCode);
+            using var preview = await client.GetAsync(workbookPath + "/preview?sheet=0");
+            Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+            Assert.Equal("application/json", preview.Content.Headers.ContentType!.MediaType);
+            Assert.Null(preview.Content.Headers.ContentDisposition);
+            Assert.True(preview.Headers.CacheControl!.NoStore);
+            Assert.Equal("nosniff", Assert.Single(preview.Headers.GetValues("X-Content-Type-Options")));
+            var sheet = (await preview.Content.ReadFromJsonAsync<ProjectSpreadsheetPreview>())!;
+            Assert.Equal(["项目计划", "备注"], sheet.Sheets);
+            Assert.DoesNotContain(3, sheet.Columns);
+            Assert.DoesNotContain(sheet.Rows, row => row.Number == 3);
+            Assert.Equal(new ProjectSpreadsheetCell("排程", 1, 2), sheet.Rows[0].Cells[0]);
+            Assert.Equal("6", sheet.Rows[1].Cells[0]?.Text);
+            Assert.Equal("12.50%", sheet.Rows[1].Cells[1]?.Text);
+            Assert.Equal("2025-01-01", sheet.Rows[1].Cells[2]?.Text);
+            Assert.Equal(52, sheet.NextRow);
+            Assert.Equal(28, sheet.NextColumn);
+            var next = await client.GetFromJsonAsync<ProjectSpreadsheetPreview>(workbookPath + "/preview?sheet=0&firstRow=52&firstColumn=28");
+            Assert.Contains(next!.Rows, row => row.Number == 55 && row.Cells.Any(cell => cell?.Text == "分页资料"));
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(workbookPath + "/content")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(workbookPath + "/content?download=false")).StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(workbookPath + "/preview?sheet=2")).StatusCode);
+            using var brokenPreview = await client.GetAsync($"/api/projects/{project.Id}/files/{brokenWorkbookId}/preview?sheet=0");
+            Assert.Equal(HttpStatusCode.BadRequest, brokenPreview.StatusCode);
+            Assert.Contains("加密", (await brokenPreview.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString());
+            Assert.Equal(HttpStatusCode.Conflict, (await client.GetAsync(workbookPath + $"/preview?sheet=0&expectedVersionId={Guid.NewGuid()}")).StatusCode);
             var differentProject = await ApiTestAuthorization.CreateProjectAsync(repository,
                 new CreateProjectCommand($"FILE-{Guid.NewGuid():N}", "其他项目预览授权测试", "admin", testRoot, Path.Combine(testRoot, "release")), "admin", default);
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/projects/{differentProject.Id}/files/{imageId}/preview")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/projects/{differentProject.Id}/files/{workbookId}/preview?sheet=0")).StatusCode);
             await repository.SaveAuthorizationSettingsAsync(grant with { Templates = settings.Templates }, grant.Revision, default);
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/projects/{project.Id}/files/{imageId}/preview")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(workbookPath + "/preview?sheet=0")).StatusCode);
             client.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken("admin", "Administrator"));
+            Assert.Equal(workbook, await client.GetByteArrayAsync(workbookPath + "/content"));
 
-            async Task<Guid> UploadPreviewFixture(string fileName)
+            async Task<Guid> UploadPreviewFixture(string fileName, byte[]? bytes = null)
             {
+                bytes ??= firstContent;
                 using var begin = await client.PostAsJsonAsync($"/api/projects/{project.Id}/folders/{media.Id}/file-uploads",
-                    new { fileName, totalLength = firstContent.Length, sha256 = firstHash });
+                    new { fileName, totalLength = bytes.Length, sha256 = Convert.ToHexString(SHA256.HashData(bytes)) });
                 Assert.Equal(HttpStatusCode.OK, begin.StatusCode);
                 var uploadId = (await begin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
-                using var payload = new ByteArrayContent(firstContent);
+                using var payload = new ByteArrayContent(bytes);
                 Assert.Equal(HttpStatusCode.OK, (await client.PutAsync($"/api/project-file-uploads/{uploadId}/chunks/0", payload)).StatusCode);
                 using var finish = await client.PostAsJsonAsync($"/api/project-file-uploads/{uploadId}/complete", new { comment = "预览接口验证" });
                 Assert.Equal(HttpStatusCode.OK, finish.StatusCode);
@@ -2720,6 +2754,56 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         var repo = isolated.Services.GetRequiredService<IPdmRepository>();
         var audits = await repo.ListAuditAsync("admin", UserRole.Administrator, 20, default);
         Assert.Equal(2, audits.Count(entry => entry.Action == "equipment-type.status.batch"));
+    }
+
+    private static byte[] SpreadsheetPreviewFixture()
+    {
+        const string ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        const string relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        using var output = new MemoryStream();
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            void Add(string path, string xml)
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(path).Open());
+                writer.Write(xml);
+            }
+            Add("xl/workbook.xml", $"""
+                <workbook xmlns="{ns}" xmlns:r="{relationships}"><sheets>
+                  <sheet name="项目计划" sheetId="1" r:id="rId4"/>
+                  <sheet name="不可见工作表" sheetId="2" r:id="rId2" state="veryHidden"/>
+                  <sheet name="备注" sheetId="3" r:id="rId3"/>
+                </sheets></workbook>
+                """);
+            Add("xl/_rels/workbook.xml.rels", $"""
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                  <Relationship Id="rId4" Type="{relationships}/worksheet" Target="/xl/worksheets/sheet4.xml"/>
+                  <Relationship Id="rId2" Type="{relationships}/worksheet" Target="worksheets/sheet2.xml"/>
+                  <Relationship Id="rId3" Type="{relationships}/worksheet" Target="worksheets/sheet3.xml"/>
+                </Relationships>
+                """);
+            Add("xl/worksheets/sheet4.xml", $"""
+                <worksheet xmlns="{ns}">
+                  <cols><col min="3" max="3" hidden="1"/></cols>
+                  <sheetData>
+                    <row r="1"><c r="A1" t="s"><v>0</v></c></row>
+                    <row r="2">
+                      <c r="A2"><f>3+3</f><v>6</v></c>
+                      <c r="B2" s="1"><v>0.125</v></c>
+                      <c r="C2" t="inlineStr"><is><t>隐藏列数据</t></is></c>
+                      <c r="D2" s="2"><v>45658</v></c>
+                    </row>
+                    <row r="3" hidden="1"><c r="A3" t="inlineStr"><is><t>隐藏行数据</t></is></c></row>
+                    <row r="55"><c r="AB55" t="inlineStr"><is><t>分页资料</t></is></c></row>
+                  </sheetData>
+                  <mergeCells><mergeCell ref="A1:B1"/></mergeCells>
+                </worksheet>
+                """);
+            Add("xl/worksheets/sheet3.xml", $"<worksheet xmlns=\"{ns}\"><sheetData/></worksheet>");
+            Add("xl/styles.xml", $"<styleSheet xmlns=\"{ns}\"><cellXfs><xf numFmtId=\"0\"/><xf numFmtId=\"10\"/><xf numFmtId=\"14\"/></cellXfs></styleSheet>");
+            Add("xl/sharedStrings.xml", $"<sst xmlns=\"{ns}\"><si><t>排程</t></si></sst>");
+        }
+        return output.ToArray();
     }
 
     private sealed record EquipmentTypeResponse(int Code, string Name, bool IsActive);

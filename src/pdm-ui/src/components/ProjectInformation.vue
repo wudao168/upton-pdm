@@ -2,7 +2,7 @@
 import { compareProjectChildren } from '../projectOrder'
 import DepartmentName from './DepartmentName.vue'
 import ProjectStaffCell from './ProjectStaffCell.vue'
-import { projectPhasePersonnelRoles } from '../projectPersonnelRoles'
+import { projectEquipmentPersonnelRoles, projectPhasePersonnelRoles, projectTeamEngineeringRoles } from '../projectPersonnelRoles'
 import UserSelect from './UserSelect'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { readProjectNameplate, saveApplicationProjectOrderDate, PdmApiError } from '../api'
@@ -98,13 +98,9 @@ const staffCandidates = computed(() => {
   return props.users.filter(user => user.isActive && members.has(user.username))
 })
 function selectedPeople(value: string) { return value.split('、').filter(Boolean).map(name => props.users.find(user => user.username === name || user.displayName === name)?.username ?? name) }
-const phaseRoles = projectPhasePersonnelRoles.filter(role => role.key !== 'ElectricalEngineer' && role.key !== 'ElectricalHardware')
+const phaseRoles = projectPhasePersonnelRoles.filter(role => role.key !== 'ElectricalEngineer' && !('teamEngineering' in role))
 function people(usernames: Array<string | undefined>) { return [...new Set(usernames.filter((user): user is string => Boolean(user)))].map(user => displayName(user)).join('、') }
 function leads(project: ProjectSummary) { return project.designLeads?.length ? project.designLeads : [project.designLead] }
-const assignmentColumns = [
-  { key: 'ElectricalEngineer', label: '电气工程师' }, { key: 'ElectricalHardware', label: '硬件工程师' },
-  { key: 'MechanicalAssembly', label: '机械装配' }, { key: 'ElectricalAssembly', label: '电气装配' },
-] as const
 function phasePeople(project: ProjectSummary, phase: keyof ProjectPhaseOwners) { return (project.phaseOwners?.[phase] ?? '').split('、').filter(Boolean) }
 function teamCells(staff: { salesPeople: string; presalesPeople: string }, canEdit: boolean) {
   const root = rootProject.value
@@ -124,7 +120,7 @@ function teamCells(staff: { salesPeople: string; presalesPeople: string }, canEd
     cell('协同项目经理', root.collaborativeProjectManagers, main, () => staffingDialog.value?.configure(root, true)),
     cell('主设计', leads(root), main, editStaffing),
     cell('设计人员', root.designers, canAssignProjectDesigners(root), () => assignment.value?.configure(root)),
-    phaseCell('硬件工程师', 'ElectricalHardware'),
+    ...projectTeamEngineeringRoles.map(role => phaseCell(role.label, role.key)),
     cell('销售经理', selectedPeople(staff.salesPeople), canEdit, () => { staffAssignment.value = 'salesPeople' }),
     cell('售前工程师', selectedPeople(staff.presalesPeople), canEdit, () => { staffAssignment.value = 'presalesPeople' }),
     ...phaseRoles.map(role => phaseCell(role.label, role.key)),
@@ -190,7 +186,7 @@ defineExpose({ refresh: loadNameplateAccess, refreshIfStale: () => !nameplateLoa
           </div>
         </header>
         <div class="project-information__table-wrap">
-          <table class="project-information__table project-information__people">
+          <table class="project-information__table project-information__people" data-pdm-min-width="1200">
             <template v-for="cells in [teamCells(staff, canEdit)]" :key="rootProject.id">
               <thead><tr><th v-for="cell in cells" :key="cell.label">{{ cell.label }}</th></tr></thead>
               <tbody><tr>
@@ -212,9 +208,9 @@ defineExpose({ refresh: loadNameplateAccess, refreshIfStale: () => !nameplateLoa
     <section class="pdm-panel project-information__panel" aria-label="项目基本信息列表">
       <header><h2>基本信息</h2><span>共 {{ familyProjects.length }} 个主、子项目</span><div v-if="selectableProjects.length" class="project-information__batch-actions"><span>已选 {{ selectedProjects.length }} 项</span><el-button aria-label="批量分配人员" :disabled="!canBatchAssignSelection" :title="selectedProjects.length && !canBatchAssignSelection ? '所选项目没有共同可分配的岗位，请调整选择。' : undefined" @click="assignment?.configureMany(selectedProjects)">批量分配人员</el-button></div></header>
       <div class="project-information__table-wrap">
-        <table class="project-information__table">
-          <colgroup><col style="width:36px"><col style="width:8%"><col style="width:16%"><col><col style="width:16%"><col :span="showChildManagers ? 12 : 11"></colgroup>
-          <thead><tr><th><input type="checkbox" aria-label="全选可分配项目" :checked="allProjectsSelected" :indeterminate.prop="selectedProjects.length > 0 && !allProjectsSelected" :disabled="!selectableProjects.length" @change="selectedProjectIds = ($event.target as HTMLInputElement).checked ? selectableProjects.map(item => item.id) : []"></th><th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>事业部</th><th v-if="showChildManagers" class="project-information__assignment">子项目负责人</th><th class="project-information__assignment">设计人员</th><th class="project-information__assignment">电气工程师</th><th class="project-information__assignment">硬件工程师</th><th class="project-information__assignment">机械装配</th><th class="project-information__assignment">电气装配</th><th>数量</th><th>状态</th><th>订单日期</th><th>铭牌</th></tr></thead>
+        <table class="project-information__table" data-pdm-min-width="1100">
+          <colgroup><col style="width:36px"><col style="width:8%"><col style="width:16%"><col><col style="width:16%"><col :span="7 + projectEquipmentPersonnelRoles.length + Number(showChildManagers)"></colgroup>
+          <thead><tr><th><input type="checkbox" aria-label="全选可分配项目" :checked="allProjectsSelected" :indeterminate.prop="selectedProjects.length > 0 && !allProjectsSelected" :disabled="!selectableProjects.length" @change="selectedProjectIds = ($event.target as HTMLInputElement).checked ? selectableProjects.map(item => item.id) : []"></th><th>项目号</th><th>项目名称</th><th>别名</th><th>型号</th><th>序列号</th><th>事业部</th><th v-if="showChildManagers" class="project-information__assignment">子项目负责人</th><th class="project-information__assignment">设计人员</th><th v-for="column in projectEquipmentPersonnelRoles" :key="column.key" class="project-information__assignment">{{ column.label }}</th><th>数量</th><th>状态</th><th>订单日期</th><th>铭牌</th></tr></thead>
           <tbody><tr v-for="item in familyProjects" :key="item.id" :class="{ 'is-current': item.id === project.id }"><td><input type="checkbox" :aria-label="`选择项目 ${item.code}`" :checked="selectedProjectIds.includes(item.id)" :disabled="!canBatchAssignProjectPersonnel(item)" @change="selectProject(item.id, ($event.target as HTMLInputElement).checked)"></td><td>{{ item.code }}</td><td>{{ item.name }}</td><td>{{ item.projectAlias || '—' }}</td><td>{{ item.deviceModel || '—' }}</td><td>{{ item.serialNumbers.join('、') || '—' }}</td><td><DepartmentName :name="item.executionUnitName" /></td>
             <td v-if="showChildManagers" class="project-information__assignment">
               <ProjectStaffCell v-if="item.parentProjectId" :name="people([item.primaryProjectManager])" :label="'子项目负责人 ' + item.code"
@@ -225,7 +221,7 @@ defineExpose({ refresh: loadNameplateAccess, refreshIfStale: () => !nameplateLoa
               <ProjectStaffCell :name="people(item.designers)" :label="'设计人员 ' + item.code"
                 :action="canAssignProjectDesigners(item) ? () => assignment?.configure(item) : undefined" />
             </td>
-            <td v-for="column in assignmentColumns" :key="column.key" class="project-information__assignment">
+            <td v-for="column in projectEquipmentPersonnelRoles" :key="column.key" class="project-information__assignment">
               <ProjectStaffCell :name="people(phasePeople(item, column.key))" :label="column.label + ' ' + item.code"
                 :action="canManageProjectPhaseOwners(item) ? () => assignment?.configure(item, column.key) : undefined" />
             </td>

@@ -728,6 +728,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
             {
                 throw new PdmNotFoundException("料品分类不存在。");
             }
+            FreezeLegacySyncScope();
             categories[category.Code] = category with { CurrentSequence = 0 };
             return Task.FromResult(WithCurrentSequence(category));
         }
@@ -758,6 +759,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
             rules[rule.PdmKind] = rule;
             if (categories.TryGetValue(rule.U9CategoryCode, out var category))
             {
+                FreezeLegacySyncScope();
                 categories[rule.U9CategoryCode] = category with
                 {
                     Name = rule.U9CategoryName,
@@ -1277,6 +1279,8 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         lock (gate)
         {
             latestFullSyncRun = run;
+            if (run.CompletedAt is not null && (latestCompletedFullSyncRun is null || run.StartedAt >= latestCompletedFullSyncRun.StartedAt))
+                latestCompletedFullSyncRun = run;
             return Task.FromResult(run);
         }
     }

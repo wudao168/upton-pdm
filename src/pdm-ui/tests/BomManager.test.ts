@@ -2267,8 +2267,15 @@ describe('BomManager', () => {
     expect(wrapper.findAll('button').some(button => button.text() === '发布')).toBe(false)
     expect(wrapper.findAll('button').some(button => button.text() === '保存BOM')).toBe(false)
     await wrapper.get('[aria-label="易损件BOM统计说明"] button').trigger('click')
-    await wrapper.get('[aria-labelledby="pdm-export-dialog-title"] .pdm-primary-action').trigger('click')
-    expect(wrapper.emitted('exportWearParts')).toEqual([['Summary']])
+    const exportDialog = '[aria-labelledby="pdm-export-dialog-title"]'
+    const drawingCheckbox = `${exportDialog} input[type="checkbox"]`
+    expect((wrapper.get(drawingCheckbox).element as HTMLInputElement).checked).toBe(true)
+    await wrapper.get(`${exportDialog} .pdm-primary-action`).trigger('click')
+    await wrapper.get('[aria-label="易损件BOM统计说明"] button').trigger('click')
+    await wrapper.get(`${exportDialog} input[value="Structure"]`).setValue(true)
+    await wrapper.get(drawingCheckbox).setValue(false)
+    await wrapper.get(`${exportDialog} .pdm-primary-action`).trigger('click')
+    expect(wrapper.emitted('exportWearParts')).toEqual([['Summary', true], ['Structure', false]])
   })
 
   it('uses an explicit yes-or-no selector for wear parts and saves the selected value', async () => {

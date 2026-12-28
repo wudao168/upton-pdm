@@ -24,6 +24,8 @@ public sealed record BomWorkbookExportContext(
     byte[]? CompanyLogo = null, ProjectWorkbookMetadata? Header = null);
 
 public sealed record BomWorkbookApprovalEntry(string StepName, string People);
+public sealed record BomWorkbookDrawingEntry(string MaterialCode, string MaterialName, string? DrawingNumber,
+    string? Revision, string? PdfPath, string Status);
 
 public enum BomWorkbookExportMode
 {
@@ -150,13 +152,16 @@ public static class BomWorkbook
     public static byte[] WriteExport(
         IReadOnlyList<BomItem> items,
         BomWorkbookExportContext context,
-        BomWorkbookExportMode mode = BomWorkbookExportMode.Summary)
+        BomWorkbookExportMode mode = BomWorkbookExportMode.Summary,
+        IReadOnlyList<BomWorkbookDrawingEntry>? drawings = null)
     {
         var exportItems = PrepareExportItems(items, mode);
         using var output = new MemoryStream();
         using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true))
         {
-            WriteText(archive, "[Content_Types].xml", """
+            var drawingSheetType = drawings is null ? "" :
+                "<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>";
+            WriteText(archive, "[Content_Types].xml", $"""
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
                   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -164,6 +169,7 @@ public static class BomWorkbook
                   <Default Extension="png" ContentType="image/png"/>
                   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
                   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+                  {drawingSheetType}
                   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
                   <Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>
                 </Types>
@@ -174,17 +180,21 @@ public static class BomWorkbook
                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
                 </Relationships>
                 """);
+            var drawingSheet = drawings is null ? "" : "<sheet name=\"图纸清单\" sheetId=\"2\" r:id=\"rId3\"/>";
             WriteText(archive, "xl/workbook.xml", $"""
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-                  <sheets><sheet name="{EscapeXml(WorksheetName(context.BomName))}" sheetId="1" r:id="rId1"/></sheets>
+                  <sheets><sheet name="{EscapeXml(WorksheetName(context.BomName))}" sheetId="1" r:id="rId1"/>{drawingSheet}</sheets>
                 </workbook>
                 """);
-            WriteText(archive, "xl/_rels/workbook.xml.rels", """
+            var drawingSheetLink = drawings is null ? "" :
+                "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/>";
+            WriteText(archive, "xl/_rels/workbook.xml.rels", $"""
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
                   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+                  {drawingSheetLink}
                 </Relationships>
                 """);
             WriteText(archive, "xl/styles.xml", ExportStylesXml);
@@ -205,20 +215,12 @@ public static class BomWorkbook
 
             var entry = archive.CreateEntry("xl/worksheets/sheet1.xml", CompressionLevel.Optimal);
             using var stream = entry.Open();
-            using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true });
+            using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true, CloseOutput = true });
             writer.WriteStartDocument(true);
             writer.WriteStartElement("worksheet", "http://schemas.openxmlformats.org/spreadsheetml/2006/main");
             writer.WriteAttributeString("xmlns", "r", null, "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
             writer.WriteStartElement("cols");
-            for (var index = 0; index < ExportColumnWidths.Length; index++)
-            {
-                writer.WriteStartElement("col");
-                writer.WriteAttributeString("min", (index + 1).ToString(CultureInfo.InvariantCulture));
-                writer.WriteAttributeString("max", (index + 1).ToString(CultureInfo.InvariantCulture));
-                writer.WriteAttributeString("width", ExportColumnWidths[index].ToString(CultureInfo.InvariantCulture));
-                writer.WriteAttributeString("customWidth", "1");
-                writer.WriteEndElement();
-            }
+            WriteColumnWidths(writer, ExportColumnWidths);
             writer.WriteStartElement("col");
             writer.WriteAttributeString("min", "19");
             writer.WriteAttributeString("max", "19");
@@ -278,9 +280,54 @@ public static class BomWorkbook
             writer.WriteEndElement();
             writer.WriteEndElement();
             writer.WriteEndDocument();
+            if (drawings is not null)
+            {
+                writer.Close();
+                // 共用项目页眉占用前六行，两页都从相同的表头行开始。
+                WriteDrawingSheet(archive, drawings, context.Header is null ? 1 : 7);
+            }
         }
 
         return context.Header is null ? output.ToArray() : ProjectWorkbookHeader.Apply(output.ToArray(), context.Header with { Notes = string.Join("　", context.ApprovalSteps.Select(step => $"{step.StepName}：{step.People}").Append($"发布日期：{context.PublishedAt?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "未发布"}")) }, 6, 7);
+    }
+
+    private static void WriteDrawingSheet(ZipArchive archive, IReadOnlyList<BomWorkbookDrawingEntry> drawings, int headerRow)
+    {
+        using var stream = archive.CreateEntry("xl/worksheets/sheet2.xml", CompressionLevel.Optimal).Open();
+        using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false) });
+        writer.WriteStartDocument(true);
+        writer.WriteStartElement("worksheet", "http://schemas.openxmlformats.org/spreadsheetml/2006/main");
+        writer.WriteStartElement("cols");
+        WriteColumnWidths(writer, [19, 34, 28, 12, 72, 25]);
+        writer.WriteEndElement();
+        writer.WriteStartElement("sheetData");
+        WriteStyledRow(writer, headerRow, 25, 3, ["物料编码", "物料名称", "图号", "版次", "PDF 文件", "状态"]);
+        for (var index = 0; index < drawings.Count; index++)
+        {
+            var row = drawings[index];
+            WriteStyledRow(writer, headerRow + index + 1, 30, 4,
+                [row.MaterialCode, row.MaterialName, row.DrawingNumber, row.Revision, row.PdfPath, row.Status]);
+        }
+        writer.WriteEndElement();
+        writer.WriteStartElement("autoFilter");
+        writer.WriteAttributeString("ref", $"A{headerRow}:F{headerRow + drawings.Count}");
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+        writer.WriteEndDocument();
+    }
+
+    private static void WriteColumnWidths(XmlWriter writer, IReadOnlyList<int> widths)
+    {
+        for (var index = 0; index < widths.Count; index++)
+        {
+            var column = (index + 1).ToString(CultureInfo.InvariantCulture);
+            writer.WriteStartElement("col");
+            writer.WriteAttributeString("min", column);
+            writer.WriteAttributeString("max", column);
+            writer.WriteAttributeString("width", widths[index].ToString(CultureInfo.InvariantCulture));
+            writer.WriteAttributeString("customWidth", "1");
+            writer.WriteEndElement();
+        }
     }
 
     private static IReadOnlyList<BomItem> PrepareExportItems(IReadOnlyList<BomItem> items, BomWorkbookExportMode mode)

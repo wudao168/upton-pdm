@@ -1437,21 +1437,8 @@ public sealed class MaterialService(
         for (var pageIndex = 0; pageIndex < MaximumU9MaterialReferencePages; pageIndex++)
         {
             // 固定查询首批数据，以料号游标推进；只需查找已知流水之后的号码。
-            var referenceFilter = $"MainItemCategory.Code = '{category.Code}'";
-            if (codeCursor is not null)
-                referenceFilter += $" and Code > '{codeCursor.Replace("'", "''", StringComparison.Ordinal)}'";
-            var payload = JsonSerializer.Serialize(new
-            {
-                ReferenceCode = "ItemMaster",
-                ReferenceEntityFullName = "UFIDA.U9.CBO.SCM.Item.ItemMaster",
-                ReferenceDefaultFilter = referenceFilter,
-                Transclude = string.Empty,
-                TargetOrgCode = configuration.OrganizationCode,
-                PageIndex = 0,
-                PageSize = U9MaterialReferencePageSize,
-                Filter = string.Empty,
-                FilterObjectXML = string.Empty
-            });
+            var payload = U9MaterialPayloadFactory.ReferencePayload(
+                configuration.OrganizationCode, category.Code, U9MaterialReferencePageSize, afterCode: codeCursor);
             var page = await u9Client.QueryCustomerReferencesAsync(
                 configuration.BaseUrl,
                 configuration.CustomerQueryPath,

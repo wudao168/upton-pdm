@@ -7,6 +7,27 @@ namespace Upton.Pdm.Application;
 
 public static class U9MaterialPayloadFactory
 {
+    // GetCommonReference 的首批页号是 0。取样、流水校准和全量对账共用此约定。
+    public static string ReferencePayload(
+        string organizationCode, string categoryCode, int pageSize, int pageIndex = 0, string? afterCode = null)
+    {
+        var filter = $"MainItemCategory.Code = '{categoryCode.Replace("'", "''", StringComparison.Ordinal)}'";
+        if (afterCode is not null)
+            filter += $" and Code > '{afterCode.Replace("'", "''", StringComparison.Ordinal)}'";
+        return JsonSerializer.Serialize(new
+        {
+            ReferenceCode = "ItemMaster",
+            ReferenceEntityFullName = "UFIDA.U9.CBO.SCM.Item.ItemMaster",
+            ReferenceDefaultFilter = filter,
+            Transclude = string.Empty,
+            TargetOrgCode = organizationCode,
+            PageIndex = pageIndex,
+            PageSize = pageSize,
+            Filter = string.Empty,
+            FilterObjectXML = string.Empty
+        });
+    }
+
     /// <summary>
     /// PLM 建档的料品在 U9C 统一按 2020-01-01 生效：U9C 要求 BOM 生效日期不得早于单内料品的生效日期，
     /// 固定一个足够早的日期即可保证 BOM 内所有物料生效日期都早于 BOM 生效日期。

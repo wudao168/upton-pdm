@@ -118,7 +118,7 @@ it('阶段负责人有权限且未修改时不提交请求，空值仍可采用�
   await assignment.vm.configure()
   await assignment.get('button[aria-label="保存人员分配"]').trigger('click')
   await flushPromises()
-  expect(updateOwners).toHaveBeenCalledExactlyOnceWith('root', { Acceptance: 'quality' })
+  expect(updateOwners).toHaveBeenCalledExactlyOnceWith('root', { Acceptance: 'quality' }, 'selected')
 })
 
 it('只读项目可查看岗位且撤销写权限后不能提交自定义岗位调整', async () => {

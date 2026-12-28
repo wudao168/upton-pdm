@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
@@ -55,6 +56,8 @@ public sealed record ProductionDrawingItem(
     // 物理图纸仍负责权限与版本校验，交付键负责区分同一包、同一张图的各份 PDF。
     public Guid DeliveryId { get; init; } = DocumentId;
     public Guid? MaterialCopyBomItemId { get; init; }
+    [JsonIgnore] public string DesignDrawingNumber { get; init; } = DrawingNumber;
+    [JsonIgnore] public DocumentPreviewArtifact? DeliveryPdf { get; init; }
     public bool MatchesDelivery(Guid? packageId, Guid? deliveryId) =>
         packageId.HasValue ? ReleasePackageId == packageId && DeliveryId == (deliveryId ?? DocumentId)
             : !deliveryId.HasValue && !MaterialCopyBomItemId.HasValue;
@@ -76,14 +79,15 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
             throw new PdmConflictException($"图纸 {item.DrawingNumber} {item.Revision} 已是历史版本，请刷新后核对新版；需要历史资料时请明确确认。");
     }
 
-    public async Task RecheckDeliveryAsync(IEnumerable<ProductionDrawingItem> chosen, string actor, UserRole role, Guid projectId, CancellationToken ct)
+    public async Task RecheckDeliveryAsync(IEnumerable<ProductionDrawingItem> chosen, string actor, UserRole role, Guid projectId, CancellationToken ct,
+        bool verifyPdf = false)
     {
         var latest = (await ListAsync(actor, role, true, projectId, ct))
             .ToDictionary(row => (row.DocumentId, row.VersionId, row.ReleasePackageId, row.DeliveryId));
         foreach (var row in chosen)
         {
             if (latest.TryGetValue((row.DocumentId, row.VersionId, row.ReleasePackageId, row.DeliveryId), out var current)
-                && current.IsCurrent == row.IsCurrent) continue;
+                && current.IsCurrent == row.IsCurrent && (!verifyPdf || current.PdfReady && current.DeliveryPdf == row.DeliveryPdf)) continue;
             // 作废图纸不再出现在交付清单中，先给出具体失效原因。
             if (current is null) await EnsureProductionUseAllowedAsync(row.DocumentId, row.VersionId, ct);
             throw new PdmConflictException("下载期间生产图纸版本或发布状态已变化，请刷新并重新确认。");
@@ -100,7 +104,8 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
         => repository.ListProductionDrawingIndexAsync(actor, role, includeHistory, cancellationToken);
 
     public async Task<IReadOnlyList<ProductionDrawingItem>> ListAsync(
-        string actor, UserRole role, bool includeHistory, Guid? projectId, CancellationToken cancellationToken)
+        string actor, UserRole role, bool includeHistory, Guid? projectId, CancellationToken cancellationToken,
+        IReadOnlyList<ReleasePackage>? loadedProjectPackages = null)
     {
         var projects = await repository.ListProductionDrawingProjectsAsync(actor, role, projectId, cancellationToken);
         var results = new List<ProductionDrawingItem>();
@@ -112,7 +117,11 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                     && document.State != DocumentLifecycleState.Obsolete)
                 .ToDictionary(document => document.Id);
             if (documents.Count == 0) continue;
-            var packageHistory = await repository.ListProductionDrawingPackagesAsync(project.Id, cancellationToken);
+            var packageHistory = loadedProjectPackages is not null && projectId == project.Id
+                ? loadedProjectPackages.Where(package => package.ProjectId == project.Id && package.State == ReleasePackageState.Published
+                    && package.Scope is ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement
+                        or ReleaseScope.NonStandardLongLead or ReleaseScope.LegacyCombined).ToArray()
+                : await repository.ListProductionDrawingPackagesAsync(project.Id, cancellationToken);
             var packages = packageHistory
                 .Where(package => package.State == ReleasePackageState.Published
                     && package.Scope is (ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement or ReleaseScope.LegacyCombined))
@@ -234,6 +243,10 @@ public sealed class ProductionDrawingService(IPdmRepository repository)
                         version.Id == current.Version.Id && package.Id == current.Package.Id ? null : current.Package.PublishedAt ?? current.Version.CreatedAt)
                     {
                         DeliveryId = use.DeliveryId,
+                        DesignDrawingNumber = document.DrawingNumber,
+                        DeliveryPdf = version.Preview is { Format: DocumentPreviewFormat.Pdf } pdf
+                            && (copy is null || package.PdfTitleBlockSnapshot is { Enabled: true }
+                                && package.PdfDeliveryArtifacts.GetValueOrDefault(document.Id) == pdf) ? pdf : null,
                         QrContent = use.DeliveryId == document.Id
                             ? PdfReleaseIdentity.Display(qrModel, version.Revision.Display, package.Id)
                             : PdfReleaseIdentity.Display(qrModel, version.Revision.Display, package.Id, use.DeliveryId),

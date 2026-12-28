@@ -273,6 +273,19 @@ public sealed partial class ProjectPlanningService(
         var project = access.Resource.Project;
         await work.RequireRunningAsync(projectId, cancellationToken);
         var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var (next, editingChangeDraft) = await PreparePlanUpdateAsync(access.Resource, current, command, actor, cancellationToken);
+        // 变更草稿完成前，继续沿用当前生效的计划联动方式。
+        var saved = editingChangeDraft
+            ? await plans.SavePlanAsync(next, command.ExpectedRowVersion, null, cancellationToken)
+            : await SaveWithChildrenAsync(project, next, command.ExpectedRowVersion, null, actor, role, cancellationToken, command.CreateMissingFollowers);
+        var reason = editingChangeDraft ? "保存计划变更草稿" : "修改未批准计划";
+        await AuditAsync(actor, "project-plan.update", nameof(ProjectPlan), saved.Id, $"{project.Code}；{reason}", cancellationToken);
+        return editingChangeDraft ? FilterSyncResults(saved) : saved;
+    }
+
+    private async Task<(ProjectPlan Plan, bool EditingChangeDraft)> PreparePlanUpdateAsync(AuthorizationPolicy.Context resource,
+        ProjectPlan current, SaveProjectPlanCommand command, string actor, CancellationToken cancellationToken)
+    {
         if (current.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("计划数据已更新，请重新确认后操作。");
         var editingChangeDraft = current.ApprovalStatus == ProjectPlanApprovalStatus.Approved && current.ChangeDraftSource is not null
             && current.ChangeRequest?.Status == ProjectPlanApprovalStatus.Approved;
@@ -280,7 +293,6 @@ public sealed partial class ProjectPlanningService(
             throw new PdmRuleException("已生效计划不能直接修改，请先申请并取得变更权限。");
         if (editingChangeDraft && !string.Equals(actor, current.ChangeRequest!.SubmittedBy, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("仅变更申请人可以编辑本次变更草稿。");
-        var reason = editingChangeDraft ? "保存计划变更草稿" : "修改未批准计划";
         current = current with { Tasks = current.Tasks.Select(NormalizeLegacyWorkflowTask).ToArray() };
         var tasks = NormalizeTasks(command.Tasks);
         var addedTasks = tasks.Where(task => current.Tasks.All(old => old.Id != task.Id)).ToArray();
@@ -324,7 +336,7 @@ public sealed partial class ProjectPlanningService(
             || item.ActualStart != current.Tasks.FirstOrDefault(old => old.Id == item.Id)?.ActualStart
             || item.ActualFinish != current.Tasks.FirstOrDefault(old => old.Id == item.Id)?.ActualFinish))
             throw new PdmRuleException("请在首版计划批准生效后，通过进度填报修改任务实际进度。");
-        await ValidateAssigneeChangesAsync(access.Resource, current.Tasks, tasks, cancellationToken);
+        await ValidateAssigneeChangesAsync(resource, current.Tasks, tasks, cancellationToken);
         tasks = tasks.Select(item => current.Tasks.FirstOrDefault(old => old.Id == item.Id) is { } existing
             ? item with
             {
@@ -366,12 +378,7 @@ public sealed partial class ProjectPlanningService(
             UpdatedBy = actor,
             UpdatedAt = now
         };
-        // A change draft is deliberately isolated: following child plans are synchronized only when it is activated.
-        var saved = editingChangeDraft
-            ? await plans.SavePlanAsync(next, command.ExpectedRowVersion, null, cancellationToken)
-            : await SaveWithChildrenAsync(project, next, command.ExpectedRowVersion, null, actor, role, cancellationToken, command.CreateMissingFollowers);
-        await AuditAsync(actor, "project-plan.update", nameof(ProjectPlan), saved.Id, $"{project.Code}；{reason}", cancellationToken);
-        return editingChangeDraft ? FilterSyncResults(saved) : saved;
+        return (next, editingChangeDraft);
     }
 
     public async Task<IReadOnlyList<ProjectPlanAssignee>> ListAssigneesAsync(Guid projectId, string actor, CancellationToken ct)
@@ -486,21 +493,42 @@ public sealed partial class ProjectPlanningService(
     private static IReadOnlyList<string> PlanDifferences(ProjectPlan source, ProjectPlan? target)
     {
         if (target is null || target.IsDeleted) return ["未建立有效计划"];
+        var differences = ComparePlanSchedules(source, target);
+        return differences.Count == 0 ? ["任务日期与主项目一致，仍保留独立/审批状态"] : differences;
+    }
+
+    private static IReadOnlyList<string> ComparePlanSchedules(ProjectPlan source, ProjectPlan target)
+    {
         var differences = new List<string>();
-        foreach (var task in source.Tasks)
+        var matches = new Dictionary<Guid, ProjectPlanTask>();
+        var unmatched = target.Tasks.ToDictionary(task => task.Id);
+        foreach (var task in source.Tasks.OrderBy(task => task.SortOrder))
         {
-            var old = target.Tasks.FirstOrDefault(item => item.SourceTaskId == task.Id
-                || (task.TemplateTaskId is not null && item.TemplateTaskId == task.TemplateTaskId)
-                || (item.Name == task.Name && item.Stage == task.Stage));
-            if (old is null) differences.Add($"缺少任务：{task.Name}");
-            else if (old.PlannedStart != task.PlannedStart || old.PlannedFinish != task.PlannedFinish)
-                differences.Add($"{task.Name}：子项目{old.PlannedStart:yyyy-MM-dd}～{old.PlannedFinish:yyyy-MM-dd}；主项目{task.PlannedStart:yyyy-MM-dd}～{task.PlannedFinish:yyyy-MM-dd}");
+            var match = unmatched.Values.FirstOrDefault(item => item.SourceTaskId == task.Id)
+                ?? unmatched.Values.FirstOrDefault(item => task.TemplateTaskId is Guid templateId && item.TemplateTaskId == templateId)
+                ?? unmatched.Values.FirstOrDefault(item => item.Name == task.Name && item.Stage == task.Stage);
+            if (match is null)
+            {
+                differences.Add($"缺少任务：{task.Name}");
+                continue;
+            }
+            matches[task.Id] = match;
+            unmatched.Remove(match.Id);
+            if (match.PlannedStart != task.PlannedStart || match.PlannedFinish != task.PlannedFinish)
+                differences.Add($"{task.Name}：子项目 {match.PlannedStart:yyyy-MM-dd} ～ {match.PlannedFinish:yyyy-MM-dd}，主项目 {task.PlannedStart:yyyy-MM-dd} ～ {task.PlannedFinish:yyyy-MM-dd}");
+            if (match.Name != task.Name || match.Stage != task.Stage || match.IsMilestone != task.IsMilestone || match.IsRequired != task.IsRequired)
+                differences.Add($"{task.Name}的名称、阶段或任务类型有差异");
         }
-        foreach (var task in target.Tasks.Where(task => !source.Tasks.Any(item => item.Id == task.SourceTaskId
-            || (task.TemplateTaskId is not null && item.TemplateTaskId == task.TemplateTaskId) || (item.Name == task.Name && item.Stage == task.Stage))))
+        foreach (var task in source.Tasks)
+            if (matches.TryGetValue(task.Id, out var match)
+                && !match.PredecessorTaskIds.ToHashSet().SetEquals(task.PredecessorTaskIds.Select(id => matches.GetValueOrDefault(id)?.Id ?? Guid.Empty)))
+                differences.Add($"{task.Name}的前置任务有差异");
+        if (!matches.Values.Select(task => task.SortOrder).SequenceEqual(matches.Values.Select(task => task.SortOrder).Order()))
+            differences.Add("任务顺序不同");
+        foreach (var task in unmatched.Values)
             differences.Add($"子项目独有任务：{task.Name}");
         if (!source.StageSchedules.SequenceEqual(target.StageSchedules)) differences.Add("阶段计划区间不同");
-        return differences.Count == 0 ? ["任务日期与主项目一致，仍保留独立/审批状态"] : differences;
+        return differences;
     }
 
     public async Task<ProjectPlan> SetBaselineAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
@@ -765,6 +793,7 @@ public sealed partial class ProjectPlanningService(
         var visible = projects.Where(item => item.ParentProjectId == rootId).Select(item => item.Id).ToHashSet();
         var loaded = (await plans.ListPlansAsync(projects.Select(item => item.Id).ToArray(), cancellationToken))
             .Select(plan => WithTaskBounds(plan)!).ToDictionary(item => item.ProjectId);
+        var master = loaded.GetValueOrDefault(rootId);
         var stopped = await work.ReadAsync(projects, cancellationToken);
         var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().LocalDateTime);
         var items = projects.Select(project =>
@@ -776,9 +805,17 @@ public sealed partial class ProjectPlanningService(
             var percent = effective ? CompletionPercent(operational!.Tasks, operational.Stages) : 0;
             var lagging = stop is null && effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish < today);
             var atRisk = stop is null && !lagging && effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish >= today && task.PlannedFinish <= today.AddDays(7));
+            var visiblePlan = plan is null ? null : WithWorkStage(FilterSyncResults(VisiblePlan(plan, actor), visible), stop);
+            var differences = master is not null && visiblePlan is not null && project.Id != rootId
+                && !IsFollowingPlan(visiblePlan, master) ? ComparePlanSchedules(EffectivePlan(master), visiblePlan) : null;
             return new ProjectPlanPortfolioItem(project.Id, project.Code, project.Name, project.Id == rootId, plan is not null, stop ?? (effective ? operational!.CurrentStage : null), percent,
                 operational?.PlannedStart, operational?.PlannedFinish, operational?.ForecastFinish, lagging, atRisk,
-                plan is null ? null : WithWorkStage(FilterSyncResults(VisiblePlan(plan, actor), visible), stop));
+                visiblePlan)
+            {
+                ScheduleDifferences = differences,
+                BatchEditBlockedReason = differences is { Count: > 0 }
+                    ? ChildPlanEditBlock(plan!, actor, stop, CanWrite(grants.GetValueOrDefault(project.Id), ProjectPlanPermissions.Update)) : null,
+            };
         }).ToArray();
         var active = items.Where(item => item.Plan?.ApprovalStatus == ProjectPlanApprovalStatus.Approved && item.CurrentStage is not (ProjectPlanStage.Cancelled or ProjectPlanStage.Terminated)).ToArray();
         var stage = stopped.GetValueOrDefault(rootId) ?? (active.Any(item => item.CurrentStage == ProjectPlanStage.Paused)

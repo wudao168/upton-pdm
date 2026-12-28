@@ -393,7 +393,10 @@ public sealed record U9MaterialFullSyncCategoryResult(
     int InactivatedCount = 0,
     int ConflictCount = 0,
     int? ReferencePageSize = null,
-    int? DetailBatchSize = null);
+    int? DetailBatchSize = null,
+    int? U9Count = null,
+    string? EnterpriseCode = null,
+    string? OrganizationCode = null);
 
 public sealed record U9MaterialFullSyncRun(
     Guid Id,

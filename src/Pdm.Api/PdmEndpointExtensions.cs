@@ -1627,18 +1627,24 @@ public static class PdmEndpointExtensions
             }
             return Results.Ok(metadata);
         });
-        api.MapGet("/projects/{projectId:guid}/boms/wear-parts/export", async (Guid projectId, string? mode, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, StockedMaterialQueryService stockedMaterials, CancellationToken cancellationToken) =>
+        api.MapGet("/projects/{projectId:guid}/boms/wear-parts/export", async (Guid projectId, string? mode, bool? includeDrawings,
+            HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, StockedMaterialQueryService stockedMaterials,
+            WearPartDrawingExport drawingExport, IOptions<PdmStorageOptions> storageOptions, TimeProvider timeProvider, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            if (!Enum.TryParse<BomWorkbookExportMode>(mode ?? nameof(BomWorkbookExportMode.Summary), true, out var exportMode)) return Results.BadRequest(new { message = "导出方式必须是Summary或Structure。" });
+            if (!Enum.TryParse<BomWorkbookExportMode>(mode ?? nameof(BomWorkbookExportMode.Summary), true, out var exportMode)
+                || !Enum.IsDefined(exportMode)) return Results.BadRequest(new { message = "请选择汇总导出或结构导出。" });
             var project = await repository.FindProjectAsync(projectId, cancellationToken);
             if (project is null) return Results.NotFound();
-            var items = await BomDrawingRevision.CurrentAsync(repository,
-                await workflow.GetWearPartBomAsync(projectId, actor, role, cancellationToken), cancellationToken);
+            var sourceItems = await workflow.GetWearPartBomAsync(projectId, actor, role, cancellationToken);
+            var packages = includeDrawings == true && sourceItems.Count > 0
+                ? await repository.ListReleasePackagesAsync(projectId, cancellationToken) : null;
+            var items = await BomDrawingRevision.CurrentAsync(repository, sourceItems, cancellationToken,
+                packages is null ? null : (projectId, packages));
             var mainProjectId = project.RootProjectId ?? project.ParentProjectId ?? project.Id;
             var mainProject = mainProjectId == project.Id ? project : await repository.FindProjectAsync(mainProjectId, cancellationToken) ?? project;
             var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);
-            var exportedAt = DateTimeOffset.Now;
+            var exportedAt = timeProvider.GetUtcNow().ToOffset(TimeSpan.FromHours(8));
             var contextData = new BomWorkbookExportContext(
                 "易损件BOM（统计）",
                 mainProject.Code,
@@ -1656,9 +1662,49 @@ public static class PdmEndpointExtensions
                 null,
                 exportedAt);
             contextData = contextData with { Header = ProjectWorkbookMetadata.ForProject(project, mainProject, directory, "易损件BOM", "BOM版本", contextData.BomVersion, exportedAt, actor, (project.Id == mainProject.Id ? "当前主项目 · " : "当前子项目 · ") + (exportMode == BomWorkbookExportMode.Summary ? "汇总导出" : "结构导出")) };
-            var fileName = BomWorkbook.ExportFileName(project.Code, "易损件BOM", "统计", exportedAt);
+            var projectCode = string.IsNullOrWhiteSpace(project.Code) ? "无项目号" : SafeArchiveSegment(project.Code.Trim());
+            var fileName = $"{projectCode}_易损件BOM_统计_{exportedAt:yyyy-MM-dd}.xlsx";
             var stockPlans = await stockedMaterials.ListBusinessPlansAsync(project.OrganizationId, cancellationToken);
-            return Results.File(MaterialStockWorkbook.Apply(BomWorkbook.WriteExport(items, contextData, exportMode), stockPlans), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", fileName);
+            byte[] WriteWorkbook(IReadOnlyList<BomWorkbookDrawingEntry>? manifest = null) =>
+                MaterialStockWorkbook.Apply(BomWorkbook.WriteExport(items, contextData, exportMode, manifest), stockPlans);
+
+            const string excelContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+            context.Response.Headers.CacheControl = "no-store";
+            if (includeDrawings != true) return Results.File(WriteWorkbook(), excelContentType, fileName);
+
+            var tempRoot = StorageLocationPolicy.Normalize(storageOptions.Value.UploadTempRoot);
+            var stream = WearPartDrawingExport.TemporaryFile(tempRoot);
+            try
+            {
+                bool hasDrawings;
+                byte[] workbook;
+                using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var manifest = await drawingExport.AddAsync(archive, tempRoot, project, items, packages ?? [], actor, role, cancellationToken);
+                    hasDrawings = manifest.Any(row => row.PdfPath is not null);
+                    workbook = WriteWorkbook(manifest);
+                    if (hasDrawings)
+                    {
+                        await using var entry = archive.CreateEntry(fileName, CompressionLevel.NoCompression).Open();
+                        await entry.WriteAsync(workbook, cancellationToken);
+                    }
+                }
+                var authorizedKinds = await workflow.ReadWearPartBomExportKindsAsync(projectId, actor, cancellationToken);
+                if (items.Any(row => !authorizedKinds.Contains(row.Kind)))
+                    throw new UnauthorizedAccessException("导出期间 BOM 导出权限已变化，请重新导出。");
+                if (!hasDrawings)
+                {
+                    await stream.DisposeAsync();
+                    return Results.File(workbook, excelContentType, fileName);
+                }
+                stream.Position = 0;
+                return Results.Stream(stream, "application/zip", $"{projectCode}_易损件BOM_含图纸_{exportedAt:yyyy-MM-dd}.zip");
+            }
+            catch
+            {
+                await stream.DisposeAsync();
+                throw;
+            }
         });
 
         api.MapGet("/projects/{projectId:guid}/boms/{kind}/export", async (Guid projectId, string kind, string? mode, HttpContext context, IPdmRepository repository, StockedMaterialQueryService stockedMaterials, CancellationToken cancellationToken) =>
@@ -2912,7 +2958,7 @@ public static class PdmEndpointExtensions
         return normalized;
     }
 
-    private static string SafeArchiveSegment(string value)
+    internal static string SafeArchiveSegment(string value)
     {
         var invalid = Path.GetInvalidFileNameChars();
         var name = new string(value.Select(character => invalid.Contains(character) || character is '/' or '\\' ? '_' : character).ToArray());

@@ -1065,6 +1065,32 @@ describe('MaterialManagement', () => {
     expect(rows[0].text()).not.toContain('欧姆龙传感器')
   })
 
+  it('已映射但未开放创建的分类可在主档查询，不出现在新增料品选项', async () => {
+    const category = { allowCreate: false, isActive: true, isVisible: true, pdmKind: 'Standard', parentCode: null, sortOrder: 1 }
+    api.listMaterialCategories.mockResolvedValue([
+      { ...category, code: '0101', name: '仅同步' },
+      { ...category, code: '0102', name: '可创建', allowCreate: true },
+      { ...category, code: '0103', name: '已隐藏', isVisible: false },
+      { ...category, code: '0104', name: '未映射', pdmKind: null },
+      { ...category, code: '0105', name: '已失效', isActive: false },
+    ])
+    const wrapper = mount(MaterialManagement, {
+      props: { token: 'token', canEdit: true, canApprove: true, canManageIntegration: false },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+    await wrapper.get('button[aria-label="展开料品分类"]').trigger('click')
+    const nav = wrapper.get('.material-category-nav')
+    expect(nav.text()).toContain('0101 仅同步')
+    expect(nav.text()).toContain('0102 可创建')
+    expect(nav.text()).not.toMatch(/已隐藏|未映射|已失效/)
+    await nav.findAll('.el-tree-node__content').find(node => node.text().includes('仅同步'))!.trigger('click')
+    await wrapper.findAll('button').find(item => item.text() === '新增料品')!.trigger('click')
+    const editor = wrapper.getComponent({ name: 'MaterialEditorDialog' })
+    expect(editor.props('categories')).toEqual([expect.objectContaining({ code: '0102' })])
+    wrapper.unmount()
+  })
+
   it('U9C接口设置已迁移到系统管理，不再出现在料品管理', async () => {
     const wrapper = mount(MaterialManagement, {
       props: { token: 'token', canEdit: true, canApprove: true, canManageIntegration: true },

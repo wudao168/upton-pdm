@@ -45,10 +45,14 @@ internal sealed partial class BatchOperationDialog
     {
         if (workflowHeader == null || IsDisposed) return;
         var busy = workflowDisplayOnly;
-        execute.Text = acquire.Checked ? "获取权限" : "确认存档";
-        execute.Width = acquire.Checked ? ArchiveActionSize.Width : ArchiveInputWidth;
+        execute.Text = acquire.Checked ? "获取权限" : !RequiresMainDrawingReview ? "确认存档"
+            : mainDrawingReview?.RequiresReason == true ? "确认继续提交" : "确认主图并提交";
+        execute.Width = acquire.Checked ? ArchiveActionSize.Width :
+            Math.Max(ArchiveInputWidth, TextRenderer.MeasureText(execute.Text, Font).Width + 12);
         execute.Enabled = !workflowFinished && !archiveAnalysisInProgress && !busy
             && (!checkIn.Checked || ArchiveToStandardLibrary || archiveAnalysisReady && projectSelector.SelectedProject?.CanSubmitArchive == true)
+            && (!RequiresMainDrawingReview || mainDrawingReview != null
+                && (!mainDrawingReview.RequiresReason || MainDrawingConfirmationReason.Length > 0))
             && SelectedItems.Any(item => !IsEmbedded(item.Node) && CanSelectNode(item.Node));
         recheck.Enabled = !workflowFinished && !busy && !archiveAnalysisInProgress && checkIn.Checked && !ArchiveToStandardLibrary;
         UpdateExecuteForeground();
@@ -66,6 +70,7 @@ internal sealed partial class BatchOperationDialog
         workflowSelectors.Enabled = true;
         files.Enabled = true;
         workflowHeader.Enabled = false;
+        mainDrawingPanel.Enabled = false;
         foreach (var button in workflowSelectors.Controls.OfType<Button>()) button.Enabled = false;
         showCheckedOnly.Enabled = showUncheckedOnly.Enabled = true;
         operationCancel.DialogResult = recheck.DialogResult = execute.DialogResult = DialogResult.None;

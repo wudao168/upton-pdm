@@ -373,6 +373,130 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(master.Id, follower.ParentPlanId);
     }
 
+    [Fact]
+    public async Task Batch_child_schedule_edits_require_different_independent_plans_and_save_atomically()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var planning = isolated.Services.GetRequiredService<IProjectPlanningRepository>();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var customer = (await repository.ListCustomersAsync(true, default))[0];
+        var root = await AssignProjectManager(repository, await repository.CreateNumberedProjectAsync(new(
+            company, "P", 0, customer.Id, "子项目排期批量验收", null, null, 1, "admin", @"D:\PDM\Vault", @"D:\PDM\Release"), default));
+        var baseDay = new DateOnly(2027, 2, 1);
+        var templateIds = new[] { Guid.NewGuid(), Guid.NewGuid() };
+        var templateId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var master = await CreatePlan(root, 0);
+        var first = await AddChild("单独调整一", 3);
+        var second = await AddChild("单独调整二", 7);
+        var same = await AddChild("独立但日期相同", 0);
+        var follower = await AddChild("跟随主计划", 4, true);
+        var pending = await AddChild("已送审", 9, status: ProjectPlanApprovalStatus.Pending);
+        var approved = await AddChild("已生效", 10, status: ProjectPlanApprovalStatus.Approved);
+        var url = $"/api/projects/{root.Id}/plan/child-schedules";
+        var editFirst = new ChildPlanDateEdit(first.ProjectId, first.RowVersion, baseDay.AddDays(5));
+        var editSecond = new ChildPlanDateEdit(second.ProjectId, second.RowVersion, null,
+            [new(second.Tasks[0].Id, baseDay.AddDays(10), baseDay.AddDays(11))]);
+        var command = new BatchEditChildPlanDatesCommand(master.RowVersion, [editFirst, editSecond]);
+        AuthorizeAdmin(client);
+        var portfolio = (await client.GetFromJsonAsync<ProjectPlanPortfolio>($"/api/projects/{root.Id}/plan/portfolio"))!;
+        Assert.NotEmpty(Assert.Single(portfolio.Projects, item => item.ProjectId == first.ProjectId).ScheduleDifferences!);
+        Assert.Empty(Assert.Single(portfolio.Projects, item => item.ProjectId == same.ProjectId).ScheduleDifferences!);
+        Assert.Null(Assert.Single(portfolio.Projects, item => item.ProjectId == follower.ProjectId).ScheduleDifferences);
+        Assert.Contains("正在审批", Assert.Single(portfolio.Projects, item => item.ProjectId == pending.ProjectId).BatchEditBlockedReason);
+        Assert.Contains("已生效", Assert.Single(portfolio.Projects, item => item.ProjectId == approved.ProjectId).BatchEditBlockedReason);
+
+        using var response = await client.PostAsJsonAsync(url + "/preview", command);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var preview = (await response.Content.ReadFromJsonAsync<ChildPlanDatePreview[]>())!;
+        Assert.Equal(baseDay.AddDays(5), preview[0].PlannedStart);
+        Assert.Equal(baseDay.AddDays(12), preview[1].Tasks[1].PlannedStart);
+        Assert.Equal(first.RowVersion, (await planning.FindPlanAsync(first.ProjectId, default))!.RowVersion);
+        foreach (var rejected in new[] { same, follower })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url, command with
+            {
+                Projects = [editFirst, new(rejected.ProjectId, rejected.RowVersion, baseDay.AddDays(18))]
+            })).StatusCode);
+        }
+        foreach (var locked in new[] { pending, approved })
+        {
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url, command with
+            {
+                Projects = [editFirst, new(locked.ProjectId, locked.RowVersion, baseDay.AddDays(18))]
+            })).StatusCode);
+        }
+        var staleEdit = command with { Projects = [editFirst, editSecond with { ExpectedRowVersion = 0 }] };
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url, staleEdit)).StatusCode);
+        Assert.Equal(first.RowVersion, (await planning.FindPlanAsync(first.ProjectId, default))!.RowVersion);
+
+        await repository.CreateUserAsync(new(Guid.NewGuid(), "child-schedule-reader", "子计划复核", "unused", UserRole.ProductionViewer,
+            true, RoleCode: "child-schedule-reader", CompanyId: company), default);
+        string[] read = [PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Tab("project-plan"), ProjectPlanPermissions.View];
+        var reader = new AuthorizationTemplate("child-schedule-reader", "只读子计划", "", read.Select(code => new AuthorizationGrant(code, ["company"])).ToArray(), "child-schedule-reader");
+        var editor = new AuthorizationTemplate("child-schedule-editor", "单项目排期编辑", "",
+            read.Concat([ProjectCenterPermissions.Write, ProjectPlanPermissions.Update]).Select(code => new AuthorizationGrant(code, ["company"])).ToArray()) { ProjectAssignable = true };
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [.. settings.Templates, reader, editor],
+            Assignments = [.. settings.Assignments, new(Guid.NewGuid(), "child-schedule-reader", editor.Key, company, "project", first.ProjectId)]
+        }, settings.Revision, default);
+        Authorize(client, "child-schedule-reader", "ProductionViewer");
+        var single = command with { Projects = [editFirst] };
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync(url + "/preview", single)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(url, command)).StatusCode);
+        await repository.SaveAuthorizationSettingsAsync(settings with { Assignments = settings.Assignments.Where(item => item.TemplateKey != editor.Key).ToArray() }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(url, single)).StatusCode);
+        Assert.Equal(first.RowVersion, (await planning.FindPlanAsync(first.ProjectId, default))!.RowVersion);
+
+        AuthorizeAdmin(client);
+        using var save = await client.PutAsJsonAsync(url, command);
+        Assert.True(save.IsSuccessStatusCode, await save.Content.ReadAsStringAsync());
+        var results = (await save.Content.ReadFromJsonAsync<ProjectPlan[]>())!;
+        Assert.Equal(2, results.Length);
+        Assert.Equal(preview.Select(item => item.PlannedStart), results.Select(plan => plan.PlannedStart));
+        Assert.Equal(first.Tasks[0].BaselineStart, results[0].Tasks[0].BaselineStart);
+        Assert.Equal(first.Tasks[0].ActualStart, results[0].Tasks[0].ActualStart);
+        Assert.Equal(master.RowVersion, (await planning.FindPlanAsync(root.Id, default))!.RowVersion);
+        Assert.Equal(follower.RowVersion, (await planning.FindPlanAsync(follower.ProjectId, default))!.RowVersion);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url, command)).StatusCode);
+        var editable = await planning.SavePlanAsync(approved with
+        {
+            ChangeDraftSource = approved,
+            ChangeRequest = new(Guid.NewGuid(), [], "独立排期调整", "admin", now, "admin", ProjectPlanApprovalStatus.Approved)
+        }, approved.RowVersion, null, default);
+        using var saveDraft = await client.PutAsJsonAsync(url, command with
+        {
+            Projects = [new(approved.ProjectId, editable.RowVersion, baseDay.AddDays(14))]
+        });
+        Assert.True(saveDraft.IsSuccessStatusCode, await saveDraft.Content.ReadAsStringAsync());
+        var approvedResult = Assert.Single((await saveDraft.Content.ReadFromJsonAsync<ProjectPlan[]>())!);
+        Assert.Equal(approved.PlannedStart, approvedResult.ChangeDraftSource!.PlannedStart);
+        Assert.Equal(baseDay.AddDays(14), approvedResult.PlannedStart);
+
+        async Task<ProjectPlan> AddChild(string name, int days, bool followed = false, ProjectPlanApprovalStatus status = ProjectPlanApprovalStatus.Draft)
+            => await CreatePlan(await repository.CreateSubprojectAsync(new(root.Id, name, null, 1), default), days, followed ? master.Id : null, status);
+
+        Task<ProjectPlan> CreatePlan(Project project, int days, Guid? parent = null, ProjectPlanApprovalStatus status = ProjectPlanApprovalStatus.Draft)
+        {
+            var start = baseDay.AddDays(days);
+            var firstTask = new ProjectPlanTask(Guid.NewGuid(), "机械设计", ProjectPlanStage.Design, null, 2,
+                start, start.AddDays(1), start, start.AddDays(1), null, null, 0, ProjectPlanTaskStatus.NotStarted, [], 1, false, true, 10)
+                { TemplateTaskId = templateIds[0] };
+            var secondTask = firstTask with
+            {
+                Id = Guid.NewGuid(), Name = "设计检查", PlannedStart = start.AddDays(2), PlannedFinish = start.AddDays(3),
+                TemplateTaskId = templateIds[1], PredecessorTaskIds = [firstTask.Id], SortOrder = 20,
+            };
+            return planning.SavePlanAsync(new ProjectPlan(Guid.NewGuid(), project.Id, templateId, "测试排期", ProjectPlanStage.Design, null, null,
+                start, start.AddDays(3), start.AddDays(3), 1, [firstTask, secondTask], "admin", now, "admin", now, 0)
+                { FollowsParentPlan = parent.HasValue, ParentPlanId = parent, ApprovalStatus = status }, null, null, default);
+        }
+    }
+
     private static Task<Project> AssignProjectManager(IPdmRepository repository, Project project) =>
         repository.SetMainProjectStaffingAsync(project.Id, new("admin", [], []), "admin", default);
 

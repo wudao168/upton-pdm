@@ -79,7 +79,7 @@ describe('立项申请', () => {
     expect(api.supplementProjectApplicationPresales).toHaveBeenCalledWith(app.id, 'technical-agreement',
       expect.objectContaining({ fileIds: [uploaded.id], expectedRowVersion: app.rowVersion }), 'token')
     expect(technical().text()).toContain('已提供')
-    expect(technical().text()).toContain(file.name)
+    expect(technical().find(`button[aria-label="${file.name}"]`).exists()).toBe(true)
     expect(api.approveProjectApplication).not.toHaveBeenCalled()
   })
 
@@ -218,8 +218,9 @@ describe('立项申请', () => {
     await picker.trigger('change')
     await flushPromises()
     expect(api.uploadProjectApplicationPresalesFile).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('[aria-label="售前资料文件"]').text()).toContain(keep.name)
-    expect(wrapper.get('[aria-label="售前资料文件"]').text()).toContain(remove.name)
+    const inbox = wrapper.get('[aria-label="待分类文件"]')
+    expect(inbox.find(`button[aria-label="${keep.name}"]`).exists()).toBe(true)
+    expect(inbox.find(`button[aria-label="${remove.name}"]`).exists()).toBe(true)
     expect(api.saveProjectApplication).not.toHaveBeenCalled()
 
     const checklist = wrapper.get('[data-presales-key="technical-agreement"]')
@@ -229,19 +230,31 @@ describe('立项申请', () => {
       setData: (type: string, value: string) => data.set(type, value),
       getData: (type: string) => data.get(type) ?? '',
     }
-    const file = wrapper.get('[draggable="true"][title="售前资料.txt"]')
-    await file.trigger('dragstart', { dataTransfer })
+    const tile = (folder: typeof inbox) => folder.get(`button[draggable="true"][aria-label="${keep.name}"]`)
+    await tile(inbox).trigger('dragstart', { dataTransfer })
     await checklist.trigger('dragover', { dataTransfer })
     expect(checklist.classes()).toContain('is-file-drop-target')
     await checklist.trigger('drop', { dataTransfer })
     await checklist.trigger('drop', { dataTransfer })
     expect(checklist.classes()).not.toContain('is-file-drop-target')
+    expect(checklist.find(`button[aria-label="${keep.name}"]`).exists()).toBe(true)
+    expect(inbox.find(`button[aria-label="${keep.name}"]`).exists()).toBe(false)
+    const brands = wrapper.get('[data-presales-key="brand-list"]')
+    await tile(checklist).trigger('dragstart', { dataTransfer })
+    await brands.trigger('drop', { dataTransfer })
+    expect(brands.find(`button[aria-label="${keep.name}"]`).exists()).toBe(true)
+    expect(checklist.find(`button[aria-label="${keep.name}"]`).exists()).toBe(false)
+    await tile(brands).trigger('dragstart', { dataTransfer })
+    await inbox.trigger('drop', { dataTransfer })
+    await tile(inbox).trigger('dragstart', { dataTransfer })
+    await checklist.trigger('drop', { dataTransfer })
     expect(api.uploadProjectApplicationPresalesFile).toHaveBeenCalledTimes(2)
 
+    await inbox.get(`button[aria-label="${remove.name}"]`).trigger('click')
     await wrapper.get(`[aria-label="移除 ${remove.name}"]`).trigger('click')
     await flushPromises()
     expect(api.cancelProjectApplicationPresalesUpload).toHaveBeenCalledWith('remove', 'token', undefined)
-    expect(wrapper.get('[aria-label="售前资料文件"]').text()).not.toContain(remove.name)
+    expect(inbox.find(`button[aria-label="${remove.name}"]`).exists()).toBe(false)
     await wrapper.findAll('button').find(button => button.text() === '保存草稿')!.trigger('click')
     await flushPromises()
     expect(api.saveProjectApplication).toHaveBeenCalledWith(undefined, expect.objectContaining({
@@ -291,7 +304,10 @@ describe('立项申请', () => {
     expect(tabs().get('[aria-label="原申请结算预算"]').isVisible()).toBe(true)
     expect(tabs().get('[aria-label="最终建项结算预算"]').isVisible()).toBe(true)
     await tabs().get('#tab-detail-presales').trigger('click')
-    expect(tabs().get('[aria-label="申请售前资料文件"]').text()).toContain('横梁3.SLDPRT')
+    const attachment = tabs().get('button[aria-label="横梁3.SLDPRT"]')
+    expect(attachment.attributes('draggable')).not.toBe('true')
+    await attachment.trigger('click')
+    expect(api.downloadProjectApplicationPresalesFile).toHaveBeenCalledWith(app.id, approved.application.presalesFiles[0], 'token')
     expect(tabs().get('#pane-detail-budget').isVisible()).toBe(false)
     await wrapper.findAll('button').find(button => button.text() === '关闭')!.trigger('click')
     await open()
@@ -321,7 +337,7 @@ describe('立项申请', () => {
     await flushPromises()
     expect(api.uploadProjectApplicationPresalesFile).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
-    expect(wrapper.get('[aria-label="售前资料文件"]').text()).toContain(first.name)
+    expect(wrapper.get('[aria-label="待分类文件"]').find(`button[aria-label="${first.name}"]`).exists()).toBe(true)
   })
 
   it('无预算权限时隐藏录入及历史金额，仍可提交完整业务资料', async () => {

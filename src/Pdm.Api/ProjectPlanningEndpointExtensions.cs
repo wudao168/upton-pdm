@@ -79,6 +79,12 @@ public static class ProjectPlanningEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.SaveAsync(projectId, request.ToCommand(), actor, role, cancellationToken));
         });
+        api.MapPost("/projects/{projectId:guid}/plan/child-schedules/preview", async (Guid projectId,
+            BatchEditChildPlanDatesCommand request, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.PreviewChildPlanDatesAsync(projectId, request, CurrentUser(context.User).Actor, ct)));
+        api.MapPut("/projects/{projectId:guid}/plan/child-schedules", async (Guid projectId,
+            BatchEditChildPlanDatesCommand request, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.SaveChildPlanDatesAsync(projectId, request, CurrentUser(context.User).Actor, ct)));
         api.MapPut("/projects/{projectId:guid}/plan/holidays", async (Guid projectId, SaveProjectPlanHolidaysRequest request, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
         {
             var (actor, role) = CurrentUser(context.User);

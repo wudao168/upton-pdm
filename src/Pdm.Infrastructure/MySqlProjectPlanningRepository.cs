@@ -204,15 +204,38 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
     public async Task<ProjectPlan> SavePlanAsync(ProjectPlan plan, long? expectedRowVersion, ProjectPlanVersion? version, CancellationToken cancellationToken)
         => (await SavePlansAsync([new(plan, expectedRowVersion, version)], cancellationToken))[0];
 
-    public async Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ProjectPlan>> SavePlansAsync(IReadOnlyList<ProjectPlanWrite> writes, CancellationToken cancellationToken,
+        ProjectPlanReadGuard? readGuard = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        var saved = new List<ProjectPlan>();
-        foreach (var write in writes.OrderBy(item => item.Plan.ProjectId))
-            saved.Add(await SavePlanCoreAsync(connection, transaction, write.Plan, write.ExpectedRowVersion, write.Version, cancellationToken));
+        var byProject = writes.ToDictionary(item => item.Plan.ProjectId);
+        var lockOrder = readGuard is null ? byProject.Keys.AsEnumerable() : byProject.Keys.Append(readGuard.ProjectId);
+        var saved = new Dictionary<Guid, ProjectPlan>();
+        foreach (var projectId in lockOrder.Order())
+        {
+            if (projectId == readGuard?.ProjectId)
+            {
+                var row = await connection.QuerySingleOrDefaultAsync<PayloadRow>(new CommandDefinition(
+                    "SELECT payload_json,row_version FROM project_plan WHERE project_id=@ProjectId FOR UPDATE",
+                    new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
+                if (row is null || row.RowVersion != readGuard.RowVersion
+                    || Deserialize<ProjectPlan>(row) is not { IsDeleted: false } master || master.Id != readGuard.PlanId)
+                    throw new PdmConflictException("主项目计划已更新，请刷新后重新比对。");
+                continue;
+            }
+            var write = byProject[projectId];
+            try
+            {
+                saved[projectId] = await SavePlanCoreAsync(connection, transaction, write.Plan, write.ExpectedRowVersion, write.Version, cancellationToken);
+            }
+            catch (PdmConflictException) when (readGuard is not null)
+            {
+                throw new PdmConflictException($"子项目 {write.ProjectCode} 的计划在保存时已更新，本批未保存，请刷新后重试。");
+            }
+        }
         await transaction.CommitAsync(cancellationToken);
-        return writes.Select(write => saved.Single(plan => plan.ProjectId == write.Plan.ProjectId)).ToArray();
+        return writes.Select(write => saved[write.Plan.ProjectId]).ToArray();
     }
 
     public async Task DeletePlansAsync(IReadOnlyDictionary<Guid, long> expectedRowVersions, CancellationToken cancellationToken)

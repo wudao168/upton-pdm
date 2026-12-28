@@ -43,11 +43,11 @@ public sealed class MaterialU9SyncHostedService(
         await using var scope = serviceProvider.CreateAsyncScope();
         var synchronization = scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>();
         var settings = await synchronization.GetSettingsAsync(cancellationToken);
-        if (!settings.AutoSyncEnabled) return;
+        if (!settings.AutoSyncEnabled || settings.CategoryCodes is { Count: 0 }) return;
 
         var latest = await synchronization.GetLatestRunAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
-        if (settings.NextRunAt(latest, now) > now) return;
+        if (settings.NextRunAt(latest, now) is not { } next || next > now) return;
 
         if (!coordinator.TryStart(SystemActor, "Scheduled", settings))
             logger.LogInformation("Scheduled U9C material full synchronization was skipped because another run is active.");

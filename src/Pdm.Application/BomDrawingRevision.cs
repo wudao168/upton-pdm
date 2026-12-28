@@ -74,14 +74,17 @@ public static class BomDrawingRevision
         items.Select(item => item with { DisplayRevision = ForPackage(item, package, preparingPublication) }).ToArray();
 
     public static async Task<IReadOnlyList<BomItem>> CurrentAsync(IPdmRepository repository,
-        IReadOnlyList<BomItem> items, CancellationToken ct)
+        IReadOnlyList<BomItem> items, CancellationToken ct,
+        (Guid ProjectId, IReadOnlyList<ReleasePackage> Packages)? loadedReleaseHistory = null)
     {
         var publishedIds = new HashSet<Guid>();
         var packages = new Dictionary<Guid, ReleasePackage[]>();
         var versions = new Dictionary<Guid, BomVersion[]>();
         foreach (var projectId in items.Select(item => item.ProjectId).Distinct())
         {
-            packages[projectId] = (await repository.ListReleasePackagesAsync(projectId, ct))
+            var history = loadedReleaseHistory is { } loaded && loaded.ProjectId == projectId
+                ? loaded.Packages : await repository.ListReleasePackagesAsync(projectId, ct);
+            packages[projectId] = history
                 .Where(package => package.State == ReleasePackageState.Published)
                 .OrderByDescending(package => package.PublishedAt ?? package.CreatedAt).ToArray();
             foreach (var package in packages[projectId]) publishedIds.Add(package.Id);

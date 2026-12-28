@@ -200,7 +200,11 @@ public sealed record ProjectPlanPortfolioItem(
     DateOnly? ForecastFinish,
     bool IsLagging,
     bool IsAtRisk,
-    ProjectPlan? Plan);
+    ProjectPlan? Plan)
+{
+    public IReadOnlyList<string>? ScheduleDifferences { get; init; }
+    public string? BatchEditBlockedReason { get; init; }
+}
 
 public sealed record ProjectPlanPortfolio(
     Guid RootProjectId,

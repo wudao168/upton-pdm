@@ -1161,6 +1161,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         await using var connection = await OpenAsync(cancellationToken);
         try
         {
+            await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+            await FreezeLegacySyncScopeAsync(connection, tx, cancellationToken);
             if (expectedRowVersion is null)
             {
                 await connection.ExecuteAsync(new CommandDefinition(
@@ -1171,7 +1173,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                     VALUES(
                         @Code,@Name,@ParentCode,@U9CategoryId,@PdmKind,@DefaultSupplyMode,@AllowCreate,@IsVisible,@IsActive,
                         @NumberPrefix,@SequenceLength,@CounterScope,@SortOrder,@UpdatedBy,@UpdatedAt,1)
-                    """, CategoryParameters(category), cancellationToken: cancellationToken));
+                    """, CategoryParameters(category), tx, cancellationToken: cancellationToken));
             }
             else
             {
@@ -1201,10 +1203,13 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                         category.UpdatedBy,
                         UpdatedAt = category.UpdatedAt.UtcDateTime,
                         ExpectedRowVersion = expectedRowVersion.Value
-                    }, cancellationToken: cancellationToken));
+                    }, tx, cancellationToken: cancellationToken));
                 if (affected != 1) throw new PdmConflictException("料品分类已被其他用户修改，请刷新后重试。");
             }
-            return (await FindCategoryAsync(category.Code, cancellationToken))!;
+            var saved = await connection.QuerySingleAsync<CategoryRow>(new CommandDefinition(
+                CategorySelect + " WHERE mc.category_code=@Code", new { category.Code }, tx, cancellationToken: cancellationToken));
+            await tx.CommitAsync(cancellationToken);
+            return MapCategory(saved);
         }
         catch (MySqlException exception) when (exception.Number == 1062)
         {

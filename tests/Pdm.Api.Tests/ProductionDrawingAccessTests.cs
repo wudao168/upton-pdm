@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml.Linq;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
@@ -79,14 +80,104 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
             using var reader = new StreamReader(entry.Open());
             Assert.Equal(entry.Name == "COPY-2.pdf" ? "副本PDF" : content, await reader.ReadToEndAsync());
         }
+        // Fixture seeds the current rows after final approval has assigned the independent material codes.
+        var storedBom = (List<BomItem>)typeof(InMemoryPdmRepository)
+            .GetField("bomItems", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(f.Repository)!;
+        storedBom.AddRange(new[] { main, copy }.Select(row => row with { IsWearPart = true }));
+        if (!copiesOnly) storedBom.Add(main with { Id = Guid.NewGuid(), Sequence = 4, IsWearPart = true });
+        foreach (var mode in new[] { "Summary", "Structure" })
+        {
+            using var exported = await f.Client.GetAsync(WearExportUrl(f, mode, true));
+            Assert.True(exported.IsSuccessStatusCode, await exported.Content.ReadAsStringAsync());
+            if (exported.Content.Headers.ContentType!.MediaType != "application/zip")
+            {
+                using var fallback = new ZipArchive(await exported.Content.ReadAsStreamAsync());
+                Assert.Fail(string.Join(" | ", DrawingStatuses(await ReadEntryAsync(fallback, "xl/worksheets/sheet2.xml"))));
+            }
+            using var wearArchive = new ZipArchive(await exported.Content.ReadAsStreamAsync());
+            Assert.Equal(3, wearArchive.Entries.Count);
+            var primaryPath = $"2D图纸/{main.DrawingNumber}_{f.Drawing.DrawingNumber}_B.pdf";
+            var copyPath = $"2D图纸/{copy.DrawingNumber}_{f.Drawing.DrawingNumber}_B.pdf";
+            Assert.Equal(content, await ReadEntryAsync(wearArchive, primaryPath));
+            Assert.Equal("副本PDF", await ReadEntryAsync(wearArchive, copyPath));
+            using var excel = new ZipArchive(wearArchive.Entries.Single(entry => entry.Name.EndsWith(".xlsx")).Open());
+            var manifest = await ReadEntryAsync(excel, "xl/worksheets/sheet2.xml");
+            Assert.Contains(primaryPath, manifest);
+            Assert.Contains(copyPath, manifest);
+        }
         Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package with
             { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [f.Drawing.Id] = version.Preview! } };
         using var missing = await f.Client.GetAsync(url + $"&deliveryId={variant}");
         Assert.Equal(HttpStatusCode.Conflict, missing.StatusCode);
+        using var wearWithoutCopy = await f.Client.GetAsync(WearExportUrl(f, "Structure", true));
+        wearWithoutCopy.EnsureSuccessStatusCode();
+        using var onlyPrimary = new ZipArchive(await wearWithoutCopy.Content.ReadAsStreamAsync());
+        Assert.Single(onlyPrimary.Entries, entry => entry.FullName.EndsWith(".pdf"));
+        using var incompleteWorkbook = new ZipArchive(onlyPrimary.Entries.Single(entry => entry.Name.EndsWith(".xlsx")).Open());
+        Assert.Contains("PDF 不可用", await ReadEntryAsync(incompleteWorkbook, "xl/worksheets/sheet2.xml"));
         Store<ReleasePackage>(f.Repository, "packages")[package.Id] = package with
             { PdfDeliveryArtifacts = new Dictionary<Guid, DocumentPreviewArtifact> { [variant] = artifact } };
         using var missingPrimary = await f.Client.GetAsync(url);
         Assert.Equal(HttpStatusCode.Conflict, missingPrimary.StatusCode);
+    }
+
+    [Fact]
+    public async Task WearExportKeepsExcelWhenNoPdfIsAvailableAndExplainsEachMissingDrawing()
+    {
+        using var f = await CreateFixtureAsync();
+        var published = f.Package.NonStandardBomSnapshot.Single() with { IsWearPart = true };
+        var unpublished = published with { Id = Guid.NewGuid(), ReleaseTrackingId = Guid.NewGuid(), DrawingNumber = "待发布物料", Sequence = 2 };
+        var unrelated = published with { Id = Guid.NewGuid(), ReleaseTrackingId = Guid.NewGuid(), SourceDocumentId = null, DrawingNumber = "无关联物料", Sequence = 3 };
+        await f.Repository.ReplaceBomAsync(f.Project.Id, BomKind.NonStandard, [published, unpublished, unrelated], default);
+
+        using var excelOnly = await f.Client.GetAsync(WearExportUrl(f, "Structure", false));
+        excelOnly.EnsureSuccessStatusCode();
+        using var plainWorkbook = new ZipArchive(await excelOnly.Content.ReadAsStreamAsync());
+        Assert.Null(plainWorkbook.GetEntry("xl/worksheets/sheet2.xml"));
+
+        await File.WriteAllTextAsync(Path.Combine(f.Root, f.DrawingVersion.Preview!.StorageRelativePath), "损坏的文件");
+        using var fallback = await f.Client.GetAsync(WearExportUrl(f, "Structure", true));
+        fallback.EnsureSuccessStatusCode();
+        Assert.EndsWith(".xlsx", fallback.Content.Headers.ContentDisposition!.FileNameStar, StringComparison.Ordinal);
+        using var workbook = new ZipArchive(await fallback.Content.ReadAsStreamAsync());
+        var table = await ReadEntryAsync(workbook, "xl/worksheets/sheet1.xml");
+        var list = await ReadEntryAsync(workbook, "xl/worksheets/sheet2.xml");
+        Assert.Contains("图纸清单", await ReadEntryAsync(workbook, "xl/workbook.xml"));
+        foreach (var material in new[] { published, unpublished, unrelated }) Assert.Contains(material.DrawingNumber, table);
+        Assert.Contains("PDF 不可用", DrawingStatuses(list));
+        Assert.Contains("尚未发布", DrawingStatuses(list));
+        Assert.Contains("无关联图纸", DrawingStatuses(list));
+    }
+
+    [Fact]
+    public async Task WearExportUsesOnlyStandardDrawingsFrozenInThePublishedBom()
+    {
+        using var f = await CreateFixtureAsync();
+        var item = new BomItem(Guid.NewGuid(), f.Project.Id, BomKind.Standard, 1, "STD-01", "标准易损件", 1, "件", null, null, "W1", true)
+            { IsWearPart = true };
+        var scope = BomFileService.Scope(f.Project.Id, item.DrawingNumber);
+        var pdf = Encoding.UTF8.GetBytes("标准件发布配图");
+        var filename = "外形尺寸.pdf";
+        await File.WriteAllBytesAsync(Path.Combine(f.Root, filename), pdf);
+        var attachment = new MaterialAttachment(Guid.NewGuid(), scope, MaterialAttachmentKind.Document, filename, f.Root, filename,
+            pdf.Length, Convert.ToHexString(SHA256.HashData(pdf)), "admin", DateTimeOffset.UtcNow);
+        var fresh = attachment with { Id = Guid.NewGuid(), OriginalFileName = "尚未归档的新图.pdf" };
+        var manual = attachment with { Id = Guid.NewGuid(), OriginalFileName = "说明书.pdf" };
+        var fileStore = factory.Services.GetRequiredService<IBomFileStore>();
+        Assert.True(await fileStore.SaveAsync(new BomFileCatalog(scope, 0, true, [],
+            [new(attachment, "配图"), new(fresh, "配图"), new(manual, "说明书")]), 0, default));
+        var package = f.Package with { Id = Guid.NewGuid(), Number = "RP-STANDARD", Scope = ReleaseScope.StandardFormal,
+            NonStandardBomSnapshot = [], StandardBomSnapshot = [item with
+                { Files = [BomFileReference.From(attachment, "项目上传", "配图"), BomFileReference.From(manual, "项目上传", "说明书")] }] };
+        await f.Repository.CreateReleasePackageAsync(package, default);
+        await f.Repository.ReplaceBomAsync(f.Project.Id, BomKind.Standard, [item], default);
+
+        using var response = await f.Client.GetAsync(WearExportUrl(f, "Summary", true));
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        using var archive = new ZipArchive(await response.Content.ReadAsStreamAsync());
+        var drawing = Assert.Single(archive.Entries, entry => entry.FullName.EndsWith(".pdf"));
+        Assert.Contains("STD-01_外形尺寸_", drawing.FullName);
+        Assert.Equal("标准件发布配图", await ReadEntryAsync(archive, drawing.FullName));
     }
 
     [Fact]
@@ -282,6 +373,15 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         using var archive = await fixture.DownloadArchiveAsync(false);
         Assert.Equal(HttpStatusCode.Forbidden, archive.StatusCode);
+        var wearItem = fixture.Package.NonStandardBomSnapshot.Single() with { IsWearPart = true };
+        await fixture.Repository.ReplaceBomAsync(fixture.Project.Id, BomKind.NonStandard, [wearItem], default);
+        await ApiTestAuthorization.GrantRoleAsync(fixture.Repository, nameof(UserRole.Engineer), ProjectCenterPermissions.Export, "bom.mechanical.row.export");
+        using var export = await fixture.Client.GetAsync(WearExportUrl(fixture, "Summary", true));
+        export.EnsureSuccessStatusCode();
+        using var allowedWorkbook = new ZipArchive(await export.Content.ReadAsStreamAsync());
+        var manifest = await ReadEntryAsync(allowedWorkbook, "xl/worksheets/sheet2.xml");
+        Assert.Contains("无图纸下载权限", DrawingStatuses(manifest));
+        Assert.DoesNotContain(fixture.Drawing.DrawingNumber, manifest);
         using var engineering = await fixture.Client.GetAsync(
             $"/api/documents/{fixture.Drawing.Id}/versions/{fixture.DrawingVersion.Id}/preview");
         Assert.Equal(HttpStatusCode.OK, engineering.StatusCode);
@@ -411,6 +511,24 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
     private static ConcurrentDictionary<Guid, T> Store<T>(InMemoryPdmRepository repository, string field)
         => (ConcurrentDictionary<Guid, T>)typeof(InMemoryPdmRepository)
             .GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(repository)!;
+
+    private static string WearExportUrl(Fixture fixture, string mode, bool includeDrawings) =>
+        $"/api/projects/{fixture.Project.Id}/boms/wear-parts/export?mode={mode}&includeDrawings={includeDrawings.ToString().ToLowerInvariant()}";
+
+    private static async Task<string> ReadEntryAsync(ZipArchive archive, string path)
+    {
+        using var reader = new StreamReader(archive.GetEntry(path)!.Open());
+        return await reader.ReadToEndAsync();
+    }
+
+    private static string[] DrawingStatuses(string sheet)
+    {
+        var xml = XDocument.Parse(sheet);
+        var ns = xml.Root!.Name.Namespace;
+        return xml.Descendants(ns + "row").Where(row => (int?)row.Attribute("r") > 7).Elements(ns + "c")
+            .Where(cell => cell.Attribute("r")?.Value.StartsWith('F') == true)
+            .Select(cell => cell.Value).ToArray();
+    }
 
     private static void Authorize(HttpClient client, string username, string role)
     {

@@ -766,14 +766,20 @@ export function usePdmWorkspace() {
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
 
-  async function exportWearPartBomFile(mode: BomExportMode) {
-    const { blob, fileName } = await exportWearPartBom(project.value.id, mode, accessToken)
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = fileName
-    anchor.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  async function exportWearPartBomFile(mode: BomExportMode, includeDrawings: boolean) {
+    operationPending.value = true
+    try {
+      const { blob, fileName, hasDrawings } = await exportWearPartBom(project.value.id, mode, includeDrawings, accessToken)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = fileName
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      return hasDrawings
+    } finally {
+      operationPending.value = false
+    }
   }
 
   async function previewBomFromDrawings(): Promise<BomGenerationResult> {

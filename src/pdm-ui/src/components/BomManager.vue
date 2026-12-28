@@ -186,7 +186,7 @@ const emit = defineEmits<{
   saveMultiplier: [kind: BomKind, multiplier: number, expectedMultiplier: number]
   import: [kind: BomKind, file: File, confirmation: import('../api').BomImportConfirmation]
   export: [kind: BomKind, mode: BomExportMode]
-  exportWearParts: [mode: BomExportMode]
+  exportWearParts: [mode: BomExportMode, includeDrawings: boolean]
   generate: [discardUnsavedChanges: boolean]
   resolve: [itemId: string, action: 'classify' | 'retain' | 'remove' | 'merge-source', targetKind?: BomKind]
   batchRetain: [itemIds: string[]]
@@ -307,6 +307,7 @@ const displayMode = ref<BomDisplayMode>('Summary')
 const exportDialogOpen = ref(false)
 const exportMode = ref<BomExportMode>('Summary')
 const exportKind = ref<BomKind | 'WearPart'>('Standard')
+const includeWearPartDrawings = ref(true)
 const expandedStructurePaths = ref(new Set<string>())
 const selectedVersionId = ref('current')
 const selectedFileRow = ref<BomItem | null>(null)
@@ -773,13 +774,14 @@ function openExportDialog(targetKind: BomKind | 'WearPart') {
   if (!canExportKind(targetKind)) return
   exportKind.value = targetKind
   exportMode.value = 'Summary'
+  includeWearPartDrawings.value = true
   exportDialogOpen.value = true
 }
 
 function confirmExport() {
   exportDialogOpen.value = false
   if (!canExportKind(exportKind.value)) return
-  if (exportKind.value === 'WearPart') emit('exportWearParts', exportMode.value)
+  if (exportKind.value === 'WearPart') emit('exportWearParts', exportMode.value, includeWearPartDrawings.value)
   else emit('export', exportKind.value, exportMode.value)
 }
 function refreshCurrentBom() { window.dispatchEvent(new Event('pdm-refresh-current-bom')) }
@@ -6620,7 +6622,7 @@ async function submitBatchUpdate() {
       <div class="pdm-bom-release-strip-actions">
         <span class="pdm-wear-part-notice">自动汇总 · 不参与审批、版本、发布包及 U9C</span>
 
-      <button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="openExportDialog('WearPart')" title="导出XLSX">导出</button></div>
+      <button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="openExportDialog('WearPart')" title="导出易损件清单与图纸">导出</button></div>
     </section>
     <p v-if="canShowPlannedOutsideStatus && plannedOutsideStatusUnavailable" class="pdm-inline-warning" role="status">暂未读取到计划外发布记录，请刷新BOM后重试。</p>
     <section v-if="!isSourceView && !isWearPartView" class="pdm-bom-summary-actions" aria-label="BOM统计与操作">
@@ -7292,6 +7294,10 @@ async function submitBatchUpdate() {
           <label :class="{ 'is-selected': exportMode === 'Summary' }"><input v-model="exportMode" type="radio" value="Summary"><span><strong>汇总导出</strong><small>相同物料编码及单位合并，并累计数量。</small></span></label>
           <label :class="{ 'is-selected': exportMode === 'Structure' }"><input v-model="exportMode" type="radio" value="Structure"><span><strong>结构导出</strong><small>保留当前 BOM 的结构明细和原序号。</small></span></label>
         </div>
+        <div v-if="exportKind === 'WearPart'" class="pdm-wear-part-export-option">
+          <label><input v-model="includeWearPartDrawings" type="checkbox">附带 2D PDF 图纸</label>
+          <small>有已发布图纸时下载 ZIP，缺图原因见 Excel 的「图纸清单」。</small>
+        </div>
         <PanelActions><footer><span>默认使用汇总导出。</span><button type="button" class="pdm-secondary-action" @click="exportDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending" @click="confirmExport">确认导出</button></footer></PanelActions>
       </RawDrawerPanel>
     </div></Transition>
@@ -7662,6 +7668,7 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel .pdm-bom-kind[data-kind="Virtual"]{color:var(--pdm-text-soft)}
 .pdm-bom-manager-panel{font-size:12px}.pdm-bom-manager-panel :deep(button),.pdm-bom-manager-panel :deep(input),.pdm-bom-manager-panel :deep(select),.pdm-bom-manager-panel :deep(textarea),.pdm-bom-manager-panel :deep(table),.pdm-bom-manager-panel :deep(label),.pdm-bom-manager-panel :deep(small),.pdm-bom-manager-panel :deep(strong){font-size:12px}
 .pdm-export-dialog-backdrop{align-items:center;justify-content:center;padding:12px}.pdm-export-dialog{width:min(440px,calc(100vw - 24px));height:auto;max-height:calc(100vh - 24px);border-radius:8px;animation:none}.pdm-export-options{display:grid;gap:10px;padding:18px}.pdm-export-options>label{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid var(--pdm-border);border-radius:7px;cursor:pointer}.pdm-export-options>label.is-selected{border-color:var(--pdm-theme-accent);background:var(--pdm-theme-accent-soft);box-shadow:0 0 0 1px var(--pdm-theme-accent)}.pdm-export-options input{margin-top:2px}.pdm-export-options span{display:grid;gap:3px}.pdm-export-options small{color:var(--pdm-muted);font-weight:400}
+.pdm-wear-part-export-option{display:grid;gap:4px;padding:0 18px 14px}.pdm-wear-part-export-option label{display:flex;align-items:center;gap:6px}.pdm-wear-part-export-option small{color:var(--pdm-muted);font-size:var(--pdm-font-size-caption)}
 .pdm-bom-manager-panel :deep(.pdm-bom-reconciliation){font-size:12px}
 .pdm-bom-manager-panel .pdm-bom-planned-outside {
   display: flex;

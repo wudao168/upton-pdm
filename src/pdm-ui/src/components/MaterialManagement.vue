@@ -21,6 +21,7 @@ import BomHeaderMaterialDirectory from './BomHeaderMaterialDirectory.vue'
 import MaterialRelationDirectory from './MaterialRelationDirectory.vue'
 import { relationMains } from '../materialRelationMains'
 import CategoryNavigation from './CategoryNavigation.vue'
+import { buildCategoryTree, type CategoryTreeNode } from '../materialCategoryTree'
 import EngineeringKitLibrary from './EngineeringKitLibrary.vue'
 import {
   archiveMaterial,
@@ -408,30 +409,17 @@ function openBrandFilter(visible: boolean) {
   if (visible) void loadBrandFilterOptions('')
 }
 
-type CategoryTreeNode = MaterialCategory & { children?: CategoryTreeNode[] }
-const buildCategoryTree = (source: MaterialCategory[]) => {
-  const nodes = new Map(source.map(category => [category.code, { ...category, children: [] } as CategoryTreeNode]))
-  const roots: CategoryTreeNode[] = []
-  for (const node of nodes.values()) {
-    const parent = node.parentCode ? nodes.get(node.parentCode) : undefined
-    if (parent) parent.children!.push(node)
-    else roots.push(node)
-  }
-  const sort = (items: CategoryTreeNode[]) => items.sort((left, right) => left.sortOrder - right.sortOrder || left.code.localeCompare(right.code))
-    .forEach(item => item.children && sort(item.children))
-  sort(roots)
-  return roots
-}
-const categoryTree = computed<CategoryTreeNode[]>(() => buildCategoryTree(categories.value))
-const materialCategoryTree = computed<CategoryTreeNode[]>(() => {
-  const prune = (items: CategoryTreeNode[]): CategoryTreeNode[] => items
-    .map(item => ({ ...item, children: prune(item.children ?? []) }))
-    .filter(item => item.allowCreate || (item.children?.length ?? 0) > 0)
+type MaterialCategoryNode = CategoryTreeNode<MaterialCategory>
+const categoryTree = computed(() => buildCategoryTree(categories.value))
+const materialCategoryTree = computed(() => {
+  const prune = (items: MaterialCategoryNode[]): MaterialCategoryNode[] => items
+    .map(item => ({ ...item, children: prune(item.children) }))
+    .filter(item => item.allowCreate || item.pdmKind || item.children.length > 0)
   return prune(buildCategoryTree(categories.value.filter(category => category.isVisible && category.isActive)))
 })
 type BrowseCategoryNode = { id: string; label: string; children: BrowseCategoryNode[] }
 const materialCategoryNodes = computed(() => {
-  const map = (items: CategoryTreeNode[]): BrowseCategoryNode[] => items.map(item => ({ id: item.code, label: `${item.code} ${item.name}`, children: map(item.children ?? []) }))
+  const map = (items: MaterialCategoryNode[]): BrowseCategoryNode[] => items.map(item => ({ id: item.code, label: `${item.code} ${item.name}`, children: map(item.children) }))
   return map(materialCategoryTree.value)
 })
 const creatableCategories = computed(() => categories.value.filter(category => category.allowCreate && category.isVisible && category.isActive && category.pdmKind))
@@ -2020,7 +2008,8 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
                 <el-form-item label="排序号"><el-input-number v-model="categoryDraft.sortOrder" :disabled="!canManageIntegration" /></el-form-item>
               </div>
               <div class="category-switches"><el-switch v-model="categoryDraft.allowCreate" :disabled="!canManageIntegration" active-text="开放创建" inactive-text="屏蔽创建" /><el-switch v-model="categoryDraft.isVisible" :disabled="!canManageIntegration" active-text="PLM可见" /><el-switch v-model="categoryDraft.isActive" :disabled="!canManageIntegration" active-text="U9C有效" /></div>
-              <p class="field-help">开放创建只影响新增料品；屏蔽分类中的现有料品仍可查询并供历史BOM引用。当前流水：{{ categoryDraft.currentSequence }}；下一个编号：{{ categoryDraft.numberPrefix || categoryDraft.code }}{{ Math.max(categoryDraft.currentSequence + 1, numberingStartSequence).toString().padStart(categoryDraft.sequenceLength, '0') }}</p>
+              <p class="field-help">开放创建控制新增料品与取号。同步范围请到「系统设置 → 系统接口 → 料品同步」单独勾选。屏蔽创建后，现有料品仍可查询并供历史 BOM 引用。</p>
+              <p class="field-help">当前流水 {{ categoryDraft.currentSequence }} · 下一个编号 {{ categoryDraft.numberPrefix || categoryDraft.code }}{{ Math.max(categoryDraft.currentSequence + 1, numberingStartSequence).toString().padStart(categoryDraft.sequenceLength, '0') }}</p>
               <el-button v-if="canManageIntegration" type="primary" @click="saveCategory">保存分类</el-button>
             </el-form>
           </section>

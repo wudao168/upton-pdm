@@ -20,6 +20,7 @@ import CustomerManagement from './CustomerManagement.vue'
 import PurchaseCollectionActivity from './PurchaseCollectionActivity.vue'
 import SquareLoader from './SquareLoader.vue'
 import U9BomQuery from './U9BomQuery.vue'
+import U9MaterialSyncScope from './U9MaterialSyncScope.vue'
 
 const props = defineProps<{
   active?: boolean
@@ -52,8 +53,20 @@ const fullSyncSaving = ref(false)
 const fullSyncStatus = ref<U9MaterialFullSyncStatusResponse | null>(null)
 const fullSyncForm = ref<U9MaterialFullSyncSettings>()
 const fullSyncIntervals = [1, 2, 3, 4, 6, 8, 12, 24]
+const canManageFullSync = computed(() => props.canManageBase && props.canViewU9 !== false)
+const fullSyncBusy = computed(() => fullSyncLoading.value || fullSyncSaving.value || fullSyncStarting.value)
+const fullSyncSettingsKey = (settings?: U9MaterialFullSyncSettings) =>
+  settings && JSON.stringify({ ...settings, categoryCodes: settings.categoryCodes?.slice().sort() })
 const fullSyncFormDirty = computed(() =>
-  Boolean(fullSyncForm.value && JSON.stringify(fullSyncForm.value) !== JSON.stringify(fullSyncStatus.value?.settings)))
+  fullSyncSettingsKey(fullSyncForm.value) !== fullSyncSettingsKey(fullSyncStatus.value?.settings))
+const canSaveFullSync = computed(() => {
+  const form = fullSyncForm.value
+  return canManageFullSync.value && !fullSyncBusy.value && fullSyncFormDirty.value
+    && Boolean(form?.scheduleTime && form.referencePageSize && form.detailBatchSize)
+})
+const canStartFullSync = computed(() => canManageFullSync.value && !fullSyncBusy.value
+  && !fullSyncFormDirty.value && !!fullSyncStatus.value?.categories.length && fullSyncStatus.value.latestRun?.status !== 'Running')
+let fullSyncContext = 0
 const purchaseSettings = ref<PurchaseSettings>()
 const purchaseOrganizations = ref('')
 const purchaseSettingsLoading = ref(false)
@@ -115,34 +128,48 @@ async function loadIntegration() {
 }
 
 async function loadFullSyncStatus() {
-  if (!props.canManageBase || fullSyncLoading.value) return
+  if (!canManageFullSync.value || fullSyncLoading.value) return
+  const context = fullSyncContext
   fullSyncLoading.value = true
   try {
     const status = await getU9MaterialFullSyncStatus(props.token)
+    if (context !== fullSyncContext) return
     if (!fullSyncFormDirty.value) fullSyncForm.value = status.settings ? { ...status.settings } : undefined
     fullSyncStatus.value = status
   } catch (error) {
+    if (context !== fullSyncContext) return
     ElMessage.error(error instanceof Error ? error.message : 'U9C料品自动同步状态加载失败')
   } finally {
-    fullSyncLoading.value = false
+    if (context === fullSyncContext) fullSyncLoading.value = false
   }
 }
 
 async function saveFullSyncSettings() {
-  if (!props.canManageBase || !fullSyncForm.value || fullSyncSaving.value) return
+  if (!canSaveFullSync.value || !fullSyncForm.value) return
+  const context = fullSyncContext
   fullSyncSaving.value = true
   try {
     const saved = await updateU9MaterialFullSyncSettings(fullSyncForm.value, props.token)
+    if (context !== fullSyncContext) return
     fullSyncForm.value = { ...saved }
     if (fullSyncStatus.value) fullSyncStatus.value.settings = saved
     ElMessage.success('料品对账设置已保存')
     await loadFullSyncStatus()
   } catch (error) {
+    if (context !== fullSyncContext) return
     ElMessage.error(error instanceof Error ? error.message : '料品对账设置保存失败')
   } finally {
-    fullSyncSaving.value = false
+    if (context === fullSyncContext) fullSyncSaving.value = false
   }
 }
+
+watch([() => props.companyId, () => props.token, canManageFullSync], () => {
+  ++fullSyncContext
+  fullSyncStatus.value = null
+  fullSyncForm.value = undefined
+  fullSyncLoading.value = fullSyncSaving.value = fullSyncStarting.value = false
+  void loadFullSyncStatus()
+})
 
 watch([activeTab, () => props.companyId], async ([tab, company], [, previousCompany], onCleanup) => {
   if (tab !== 'purchase-collection' || !props.canManageBase) return
@@ -184,23 +211,27 @@ async function savePurchaseSettings() {
 }
 
 async function runFullSyncNow() {
-  if (!props.canManageBase || fullSyncStarting.value) return
+  if (!canStartFullSync.value) return
+  const context = fullSyncContext
   try {
     await ElMessageBox.confirm(
-      '立即按原料号读取U9C并对账？PLM已存在的研发资料及启停状态会保留，差异单独记录；新料品导入初始资料后由PLM主控。本操作不修改U9C。',
+      '立即按已保存的同步范围读取 U9C 并对账？PLM 已有的研发资料及启停状态会保留，差异单独记录。新料品导入初始资料后由 PLM 主控。本操作不修改 U9C。',
       '确认全量同步',
       { confirmButtonText: '开始同步', cancelButtonText: '取消' },
     )
   } catch { return }
+  if (context !== fullSyncContext || !canStartFullSync.value) return
   fullSyncStarting.value = true
   try {
     const result = await startU9MaterialFullSync(props.token)
+    if (context !== fullSyncContext) return
     ElMessage.success(result.message)
     await loadFullSyncStatus()
   } catch (error) {
+    if (context !== fullSyncContext) return
     ElMessage.error(error instanceof Error ? error.message : 'U9C料品全量同步启动失败')
   } finally {
-    fullSyncStarting.value = false
+    if (context === fullSyncContext) fullSyncStarting.value = false
   }
 }
 
@@ -448,6 +479,7 @@ const fullSyncPlan = computed(() => {
   const settings = fullSyncStatus.value?.settings
   if (!settings) return '—'
   if (!settings.autoSyncEnabled) return '自动对账已关闭'
+  if (settings.categoryCodes?.length === 0) return '未选择同步分类'
   return settings.syncIntervalHours === 24
     ? `每日 ${settings.scheduleTime}`
     : `以 ${settings.scheduleTime} 为基准，每 ${settings.syncIntervalHours} 小时`
@@ -572,15 +604,19 @@ onMounted(() => {
         />
       </el-tab-pane>
 
-      <el-tab-pane v-if="canManageBase" label="料品同步" name="material-sync">
+      <el-tab-pane v-if="canManageFullSync" label="料品同步" name="material-sync">
         <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="U9C料品自动全量同步">
           <SquareLoader v-if="fullSyncLoading" overlay label="正在加载自动同步状态" />
           <header class="u9-card-heading">
             <div><h2>U9C料品自动全量对账</h2><p>按原料号核对U9C，保留PLM当前值并记录差异。PLM已生效的变更自动同步到U9C。</p></div>
-            <div class="u9-actions"><el-tag :type="fullSyncTagType">{{ fullSyncStatusText }}</el-tag><el-button type="primary" :loading="fullSyncStarting" @click="runFullSyncNow">立即全量同步</el-button><el-button :loading="fullSyncLoading" @click="loadFullSyncStatus">刷新</el-button></div>
+            <div class="u9-actions">
+              <el-tag :type="fullSyncTagType">{{ fullSyncStatusText }}</el-tag>
+              <el-button type="primary" :loading="fullSyncStarting" :disabled="!canStartFullSync" @click="runFullSyncNow">立即全量同步</el-button>
+              <el-button :loading="fullSyncLoading" :disabled="fullSyncBusy" @click="loadFullSyncStatus">刷新</el-button>
+            </div>
           </header>
-          <el-alert title="范围取自允许创建、启用且可见的分类。U9C未返回、停用或字段不一致时只记录对账差异，不覆盖PLM、不自动改变启停。库存、采购和财务数据继续由U9C主控。历史U9C来源物料经同号核对后由PLM接管。" type="info" :closable="false" show-icon />
-          <el-form v-if="fullSyncForm" label-position="top" class="u9-settings-form" :disabled="fullSyncSaving" @submit.prevent="saveFullSyncSettings">
+          <el-alert title="U9C 未返回、停用或字段不一致时只记录对账差异，不覆盖 PLM、不自动改变启停。库存、采购和财务数据继续由 U9C 主控。历史 U9C 来源物料经同号核对后由 PLM 接管。" type="info" :closable="false" show-icon />
+          <el-form v-if="fullSyncForm" label-position="top" class="u9-settings-form" :disabled="fullSyncBusy" @submit.prevent="saveFullSyncSettings">
             <div class="u9-form-grid u9-full-sync-form">
               <el-form-item label="自动对账"><el-switch v-model="fullSyncForm.autoSyncEnabled" aria-label="自动对账" /></el-form-item>
               <el-form-item label="执行时间（北京时间）">
@@ -594,9 +630,15 @@ onMounted(() => {
               <el-form-item label="料号每页上限"><el-input-number v-model="fullSyncForm.referencePageSize" aria-label="料号每页上限" :min="100" :max="1000" :precision="0" /></el-form-item>
               <el-form-item label="明细每批上限"><el-input-number v-model="fullSyncForm.detailBatchSize" aria-label="明细每批上限" :min="1" :max="50" :precision="0" /></el-form-item>
             </div>
+            <U9MaterialSyncScope v-if="fullSyncStatus?.categoryOptions && fullSyncForm.categoryCodes"
+              v-model="fullSyncForm.categoryCodes" :options="fullSyncStatus.categoryOptions" :disabled="fullSyncBusy">
+              <template #time="{ value }">{{ formatSyncTime(value, 'Asia/Shanghai') }}</template>
+            </U9MaterialSyncScope>
             <div class="u9-actions">
-              <el-button type="primary" native-type="submit" :loading="fullSyncSaving" :disabled="!fullSyncFormDirty || fullSyncLoading || !fullSyncForm.scheduleTime || !fullSyncForm.referencePageSize || !fullSyncForm.detailBatchSize">保存对账设置</el-button>
-              <span class="pdm-muted">每轮仍对账全部适用料品。批量设置在下一轮生效。</span>
+              <el-button type="primary" native-type="submit" :loading="fullSyncSaving" :disabled="!canSaveFullSync">保存对账设置</el-button>
+              <span v-if="fullSyncForm.categoryCodes?.length === 0" class="u9-scope-warning">{{ fullSyncFormDirty ? '保存后不再同步任何分类，已有料品保留。' : '请勾选分类并保存后再同步。' }}</span>
+              <span v-else-if="fullSyncFormDirty" class="u9-scope-warning">设置尚未保存，请先保存再启动同步。</span>
+              <span v-else class="pdm-muted">同步范围与批量设置在下一轮生效。</span>
             </div>
           </el-form>
           <dl class="full-sync-summary">
@@ -609,10 +651,10 @@ onMounted(() => {
             <div><dt>本轮对账（新建＋刷新）</dt><dd>{{ fullSyncProcessedCount }}</dd></div>
             <div><dt>PLM处理</dt><dd>新建 {{ fullSyncStatus?.latestRun?.createdCount ?? 0 }} · 刷新 {{ fullSyncStatus?.latestRun?.refreshedCount ?? 0 }} · 停用 {{ fullSyncInactivatedCount }} · 冲突 {{ fullSyncConflictCount }} · 跳过 {{ fullSyncStatus?.latestRun?.skippedCount ?? 0 }}</dd></div>
           </dl>
-          <div class="full-sync-categories" aria-label="自动同步分类">
+          <div v-if="fullSyncStatus && !fullSyncStatus.categoryOptions" class="full-sync-categories" aria-label="自动同步分类">
             <strong>当前同步范围</strong>
             <el-tag v-for="category in fullSyncStatus?.categories ?? []" :key="category.code" effect="plain">{{ category.code }} {{ category.name }}</el-tag>
-            <span v-if="!fullSyncStatus?.categories.length" class="pdm-muted">暂无允许创建的分类</span>
+            <span v-if="!fullSyncStatus.categories.length" class="pdm-muted">未选择同步分类</span>
           </div>
           <el-alert v-if="fullSyncStatus?.latestRun?.lastError" :title="fullSyncStatus.latestRun.lastError" type="error" :closable="false" show-icon />
           <el-table :data="fullSyncStatus?.latestRun?.categoryResults ?? []" row-key="categoryCode" class="full-sync-table" empty-text="尚无分类同步结果">
@@ -719,4 +761,6 @@ onMounted(() => {
 .u9-full-sync-form{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
 .full-sync-summary{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 .u9-actions{flex-wrap:wrap}
+.u9-card-heading{flex-wrap:wrap}
+.u9-scope-warning{color:var(--pdm-orange)}
 </style>

@@ -40,6 +40,7 @@ internal sealed class ArchiveSession : IDisposable
     public bool IsFinished => Volatile.Read(ref finished) != 0;
     public bool WorkflowStarted { get; set; }
     internal Guid? ArchiveProjectId { get; set; }
+    internal ArchiveMainDrawingReview ConfirmedMainDrawing { get; set; }
     internal string[] ConfirmedSourcePaths { get; set; }
     internal bool ArchiveContextPrepared { get; set; }
     internal PdmAddin.ArchiveDesignReadEvidence DesignReads { get; } = new PdmAddin.ArchiveDesignReadEvidence();
@@ -729,6 +730,7 @@ internal sealed class ArchiveSelection
     public Guid? SelectedProjectId;
     public string SelectedProjectDisplay;
     public string ChangeNote;
+    public ArchiveMainDrawingReview ConfirmedMainDrawing;
     public bool KeepEditing;
     public string HandoffTo;
     public bool ArchiveToStandardLibrary;
@@ -738,7 +740,8 @@ internal sealed class ArchiveSelection
     {
         Result = result, Operation = dialog.Operation, SelectedItems = dialog.SelectedItems,
         SelectedProjectId = dialog.SelectedProjectId, SelectedProjectDisplay = dialog.SelectedProjectDisplay,
-        ChangeNote = dialog.ChangeNote, KeepEditing = dialog.KeepEditing, HandoffTo = dialog.HandoffTo,
+        ChangeNote = dialog.ConfirmedChangeNote, KeepEditing = dialog.KeepEditing, HandoffTo = dialog.HandoffTo,
+        ConfirmedMainDrawing = dialog.ConfirmedMainDrawing,
         ArchiveToStandardLibrary = dialog.ArchiveToStandardLibrary, StandardLibraryDrawingType = dialog.StandardLibraryDrawingType
     };
 }

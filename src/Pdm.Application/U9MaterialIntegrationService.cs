@@ -128,19 +128,8 @@ public sealed class U9MaterialIntegrationService(
             var category = await materials.FindCategoryAsync(categoryCode, cancellationToken)
                 ?? throw new PdmRuleException($"PLM中尚未维护U9C分类 {categoryCode}。");
             if (category.PdmKind is null) throw new PdmRuleException($"分类 {categoryCode} 尚未配置PLM业务类型。");
-            var filter = $"MainItemCategory.Code = '{categoryCode}'";
-            var referencePayload = JsonSerializer.Serialize(new
-            {
-                ReferenceCode = "ItemMaster",
-                ReferenceEntityFullName = "UFIDA.U9.CBO.SCM.Item.ItemMaster",
-                ReferenceDefaultFilter = filter,
-                Transclude = string.Empty,
-                TargetOrgCode = configuration.OrganizationCode,
-                PageIndex = 0,
-                PageSize = limitPerCategory,
-                Filter = string.Empty,
-                FilterObjectXML = string.Empty
-            });
+            var referencePayload = U9MaterialPayloadFactory.ReferencePayload(
+                configuration.OrganizationCode, categoryCode, limitPerCategory);
             var references = await client.QueryCustomerReferencesAsync(
                 configuration.BaseUrl,
                 configuration.CustomerQueryPath,

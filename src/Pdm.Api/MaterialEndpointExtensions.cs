@@ -565,11 +565,10 @@ public static class MaterialEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken))
                 throw new UnauthorizedAccessException("当前角色无权查看U9C料品自动同步状态。");
-            var settings = await service.GetSettingsAsync(cancellationToken);
-            var categories = (await service.ListCategoriesAsync(cancellationToken))
+            var (settings, categoryOptions, latestRun) = await service.GetStatusAsync(cancellationToken);
+            var categories = categoryOptions.Where(category => category.Selected)
                 .Select(category => new { category.Code, category.Name })
                 .ToArray();
-            var latestRun = await service.GetLatestRunAsync(cancellationToken);
             return Results.Ok(new
             {
                 ScheduleTime = settings.ScheduleTime.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
@@ -578,7 +577,10 @@ public static class MaterialEndpointExtensions
                 Settings = MapMaterialFullSyncSettings(settings),
                 NextRunAt = settings.NextRunAt(latestRun, timeProvider.GetUtcNow()),
                 Categories = categories,
-                LastSuccessAt = await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Materials, cancellationToken),
+                CategoryOptions = categoryOptions,
+                LastSuccessAt = latestRun is { Status: U9MaterialFullSyncStatus.Succeeded, CompletedAt: not null }
+                    ? latestRun.CompletedAt
+                    : await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Materials, cancellationToken),
                 LatestRun = latestRun is null ? null : new
                 {
                     latestRun.Id,
@@ -615,20 +617,23 @@ public static class MaterialEndpointExtensions
                 throw new PdmRuleException("执行时间须为 00:00 至 23:59 的 24 小时制时间。");
 
             var saved = await service.SaveSettingsAsync(new(request.AutoSyncEnabled, scheduleTime,
-                request.SyncIntervalHours, request.ReferencePageSize, request.DetailBatchSize), actor, cancellationToken);
+                request.SyncIntervalHours, request.ReferencePageSize, request.DetailBatchSize, request.CategoryCodes), actor, cancellationToken);
             return Results.Ok(MapMaterialFullSyncSettings(saved));
         });
 
         api.MapPost("/u9-material-full-sync/run", async (
             HttpContext context,
             IPdmRepository repository,
+            U9MaterialFullSyncService service,
             U9MaterialFullSyncCoordinator coordinator,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken))
                 throw new UnauthorizedAccessException("当前角色无权执行U9C料品全量同步。");
-            if (!coordinator.TryStart(actor, "Manual"))
+            var settings = await service.GetSettingsAsync(cancellationToken);
+            U9MaterialFullSyncService.RequireScope(settings);
+            if (!coordinator.TryStart(actor, "Manual", settings))
                 return Results.Conflict(new { Message = "已有U9C料品全量同步正在运行，请刷新状态查看进度。" });
             return Results.Accepted("/api/u9-material-full-sync/status", new { Message = "U9C料品全量同步已在后台启动。" });
         });
@@ -975,7 +980,8 @@ public static class MaterialEndpointExtensions
         Enum.TryParse<T>(value, true, out var result) ? result : throw new PdmRuleException($"{field}取值无效：{value}。");
 
     public sealed record UpdateU9MaterialFullSyncSettingsRequest(
-        bool AutoSyncEnabled, string ScheduleTime, int SyncIntervalHours, int ReferencePageSize, int DetailBatchSize);
+        bool AutoSyncEnabled, string ScheduleTime, int SyncIntervalHours, int ReferencePageSize, int DetailBatchSize,
+        IReadOnlyList<string>? CategoryCodes = null);
 
     private static object MapMaterialFullSyncSettings(U9MaterialFullSyncSettings settings) => new
     {
@@ -983,7 +989,8 @@ public static class MaterialEndpointExtensions
         ScheduleTime = settings.ScheduleTime.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
         settings.SyncIntervalHours,
         settings.ReferencePageSize,
-        settings.DetailBatchSize
+        settings.DetailBatchSize,
+        settings.CategoryCodes
     };
 
     private static (string Actor, UserRole Role) CurrentUser(ClaimsPrincipal principal)

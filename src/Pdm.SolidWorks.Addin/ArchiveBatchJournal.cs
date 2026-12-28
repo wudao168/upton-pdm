@@ -27,6 +27,7 @@ internal sealed class PreparedArchiveBatch
     public Guid ProjectId { get; set; }
     public string ProjectCode { get; set; }
     public string RootPath { get; set; }
+    public ArchiveMainDrawingReview MainDrawing { get; set; }
     public DateTime PreparedAtUtc { get; set; }
     public string PayloadHash { get; set; }
     public PreparedArchiveSource[] Files { get; set; }
