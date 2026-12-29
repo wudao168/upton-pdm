@@ -955,7 +955,66 @@ const materialApi = vi.hoisted(() => ({
   requestJson: vi.fn().mockResolvedValue([]),
 }))
 
-it('分类按来源展示四项数量，保留单套及源用量，切换类别后丢弃旧响应', async () => {
+const quantityDetailKeys = ['targetQuantity', 'publishedQuantity', 'inReviewQuantity', 'pendingQuantity']
+const quantityDetailLabels = ['需求数量', '已发布数量', '审批中数量', '待发布数量']
+
+it.each(['Standard', 'NonStandard', 'Electrical'] as const)('%s 保留列顺序，旧版不再自动添加数量明细，个人选择可保存和恢复默认', async kind => {
+  const username = 'quantity-settings'
+  const key = 'upton-plm:bom-columns:' + username + ':' + kind
+  const base = ['name', 'drawingNumber', 'quantity', 'quantityReference']
+  const settings = (details: string[]) => ({
+    visible: [...base, ...details], order: [...base, ...quantityDetailKeys], standardFiles: true, releaseQuantities: true,
+  })
+  const open = () => mount(BomManager, {
+    props: { standard: [], nonStandard: [], electrical: [], declarations: [], requestedBomKind: kind,
+      token: 'test-token', projectId: 'project', username, pending: false },
+    global: { plugins: [ElementPlus] },
+  })
+  const headers = () => wrapper.findAll('.pdm-bom-table th').map(th => th.text()).filter(text => text && text !== '序号')
+  const expected = ['物料名称', '物料编码', '数量', '发布  总/源']
+  window.localStorage.setItem(key, JSON.stringify({ visible: base, order: base, standardFiles: true }))
+  let wrapper = open()
+  try {
+    await flushPromises()
+    expect(headers()).toEqual(expected)
+    wrapper.unmount()
+    window.localStorage.setItem(key, JSON.stringify(settings(['inReviewQuantity'])))
+    wrapper = open()
+    await flushPromises()
+    expect(headers()).toEqual([...expected, '审批中数量'])
+    wrapper.unmount()
+    const legacy = JSON.stringify(settings(quantityDetailKeys))
+    window.localStorage.setItem(key, legacy)
+    wrapper = open()
+    await flushPromises()
+    expect(headers()).toEqual(expected)
+    expect(window.localStorage.getItem(key)).toBe(legacy)
+    const dialogButton = (text: string) => wrapper.findAll('.el-dialog button').find(button => button.text() === text)!
+    await wrapper.get('.pdm-bom-column-settings-action').trigger('click')
+    for (const label of quantityDetailLabels) {
+      const option = wrapper.findAll('.pdm-column-settings-list label').find(item => item.text() === label)!
+      const box = option.get<HTMLInputElement>('input[type=checkbox]')
+      expect(box.element.checked).toBe(false)
+      await box.setValue(true)
+    }
+    await dialogButton('保存').trigger('click')
+    await flushPromises()
+    expect(headers()).toEqual([...expected, ...quantityDetailLabels])
+    wrapper.unmount()
+    wrapper = open()
+    await flushPromises()
+    expect(headers()).toEqual([...expected, ...quantityDetailLabels])
+    await wrapper.get('.pdm-bom-column-settings-action').trigger('click')
+    await dialogButton('恢复默认').trigger('click')
+    await dialogButton('保存').trigger('click')
+    await flushPromises()
+    expect(headers().filter(label => quantityDetailLabels.includes(label))).toEqual([])
+    expect(headers()).toContain('发布  总/源')
+    expect(wrapper.get('.bom-quantity-summary').findAll('strong')).toHaveLength(4)
+  } finally { wrapper.unmount(); window.localStorage.removeItem(key) }
+})
+
+it('分类默认展示发布总量与单套和源用量，悬停及顶部保留四项数量，切换类别后丢弃旧响应', async () => {
   const item: BomItem = { id: 'material-1', summaryItemIds: ['material-1', 'material-2'], kind: 'Standard',
     sequence: 1, drawingNumber: 'STD-1', name: '定位件', quantity: 31, unit: '001', revision: 'A', complete: true }
   const line = { materialKey: 'STD-1|001', materialCode: 'STD-1', name: '定位件', unit: '001', sourceBomItemIds: item.summaryItemIds,
@@ -975,13 +1034,20 @@ it('分类按来源展示四项数量，保留单套及源用量，切换类别�
     await flushPromises()
     expect(requests).toBe(1)
     const table = wrapper.get('.pdm-bom-table')
-    expect(table.findAll('th').map(th => th.text())).toEqual(expect.arrayContaining(['需求数量', '已发布数量', '审批中数量', '待发布数量', '单套/源']))
-    expect(table.findAll('tbody td.pdm-bom-quantity').map(td => td.text())).toEqual(['62', '58', '2', '2'])
-    expect(table.get('.pdm-bom-quantity-reference').text()).toContain('31/')
+    const headers = table.findAll('th').map(th => th.text())
+    expect(headers.slice(headers.indexOf('数量'), headers.indexOf('数量') + 2)).toEqual(['数量', '发布  总/源'])
+    expect(headers).not.toContain('单套/源')
+    expect(table.findAll('tbody td.pdm-bom-quantity')).toHaveLength(0)
+    const reference = table.get('.pdm-bom-quantity-reference')
+    expect(reference.text()).toBe('031/—')
+    expect(reference.get('.is-published-quantity-lower').text()).toBe('31')
+    expect(reference.attributes('title')).toContain('需求数量 62 · 已发布数量 58 · 审批中数量 2 · 待发布数量 2')
+    expect(reference.attributes('aria-label')).toBe(reference.attributes('title'))
     expect(wrapper.get('.bom-quantity-summary').text()).toContain('审批中数量 2')
     await wrapper.setProps({ token: 'changed' })
     await flushPromises()
     expect(requests).toBe(2)
+    expect(table.get('.pdm-bom-quantity-reference').attributes('title')).not.toContain('已发布数量 58')
     await wrapper.findAll('[role=tab]').find(tab => tab.text().startsWith('非标件'))!.trigger('click')
     await flushPromises()
     resolveOld([line])
