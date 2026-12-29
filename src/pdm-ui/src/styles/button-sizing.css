@@ -140,8 +140,12 @@
   }
   :root body .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) button[data-pdm-button-size]:not(.pdm-bom-publish-actions > [data-pdm-primary]) {
     width: auto !important;
-    min-width: 60px !important;
+    min-width: var(--pdm-bom-action-min-width, 60px) !important;
     flex: 0 1 auto !important;
+  }
+  /* 分类 BOM 的行操作与四字料号按钮等宽，长标题按内容展开。 */
+  .pdm-bom-selection-actions > button:is(.pdm-bom-material-code-toolbar-action, .is-danger) {
+    --pdm-bom-action-min-width: 70px;
   }
 }
 
