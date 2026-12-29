@@ -1,0 +1,37 @@
+const fs=require("node:fs"),ts=require(require("node:path").resolve("src/pdm-ui/node_modules/typescript")),p=require("node:path")
+const mapping=JSON.parse(fs.readFileSync(p.join(__dirname,"task.json"),"utf8"))
+for(const [k,arr] of Object.entries(mapping)){
+ const text=fs.readFileSync('src/pdm-ui/tests/'+k+'.test.ts','utf8')
+ const sf=ts.createSourceFile(k+'.ts',text,ts.ScriptTarget.Latest,true)
+ let inserts=[]
+ function step(node){
+ if(ts.isCallExpression(node)&&node.expression.getText().startsWith('it.each(')&&node.arguments.length>1){
+  const nm=node.arguments[0].text
+  for(const [id,name] of arr)if(nm && name.includes(nm.split(/%[js]/).sort((a,b)=>b.length-a.length)[0]) && ts.isExpressionStatement(node.parent)){
+   const fn=node.arguments.find(x=>ts.isArrowFunction(x)||ts.isFunctionExpression(x))
+   if(!fn||!ts.isBlock(fn.body))continue
+   let pos=node.parent.getStart()
+   const statements=fn.body.statements
+   let edits=[[node.arguments[0].getStart(),node.arguments[0].end,JSON.stringify('专项'+id+' '+nm)],[fn.body.end-1,fn.body.end-1,";throw Error('按钮未出现 "+id+"');"]]
+   if(!fn.modifiers?.some(x=>x.kind===ts.SyntaxKind.AsyncKeyword))edits.push([fn.getStart(),fn.getStart(),'async '])
+   function add(block){
+    for(let s of block.statements){
+     if(ts.isTryStatement(s))add(s.tryBlock)
+     if(ts.isReturnStatement(s)||ts.isThrowStatement(s)||s.getText().trim().startsWith('expect('))continue
+     edits.push([s.end,s.end,";if(await qaTest("+id+"))return;"])
+    }
+   }
+   add(fn.body)
+   let part=node.parent.getText()
+   for(const [a,b,v]of edits.sort((l,r)=>r[0]-l[0]))part=part.slice(0,a-pos)+v+part.slice(b-pos)
+   inserts.push([pos,';'+part+';\n'])
+  }
+ }
+ ts.forEachChild(node,step)
+ }
+ step(sf)
+ let s=text
+ for(const [off,v] of inserts.sort((a,b)=>b[0]-a[0]))s=s.slice(0,off)+v+s.slice(off)
+ fs.writeFileSync(p.join(__dirname,'ui/tests/QEX'+k+'.test.ts'),fs.readFileSync(p.join(__dirname,'tap.txt'),'utf8')+'\n'+s)
+ if(arr.length!=inserts.length)console.log(k,arr.length,inserts.length)
+}

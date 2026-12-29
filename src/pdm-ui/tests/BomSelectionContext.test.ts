@@ -192,3 +192,94 @@ describe('对比源数据中的数量裁决', () => {
     } finally { wrapper.unmount() }
   })
 })
+
+it('来源视图保持只读，切回工作 BOM 才提供加入备件操作', async () => {
+  const wrapper = mount(BomManager, { props: {
+    standard: [row], nonStandard: [], electrical: [], declarations: [], sourceData: [row],
+    pending: false, editable: true, canAddSpareParts: true, requestedBomKind: 'Source',
+    sourceDataError: '读取超时', projectId: 'p', token: 'qa',
+  } })
+  try {
+    await flushPromises()
+    const spare = '[title="已保存的零件无需发布即可加入备件"]'
+    expect(wrapper.find(spare).exists()).toBe(false)
+    expect(wrapper.find('[aria-label="恢复至源"]').exists()).toBe(false)
+    await wrapper.get('.pdm-reconciliation-error button').trigger('click')
+    expect(wrapper.emitted('kindChange')).toContainEqual(['Source'])
+    await wrapper.setProps({ requestedBomKind: 'Standard' })
+    await flushPromises()
+    expect(wrapper.findAll(spare)).toHaveLength(1)
+    expect(wrapper.get(spare).attributes('disabled')).toBeDefined()
+    await wrapper.get('input[aria-label="选择物料"]').setValue(true)
+    expect(wrapper.get(spare).attributes('disabled')).toBeUndefined()
+  } finally { wrapper.unmount() }
+})
+
+describe('批量编辑的输入与异步确认', () => {
+  async function open() {
+    const wrapper = mount(BomManager, { props: {
+      standard: [1, 2, 3].map(n => ({ ...row, id: 'row-' + n, source: 'Manual' as const, sourceDocumentId: undefined,
+        drawingNumber: 'P' + n, sequence: n, releaseReviewTokens: undefined })),
+      nonStandard: [], electrical: [], declarations: [], token: 'qa', projectId: 'p',
+      pending: false, active: true, editable: true, requestedBomKind: 'Standard',
+    } })
+    await flushPromises()
+    const boxes = wrapper.findAll('input[aria-label="选择物料"]')
+    for (const checkbox of boxes.slice(0, 2)) await checkbox.setValue(true)
+    const action = (label: string) => wrapper.findAll('button').find(b => b.text() === label)!
+    await action('批量编辑').trigger('click')
+    await flushPromises()
+    async function field(label: string, value: string) {
+      const check = wrapper.get('.pdm-bom-batch-field input[aria-label="修改' + label + '"]')
+      const input = wrapper.findAll('.pdm-bom-batch-field').find(w => w.element.contains(check.element))!
+        .get('input:not([type="checkbox"]),select')
+      expect(input.attributes('disabled')).toBeDefined()
+      await check.setValue(true)
+      expect(input.attributes('disabled')).toBeUndefined()
+      await input.setValue(value)
+    }
+    return { wrapper, action, field, boxes }
+  }
+
+  it('分类与数量互斥，批改只提交勾选行和启用字段', async () => {
+    const { wrapper, action, field } = await open()
+    try {
+      await field('物料分类', 'Virtual')
+      await field('数量', '3')
+      await action('确认批量修改').trigger('click')
+      expect(wrapper.text()).toContain('请先完成分类变更')
+      expect(wrapper.emitted('batchUpdate')).toBeUndefined()
+      await wrapper.get('[aria-label="修改数量"]').setValue(false)
+      for (const [label, value] of Object.entries({
+        物料名称: '新料', 备注信息: ' 复核 ', 材质: '铝', 表面处理: '阳极氧化', 重量: '1.5', 影响: 'Assembly', 版本: 'A',
+      })) await field(label, value)
+      await action('确认批量修改').trigger('click')
+      const [payload] = wrapper.emitted('batchUpdate')![0] as [Record<string, unknown>]
+      expect(payload).toMatchObject({ itemIds: ['row-1', 'row-2'], targetKind: 'Virtual', name: '新料',
+        remark: '复核', material: '铝', surfaceTreatment: '阳极氧化', impactStage: 'Assembly', revision: 'A' })
+      expect(payload).not.toHaveProperty('quantity')
+      expect(payload.fields).toEqual(expect.arrayContaining(['kind', 'name', 'remark', 'material', 'surfaceTreatment', 'weight', 'impactStage', 'revision']))
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['取消', '切换项目', '撤销权限', '修改输入', '正常提交'])('料品匹配返回前%s，核对提交目标', async change => {
+    let finish!: () => void
+    const match = vi.spyOn(api, 'matchApprovedMaterials').mockReturnValue(new Promise(resolve => { finish = () => resolve([]) }))
+    const { wrapper, action, field } = await open()
+    try {
+      await field('物料分类', 'Virtual')
+      await field('物料编码', 'P-NEW')
+      await action('确认批量修改').trigger('click')
+      expect(match).toHaveBeenCalledOnce()
+      if (change === '取消') await wrapper.get('button[aria-label="关闭批量编辑"]').trigger('click')
+      if (change === '切换项目') await wrapper.setProps({ projectId: 'other' })
+      if (change === '撤销权限') await wrapper.setProps({ editable: false })
+      if (change === '修改输入') await field('备注信息', '保留新输入')
+      finish()
+      await flushPromises()
+      if (change === '正常提交') {
+        expect(wrapper.emitted('batchUpdate')).toEqual([[expect.objectContaining({ itemIds: ['row-1', 'row-2'], drawingNumber: 'P-NEW' })]])
+      } else expect(wrapper.emitted('batchUpdate')).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+})

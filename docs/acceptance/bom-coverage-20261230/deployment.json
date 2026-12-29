@@ -1,0 +1,95 @@
+{
+  "Previous": "2026.12.30.070829",
+  "Version": "2026.12.30.073008",
+  "Checks": {
+    "Version": "2026.12.30.073008",
+    "MatchedClientUiDirectories": 4,
+    "VerifiedFilesPerDirectory": 94,
+    "VerifiedOnly": true
+  },
+  "Targets": 5,
+  "AssetsPerTarget": 400,
+  "ReusedWithSourceMap": 237,
+  "Copied": 210,
+  "Online": [
+    {
+      "Address": "http://192.168.2.8:5173",
+      "Version": "2026.12.30.073008",
+      "IndexAndSettingsMatched": true
+    },
+    {
+      "Address": "https://192.168.2.8:5443",
+      "Version": "2026.12.30.073008",
+      "IndexAndSettingsMatched": true
+    }
+  ],
+  "Backup": ".local/backup/bom-coverage-2026.12.30.073008",
+  "PrecheckMs": 5019,
+  "AssetsMs": 28121,
+  "TotalMs": 58674,
+  "Health": [
+    {
+      "Base": "http://127.0.0.1:5080",
+      "Health": "ok",
+      "U9": "read-only",
+      "Version": "2026.12.30.073008",
+      "Copies": 4
+    },
+    {
+      "Base": "http://192.168.2.8:5173",
+      "Health": "ok",
+      "U9": "read-only",
+      "Version": "2026.12.30.073008",
+      "Copies": 4
+    },
+    {
+      "Base": "https://192.168.2.8:5443",
+      "Health": "ok",
+      "U9": "read-only",
+      "Version": "2026.12.30.073008",
+      "Copies": 4
+    }
+  ],
+  "Browser": [
+    {
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 758,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 495545
+    },
+    {
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 554,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 495545
+    },
+    {
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 749,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 495545
+    }
+  ],
+  "ApiSha256": {
+    "Pdm.Application.dll": "5D9FAB97F897BC83B785F21897CE7899D7FBFFC400D8C28F9354ACFF6F31CCB4",
+    "Pdm.Domain.dll": "15D9AEE7A1B099378B1BF1764791957106BC79F46204CA24A9CAC3BDDEBD6872",
+    "Pdm.Api.dll": "0D1D334281612D5C60271614AA211F944484F04D984E5D892C0E922809927F77",
+    "Pdm.Api.pdb": "64D49C16D9F0092FAE500F7F398DF91CD0E168D588E49448EFD03DFA38E57AC5",
+    "Pdm.Domain.pdb": "B9157808BB92155ABD7DA49470374E15F7135735788105D982D1A81D220E11C9",
+    "Pdm.Infrastructure.dll": "E2834112C3815AA6B436E76D08EA2F490C661B9FDA65879AF1E3B2B056940DA9",
+    "Pdm.Infrastructure.pdb": "80374FD8236EE532867F15E06D902CD86654E1B30031D18C15849525046B0171",
+    "Pdm.Application.pdb": "2E10CC98A1C822067BF42A534B6C3619D50F3E80E89CDA579ED261B5709D8F49"
+  }
+}

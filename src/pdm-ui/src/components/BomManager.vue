@@ -6372,11 +6372,23 @@ async function ensurePublishedRowsAcknowledged(targetRows: EditableBomRow[], act
   }
 }
 
+// 关闭后重开、跨项目或会话切换时，旧查询和确认不得应用到新的批量编辑。
+let batchAttempt = 0
+watch([() => props.projectId, () => props.token, () => props.username, () => props.active,
+  kind, selectedVersionId, canEditCurrentView], () => {
+  batchAttempt++
+  batchOpen.value = false
+}, { flush: 'sync' })
+
 async function openBatchEditor() {
   if (hasSelectedCopy.value) return ElMessage.warning('复制的物料请直接点击表格中可编辑的字段修改。')
   if (selectedIds.value.length === 0 || hasSelectedDraftRows.value) return
   if (hasSelectedKitRows.value) return ElMessage.warning('套件展开行不能批量改写；请移除整个套件后重新引用。')
-  if (!await ensurePublishedRowsAcknowledged(selectedRows.value, '批量修改')) return
+  const valid = captureBomOperation('update')
+  const selected = selectedRows.value
+  const attempt = ++batchAttempt
+  if (!await ensurePublishedRowsAcknowledged(selected, '批量修改')
+    || attempt !== batchAttempt || !valid() || !canEditCurrentView.value || selected !== selectedRows.value) return
   batchDraft.value = createBatchDraft()
   batchValidation.value = ''
   batchOpen.value = true
@@ -6560,7 +6572,7 @@ function applyBomRowToDraft(row: BomItem, match: BomItem) {
   matchedDraftSignatures.set(row, materialCodeSignature(row))
 }
 
-async function autofillFromMaterialMaster(row: BomItem, input: BatchUpdateBomItemsInput, field: EditableBomField, value: string) {
+async function autofillFromMaterialMaster(row: BomItem, input: BatchUpdateBomItemsInput, field: EditableBomField, value: string, valid: () => boolean) {
   if ((field !== 'drawingNumber' && field !== 'specification' && field !== 'brand') || !value.trim()) return true
   const reusable = reusableBomRow(row, field, value)
   if (reusable) {
@@ -6572,8 +6584,10 @@ async function autofillFromMaterialMaster(row: BomItem, input: BatchUpdateBomIte
   }
   try {
     const result = await findApprovedMaterialMatches(row, field, value)
+    if (!valid()) return false
     if (result.duplicateDetected) {
       const selected = await chooseDuplicateMaterial(result.candidates, row, field, value)
+      if (!valid()) return false
       if (!selected) {
         ElMessage.warning('未确认重复料品，本次修改已取消')
         return false
@@ -6589,8 +6603,9 @@ async function autofillFromMaterialMaster(row: BomItem, input: BatchUpdateBomIte
         : `料品主档中未找到${field === 'drawingNumber' ? '物料编码' : '型号'}“${value.trim()}”，已保留手工输入`)
     }
     return true
-  } catch (error) {
-    ElMessage.warning(error instanceof Error ? `${error.message}；已仅保存手工输入` : '料品主档查询失败；已仅保存手工输入')
+  } catch {
+    if (!valid()) return false
+    ElMessage.warning('料品主档查询失败，已保留手工输入。请核对料号后再保存。')
     return true
   }
 }
@@ -6788,7 +6803,11 @@ async function commitInlineEdit(displayRow: BomItem) {
 }
 
 async function submitBatchUpdate() {
+  if (!batchOpen.value || !canEditCurrentView.value || !selectedRows.value.length) return
   const draft = batchDraft.value
+  const attempt = ++batchAttempt
+  const selected = selectedRows.value
+  const current = captureBomOperation('update')
   if(draft.quantityEnabled && (draft.kindEnabled || selectedRows.value.some(row=>row.engineeringKitReferenceId || row.relationAllocations?.length || operationItemIds(row).some(id=>relationCheckByMainId.value.has(id))))) {
     batchValidation.value=draft.kindEnabled?'请先完成分类变更，再修改汇总数量。':'关联配置数量请在对应配置行修改，并确认配件同步变化。'
     return
@@ -6824,8 +6843,12 @@ async function submitBatchUpdate() {
       brand: draft.brandEnabled ? draft.brand : selectedRows.value[0]?.brand,
     }
     const lookupValue = lookupField === 'drawingNumber' ? draft.drawingNumber : lookupField === 'brand' ? draft.brand : draft.specification
-    if (!await autofillFromMaterialMaster(lookupRow, input, lookupField, lookupValue)) return
+    const snapshot = JSON.stringify(draft)
+    const valid = () => attempt === batchAttempt && batchOpen.value && current() && canEditCurrentView.value
+      && selected === selectedRows.value && draft === batchDraft.value && snapshot === JSON.stringify(draft)
+    if (!await autofillFromMaterialMaster(lookupRow, input, lookupField, lookupValue, valid) || !valid()) return
   }
+  if (!current() || selected.some(rowLock)) return
   if (draft.kindEnabled) {invalidateConfigurationQuantities(input);emit('batchUpdate', input)}
   else applyBatchInputToRows(input)
   batchOpen.value = false
@@ -6993,15 +7016,8 @@ async function submitBatchUpdate() {
           <button v-if="!isSourceView" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedIds.length > 1 || hasSelectedCopy || !token || !projectId || !hasBomOperation(selectedRows[0]?.id ? 'update' : 'create')" @click="withUnlockedSelection(openMaterialReference)">{{ selectedRows[0]?.id ? '替换物料' : '新增引用' }}</button>
           <button v-if="kind === 'Standard' || kind === 'Electrical'" type="button" class="pdm-secondary-action pdm-bom-relation-action pdm-bom-material-code-toolbar-action" :class="{ 'is-warning': !relationReviewComplete, 'is-complete': relationReviewComplete }" :title="relationReviewTitle" :disabled="pending || !token || !projectId || selectedVersionId !== 'current'" @click="openMaterialRelations()">关联物料</button>
           <button v-if="supportsMaterialCodes" type="button" class="pdm-primary-action pdm-bom-material-code-toolbar-action pdm-bom-code-check-action" :disabled="pending || materialCodeResolving || !token || !projectId" @click="resolveMissingStandardMaterialCodes('apply')">核对料号</button>
-          <template v-if="isSourceView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))]))">申请料号</button>
-          <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="withUnlockedSelection(retainSelected)">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>
-          <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="withUnlockedSelection(() => setSelectedReleaseExclusion(!selectedPublishConfirmed))">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
-          <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="withUnlockedSelection(restoreLegacyExclusion)">恢复旧的不发布设置</button>
-          <button v-if="hasSelectedKitRows" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="removeSelectedKitReferences">移除套件</button>
-          <button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="withUnlockedSelection(() => deleteItems(selectedPersistedIds))">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button>
-          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="withUnlockedSelection(restoreSelectedFromSource)" aria-label="恢复至源">恢复至源</button></template>
         </template>
-        <template v-if="isSourceView"><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" title="已保存的零件无需发布即可加入备件" @click="addSelectedSpareParts">加入备件</button></template>
+        <template v-if="isSourceView"><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button></template>
         <span v-if="canSelectSpareParts && sparePartMessage" role="status">{{ sparePartMessage }}</span>
         <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="withUnlockedSelection(() => deleteItems(selectedPersistedIds))">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template><div class="pdm-bom-operation-menu"><MoreActions><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))]))">申请料号</button>
           <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="withUnlockedSelection(retainSelected)">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>

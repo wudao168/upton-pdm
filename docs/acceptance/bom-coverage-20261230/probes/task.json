@@ -1,0 +1,292 @@
+{
+  "OutsidePurchase": [
+    [
+      216,
+      "Standard 入口保存中撤销购买权限时解锁记录和导航，过期响应不得触发提交"
+    ],
+    [
+      906,
+      "移动端查看同一份计划外快照，清单不可用时不能批准"
+    ],
+    [
+      907,
+      "移动审批无完整清单时隐藏操作，正常清单退回要求意见，失败重试保留意见"
+    ],
+    [
+      914,
+      "移动审批无完整清单时隐藏操作，正常清单退回要求意见，失败重试保留意见"
+    ],
+    [
+      958,
+      "按来源搜索并一次提交混合清单，不带入原数量和倍率，其他原因必须填写说明"
+    ],
+    [
+      1057,
+      "Standard 入口保存中撤销购买权限时解锁记录和导航，过期响应不得触发提交"
+    ]
+  ],
+  "BomManager": [
+    [
+      342,
+      "stages reviewed Standard inventory replacements and links only after BOM save"
+    ],
+    [
+      387,
+      "fills brand and uses master name \"接头\" when available"
+    ],
+    [
+      393,
+      "Standard 保留列顺序，旧版不再自动添加数量明细，个人选择可保存和恢复默认"
+    ],
+    [
+      448,
+      "previews and confirms source-backed reclassification before writing"
+    ],
+    [
+      449,
+      "previews and confirms source-backed reclassification before writing"
+    ],
+    [
+      461,
+      "混选需确认未锁定数量，取消不改变勾选，无明细权限仅提示原因"
+    ]
+  ],
+  "ReleaseCenter": [
+    [
+      912,
+      "非标仅删除保留空审核轮次，网页和移动端按原任务权限直接审核 BOM，允许审批 true"
+    ],
+    [
+      1056,
+      "restores a compact draft selection only when all instance IDs are selected: true"
+    ],
+    [
+      1070,
+      "联合发布只在图档页审核，发布页保留入口而不重复通过"
+    ],
+    [
+      1085,
+      "defaults the formal drawing delivery date to the assembly task start date"
+    ],
+    [
+      1118,
+      "keeps approval snapshots summarized with per-material comments and no structure switch"
+    ],
+    [
+      1121,
+      "keeps approval snapshots summarized with per-material comments and no structure switch"
+    ],
+    [
+      1159,
+      "标准配置已发两套，特殊配置已发一套，增补只提交勾选的 5 → 7，不将另一行 8 → 7 同时下发"
+    ]
+  ],
+  "MyTasks": [
+    [
+      932,
+      "密码重置申请缺少姓名或误填账号时不展示账号："
+    ],
+    [
+      940,
+      "groups edit permissions by project and releases the project in one action"
+    ]
+  ],
+  "ReleaseChangeExport": [
+    [
+      1115,
+      "正式发布第二页仍导出全部冻结物料，不只导出当前页"
+    ]
+  ],
+  "ReleaseDrawingReviewPanel": [
+    [
+      1144,
+      "浏览器不能通过PDF替代原图审核"
+    ]
+  ],
+  "ReleaseExecutionPanel": [
+    [
+      1146,
+      "标准和电气发布隐藏整个生产图纸转图状态，不展示无需转图文字"
+    ]
+  ],
+  "ReleaseReviewProgress": [
+    [
+      1181,
+      "原图按版本与实际图页计时，不把旧客户端或其他图的信号当成已查看"
+    ],
+    [
+      1183,
+      "只向服务器上报当前可见的一条，翻页、遮挡、失焦、空闲暂停；组件卸载后停止请求"
+    ]
+  ],
+  "StandardLibrary": [
+    [
+      1198,
+      "keeps all classification actions in one manager and hides the manual sort number"
+    ],
+    [
+      1200,
+      "仅顶级分类可选图标，并按名称匹配默认图标"
+    ],
+    [
+      1205,
+      "keeps all classification actions in one manager and hides the manual sort number"
+    ],
+    [
+      1213,
+      "keeps all classification actions in one manager and hides the manual sort number"
+    ],
+    [
+      1231,
+      "shows kits in the same table and routes their maintenance away from the material master editor"
+    ],
+    [
+      1234,
+      "filters uncategorized and imports only deduplicated codes with ERP results on the same page"
+    ],
+    [
+      1237,
+      "filters uncategorized and imports only deduplicated codes with ERP results on the same page"
+    ],
+    [
+      1246,
+      "shows available materials on the left and mirrors the batch selection on the right"
+    ],
+    [
+      1254,
+      "moves maintenance above the table and opens PLM-only batch editing for multiple selections"
+    ],
+    [
+      1253,
+      "retries an interrupted batch without uploading completed images twice"
+    ],
+    [
+      1257,
+      "retries an interrupted batch without uploading completed images twice"
+    ],
+    [
+      1270,
+      "moves maintenance above the table and opens PLM-only batch editing for multiple selections"
+    ],
+    [
+      1276,
+      "downloads the template and saves the selected Excel preview"
+    ],
+    [
+      1278,
+      "downloads the template and saves the selected Excel preview"
+    ]
+  ],
+  "StandardMaterialDrawings": [
+    [
+      1282,
+      "上传自动升版后仍保留原启用版本，启用需要标准化明确选择"
+    ]
+  ],
+  "StandardStructureLibrary": [
+    [
+      1285,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1287,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1299,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1300,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1301,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1304,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1310,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1311,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1312,
+      "renders only drawing and BOM tabs, loads independent categories, and filters descendants"
+    ],
+    [
+      1323,
+      "moves a complete root and its BOM to the selected category while preserving its number and version"
+    ],
+    [
+      1326,
+      "shows automatic model folders below unclassified and permits editing their existing parent"
+    ],
+    [
+      1327,
+      "shows automatic model folders below unclassified and permits editing their existing parent"
+    ],
+    [
+      1335,
+      "shows automatic model folders below unclassified and permits editing their existing parent"
+    ],
+    [
+      1330,
+      "shows automatic model folders below unclassified and permits editing their existing parent"
+    ],
+    [
+      1325,
+      "shows automatic model folders below unclassified and permits editing their existing parent"
+    ],
+    [
+      1328,
+      "shows automatic model folders below unclassified and permits editing their existing parent"
+    ],
+    [
+      1338,
+      "shows exactly standard and nonstandard BOM and retains request identity when a reference is retried"
+    ]
+  ],
+  "U9IntegrationManagement": [
+    [
+      1395,
+      "历史同步保存的连接和命令超时分别显示中文原因"
+    ],
+    [
+      1414,
+      "BOM真实写入必须先预览并输入完全一致的确认文字"
+    ]
+  ],
+  "BomHierarchyOverview": [
+    [
+      1484,
+      "已发布版本缺料号时把U9C BOM状态显示为待补料号清单，不把原文报错挂成失败"
+    ]
+  ],
+  "unreleasedMaterials": [
+    [
+      1493,
+      "项目完整合计包括足量及审批物料，筛选只改变当前清单合计"
+    ]
+  ],
+  "ValidationPlanManager": [
+    [
+      1507,
+      "审批生效后开放上传并由人工确认OCR结果到执行记录"
+    ],
+    [
+      1508,
+      "审批生效后开放上传并由人工确认OCR结果到执行记录"
+    ],
+    [
+      1509,
+      "同一账号续期保留未保存明细并忽略旧令牌的执行记录"
+    ]
+  ]
+}

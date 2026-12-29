@@ -105,7 +105,7 @@ public static class BomWorkbook
 
             var entry = archive.CreateEntry("xl/worksheets/sheet1.xml", CompressionLevel.Optimal);
             using var stream = entry.Open();
-            using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true });
+            using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = false });
             writer.WriteStartDocument(true);
             writer.WriteStartElement("worksheet", "http://schemas.openxmlformats.org/spreadsheetml/2006/main");
             writer.WriteStartElement("sheetData");
@@ -208,7 +208,7 @@ public static class BomWorkbook
 
             var entry = archive.CreateEntry("xl/worksheets/sheet1.xml", CompressionLevel.Optimal);
             using var stream = entry.Open();
-            using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true, CloseOutput = true });
+            using var writer = XmlWriter.Create(stream, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = false, CloseOutput = true });
             writer.WriteStartDocument(true);
             writer.WriteStartElement("worksheet", "http://schemas.openxmlformats.org/spreadsheetml/2006/main");
             writer.WriteAttributeString("xmlns", "r", null, "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
@@ -646,8 +646,11 @@ public static class BomWorkbook
         return result - 1;
     }
 
+    private static readonly string[] ColumnLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".Select(c => c.ToString()).ToArray();
+
     private static string ColumnName(int index)
     {
+        if ((uint)index < ColumnLetters.Length) return ColumnLetters[index];
         var name = string.Empty;
         for (var value = index + 1; value > 0; value = (value - 1) / 26) name = (char)('A' + (value - 1) % 26) + name;
         return name;

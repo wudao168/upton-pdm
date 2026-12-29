@@ -1,0 +1,21 @@
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+namespace Upton.Pdm.Api.Tests;
+internal static class BaselineClient
+{
+    internal static async Task<string> ReadBase(this HttpClient client,string url)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get,url.Split('?')[0]);
+        req.Headers.Add("X-UPLM-Bom-Edit","1");
+        using var response = await client.SendAsync(req);
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonObject>())!["editBase"]!.GetValue<string>();
+    }
+    internal static async Task<HttpResponseMessage> PutWorking(this HttpClient client,string url,object body)
+    {
+        if(!url.Contains("/boms/Standard",StringComparison.OrdinalIgnoreCase)) return await client.PutAsJsonAsync(url,body);
+        var json=System.Text.Json.JsonSerializer.SerializeToNode(body,System.Text.Json.JsonSerializerOptions.Web)!.AsObject();
+        json["editBase"]=await client.ReadBase(url);
+        return await client.PutAsJsonAsync(url,json);
+    }
+}

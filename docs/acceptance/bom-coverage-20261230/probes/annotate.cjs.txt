@@ -1,0 +1,28 @@
+const path=require('node:path'),fs=require('node:fs')
+const {parse}=require(path.resolve('src/pdm-ui/node_modules/vue/compiler-sfc'))
+const root=path.join(__dirname,'ui/src')
+const records=[]
+for(const file of fs.readdirSync(root,{recursive:true}).filter(f=>/\.vue$/.test(f))) {
+ const content=fs.readFileSync(path.join(root,file),'utf-8')
+ const cuts=[];const whole=/^(?:Bom|AssignedBom|Approval|Release|ProjectRelease|Standard|Material|EngineeringKit|U9|HistoricalBom|MobileApproval|OutsidePurchase|Unreleased|Electrical|Stocked|Purchase|ParallelApproval|MyTasks)/.test(path.basename(file))
+ if(!whole&&!/bom|料号|物料|发布包|配套|套件|外购|审批|升版|定版/i.test(content))continue
+ const template=parse(content,{filename:file}).descriptor.template
+ function walk(n){
+ if(n.type===1){
+ let ev=n.props.filter(a=>a.type===7&&a.name==='on')
+ const attr=key=>{const a=n.props.find(p=>p.type===6?p.name===key:p.arg?.content===key); return a?.value?.content||a?.exp?.content||''}
+ if(/^(?:el-)?(?:button|a|input|textarea|select|option|el-dropdown-item|el-tab-pane|el-checkbox|el-radio|el-upload|el-switch|el-input|el-select|el-input-number|el-tree|el-radio-button|el-date-picker|el-option|el-checkbox-button)$/.test(n.tag)||ev.some(a=>['click','dblclick','change','contextmenu','submit','drop','select','command','confirm'].includes(a.arg?.content))){
+ const label=attr('aria-label')||attr('title')||attr('label')||attr('placeholder')||n.children.filter(c=>[2,5].includes(c.type)).map(c=>c.loc.source).join(' ').trim()
+ const event=[...ev.map(e=>e.arg?.content+' '+e.exp?.content),...n.props.filter(x=>x.name==='model').map(x=>'v-model '+x.exp?.content)].join(' / ')
+ if(whole||/bom|料号|物料|发布包|配套|套件|外购|审批|升版|定版|release|material/i.test(label+' '+event)) {cuts.push([n.loc.start.offset+n.tag.length+1,records.length]);records.push({file,line:n.loc.start.line,tag:n.tag,label,event,condition:attr('disabled')||n.props.find(x=>x.name==='if')?.exp?.content||''})}
+ }
+ }
+ for(const c of n.children||[])walk(c)
+ }
+ if(template?.ast)walk(template.ast)
+ let body=content
+ for(const [off,id] of cuts.reverse())body=body.slice(0,off)+' data-bom-probe="'+id+'"'+body.slice(off)
+ if(cuts.length)fs.writeFileSync(path.join(root,file),body)
+}
+fs.writeFileSync(path.join(__dirname,'annotated.json'),JSON.stringify(records))
+console.log(records.length,new Set(records.map(r=>r.file)).size,records.filter(r=>r.file.endsWith('BomManager.vue')).length)

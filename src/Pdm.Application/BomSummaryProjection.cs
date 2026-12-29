@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using Upton.Pdm.Domain;
 
@@ -15,34 +14,49 @@ public static class BomSummaryProjection
 {
     private static string Normalize(string? value) => value?.Trim().ToUpperInvariant() ?? string.Empty;
 
-    private static string AttributeKey(BomItem item) => item.SourceDocumentId.HasValue ? JsonSerializer.Serialize(new {
+    private static object AttributeKey(BomItem item) => new {
         Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null, Heat = Normalize(item.HeatTreatment),
         item.SourceDocumentId, Configuration = Normalize(item.SourceConfiguration), item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval,
         Name = Normalize(item.Name), Model = Normalize(item.Specification), Brand = Normalize(item.Brand), Material = Normalize(item.Material),
         Unit = Normalize(item.Unit), Surface = Normalize(item.SurfaceTreatment), Weight = Normalize(item.Weight), Remark = Normalize(item.Remark), Revision = Normalize(item.Revision)
-    }) : string.Empty;
+    };
 
     public static IReadOnlyList<BomItem> Group(IReadOnlyList<BomItem> items, bool includeFingerprint = true)
     {
-        var codesByAttributes = items.Where(item => !string.IsNullOrWhiteSpace(item.DrawingNumber) && item.SourceDocumentId.HasValue)
-            .GroupBy(AttributeKey).Where(group => group.Select(item => Normalize(item.DrawingNumber)).Distinct().Count() == 1)
-            .ToDictionary(group => group.Key, group => Normalize(group.First().DrawingNumber));
-        string Code(BomItem item) => !string.IsNullOrWhiteSpace(item.DrawingNumber) ? Normalize(item.DrawingNumber)
-            : codesByAttributes.GetValueOrDefault(AttributeKey(item), string.Empty);
-        return items
-        .GroupBy(item => JsonSerializer.Serialize(new {
-            item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval, item.EngineeringKitReferenceId, item.RelationMainBomItemId,
-            Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null,
-            ConfiguredMain = item.RelationAllocations.Count > 0 && !item.EngineeringKitReferenceId.HasValue ? item.Id : (Guid?)null,
-            DeletedSource = item.IsManuallyExcluded && item.SourceDocumentId.HasValue,
-            Code = Code(item), Unit = Normalize(item.Unit), Revision = Normalize(item.Revision),
-            Publication = Normalize(item.DisplayRevision ?? "未发布"),
-            item.IsPublishedInBom,
-            item.BomPublishedVersion,
-            Identity = string.IsNullOrWhiteSpace(Code(item))
-                ? item.SourceDocumentId.HasValue ? AttributeKey(item) : item.Id.ToString()
-                : string.Empty
-        }))
+        // Only unnumbered source rows can inherit a unique code. Conflicting codes stay ambiguous.
+        var codesByAttributes = new Dictionary<object, string>();
+        if (items.Any(item => item.SourceDocumentId.HasValue && string.IsNullOrWhiteSpace(item.DrawingNumber)))
+        {
+            foreach (var item in items)
+            {
+                if (!item.SourceDocumentId.HasValue || string.IsNullOrWhiteSpace(item.DrawingNumber)) continue;
+                var key = AttributeKey(item);
+                var code = Normalize(item.DrawingNumber);
+                if (!codesByAttributes.TryAdd(key, code) && codesByAttributes[key] != code)
+                    codesByAttributes[key] = string.Empty;
+            }
+        }
+
+        return items.GroupBy(item =>
+        {
+            var code = Normalize(item.DrawingNumber);
+            object? identity = null;
+            if (code.Length == 0)
+            {
+                identity = item.SourceDocumentId.HasValue ? AttributeKey(item) : item.Id;
+                if (item.SourceDocumentId.HasValue) code = codesByAttributes.GetValueOrDefault(identity, string.Empty);
+            }
+            return new {
+                item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval, item.EngineeringKitReferenceId, item.RelationMainBomItemId,
+                Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null,
+                ConfiguredMain = item.RelationAllocations.Count > 0 && !item.EngineeringKitReferenceId.HasValue ? item.Id : (Guid?)null,
+                DeletedSource = item.IsManuallyExcluded && item.SourceDocumentId.HasValue,
+                Code = code, Unit = Normalize(item.Unit), Revision = Normalize(item.Revision),
+                Publication = Normalize(item.DisplayRevision ?? "未发布"),
+                item.IsPublishedInBom, item.BomPublishedVersion,
+                Identity = code.Length == 0 ? identity : null
+            };
+        })
         .Select((group, index) => {
             var members = group.OrderBy(item => string.IsNullOrWhiteSpace(item.DrawingNumber)).ThenBy(item => item.Sequence).ThenBy(item => item.Id).ToArray();
             var summary = members[0] with {
@@ -50,7 +64,7 @@ public static class BomSummaryProjection
                 IsComplete = members.All(item => item.IsComplete),
                 InventoryReplacementMaterialCode = members.Any(BomInventoryReplacement.IsActive) ? members[0].DrawingNumber : null,
                 SummaryItemIds = members.Select(item => item.Id).ToArray(),
-                ReleaseReviewTokens = members.SelectMany(item => item.ReleaseReviewTokens ?? new Dictionary<Guid, string>()).ToDictionary(pair => pair.Key, pair => pair.Value),
+                ReleaseReviewTokens = members.SelectMany(item => item.ReleaseReviewTokens ?? Enumerable.Empty<KeyValuePair<Guid, string>>()).ToDictionary(pair => pair.Key, pair => pair.Value),
                 ReleaseConfirmation = members.All(item => item.ReleaseConfirmation is not null) ? members[0].ReleaseConfirmation : null,
                 SummaryFingerprint = includeFingerprint ? Fingerprint(members) : null
             };
@@ -97,12 +111,12 @@ public static class BomSummaryProjection
     }
 
     public static string Fingerprint(IEnumerable<BomItem> items) => Convert.ToHexString(SHA256.HashData(
-        Encoding.UTF8.GetBytes(JsonSerializer.Serialize(items.OrderBy(item => item.Id).Select(item => new {
+        JsonSerializer.SerializeToUtf8Bytes(items.OrderBy(item => item.Id).Select(item => new {
             Values = Input(item), item.Kind, item.PropertyWritebackStatus, item.ReconciliationStatus,
             item.ReconciliationNote, item.ReconciliationUpdatedBy, item.ReconciliationUpdatedAt,
             item.DeletedAt, item.DeletedBy, item.DeleteReason, item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
             item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded
-        })))));
+        }))));
 
     public static IReadOnlyList<BomItemInput> Expand(IReadOnlyList<BomItem> existing,
         IReadOnlyList<BomSummaryEdit> edits, IReadOnlyList<BomItemInput> additions, IReadOnlyList<Guid>? order = null,

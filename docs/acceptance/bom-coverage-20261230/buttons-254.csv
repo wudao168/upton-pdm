@@ -1,0 +1,256 @@
+﻿原编号,文件,起始模板行,原标签表达式,事件,标签或说明,结论,测试场景,核对内容,最终行
+4,components/AiAssistant.vue,98,查看使用说明,click draft = '如何在系统中查看项目BOM及发布状态？',查看使用说明,finalA 点击通过,助手模板和物料查询模式,点击监听及专项断言，见对应测试,98
+5,components/AiAssistant.vue,98,查找物料,click enableBusiness(); draft = '帮我查找名称包含传感器的物料。',查找物料,finalA 点击通过,助手模板和物料查询模式,点击监听及专项断言，见对应测试,98
+6,components/AlignedDetailTable.vue,57,`复制${fields.get(index)!.key === 'code' ? '料号' : '型号'} ${row[fields.get(index)!.key]}`,"click copyText(String(row[fields.get(index)!.key]), fields.get(index)!.key === 'code' ? '料号' : '型号')",复制料号 B-1,finalA 点击通过,明细复制,点击监听及专项断言，见对应测试,57
+18,components/ApprovalConditionEditor.vue,33,删除条件,click remove(index),删除条件,finalA 点击通过,添加删除审批条件和接收人,点击监听及专项断言，见对应测试,33
+19,components/ApprovalConditionEditor.vue,35,添加条件,click add,添加条件,finalA 点击通过,添加删除审批条件和接收人,点击监听及专项断言，见对应测试,35
+37,components/ApprovalCopyRecipientsEditor.vue,27,`删除抄送对象${index+1}`,"click emit('update:modelValue',modelValue.filter((_,i)=>i!==index))",删除抄送对象1,finalA 点击通过,添加删除审批条件和接收人,点击监听及专项断言，见对应测试,27
+38,components/ApprovalCopyRecipientsEditor.vue,30,添加抄送对象,"click emit('update:modelValue',[...modelValue,{source:'User',target:''}])",添加抄送对象,finalA 点击通过,添加删除审批条件和接收人,点击监听及专项断言，见对应测试,30
+41,components/ApprovalFlowInsertion.vue,13,审核节点,click insert('Approval'),审核节点,finalA 点击通过,新增节点类型,点击监听及专项断言，见对应测试,13
+42,components/ApprovalFlowInsertion.vue,14,条件分支,click insert('Condition'),条件分支,finalA 点击通过,新增节点类型,点击监听及专项断言，见对应测试,14
+45,components/ApprovalFlowSequence.vue,25,抄送 ·  {{step(node)?.copyOnApproval?.message}},"click emit('select','copy:'+node.stage)",抄送 · 复核提醒,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,25
+46,components/ApprovalFlowSequence.vue,28,◇  {{node.name}},"dragstart drag($event,node) / click emit('select',node.id)",◇ 条件分支,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,28
+47,components/ApprovalFlowSequence.vue,29,添加条件分支,"click emit('addBranch',node)",添加条件分支,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,29
+48,components/ApprovalFlowSequence.vue,32,提高分支优先级,"click emit('shiftBranch',node,branchIndex,-1)",提高分支优先级,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,32
+49,components/ApprovalFlowSequence.vue,32,降低分支优先级,"click emit('shiftBranch',node,branchIndex,1)",降低分支优先级,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,32
+50,components/ApprovalFlowSequence.vue,34,'编辑分支：'+branch.name,"click emit('select',branch.id)",编辑分支：条件1,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,34
+56,components/ApprovalWorkflowSettings.vue,417,完成时抄送,click selectedNodes[flow.code]='notification',完成时抄送,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,417
+60,components/ApprovalWorkflowSettings.vue,436,至少保留一个条件分支和其他情况；可在条件节点设置中删除整个分支节点,"click removeBranch(flow,selectedBranch(flow)!)",至少保留一个条件分支和其他情况；可在条件节点设置中删除整个分支节点,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,436
+62,components/ApprovalWorkflowSettings.vue,441,上移条件节点,"click shiftNode(flow,selectedNode(flow),-1)",上移条件节点,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,441
+63,components/ApprovalWorkflowSettings.vue,441,下移条件节点,"click shiftNode(flow,selectedNode(flow),1)",下移条件节点,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,441
+64,components/ApprovalWorkflowSettings.vue,441,删除条件及其中节点,"click removeNode(flow,selectedNode(flow))",删除条件及其中节点,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,441
+69,components/ApprovalWorkflowSettings.vue,450,移除抄送,click step.copyOnApproval = null; selectedNodes[flow.code] = step.stage,移除抄送,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,450
+89,components/ApprovalWorkflowSettings.vue,484,移除部门,"click step.parallelDepartments!.splice(b, 1)",移除部门,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,484
+90,components/ApprovalWorkflowSettings.vue,486,添加并行部门,"click (step.parallelDepartments ??= []).push({ unitId: '', requireAll: false })",添加并行部门,finalA 点击通过,审批分支优先级、抄送、删除及并行部门,点击监听及专项断言，见对应测试,486
+133,components/AssignedBomRelease.vue,73,返回待办,click $emit('back'),返回待办,finalA 点击通过,指派审批无法读取后重试和返回,点击监听及专项断言，见对应测试,73
+134,components/AssignedBomRelease.vue,77,重试,click load,重试,finalA 点击通过,指派审批无法读取后重试和返回,点击监听及专项断言，见对应测试,77
+138,components/BomClassificationCheck.vue,92,刷新,click load,刷新,finalA 点击通过,分类刷新,点击监听及专项断言，见对应测试,92
+145,components/BomEntryOptionsEditor.vue,78,新增材质,click addRow,新增材质,finalA 点击通过,材质行和结构开关,点击监听及专项断言，见对应测试,78
+149,components/BomEntryOptionsEditor.vue,106,删除材质,click removeRow(row.id),删除材质,finalA 点击通过,材质行和结构开关,点击监听及专项断言，见对应测试,106
+151,components/BomFilesDialog.vue,79,采用当前启用版本及资料,click adopt,采用当前启用版本及资料,finalA 点击通过,工作行附件下载采用和移除,点击监听及专项断言，见对应测试,124
+156,components/BomFilesDialog.vue,80,下载,"click open(file,false)",下载,finalA 点击通过,工作行附件下载采用和移除,点击监听及专项断言，见对应测试,125
+157,components/BomFilesDialog.vue,80,移除,click remove(file),移除,finalA 点击通过,工作行附件下载采用和移除,点击监听及专项断言，见对应测试,125
+176,components/BomHierarchyOverview.vue,839,{{ u9BomStateText(row) }},click ElMessage.error(u9Reasons[row.key]),检查失败请重试,finalA 点击通过,多级同步失败提示与历史刷新,点击监听及专项断言，见对应测试,839
+180,components/BomHierarchyOverview.vue,858,刷新,click loadHistory(historyProjectId),刷新,finalA 点击通过,多级同步失败提示与历史刷新,点击监听及专项断言，见对应测试,858
+183,components/BomImportPreview.vue,38,{{ label || '全部' }}   {{ label ? counts[label] : review.rows.length }},click filter=label,新增 1,finalA 点击通过,导入冲突过滤,点击监听及专项断言，见对应测试,38
+192,components/BomInventoryRecommendations.vue,286,恢复默认,click draftWarehouses = warehouseNames.filter(isDefaultInventoryWarehouse),恢复默认,finalA 点击通过,库存仓库设置恢复、取消和关闭,点击监听及专项断言，见对应测试,286
+193,components/BomInventoryRecommendations.vue,286,取消,click settingsOpen = false,取消,finalA 点击通过,库存仓库设置恢复、取消和关闭,点击监听及专项断言，见对应测试,286
+201,components/BomInventoryRecommendations.vue,337,关闭,click panelVisible = false,关闭,finalA 点击通过,库存仓库设置恢复、取消和关闭,点击监听及专项断言，见对应测试,337
+202,components/BomManager.vue,6883,"{{ [componentBomLabels[match.kind], '第 ' + match.item.sequence + ' 行', match.item.drawingNumber, match.item.name,
+            match.item.sourceConfiguration, match.item.parentDrawingNumber && '上级 ' + match.item.parentDrawingNumber].filter(Boolean).join(' · ') }}",click locateComponentBomRow(match),标准件 · 第 1 行 · B-1 · 传感器,finalA 点击通过,多图档定位切换物料,点击监听及专项断言，见对应测试,6805
+212,components/BomManager.vue,6921,{{ pendingFilter ? '显示全部' : '只看待发布' }},click togglePending,只看待发布,finalA 点击通过,待发布筛选及数量读取失败重试,点击监听及专项断言，见对应测试,6843
+214,components/BomManager.vue,6935,重新读取,"click emit('kindChange', 'Source')",重新读取,finalA 点击通过,图档源只读且不能从来源加备件，允许重新读取,点击监听及专项断言，见对应测试,6857
+216,components/BomManager.vue,6955,重试,click refreshQuantities,重试,finalA 点击通过,待发布筛选及数量读取失败重试,点击监听及专项断言，见对应测试,6877
+236,components/BomManager.vue,7034,selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）',click withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])),selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）',不可达，已移除,来源视图只读，工作版对应原编号 247,模板分支复核及来源、工作版切换回归,已移除
+237,components/BomManager.vue,7035,!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : '',click withUnlockedSelection(retainSelected),!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : '',不可达，已移除,来源视图只读，工作版对应原编号 248,模板分支复核及来源、工作版切换回归,已移除
+238,components/BomManager.vue,7036,mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示',click withUnlockedSelection(() => setSelectedReleaseExclusion(!selectedPublishConfirmed)),mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示',不可达，已移除,来源视图只读，工作版对应原编号 249,模板分支复核及来源、工作版切换回归,已移除
+239,components/BomManager.vue,7037,恢复旧的不发布设置,click withUnlockedSelection(restoreLegacyExclusion),恢复旧的不发布设置,不可达，已移除,来源视图只读，工作版对应原编号 250,模板分支复核及来源、工作版切换回归,已移除
+240,components/BomManager.vue,7038,移除套件,click removeSelectedKitReferences,移除套件,不可达，已移除,来源视图只读，工作版对应原编号 251,模板分支复核及来源、工作版切换回归,已移除
+241,components/BomManager.vue,7039,{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }},click withUnlockedSelection(() => deleteItems(selectedPersistedIds)),{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }},不可达，已移除,来源视图只读，工作版对应原编号 245,模板分支复核及来源、工作版切换回归,已移除
+242,components/BomManager.vue,7040,恢复至源,click withUnlockedSelection(restoreSelectedFromSource),恢复至源,不可达，已移除,来源视图只读，工作版对应原编号 252,模板分支复核及来源、工作版切换回归,已移除
+244,components/BomManager.vue,7042,已保存的零件无需发布即可加入备件,click addSelectedSpareParts,已保存的零件无需发布即可加入备件,不可达，已移除,来源视图只读，工作版对应原编号 254,模板分支复核及来源、工作版切换回归,已移除
+254,components/BomManager.vue,7049,已保存的零件无需发布即可加入备件,click addSelectedSpareParts,已保存的零件无需发布即可加入备件,finalA 点击通过,工作BOM选择已保存物料加入备件,点击监听及专项断言，见对应测试,6969
+259,components/BomManager.vue,7052,属性候选项,click openEntryOptions,属性候选项,finalA 点击通过,非标属性候选项打开取消及保存,点击监听及专项断言，见对应测试,6972
+293,components/BomManager.vue,7099,本页资料缺项,click inspectPageIssue,本页资料缺项,finalA 点击通过，后续并行版已移除,本页资料缺项定位,点击监听及专项断言，见对应测试,已移除
+342,components/BomManager.vue,7279,`查看${row.drawingNumber || row.name}的库存候选`,click openInventoryRecommendations(row),查看B-1的库存候选,finalA 点击通过,有库存候选时定位行内推荐,点击监听及专项断言，见对应测试,7195
+387,components/BomManager.vue,7455,只填空白,click fillIssueMasterInformation(true),只填空白,t2 点击通过,"专项387 fills brand and uses master name ""接头"" when available",控件移除,7371
+390,components/BomManager.vue,7470,取消,click entryOptionsOpen = false,取消,finalA 点击通过,非标属性候选项打开取消及保存,点击监听及专项断言，见对应测试,7386
+391,components/BomManager.vue,7471,{{ entryOptionsSaving ? '保存中…' : '保存' }},,保存,finalA 点击通过,非标属性候选项打开取消及保存,点击监听及专项断言，见对应测试,7387
+393,components/BomManager.vue,7479,取消,click bomColumnSettingsOpen = false,取消,t2 点击通过,专项393 Standard 保留列顺序，旧版不再自动添加数量明细，个人选择可保存和恢复默认,控件移除,7395
+399,components/BomManager.vue,7506,统一选配,click unifyRelationAllocations,统一选配,finalA 点击通过,主料删除组合及统一选配数量守恒,点击监听及专项断言，见对应测试,7422
+402,components/BomManager.vue,7509,删除组合,click removeRelationAllocation,删除组合,finalA 点击通过,主料删除组合及统一选配数量守恒,点击监听及专项断言，见对应测试,7425
+428,components/BomManager.vue,7586,料品引用上一页,click loadMaterialReferencePage(materialReferencePage - 1),料品引用上一页,finalA 点击通过,料品引用上一页,点击监听及专项断言，见对应测试,7502
+443,components/BomManager.vue,7620,关闭导出易损件BOM,click exportDialogOpen = false,关闭导出易损件BOM,finalA 点击通过,易损件导出双出口与U9校正取消,点击监听及专项断言，见对应测试,7536
+445,components/BomManager.vue,7625,取消,click exportDialogOpen = false,取消,finalA 点击通过,易损件导出双出口与U9校正取消,点击监听及专项断言，见对应测试,7541
+448,components/BomManager.vue,7634,关闭重新归类预览,click reclassifyPreviewOpen = false,关闭重新归类预览,finalT 点击通过,专项448 previews and confirms source-backed reclassification before writing,控件移除,7550
+449,components/BomManager.vue,7641,取消,click reclassifyPreviewOpen = false,取消,finalT 点击通过,专项449 previews and confirms source-backed reclassification before writing,控件移除,7557
+458,components/BomManager.vue,7697,取消,click u9BomPreviewOpen = false,取消,finalA 点击通过,易损件导出双出口与U9校正取消,点击监听及专项断言，见对应测试,7568
+461,components/BomManager.vue,7705,关闭批量编辑,click batchOpen = false,关闭批量编辑,finalT 点击通过,专项461 混选需确认未锁定数量，取消不改变勾选，无明细权限仅提示原因,控件移除,7576
+527,components/BomMaterialCopyDialog.vue,96,取消,click emit('close'),取消,finalA 点击通过,复制退出,点击监听及专项断言，见对应测试,96
+532,components/BomReleaseComparison.vue,98,`查看基准物料详情 ${row.material.drawingNumber}`,"click openDetail(row, baselineIndex)",查看基准物料详情 B-0,finalA 点击通过,发布对比双向翻页及基准、当前明细,点击监听及专项断言，见对应测试,98
+534,components/BomReleaseComparison.vue,115,`查看物料详情 ${row.material.drawingNumber}`,"click openDetail(row, index)",查看物料详情 B-1,finalA 点击通过,发布对比双向翻页及基准、当前明细,点击监听及专项断言，见对应测试,115
+535,components/BomReleaseComparison.vue,128,对比上一页,click page--,对比上一页,finalA 点击通过,发布对比双向翻页及基准、当前明细,点击监听及专项断言，见对应测试,128
+536,components/BomReleaseComparison.vue,130,对比下一页,click page++,对比下一页,finalA 点击通过,发布对比双向翻页及基准、当前明细,点击监听及专项断言，见对应测试,130
+538,components/BomSetConfigurations.vue,224,新增配置,click addConfiguration(false),新增配置,finalA 点击通过,新增未发布配置、移除和取消更新,点击监听及专项断言，见对应测试,224
+540,components/BomSetConfigurations.vue,226,active.publishedSets ? '已按套发布的配置须保留' : '',click removeConfiguration,移除配置,finalA 点击通过,新增未发布配置、移除和取消更新,点击监听及专项断言，见对应测试,226
+551,components/BomSetConfigurations.vue,332,取消更新,click updating = false,取消更新,finalA 点击通过,新增未发布配置、移除和取消更新,点击监听及专项断言，见对应测试,332
+557,components/BomStructureToggle.vue,6,,,,finalA 点击通过,材质行和结构开关,点击监听及专项断言，见对应测试,6
+558,components/ElectricalApprovalTask.vue,148,返回待办,click opinion = ''; emit('back'),返回待办,finalA 点击通过,电气审阅图纸、刷新和翻页,点击监听及专项断言，见对应测试,148
+559,components/ElectricalApprovalTask.vue,149,{{ ready ? '刷新' : '重新加载' }},click load,刷新,finalA 点击通过,电气审阅图纸、刷新和翻页,点击监听及专项断言，见对应测试,149
+563,components/ElectricalApprovalTask.vue,175,{{ progress?.diagrams.some(d => d.versionId === file.versionId && d.complete) ? '已查看' : '审阅图纸' }},click progress?.openPdf(file.versionId),审阅图纸,finalA 点击通过,电气审阅图纸、刷新和翻页,点击监听及专项断言，见对应测试,175
+565,components/ElectricalApprovalTask.vue,183,返回待办,click opinion = ''; emit('back'),返回待办,finalA 点击通过,电气BOM翻页和返回,点击监听及专项断言，见对应测试,183
+567,components/ElectricalApprovalTask.vue,235,上一页,click page--,上一页,finalA 点击通过,电气BOM翻页和返回,点击监听及专项断言，见对应测试,235
+568,components/ElectricalApprovalTask.vue,237,下一页,click page++,下一页,finalA 点击通过,电气BOM翻页和返回,点击监听及专项断言，见对应测试,237
+577,components/ElectricalDrawingReleaseLayout.vue,87,上一页,click currentPage--,上一页,finalA 点击通过,电气审阅图纸、刷新和翻页,点击监听及专项断言，见对应测试,87
+578,components/ElectricalDrawingReleaseLayout.vue,89,下一页,click currentPage++,下一页,finalA 点击通过,电气审阅图纸、刷新和翻页,点击监听及专项断言，见对应测试,89
+583,components/ElectricalDrawingReleasePanel.vue,308,刷新,click load,刷新,finalA 点击通过,电气草稿确认、重试发布及下载,点击监听及专项断言，见对应测试,308
+587,components/ElectricalDrawingReleasePanel.vue,318,删除草稿,click confirmAction = 'delete',删除草稿,finalA 点击通过,电气草稿确认、重试发布及下载,点击监听及专项断言，见对应测试,318
+590,components/ElectricalDrawingReleasePanel.vue,324,重试发布,"click act(currentRelease, 'retry')",重试发布,finalA 点击通过,电气草稿确认、重试发布及下载,点击监听及专项断言，见对应测试,324
+592,components/ElectricalDrawingReleasePanel.vue,331,{{ downloadingDrawingsId ? '正在下载…' : '下载图纸' }},click downloadDrawings(currentRelease),下载图纸,finalA 点击通过,电气草稿确认、重试发布及下载,点击监听及专项断言，见对应测试,331
+595,components/EngineeringKitAssets.vue,88,组成明细,click emit('details'),组成明细,finalA 点击通过,套件明细分类和关闭,点击监听及专项断言，见对应测试,88
+596,components/EngineeringKitAssets.vue,89,调整分类,click emit('category'),调整分类,finalA 点击通过,套件明细分类和关闭,点击监听及专项断言，见对应测试,89
+599,components/EngineeringKitDetails.vue,33,关闭,click emit('close'),关闭,finalA 点击通过,套件明细分类和关闭,点击监听及专项断言，见对应测试,33
+609,components/EngineeringKitLibrary.vue,321,删除,click deleteDraft(row),删除,finalA 点击通过,未发布未引用套件删除,点击监听及专项断言，见对应测试,321
+631,components/ExpenseRequests.vue,195,{{ view.canApprove ? '查看并审批' : '查看' }},click select(view),查看,finalA 点击通过,费用审批详情选择,点击监听及专项断言，见对应测试,195
+637,components/HistoricalBomReview.vue,141,关闭,click open = false,关闭,finalA 点击通过,历史保护读取失败再核对,点击监听及专项断言，见对应测试,141
+639,components/HistoricalBomReview.vue,143,重新核对,click inspect(),重新核对,finalA 点击通过,历史保护读取失败再核对,点击监听及专项断言，见对应测试,143
+641,components/HistoricalBomSync.vue,211,,click chooseCard(card.state),历史项目总数2,finalA 点击通过,历史同步筛选及两类导出,点击监听及专项断言，见对应测试,211
+655,components/HistoricalBomSync.vue,236,清空筛选,click clearFilters,清空筛选,finalA 点击通过,历史同步筛选及两类导出,点击监听及专项断言，见对应测试,236
+662,components/HistoricalBomSync.vue,251,导出 Excel,click exportResults(false),导出 Excel,finalA 点击通过,历史同步筛选及两类导出,点击监听及专项断言，见对应测试,251
+663,components/HistoricalBomSync.vue,252,导出异常（ {{ exceptions.length }} ）,click exportResults(true),导出异常（1）,finalA 点击通过,历史同步筛选及两类导出,点击监听及专项断言，见对应测试,252
+672,components/MaterialAttachmentPreview.vue,90,下载原件,click emit('download'),下载原件,finalA 点击通过,三维附件视角和下载,点击监听及专项断言，见对应测试,90
+674,components/MaterialAttachmentPreview.vue,94,{{ view.label }},click stepViewer?.setView(view.value),适应窗口,finalA 点击通过,三维附件视角和下载,点击监听及专项断言，见对应测试,94
+679,components/MaterialBrandLibrary.vue,33,取消编辑,click edit(),取消编辑,finalA 点击通过,品牌编辑取消及停用,点击监听及专项断言，见对应测试,33
+681,components/MaterialBrandLibrary.vue,34,{{ row.isActive ? '停用' : '启用' }},"click save(row, !row.isActive)",停用,finalA 点击通过,品牌编辑取消及停用,点击监听及专项断言，见对应测试,34
+691,components/MaterialEditorDialog.vue,191,`预览 ${image.originalFileName}`,click previewImage(image.id),预览 1.png,finalA 点击通过,料品封面预览和附件删除,点击监听及专项断言，见对应测试,191
+721,components/MaterialEditorDialog.vue,234,`删除 ${attachment.originalFileName}`,click removeAttachment(attachment),删除 A.pdf,finalA 点击通过,料品封面预览和附件删除,点击监听及专项断言，见对应测试,234
+724,components/MaterialImageAdd.vue,7,{{ label }},click $emit('click'),＋添加,finalA 点击通过,图片载入失败重试后向前翻页,点击监听及专项断言，见对应测试,7
+730,components/MaterialImagePreview.vue,128,重新加载,click images.length ? loadImage() : openImages(),重新加载,finalA 点击通过,图片载入失败重试后向前翻页,点击监听及专项断言，见对应测试,128
+731,components/MaterialImagePreview.vue,132,上一张,click move(-1),上一张,finalA 点击通过,图片载入失败重试后向前翻页,点击监听及专项断言，见对应测试,132
+747,components/MaterialManagement.vue,1862,保存,,保存,finalA 点击通过,主档附件下载、归类与保存,点击监听及专项断言，见对应测试,1862
+768,components/MaterialManagement.vue,1892,`归类料品 ${row.materialCode}`,click openClassification(row),归类料品 B-1,finalA 点击通过,主档附件下载、归类与保存,点击监听及专项断言，见对应测试,1892
+772,components/MaterialManagement.vue,1913,"{{ attachmentCount(row, 'Model3D') || '—' }}","click openAttachmentViewer(row, 'Model3D')",1,finalA 点击通过,主档附件下载、归类与保存,点击监听及专项断言，见对应测试,1913
+773,components/MaterialManagement.vue,1914,"{{ attachmentCount(row, 'Document') || '—' }}","click openAttachmentViewer(row, 'Document')",1,finalA 点击通过,主档附件下载、归类与保存,点击监听及专项断言，见对应测试,1914
+790,components/MaterialManagement.vue,1988,紧急代批,"click emergencyCodeApplication(row.approval, true)",紧急代批,finalA 点击通过,料号申请两种紧急决定和历史刷新,点击监听及专项断言，见对应测试,1988
+791,components/MaterialManagement.vue,1988,紧急代退回,"click emergencyCodeApplication(row.approval, false)",紧急代退回,finalA 点击通过,料号申请两种紧急决定和历史刷新,点击监听及专项断言，见对应测试,1988
+795,components/MaterialManagement.vue,1997,刷新审批同步历史,click loadCodeApplications,刷新审批同步历史,finalA 点击通过,料号申请两种紧急决定和历史刷新,点击监听及专项断言，见对应测试,1997
+803,components/MaterialManagement.vue,2051,新增根分类,click startCategory(null),新增根分类,finalA 点击通过,根分类新建、保存和下级父键,点击监听及专项断言，见对应测试,2051
+804,components/MaterialManagement.vue,2051,新增下级,click startCategory(selectedCategoryCode),新增下级,finalA 点击通过,根分类新建、保存和下级父键,点击监听及专项断言，见对应测试,2051
+827,components/MaterialManagement.vue,2074,保存分类,click saveCategory,保存分类,finalA 点击通过,根分类新建、保存和下级父键,点击监听及专项断言，见对应测试,2074
+828,components/MaterialManagement.vue,2124,下载,click downloadAttachment(row),下载,finalA 点击通过,主档附件下载、归类与保存,点击监听及专项断言，见对应测试,2124
+846,components/MaterialManagement.vue,2143,取消,click batchEditorOpen = false,取消,finalA 点击通过,批量资料取消及导入模板、选取和退出,点击监听及专项断言，见对应测试,2143
+849,components/MaterialManagement.vue,2150,下载Excel模板,click downloadImportTemplate,下载Excel模板,finalA 点击通过,批量资料取消及导入模板、选取和退出,点击监听及专项断言，见对应测试,2150
+850,components/MaterialManagement.vue,2151,{{ importFile ? '重新选择Excel' : '上传Excel' }},click importFileInput?.click(),上传Excel,finalA 点击通过,批量资料取消及导入模板、选取和退出,点击监听及专项断言，见对应测试,2151
+851,components/MaterialManagement.vue,2166,取消,click importDialogOpen=false,取消,finalA 点击通过,批量资料取消及导入模板、选取和退出,点击监听及专项断言，见对应测试,2166
+854,components/MaterialRelationDirectory.vue,164,刷新,click refresh,刷新,finalA 点击通过,关联目录刷新、新增、查看、删除草稿、恢复启用,点击监听及专项断言，见对应测试,164
+858,components/MaterialRelationDirectory.vue,169,新增配置,click openCreate,新增配置,finalA 点击通过,关联目录刷新、新增、查看、删除草稿、恢复启用,点击监听及专项断言，见对应测试,169
+861,components/MaterialRelationDirectory.vue,190,查看,click toggleExpansion(row),查看,finalA 点击通过,关联目录刷新、新增、查看、删除草稿、恢复启用,点击监听及专项断言，见对应测试,190
+863,components/MaterialRelationDirectory.vue,192,删除,"click changeRelation(row, 'delete')",删除,finalA 点击通过,关联目录刷新、新增、查看、删除草稿、恢复启用,点击监听及专项断言，见对应测试,192
+864,components/MaterialRelationDirectory.vue,193,{{ row.isArchived ? '恢复启用' : '停用' }},"click changeRelation(row, 'activity')",恢复启用,finalA 点击通过,关联目录刷新、新增、查看、删除草稿、恢复启用,点击监听及专项断言，见对应测试,193
+869,components/MaterialRelationEditor.vue,286,开始配置关联物料,click startConfiguration,开始配置关联物料,finalA 点击通过,关联物料开始、移除配件和发布,点击监听及专项断言，见对应测试,286
+886,components/MaterialRelationEditor.vue,319,移除,"click group.options.splice(optionIndex, 1)",移除,finalA 点击通过,关联物料开始、移除配件和发布,点击监听及专项断言，见对应测试,319
+889,components/MaterialRelationEditor.vue,328,hasCategory ? '' : '请先由标准化人员补选主料的标准物料分类',click publish,发布生效,finalA 点击通过,关联物料开始、移除配件和发布,点击监听及专项断言，见对应测试,328
+894,components/MaterialReminderSettings.vue,45,保存时间,,保存时间,finalA 点击通过,提醒策略保存和重读,点击监听及专项断言，见对应测试,45
+895,components/MaterialReminderSettings.vue,47,重新读取,click refresh(),重新读取,finalA 点击通过,提醒策略保存和重读,点击监听及专项断言，见对应测试,47
+898,components/MaterialValidationLinks.vue,47,重新载入,click load,重新载入,finalA 点击通过,验证链接重试与取消,点击监听及专项断言，见对应测试,47
+904,components/MaterialValidationLinks.vue,58,取消,click picking = false,取消,finalA 点击通过,验证链接重试与取消,点击监听及专项断言，见对应测试,58
+906,components/MobileApproval.vue,91,返回待办,click emit('back'),返回待办,finalA 点击通过,移动端验证计划附件、批准和退出,点击监听及专项断言，见对应测试,91
+907,components/MobileApproval.vue,95,刷新,click load,刷新,finalT 点击通过,专项907 移动审批无完整清单时隐藏操作，正常清单退回要求意见，失败重试保留意见,控件移除,95
+909,components/MobileApproval.vue,112,{{ file.originalFileName }}  · 第 {{ file.fileVersion }} 版,"click attachment(file.id, file.originalFileName)",A.pdf · 第版,finalA 点击通过,移动端验证计划附件、批准和退出,点击监听及专项断言，见对应测试,112
+912,components/MobileApproval.vue,119,{{ pending ? '正在处理…' : '通过审批' }},,通过审批,finalA 点击通过,移动端验证计划附件、批准和退出,点击监听及专项断言，见对应测试,119
+914,components/MobileApproval.vue,121,清空意见,click comment = '',清空意见,finalA 点击通过,移动端验证计划附件、批准和退出,点击监听及专项断言，见对应测试,121
+915,components/MyTasks.vue,593,{{ notificationActionLabel(n) }},click openWork(n),查看项目,finalA 点击通过,展开待办明细,点击监听及专项断言，见对应测试,593
+925,components/MyTasks.vue,623,返回看板,click closeDetail,返回看板,finalA 点击通过,待办分组明细及打开首项,点击监听及专项断言，见对应测试,623
+928,components/MyTasks.vue,653,完成,click complete(row.notification),完成,finalA 点击通过,手工待办看板、列表、完成及搜索,点击监听及专项断言，见对应测试,653
+929,components/MyTasks.vue,654,查看首项,click openRow(row.bundle[0]),查看首项,finalA 点击通过,待办分组明细及打开首项,点击监听及专项断言，见对应测试,654
+932,components/MyTasks.vue,669,重置密码,click resetPassword(row.password),重置密码,finalA 点击通过,重置申请及紧急接管对话,点击监听及专项断言，见对应测试,669
+935,components/MyTasks.vue,675,完成,click complete(row.notification),完成,finalA 点击通过,手工待办看板、列表、完成及搜索,点击监听及专项断言，见对应测试,675
+936,components/MyTasks.vue,676,紧急接管,"click openForceRelease(row.locks!, true)",紧急接管,finalA 点击通过,重置申请及紧急接管对话,点击监听及专项断言，见对应测试,676
+937,components/MyTasks.vue,686,清空搜索,click keyword = '',清空搜索,finalA 点击通过,手工待办看板、列表、完成及搜索,点击监听及专项断言，见对应测试,686
+940,components/MyTasks.vue,708,取消,click forceReleaseDialogOpen = false,取消,finalA 点击通过,重置申请及紧急接管对话,点击监听及专项断言，见对应测试,708
+958,components/OutsidePurchaseEditor.vue,192,搜索,click find,搜索,finalA 点击通过,外购来源检索翻页,点击监听及专项断言，见对应测试,192
+959,components/OutsidePurchaseEditor.vue,196,上一页,click lookup(page - 1),上一页,finalA 点击通过,外购来源检索翻页,点击监听及专项断言，见对应测试,196
+982,components/ProductionWorkbench.vue,1068,`打开发布包 ${source.packageNumber} 的物料 ${line.drawingNumber}`,"click openOverviewLine(source, line)",打开发布包 RP-001 的物料 D-001,finalA 点击通过,生产按物料及生产批次定位发布包,点击监听及专项断言，见对应测试,1068
+984,components/ProductionWorkbench.vue,1158,`打开发布包 ${lot.source.packageNumber} 的自制批次 ${lot.line?.drawingNumber} ${lot.id}`,"click openOverviewLot(lot.source, lot)",打开发布包 RP-001 的自制批次 D-001 lot-line-one,finalA 点击通过,生产按物料及生产批次定位发布包,点击监听及专项断言，见对应测试,1158
+999,components/ProjectBonusManager.vue,121,确认分配并提交审批,click act('submit'),确认分配并提交审批,finalA 点击通过,奖金分配送审,点击监听及专项断言，见对应测试,121
+1005,components/ProjectReleaseChangeOverview.vue,71,重试,click retry++,重试,finalA 点击通过,发布变更重试,点击监听及专项断言，见对应测试,71
+1018,components/PurchaseAnalysis.vue,90,导出,click download(),导出,finalA 点击通过,采购总表和明细导出、同步,点击监听及专项断言，见对应测试,90
+1019,components/PurchaseAnalysis.vue,91,{{ running ? '同步中' : '同步' }},click synchronize,同步,finalA 点击通过,采购总表和明细导出、同步,点击监听及专项断言，见对应测试,91
+1036,components/PurchaseAnalysis.vue,112,全部明细,click showDetail(),全部明细,finalA 点击通过,采购总表和明细导出、同步,点击监听及专项断言，见对应测试,112
+1038,components/PurchaseAnalysis.vue,134,导出,click download(true),导出,finalA 点击通过,采购总表和明细导出、同步,点击监听及专项断言，见对应测试,134
+1041,components/PurchaseCostSettings.vue,113,刷新,click load(),刷新,finalA 点击通过,采购价格刷新、立即同步和设置保存,点击监听及专项断言，见对应测试,113
+1042,components/PurchaseCostSettings.vue,114,立即同步,click start,立即同步,finalA 点击通过,采购价格刷新、立即同步和设置保存,点击监听及专项断言，见对应测试,114
+1050,components/PurchaseCostSettings.vue,140,保存设置,,保存设置,finalA 点击通过,采购价格刷新、立即同步和设置保存,点击监听及专项断言，见对应测试,140
+1052,components/QuickCommand.vue,94,,click material = item; detailOpen = true,B-1 · 传感器料品,finalA 点击通过,快捷命令查看物料,点击监听及专项断言，见对应测试,94
+1056,components/ReleaseCenter.vue,1547,取消编辑,click editingDraft = false,取消编辑,finalA 点击通过,取消新建与取消草稿编辑,点击监听及专项断言，见对应测试,1565
+1057,components/ReleaseCenter.vue,1548,取消,click emit('cancelNew'),取消,finalA 点击通过,取消新建与取消草稿编辑,点击监听及专项断言，见对应测试,1566
+1068,components/ReleaseCenter.vue,1568,紧急代批当前节点,"click emit('emergencyDecide', currentTask.id, 'Approved', emergencyReason)",紧急代批当前节点,finalA 点击通过,完成审批阅读后才能紧急代批,点击监听及专项断言，见对应测试,1586
+1070,components/ReleaseCenter.vue,1574,转交,click openTransfer,转交,finalT 点击通过,专项1070 联合发布只在图档页审核，发布页保留入口而不重复通过,文字变化,1580
+1080,components/ReleaseCenter.vue,1646,{{ drawing.fileName }},"click emit('reviewDocuments', releasePackage.id, drawing.documentId)",M1.SLDDRW,finalA 点击通过,退回图纸跳转及切换上一张,点击监听及专项断言，见对应测试,1664
+1085,components/ReleaseCenter.vue,1705,重试校验,click releaseIssuesRetry++,重试校验,finalT 点击通过,专项1085 defaults the formal drawing delivery date to the assembly task start date,控件移除,1723
+1110,components/ReleaseCenter.vue,1774,{{ showBatchCredits ? '返回明细' : '抵扣明细' }},click showBatchCredits = !showBatchCredits,抵扣明细,finalA 点击通过,物料批注提交、只读关闭与批次折抵,点击监听及专项断言，见对应测试,1792
+1115,components/ReleaseCenter.vue,1842,固化快照上一页,click frozenPage--,固化快照上一页,finalT 点击通过,专项1115 正式发布第二页仍导出全部冻结物料，不只导出当前页,文字变化,1860
+1118,components/ReleaseCenter.vue,1850,关闭物料批注,click itemCommentOpen = false,关闭物料批注,finalT 点击通过,专项1118 keeps approval snapshots summarized with per-material comments and no structure switch,控件移除,1868
+1121,components/ReleaseCenter.vue,1859,关闭,click itemCommentOpen = false,关闭,finalT 点击通过,专项1121 keeps approval snapshots summarized with per-material comments and no structure switch,控件移除,1877
+1122,components/ReleaseCenter.vue,1859,{{ itemCommentSaving ? '保存中…' : '保存批注' }},,保存批注,finalA 点击通过,物料批注提交、只读关闭与批次折抵,点击监听及专项断言，见对应测试,1877
+1123,components/ReleaseCenter.vue,1861,关闭,click itemCommentOpen = false,关闭,finalA 点击通过,物料批注提交、只读关闭与批次折抵,点击监听及专项断言，见对应测试,1877
+1132,components/ReleaseDrawingReviewPanel.vue,177,上一张,click move(-1),上一张,finalA 点击通过,退回图纸跳转及切换上一张,点击监听及专项断言，见对应测试,177
+1144,components/ReleaseDrawingReviewPanel.vue,205,,click selectedId = item.documentId,M1.SLDDRW必审 · 待确认 · 1 项BOM,finalT 点击通过,专项1144 浏览器不能通过PDF替代原图审核,文字变化,205
+1145,components/ReleaseExecutionPanel.vue,70,重新读取,click load,重新读取,finalA 点击通过,执行状态失败重试,点击监听及专项断言，见对应测试,70
+1146,components/ReleaseExecutionPanel.vue,86,确认接收,"click acknowledge(item.id, false)",确认接收,finalT 点击通过,专项1146 标准和电气发布隐藏整个生产图纸转图状态，不展示无需转图文字,调用 acknowledgeReleaseDepartment，调用 readReleaseExecution，状态 revision,86
+1159,components/ReleaseOplPicker.vue,74,重试,click load,重试,finalT 点击通过,专项1159 标准配置已发两套，特殊配置已发一套，增补只提交勾选的 5 → 7，不将另一行 8 → 7 同时下发,控件移除,74
+1162,components/ReleaseOverview.vue,245,重新读取,click refreshFinalizations,重新读取,finalA 点击通过,定版失败重读,点击监听及专项断言，见对应测试,245
+1181,components/ReleaseReviewProgress.vue,111,上一页,click switchSheet(-1),上一页,finalT 点击通过,专项1181 原图按版本与实际图页计时，不把旧客户端或其他图的信号当成已查看,调用 postDesktopMessage,111
+1183,components/ReleaseReviewProgress.vue,119,上一页,click rowPage--,上一页,finalT 点击通过,专项1183 只向服务器上报当前可见的一条，翻页、遮挡、失焦、空闲暂停；组件卸载后停止请求,状态变化,119
+1185,components/ReleaseReviewProgress.vue,136,下一份,click locate,下一份,finalA 点击通过,审阅下一份文件及退出,点击监听及专项断言，见对应测试,136
+1186,components/ReleaseReviewProgress.vue,137,返回审批,click closePdf,返回审批,finalA 点击通过,审阅下一份文件及退出,点击监听及专项断言，见对应测试,137
+1189,components/SparePartWorkbench.vue,469,手工录入,click fromBom = false,手工录入,finalA 点击通过,备件手工录入及从BOM添加,点击监听及专项断言，见对应测试,469
+1196,components/SparePartWorkbench.vue,502,加入备件（ {{ bomIds.length }} ）,,加入备件（1）,finalA 点击通过,备件手工录入及从BOM添加,点击监听及专项断言，见对应测试,502
+1198,components/StandardCategoryManager.vue,175,新增顶级分类,click openCategoryEditor(),新增顶级分类,finalT 点击通过,专项1198 keeps all classification actions in one manager and hides the manual sort number,打开分类编辑并核对父级，状态 categoryFormOpen,175
+1200,components/StandardCategoryManager.vue,190,上移,"click moveCategory(item.category, -1)",上移,finalT 点击通过,专项1200 仅顶级分类可选图标，并按名称匹配默认图标,调用 listStandardLibraryCategories，调用 listStandardLibraryMaterials，调用 reorderStandardLibraryCategories，状态 listLoadSequence，状态 loadedCategoryRevision,190
+1205,components/StandardCategoryManager.vue,195,删除,click deleteCategory(item.category),删除,finalT 点击通过,专项1205 keeps all classification actions in one manager and hides the manual sort number,控件移除,195
+1213,components/StandardCategoryManager.vue,221,取消,click closeCategoryEditor,取消,finalT 点击通过,专项1213 keeps all classification actions in one manager and hides the manual sort number,控件移除,221
+1229,components/StandardLibrary.vue,719,`查看 ${row.material.materialCode} 的关联配置`,click detailRelation = row.relation,查看 01020013531 的关联配置,finalA 点击通过,标准库关联查看和取消移入,点击监听及专项断言，见对应测试,719
+1231,components/StandardLibrary.vue,729,`${row.material.materialCode} · ${row.material.model3DAttachmentCount} 个3D文件`,"click openAttachments(row, 'Model3D')",UKIT-000001 · 1 个3D文件,finalT 点击通过,专项1231 shows kits in the same table and routes their maintenance away from the material master editor,文字变化,729
+1234,components/StandardLibrary.vue,742,选择料号文件,click importFileInput?.click(),选择料号文件,finalT 点击通过,专项1234 filters uncategorized and imports only deduplicated codes with ERP results on the same page,文件选择器,742
+1237,components/StandardLibrary.vue,753,关闭,click importDialogOpen = false,关闭,finalT 点击通过,专项1237 filters uncategorized and imports only deduplicated codes with ERP results on the same page,关闭窗口，状态 importDialogOpen,753
+1241,components/StandardLibrary.vue,763,取消,click movingKit = null,取消,finalA 点击通过,标准库关联查看和取消移入,点击监听及专项断言，见对应测试,763
+1246,components/StandardLibrary.vue,788,清空,click clearEligibleSelection,清空,finalT 点击通过,专项1246 shows available materials on the left and mirrors the batch selection on the right,状态变化,788
+1253,components/StandardLibrary.vue,818,清除封面,click batchCoverFile = null,清除封面,finalT 点击通过,专项1253 retries an interrupted batch without uploading completed images twice,控件移除,818
+1254,components/StandardLibrary.vue,818,上传图片,click batchImageInput?.click(),上传图片,finalT 点击通过,专项1254 moves maintenance above the table and opens PLM-only batch editing for multiple selections,文件选择器,818
+1257,components/StandardLibrary.vue,820,`移除本次图片 ${image.file.name}`,click removeBatchImage(index),移除本次图片 共同图片.png,finalT 点击通过,专项1257 retries an interrupted batch without uploading completed images twice,控件移除,820
+1270,components/StandardLibrary.vue,833,取消,click batchEditorOpen = false,取消,finalT 点击通过,专项1270 moves maintenance above the table and opens PLM-only batch editing for multiple selections,控件移除,833
+1276,components/StandardLibrarySpreadsheetDialog.vue,93,选择文件,click filePicker?.click(),选择文件,finalT 点击通过,专项1276 downloads the template and saves the selected Excel preview,文件选择器,93
+1278,components/StandardLibrarySpreadsheetDialog.vue,118,关闭,click open = false,关闭,finalT 点击通过,专项1278 downloads the template and saves the selected Excel preview,关闭窗口，状态 excelDialogOpen,118
+1282,components/StandardMaterialDrawings.vue,62,下载,click download(row),下载,finalT 点击通过,专项1282 上传自动升版后仍保留原启用版本，启用需要标准化明确选择,调用 downloadMaterialAttachment,62
+1285,components/StandardStructureLibrary.vue,293,全部分类,click categoryId = '',全部分类,finalT 点击通过,"专项1285 renders only drawing and BOM tabs, loads independent categories, and filters descendants",状态 categoryId,293
+1287,components/StandardStructureLibrary.vue,295,移入,click openMove(data.id),移入,finalT 点击通过,"专项1287 renders only drawing and BOM tabs, loads independent categories, and filters descendants",移入窗口打开，状态 moveOpen，状态 moveTarget,295
+1299,components/StandardStructureLibrary.vue,311,查看引用,click showReferences,查看引用,finalT 点击通过,"专项1299 renders only drawing and BOM tabs, loads independent categories, and filters descendants",调用 listStandardStructureReferences，状态 referencesOpen，状态 referenceStructureCode,311
+1300,components/StandardStructureLibrary.vue,313,{{ catalog?.categories.find(c => c.id === categoryId)?.isActive ? '停用分类' : '启用分类' }},click toggleSelectedCategory,停用分类,finalT 点击通过,"专项1300 renders only drawing and BOM tabs, loads independent categories, and filters descendants",状态变化,313
+1301,components/StandardStructureLibrary.vue,315,刷新标准结构,click load,刷新标准结构,finalT 点击通过,"专项1301 renders only drawing and BOM tabs, loads independent categories, and filters descendants",调用 readStandardStructures,315
+1304,components/StandardStructureLibrary.vue,325,{{ filter.label }}   {{ drawingCount(filter.key) }},click fileFilter = filter.key,全部 5,finalT 点击通过,"专项1304 renders only drawing and BOM tabs, loads independent categories, and filters descendants",状态 fileFilter，视图更新,325
+1309,components/StandardStructureLibrary.vue,335,{{ control.label }},click stepViewer?.setView(control.key),适应窗口,finalA 点击通过,标准结构模型视角及待分类BOM,点击监听及专项断言，见对应测试,335
+1310,components/StandardStructureLibrary.vue,335,{{ previewState === 'idle' ? '加载预览' : '重新加载' }},click loadPreview,加载预览,finalT 点击通过,"专项1310 renders only drawing and BOM tabs, loads independent categories, and filters descendants",状态变化,335
+1311,components/StandardStructureLibrary.vue,335,全屏,click fullscreen,全屏,finalT 点击通过,"专项1311 renders only drawing and BOM tabs, loads independent categories, and filters descendants",全屏预览,335
+1312,components/StandardStructureLibrary.vue,339,加载预览,click loadPreview,加载预览,finalT 点击通过,"专项1312 renders only drawing and BOM tabs, loads independent categories, and filters descendants",控件移除,339
+1320,components/StandardStructureLibrary.vue,345,待分类,click bomKind = 'Unclassified',待分类,finalA 点击通过,标准结构模型视角及待分类BOM,点击监听及专项断言，见对应测试,345
+1323,components/StandardStructureLibrary.vue,366,取消,click moveOpen = false,取消,finalT 点击通过,专项1323 moves a complete root and its BOM to the selected category while preserving its number and version,关闭窗口，状态 moveOpen,366
+1325,components/StandardStructureLibrary.vue,369,新增顶级分类,click editCategory(),新增顶级分类,finalT 点击通过,专项1325 shows automatic model folders below unclassified and permits editing their existing parent,打开分类编辑并核对父级，状态 editorOpen,369
+1326,components/StandardStructureLibrary.vue,369,上移,"click moveCategory(c, -1)",上移,finalT 点击通过,专项1326 shows automatic model folders below unclassified and permits editing their existing parent,控件移除,369
+1327,components/StandardStructureLibrary.vue,369,下移,"click moveCategory(c, 1)",下移,finalT 点击通过,专项1327 shows automatic model folders below unclassified and permits editing their existing parent,控件移除,369
+1328,components/StandardStructureLibrary.vue,369,添加子级,"click editCategory(undefined, c.id)",添加子级,finalT 点击通过,专项1328 shows automatic model folders below unclassified and permits editing their existing parent,打开分类编辑并核对父级，状态 editorOpen,369
+1330,components/StandardStructureLibrary.vue,369,删除,click removeCategory(c),删除,finalT 点击通过,专项1330 shows automatic model folders below unclassified and permits editing their existing parent,二次确认,369
+1335,components/StandardStructureLibrary.vue,369,保存分类,click saveCategory,保存分类,finalT 点击通过,专项1335 shows automatic model folders below unclassified and permits editing their existing parent,控件移除,369
+1338,components/StandardStructureLibrary.vue,371,取消,click referenceOpen = false,取消,finalT 点击通过,专项1338 shows exactly standard and nonstandard BOM and retains request identity when a reference is retried,关闭窗口，状态 referenceOpen,371
+1340,components/StandardStructureStorageSettings.vue,36,重新加载,click load,重新加载,finalA 点击通过,存档目录重读保存,点击监听及专项断言，见对应测试,36
+1342,components/StandardStructureStorageSettings.vue,44,保存标准化存档目录,click save,保存标准化存档目录,finalA 点击通过,存档目录重读保存,点击监听及专项断言，见对应测试,44
+1343,components/StockAlertDetails.vue,83,`将 ${material.fields?.code ?? material.latest.title} 标为已读`,"click update(true, material.key)",将 低库存 标为已读,finalA 点击通过,按单个低库存物料标记已读,点击监听及专项断言，见对应测试,83
+1346,components/StockedMaterials.vue,266,新增常备件,click openAdd,新增常备件,finalA 点击通过,常备件挑选移除、取消、按分类批量新增,点击监听及专项断言，见对应测试,266
+1347,components/StockedMaterials.vue,266,维护,click maintain,维护,finalA 点击通过,常备件规划取消、保存、移除,点击监听及专项断言，见对应测试,266
+1348,components/StockedMaterials.vue,266,移除,click remove,移除,finalA 点击通过,常备件规划取消、保存、移除,点击监听及专项断言，见对应测试,266
+1349,components/StockedMaterials.vue,267,核算勾选项，未勾选时筛出待复核项并打开当前页,click optimize,核算勾选项，未勾选时筛出待复核项并打开当前页,finalA 点击通过,常备件复核、同步、图片与趋势,点击监听及专项断言，见对应测试,267
+1354,components/StockedMaterials.vue,268,result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限',click refresh(true),从U9C同步全部常备件及库存数据,finalA 点击通过,常备件复核、同步、图片与趋势,点击监听及专项断言，见对应测试,268
+1356,components/StockedMaterials.vue,275,待复核,click selectCycle('review'),待复核 1,finalA 点击通过,常备件复核、同步、图片与趋势,点击监听及专项断言，见对应测试,275
+1357,components/StockedMaterials.vue,288,预览料品图片,"click preview = { materialId: row.material.id, initialId: row.coverImage.id }",预览料品图片,finalA 点击通过,常备件复核、同步、图片与趋势,点击监听及专项断言，见对应测试,288
+1359,components/StockedMaterials.vue,305,查看采购明细与趋势,click cycleDialog?.show(row),查看采购明细与趋势,finalA 点击通过,常备件复核、同步、图片与趋势,点击监听及专项断言，见对应测试,305
+1363,components/StockedMaterials.vue,330,移除,click unpick(row),移除,finalA 点击通过,常备件挑选移除、取消、按分类批量新增,点击监听及专项断言，见对应测试,330
+1365,components/StockedMaterials.vue,333,取消,click addOpen = false,取消,finalA 点击通过,常备件挑选移除、取消、按分类批量新增,点击监听及专项断言，见对应测试,333
+1366,components/StockedMaterials.vue,333,批量加入指定分类,click add,批量加入指定分类,finalA 点击通过,常备件挑选移除、取消、按分类批量新增,点击监听及专项断言，见对应测试,333
+1369,components/StockedMaterials.vue,340,取消,click editorOpen = false,取消,finalA 点击通过,常备件规划取消、保存、移除,点击监听及专项断言，见对应测试,340
+1370,components/StockedMaterials.vue,340,保存并同步U9C,click savePlan,保存并同步U9C,finalA 点击通过,常备件规划取消、保存、移除,点击监听及专项断言，见对应测试,340
+1371,components/StockedMaterialSettings.vue,59,刷新,click load,刷新,finalA 点击通过,常备设置刷新同步及保存,点击监听及专项断言，见对应测试,59
+1372,components/StockedMaterialSettings.vue,59,{{ synchronizing ? '同步中…' : '立即同步' }},click synchronize,立即同步,finalA 点击通过,常备设置刷新同步及保存,点击监听及专项断言，见对应测试,59
+1380,components/StockedMaterialSettings.vue,83,保存设置,click save,保存设置,finalA 点击通过,常备设置刷新同步及保存,点击监听及专项断言，见对应测试,83
+1395,components/U9BomQuery.vue,157,查询U9C,,查询U9C,finalA 点击通过,U9C查询、追加和模拟回查仅允许受控A1,点击监听及专项断言，见对应测试,157
+1396,components/U9BomQuery.vue,193,追加修改,click loadExisting(scope.row),追加修改,finalA 点击通过,U9C查询、追加和模拟回查仅允许受控A1,点击监听及专项断言，见对应测试,193
+1414,components/U9BomQuery.vue,235,取消,click confirmOpen = false,取消,finalA 点击通过,U9C查询、追加和模拟回查仅允许受控A1,点击监听及专项断言，见对应测试,235
+1415,components/U9BomQuery.vue,235,确认执行并自动回查,click executeWrite,确认执行并自动回查,finalA 点击通过,U9C查询、追加和模拟回查仅允许受控A1,点击监听及专项断言，见对应测试,235
+1482,components/U9SyncBlockerDrawer.vue,58,取消,click decide(false),取消,finalA 点击通过,同步阻塞抽屉退出与仍送审,点击监听及专项断言，见对应测试,58
+1483,components/U9SyncBlockerDrawer.vue,59,继续送审,click decide(true),继续送审,finalA 点击通过,同步阻塞抽屉退出与仍送审,点击监听及专项断言，见对应测试,59
+1484,components/U9SyncBlockerDrawer.vue,61,知道了,click close,知道了,finalT 点击通过,专项1484 已发布版本缺料号时把U9C BOM状态显示为待补料号清单，不把原文报错挂成失败,文字变化,61
+1493,components/UnreleasedMaterials.vue,95,刷新,click report ? load() : emit('refresh'),刷新,finalT 点击通过,专项1493 项目完整合计包括足量及审批物料，筛选只改变当前清单合计,组件事件 refresh/1,95
+1498,components/UnreleasedMaterials.vue,135,加载更多,click limit += 100,加载更多,finalA 点击通过,未发布加载更多及延期取消,点击监听及专项断言，见对应测试,135
+1504,components/UnreleasedMaterials.vue,144,取消,click showDelay=false,取消,finalA 点击通过,未发布加载更多及延期取消,点击监听及专项断言，见对应测试,144
+1507,components/ValidationPlanManager.vue,1176,验证计划审批完成并生效后可上传,click planFileInput?.click(),验证计划审批完成并生效后可上传,finalT 点击通过,专项1507 审批生效后开放上传并由人工确认OCR结果到执行记录,文件选择器,1176
+1508,components/ValidationPlanManager.vue,1177,验证计划审批完成并生效后可上传,click evidenceFileInput?.click(),验证计划审批完成并生效后可上传,finalT 点击通过,专项1508 审批生效后开放上传并由人工确认OCR结果到执行记录,文件选择器,1177
+1509,components/ValidationPlanManager.vue,1193,提交审批,click submitForApproval,提交审批,finalT 点击通过,专项1509 同一账号续期保留未保存明细并忽略旧令牌的执行记录,二次确认,1193

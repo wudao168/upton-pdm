@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import { expect, it, vi } from 'vitest'
 import BomFilesDialog from '../src/components/BomFilesDialog.vue'
 const api = vi.hoisted(() => ({ readBomFiles: vi.fn(), readProcurementFiles: vi.fn(), readBomFileBlob: vi.fn(), readProcurementFileBlob: vi.fn(), adoptBomLibraryFiles: vi.fn(), removeBomFile: vi.fn(), uploadBomFile: vi.fn() }))
@@ -33,4 +33,53 @@ it('切换行和关闭后，旧附件请求不能回写到新行', async () => {
   expect(wrapper.emitted('changed')).toHaveLength(1)
   expect((wrapper.emitted('changed')![0]![0] as any[])[0].id).toBe('new-file')
   wrapper.unmount()
+})
+
+it('确认采用时切换行，不向新行提交旧行的操作', async () => {
+  let confirm!: () => void
+  const dialog = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(() => new Promise(resolve => {
+    confirm = () => resolve('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+  }))
+  const view = { files: [], rowVersion: 3, canEditFiles: true, libraryUpdateAvailable: true }
+  api.readBomFiles.mockResolvedValue(view)
+  api.adoptBomLibraryFiles.mockResolvedValue(view)
+  const wrapper = mount(BomFilesDialog, {
+    attachTo: document.body, props: { token: 'a', projectId: 'p', row: { id: 'old', drawingNumber: 'M1' }, canEdit: true },
+    global: { plugins: [ElementPlus] },
+  })
+  try {
+    await flushPromises()
+    const adopt = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === '采用当前启用版本及资料')!
+    adopt.click()
+    await wrapper.setProps({ row: { id: 'new', drawingNumber: 'M2' } })
+    await flushPromises()
+    confirm()
+    await flushPromises()
+    expect(api.adoptBomLibraryFiles).not.toHaveBeenCalled()
+  } finally { dialog.mockRestore(); wrapper.unmount() }
+})
+
+it('批量上传中切换项目，中止剩余文件且不回写旧附件', async () => {
+  const view = { files: [], rowVersion: 1, canEditFiles: true }
+  api.readBomFiles.mockResolvedValue(view)
+  let finish!: () => void
+  api.uploadBomFile.mockReset().mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ...view, files: [{ id: 'old', fileName: '旧项目.png' }] })
+  })).mockResolvedValue(view)
+  const wrapper = mount(BomFilesDialog, {
+    attachTo: document.body, props: { token: 'a', projectId: 'p1', row: { id: 'item', drawingNumber: 'M1' }, canEdit: true },
+    global: { plugins: [ElementPlus] },
+  })
+  try {
+    await flushPromises()
+    const input = document.querySelector('[aria-label="上传项目附件"]') as HTMLInputElement
+    Object.defineProperty(input, 'files', { value: ['1.png', '2.png'].map(name => new File(['x'], name)) })
+    input.dispatchEvent(new Event('change'))
+    await wrapper.setProps({ projectId: 'p2' })
+    await flushPromises()
+    finish()
+    await flushPromises()
+    expect(api.uploadBomFile).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('changed')).toHaveLength(2)
+  } finally { wrapper.unmount() }
 })

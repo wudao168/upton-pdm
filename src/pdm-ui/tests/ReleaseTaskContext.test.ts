@@ -88,3 +88,42 @@ describe('BOM 审批办理上下文', () => {
     } finally { wrapper.unmount() }
   })
 })
+
+it('切换发布包后，历史批注的保存响应不能污染新包或清空新输入', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof api.addReleaseItemComment>>) => void
+  vi.spyOn(api, 'listReleaseItemComments').mockResolvedValue([])
+  vi.spyOn(api, 'addReleaseItemComment').mockImplementation(() => new Promise(resolve => { finish = resolve }))
+  const { wrapper } = review()
+  try {
+    await wrapper.setProps({ token: 'first' })
+    await flushPromises()
+    const state = (wrapper.vm.$ as any).setupState
+    const row = { item: { id: 'item', drawingNumber: 'M1', name: '传感器' }, materialKey: 'KEY' }
+    state.openItemComment(row)
+    state.itemCommentText = '旧包批注'
+    const pending = state.saveItemComment()
+    await wrapper.setProps({ releasePackage: { ...approval('next'), id: 'other' } })
+    await flushPromises()
+    state.openItemComment(row)
+    state.itemCommentText = '新包草稿'
+    finish({ id: 'old', materialKey: 'KEY' } as Awaited<ReturnType<typeof api.addReleaseItemComment>>)
+    await pending
+    expect(state.releaseItemComments).toEqual([])
+    expect(state.itemCommentText).toBe('新包草稿')
+  } finally { wrapper.unmount(); vi.restoreAllMocks() }
+})
+
+it('会话续期后丢弃旧会话迟到的物料批注列表', async () => {
+  let deliver!: (value: Awaited<ReturnType<typeof api.listReleaseItemComments>>) => void
+  vi.spyOn(api, 'listReleaseItemComments').mockImplementationOnce(() => new Promise(resolve => { deliver = resolve }))
+    .mockResolvedValueOnce([])
+  const { wrapper } = review()
+  try {
+    await wrapper.setProps({ token: 'old' })
+    await wrapper.setProps({ token: 'new' })
+    await flushPromises()
+    deliver([{ id: 'old' }] as Awaited<ReturnType<typeof api.listReleaseItemComments>>)
+    await flushPromises()
+    expect(((wrapper.vm.$ as any).setupState).releaseItemComments).toEqual([])
+  } finally { wrapper.unmount(); vi.restoreAllMocks() }
+})

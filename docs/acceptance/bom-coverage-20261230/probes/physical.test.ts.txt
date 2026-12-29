@@ -1,0 +1,775 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick, reactive, ref, computed } from 'vue'
+import { vi, beforeEach, afterEach, it, expect } from 'vitest'
+import Plus,{ElMessageBox} from 'element-plus'
+import * as api from '../src/api'
+import { appendFileSync } from 'node:fs'
+// Match the native HTMLElement inert property used by Vue in Chrome.
+if(!('inert' in HTMLElement.prototype))Object.defineProperty(HTMLElement.prototype,'inert',{configurable:true,get(){return this.hasAttribute('inert')},set(v){this.toggleAttribute('inert',!!v)}})
+const look=import.meta.glob('../src/**/*.vue')
+const paths=["App.vue", "App.vue", "App.vue", "App.vue", "components/AiAssistant.vue", "components/AiAssistant.vue", "components/AlignedDetailTable.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalConditionEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalCopyRecipientsEditor.vue", "components/ApprovalFlowCanvas.vue", "components/ApprovalFlowInsertion.vue", "components/ApprovalFlowInsertion.vue", "components/ApprovalFlowInsertion.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalFlowSequence.vue", "components/ApprovalNoteEditor.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/ApprovalWorkflowSettings.vue", "components/AssignedBomRelease.vue", "components/AssignedBomRelease.vue", "components/AuditLog.vue", "components/BomBrandEditor.vue", "components/BomClassificationCheck.vue", "components/BomClassificationCheck.vue", "components/BomClassificationCheck.vue", "components/BomClassificationCheck.vue", "components/BomClassificationCheck.vue", "components/BomClassificationCheck.vue", "components/BomClassificationCheck.vue", "components/BomEntryOptionsEditor.vue", "components/BomEntryOptionsEditor.vue", "components/BomEntryOptionsEditor.vue", "components/BomEntryOptionsEditor.vue", "components/BomEntryOptionsEditor.vue", "components/BomEntryOptionsEditor.vue", "components/BomEntryOptionsEditor.vue", "components/BomFilesDialog.vue", "components/BomFilesDialog.vue", "components/BomFilesDialog.vue", "components/BomFilesDialog.vue", "components/BomFilesDialog.vue", "components/BomFilesDialog.vue", "components/BomFilesDialog.vue", "components/BomFilesDialog.vue", "components/BomHeaderMaterialDirectory.vue", "components/BomHeaderMaterialDirectory.vue", "components/BomHeaderMaterialDirectory.vue", "components/BomHeaderMaterialDirectory.vue", "components/BomHeaderRemovalDialog.vue", "components/BomHeaderRemovalDialog.vue", "components/BomHeaderRemovalDialog.vue", "components/BomHeaderRemovalDialog.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomHierarchyOverview.vue", "components/BomImportPreview.vue", "components/BomImportPreview.vue", "components/BomImportPreview.vue", "components/BomImportPreview.vue", "components/BomImportPreview.vue", "components/BomImportPreview.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomInventoryRecommendations.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomManager.vue", "components/BomMaterialCopyDialog.vue", "components/BomMaterialCopyDialog.vue", "components/BomMaterialCopyDialog.vue", "components/BomMaterialCopyDialog.vue", "components/BomMaterialCopyDialog.vue", "components/BomMaterialCopyDialog.vue", "components/BomReleaseComparison.vue", "components/BomReleaseComparison.vue", "components/BomReleaseComparison.vue", "components/BomReleaseComparison.vue", "components/BomReleaseComparison.vue", "components/BomReleaseComparison.vue", "components/BomReleaseComparison.vue", "components/BomReleaseComparison.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomSetConfigurations.vue", "components/BomStructureToggle.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalApprovalTask.vue", "components/ElectricalDrawingReleaseLayout.vue", "components/ElectricalDrawingReleaseLayout.vue", "components/ElectricalDrawingReleaseLayout.vue", "components/ElectricalDrawingReleaseLayout.vue", "components/ElectricalDrawingReleaseLayout.vue", "components/ElectricalDrawingReleaseLayout.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/ElectricalDrawingReleasePanel.vue", "components/EngineeringKitActivityButton.vue", "components/EngineeringKitAssets.vue", "components/EngineeringKitAssets.vue", "components/EngineeringKitDetails.vue", "components/EngineeringKitDetails.vue", "components/EngineeringKitDetails.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/EngineeringKitLibrary.vue", "components/ExpenseRequests.vue", "components/ExpenseRequests.vue", "components/ExpenseRequests.vue", "components/ExpenseRequests.vue", "components/ExpenseRequests.vue", "components/ExpenseRequests.vue", "components/ExpenseRequests.vue", "components/HistoricalBomReview.vue", "components/HistoricalBomReview.vue", "components/HistoricalBomReview.vue", "components/HistoricalBomReview.vue", "components/HistoricalBomReview.vue", "components/HistoricalBomReview.vue", "components/HistoricalBomReview.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/HistoricalBomSync.vue", "components/MaterialAttachmentPreview.vue", "components/MaterialAttachmentPreview.vue", "components/MaterialAttachmentPreview.vue", "components/MaterialAttachmentPreview.vue", "components/MaterialBrandLibrary.vue", "components/MaterialBrandLibrary.vue", "components/MaterialBrandLibrary.vue", "components/MaterialBrandLibrary.vue", "components/MaterialBrandLibrary.vue", "components/MaterialBrandLibrary.vue", "components/MaterialBrandLibrary.vue", "components/MaterialBrandSelect.vue", "components/MaterialBrandSelect.vue", "components/MaterialBrandSelect.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialEditorDialog.vue", "components/MaterialImageAdd.vue", "components/MaterialImagePreview.vue", "components/MaterialImagePreview.vue", "components/MaterialImagePreview.vue", "components/MaterialImagePreview.vue", "components/MaterialImagePreview.vue", "components/MaterialImagePreview.vue", "components/MaterialImagePreview.vue", "components/MaterialImagePreview.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialInventory.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialManagement.vue", "components/MaterialRelationCategories.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationDirectory.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialRelationEditor.vue", "components/MaterialReminderSettings.vue", "components/MaterialReminderSettings.vue", "components/MaterialReminderSettings.vue", "components/MaterialReminderSettings.vue", "components/MaterialReminderSettings.vue", "components/MaterialReminderSettings.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MaterialValidationLinks.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MobileApproval.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/MyTasks.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/OutsidePurchaseEditor.vue", "components/PreviewWorkspace.vue", "components/ProcurementTracking.vue", "components/ProcurementTracking.vue", "components/ProcurementTracking.vue", "components/ProcurementTracking.vue", "components/ProcurementTracking.vue", "components/ProductionDrawingCenter.vue", "components/ProductionDrawingCenter.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProductionWorkbench.vue", "components/ProgramTemplateLibrary.vue", "components/ProjectApplications.vue", "components/ProjectApplications.vue", "components/ProjectApplications.vue", "components/ProjectApplications.vue", "components/ProjectApplications.vue", "components/ProjectApplications.vue", "components/ProjectApplications.vue", "components/ProjectApplications.vue", "components/ProjectBonusApprovalEditor.vue", "components/ProjectBonusApprovalEditor.vue", "components/ProjectBonusApprovalEditor.vue", "components/ProjectBonusManager.vue", "components/ProjectBonusManager.vue", "components/ProjectBonusManager.vue", "components/ProjectFileForms.vue", "components/ProjectManager.vue", "components/ProjectOplManager.vue", "components/ProjectReleaseChangeOverview.vue", "components/ProjectReleaseChangeOverview.vue", "components/ProjectReleaseChangeOverview.vue", "components/ProjectReportWorkspace.vue", "components/ProjectSettingsDrawer.vue", "components/ProjectSettingsDrawer.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseAnalysis.vue", "components/PurchaseCollectionActivity.vue", "components/PurchaseCollectionActivity.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/PurchaseCostSettings.vue", "components/QuickCommand.vue", "components/QuickCommand.vue", "components/ReleaseApprovalProgress.vue", "components/ReleaseApprovalProgress.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseCenter.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseDrawingReviewPanel.vue", "components/ReleaseExecutionPanel.vue", "components/ReleaseExecutionPanel.vue", "components/ReleaseExecutionPanel.vue", "components/ReleaseExecutionPanel.vue", "components/ReleaseExecutionPanel.vue", "components/ReleaseExecutionPanel.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOplPicker.vue", "components/ReleaseOverview.vue", "components/ReleaseOverview.vue", "components/ReleaseOverview.vue", "components/ReleaseOverview.vue", "components/ReleaseOverview.vue", "components/ReleaseOverview.vue", "components/ReleaseOverview.vue", "components/ReleaseOverview.vue", "components/ReleasePackageHistory.vue", "components/ReleasePackageHistory.vue", "components/ReleaseReasonPicker.vue", "components/ReleaseReasonPicker.vue", "components/ReleaseReasonPicker.vue", "components/ReleaseReasonPicker.vue", "components/ReleaseReasonPicker.vue", "components/ReleaseReasonPicker.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/ReleaseReviewProgress.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/SparePartWorkbench.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardCategoryManager.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrary.vue", "components/StandardLibrarySpreadsheetDialog.vue", "components/StandardLibrarySpreadsheetDialog.vue", "components/StandardLibrarySpreadsheetDialog.vue", "components/StandardLibrarySpreadsheetDialog.vue", "components/StandardLibrarySpreadsheetDialog.vue", "components/StandardMaterialDrawings.vue", "components/StandardMaterialDrawings.vue", "components/StandardMaterialDrawings.vue", "components/StandardMaterialDrawings.vue", "components/StandardMaterialDrawings.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureLibrary.vue", "components/StandardStructureStorageSettings.vue", "components/StandardStructureStorageSettings.vue", "components/StandardStructureStorageSettings.vue", "components/StockAlertDetails.vue", "components/StockCycleDialog.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterials.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StockedMaterialSettings.vue", "components/StorageSettings.vue", "components/StorageSettings.vue", "components/StorageSettings.vue", "components/StorageSettings.vue", "components/StorageSettings.vue", "components/StorageSettings.vue", "components/StorageSettings.vue", "components/SystemManagement.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9BomQuery.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9IntegrationManagement.vue", "components/U9MaterialSyncScope.vue", "components/U9MaterialSyncScope.vue", "components/U9MaterialSyncScope.vue", "components/U9MaterialSyncScope.vue", "components/U9SyncBlockerDrawer.vue", "components/U9SyncBlockerDrawer.vue", "components/U9SyncBlockerDrawer.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/UnreleasedMaterials.vue", "components/ValidationPlanManager.vue", "components/ValidationPlanManager.vue", "components/ValidationPlanManager.vue", "components/ValidationPlanManager.vue"]
+const mocks={}, wrap=[]
+const props={token:'qa',projectId:'p',pending:false}
+const mat={id:'m',materialCode:'B-1',name:'传感器',kind:'Standard',unitCode:'001'};const item={id:'i',materialId:'m',drawingNumber:'B-1',materialCode:'B-1',name:'传感器',specification:'TEST',sequence:1,kind:'Standard',unit:'001',unitCode:'001',quantity:1,revision:'A',complete:true}
+const file={id:'a',fileName:'A.pdf',originalFileName:'A.pdf',versionId:'v',documentId:'doc',source:'项目上传',kind:'Drawing2D',size:100}
+const list=(n,obj=item)=>Array.from({length:n},(_,i)=>({...obj,id:'i'+i,sequence:i+1,materialCode:'B-'+i,drawingNumber:'B-'+i,versionId:'v'+i,documentId:'d'+i}))
+let w:any, s:any, log:any[]
+const wait=async()=>{await nextTick();await flushPromises();await nextTick()}
+const seed=async a=>{Object.assign(s,a);await wait()}
+const stub=(key,data)=>mocks[key]=vi.spyOn(api,key).mockImplementation(typeof data==='function'?data:async()=>data)
+const find=(id)=>Array.from(document.querySelectorAll('[data-bom-probe="'+id+'"]')).filter(b=>b.tagName==='BUTTON'&&!b.matches(':disabled')&&!b.closest('[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"],[style*="display: none"]'))
+const hit=async (id,k=0)=>{
+ const found=find(id),b=found.at(k)
+ if(!b)throw Error('不可点 '+id+' / '+[...document.querySelectorAll('[data-bom-probe="'+id+'"]')].map(b=>b.tagName+':'+(b.matches(':disabled')?'禁用':'隐藏')).join()+' / 可见 '+[...new Set([...document.querySelectorAll('button[data-bom-probe]')].map(x=>x.dataset.bomProbe))].join().slice(0,380))
+ let fired=0
+ b.addEventListener('click',()=>fired++,{capture:true,once:true})
+ const name=(b.getAttribute('aria-label')||b.title||b.textContent).trim().slice(0,45)
+ b.click()
+ await wait()
+ expect(fired).toBe(1)
+ log.push([id,name])
+}
+const check=(ev,key=w)=>expect(key.emitted(ev),ev).toBeTruthy()
+const click=async sel=>{await w.get(sel).trigger('click');await wait()}
+const view={template:'<section v-if="modelValue"><slot/><slot name="footer"/></section>',props:['modelValue']}
+const box=async(id,p={},opts={})=>{
+ const mod=await look['../src/'+paths[id]]()
+ w=mount(mod.default,{attachTo:document.body,props:p,global:{plugins:[Plus],stubs:{ElSelectV2:true,ElSelect:{template:'<select><slot/></select>'},ElOption:{template:'<option><slot/></option>'},ElDialog:view,ElDrawer:view,teleport:true,...opts.stubs},provide:opts.provide}})
+ wrap.push(w);s=w.vm.$.setupState;await wait();return w
+}
+beforeEach(()=>{
+ log=[]
+ vi.spyOn(ElMessageBox,'confirm').mockResolvedValue('confirm')
+ vi.spyOn(ElMessageBox,'prompt').mockResolvedValue({value:'需求变更复核',action:'confirm'})
+ vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+ HTMLElement.prototype.scrollIntoView=()=>{}
+ URL.createObjectURL=vi.fn(()=>'blob:qa')
+ URL.revokeObjectURL=vi.fn()
+ Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:vi.fn().mockResolvedValue(undefined)}})
+})
+afterEach(async ({task})=>{
+ for(const w of wrap)if(!w.vm.$.isUnmounted)await checkFields(w)
+ while(wrap.length)wrap.pop().unmount()
+ await wait()
+ appendFileSync(process.env.QA_DIR+'/'+process.env.QA_TAG+'-events.jsonl',JSON.stringify([task.name,task.result?.state,log])+'\n')
+ document.body.innerHTML=''
+ vi.restoreAllMocks()
+})
+
+import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
+const permit=(...codes)=>({[projectCenterAccessKey]:ref([projectCenterSchema,'project.content.view','project.tab.release.view','release.electrical-drawing.view','project.tab.files.view','project.file.view','project.content.download','project.file.download',...codes])})
+const masterPermissions=['project.view','project.content.view','project.tab.bom.view','project.content.write','bom.master.apply'];const fx={BomReleaseComparison:(()=>{const item = (code: string, quantity = 1, revision = 'A'): BomItem => ({ sequence: 1, drawingNumber: code, name: code, quantity, unit: '001', revision, complete: true })
+const snapshots: BomComparisonSnapshot[] = [1, 2, 3, 4].map(version => ({ id: `v${version}`, label: `S-V0${version}`, packageNumber: `RP-${version}`, versionNumber: version,
+  releasedAt: `2026-10-${10 + version}T00:00:00Z`, items: [item('A', version), item('B', 1, `S-V0${version}`), ...(version === 4 ? [item('C')] : [])] }));return {snapshots,item}})(),
+BomSetConfigurations:(()=>{function sheet(): BomSetConfigurationSheet {
+  const item = { id: 'a', sequence: 1, drawingNumber: 'A', name: '气缸', quantity: 4, unit: '001', revision: 'A', complete: true }
+  return {
+    demandSets: 3, revision: 2, bomFingerprint: 'bom-2',
+    availableItems: [item, { ...item, id: 'b', sequence: 2, drawingNumber: 'B', name: '支架' }],
+    configurations: [
+      { id: 'standard', name: '标准配置', sets: 3, publishedSets: 1, items: [
+        { bomItemId: 'a', quantity: 2, bomQuantity: 2 },
+        { bomItemId: 'b', quantity: 3, bomQuantity: 4 },
+      ] },
+    ],
+  }
+};return {sheet}})(),
+ElectricalApprovalTask:(()=>{const task: MyApprovalTask = { id:'t1', electricalApproval:true, canDecide:true, projectId:'p1', projectCode:'P1',
+  projectName:'电气验收', stage:'HardwareSupervisor', packageState:'ProcessReview', createdAt:'2026-12-12' }
+const item = { id:'one',sequence:1,name:'电机',drawingNumber:'001',quantity:2,unit:'001',revision:'W1',complete:true }
+const detail: ElectricalApprovalDetail = { taskId:task.id, projectId:task.projectId, projectCode:task.projectCode, projectName:task.projectName,
+  stage:'HardwareSupervisor',createdAt:task.createdAt,stepName:'主管审核',scope:'ElectricalFormal',packageNumber:'E-1',items:[item] };return {task,item,detail}})(),
+ElectricalDrawingReleasePanel:(()=>{const task: MyApprovalTask = {
+  id:'t1', electricalApproval:true, electricalDrawingApproval:true, canDecide:true, projectId:'p1',
+  projectCode:'P1', projectName:'电气验收', stage:'HardwareSupervisor', packageState:'Approval',
+  releasePackageId:'d1', releasePackageNumber:'ED-1', createdAt:'2026-12-12',
+}
+const file = { versionId: 'v1', versionNumber: 2, fileName: '电路图.pdf' }
+const node = { stage:'标准化主管终审', names:['张工'], myTurn:true, signedByMe:false, requireAll:false,
+  status:'current' as const, signedCount:0, memberCount:1 }
+const detail: ElectricalApprovalDetail = { taskId:task.id, projectId:task.projectId, projectCode:task.projectCode,
+  projectName:task.projectName, stage:'HardwareSupervisor',createdAt:task.createdAt,stepName:node.stage,
+  scope:'ElectricalDrawing',packageNumber:'ED-1',items:[], drawingFiles:[file], approvalProgress:[node], changeReason:'机柜调整' }
+const draft = { id:'d1', number:'ED-1', state:'Draft', drawingDocumentCount:1, isPublisher:true }
+const approval = { ...draft, state:'Approval', approvalProgress:[node] }
+const panel = { canSubmit:true, canReadSource:true, candidates:[file], packages:[draft] }
+const props = { embedded:true, token:'t', projectId:'p1', initialReleaseId:'latest' };return {task,file,node,detail,draft,approval,panel,props}})(),
+EngineeringKitLibrary:(()=>{const kit = {
+  id: 'kit-1', code: 'UKIT-000001', model: 'UKIT-000001', name: '安装附件套件', brand: 'UPTON', description: '用于现场安装', currentReleasedRevisionId: 'revision-1',
+  revisions: [
+    { id: 'revision-1', kitId: 'kit-1', versionNumber: 1, state: 'Released', changeNote: '首次发布', createdBy: 'admin', createdAt: '2026-09-08T00:00:00Z', publishedBy: 'admin', publishedAt: '2026-09-08T00:00:00Z', components: [{ id: 'component-1', revisionId: 'revision-1', materialId: 'material-1', materialCode: '0102000001', materialName: '螺栓', quantity: 5, unit: '001', isOptional: false, sortOrder: 1 }] },
+    { id: 'revision-2', kitId: 'kit-1', versionNumber: 2, state: 'Draft', changeNote: '增加垫圈', createdBy: 'admin', createdAt: '2026-09-08T01:00:00Z', components: [
+      { id: 'component-2', revisionId: 'revision-2', materialId: 'material-1', materialCode: '0102000001', materialName: '螺栓', quantity: 5, unit: '001', isOptional: false, sortOrder: 1 },
+      { id: 'component-3', revisionId: 'revision-2', materialId: 'material-2', materialCode: '0102000002', materialName: '垫圈', quantity: 2, unit: '001', isOptional: false, sortOrder: 2 },
+    ] },
+  ],
+  createdBy: 'admin', createdAt: '2026-09-08T00:00:00Z', updatedBy: 'admin', updatedAt: '2026-09-08T01:00:00Z', rowVersion: 3,
+}
+const realMaterial = {
+  id: 'real-material', materialCode: '01021000185', name: 'T型支座', specification: 'GCL08-D12-H10',
+  brand: 'YHDA', approvalStatus: 'Approved', isArchived: false,
+};return {kit,realMaterial}})(),
+EngineeringKitDetails:(()=>{const kit: EngineeringKit = {
+  id: 'kit', code: 'UKIT-000001', name: '支架组件', model: 'R722.S2.12-00', brand: 'UPTON', rowVersion: 2,
+  currentReleasedRevisionId: 'released', createdBy: 'admin', createdAt: '', updatedBy: 'admin', updatedAt: '',
+  revisions: [
+    { id: 'released', kitId: 'kit', versionNumber: 1, state: 'Released', createdBy: 'admin', createdAt: '', components: [
+      { id: 'part', revisionId: 'released', materialId: 'material', materialCode: '01021000185', materialName: 'T型支座', specification: 'GCL08-D12-H10', brand: 'YHDA', remark: '已发布明细', quantity: 1, unit: '001', isOptional: false, sortOrder: 1 },
+    ] },
+    { id: 'draft', kitId: 'kit', versionNumber: 2, state: 'Draft', createdBy: 'admin', createdAt: '', components: [] },
+  ],
+};return {kit}})(),
+HistoricalBomSync:(()=>{function project(n: number): HistoryBomTarget {
+  return { projectId: 'id' + n, projectCode: 'P' + (701790 + n), name: '测试' + n, division: n % 2 ? 'T1' : 'T2',
+    date: '2026-12-26', orderDate: n % 2 ? '2024-01-01' : null, parentProjectId: n === 1 ? null : 'id1', hasChildren: n === 1 }
+}
+function row(n: number, state: HistoryBomRow['state'] = 'ready'): HistoryBomRow {
+  return { ...project(n), codes: { Master: '03020004716' }, current: {}, count: 1, stamp: 'stamp' + n, state, message: '历史项目核对结果' }
+}
+function job(rows: HistoryBomRow[], extra: Partial<HistoryBomJob> = {}) {
+  return { job: { id: 'job', companyId: 'company', projectId: 'id1', action: 'preview', batchSize: 60, status: 'completed',
+    total: rows.length, processed: rows.length, failed: 0, succeeded: rows.length, version: 1, message: '核对完成',
+    updatedAt: '2026-12-26T08:15:00Z', projectIds: rows.map(r => r.projectId), rows, ...extra } }
+};return {project,row,job}})(),
+StockedMaterials:(()=>{const category = { id: 'category', name: '气动元件', parentId: null, sortOrder: 1, isActive: true }
+const material = { id: 'item', materialCode: '01020014079', name: '键盘', specification: 'K400+', brand: '罗技', unitCode: '001', isArchived: false, approvalStatus: 'Approved', u9SyncConfirmed: true }
+const snapshot = { materialId: 'item', plan: { enterpriseCode: '001', organizationCode: '7', materialCode: '01020014079', safetyStockQuantity: 15, reorderQuantity: 50, isEffective: true, unitName: '个', syncedAt: '2026-10-26T00:00:00Z' }, stockQuantity: 5, inventorySyncedAt: '2026-10-26T00:00:00Z', isLowStock: true, lastError: null }
+const settingsView = () => ({ settings: { syncIntervalMinutes: 240, notifyLowStock: true, useStandardAssistant: true, recipients: [] as string[] }, rowVersion: 1, users: [], effectiveRecipients: [], scope: { organizationCode: '7' }, lastSuccessAt: null as string | null, lastError: null as string | null });return {category,material,snapshot,settingsView}})(),
+MaterialRelationDirectory:(()=>{const category = (id: string, name: string, parentId: string | null = null) => ({ id, name, parentId, isActive: true, sortOrder: 1 }) as StandardLibraryCategory
+const root = category('root', '机械件'), child = category('child', '附件', 'root')
+const revision = { id: 'released', version: 1, groups: [{ id: 'group', name: '附件组', isRequired: true, selectionMode: 0, minSelection: 1, maxSelection: 1, options: [{ id: 'part', materialCode: 'PART-1', materialName: '安装附件', quantityMode: 0, quantityPerSet: 2, unitCode: '001' }] }] }
+const relation = { id: 'relation', mainMaterialId: 'main', mainMaterialCode: 'MAIN-1', mainMaterialName: '主料', name: '主料配件', updatedAt: '', standardLibraryCategories: [child], publishedRevision: revision, draftRevision: { ...revision, version: 2 } } as unknown as MaterialRelationTemplate;return {category,root,revision,relation}})(),
+MaterialRelationEditor:(()=>{const mainMaterial = {
+  id: 'main-1', materialCode: 'M-001', name: '伺服电机', specification: '750W', brand: 'MITSUBISHI', remark: '带抱闸',
+  kind: 'Standard', supplyMode: 'Purchase', unitCode: '001', approvalStatus: 'Approved', syncStatus: 'Succeeded',
+  createdBy: 'admin', createdAt: '', updatedBy: 'admin', updatedAt: '', rowVersion: 1, isArchived: false,
+  u9SyncConfirmed: true, sourceSystem: 'Pdm', masterOwner: 'Pdm', referenceCount: 0, model3DAttachmentCount: 0, documentAttachmentCount: 0,
+} as const
+const accessory = { ...mainMaterial, id: 'accessory-1', materialCode: 'C-001', name: '伺服控制器', specification: '1kW', brand: 'YASKAWA', remark: 'EtherCAT' }
+const modelMatch = { ...mainMaterial, id: 'accessory-2', materialCode: 'C-750', name: '伺服驱动器', specification: 'SV-750W', remark: '脉冲型' }
+const relation = {
+  id: 'relation-1', mainMaterialId: mainMaterial.id, mainMaterialCode: mainMaterial.materialCode, mainMaterialName: mainMaterial.name,
+  name: 'M-001关联物料', isArchived: false, updatedBy: 'standard', updatedAt: '2026-09-05T08:00:00Z', rowVersion: 1,
+  publishedRevision: null,
+  draftRevision: {
+    id: 'revision-1', version: 1, state: 'Draft', changeNote: '首次配置', createdBy: 'standard', createdAt: '', rowVersion: 1,
+    groups: [{
+      id: 'group-1', name: '控制器', isRequired: true, selectionMode: 0, minSelection: 1, maxSelection: 1, autoSelectUnique: true, sortOrder: 1,
+      options: [{ id: 'option-1', materialId: accessory.id, materialCode: accessory.materialCode, materialName: accessory.name, materialKind: 'Standard', unitCode: '001', quantityMode: 0, quantityPerSet: 1, isDefault: true, sortOrder: 1, selectionAdvice: '适配 750W 电机' }],
+    }],
+  },
+};return {mainMaterial,accessory,modelMatch,relation}})(),
+ProjectBonus:(()=>{const indicator = { id: 'quality', name: '设计质量', maxScore: 100, weight: 100, guidance: '按评审与检验记录评分', evidence: '提供评审编号', departments: [{ departmentKey: 'technical', weight: 100 }] }
+const settings = () => ({ version: 3, enabled: true, departments: [{ key: 'technical', name: '技术部', unitId: 'dept', reviewers: ['reviewer'] }], roles: [{ id: 'mechanical', name: '机械设计', phase: 'Shipment', suggestedWeight: 18, indicators: [indicator] }], projectIndicators: [], approvalNodes: [{ id: 'approval', name: '部门审批', departmentKeys: ['technical'], parallel: false }], paymentDepartmentKey: 'technical' })
+const view = () => ({ projectId: 'p1', projectCode: 'P70001', projectName: '奖金验收', rowVersion: 2, pool: 10000, frozen: false, canCreate: true, actor: 'manager', applications: [], settings: settings(), users: [{ username: 'worker', name: '张工' }] });return {indicator,settings,view}})(),
+OutsidePurchaseEditor:(()=>{const standard: BomItem = { id: 'part', drawingNumber: 'A003', name: '轴承', kind: 'Standard', quantity: 2, revision: 'V1', complete: true, sequence: 1, unit: '001' }
+const purchase: OutsidePurchase = {
+  createdBy: 'operator', reasonCode: 'loss', detail: '更换备件', costDepartment: '售后',
+  items: [{ materialId: 'M1', materialCode: 'A002', materialName: '气缸', kind: 'Standard', quantity: 1, unit: '001' }],
+}
+const release = { number: 'PW-200', scope: 'PlannedOutsidePurchase', plannedOutsidePurchase: purchase,
+  nonStandardBomSnapshot: [], selectedBomItemIds: ['F1', 'F2'] } as unknown as ReleasePackageSummary
+const props = { token: 'test', projectId: 'P1', pending: false, release, allowMaster: true,
+  kinds: ['Standard'] as OutsideKind[], initialBom: { Standard: [standard], NonStandard: [], Electrical: [] } };return {standard,purchase,release,props}})(),
+StandardLibrary:(()=>{const material = {
+  id: 'material-1', materialCode: '01020013531', name: '真空阀', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001',
+  specification: '26524-KA21-BWT1', brand: 'VAT', remark: 'KF16，常闭', selectionAdvice: '优先用于洁净真空系统', isRecommended: true,
+  categoryCode: '0102', u9CategoryCode: '0102', approvalStatus: 'Approved', syncStatus: 'Succeeded', u9SyncConfirmed: true,
+  createdBy: 'admin', createdAt: '2026-08-25T00:00:00Z', updatedBy: 'admin', updatedAt: '2026-08-25T00:00:00Z', rowVersion: 2,
+  isArchived: false, sourceSystem: 'Pdm', masterOwner: 'Pdm', referenceCount: 4, model3DAttachmentCount: 1, documentAttachmentCount: 1,
+}
+const secondMaterial = { ...material, id: 'material-2', materialCode: '010200075183', name: '手动真空阀', specification: '26424-KA01-0001', brand: 'SMC', isRecommended: false };return {material,secondMaterial}})(),
+BomHierarchyOverview:(()=>{function project(input: Partial<ProjectSummary> & Pick<ProjectSummary, 'id' | 'code' | 'name'>): ProjectSummary {
+  return {
+    owner: 'admin', stage: '设计', vaultName: 'vault', vaultLocation: '', releaseLocation: '', quantity: 1,
+    serialNumbers: [], responsibleUsers: [], collaborativeProjectManagers: [], designers: [],
+    canAssignExecutionUnit: true, canManageMainStaffing: true, canAssignDesigners: true, canReadContent: true,
+    effectiveProjectPermissions: ['bom.edit'], ...input,
+  }
+}
+function item(drawingNumber: string, name: string): BomItem {
+  return { id: drawingNumber, sequence: 1, drawingNumber, name, quantity: 1, unit: '001', revision: 'A1', complete: true }
+};return {project,item}})(),
+ReleaseTaskContext:(()=>{const approval = (task: string): ReleasePackageSummary => ({
+  id: 'same-release', number: 'RP-CONTEXT', state: '审批中', scope: 'StandardFormal',
+  workflowVersion: 1, selectedBomItemIds: [], createsManufacturingBaseline: false, locksDocuments: false,
+  standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [],
+  steps: [{ id: task, stage: '主设计审核', assignee: 'reviewer', status: 'current', detail: '待处理' }],
+});return {approval}})(),
+ReleaseDrawingReviewPanel:(()=>{const fixture = (): ReleasePackageSummary => ({ id:'package',number:'RP-TEST',state:'工艺审核',scope:'NonStandardWithDrawing',steps:[{id:"main",stage:"主设审核",assignee:"admin",status:"current",detail:""}],workflowVersion:1,selectedBomItemIds:['bom'],createsManufacturingBaseline:false,locksDocuments:true,
+  standardBomSnapshot:[],electricalBomSnapshot:[],wholeSetMultiplier:2,
+  nonStandardBomSnapshot:[{id:'bom',kind:'NonStandard',sequence:1,drawingNumber:'M1',name:'测试支架',specification:'M1',quantity:3,unit:'件',revision:'W1',complete:true}],
+  drawingReview:{revision:1,roundId:'round',items:[{documentId:'drawing',versionId:'v1',sha256:'hash',token:'token',fileName:'M1.SLDDRW',required:true,status:'Pending',bomItemIds:['bom'],notes:[],preview:{sourceSha256:'hash',format:'Pdf'}}]}
+});return {fixture}})(),
+StandardStructureLibrary:(()=>{const part = (id: string, kind = 'Part'): StructureNode => ({ id, kind, drawingNumber: id, name: `名称-${id}`,
+  fileName: `${id}.${kind === 'Drawing' ? 'SLDDRW' : 'SLDPRT'}`, fileKey: id, previewFileKey: `preview-${id}`, embedded: false, quantity: 1, children: [] })
+function data(): StructureView {
+  const revision = { id: 'revision-1', version: 1, archivedAt: '2026-10-20T01:00:00Z', archivedBy: 'std',
+    root: { ...part('assembly-1', 'Assembly'), children: [part('plate'), { ...part('embedded'), embedded: true, fileKey: null, previewFileKey: null }, part('drawing', 'Drawing')] },
+    files: [{ key: 'preview-assembly-1', fileName: 'assembly.step', length: 10, sha256: 'a' }],
+    bom: [{ id: 'line-std', kind: 'Standard' as const, drawingNumber: 'S-1', name: '气缸', quantity: 1, unit: '个', revision: 'W1' },
+      { id: 'line-nonstd', kind: 'NonStandard' as const, drawingNumber: 'N-1', name: '底板', quantity: 2, unit: '件', material: '钢', revision: 'W1' }] }
+  return { canManage: true, canArchive: true, canConfigureStorage: false, catalog: { companyId: 'company', rowVersion: 3, storageRoot: 'D:/Standard',
+    categories: [{ id: 'root', name: '搬运机构', parentId: null, sortOrder: 1, isActive: true },
+      { id: 'child', name: '气缸升降', parentId: 'root', sortOrder: 1, isActive: true },
+      { id: 'other', name: '定位夹紧', parentId: null, sortOrder: 2, isActive: true }],
+    structures: [{ id: 'structure-1', categoryId: 'child', code: 'BZ-001', name: '升降组件', revisions: [revision] },
+      { id: 'structure-2', categoryId: 'other', code: 'BZ-002', name: '定位组件', revisions: [{ ...revision, id: 'revision-2', root: part('assembly-2', 'Assembly') }] }] } }
+};return {part,data}})(),
+unreleasedMaterials:(()=>{const summary = { kind: 'NonStandard', targetQuantity: 62, publishedQuantity: 58, inReviewQuantity: 2, quantity: 2 } as const
+const balance: MaterialPendingLine = {
+  key:'N3', kind:'NonStandard', name:'底板', code:'N-3', itemIds:['n3'], targetQuantity:1, publishedQuantity:0,
+  inReviewQuantity:0, quantity:1, remaining:1, locked:false, reason:'新增未发布', since:'2026-12-29', days:8, level:1,
+  status:'待处理', engineers:['工程师甲'], engineerIds:['u1'], canDefer:true, historical:false,
+}
+const details: ProjectMaterials = {
+  projectId:'p', projectCode:'P1', department:'测试部', version:1, totals:[summary],
+  rows:[balance, { ...balance, key:'N4', code:'N-4', name:'定位块', itemIds:['n4'], days:2 }],
+};return {summary,balance,details}})()}
+
+it('助手模板和物料查询模式',async()=>{
+ await box(4,{token:'qa'}); await hit(4);expect(s.draft).toContain('项目BOM')
+ expect(find(5)).toHaveLength(0)
+ await seed({boot:{canBusiness:true,models:[{key:'q',name:'本地测试模型',tools:true}]},model:'q'})
+ await hit(5);expect(s.business).toBe(true);expect(s.draft).toContain('传感器')
+})
+it('明细复制',async()=>{
+ await box(6,{label:'明细',columns:[{parentIndex:0,key:'code',label:'编码'}],rows:[{code:'B-1'}]})
+ await hit(6);expect(navigator.clipboard.writeText).toHaveBeenCalledWith('B-1')
+})
+it('添加删除审批条件和接收人',async()=>{
+ const step=reactive({})
+ await box(18,{step,flowCode:'expense-approval',roles:[],disabled:false})
+ await hit(19);expect(step.conditions.rules.length).toBe(1);await hit(18);expect(step.conditions.rules.length).toBe(0)
+ await box(37,{modelValue:[]});await hit(38);await w.setProps({modelValue:w.emitted('update:modelValue')[0][0]});await hit(37);expect(w.emitted('update:modelValue')[1][0]).toEqual([])
+})
+it('新增节点类型',async()=>{
+ await box(41,{label:'新增',allowConditions:true,disabled:false,full:false},{stubs:{ElPopover:{template:'<div><slot name="reference"/><slot/></div>'}}})
+ for(const i of [41,42]){await click('.add-point');await hit(i)}
+ expect(w.emitted('insert')).toEqual([['Approval'],['Condition']])
+})
+it('审批分支优先级、抄送、删除及并行部门',async()=>{
+ await box(56,{token:'qa',companyId:'q',settings:{},pending:false,onSave:vi.fn()})
+ await hit(56)
+ const flow=s.flows[0],step=flow.steps[1];expect(s.selectedNodes[flow.code]).toBe('notification')
+ step.copyOnApproval={source:'User',message:'复核提醒',target:''};await wait();await hit(45);await hit(69);expect(step.copyOnApproval).toBeNull()
+ step.assigneeSource='ParallelDepartments';step.parallelDepartments=[];await wait();await hit(90);expect(step.parallelDepartments).toHaveLength(1);await hit(89);expect(step.parallelDepartments).toHaveLength(0)
+ s.addStep(flow,flow.layout,2,'Condition');await wait()
+ const node=flow.layout[2]
+ await hit(47);expect(node.branches.length).toBe(3)
+ const old=node.branches[0].id
+ await hit(49);expect(node.branches[1].id).toBe(old);await hit(48);expect(node.branches[0].id).toBe(old)
+ await hit(50);await hit(60);expect(node.branches.length).toBe(2);await hit(46);await hit(62);expect(flow.layout.indexOf(node)).toBe(1);await hit(63);expect(flow.layout.indexOf(node)).toBe(2);await hit(64);expect(flow.layout.includes(node)).toBe(false)
+})
+it('材质行和结构开关',async()=>{
+ await box(145,{options:{surfaceTreatment:[],heatTreatment:[],material:['不锈钢']},saving:false,error:''})
+ await hit(145);expect(s.rows).toHaveLength(2);await hit(149);expect(s.rows).toHaveLength(1)
+ const fn=vi.fn();await box(557,{expanded:false,onClick:fn});await hit(557);expect(fn).toHaveBeenCalledOnce()
+})
+it('工作行附件下载采用和移除',async()=>{
+ const data={files:[file],rowVersion:2,libraryUpdateAvailable:true,canEditFiles:true}
+ stub('readBomFiles',data);const a=stub('adoptBomLibraryFiles',{...data,rowVersion:3}),r=stub('removeBomFile',{...data,files:[]}),b=stub('readBomFileBlob',new Blob(['qa']))
+ await box(151,{...props,row:item,canEdit:true});await hit(156);expect(b).toHaveBeenCalledOnce();await hit(151);expect(a).toHaveBeenCalledOnce();mocks.readBomFiles.mockResolvedValue({...data,files:[]});await hit(157);expect(r).toHaveBeenCalledOnce();expect(s.view.files).toHaveLength(0)
+})
+it('导入冲突过滤',async()=>{
+ stub('previewBomImport',{version:1,rows:['冲突','新增'].map(action=>({action})),hasConflicts:true})
+ await box(183,{...props,file:new File(['x'],'QA.xlsx'),kind:'Standard',allowReplace:true,blocked:false})
+ await hit(183,1);expect(s.visible[0].action).toBe('新增');await hit(183);expect(s.visible.length).toBe(2);expect(s.allowed).toBeFalsy()
+})
+it('库存仓库设置恢复、取消和关闭',async()=>{
+ await box(193,{token:'qa',items:[],kind:'Standard'});s.openSettings();await wait();await hit(192);expect(Array.isArray(s.draftWarehouses)).toBe(true);await hit(193);expect(s.settingsOpen).toBe(false);await hit(201);expect(s.panelVisible).toBe(false)
+})
+it('复制退出',async()=>{await box(527,{...props,source:item,multiplier:1});await hit(527);check('close')})
+
+it('指派审批无法读取后重试和返回',async()=>{
+ const a=stub('readAssignedBomRelease',async()=>{throw Error('断开')});await box(133,{task:fx.ElectricalApprovalTask.task,token:'qa',username:'qa'});await hit(134);expect(a).toHaveBeenCalledTimes(2);await hit(133);check('back')
+})
+it('分类刷新',async()=>{const a=stub('requestJson',{items:[],roots:[]});await box(138,props);await s.load();await wait();const n=a.mock.calls.length;await hit(138);expect(a.mock.calls.length).toBeGreaterThan(n)})
+it('多级同步失败提示与历史刷新',async()=>{
+ const p=fx.BomHierarchyOverview.project({id:'p',name:'样件',code:'P1',permissions:masterPermissions})
+ const hist=stub('listProjectBomU9History',[])
+ await box(176,{project:p,projects:[p],token:'qa',active:false,editable:true})
+ s.detailCache.p={headers:[{kind:'Master',materialCode:'B1',canManage:true}],current:{},releases:[],versions:[],categories:[]}
+ await wait();const row=s.overviewRows[0];s.u9BomStates[row.key]='failed';s.u9Reasons[row.key]='请重试';await wait();await hit(176)
+ await s.loadHistory('p');await wait();await hit(180);expect(hist).toHaveBeenCalledTimes(2)
+})
+it('发布对比双向翻页及基准、当前明细',async()=>{
+ const snapshots=fx.BomReleaseComparison.snapshots.slice(0,2).map((x,k)=>({...x,items:list(55).map((a,i)=>({...a,sourceDocumentId:'d'+i,quantity:i===1?1:k+1}))}))
+ await box(532,{snapshots});await hit(536);expect(s.page).toBe(2);await hit(535);expect(s.page).toBe(1)
+ await seed({differencesOnly:false});await hit(532);expect(s.detailOpen).toBeTruthy();await seed({detailOpen:false});await hit(534);expect(s.detailOpen).toBeTruthy()
+})
+it('新增未发布配置、移除和取消更新',async()=>{
+ await box(538,{mode:'edit',canRelease:true,sheet:fx.BomSetConfigurations.sheet()})
+ const n=s.configurations.length;await hit(538);expect(s.configurations.length).toBe(n+1);await hit(540);expect(s.configurations.length).toBe(n)
+ await seed({updating:true});await hit(551);expect(s.updating).toBe(false)
+})
+it('电气BOM翻页和返回',async()=>{
+ const {task,detail}=fx.ElectricalApprovalTask;stub('readElectricalApproval',{...detail,items:list(55)})
+ await box(558,{task,token:'qa'});await hit(568);expect(s.page).toBe(2);await hit(567);expect(s.page).toBe(1);await hit(565);check('back')
+})
+it('电气审阅图纸、刷新和翻页',async()=>{
+ const {task,detail}=fx.ElectricalDrawingReleasePanel,openPdf=vi.fn(),a=stub('readElectricalApproval',{...detail,drawingFiles:list(52,file)})
+ await box(558,{task,token:'qa'},{stubs:{ReleaseReviewProgress:{template:'<div/>',setup:()=>({diagrams:[{versionId:'v0'}],openPdf})}}})
+ await hit(559);expect(a).toHaveBeenCalledTimes(2);await hit(563);expect(openPdf).toHaveBeenCalledWith('v0');await hit(578);expect(find(577)).toHaveLength(1);await hit(577);await hit(558);check('back')
+})
+it('电气草稿确认、重试发布及下载',async()=>{
+ const {panel,draft}=fx.ElectricalDrawingReleasePanel,req=stub('requestJson',panel),download=stub('downloadProjectFile',undefined)
+ await box(583,{token:'qa',projectId:'p',embedded:true,initialReleaseId:draft.id},{provide:permit()})
+ await hit(583);await hit(587);expect(s.confirmAction).toBe('delete')
+ await seed({confirmAction:undefined,panel:{...panel,packages:[{...draft,state:'PublishFailed'}]}});await hit(590);expect(req.mock.calls.some(x=>x[0].endsWith('/retry'))).toBe(true)
+ req.mockResolvedValue({projectId:'p',files:[{...file,currentVersion:{id:'v'}}]});await seed({panel:{...panel,packages:[{...draft,state:'Published'}]}});await hit(592);expect(download).toHaveBeenCalled()
+})
+it('套件明细分类和关闭',async()=>{
+ const {kit}=fx.EngineeringKitLibrary
+ await box(595,{kit,token:'qa',canEdit:true,canManage:true});await hit(595);check('details');await hit(596);check('category')
+ await box(599,{kit,canManage:true});await hit(599);check('close')
+})
+it('未发布未引用套件删除',async()=>{
+ const {kit}=fx.EngineeringKitLibrary,del=stub('deleteEngineeringKitDraft',undefined);stub('listMaterials',[]);stub('listStandardLibraryCategories',[]);stub('listEngineeringKits',[{...kit,currentReleasedRevisionId:null,revisions:[kit.revisions[1]]}])
+ await box(609,{token:'qa',canManage:true,canDeleteDrafts:true,active:true});await hit(609);expect(del).toHaveBeenCalledOnce()
+})
+it('费用审批详情选择',async()=>{
+ await box(631,props)
+ await seed({directory:{requests:[{request:{id:'1',lines:[],reason:'测试',purpose:'Other',state:'Draft'},steps:[],attachments:[]}],users:[]}});await hit(631);expect(s.selected.request.id).toBe('1')
+})
+it('历史保护读取失败再核对',async()=>{
+ const a=stub('checkHistoryBomProtection',async()=>{throw Error('离线')})
+ await box(637,{entry:fx.HistoricalBomSync.row(1),token:'qa',companyId:'q'});await hit(639);expect(a).toHaveBeenCalled();await hit(637);expect(s.open).toBe(false)
+})
+it('历史同步筛选及两类导出',async()=>{
+ const {project,row}=fx.HistoricalBomSync
+ stub('readHistoryBomJob',{});stub('historyBomTargets',{batchSize:60,projects:[project(1),project(2)]});const dl=stub('downloadGeneratedFile',undefined)
+ await box(641,{token:'qa'},{provide:{historicalBomCompany:ref('q')}})
+ await seed({open:true});await s.load();await wait()
+ await seed({results:new Map([['id1',row(1,'failed')],['id2',row(2)]])});await hit(641);await hit(655);await hit(662);await hit(663);expect(dl).toHaveBeenCalledTimes(2)
+})
+
+it('三维附件视角和下载',async()=>{
+ const v=vi.fn()
+ await box(672,{file:{...file,originalFileName:'部件.step'},token:'qa',materialId:'m'},{stubs:{StepPreviewViewer:{template:'<div/>',setup:()=>({setView:v})}}})
+ await seed({loading:false,error:'',stepBytes:new ArrayBuffer(64)});await hit(674);expect(v).toHaveBeenCalled();await hit(672);check('download')
+})
+it('品牌编辑取消及停用',async()=>{
+ const b={id:'1',name:'品牌',previousNames:[],isActive:true,rowVersion:4}
+ stub('listMaterialBrandCatalog',[b]);const save=stub('saveMaterialBrand',b)
+ await box(679,{token:'qa',canManage:true});s.edit(b);await wait();await hit(679);expect(s.name).toBe('');await hit(681);expect(save.mock.calls[0][1].isActive).toBe(false)
+})
+const images=[1,2].map(n=>({...file,id:'img'+n,kind:'CoverImage',originalFileName:n+'.png',materialId:'m'}))
+it('料品封面预览和附件删除',async()=>{
+ const del=stub('deleteMaterialAttachment',undefined)
+ await box(691,{token:'qa',editingId:'m',canEdit:true,canDeleteAttachments:true,modelValue:true,form:{...item,kind:'Standard'},categories:[],attachments:[...images,{...file,kind:'Document',materialId:'m'}],materialCodePlaceholder:'编码',saving:false,errorMessage:''},{stubs:{MaterialImagePreview:true}})
+ await hit(691);expect(s.imagePreviewOpen).toBe(true);await seed({imagePreviewOpen:false});await hit(721);expect(del).toHaveBeenCalled();check('attachmentDeleted')
+})
+it('图片载入失败重试后向前翻页',async()=>{
+ await box(724,{label:'添加'});await hit(724);check('click')
+ const pic=stub('materialAttachmentObjectUrl','blob:qa');pic.mockRejectedValueOnce(Error('网络断开'))
+ await box(730,{materialId:'m',modelValue:true,attachments:images,initialId:'img2',token:'qa'});await hit(730);expect(s.url).toBeTruthy();await hit(731);expect(s.current.id).toBe('img1')
+})
+const materialTest={...item,id:'m',kind:'Unclassified',approvalStatus:'Approved',isArchived:false,rowVersion:2,model3DAttachmentCount:1,documentAttachmentCount:1}
+async function manage(){
+ stub('listMaterialAttachments',[{...file,materialId:'m'}]);stub('listMaterials',[materialTest]);stub('listMaterialCategories',[])
+ await box(747,{token:'qa',canManageIntegration:true,canEdit:true,canApprove:true,active:false,canCreate:true,canDecideMaterialCode:true},{stubs:{MaterialEditorDialog:true}})
+ await seed({activeTab:'materials',materials:[materialTest]})
+}
+it('主档附件下载、归类与保存',async()=>{
+ const save=stub('classifyU9Material',{}),dl=stub('downloadMaterialAttachment',undefined)
+ await manage();await hit(772);expect(s.attachmentViewerKind).toBe('Model3D');await seed({attachmentViewerOpen:false});await hit(773);await hit(828);expect(dl).toHaveBeenCalled();await seed({attachmentViewerOpen:false})
+ await hit(768);expect(find(747)).toHaveLength(0);await seed({classificationKind:'Standard'});await hit(747);expect(save).toHaveBeenCalledWith('m','Standard',2,'qa')
+})
+it('料号申请两种紧急决定和历史刷新',async()=>{
+ const app={...mat,status:'Pending',materialId:'m',canEmergencyDecide:true,canDecide:false,requestedCategoryCode:'01',createdAt:'2026-12-27',projectCode:'P1'}
+ const decide=stub('decideMaterialCodeApplication',async()=>{throw Error('模拟中止')})
+ const reload=stub('listMaterialCodeApplications',[app])
+ await manage();await seed({activeTab:'code-approvals',codeApplications:[app],codeApprovalView:'pending'})
+ await hit(790);await hit(791)
+ expect(decide.mock.calls.map(x=>[x[2],x[6],x[7]])).toEqual([[true,true,'需求变更复核'],[false,true,'需求变更复核']])
+ await seed({codeApprovalView:'history'});const n=reload.mock.calls.length;await hit(795);expect(reload.mock.calls.length).toBeGreaterThan(n)
+})
+it('根分类新建、保存和下级父键',async()=>{
+ const save=stub('saveMaterialCategory',async x=>x)
+ await manage();await seed({activeTab:'rules'});await hit(803);expect(s.categoryCreating).toBe(true)
+ Object.assign(s.categoryDraft,{code:'10',name:'器件'});await wait();await hit(827);expect(save).toHaveBeenCalled();await hit(804);expect(s.categoryDraft.parentCode).toBe('10')
+})
+it('批量资料取消及导入模板、选取和退出',async()=>{
+ await manage();await seed({batchEditorOpen:true});await hit(846);expect(s.batchEditorOpen).toBe(false)
+ const pick=vi.spyOn(HTMLInputElement.prototype,'click')
+ await seed({importDialogOpen:true});await hit(849);await hit(850);expect(pick).toHaveBeenCalled();await hit(851);expect(s.importDialogOpen).toBe(false)
+})
+it('关联目录刷新、新增、查看、删除草稿、恢复启用',async()=>{
+ const {relation,revision}=fx.MaterialRelationDirectory
+ const a=stub('deleteMaterialRelationDraft',{}),b=stub('setMaterialRelationActive',{});stub('listMaterials',[]);stub('listMaterialRelationCategories',[])
+ await box(854,{token:'qa',relations:[{...relation,isArchived:true,publishedRevision:revision},{...relation,id:'r2',publishedRevision:null,draftRevision:revision}],canManage:true,canPublish:true,canChangeActivity:true,canDeleteDrafts:true},{stubs:{MaterialRelationEditor:true}})
+ await hit(854);check('refresh');await hit(861);expect(s.expandedIds).toContain(relation.id);await hit(863);expect(a).toHaveBeenCalled();await hit(864);expect(b).toHaveBeenCalled();await hit(858);expect(s.editorOpen).toBe(true)
+})
+it('关联物料开始、移除配件和发布',async()=>{
+ const {relation,accessory,mainMaterial}=fx.MaterialRelationEditor
+ const p=stub('publishMaterialRelationTemplate',{});stub('listMaterials',[mainMaterial,accessory]);stub('listMaterialRelationTemplates',[])
+ await box(869,{token:'qa',canManage:true,canPublish:true,mainMaterial})
+ await hit(869);expect(s.configuring).toBeTruthy()
+ s.addGroup();s.draft.groups[0].options.push({materialId:accessory.id,quantity:1})
+ await wait();await hit(886);expect(s.draft.groups[0].options).toHaveLength(0)
+ const id=mainMaterial.id;await seed({relations:[{...relation,draftRevision:{id:'rev',version:1,rowVersion:1,groups:[]}}],activeTemplateId:relation.id,mainIds:[id],categoryStatus:{[id]:true}})
+ await seed({savedSignature:s.signature()});await hit(889);expect(p).toHaveBeenCalledOnce()
+})
+it('提醒策略保存和重读',async()=>{
+ const req=stub('requestJson',{companyId:'q',policy:{todoDays:1,popupDays:2,riskDays:3}})
+ await box(894,{token:'qa',companyId:'q'});req.mockRejectedValueOnce(Error('断开'));await hit(894);expect(req.mock.calls.some(x=>x[1].method==='PUT')).toBe(true);await hit(895);expect(req.mock.calls.at(-1)[1].method).toBeUndefined()
+})
+it('验证链接重试与取消',async()=>{
+ const req=stub('requestJson',{catalog:{categories:[],items:[]},itemIds:[],canManage:true});req.mockRejectedValueOnce(Error('暂不可用'))
+ await box(898,{token:'qa',materialId:'m'});await hit(898);expect(req).toHaveBeenCalledTimes(2);await seed({picking:true});await hit(904);expect(s.picking).toBe(false)
+})
+
+it('移动端验证计划附件、批准和退出',async()=>{
+ const task={id:'step',projectId:'p',kind:'validationPlan',validationPlanId:'vp',projectCode:'P',assignee:'u',stepName:'批准'}
+ const a=stub('readProjectValidationPlan',{id:'vp',revisionNumber:1,items:[],approvalTasks:[task],attachments:[file]})
+ const dl=stub('downloadValidationPlanAttachment',undefined),dec=stub('decideValidationPlanApproval',undefined)
+ await box(906,{task,token:'qa',username:'u',permissions:['approval.decide']});await hit(909);expect(dl).toHaveBeenCalledOnce()
+ await seed({comment:'意见'});await hit(914);expect(s.comment).toBe('');await hit(912);expect(dec.mock.calls[0][1]).toBe('Approved');await hit(906);check('back')
+})
+const now='2026-12-29T01:00:00Z',notification={id:'todo',recipient:'u',category:'ProjectTodo',title:'复核',sourceKey:'project-todo:test',content:'物料核对',projectId:'p',createdAt:now}
+const work={pending:false,notifications:[],tasks:[],locks:[],materialCodeTasks:[],passwordResetTasks:[],onCompleteTodo:vi.fn(async()=>{}),onResetPassword:vi.fn(async()=>{}),onEmergencyRelease:vi.fn(async()=>{}),onForceRelease:vi.fn(async()=>{})}
+it('手工待办看板、列表、完成及搜索',async()=>{
+ await box(915,{...work,notifications:[notification]});await hit(928);await seed({selectedViewMode:'list'});await hit(935);expect(work.onCompleteTodo).toHaveBeenCalledTimes(2)
+ await seed({keyword:'不存在的项目'});await hit(937);expect(s.keyword).toBe('')
+})
+it('待办分组明细及打开首项',async()=>{
+ const mm=list(20,{...notification,category:'ReleaseManagementRisk'}).map((n,i)=>({...n,sourceKey:'rejected:'+i}))
+ await box(915,{...work,notifications:mm,materialCodeTasks: list(12,{...item,createdAt:now,status:'Pending',canDecide:true,projectId:'p',projectCode:'P',materialName:'料',specification:'型号'})});await hit(929);expect(s.cards.some(x=>x.bundle)).toBe(true)
+ s.openRow(s.cards.find(x=>x.bundle));await wait();await hit(925);expect(s.detailKey).toBe('')
+})
+it('展开待办明细',async()=>{
+ await box(915,{...work,notifications:[{...notification,members:[{...notification,id:'child'}]}]})
+ await seed({expandedWorkId:'todo'});await hit(915);check('openNotification')
+})
+it('重置申请及紧急接管对话',async()=>{
+ await box(915,{...work,passwordResetTasks:[{id:'pass',username:'u',displayName:'工程师',createdAt:now}],locks:[{id:'l',projectId:'p',projectName:'样件',documentId:'d',fileName:'a',canEmergencyRelease:true,sessionId:'sess',projectCode:'P',lockedAt:now}]})
+ await seed({selectedViewMode:'list'});await hit(932);expect(work.onResetPassword).toHaveBeenCalled()
+ s.setTaskFilter('lock');await wait();await hit(936);expect(s.forceReleaseDialogOpen).toBe(true);await hit(940);expect(s.forceReleaseDialogOpen).toBe(false)
+})
+it('外购来源检索翻页',async()=>{
+ const a=stub('listMaterialPage',{items:[mat],total:41})
+ await box(958,{...fx.OutsidePurchaseEditor.props,release:null});await seed({source:'master',term:'TEST'});await hit(958);await s.lookup(2);await wait();await hit(959);expect(s.page).toBe(1)
+})
+it('生产按物料及生产批次定位发布包',async()=>{
+   const materialIds = ['line-one', 'line-two', 'line-three']
+  const record: ProductionReleaseRecord = { rowVersion: 1, state: {
+    releasePackageId: 'release', projectId: 'project', companyId: 'company', projectCode: 'P-001',
+    projectName: '测试项目', packageNumber: 'RP-001', scope: 'NonStandardWithDrawing',
+    publishedAt: '2026-12-01T02:00:00Z', receivedAt: '2026-12-01T03:00:00Z',
+    lines: materialIds.map((id, index) => ({ id, materialKey: id, drawingNumber: `D-00${index + 1}`,
+      name: `物料${index + 1}`, revision: 'W1', unit: '件', requiredQuantity: 2, priority: 'Normal' })),
+    lots: materialIds.map(lineId => ({ id: `lot-${lineId}`, lineId, route: 'Self', quantity: 2,
+      paused: false, frozen: false, schedule: [] })),
+    movements: [],
+  } }
+  const summary = {
+    releasePackageId: 'release', projectId: 'project', projectCode: 'P-001', projectName: '测试项目',
+    packageNumber: 'RP-001', scope: 'NonStandardWithDrawing', publishedAt: record.state.publishedAt,
+    receivedAt: record.state.receivedAt, status: '执行中', totalLines: 3, totalQuantity: 6,
+    qualifiedLines: 0, issuedLines: 0, urgentLines: 0, priorityLines: 0, atRiskLines: 0, unplannedLines: 0,
+  }
+  const projects: ProductionProject[] = [{ id: 'project', code: 'P-001', name: '测试项目', packages: [
+    summary,
+    { ...summary, releasePackageId: 'issued', packageNumber: 'RP-002', status: '已完结', issuedLines: 3 },
+    { ...summary, releasePackageId: 'closed', packageNumber: 'RP-003', status: '变更已结案' },
+  ] }]
+ stub('readProductionStatusRelease',record)
+ await box(982,{token:'qa',username:'operator',active:false,permissions:['project.content.view','production.status.view','production.schedule.view','production.schedule.manage']})
+ for(const [tab,id] of [['tracking',982],['schedule',984]]){
+ await seed({tab,projects});await seed({allCategories:true,allRecords:[record],record,trackingOnlyUnassigned:false,trackingOnlyOpen:false});await hit(id)
+ expect(s.selectedReleaseId).toBe('release')
+ }
+})
+it('奖金分配送审',async()=>{
+ const {view,settings}=fx.ProjectBonus,data={...view(),applications:[{canSubmit:true,myScoringTasks:[],application:{phase:'Shipment',template:settings(),status:'Scored',people:[],scores:[],evidence:[],awards:[],steps:[],audit:[]}}]}
+ stub('getProjectBonus',data);const act=stub('actProjectBonus',data)
+ await box(999,{projectId:'p1',token:'qa'});await hit(999);expect(act.mock.calls[0][2]).toBe('submit')
+})
+it('发布变更重试',async()=>{const a=stub('readReleaseChangeOverview',async()=>{throw Error('模拟中断')});await box(1005,{...props,active:true,refreshVersion:1});await hit(1005);expect(a).toHaveBeenCalledTimes(2)})
+it('采购总表和明细导出、同步',async()=>{
+ const d={canExport:true,canSync:true,options:{},trend:[],amounts:{},status:{},notices:[],details:[],priceComparisons:[],frequent:[]}
+ stub('requestJson',{data:d,running:false});const dl=stub('exportPurchaseAnalysis',{}),sync=stub('startPurchaseCollection',{started:true})
+ await box(1018,{token:'qa'});await hit(1018);await hit(1019);expect(sync).toHaveBeenCalled();await hit(1036);expect(s.detailOpen).toBe(true);await hit(1038);expect(dl).toHaveBeenCalledTimes(2)
+})
+it('采购价格刷新、立即同步和设置保存',async()=>{
+ const settings={rowVersion:1,displayMultiplier:1.19,u9OrganizationCode:'QA',currency:'CNY',autoSyncEnabled:false,intervalMinutes:1439,batchSize:75,startTime:'02:00:00'}
+ const a=stub('requestJson',async()=>({settings:{...settings}}))
+ await box(1041,{token:'qa',active:true});await hit(1041);await hit(1042);expect(a.mock.calls.some(x=>x[0].endsWith('/synchronize'))).toBe(true)
+ await w.get('input[aria-label="成本显示倍率"]').setValue('1.20');await hit(1050);expect(a.mock.calls.some(x=>x[1].method==='PUT')).toBe(true)
+})
+it('快捷命令查看物料',async()=>{
+ await box(1052,{token:'qa',companyId:'q',items:[],canSearchMaterials:true})
+ await seed({opened:true,query:'TEST'});await seed({materials:[mat]});await hit(1052);expect(s.material.id).toBe('m');expect(s.detailOpen).toBeTruthy()
+})
+
+import {entry,progress} from './reviewProgressFixture'
+const releaseProps={...props,releasePackage:fx.ReleaseTaskContext.approval('first'),username:'reviewer',progress:0,error:'',canManage:true,canDecide:true}
+const stubs={ReleaseReviewProgress:{template:'<div/>',setup:()=>({complete:true})},ReleaseDrawingReviewPanel:true,RawDrawerPanel:{template:'<section><slot name="header" :setActionTarget="() => {}"/><slot/></section>'},PanelActions:{template:'<div><slot/></div>'}}
+it('取消新建与取消草稿编辑',async()=>{
+ await box(1056,{...releaseProps,releasePackage:null,canCancelNew:true},{stubs})
+ await hit(1057);check('cancelNew')
+ await w.setProps({releasePackage:{...releaseProps.releasePackage,state:'草稿'}});await seed({editingDraft:true});await hit(1056);expect(s.editingDraft).toBe(false)
+})
+it('完成审批阅读后才能紧急代批',async()=>{
+ stub('getApprovalEmergencyCapability',{canDecide:true})
+ await box(1056,{...releaseProps,canDecide:false,username:'delegate',canEmergencyDecide:true},{stubs})
+ expect(find(1068)).toHaveLength(0);await seed({emergencyReason:'紧急复核'});await hit(1068);expect(w.emitted('emergencyDecide')[0]).toEqual(['first','Approved','紧急复核'])
+})
+it('物料批注提交、只读关闭与批次折抵',async()=>{
+ const save=stub('addReleaseItemComment',{id:'c',materialKey:'K',comment:'请复核'});stub('listReleaseItemComments',[])
+ const rel={...releaseProps.releasePackage,standardBomSnapshot:[item],setSelection:{configuration:{name:'配套',rows:[],items:[]}}}
+ await box(1056,{...releaseProps,releasePackage:rel},{stubs})
+ await hit(1110);expect(s.showBatchCredits).toBe(true)
+ s.openItemComment({item,materialKey:'K'});await seed({itemCommentText:'请复核'});await hit(1122);expect(save).toHaveBeenCalledWith(rel.id,'i','请复核','qa')
+ await w.setProps({canDecide:false,username:'viewer'});s.openItemComment({item,materialKey:'K'});await wait();await hit(1123);expect(s.itemCommentOpen).toBe(false)
+})
+it('退回图纸跳转及切换上一张',async()=>{
+ const rel=fx.ReleaseDrawingReviewPanel.fixture(),doc=rel.drawingReview.items[0];doc.notes=[{approvalTaskId:'main',roundId:'round',token:doc.token,actor:'admin',status:'Issue'}]
+ rel.drawingReview.items.push({...doc,notes:[],documentId:'second',versionId:'v2',token:'other',fileName:'B.SLDDRW'})
+ await box(1056,{...releaseProps,releasePackage:rel,username:'admin'},{stubs});await hit(1080);check('reviewDocuments')
+ await box(1132,{release:rel,token:'qa',embedded:true,editable:false,username:'admin',selectedDocumentId:'second',externalPreviewReady:true},{stubs})
+ await hit(1132);expect(s.selectedId).toBe('drawing')
+})
+it('执行状态失败重试',async()=>{
+ const a=stub('readReleaseExecution',async()=>{throw Error('模拟中止')})
+ await box(1145,{packageId:'r',token:'qa',canManage:true});await hit(1145);expect(a).toHaveBeenCalledTimes(2)
+})
+it('定版失败重读',async()=>{
+ const req=stub('requestJson',async()=>{throw Error('离线')})
+ await box(1162,{...props,releasePackages:[{...releaseProps.releasePackage,state:'已发布'}],versions:[],baselines:[],canManageRelease:true},{provide:permit('release.view')});req.mockResolvedValue([]);await hit(1162);expect(s.finalizationFailed).toBe(false)
+})
+it('审阅下一份文件及退出',async()=>{
+ const a=stub('readElectricalApprovalDrawing',new Blob(['doc']))
+ stub('requestJson',progress([{...entry('a','pdf',true),versionId:'v1'},{...entry('b','pdf'),versionId:'v2'}]))
+ await box(1185,{taskId:'t',token:'qa',assigned:true},{stubs:{PdfDrawingViewer:true}})
+ await s.openPdf('v1');await wait();await hit(1185);expect(a.mock.calls.at(-1)[1]).toBe('v2');await hit(1186);expect(s.pdf).toBeFalsy()
+})
+it('备件手工录入及从BOM添加',async()=>{
+ const req=stub('requestJson',async url=>url.endsWith('from-bom')?{added:1}:{projects:[{id:'p',code:'P',name:'测试'}],items:[],categories:[],total:0})
+ stub('getBomInstances',[item]);await box(1189,{token:'qa'})
+ await seed({panel:'manual',fromBom:true});await hit(1189);expect(s.fromBom).toBe(false)
+ s.manual.projectId='p';await seed({fromBom:true});await seed({bomIds:['i']});await hit(1196);expect(req.mock.calls.some(x=>x[0].endsWith('from-bom'))).toBe(true)
+})
+it('标准库关联查看和取消移入',async()=>{
+ const {material}=fx.StandardLibrary, {relation}=fx.MaterialRelationDirectory
+ await box(1229,{token:'qa',canManage:true,canEdit:true,active:false})
+ await seed({rows:[{material,relation}]});await hit(1229);expect(s.detailRelation.id).toBe(relation.id)
+ await seed({detailRelation:null,movingKit:fx.EngineeringKitLibrary.kit});await hit(1241);expect(s.movingKit).toBeNull()
+})
+it('标准结构模型视角及待分类BOM',async()=>{
+ const v=vi.fn(),data=fx.StandardStructureLibrary.data();data.catalog.structures[0].revisions[0].bom.push({...item,kind:'Unclassified'})
+ stub('readStandardStructures',data);stub('readStructurePreview',new ArrayBuffer(1))
+ await box(1309,{token:'qa',projects:[],canReference:true},{stubs:{StepPreviewViewer:{template:'<div/>',setup:()=>({setView:v})}}})
+ await seed({selectedStructureId:'structure-1',selectedNodeId:'assembly-1'});await seed({previewState:'ready',previewBuffer:new ArrayBuffer(1),previewKind:'step'})
+ await hit(1309);expect(v).toHaveBeenCalled();await seed({activeTab:'bom'});await hit(1320);expect(s.bomKind).toBe('Unclassified')
+})
+
+it('存档目录重读保存',async()=>{
+ const data={rowVersion:1,storageRoot:'D:/QA'},a=stub('readStructureStorage',data),save=stub('saveStructureStorage',data)
+ a.mockRejectedValueOnce(Error('读取中断'));await box(1340,{token:'q'});await hit(1340);await hit(1342);expect(save).toHaveBeenCalledWith('D:/QA',1,'q')
+})
+it('按单个低库存物料标记已读',async()=>{
+ const n={id:'n',category:'stocked-material',sourceKey:'stocked-low:a',createdAt:'2026-12-29T01:00:00Z',title:'低库存',content:'001 · 样件'}
+ const markRead=vi.fn(async()=>[{...n,readAt:n.createdAt}]);await box(1343,{group:{day:'2026-12-29',latestAt:n.createdAt,unreadCount:1,materialCount:1},load:async()=>[n],markRead});await hit(1343);expect(markRead.mock.calls[0][2]).toBe('001')
+})
+const stockData=fx.StockedMaterials
+async function stock(){
+ const {material,category,snapshot}=stockData
+ const row={material,snapshot,categories:[category],coverImage:{id:'img'},cycle:{history:[],rating:'Normal',materialId:material.id}}
+ stub('materialAttachmentObjectUrl','blob:qa');stub('listStandardLibraryCategories',[category]);stub('listMaterialStockPlans',{enterpriseCode:'001',organizationCode:'7',items:[]});stub('listStockedMaterials',{items:[row],total:1,lowStockCount:1,page:1,pageSize:50,scope:{organizationCode:'7'},canSynchronize:true,cycles:{counts:{all:1,review:1},settings:{minDays:1,maxDays:3,idleDays:30}}})
+ const sync=stub('refreshStockedMaterials',{}),show=vi.fn(),optimize=vi.fn()
+ await box(1346,{token:'qa',active:true,canManage:true},{stubs:{StockCycleDialog:{template:'<div/>',setup:()=>({show,optimize})},MaterialImagePreview:true}})
+ return {row,sync,show,optimize}
+}
+it('常备件挑选移除、取消、按分类批量新增',async()=>{
+ const {row}=await stock(), add=stub('addStockedMaterials',{});await hit(1346);await seed({picked:[row.material]});await hit(1363);expect(s.picked).toHaveLength(0);await hit(1365);expect(s.addOpen).toBe(false)
+ await hit(1346);await seed({picked:[row.material],targetIds:['category']});await hit(1366);expect(add).toHaveBeenCalledWith(['category'],['item'],'qa')
+})
+it('常备件规划取消、保存、移除',async()=>{
+ const {row}=await stock(),save=stub('maintainStockedMaterial',{}),remove=stub('removeStockedMaterial',{});stub('readStockedMaterialPlan',row.snapshot)
+ await seed({selected:[row]});await hit(1347);await hit(1369);expect(save).not.toHaveBeenCalled()
+ await seed({selected:[row]});await hit(1347);await hit(1370);expect(save.mock.calls[0][1].expectedSyncedAt).toBe(row.snapshot.plan.syncedAt)
+ await seed({selected:[row]});await hit(1348);expect(remove).toHaveBeenCalledOnce()
+})
+it('常备件复核、同步、图片与趋势',async()=>{
+ const {row,sync,show,optimize}=await stock();await hit(1354);expect(sync).toHaveBeenCalled()
+ await hit(1356);expect(s.cycleFilter).toBe('review');await hit(1349);expect(optimize).toHaveBeenCalled()
+ await hit(1359);expect(show).toHaveBeenCalled();await hit(1357);expect(s.preview.materialId).toBe('item')
+})
+it('常备设置刷新同步及保存',async()=>{
+ const {settingsView}=stockData,save=stub('saveStockedMaterialSettings',settingsView()),sync=stub('refreshStockedMaterials',{});stub('listMaterialStockPlans',{items:[]});stub('readStockedMaterialSettings',async()=>settingsView())
+ await box(1371,{token:'qa',canSynchronize:true});await hit(1371);await hit(1372);expect(sync).toHaveBeenCalled();s.value.settings.syncIntervalMinutes=250;await wait();await hit(1380);expect(save).toHaveBeenCalledOnce()
+})
+it('U9C查询、追加和模拟回查仅允许受控A1',async()=>{
+ const row={itemCode:'P01',bomVersionCode:'A1',components:[{sequence:10,itemCode:'C01'}],otherId:'pdm-bom-test'},result={boms:[row,{...row,otherId:'other',lot:2},{...row,bomVersionCode:'B2'}]}
+ const q=stub('queryU9Bom',{result}),exec=stub('executeU9BomWrite',{verification:result})
+ stub('previewU9BomWrite',{requestSha256:'qa-hash',requiredConfirmation:'确认修改',path:'测试路径'})
+ await box(1395,{token:'qa',organizationCode:'ORG',writeEnabled:true});s.form.itemCode='P01';await wait();await hit(1395);expect(q).toHaveBeenCalled()
+ expect(find(1396).length).toBe(1);await hit(1396);expect(s.editor.operation).toBe(1)
+ await seed({preview:{requiredConfirmation:'确认修改',requestSha256:'qa-hash'},confirmOpen:true,confirmed:true,confirmation:'不匹配'});expect(find(1415)).toHaveLength(0)
+ await hit(1414);expect(exec).not.toHaveBeenCalled();await seed({confirmOpen:true,confirmed:true,confirmation:'确认修改'});await hit(1415);expect(exec).toHaveBeenCalledOnce();expect(s.execution.result.boms.length).toBe(3)
+})
+it('同步阻塞抽屉退出与仍送审',async()=>{
+ await box(1482,{modelValue:true,blockers:[],decision:true});await hit(1482);await hit(1483);expect(w.emitted('decide')).toEqual([[false],[true]])
+})
+it('未发布加载更多及延期取消',async()=>{
+ const {details,balance}=fx.unreleasedMaterials
+ await box(1498,{token:'qa',project:{...details,rows:list(112,balance).map((x,k)=>({...x,key:'n'+k}))}})
+ await hit(1498);expect(s.limit).toBe(200);await seed({showDelay:true});await hit(1504);expect(s.showDelay).toBe(false)
+})
+
+import * as entryApi from '../src/bomEntryOptions'
+const pop={template:'<section><slot name="reference"/><slot/></section>'}
+const bomOptions={revision:1,material:['不锈钢'],surfaceTreatment:[],heatTreatment:[]}
+const part={...item,quantity:2,summaryItemIds:['i'],summaryFingerprint:'qa'}
+const main={mainBomItemId:'i',mainMaterialCode:'B-1',mainMaterialName:'传感器',mainQuantity:2,templateId:'template',revisionId:'revision',revisionVersion:1,isComplete:false,groups:[]}
+const rel={projectId:'p',isComplete:false,mainMaterialCount:1,incompleteGroupCount:1,mainMaterials:[main]}
+async function bom(kind='Standard',p={}){
+ stub('getMaterialRelationCompleteness',{...rel,mainMaterials:[]})
+ const load=stub('requestJson',async url=>url.includes('spare-parts')?{added:1}:[])
+ stub('listMaterialPage',{page:1,items:[mat],total:150})
+ const global={stubs:{...stubs,ElPopover:pop,ElAutocomplete:true,ElDropdown:{template:'<div><slot/><slot name="dropdown"/></div>'},BomInventoryRecommendations:true}}
+ await box(202,{...props,standard:[part],nonStandard:[{...part,kind:'NonStandard',id:'other'}],electrical:[],unclassified:[],declarations:[],editable:true,active:true,canAddSpareParts:true,requestedBomKind:kind,...p},global)
+ return load
+}
+it('多图档定位切换物料',async()=>{
+ await bom()
+ await w.setProps({requestedComponentBom:{projectId:'p',matches:[{kind:'Standard',item:part},{kind:'NonStandard',item:{...part,id:'other'}}]}});await wait();await hit(202)
+ expect(s.componentBomChoices).toHaveLength(0)
+})
+it('待发布筛选及数量读取失败重试',async()=>{
+ await bom('Standard',{pendingMaterials:{rows:[{kind:'Standard',itemIds:['i'],key:'test'}]}})
+ await hit(212);expect(s.pendingFilter).toBe('*');await hit(212);expect(s.pendingFilter).toBe('')
+ await seed({quantityRows:undefined,quantityError:'暂不可用'});const n=s.quantityRevision;await hit(216);expect(s.quantityRevision).toBeGreaterThan(n)
+})
+it('图档源只读且不能从来源加备件，允许重新读取',async()=>{
+ await bom('Source',{sourceData:[part],sourceDataError:'读取中断'})
+ expect(s.isSourceView).toBe(true);expect(s.canEditCurrentView).toBe(false);expect(s.canSelectSpareParts).toBe(false)
+ for(const i of [236,237,238,239,240,241,242,244])expect(document.querySelector('[data-bom-probe="'+i+'"]')).toBeNull()
+ await hit(214);expect(w.emitted('kindChange').at(-1)).toEqual(['Source'])
+})
+it('工作BOM选择已保存物料加入备件',async()=>{
+ const a=await bom()
+ for(const i of [236,237,238,239,240,241,242,244])expect(document.querySelector('[data-bom-probe="'+i+'"]')).toBeNull()
+ expect(find(254)).toHaveLength(0);await seed({selectedIds:['i']});await hit(254)
+ expect(JSON.parse(a.mock.calls.find(x=>x[0].includes('spare-parts'))[1].body).itemIds).toEqual(['i'])
+})
+it('非标属性候选项打开取消及保存',async()=>{
+ const a=vi.spyOn(entryApi,'saveBomEntryOptions').mockResolvedValue(bomOptions);await bom('NonStandard')
+ await seed({entryOptions:bomOptions,canManageEntryOptions:true});await hit(259);await hit(390);expect(a).not.toHaveBeenCalled()
+ await hit(259);await hit(391);expect(a).toHaveBeenCalledOnce()
+})
+it('本页资料缺项定位',async()=>{
+ localStorage.setItem('upton-pdm:bom-columns:anonymous:Standard',JSON.stringify({visible:['kind','unit','drawingNumber','name','specification','quantity','dataStatus']}))
+ await bom();await hit(293)
+ expect(s.pagedRows.length).toBeGreaterThan(0)
+})
+it('主料删除组合及统一选配数量守恒',async()=>{
+ await bom()
+ const multi=()=>({i:[{id:'a',name:'组合一',quantity:1},{id:'b',name:'组合二',quantity:1}]})
+ await seed({relationCompleteness:rel,relationDialogOpen:true,selectedRelationMainId:'i',relationAllocations:multi(),selectedRelationAllocations:{i:'a'}})
+ await hit(402);expect(s.relationAllocations.i[0].quantity).toBe(2)
+ await seed({relationAllocations:multi(),selectedRelationAllocations:{i:'a'}});await hit(399);expect(s.relationAllocations.i[0].quantity).toBe(2);expect(s.relationAllocations.i).toHaveLength(1)
+})
+it('料品引用上一页',async()=>{
+ await bom();await seed({materialReferenceOpen:true,materialReferencePage:2,materialReferenceTotal:150,materialReferenceResults:[mat]})
+ await hit(428);expect(s.materialReferencePage).toBe(1)
+})
+it('易损件导出双出口与U9校正取消',async()=>{
+ await bom();await seed({exportDialogOpen:true});await hit(443);expect(s.exportDialogOpen).toBe(false)
+ await seed({exportDialogOpen:true});await hit(445);expect(s.exportDialogOpen).toBe(false)
+ await seed({u9BomPreviewOpen:true});await hit(458);expect(s.u9BomPreviewOpen).toBe(false);expect(w.emitted('save')).toBeUndefined()
+})
+
+it('有库存候选时定位行内推荐',async()=>{
+ localStorage.setItem('upton-pdm:bom-columns:anonymous:Standard',JSON.stringify({visible:['kind','wearPart','impact','unit','drawingNumber','name','parentDrawingNumber','specification','revision','remark','brand','material','surfaceTreatment','weight','quantity','quantityReference','drawing','issue','dataStatus']}))
+ await bom('Standard',{standard:[{...part,brand:'SMC',specification:'ABC-100',sourceDocumentId:'d'}]})
+ for(let i=0;i<4;i++){
+   const buttons=w.findAll('.pdm-bom-table button[aria-expanded="false"]:not([aria-haspopup])')
+   if(!buttons.length)break
+   for(const b of buttons)await b.trigger('click')
+   await wait()
+ }
+ s.openInventoryRecommendations();await wait()
+ const row=s.inventoryRecommendationRows.find(x=>x.key==='i')
+ await seed({inventoryRecommendationsOpen:false})
+ s.storeInventoryRecommendationCounts([{...row,count:1}]);await wait()
+ if(!find(342).length)throw Error(JSON.stringify([s.automaticSavePending,document.querySelector('[data-bom-probe="342"]')?.closest('[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"],[style*="display: none"]')?.outerHTML.slice(0,180),document.querySelector('[data-bom-probe="342"]')?.outerHTML,[...document.querySelectorAll('.pdm-bom-table tbody tr')].map(tr=>[tr.className,tr.textContent.slice(0,90),tr.querySelector('[data-bom-field="specification"]')?.outerHTML.slice(0,280)])]))
+ await hit(342);expect(s.inventoryRecommendationInitialKey).toBe('i')
+})
+
+// Validation in disposable wrappers only. Require a real value change on the Vue binding.
+const definitions=JSON.parse((await import('node:fs')).readFileSync(process.env.QA_DIR+'/controls.json','utf8'))
+const confirmed=new Set()
+async function checkFields(w){
+ const root=w.element?.parentElement||w.element
+ if(!root?.querySelectorAll)return
+ for(const b of [...root.querySelectorAll('[data-bom-probe]')]){
+   const id=Number(b.getAttribute('data-bom-probe'))
+   const r=definitions[id],match=r?.event.match(/(?:^| \/ )v-model (\w+(?:\.\w+)*)$/)
+   if(!match||confirmed.has(id)||!b.isConnected||b.matches(':disabled')||b.closest('[hidden],[inert],[aria-disabled="true"],[style*="display: none"],.is-disabled'))continue
+   const keys=match[1].split('.')
+   let host=b.__vueParentComponent, control
+   for(let cur=host;cur;cur=cur.parent){
+     if(cur.attrs?.['data-bom-probe']==String(id) && cur.vnode.props?.['onUpdate:modelValue'])control=cur
+     if(cur.setupState && keys[0] in cur.setupState){host=cur;break}
+   }
+   let obj=host?.setupState??w.vm.$.setupState
+   for(const k of keys.slice(0,-1))obj=obj?.[k]
+   if(obj==null||typeof obj!=='object'||!(keys.at(-1) in obj))continue
+   const field=keys.at(-1),old=obj[field]
+   if(old!==null && !['string','boolean','number'].includes(typeof old))continue
+   let next=typeof old==='boolean'?!old:typeof old==='number'?old+1:'回归校验'
+   let via=''
+   if(['input','textarea','select'].includes(r.tag)){
+     if(b.type==='file'||b.readOnly||b.type==='radio')continue
+     if(b.type==='checkbox') { if(typeof old!=='boolean')continue;b.click();via='复选切换'}
+     else {
+       if(r.tag==='select'){const option=[...b.options].find(o=>o.value!==String(old)&&o.value&&!o.disabled);if(!option)continue;next=option._value??option.value;b.value=option.value}
+       else b.value=String(next)
+       b.dispatchEvent(new Event(r.tag==='select'?'change':'input',{bubbles:true}))
+       via='原生输入'
+     }
+   }else if(control && !control.props.disabled && !control.props.readonly && /^(el-input|el-switch|el-checkbox|el-input-number)$/.test(r.tag)){
+     control.emit('update:modelValue',next);via='组件更新'
+   }else continue
+   await wait()
+   if(obj[field]!==old && obj[field]===next){confirmed.add(id);log.push([id,match[1],via])}
+   obj[field]=old
+   await wait()
+ }
+}
+
+it('三行选择两行批量设置，检查所有属性值和分类请求',async()=>{
+ const parts=list(3,{...item,quantity:2}).map((x,k)=>({...x,drawingNumber:'C-'+k}))
+ const match=stub('matchApprovedMaterials',[])
+ await bom('Standard',{standard:parts})
+ for(const cb of w.findAll('input[aria-label="选择物料"]').slice(0,2))await cb.setValue(true)
+ await hit(232)
+ const v=(id)=>w.get('[data-bom-probe="'+id+'"]')
+ for(const [id,field,change] of [
+   [462,'targetKind','Virtual'],[465,'isWearPart',true],[469,'unit','select'],[472,'drawingNumber','Q-1000'],
+   [474,'name','测试件'],[476,'specification','ABC123'],[478,'remark','装配复核'],[480,'brand','QA'],
+   [482,'material','铝'],[484,'surfaceTreatment','氧化'],[486,'weight','2.5'],[488,'impactStage','Commissioning'],
+   [493,'quantity','3'],[495,'revision','A']
+ ]){
+   const input=v(id+1)
+   expect(input.attributes('disabled'),field).toBeDefined()
+   await v(id).setValue(true)
+   expect(input.attributes('disabled'),field).toBeUndefined()
+   log.push([id,field,'启用'])
+   const data=change==='select'?[...input.element.options].find(o=>o.value&&o.value!==input.element.value)?.value??input.element.options[0].value:change
+   await input.setValue(String(data))
+   await wait()
+   expect(String(s.batchDraft[field]),field).toBe(String(data))
+   log.push([id+1,field,'值已核对'])
+ }
+ await hit(498)
+ expect(s.batchValidation).toContain('分类变更')
+ await v(493).setValue(false);await hit(498)
+ expect(match).toHaveBeenCalledOnce()
+ const sent=w.emitted('batchUpdate')[0][0]
+ expect(sent.itemIds).toEqual(['i0','i1']);expect(sent.fields).toHaveLength(13)
+ expect(sent.quantity).toBeUndefined();expect(sent.revision).toBe('A');expect(sent.material).toBe('铝')
+})

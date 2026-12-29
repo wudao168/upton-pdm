@@ -1,0 +1,83 @@
+import {flushPromises as qaWait,config as qaConfig} from '@vue/test-utils'
+import {afterEach as qaEnd,beforeEach as qaBegin,expect as qaExpect} from 'vitest'
+import {appendFileSync as qaWrite} from 'node:fs'
+import {vi as proofV} from 'vitest'
+import * as proofApi from '../src/api'
+import {ElMessageBox as proofConfirm, ElMessage as proofMessage} from 'element-plus'
+const qaMounts=new Set<any>()
+let qaHits=[]
+qaConfig.plugins.VueWrapper.install(wrapper=>{qaMounts.add(wrapper);return {}})
+qaBegin(()=>{qaMounts.clear();qaHits=[]})
+qaEnd(({task})=>{
+ if(qaHits.length)qaWrite(process.env.QA_DIR+'/'+process.env.QA_TAG+'-events.jsonl',JSON.stringify([task.name,task.result?.state,qaHits])+'\n')
+ qaMounts.clear()
+})
+async function qaTest(id){
+ if(qaHits.length)return true
+ const roots=[document,...[...qaMounts].filter(w=>w.vm&&!w.vm.$?.isUnmounted).map(w=>w.element?.parentElement??w.element)]
+ for(const root of roots){
+ if(!root?.querySelectorAll)continue
+ for(const b of root.querySelectorAll('button[data-bom-probe="'+id+'"]')){
+ if(b.disabled||b.matches(':disabled')||b.closest('[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"],[style*="display: none"]'))continue
+ if(b.type==='submit'&&b.form&&!b.isConnected)continue
+ const title=(b.getAttribute('aria-label')||b.title||b.textContent).trim().slice(0,50)
+ let fired=0
+ b.addEventListener('click',()=>fired++,{capture:true,once:true})
+ const component=b.__vueParentComponent
+ const parents=[]
+ for(let inst=component;inst;inst=inst.parent)parents.push(inst)
+ for(const w of qaMounts)if(w.vm?.$)parents.push(w.vm.$)
+ const openKeys={1237:'importDialogOpen',1278:'excelDialogOpen',1287:'moveOpen',1338:'referenceOpen',1323:'moveOpen'}
+ const editorKey=openKeys[id]??(id===1198?'categoryFormOpen':'editorOpen')
+ const editor=parents.find(x=>editorKey in x.setupState)
+ const model=editor?.setupState??component?.setupState??[...qaMounts].find(x=>x.element?.contains(b))?.vm?.$?.setupState??{}
+ const state=()=>Object.fromEntries(Object.entries(model).filter(([k,v])=>typeof v==='boolean'||typeof v==='number'||typeof v==='string'))
+ const changes=[]
+ const refs=[...qaMounts].filter(w=>w.vm&&!w.vm.$?.isUnmounted)
+ const eventCount=()=>refs.flatMap(w=>Object.entries(w.emitted()).filter(([k])=>!['click','input','change','focus','blur','focusin','focusout'].includes(k)).map(([k,v])=>k+'/'+v.length)).join()
+ const recordCalls=()=>Object.fromEntries(Object.keys(proofApi).filter(k=>proofV.isMockFunction(proofApi[k])).map(k=>[k,proofApi[k].mock.calls.length]))
+ if([1234,1254,1276,1507,1508].includes(id))proofV.spyOn(HTMLInputElement.prototype,'click').mockImplementation(function(){if(this.type==='file')changes.push('文件选择器')})
+ if(id===1311){
+   if(!b.isConnected)document.body.appendChild(root)
+   Element.prototype.requestFullscreen=async function(){if(this.matches('.standard-structure__preview'))changes.push('全屏预览')}
+ }
+ if([1330,1509].includes(id)){
+   proofV.spyOn(proofConfirm,'confirm').mockImplementation(async()=>{changes.push('二次确认');throw 'cancel'})
+   proofV.spyOn(proofMessage,'warning').mockImplementation(()=>{changes.push('未保存拦截');return {close(){}}})
+ }
+ if(id===1304 && b.className.includes('active'))continue
+ if(id===1285 && model.categoryId==='')model.categoryId='qa-subcategory'
+ const beforeCalls=recordCalls(),prev=state(),events=eventCount()
+ const old=root.textContent
+ const oldHtml=b.outerHTML
+ b.click()
+ await qaWait()
+ await qaWait()
+ qaExpect(fired).toBe(1)
+ const after=state()
+ if(openKeys[id]){
+    const expected=id===1287
+    if(id===1278){qaExpect(prev.excelDialogOpen).toBe(true);qaExpect(after.excelDialogOpen).toBe(false)}
+    else {qaExpect(model[editorKey],String(id)).toBe(expected)}
+    changes.push(expected?'移入窗口打开':'关闭窗口')
+ }
+ if([1198,1325,1328].includes(id)){
+   qaExpect(model[editorKey],parents.map(c=>c.type.__name).join('/')).toBe(true)
+   if(id===1328)qaExpect(model.categoryForm.parentId).toBeTruthy()
+   else qaExpect(model.categoryForm.parentId||'').toBe('')
+   changes.push('打开分类编辑并核对父级')
+ }
+ for(const [k,n] of Object.entries(recordCalls()))if(n>beforeCalls[k])changes.push('调用 '+k)
+ for(const [k,n] of Object.entries(after))if(n!==prev[k])changes.push('状态 '+k)
+ if(events!==eventCount())changes.push('组件事件 '+eventCount().slice(-40))
+ if(!root.contains(b))changes.push('控件移除')
+ if(old!==root.textContent||oldHtml!==b.outerHTML)changes.push('视图更新')
+ qaExpect(changes,'无变化 '+id+' '+Object.keys(prev).slice(-17).join(',')).not.toHaveLength(0)
+ qaHits.push([id,title,changes.join('，')])
+ if(id===1311)delete Element.prototype.requestFullscreen
+ proofV.restoreAllMocks()
+ return true
+ }
+ }
+ return false
+}

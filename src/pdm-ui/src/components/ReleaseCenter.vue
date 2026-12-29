@@ -1171,7 +1171,18 @@ watch(() => props.releasePackage?.id, () => {
   itemCommentOpen.value = false
 })
 watch(showFrozenChanges, () => { frozenPage.value = 1 })
-watch([() => props.releasePackage?.id, () => props.token, generalReleases], () => { void loadReleaseItemComments() }, { immediate: true })
+let commentContext = 0
+let commentLoad = 0
+watch([() => props.projectId, () => props.releasePackage?.id, () => props.token, () => props.username,
+  () => props.assignedApprovalTaskId, () => currentTask.value?.id, generalReleases, canAddItemComment], () => {
+  ++commentContext
+  itemCommentOpen.value = false
+  itemCommentTarget.value = null
+  itemCommentText.value = ''
+  itemCommentSaving.value = false
+  releaseItemComments.value = []
+  void loadReleaseItemComments()
+}, { immediate: true })
 watch(scope, () => {
   if (!editingDraft.value) {
     relatedOplIssueIds.value = []
@@ -1487,6 +1498,7 @@ function formatCommentTime(value: string) {
 }
 
 async function loadReleaseItemComments() {
+  const request = ++commentLoad
   const packageId = props.releasePackage?.id
   if (!generalReleases.value || !packageId || !props.token) {
     itemCommentOpen.value = false
@@ -1499,15 +1511,15 @@ async function loadReleaseItemComments() {
   itemCommentsError.value = ''
   try {
     const comments = await listReleaseItemComments(packageId, props.token)
-    if (props.releasePackage?.id === packageId) releaseItemComments.value = comments
+    if (request === commentLoad) releaseItemComments.value = comments
   } catch (error) {
-    if (props.releasePackage?.id === packageId) {
+    if (request === commentLoad) {
       releaseItemComments.value = []
       console.error('加载物料批注失败', error)
       itemCommentsError.value = '暂时无法读取物料批注，请刷新发布记录后重试。'
     }
   } finally {
-    if (props.releasePackage?.id === packageId) itemCommentsLoading.value = false
+    if (request === commentLoad) itemCommentsLoading.value = false
   }
 }
 
@@ -1522,18 +1534,24 @@ async function saveItemComment() {
   const packageId = props.releasePackage?.id
   const bomItemId = itemCommentTarget.value?.item.id
   const text = itemCommentText.value.trim()
-  if (!packageId || !bomItemId || !props.token || !text || itemCommentSaving.value) return
+  const context = commentContext
+  const target = itemCommentTarget.value
+  if (!canAddItemComment.value || !itemCommentOpen.value || !packageId || !bomItemId || !props.token || !text || itemCommentSaving.value) return
   itemCommentSaving.value = true
   itemCommentsError.value = ''
   try {
     const saved = await addReleaseItemComment(packageId, bomItemId, text, props.token)
-    releaseItemComments.value = [...releaseItemComments.value, saved]
-    itemCommentText.value = ''
+    if (context !== commentContext) return
+    if (!releaseItemComments.value.some(entry => entry.id === saved.id))
+      releaseItemComments.value = [...releaseItemComments.value, saved]
+    if (itemCommentTarget.value === target && itemCommentText.value.trim() === text) itemCommentText.value = ''
+    if (itemCommentsLoading.value) void loadReleaseItemComments()
   } catch (error) {
+    if (context !== commentContext || itemCommentTarget.value !== target) return
     console.error('保存物料批注失败', error)
     itemCommentsError.value = '物料批注保存未完成，请检查网络后重试。'
   } finally {
-    itemCommentSaving.value = false
+    if (context === commentContext) itemCommentSaving.value = false
   }
 }
 </script>

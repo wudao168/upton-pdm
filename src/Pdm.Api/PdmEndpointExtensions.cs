@@ -1714,16 +1714,19 @@ public static class PdmEndpointExtensions
             access.Require(bomKind, "export");
             var project = await repository.FindProjectAsync(projectId, cancellationToken);
             if (project is null) return Results.NotFound();
-            var items = (await BomDrawingRevision.CurrentAsync(repository,
-                await repository.GetBomAsync(projectId, bomKind, cancellationToken), cancellationToken)).Where(item => !item.IsManuallyExcluded).ToArray();
+            var source = await repository.GetBomAsync(projectId, bomKind, cancellationToken);
+            var history = await repository.ListReleasePackagesAsync(projectId, cancellationToken);
+            var allVersions = await repository.ListBomVersionsAsync(projectId, null, cancellationToken);
+            var items = (await BomDrawingRevision.CurrentAsync(repository, source, cancellationToken,
+                (projectId, history), (projectId, allVersions))).Where(item => !item.IsManuallyExcluded).ToArray();
             var mainProjectId = project.RootProjectId ?? project.ParentProjectId ?? project.Id;
             var mainProject = mainProjectId == project.Id ? project : await repository.FindProjectAsync(mainProjectId, cancellationToken) ?? project;
-            var versions = await repository.ListBomVersionsAsync(projectId, bomKind, cancellationToken);
+            var versions = allVersions.Where(version => version.Kind == bomKind);
             var latestVersion = versions.OrderByDescending(item => item.UpdatedAt).FirstOrDefault();
             var versionLabel = latestVersion?.Label
                 ?? items.Select(item => item.Revision).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))
                 ?? "—";
-            var latestPackage = (await repository.ListReleasePackagesAsync(projectId, cancellationToken))
+            var latestPackage = history
                 .OrderByDescending(item => item.CreatedAt)
                 .FirstOrDefault();
             var directory = await repository.GetOrganizationDirectoryAsync(cancellationToken);

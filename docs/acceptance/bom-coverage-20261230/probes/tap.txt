@@ -1,0 +1,34 @@
+import {flushPromises as qaWait,config as qaConfig} from '@vue/test-utils'
+import {afterEach as qaEnd,beforeEach as qaBegin,expect as qaExpect} from 'vitest'
+import {appendFileSync as qaWrite} from 'node:fs'
+const qaMounts=new Set<any>()
+let qaHits=[]
+qaConfig.plugins.VueWrapper.install(wrapper=>{qaMounts.add(wrapper);return {}})
+qaBegin(()=>{qaMounts.clear();qaHits=[]})
+qaEnd(({task})=>{
+ if(qaHits.length)qaWrite(process.env.QA_DIR+'/'+process.env.QA_TAG+'-events.jsonl',JSON.stringify([task.name,task.result?.state,qaHits])+'\n')
+ qaMounts.clear()
+})
+async function qaTest(id){
+ if(qaHits.length)return true
+ const roots=[document,...[...qaMounts].filter(w=>w.vm&&!w.vm.$?.isUnmounted).map(w=>w.element?.parentElement??w.element)]
+ for(const root of roots){
+ if(!root?.querySelectorAll)continue
+ for(const b of root.querySelectorAll('button[data-bom-probe="'+id+'"]')){
+ if(b.disabled||b.matches(':disabled')||b.closest('[hidden],[inert],[aria-disabled="true"],[aria-hidden="true"],[style*="display: none"]'))continue
+ if(b.type==='submit'&&b.form&&!b.isConnected)continue
+ const title=(b.getAttribute('aria-label')||b.title||b.textContent).trim().slice(0,50)
+ let fired=0
+ b.addEventListener('click',()=>fired++,{capture:true,once:true})
+ const old=root.textContent
+ const oldHtml=b.outerHTML
+ b.click()
+ await qaWait()
+ await qaWait()
+ qaExpect(fired).toBe(1)
+ qaHits.push([id,title,!root.contains(b)?'控件移除':old!==root.textContent?'文字变化':oldHtml!==b.outerHTML?'状态变化':'已派发'])
+ return true
+ }
+ }
+ return false
+}

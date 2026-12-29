@@ -1,0 +1,157 @@
+﻿用例,脚本,行号,用时毫秒,通过批次,结果,各次观察
+BOM archived master permits confirmed model and brand fill,workspace.spec.ts,11156,4463,combined,expected,live1230 expected / combined expected
+BOM attachment indicators survive save reload and configured main rows over LAN HTTP,workspace.spec.ts,694,7452,combined,expected,live1230 expected / combined expected
+BOM automatic material checks and reverted edits allow navigation while unsaved changes block it,workspace.spec.ts,9665,17645,combined,expected,live1230 expected / combined expected
+BOM automatic validation rows appear in Effective plans over LAN HTTP,workspace.spec.ts,14109,3221,combined,expected,live1230 expected / combined expected
+BOM automatic validation rows appear in PendingApproval plans over LAN HTTP,workspace.spec.ts,14109,2886,combined,expected,live1230 expected / combined expected
+BOM autosave uses the configured interval and saves only changed fields,workspace.spec.ts,10813,9192,combined,expected,live1230 expected / combined expected
+BOM distinguishes absent material codes from property mismatches,workspace.spec.ts,11106,4722,combined,expected,live1230 expected / combined expected
+"BOM draft duplicate dialog survives Enter, focus loss and cancel over LAN HTTP",workspace.spec.ts,12236,7507,combined,expected,live1230 expected / combined expected
+BOM duplicate additions merge and locate while shared accessories and kits collapse under their owners,workspace.spec.ts,1078,4309,combined,expected,live1230 expected / combined expected
+BOM duplicate candidates require confirmation and summary quantity is editable,late-batch.spec.ts,12297,8537,late1,expected,live1230 expected / combined expected / late1 expected
+BOM field indicators on a 185-row standard list,workspace.spec.ts,10907,15484,combined,expected,live1230 expected / combined expected
+BOM field warnings shade only the displayed content across all three categories,workspace.spec.ts,10602,8227,combined,expected,live1230 expected / combined expected
+BOM header safe removal checks both systems and requires a fresh exact code,workspace.spec.ts,356,7601,combined,expected,live1230 expected / combined expected
+BOM hides on document navigation while cached tab state and unavailable-preview properties remain usable,workspace.spec.ts,1826,10337,combined,expected,live1230 expected / combined expected
+BOM indexes released kits by model and confirms duplicate models on LAN HTTP,workspace.spec.ts,2989,10870,combined,expected,live1230 expected / combined expected
+BOM inline brand searches existing brands and accepts a suggestion,workspace.spec.ts,11191,8877,combined,expected,live1230 expected / combined expected
+BOM issue details confirm master model and brand and clear resolved warnings,workspace.spec.ts,10725,10878,combined,expected,live1230 expected / combined expected
+BOM more actions stay clickable above the table without a selection,workspace.spec.ts,9757,6314,combined,expected,live1230 expected / combined expected
+BOM name Enter links an approved material and opens published selections after saving,workspace.spec.ts,1157,4837,combined,expected,live1230 expected / combined expected
+BOM paginated insertion keeps typing visible and confirms kit details via 型号,workspace.spec.ts,2877,16877,combined,expected,live1230 expected / combined expected
+BOM paginated insertion keeps typing visible and confirms kit details via 物料编码,workspace.spec.ts,2877,17903,combined,expected,live1230 expected / combined expected
+BOM parent rows collapse by default and one main can allocate two accessory combinations,workspace.spec.ts,1011,4627,combined,expected,live1230 expected / combined expected
+BOM quantity preview keeps matching visible and saves after duplicate confirmation over LAN HTTP,workspace.spec.ts,12078,6193,combined,expected,live1230 expected / combined expected
+BOM release buttons remain inside the right edge at all widths,workspace.spec.ts,14894,8836,combined,expected,live1230 expected / combined expected
+BOM save reuses returned draft rows without reloading all versions,workspace.spec.ts,12196,4360,combined,expected,live1230 expected / combined expected
+BOM save timeout releases the button and preserves unsaved edits,workspace.spec.ts,12170,4474,combined,expected,live1230 expected / combined expected
+BOM task opens its existing release in the shared project release tab,workspace.spec.ts,6331,3627,combined,expected,live1230 expected / combined expected
+BOM top entry and repeated kits keep new sources unpublished,workspace.spec.ts,902,4030,combined,expected,live1230 expected / combined expected
+BOM unsaved count tracks material rows across autofill and multiple field edits over LAN HTTP,workspace.spec.ts,12008,5309,combined,expected,live1230 expected / combined expected
+BOM 保存多种单套配置，按套抵扣已发数量并创建草稿,bom-set-configuration.spec.ts,4,17870,combined,expected,live1230 expected / combined expected
+BOM 多选保留原有型号和品牌，批量删除与搜索保持对齐,late-batch.spec.ts,10677,6854,late1,expected,combined expected / late1 expected
+BOM批改等待回查时取消并重开，保留第二次输入并隔离旧查询,late-batch.spec.ts,17288,8186,late1,expected,late1 expected
+"LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve input",mobile-office.spec.ts,55,10447,combinedMore,expected,liveExtra expected / combinedMore expected
+PLM material authority preserves intent and confirms U9 success,workspace.spec.ts,13547,7230,combined,expected,live1230 expected / combined expected
+PLM material authority preserves intent and retries U9 failure,workspace.spec.ts,13547,7553,combined,expected,live1230 expected / combined expected
+U9 correction previews selected attributes before saving BOM,workspace.spec.ts,14929,4354,combined,expected,live1230 expected / combined expected
+administrator can configure category approval rules and 0204 defaults to no review,workspace.spec.ts,13631,2477,combined,expected,live1230 expected / combined expected
+administrator can select one archived material and open the reactivate confirmation,workspace.spec.ts,13499,4462,combined,expected,live1230 expected / combined expected
+all release pages share one surface with full progress above the BOM over LAN HTTP,workspace.spec.ts,15611,14145,combined,expected,live1230 expected / combined expected
+approval detail binds the selected release and saves decisions through the existing endpoint,mobile-office.spec.ts,268,3450,combined,expected,live1230 expected / combined expected
+assigned BOM approval opens the shared project release and uses the current task,workspace.spec.ts,6256,2283,combined,expected,live1230 expected / combined expected
+brand catalog maintains names and material editor selects registered brands only,workspace.spec.ts,13737,15081,combined,expected,live1230 expected / combined expected
+category BOMs keep the blank entry row neutral and validate the new detail row,workspace.spec.ts,10877,7684,combined,expected,live1230 expected / combined expected
+compact BOM formal release sends every selected instance,workspace.spec.ts,11850,17776,combined,expected,live1230 expected / combined expected
+component drawings stay in source data and support classification filtering,workspace.spec.ts,14843,12238,combinedMore,expected,liveMore expected / combinedMore expected
+conversion settings display and manage individual servers,workspace.spec.ts,11439,20752,combinedMore,expected,liveMore expected / combinedMore expected
+counted BOM keeps released one and changes pending configuration total to two,workspace.spec.ts,946,4129,combined,expected,live1230 expected / combined expected
+current Electrical BOM row published version follows release records,workspace.spec.ts,7644,7972,combined,expected,live1230 expected / combined expected
+current Standard BOM row published version follows release records,workspace.spec.ts,7644,7549,combined,expected,live1230 expected / combined expected
+custom BOM drawer keeps batch actions beside the header close button,late-batch.spec.ts,15984,6767,late1,expected,live1230 expected / combined expected / late1 expected
+desktop preview component opens read-only and navigates to the matching work BOM row,workspace.spec.ts,10285,10225,combined,expected,live1230 expected / combined expected
+direct BOM entry loads release history before choosing new materials: nine additions,workspace.spec.ts,11635,8125,combined,expected,live1230 expected / combined expected
+direct BOM entry loads release history before choosing new materials: read failure,workspace.spec.ts,11635,2614,combined,expected,live1230 expected / combined expected
+drawing V versions and published letters remain separate over LAN HTTP,workspace.spec.ts,6771,6227,combinedMore,expected,liveMore expected / combinedMore expected
+drawing published revisions stay distinct from working archive ids on LAN HTTP,workspace.spec.ts,3032,5510,combined,expected,live1230 expected / combined expected
+drawing release selects primary models and keeps assembly references out of formal publication,workspace.spec.ts,15229,10433,combined,expected,live1230 expected / combined expected
+drawing review enforces visible page and native sheet time before approval,workspace.spec.ts,15443,16154,combined,expected,live1230 expected / combined expected
+electrical BOM exposes code verification and application actions,workspace.spec.ts,13198,5509,combined,expected,live1230 expected / combined expected
+electrical drawing release creates a draft and submits selected frozen PDFs,workspace.spec.ts,16977,13530,combined,expected,live1230 expected / combined expected
+electrical drawing root uses the dedicated upload permission and keeps its existing child,workspace.spec.ts,12958,3487,combined,expected,live1230 expected / combined expected
+empty electrical release never displays standard BOM items,workspace.spec.ts,15725,4619,combined,expected,live1230 expected / combined expected
+engineer can read a material rejection reason without approval controls,workspace.spec.ts,14055,2669,combined,expected,live1230 expected / combined expected
+engineer logs in and reads the API-backed PLM workspace,workspace.spec.ts,10357,22098,combinedMore,expected,liveMore expected / combinedMore expected
+engineering kit library metadata uses material editor with read-only identity over LAN HTTP,workspace.spec.ts,2662,13189,combined,expected,live1230 expected / combined expected
+"expense application previews approval, saves a draft, submits and withdraws with the same request id",workspace.spec.ts,5886,5792,combined,expected,live1230 expected / combined expected
+financial visibility stays within actual-only scope on desktop and narrow HTTP pages,workspace.spec.ts,7360,4787,combinedMore,expected,liveMore expected / combinedMore expected
+financial visibility stays within budget-only scope on desktop and narrow HTTP pages,workspace.spec.ts,7360,4416,combinedMore,expected,liveMore expected / combinedMore expected
+financial visibility stays within department scope on desktop and narrow HTTP pages,workspace.spec.ts,7360,5051,combinedMore,expected,liveMore expected / combinedMore expected
+financial visibility stays within none scope on desktop and narrow HTTP pages,workspace.spec.ts,7360,5225,combinedMore,expected,liveMore expected / combinedMore expected
+first supplement without a formal release requires explicit selection over LAN HTTP,workspace.spec.ts,11716,15359,combined,expected,live1230 expected / combined expected
+flat BOM quantity saves four legacy halves as one total without allocation,late-batch.spec.ts,757,12668,late1,expected,live1230 expected / combined expected / late1 expected
+global visual rules keep header controls contained and business tables centered,workspace.spec.ts,16083,8304,combinedMore,expected,liveMore expected / combinedMore expected
+header finds projects before the clock and workbench labels an unset short-term goal,workspace.spec.ts,159,13114,combinedMore,expected,liveExtra expected / combinedMore expected
+header project search matches main codes only and waits for selection,workspace.spec.ts,261,6661,combinedMore,expected,liveExtra expected / combinedMore expected
+hierarchy category links open the owning project BOM,workspace.spec.ts,9295,6989,combined,expected,live1230 expected / combined expected
+"large BOM configuration pages retain expanded children, group selection and focused quantity",workspace.spec.ts,11006,8004,combined,expected,live1230 expected / combined expected
+login security settings switches and device approval work on LAN HTTP,workspace.spec.ts,9609,4714,combined,expected,live1230 expected / combined expected
+main and child projects are created together from one drawer,workspace.spec.ts,6962,10853,combinedMore,expected,liveMore expected / combinedMore expected
+manager inbox keeps one actionable risk and retains archived technical messages and resolved history,workspace.spec.ts,2123,3056,combinedMore,expected,liveMore expected / combinedMore expected
+manual unknown standard code is detected and a rejected save keeps the edit,workspace.spec.ts,13287,4854,combinedMore,expected,liveMore expected / combinedMore expected
+material badge matches ordinary pending work and stays clear after refresh over LAN HTTP,workspace.spec.ts,13374,4206,combined,expected,live1230 expected / combined expected
+material master exits a stalled query with a timeout message,workspace.spec.ts,13314,17387,combined,expected,live1230 expected / combined expected
+material master loads and searches without waiting for background approvals,workspace.spec.ts,13452,2353,combined,expected,live1230 expected / combined expected
+material master shares duplicate queries and keeps the latest search result,workspace.spec.ts,13331,2477,combined,expected,live1230 expected / combined expected
+material more actions stay clickable when the toolbar wraps,workspace.spec.ts,13483,2279,combined,expected,live1230 expected / combined expected
+material notice permission is independently configurable in role settings,workspace.spec.ts,7782,11434,combined,expected,live1230 expected / combined expected
+material notice routing respects notification permission (project manager),workspace.spec.ts,7749,3250,combined,expected,live1230 expected / combined expected
+material notice routing respects notification permission (standardization),workspace.spec.ts,7749,3983,combined,expected,live1230 expected / combined expected
+material relation editor keeps confirmed columns inside the dialog and saves selection advice,workspace.spec.ts,13958,6270,combined,expected,live1230 expected / combined expected
+material tabs show text only and project navigation uses detail label over LAN HTTP,workspace.spec.ts,324,3840,combined,expected,live1230 expected / combined expected
+material toolbar standard embeds capsule search without overlap over LAN HTTP,workspace.spec.ts,438,4884,combined,expected,live1230 expected / combined expected
+material toolbar stocked embeds capsule search without overlap over LAN HTTP,workspace.spec.ts,438,5316,combined,expected,live1230 expected / combined expected
+mechanical BOM classification checks show excluded instances and scoped quantities without changing BOM,workspace.spec.ts,14775,5112,combined,expected,live1230 expected / combined expected
+nameplate split entry and hardware confirmation feed content-only manufacturing,workspace.spec.ts,7786,22100,combinedMore,expected,liveMore expected / combinedMore expected
+navigation reuses information and BOM panels without repeating nameplate or U9 preview reads,workspace.spec.ts,1691,6647,combined,expected,live1230 expected / combined expected
+non-standard BOM material copy uses a distinct row after release and reload,workspace.spec.ts,512,10115,combined,expected,live1230 expected / combined expected
+nonstandard BOM stays visible after material deletion and refresh without navigation,workspace.spec.ts,14995,8516,combined,expected,live1230 expected / combined expected
+nonstandard supplement selects only two approved drawing updates against instance baseline,workspace.spec.ts,15758,7083,combinedMore,expected,liveMore expected / combinedMore expected
+one configuration per fold and themed arrows with explicit quantity confirmation,workspace.spec.ts,849,5970,combined,expected,live1230 expected / combined expected
+"personnel initials search and bulk assignment keep selected projects, permissions and dialog feedback consistent",workspace.spec.ts,2170,38210,combinedMore,expected,liveMore expected / combinedMore expected
+procurement BOM kind filter stays on one line and filters all three kinds,workspace.spec.ts,8580,10284,combined,expected,live1230 expected / combined expected
+procurement drawing attachment column opens published files read only over LAN HTTP,workspace.spec.ts,2394,9412,combinedMore,expected,liveMore expected / combinedMore expected
+production drawing pagination scrolls and selects the whole package,workspace.spec.ts,14532,9087,combinedMore,expected,liveMore expected / combinedMore expected
+"production drawings open by project and package, then download selected versions",workspace.spec.ts,14596,16452,combinedMore,expected,liveMore expected / combinedMore expected
+production flow control can be configured from release tracking permissions,workspace.spec.ts,12821,6545,combined,expected,live1230 expected / combined expected
+production package search keeps filtering without summary totals over LAN HTTP,workspace.spec.ts,14380,12847,combinedMore,expected,liveMore expected / combinedMore expected
+program template owner can delete a saved draft after confirmation,workspace.spec.ts,7589,5982,combinedMore,expected,liveMore expected / combinedMore expected
+project information shows family members and persists independent nameplates,workspace.spec.ts,7935,47774,combinedMore,expected,liveMore expected / combinedMore expected
+project list creates sorted child projects below read-only parent details,workspace.spec.ts,6837,9033,combinedMore,expected,liveMore expected / combinedMore expected
+project overview renders five-stage progress and shipping countdown,workspace.spec.ts,8206,24869,combinedMore,expected,liveMore expected / combinedMore expected
+project settings keeps the confirmed project-copy scope,workspace.spec.ts,9152,7125,combinedMore,expected,liveMore expected / combinedMore expected
+published removed BOM remains searchable in removal history over LAN HTTP,workspace.spec.ts,611,4216,combined,expected,live1230 expected / combined expected
+purchase analysis navigation filters detail permissions and narrow LAN layout,workspace.spec.ts,16386,7421,combined,expected,live1230 expected / combined expected
+read-only roles cannot start approvals or add OPL,mobile-office.spec.ts,296,1762,combined,expected,live1230 expected / combined expected
+rechecking reactivated U9 materials clears stale code warnings without changing or saving codes over LAN HTTP,workspace.spec.ts,13057,5244,combined,expected,live1230 expected / combined expected
+related material candidates remain scrollable within many groups,workspace.spec.ts,9078,7381,combined,expected,live1230 expected / combined expected
+related materials use a scoped right drawer for electrical BOM,workspace.spec.ts,8966,7210,combined,expected,live1230 expected / combined expected
+related-material release gate lists unresolved rows and requires explicit choices before submission (U9 clear),workspace.spec.ts,1238,13419,combined,expected,live1230 expected / combined expected
+related-material release gate lists unresolved rows and requires explicit choices before submission (U9 unavailable),workspace.spec.ts,1238,15622,combined,expected,live1230 expected / combined expected
+relation review saves checked kit instances automatically and independently,workspace.spec.ts,8871,10003,combined,expected,live1230 expected / combined expected
+relation review saves checked material instances automatically and independently,workspace.spec.ts,8871,10381,combined,expected,live1230 expected / combined expected
+release approval copies display project numbers and approval results in the task page and message drawer,workspace.spec.ts,1949,4353,combined,expected,live1230 expected / combined expected
+release approval notifications merge with the pending task over LAN HTTP including resubmission and read history,workspace.spec.ts,6461,6172,combined,expected,live1230 expected / combined expected
+release overview displays failure details and published status,workspace.spec.ts,11258,13339,combined,expected,live1230 expected / combined expected
+release overview keeps outside purchase in a drawer and returns to the overview on cancel,workspace.spec.ts,15574,3844,combined,expected,live1230 expected / combined expected
+release quantity simulation displays first early credit and full frozen target by unit,workspace.spec.ts,1505,4920,combined,expected,live1230 expected / combined expected
+release quantity simulation keeps BOM multiplier and formal net demand consistent,workspace.spec.ts,1410,9878,combined,expected,live1230 expected / combined expected
+released BOM rows expose linked 2D and 3D preview downloads,workspace.spec.ts,8778,10370,combined,expected,live1230 expected / combined expected
+shared categories filter stocked materials and are maintained only in the standard library (administrator),workspace.spec.ts,4043,10833,combined,expected,live1230 expected / combined expected
+shared categories filter stocked materials and are maintained only in the standard library (stock-only manager),workspace.spec.ts,4043,4480,combined,expected,live1230 expected / combined expected
+slow project tab refresh overlays the overview without moving its panels,workspace.spec.ts,1737,2787,combinedMore,expected,liveMore expected / combinedMore expected
+special project application keeps null order date and complete submission approval history over HTTP,workspace.spec.ts,4522,90148,combined,expected,live1230 expected / combined expected
+standard BOM removes confirmed uncoded summaries before release history refresh completes,workspace.spec.ts,15111,4454,combined,expected,live1230 expected / combined expected
+standard drawing versions and BOM files preserve published references over LAN HTTP,workspace.spec.ts,2536,18732,combined,expected,live1230 expected / combined expected
+standard library BOM attachments are read only for execution engineers over LAN HTTP,workspace.spec.ts,663,4851,combined,expected,live1230 expected / combined expected
+standard library and material editor share BOM validation links over LAN HTTP,workspace.spec.ts,2480,12549,combined,expected,live1230 expected / combined expected
+standard library category icon and sidebar visibility can be saved and restored,workspace.spec.ts,3839,27760,combined,expected,live1230 expected / combined expected
+standard library root selection collapses sibling branches and remembers child expansion,workspace.spec.ts,3710,21730,combined,expected,live1230 expected / combined expected
+standard library shows nonempty asset icons and previews attachments before downloading,workspace.spec.ts,4200,15229,combined,expected,live1230 expected / combined expected
+standard materials open the standard structure BOM under the shared navigation,workspace.spec.ts,4352,3838,combined,expected,live1230 expected / combined expected
+standard release item version uses its frozen BOM publication version,workspace.spec.ts,7707,4540,combined,expected,live1230 expected / combined expected
+stocked material cycle hints explain insufficient data on hover and focus,workspace.spec.ts,3976,5626,combined,expected,live1230 expected / combined expected
+summary BOM duplicate kit and ordinary additions keep existing rows unchanged on LAN HTTP,workspace.spec.ts,2920,10345,combined,expected,live1230 expected / combined expected
+summary material check includes hidden instances and exposes their failures,workspace.spec.ts,13124,3290,combined,expected,live1230 expected / combined expected
+supplement release links multiple OPL issues and exposes complete publication history over LAN HTTP,workspace.spec.ts,11773,9628,combined,expected,live1230 expected / combined expected
+system interfaces save material schedule and purchase collection settings,workspace.spec.ts,16284,16366,combined,expected,live1230 expected / combined expected
+system interfaces select material sync categories and compare local and U9C counts,workspace.spec.ts,16140,13866,combined,expected,live1230 expected / combined expected
+table column settings follow the account after clearing browser storage,late-batch.spec.ts,2790,23713,late1,expected,liveMore unexpected / combinedMore expected / late1 expected
+three BOM categories compare inside the release picker and return to the previous BOM,workspace.spec.ts,9483,21683,combinedMore,expected,live1230 expected / combined unexpected / combinedMore expected
+three BOM categories highlight state and differences behind text,workspace.spec.ts,9383,13708,combined,expected,live1230 expected / combined expected
+three BOMs process summary groups and load instance structure only in source data,workspace.spec.ts,11043,10230,combined,expected,live1230 expected / combined expected
+"uncoded release with server quantities keeps each source instance, model and configuration separate",workspace.spec.ts,15193,4859,combined,expected,live1230 expected / combined expected
+"unreleased materials: open task, find pending BOM, postpone and inspect project report on LAN",workspace.spec.ts,17167,17777,combined,expected,live1230 expected / combined expected
+unsaved new standard rows report unknown codes in check results and issue cells,workspace.spec.ts,13172,5559,combinedMore,expected,liveMore expected / combinedMore expected
+wear-part BOM aggregates categories and stays outside release,workspace.spec.ts,8692,6786,combined,expected,live1230 expected / combined expected
+数量按钮与上下键按1增减，小数和工时例外保留,quantity-step.spec.ts,5,2865,qty,expected,qty expected

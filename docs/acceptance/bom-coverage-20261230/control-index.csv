@@ -1,0 +1,1494 @@
+﻿现编号,文件,行,控件,显示内容,事件,起始编号,事件证据来源
+0,App.vue,2233,button,返回发布,click returnToRelease,0,"Chrome,组件"
+1,App.vue,2236,DocumentTree,,update:query value => releaseReview.selected ? releaseReview.setQuery(value) : workspace.searchQuery.value=value / update:filter value => releaseReview.selected ? releaseReview.setFilter(value) : workspace.setDocumentFilter(value) / select node => releaseReview.selected ? releaseReview.selectDocument(node.documentId ?? '') : workspace.selectNode(node) / refresh () => { releaseReview.reload(); if(!releaseReview.selected) refreshDocumentTree() } / open workspace.openDocument / open-folder openWorkspaceFolder / versions node => node.documentId && openVersionDocument(node.documentId),1,无独立事件记录
+2,App.vue,2255,select,选择图档发布审核,change releaseReview.selectPackage(($event.target as HTMLSelectElement).value),2,"Chrome,组件"
+3,App.vue,2255,option,{{ item.number }}  ·  {{ item.steps.find(step => step.status === 'current' && step.id !== 'production-release')?.stage || item.state }},,3,无独立事件记录
+4,components/AiAssistant.vue,98,button,查看使用说明,click draft = '如何在系统中查看项目BOM及发布状态？',4,finalA
+5,components/AiAssistant.vue,98,button,查找物料,click enableBusiness(); draft = '帮我查找名称包含传感器的物料。',5,finalA
+6,components/AlignedDetailTable.vue,57,button,`复制${fields.get(index)!.key === 'code' ? '料号' : '型号'} ${row[fields.get(index)!.key]}`,"click copyText(String(row[fields.get(index)!.key]), fields.get(index)!.key === 'code' ? '料号' : '型号')",6,finalA
+7,components/ApprovalConditionEditor.vue,25,select,条件关系,v-model step.conditions.match,7,无独立事件记录
+8,components/ApprovalConditionEditor.vue,25,option,全部满足,,8,无独立事件记录
+9,components/ApprovalConditionEditor.vue,25,option,任一满足,,9,无独立事件记录
+10,components/ApprovalConditionEditor.vue,27,select,条件字段,change change(rule) / v-model rule.field,10,无独立事件记录
+11,components/ApprovalConditionEditor.vue,27,option,{{ field.label }},,11,无独立事件记录
+12,components/ApprovalConditionEditor.vue,28,select,比较方式,v-model rule.operator,12,无独立事件记录
+13,components/ApprovalConditionEditor.vue,28,option,{{ conditionOperators[op] }},,13,无独立事件记录
+14,components/ApprovalConditionEditor.vue,30,select,条件比较值,v-model rule.value,14,无独立事件记录
+15,components/ApprovalConditionEditor.vue,30,option,请选择,,15,无独立事件记录
+16,components/ApprovalConditionEditor.vue,30,option,{{ label }},,16,无独立事件记录
+17,components/ApprovalConditionEditor.vue,31,input,条件比较值,input rule.value = ($event.target as HTMLInputElement).value,17,无独立事件记录
+18,components/ApprovalConditionEditor.vue,33,button,删除条件,click remove(index),18,finalA
+19,components/ApprovalConditionEditor.vue,35,button,添加条件,click add,19,finalA
+20,components/ApprovalCopyRecipientsEditor.vue,20,select,`抄送对象${index+1}范围`,"change source(index,($event.target as HTMLSelectElement).value as ApprovalCopyRecipient['source'])",20,无独立事件记录
+21,components/ApprovalCopyRecipientsEditor.vue,20,option,{{label}},,21,无独立事件记录
+22,components/ApprovalCopyRecipientsEditor.vue,21,option,请选择人员,,22,无独立事件记录
+23,components/ApprovalCopyRecipientsEditor.vue,21,option,{{ user.displayName }},,23,无独立事件记录
+24,components/ApprovalCopyRecipientsEditor.vue,22,select,`抄送对象${index+1}部门`,"change update(index,{target:($event.target as HTMLSelectElement).value})",24,无独立事件记录
+25,components/ApprovalCopyRecipientsEditor.vue,22,option,请选择部门,,25,无独立事件记录
+26,components/ApprovalCopyRecipientsEditor.vue,22,option,"{{notificationDepartmentPath(directory,unit.id)}}",,26,无独立事件记录
+27,components/ApprovalCopyRecipientsEditor.vue,23,select,`抄送对象${index+1}角色`,"change update(index,{target:($event.target as HTMLSelectElement).value})",27,无独立事件记录
+28,components/ApprovalCopyRecipientsEditor.vue,23,option,请选择角色,,28,无独立事件记录
+29,components/ApprovalCopyRecipientsEditor.vue,23,option,{{role.name}},,"29,35",无独立事件记录
+30,components/ApprovalCopyRecipientsEditor.vue,24,select,`抄送对象${index+1}项目角色`,"change update(index,{target:($event.target as HTMLSelectElement).value})",30,无独立事件记录
+31,components/ApprovalCopyRecipientsEditor.vue,24,option,请选择项目角色,,31,无独立事件记录
+32,components/ApprovalCopyRecipientsEditor.vue,24,option,{{role.label}},,32,无独立事件记录
+33,components/ApprovalCopyRecipientsEditor.vue,25,select,`抄送对象${index+1}角色`,"change update(index,{roleCode:($event.target as HTMLSelectElement).value||null})",33,无独立事件记录
+34,components/ApprovalCopyRecipientsEditor.vue,25,option,全部有效成员,,34,无独立事件记录
+35,components/ApprovalCopyRecipientsEditor.vue,25,option,{{role.name}},,"29,35",无独立事件记录
+36,components/ApprovalCopyRecipientsEditor.vue,26,input,`抄送对象${index+1}包含下级部门`,"change update(index,{includeSubdepartments:($event.target as HTMLInputElement).checked})",36,无独立事件记录
+37,components/ApprovalCopyRecipientsEditor.vue,27,button,`删除抄送对象${index+1}`,"click emit('update:modelValue',modelValue.filter((_,i)=>i!==index))",37,finalA
+38,components/ApprovalCopyRecipientsEditor.vue,30,button,添加抄送对象,"click emit('update:modelValue',[...modelValue,{source:'User',target:''}])",38,finalA
+39,components/ApprovalFlowCanvas.vue,10,ApprovalFlowSequence,,"select emit('select',$event) / insert (nodes,index,kind)=>emit('insert',nodes,index,kind) / drop (id,nodes,index)=>emit('moveNode',id,nodes,index) / add-branch emit('addBranch',$event) / shift-branch (node,index,offset)=>emit('shiftBranch',node,index,offset)",39,无独立事件记录
+40,components/ApprovalFlowInsertion.vue,11,button,label,,40,补点观察
+41,components/ApprovalFlowInsertion.vue,13,button,审核节点,click insert('Approval'),41,finalA
+42,components/ApprovalFlowInsertion.vue,14,button,条件分支,click insert('Condition'),42,finalA
+43,components/ApprovalFlowSequence.vue,17,div,,"dragover undefined / drop drop($event,index)",43,无独立事件记录
+44,components/ApprovalFlowSequence.vue,21,button,,"dragstart drag($event,node) / click emit('select',node.stage!)",44,补点观察
+45,components/ApprovalFlowSequence.vue,25,button,抄送 ·  {{step(node)?.copyOnApproval?.message}},"click emit('select','copy:'+node.stage)",45,finalA
+46,components/ApprovalFlowSequence.vue,28,button,◇  {{node.name}},"dragstart drag($event,node) / click emit('select',node.id)",46,finalA
+47,components/ApprovalFlowSequence.vue,29,button,添加条件分支,"click emit('addBranch',node)",47,finalA
+48,components/ApprovalFlowSequence.vue,32,button,提高分支优先级,"click emit('shiftBranch',node,branchIndex,-1)",48,finalA
+49,components/ApprovalFlowSequence.vue,32,button,降低分支优先级,"click emit('shiftBranch',node,branchIndex,1)",49,finalA
+50,components/ApprovalFlowSequence.vue,34,button,'编辑分支：'+branch.name,"click emit('select',branch.id)",50,finalA
+51,components/ApprovalFlowSequence.vue,35,ApprovalFlowSequence,,"select emit('select',$event) / insert (list,index,kind)=>emit('insert',list,index,kind) / drop (id,list,index)=>emit('drop',id,list,index) / add-branch emit('addBranch',$event) / shift-branch (node,index,offset)=>emit('shiftBranch',node,index,offset)",51,无独立事件记录
+52,components/ApprovalFlowSequence.vue,41,div,,"dragover undefined / drop drop($event,nodes.length)",52,无独立事件记录
+53,components/ApprovalNoteEditor.vue,25,textarea,,input draft = ($event.target as HTMLTextAreaElement).value,53,无独立事件记录
+54,components/ApprovalWorkflowSettings.vue,411,el-tab-pane,项目奖金规则,,54,无独立事件记录
+55,components/ApprovalWorkflowSettings.vue,412,el-tab-pane,"({ 'standard-release': '标准件审批', 'nonstandard-release': '非标件审批', 'electrical-release': '电气件审批', 'electrical-drawing-release': '电气图纸发布' } as Record<string, string>)[flow.code] || flow.name",,55,组件
+56,components/ApprovalWorkflowSettings.vue,417,button,完成时抄送,click selectedNodes[flow.code]='notification',56,finalA
+57,components/ApprovalWorkflowSettings.vue,418,button,保存审批设置,click save(flow.code),57,组件
+58,components/ApprovalWorkflowSettings.vue,424,ApprovalFlowCanvas,,"select selectedNodes[flow.code] = $event / insert (nodes,index,kind)=>addStep(flow,nodes,index,kind) / move-node (id,nodes,index)=>moveGraphNode(flow,id,nodes,index) / add-branch addBranch(flow,$event) / shift-branch (node,index,offset)=>shiftBranch(node,index,offset)",58,无独立事件记录
+59,components/ApprovalWorkflowSettings.vue,433,input,分支名称,v-model selectedBranch(flow)!.name,59,无独立事件记录
+60,components/ApprovalWorkflowSettings.vue,436,button,至少保留一个条件分支和其他情况；可在条件节点设置中删除整个分支节点,"click removeBranch(flow,selectedBranch(flow)!)",60,finalA
+61,components/ApprovalWorkflowSettings.vue,439,input,条件节点名称,v-model selectedCondition(flow)!.name,61,无独立事件记录
+62,components/ApprovalWorkflowSettings.vue,441,button,上移条件节点,"click shiftNode(flow,selectedNode(flow),-1)",62,finalA
+63,components/ApprovalWorkflowSettings.vue,441,button,下移条件节点,"click shiftNode(flow,selectedNode(flow),1)",63,finalA
+64,components/ApprovalWorkflowSettings.vue,441,button,删除条件及其中节点,"click removeNode(flow,selectedNode(flow))",64,finalA
+65,components/ApprovalWorkflowSettings.vue,442,select,条件节点移动到,"change moveTo(flow,selectedNode(flow),($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value=''",65,无独立事件记录
+66,components/ApprovalWorkflowSettings.vue,442,option,请选择位置,,"66,111",无独立事件记录
+67,components/ApprovalWorkflowSettings.vue,442,option,{{target.name}},,"67,112",无独立事件记录
+68,components/ApprovalWorkflowSettings.vue,448,textarea,,v-model step.copyOnApproval.message,68,组件
+69,components/ApprovalWorkflowSettings.vue,450,button,移除抄送,click step.copyOnApproval = null; selectedNodes[flow.code] = step.stage,69,finalA
+70,components/ApprovalWorkflowSettings.vue,457,input,,v-model step.name,70,组件
+71,components/ApprovalWorkflowSettings.vue,459,input,,,71,无独立事件记录
+72,components/ApprovalWorkflowSettings.vue,460,select,审批人来源,change changeSource(step) / v-model step.assigneeSource,72,组件
+73,components/ApprovalWorkflowSettings.vue,461,option,指定角色,,73,无独立事件记录
+74,components/ApprovalWorkflowSettings.vue,462,option,指定部门成员,,74,无独立事件记录
+75,components/ApprovalWorkflowSettings.vue,463,option,多部门并行审批,,75,无独立事件记录
+76,components/ApprovalWorkflowSettings.vue,464,option,项目主设计,,76,无独立事件记录
+77,components/ApprovalWorkflowSettings.vue,465,option,项目执行事业部主负责人,,77,无独立事件记录
+78,components/ApprovalWorkflowSettings.vue,466,option,提交人主部门负责人,,78,无独立事件记录
+79,components/ApprovalWorkflowSettings.vue,467,option,上级部门负责人,,79,无独立事件记录
+80,components/ApprovalWorkflowSettings.vue,468,option,指定人员,,80,无独立事件记录
+81,components/ApprovalWorkflowSettings.vue,469,option,指定部门负责人,,81,无独立事件记录
+82,components/ApprovalWorkflowSettings.vue,474,option,请选择人员,,82,无独立事件记录
+83,components/ApprovalWorkflowSettings.vue,475,option,原指定人员已停用或不存在，请重新选择,,83,无独立事件记录
+84,components/ApprovalWorkflowSettings.vue,476,option,{{ user.displayName }},,84,组件
+85,components/ApprovalWorkflowSettings.vue,482,select,并行审批部门,v-model branch.unitId,85,无独立事件记录
+86,components/ApprovalWorkflowSettings.vue,482,option,请选择部门,,"86,92",无独立事件记录
+87,components/ApprovalWorkflowSettings.vue,482,option,{{ unit.name }},,87,无独立事件记录
+88,components/ApprovalWorkflowSettings.vue,483,input,,v-model branch.requireAll,88,无独立事件记录
+89,components/ApprovalWorkflowSettings.vue,484,button,移除部门,"click step.parallelDepartments!.splice(b, 1)",89,finalA
+90,components/ApprovalWorkflowSettings.vue,486,button,添加并行部门,"click (step.parallelDepartments ??= []).push({ unitId: '', requireAll: false })",90,finalA
+91,components/ApprovalWorkflowSettings.vue,489,select,指定部门,v-model step.fixedUnitId,91,组件
+92,components/ApprovalWorkflowSettings.vue,490,option,请选择部门,,"86,92",无独立事件记录
+93,components/ApprovalWorkflowSettings.vue,491,option,原指定部门已停用或不存在，请重新选择,,93,无独立事件记录
+94,components/ApprovalWorkflowSettings.vue,492,option,{{ step.assigneeSource === 'DepartmentMembers' ? unit.name : unitLabel(unit) }},,94,无独立事件记录
+95,components/ApprovalWorkflowSettings.vue,499,input,,"change setPeerRole(step, role.role, ($event.target as HTMLInputElement).checked)",95,组件
+96,components/ApprovalWorkflowSettings.vue,508,input,,v-model step.roleCodes,96,组件
+97,components/ApprovalWorkflowSettings.vue,511,select,多人审批方式,change step.requireAllApprovers = ($event.target as HTMLSelectElement).value === 'all',97,组件
+98,components/ApprovalWorkflowSettings.vue,513,option,或签（任一人通过）,,98,无独立事件记录
+99,components/ApprovalWorkflowSettings.vue,513,option,会签（所有人通过）,,99,无独立事件记录
+100,components/ApprovalWorkflowSettings.vue,518,input,,"change step.policy = { ...step.policy, requireOpinion: ($event.target as HTMLInputElement).checked }",100,无独立事件记录
+101,components/ApprovalWorkflowSettings.vue,520,input,,"change step.policy = { ...step.policy, disableTransfer: ($event.target as HTMLInputElement).checked }",101,无独立事件记录
+102,components/ApprovalWorkflowSettings.vue,522,input,,"change step.policy = { ...step.policy, editBusinessNote: ($event.target as HTMLInputElement).checked }",102,组件
+103,components/ApprovalWorkflowSettings.vue,527,select,无处理人时,v-model step.emptyFallbackUser,103,无独立事件记录
+104,components/ApprovalWorkflowSettings.vue,528,option,阻止提交并提示原因,,104,无独立事件记录
+105,components/ApprovalWorkflowSettings.vue,529,option,转给 {{ user.displayName }},,105,无独立事件记录
+106,components/ApprovalWorkflowSettings.vue,533,button,{{ step.copyOnApproval ? '编辑抄送' : '添加抄送' }},"click step.copyOnApproval ??= { source: 'Submitter', target: '', message: step.name + '已通过。' }; selectedNodes[flow.code] = 'copy:' + step.stage",106,组件
+107,components/ApprovalWorkflowSettings.vue,534,button,上移节点,"click moveStep(flow, index, -1)",107,组件
+108,components/ApprovalWorkflowSettings.vue,535,button,下移节点,"click moveStep(flow, index, 1)",108,组件
+109,components/ApprovalWorkflowSettings.vue,536,button,删除节点,"click removeNode(flow,step.stage)",109,组件
+110,components/ApprovalWorkflowSettings.vue,538,select,审核节点移动到,"change moveTo(flow,step.stage,($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value=''",110,无独立事件记录
+111,components/ApprovalWorkflowSettings.vue,538,option,请选择位置,,"66,111",无独立事件记录
+112,components/ApprovalWorkflowSettings.vue,538,option,{{target.name}},,"67,112",无独立事件记录
+113,components/ApprovalWorkflowSettings.vue,545,select,`${flow.name}紧急代批角色`,"change changeEmergency(flow, ($event.target as HTMLSelectElement).value)",113,组件
+114,components/ApprovalWorkflowSettings.vue,546,option,未启用,,114,无独立事件记录
+115,components/ApprovalWorkflowSettings.vue,546,option,默认（事业部经理）,,115,无独立事件记录
+116,components/ApprovalWorkflowSettings.vue,547,option,{{ role.name }},,116,无独立事件记录
+117,components/ApprovalWorkflowSettings.vue,552,button,添加审批节点,click addStep(flow),117,组件
+118,components/ApprovalWorkflowSettings.vue,557,el-tab-pane,发布审核时长,,118,无独立事件记录
+119,components/ApprovalWorkflowSettings.vue,561,button,保存设置,click save('review-timing'),119,组件
+120,components/ApprovalWorkflowSettings.vue,568,input,field.label + '（秒）',v-model timingDraft[field.key],120,组件
+121,components/ApprovalWorkflowSettings.vue,576,el-tab-pane,增补/变更规则,,121,无独立事件记录
+122,components/ApprovalWorkflowSettings.vue,578,button,保存规则,click save('change-rules'),122,组件
+123,components/ApprovalWorkflowSettings.vue,582,input,,v-model formalSupplementPolicies[item.key as keyof FormalSupplementPolicies].maximumCount,123,组件
+124,components/ApprovalWorkflowSettings.vue,583,input,,"change toggleUnlimited(item.key as keyof FormalSupplementPolicies, 'maximumCount', ($event.target as HTMLInputElement).checked)",124,无独立事件记录
+125,components/ApprovalWorkflowSettings.vue,584,input,,v-model formalSupplementPolicies[item.key as keyof FormalSupplementPolicies].validDays,125,无独立事件记录
+126,components/ApprovalWorkflowSettings.vue,585,input,,"change toggleUnlimited(item.key as keyof FormalSupplementPolicies, 'validDays', ($event.target as HTMLInputElement).checked)",126,无独立事件记录
+127,components/ApprovalWorkflowSettings.vue,589,input,`${group.category}具体原因 ${reason}`,"v-model reasonLabels[reasonKey(group.category, reason)]",127,组件
+128,components/ApprovalWorkflowSettings.vue,589,input,"'加入考核 ' + reasonLabels[reasonKey(group.category, reason)]","change setAssessmentReason(reasonKey(group.category, reason), ($event.target as HTMLInputElement).checked)",128,组件
+129,components/ApprovalWorkflowSettings.vue,589,button,"`上移${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`","click moveReason(group, index, -1)",129,组件
+130,components/ApprovalWorkflowSettings.vue,589,button,"`下移${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`","click moveReason(group, index, 1)",130,组件
+131,components/ApprovalWorkflowSettings.vue,589,button,"`删除${group.category}原因 ${reasonLabels[reasonKey(group.category, reason)]}`","click removeReason(group, reason)",131,组件
+132,components/ApprovalWorkflowSettings.vue,589,button,新增原因,click addReason(group),132,组件
+133,components/AssignedBomRelease.vue,73,button,返回待办,click $emit('back'),133,finalA
+134,components/AssignedBomRelease.vue,77,button,重试,click load,134,finalA
+135,components/AuditLog.vue,148,el-option,BOM发布,,135,无独立事件记录
+136,components/BomBrandEditor.vue,64,ElAutocomplete,label ?? '内联编辑品牌',update:model-value update / select commit / blur commit,136,"Chrome,组件"
+137,components/BomClassificationCheck.vue,88,button,分类异常检查,click load,137,"Chrome,组件"
+138,components/BomClassificationCheck.vue,92,button,刷新,click load,138,finalA
+139,components/BomClassificationCheck.vue,98,button,重新读取,click load,139,组件
+140,components/BomClassificationCheck.vue,115,select,筛选分类检查状态,v-model status,140,"Chrome,组件"
+141,components/BomClassificationCheck.vue,116,option,全部状态（ {{ report.items.length }} ）,,141,无独立事件记录
+142,components/BomClassificationCheck.vue,117,option,{{ label }} （ {{ count }} ）,,142,无独立事件记录
+143,components/BomClassificationCheck.vue,119,input,搜索分类检查明细,v-model keyword,143,"Chrome,组件"
+144,components/BomEntryOptionsEditor.vue,74,form,,submit save,144,无独立事件记录
+145,components/BomEntryOptionsEditor.vue,78,button,新增材质,click addRow,145,finalA
+146,components/BomEntryOptionsEditor.vue,89,input,'材质名称 ' + ((page - 1) * pageSize + index + 1),v-model row.material,146,无独立事件记录
+147,components/BomEntryOptionsEditor.vue,98,input,,,147,无独立事件记录
+148,components/BomEntryOptionsEditor.vue,105,textarea,材质备注,v-model row.note,148,无独立事件记录
+149,components/BomEntryOptionsEditor.vue,106,button,删除材质,click removeRow(row.id),149,finalA
+150,components/BomEntryOptionsEditor.vue,118,textarea,每行一项,v-model text[field.key],150,无独立事件记录
+151,components/BomFilesDialog.vue,124,el-button,采用当前启用版本及资料,click adopt,151,finalA
+152,components/BomFilesDialog.vue,124,el-select,项目附件用途,v-model purpose,152,无独立事件记录
+153,components/BomFilesDialog.vue,124,el-option,item,,153,无独立事件记录
+154,components/BomFilesDialog.vue,124,input,上传项目附件,change upload,154,Chrome
+155,components/BomFilesDialog.vue,125,el-button,预览,"click open(file,true)",155,Chrome
+156,components/BomFilesDialog.vue,125,el-button,下载,"click open(file,false)",156,finalA
+157,components/BomFilesDialog.vue,125,el-button,移除,click remove(file),157,finalA
+158,components/BomFilesDialog.vue,127,el-button,关闭,click emit('close'),158,Chrome
+159,components/BomHeaderMaterialDirectory.vue,58,el-input,搜索BOM表头料号,v-model query,159,组件
+160,components/BomHeaderMaterialDirectory.vue,59,el-button,刷新,click load,160,组件
+161,components/BomHeaderMaterialDirectory.vue,75,el-button,查看对应BOM,click openBom(row),161,组件
+162,components/BomHeaderMaterialDirectory.vue,76,el-button,安全删除,click removal = row,162,"Chrome,组件"
+163,components/BomHeaderRemovalDialog.vue,96,el-input,输入完整料号以确认,v-model confirmation,163,"Chrome,组件"
+164,components/BomHeaderRemovalDialog.vue,107,el-button,取消,click open = false,164,Chrome
+165,components/BomHeaderRemovalDialog.vue,108,el-button,{{ action.button }},click submit,165,"Chrome,组件"
+166,components/BomHeaderRemovalDialog.vue,109,el-button,重新核对,click inspect,166,组件
+167,components/BomHierarchyOverview.vue,777,button,isMainProject ? '申请当前主项目及有权限的子项目的一级料号，跳过已有料号和处理中的项目。' : '仅申请当前子项目的一级料号。',click applyMaster(),167,组件
+168,components/BomHierarchyOverview.vue,780,button,hasExpandedCategories ? '折叠全部三类BOM' : '展开全部三类BOM',click toggleAllCategories,168,组件
+169,components/BomHierarchyOverview.vue,783,button,刷新多级BOM,click refreshOverview,169,组件
+170,components/BomHierarchyOverview.vue,794,button,查看同步记录,click loadHistory(historyProjects.find(item => item.id === project.id)?.id ?? historyProjects[0]!.id),170,组件
+171,components/BomHierarchyOverview.vue,804,tr,,"click row.canExpand && toggleProjectRow($event, row.project)",171,"Chrome,组件"
+172,components/BomHierarchyOverview.vue,812,BomStructureToggle,`${isProjectExpanded(row.project) ? '折叠' : '展开'}${row.project.code}的三类BOM`,click toggleProject(row.project),172,组件
+173,components/BomHierarchyOverview.vue,816,button,`进入${row.project.code}的${row.label}`,"click emit('openBom', row.project.id, row.kind as VisibleBomKind)",173,"Chrome,组件"
+174,components/BomHierarchyOverview.vue,820,button,`为${row.project.code}申请料号`,click applyMaster(row.project.id),174,组件
+175,components/BomHierarchyOverview.vue,833,button,`重试 ${row.project.code} ${row.headerKind} 料号自动处理`,click retryAutomatic(row.header),175,组件
+176,components/BomHierarchyOverview.vue,839,button,{{ u9BomStateText(row) }},click ElMessage.error(u9Reasons[row.key]),176,finalA
+177,components/BomHierarchyOverview.vue,841,button,{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }},click syncU9Bom(row),177,组件
+178,components/BomHierarchyOverview.vue,855,el-select,查看项目,change loadHistory,178,无独立事件记录
+179,components/BomHierarchyOverview.vue,856,el-option,item.code + ' · ' + item.name,,179,无独立事件记录
+180,components/BomHierarchyOverview.vue,858,button,刷新,click loadHistory(historyProjectId),180,finalA
+181,components/BomImportPreview.vue,32,input,,v-model replace,181,组件
+182,components/BomImportPreview.vue,36,button,重新预览,click load,182,组件
+183,components/BomImportPreview.vue,38,button,{{ label || '全部' }}   {{ label ? counts[label] : review.rows.length }},click filter=label,183,finalA
+184,components/BomImportPreview.vue,45,input,,v-model acknowledged,184,组件
+185,components/BomImportPreview.vue,48,button,取消,click emit('close'),185,组件
+186,components/BomImportPreview.vue,49,button,确认导入,"click allowed && review && emit('confirm',{ version:review.version,replace })",186,组件
+187,components/BomInventoryRecommendations.vue,272,div,,click panelVisible = false / keydown panelVisible = false,187,无独立事件记录
+188,components/BomInventoryRecommendations.vue,277,button,关闭库存推荐,click panelVisible = false,188,组件
+189,components/BomInventoryRecommendations.vue,281,button,库存设置,click openSettings,189,组件
+190,components/BomInventoryRecommendations.vue,281,button,重新扫描,click scan,190,组件
+191,components/BomInventoryRecommendations.vue,285,input,,v-model draftWarehouses,191,组件
+192,components/BomInventoryRecommendations.vue,286,button,恢复默认,click draftWarehouses = warehouseNames.filter(isDefaultInventoryWarehouse),192,finalA
+193,components/BomInventoryRecommendations.vue,286,button,取消,click settingsOpen = false,193,finalA
+194,components/BomInventoryRecommendations.vue,286,button,保存并扫描,click saveSettings,194,组件
+195,components/BomInventoryRecommendations.vue,295,tr,`选择现有物料 ${item.drawingNumber || item.name}`,click selectRow(item) / keydown selectRow(item) / keydown selectRow(item),195,组件
+196,components/BomInventoryRecommendations.vue,316,button,{{ stock.materialCode.trim().toUpperCase() === selected.drawingNumber.trim().toUpperCase() ? '原料号库存' : '查看对比' }},click inspect(stock),196,组件
+197,components/BomInventoryRecommendations.vue,320,button,刷新,click refreshCandidate,197,组件
+198,components/BomInventoryRecommendations.vue,327,input,,v-model confirmed,198,组件
+199,components/BomInventoryRecommendations.vue,328,button,保留原物料,click retain,199,组件
+200,components/BomInventoryRecommendations.vue,328,button,确认替换,click adopt,200,组件
+201,components/BomInventoryRecommendations.vue,337,button,关闭,click panelVisible = false,201,finalA
+202,components/BomManager.vue,6805,button,"{{ [componentBomLabels[match.kind], '第 ' + match.item.sequence + ' 行', match.item.drawingNumber, match.item.name,
+            match.item.sourceConfiguration, match.item.parentDrawingNumber && '上级 ' + match.item.parentDrawingNumber].filter(Boolean).join(' · ') }}",click locateComponentBomRow(match),202,finalA
+203,components/BomManager.vue,6813,BomImportPreview,,"close importFile = undefined / confirm value => { if(importFile && !hasStagedEdits && hasBomOperation('import')) emit('import', kind as BomKind, importFile, value); importFile = undefined }",203,无独立事件记录
+204,components/BomManager.vue,6817,input,,change importSelected,204,无独立事件记录
+205,components/BomManager.vue,6820,button,多级总览,click requestKind('Overview'),205,Chrome
+206,components/BomManager.vue,6821,button,unresolvedCount ? `待处理 ${unresolvedCount} 项` : undefined,click requestKind('Source'),206,"Chrome,组件"
+207,components/BomManager.vue,6833,button,标准件  {{ standardSummaryRows.length }},click requestKind('Standard'),207,"Chrome,组件"
+208,components/BomManager.vue,6834,button,非标件  {{ nonStandardSummaryRows.length }},click requestKind('NonStandard'),208,"Chrome,组件"
+209,components/BomManager.vue,6835,button,电气件  {{ electricalSummaryRows.length }},click requestKind('Electrical'),209,"Chrome,组件"
+210,components/BomManager.vue,6836,button,易损件  {{ wearPartSummaryRows.length }},click requestKind('WearPart'),210,"Chrome,组件"
+211,components/BomManager.vue,6842,button,待发布  {{ pendingMaterials?.rows.length ?? 0 }},click onPendingDetails?.(),211,Chrome
+212,components/BomManager.vue,6843,button,{{ pendingFilter ? '显示全部' : '只看待发布' }},click togglePending,212,finalA
+213,components/BomManager.vue,6850,button,对比源数据,click requestGenerate,213,组件
+214,components/BomManager.vue,6857,button,重新读取,"click emit('kindChange', 'Source')",214,finalA
+215,components/BomManager.vue,6868,button,导出易损件清单与图纸,click exportBom('WearPart'),215,"Chrome,组件"
+216,components/BomManager.vue,6877,button,重试,click refreshQuantities,216,finalA
+217,components/BomManager.vue,6884,button,全部  {{ comparison.entries.size }},click comparisonFilter = 'All',217,组件
+218,components/BomManager.vue,6885,button,已发布  {{ comparison.released.length }},click comparisonFilter = 'Released',218,补点观察
+219,components/BomManager.vue,6886,button,新增  {{ comparison.added.length }},click comparisonFilter = 'Added',219,组件
+220,components/BomManager.vue,6887,button,版本更新  {{ comparison.versionUpdated.length }},click comparisonFilter = 'VersionUpdated',220,组件
+221,components/BomManager.vue,6888,button,该版本由属性回写产生：只写入属性，零件几何未变更,click comparisonFilter = 'PropertyUpdated',221,组件
+222,components/BomManager.vue,6889,button,修改  {{ comparison.modified.length }},click comparisonFilter = 'Modified',222,组件
+223,components/BomManager.vue,6890,button,`与${comparisonBaseline?.label ?? '发布基线'}相比，本工作版已移除的物料；已发布的移除记录可在历史已移除中查看`,click comparisonFilter = 'Removed'; removedScope = 'Current',223,组件
+224,components/BomManager.vue,6891,button,查看历次发布已确认的移除记录及移除前总量,click comparisonFilter = 'Removed'; removedScope = 'History',224,"Chrome,组件"
+225,components/BomManager.vue,6904,button,发布信息,,225,"Chrome,组件"
+226,components/BomManager.vue,6914,button,查看发布历史,click openReleaseDrawer(latestPublishedPackage?.id ?? categoryReleasePackages[0]?.id),226,Chrome
+227,components/BomManager.vue,6920,select,选择制造BOM基线,change selectedBaselineId = ($event.target as HTMLSelectElement).value,227,Chrome
+228,components/BomManager.vue,6922,option,{{ baseline.label }} {{ baselineChangeLabel(baseline) }},,228,无独立事件记录
+229,components/BomManager.vue,6937,ElDropdown,,command chooseClassification,230,无独立事件记录
+230,components/BomManager.vue,6938,button,归类,,231,Chrome
+231,components/BomManager.vue,6949,button,copyDisabledReason || '沿用原图，新增一条独立的非标件物料',click copyingMaterial = true,229,"Chrome,组件"
+232,components/BomManager.vue,6953,button,{{ selectedRows[0]?.id ? '替换物料' : '新增物料' }},click withUnlockedSelection(openMaterialReference),233,"Chrome,组件"
+233,components/BomManager.vue,6955,button,relationReviewTitle,click openMaterialRelations(),234,"Chrome,组件"
+234,components/BomManager.vue,6956,button,核对料号,click resolveMissingStandardMaterialCodes('apply'),235,"Chrome,组件"
+235,components/BomManager.vue,6957,button,{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }},click withUnlockedSelection(() => deleteItems(selectedPersistedIds)),245,"Chrome,组件"
+236,components/BomManager.vue,6960,button,hasSelectedCopy ? '复制的物料请直接编辑表格中的可修改字段' : hasSelectedDraftRows ? '新增行请直接编辑表格字段' : '',click withUnlockedSelection(openBatchEditor),232,"Chrome,组件"
+237,components/BomManager.vue,6961,button,查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料,click recycleBinOpen = true,"243,253","组件 / Chrome,组件"
+238,components/BomManager.vue,6964,button,处理审批  {{ activeReleasePackages.length }},click openReleaseDrawer(activeReleasePackages[0]?.id),246,"Chrome,组件"
+239,components/BomManager.vue,6964,button,selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）',click withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))])),247,组件
+240,components/BomManager.vue,6965,button,!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : '',click withUnlockedSelection(retainSelected),248,组件
+241,components/BomManager.vue,6966,button,mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示',click withUnlockedSelection(() => setSelectedReleaseExclusion(!selectedPublishConfirmed)),249,组件
+242,components/BomManager.vue,6967,button,恢复旧的不发布设置,click withUnlockedSelection(restoreLegacyExclusion),250,组件
+243,components/BomManager.vue,6968,button,移除套件,click removeSelectedKitReferences,251,组件
+244,components/BomManager.vue,6969,button,恢复至源,click withUnlockedSelection(restoreSelectedFromSource),252,组件
+245,components/BomManager.vue,6969,button,查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料,click recycleBinOpen = true,"243,253","组件 / Chrome,组件"
+246,components/BomManager.vue,6969,button,已保存的零件无需发布即可加入备件,click addSelectedSpareParts,254,finalA
+247,components/BomManager.vue,6969,button,导入XLSX,click selectImport,255,补点观察
+248,components/BomManager.vue,6969,button,汇总导出 Excel,click exportBom(kind),256,"Chrome,组件"
+249,components/BomManager.vue,6970,button,扫描当前子项目完整BOM的库存相似型号，不受筛选和分页影响,click openInventoryRecommendations(),257,组件
+250,components/BomManager.vue,6971,button,{{ u9BomReading ? '读取U9…' : '按U9校正' }},click withUnlockedSelection(previewU9BomDifferences),258,"Chrome,组件"
+251,components/BomManager.vue,6972,button,属性候选项,click openEntryOptions,259,finalA
+252,components/BomManager.vue,6975,button,撤销修改,click discardStagedEdits,260,"Chrome,组件"
+253,components/BomManager.vue,6977,select,筛选异常类型,v-model exceptionFilter,261,"Chrome,组件"
+254,components/BomManager.vue,6978,option,异常类型,,262,无独立事件记录
+255,components/BomManager.vue,6979,option,全部异常 ( {{ exceptionIndex.byRow.size }} ),,263,无独立事件记录
+256,components/BomManager.vue,6980,option,{{ type }}  ( {{ count }} ),,264,无独立事件记录
+257,components/BomManager.vue,6983,input,仅显示待处理,v-model showPendingOnly,265,组件
+258,components/BomManager.vue,6986,select,BOM 自动保存间隔,change changeAutoSaveMinutes,267,Chrome
+259,components/BomManager.vue,6988,option,{{ minutes ? `自动保存 ${minutes} 分钟` : '关闭自动保存' }},,268,无独立事件记录
+260,components/BomManager.vue,6990,button,{{ pending ? '保存中…' : '保存BOM' }},click saveCurrentBom,269,"Chrome,组件"
+261,components/BomManager.vue,6991,button,{{ canManageReleaseAction('create') ? '按套发布' : '按套设置' }},click openSetSheet,270,"Chrome,组件"
+262,components/BomManager.vue,6993,button,按物料发布,click withUnlockedSelection(() => openReleaseDrawer()),271,"Chrome,组件"
+263,components/BomManager.vue,6997,input,搜索BOM物料,v-model searchQuery,272,"Chrome,组件"
+264,components/BomManager.vue,6998,select,装配体统计范围,v-model assemblyScope,273,组件
+265,components/BomManager.vue,6999,option,项目汇总,,274,无独立事件记录
+266,components/BomManager.vue,7000,option,{{ assembly.drawingNumber || assembly.fileName }},,275,无独立事件记录
+267,components/BomManager.vue,7002,select,筛选物料分类,v-model kindFilter,276,组件
+268,components/BomManager.vue,7003,option,全部分类,,277,无独立事件记录
+269,components/BomManager.vue,7005,option,{{ label }},,278,无独立事件记录
+270,components/BomManager.vue,7006,option,待分类,,279,无独立事件记录
+271,components/BomManager.vue,7008,option,电气件,,280,无独立事件记录
+272,components/BomManager.vue,7010,select,筛选品牌,v-model brandFilter,281,组件
+273,components/BomManager.vue,7010,option,全部品牌,,282,无独立事件记录
+274,components/BomManager.vue,7010,option,{{ brand }},,283,无独立事件记录
+275,components/BomManager.vue,7011,select,筛选材质,v-model materialFilter,284,组件
+276,components/BomManager.vue,7011,option,全部材质,,285,无独立事件记录
+277,components/BomManager.vue,7011,option,{{ material }},,286,无独立事件记录
+278,components/BomManager.vue,7012,button,清空筛选,click clearFilters,287,组件
+279,components/BomManager.vue,7013,button,刷新,click refreshCurrentBom,290,Chrome
+280,components/BomManager.vue,7014,button,列设置,click bomColumnSettings.openDraft(); bomColumnSettingsOpen = true,292,"Chrome,组件"
+281,components/BomManager.vue,7018,button,关闭对比,click closeReleaseComparison,294,"Chrome,组件"
+282,components/BomManager.vue,7020,button,选择发布包,,295,"Chrome,组件"
+283,components/BomManager.vue,7022,button,对比,click applyComparisonChoices,296,"Chrome,组件"
+284,components/BomManager.vue,7024,input,'对比 ' + (item.packageNumber || item.label),v-model selectedComparisonIds,297,"Chrome,组件"
+285,components/BomManager.vue,7027,button,{{ comparisonOpen ? '收起差异' : '对比最新发布版' }},click comparisonOpen = !comparisonOpen; releasePickerOpen = false,298,组件
+286,components/BomManager.vue,7030,select,选择BOM版本,change selectSingleVersion / v-model selectedVersionId,299,"Chrome,组件"
+287,components/BomManager.vue,7031,option,当前工作区 {{ activeDraftVersion ? ` · ${displayVersionLabel(activeDraftVersion.label)} 工作中 · ${formatBomVersionDate(activeDraftVersion)}` : ' · 修改后创建下一工作版' }},,300,无独立事件记录
+288,components/BomManager.vue,7032,option,{{ displayVersionLabel(version.label) }}  ·  {{ versionStateLabel(version.state) }}  ·  {{ formatBomVersionDate(version) }},,301,无独立事件记录
+289,components/BomManager.vue,7044,button,本轮移除  {{ comparison.removed.length }},click removedScope = 'Current',302,"Chrome,组件"
+290,components/BomManager.vue,7045,button,历史已移除  {{ removalHistory.length }},click removedScope = 'History',303,"Chrome,组件"
+291,components/BomManager.vue,7049,div,,wheel stopComponentBomAutoScroll / pointerdown stopComponentBomAutoScroll / keydown stopComponentBomAutoScroll / contextmenu rowWindow.revealAll / selectstart rowWindow.onTextSelection / focusin rowWindow.rememberFocus / focusout rowWindow.forgetFocus,304,无独立事件记录
+292,components/BomManager.vue,7068,input,isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料',change toggleAllRows,305,"Chrome,组件"
+293,components/BomManager.vue,7080,tr,,"click clickBomGroupRow($event, hasChildren, structureKey)",306,"Chrome,组件"
+294,components/BomManager.vue,7081,input,kitGroup?'选择套件 '+row.drawingNumber:'选择配置主料 '+row.drawingNumber,"click undefined / change changeConfigurationSelection(row,$event)",307,"Chrome,组件"
+295,components/BomManager.vue,7082,div,,click undefined,308,组件
+296,components/BomManager.vue,7084,button,'在'+(kitGroup?'套件 ':'关联配置 ')+row.drawingNumber+' '+row._configurationName+'后插入物料',click addRow(groupActionIndex(row)),309,组件
+297,components/BomManager.vue,7094,BomStructureToggle,`选择关联物料 ${row.drawingNumber}`,click openMaterialRelations(row),310,"Chrome,组件"
+298,components/BomManager.vue,7099,BomStructureToggle,`${expanded ? '折叠' : '展开'}${kitGroup ? '套件' : '配套'} ${row.drawingNumber}`,click toggleBomGroup(structureKey),311,"Chrome,组件"
+299,components/BomManager.vue,7109,input,配置汇总数量,click undefined / blur commitConfigurationQuantity / keydown commitConfigurationQuantity / keydown configurationQuantityEditing=null / v-model configurationQuantityEditing.value,312,"Chrome,组件"
+300,components/BomManager.vue,7110,button,(kitGroup?'修改套件数量 ':'修改配置数量 ')+row.drawingNumber+' '+row._configurationName,"click configurationQuantityEditing={key:structureKey,value:row.quantity,row}",313,"Chrome,组件"
+301,components/BomManager.vue,7111,button,'编辑配置主物料 '+row.drawingNumber,click editConfigurationMain(row),314,补点观察
+302,components/BomManager.vue,7112,button,`${row.drawingNumber} · 图纸附件`,click selectedFileRow = row,"315,369","Chrome,组件 / Chrome"
+303,components/BomManager.vue,7117,tr,comparisonRowTitle(row),"click clickBomGroupRow($event, hasChildren, structureKey)",316,"Chrome,组件"
+304,components/BomManager.vue,7118,input,选择物料,"change toggleRow(rowSelectionKey(row), $event)",317,"Chrome,组件"
+305,components/BomManager.vue,7123,button,`在第 ${index + 1} 行下方插入物料`,click addRow(index),318,"Chrome,组件"
+306,components/BomManager.vue,7124,button,`删除未保存的第 ${index + 1} 行`,click removeDraftRow(index),319,组件
+307,components/BomManager.vue,7127,button,row._configurationChild ? `查看${row.drawingNumber}物料详情` : `查看第${index + 1}行物料详情`,click inspectBomRow(row),320,补点观察
+308,components/BomManager.vue,7136,select,内联编辑物料分类,change commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,321,组件
+309,components/BomManager.vue,7137,option,请选择分类,,322,无独立事件记录
+310,components/BomManager.vue,7138,option,mechanicalCategoryHints[category],,"323,464",无独立事件记录
+311,components/BomManager.vue,7140,button,编辑物料分类,"click beginInlineEdit(row, 'kind')",324,组件
+312,components/BomManager.vue,7146,BomStructureToggle,`选择关联物料 ${row.drawingNumber}`,click saveBomAndOpenRelations(row),325,Chrome
+313,components/BomManager.vue,7151,BomStructureToggle,`${expanded ? '折叠' : '展开'} ${row.drawingNumber || row.name}`,click displayMode === 'Structure' ? toggleStructureRow(structureKey) : toggleBomGroup(structureKey),326,无独立事件记录
+314,components/BomManager.vue,7156,input,内联编辑物料编码,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,327,组件
+315,components/BomManager.vue,7157,button,匹配到  {{ materialResolution(row)?.candidates.length }}  个，请选择,click openMaterialCandidates(row),328,组件
+316,components/BomManager.vue,7159,button,`撤回${row.name}的料号申请`,click withdrawMaterialCodeRequest(row),329,"Chrome,组件"
+317,components/BomManager.vue,7164,button,申请料号,click applyForMaterialCodes(operationItemIds(row)),330,"Chrome,组件"
+318,components/BomManager.vue,7169,button,编辑物料编码,"click beginInlineEdit(row, 'drawingNumber')",331,组件
+319,components/BomManager.vue,7170,input,物料编码,"blur autofillDraftFromMaterialMaster(row, 'drawingNumber') / keydown commitDraftMaterialLookup(row, 'drawingNumber', $event) / v-model row.drawingNumber",332,"Chrome,组件"
+320,components/BomManager.vue,7174,input,内联编辑物料名称,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,333,"Chrome,组件"
+321,components/BomManager.vue,7175,button,编辑物料名称,"click beginInlineEdit(row, 'name')",334,"Chrome,组件"
+322,components/BomManager.vue,7176,input,物料名称,"keydown commitDraftMaterialLookup(row, 'name', $event) / v-model row.name",335,"Chrome,组件"
+323,components/BomManager.vue,7183,button,{{ inlineMaterialMatches.get(row.id ?? '')?.status === 'duplicate' ? '确认料品' : '匹配失败，重试' }},click confirmInlineMaterialMatch(row),336,"Chrome,组件"
+324,components/BomManager.vue,7184,button,保留手工输入,click inlineMaterialMatches.delete(row.id ?? ''),337,组件
+325,components/BomManager.vue,7188,button,确认料品,click confirmDraftMaterialMatch(row),338,"Chrome,组件"
+326,components/BomManager.vue,7191,input,内联编辑型号,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,339,"Chrome,组件"
+327,components/BomManager.vue,7192,button,编辑型号,"click beginInlineEdit(row, 'specification')",340,"Chrome,组件"
+328,components/BomManager.vue,7193,input,型号,"blur autofillDraftFromMaterialMaster(row, 'specification') / keydown commitDraftMaterialLookup(row, 'specification', $event) / v-model row.specification",341,"Chrome,组件"
+329,components/BomManager.vue,7195,button,`查看${row.drawingNumber || row.name}的库存候选`,click openInventoryRecommendations(row),342,finalA
+330,components/BomManager.vue,7201,input,版本,v-model row.revision,343,无独立事件记录
+331,components/BomManager.vue,7205,input,内联编辑备注信息,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,344,"Chrome,组件"
+332,components/BomManager.vue,7206,button,编辑备注信息,"click beginInlineEdit(row, 'remark')",345,"Chrome,组件"
+333,components/BomManager.vue,7207,input,备注信息,v-model row.remark,346,无独立事件记录
+334,components/BomManager.vue,7212,button,编辑品牌,"click beginInlineEdit(row, 'brand')",347,"Chrome,组件"
+335,components/BomManager.vue,7217,input,内联编辑材质,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,348,无独立事件记录
+336,components/BomManager.vue,7218,button,编辑材质,"click beginInlineEdit(row, 'material')",349,补点观察
+337,components/BomManager.vue,7220,input,材质,v-model row.material,350,组件
+338,components/BomManager.vue,7224,input,内联编辑表面处理,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,351,无独立事件记录
+339,components/BomManager.vue,7225,button,编辑表面处理,"click beginInlineEdit(row, 'surfaceTreatment')",352,补点观察
+340,components/BomManager.vue,7227,input,表面处理,v-model row.surfaceTreatment,353,无独立事件记录
+341,components/BomManager.vue,7231,input,内联编辑热处理,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,354,组件
+342,components/BomManager.vue,7232,button,编辑热处理,"click beginInlineEdit(row, 'heatTreatment')",355,组件
+343,components/BomManager.vue,7234,input,热处理,v-model row.heatTreatment,356,无独立事件记录
+344,components/BomManager.vue,7238,input,重量,v-model row.weight,357,无独立事件记录
+345,components/BomManager.vue,7243,input,内联编辑数量,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,358,"Chrome,组件"
+346,components/BomManager.vue,7244,button,编辑数量,"click beginInlineEdit(row, 'quantity')",359,"Chrome,组件"
+347,components/BomManager.vue,7245,input,数量,v-model row.quantity,360,组件
+348,components/BomManager.vue,7251,select,`选择${row.drawingNumber || row.name || '当前物料'}是否为易损件`,"change setWearPart(row, $event)",361,组件
+349,components/BomManager.vue,7251,option,否,,"362,467",无独立事件记录
+350,components/BomManager.vue,7251,option,是,,"363,468",无独立事件记录
+351,components/BomManager.vue,7256,select,`设置${row.drawingNumber || row.name || '当前物料'}影响阶段`,"change setImpactStage(row, $event)",364,组件
+352,components/BomManager.vue,7256,option,—,,365,无独立事件记录
+353,components/BomManager.vue,7256,option,装配,,"366,491",无独立事件记录
+354,components/BomManager.vue,7256,option,调试,,"367,492",无独立事件记录
+355,components/BomManager.vue,7262,input,上级物料编码,v-model row.parentDrawingNumber,368,组件
+356,components/BomManager.vue,7277,button,`${row.drawingNumber} · 图纸附件`,click selectedFileRow = row,"315,369","Chrome,组件 / Chrome"
+357,components/BomManager.vue,7285,button,`${slot.kind === '2D' ? '预览' : '下载'}${slot.kind}图纸 ${slot.document.drawingNumber}`,"click downloadDrawing({ kind: slot.kind as '2D' | '3D', document: slot.document }, row)",370,"Chrome,组件"
+358,components/BomManager.vue,7300,button,'查看问题详情：' + bomRowStatuses(row)[0]!.label,click openIssueDetails(row),371,"Chrome,组件"
+359,components/BomManager.vue,7307,button,`合并人工BOM项到源数据 ${row.drawingNumber || row.name}`,click confirmManualMerge(row),372,组件
+360,components/BomManager.vue,7308,button,`保留人工维护BOM项 ${row.drawingNumber || row.name}`,click confirmManualRetain(row),373,补点观察
+361,components/BomManager.vue,7311,button,`确认保留人工BOM项 ${row.drawingNumber || row.name}`,click confirmManualRetain(row),374,组件
+362,components/BomManager.vue,7312,button,`确认删除人工BOM项 ${row.drawingNumber || row.name}`,click confirmManualDelete(row),375,组件
+363,components/BomManager.vue,7317,button,plannedOutsideStatuses(row)[0]!.label,click openIssueDetails(row),376,组件
+364,components/BomManager.vue,7334,select,BOM明细每页条数,v-model bomPageSize,377,"Chrome,组件"
+365,components/BomManager.vue,7334,option,30条/页,,378,无独立事件记录
+366,components/BomManager.vue,7334,option,50条/页,,"379,426",无独立事件记录
+367,components/BomManager.vue,7334,option,100条/页,,"380,427",无独立事件记录
+368,components/BomManager.vue,7334,option,200条/页,,381,无独立事件记录
+369,components/BomManager.vue,7334,button,BOM明细上一页,click bomPage -= 1,382,组件
+370,components/BomManager.vue,7334,button,BOM明细下一页,click bomPage += 1,383,组件
+371,components/BomManager.vue,7337,div,,click closeIssueDetails,384,Chrome
+372,components/BomManager.vue,7342,button,关闭问题详情,click closeIssueDetails,385,"Chrome,组件"
+373,components/BomManager.vue,7369,button,撤销填入,click undoIssueMasterFill,386,"Chrome,组件"
+374,components/BomManager.vue,7371,button,只填空白,click fillIssueMasterInformation(true),387,t2
+375,components/BomManager.vue,7372,button,填入主档信息,click fillIssueMasterInformation(),388,"Chrome,组件"
+376,components/BomManager.vue,7380,a,下载 PDF,,389,无独立事件记录
+377,components/BomManager.vue,7386,button,取消,click entryOptionsOpen = false,390,finalA
+378,components/BomManager.vue,7387,button,{{ entryOptionsSaving ? '保存中…' : '保存' }},,391,finalA
+379,components/BomManager.vue,7394,el-button,恢复默认,click resetBomColumns,392,"Chrome,组件"
+380,components/BomManager.vue,7395,el-button,取消,click bomColumnSettingsOpen = false,393,t2
+381,components/BomManager.vue,7396,el-button,保存,click saveBomColumns,394,"Chrome,组件"
+382,components/BomManager.vue,7404,input,,v-model pendingRelationsOnly,395,"Chrome,组件"
+383,components/BomManager.vue,7408,input,全选关联主料,change selectedRelationBatchIds = ($event.target as HTMLInputElement).checked ? [...compatibleRelationMainIds] : [],396,组件
+384,components/BomManager.vue,7410,tr,,click !relationApplying && (selectedRelationMainId = main.id ?? '') / keydown !relationApplying && (selectedRelationMainId = main.id ?? ''),397,"Chrome,组件"
+385,components/BomManager.vue,7411,input,`勾选主料 ${main.drawingNumber} 第${main.sequence}行`,"click undefined / change toggleRelationBatchMain(main.id!, ($event.target as HTMLInputElement).checked)",398,"Chrome,组件"
+386,components/BomManager.vue,7422,button,统一选配,click unifyRelationAllocations,399,finalA
+387,components/BomManager.vue,7423,button,拆分组合,click addRelationAllocation(),400,"Chrome,组件"
+388,components/BomManager.vue,7424,button,复制组合,click addRelationAllocation(true),401,组件
+389,components/BomManager.vue,7425,button,删除组合,click removeRelationAllocation,402,finalA
+390,components/BomManager.vue,7428,button,保存并下一项,click applySelectedRelations(true),403,补点观察
+391,components/BomManager.vue,7429,button,关闭,click relationDialogOpen = false,404,Chrome
+392,components/BomManager.vue,7430,button,{{ relationApplying ? '正在保存…' : '保存结果' }},click applySelectedRelations(),405,"Chrome,组件"
+393,components/BomManager.vue,7446,button,reviewedAllocationIds.has(allocation.id) ? '已完成选配' : '待核对',click selectedRelationAllocations[selectedRelationMainId] = allocation.id,406,补点观察
+394,components/BomManager.vue,7455,input,组合名称,v-model selectedRelationAllocation.name,407,Chrome
+395,components/BomManager.vue,7455,input,组合分配数量,v-model selectedRelationAllocation.quantity,408,组件
+396,components/BomManager.vue,7458,button,"relationGroupStatus(selectedRelationMainId, item)",click relationGroupId = item.groupId,409,"Chrome,组件"
+397,components/BomManager.vue,7468,button,重新核对,"click reopenRelationGroup(selectedRelationMainCheck.mainBomItemId, group.groupId)",410,Chrome
+398,components/BomManager.vue,7468,button,无需配套,"click confirmRelationNoAccessory(selectedRelationMainCheck.mainBomItemId, group.groupId)",411,"Chrome,组件"
+399,components/BomManager.vue,7468,button,清除选择,"click updateRelationChoice(selectedRelationMainCheck.mainBomItemId, group.groupId, [])",412,Chrome
+400,components/BomManager.vue,7476,tr,,"click toggleRelationOption(selectedRelationMainCheck.mainBomItemId, group, option.id)",413,Chrome
+401,components/BomManager.vue,7477,input,`选择关联物料 ${option.materialCode}`,"click undefined / change toggleRelationOption(selectedRelationMainCheck.mainBomItemId, group, option.id)",414,"Chrome,组件"
+402,components/BomManager.vue,7494,div,,click materialReferenceOpen = false,415,Chrome
+403,components/BomManager.vue,7496,button,关闭物料引用,click materialReferenceOpen = false,416,Chrome
+404,components/BomManager.vue,7497,button,普通料品,click switchToMaterialReference,417,补点观察
+405,components/BomManager.vue,7497,button,UKIT套件,click openKitReference,418,组件
+406,components/BomManager.vue,7499,input,筛选引用料品品牌,keydown searchMaterialReferences / v-model materialReferenceBrandInput,419,"Chrome,组件"
+407,components/BomManager.vue,7499,option,,,420,无独立事件记录
+408,components/BomManager.vue,7499,input,搜索料品主档,keydown searchMaterialReferences / v-model materialReferenceQuery,421,Chrome
+409,components/BomManager.vue,7499,button,{{ materialReferenceLoading ? '查询中…' : '查询' }},click searchMaterialReferences,422,"Chrome,组件"
+410,components/BomManager.vue,7501,button,referenceDifference(materialItem),click applyMaterialReference(materialItem),423,组件
+411,components/BomManager.vue,7502,select,料品引用每页条数,change loadMaterialReferencePage(1) / v-model materialReferencePageSize,424,组件
+412,components/BomManager.vue,7502,option,20条/页,,425,无独立事件记录
+413,components/BomManager.vue,7502,option,50条/页,,"379,426",无独立事件记录
+414,components/BomManager.vue,7502,option,100条/页,,"380,427",无独立事件记录
+415,components/BomManager.vue,7502,button,料品引用上一页,click loadMaterialReferencePage(materialReferencePage - 1),428,finalA
+416,components/BomManager.vue,7502,button,料品引用下一页,click loadMaterialReferencePage(materialReferencePage + 1),429,"Chrome,组件"
+417,components/BomManager.vue,7505,input,搜索套件,v-model kitReferenceQuery,430,"Chrome,组件"
+418,components/BomManager.vue,7505,input,套件数量,v-model kitReferenceQuantity,431,Chrome
+419,components/BomManager.vue,7506,tr,,click selectEngineeringKit(kitItem.id),432,组件
+420,components/BomManager.vue,7507,button,取消,click materialReferenceOpen = false,433,"Chrome,组件"
+421,components/BomManager.vue,7507,button,{{ kitReferenceApplying ? '添加中…' : '确认添加到BOM' }},click applyEngineeringKit,434,"Chrome,组件"
+422,components/BomManager.vue,7515,div,,click finishConfigurationQuantityConfirmation(false),435,Chrome
+423,components/BomManager.vue,7519,button,取消,click finishConfigurationQuantityConfirmation(false),436,"Chrome,组件"
+424,components/BomManager.vue,7519,button,{{ configurationQuantityConfirmation.after===0?'确认移除配置及配件':'确认同步修改' }},click finishConfigurationQuantityConfirmation(true),437,"Chrome,组件"
+425,components/BomManager.vue,7525,div,,click closeDuplicateMaterialChoice(),438,Chrome
+426,components/BomManager.vue,7527,button,关闭重复料品确认,click closeDuplicateMaterialChoice(),439,组件
+427,components/BomManager.vue,7528,button,确认选择,click closeDuplicateMaterialChoice(materialItem),440,"Chrome,组件"
+428,components/BomManager.vue,7529,button,取消,click closeDuplicateMaterialChoice(),441,Chrome
+429,components/BomManager.vue,7534,div,,click exportDialogOpen = false,442,Chrome
+430,components/BomManager.vue,7536,button,关闭导出易损件BOM,click exportDialogOpen = false,443,finalA
+431,components/BomManager.vue,7538,input,,v-model includeWearPartDrawings,444,"Chrome,组件"
+432,components/BomManager.vue,7541,button,取消,click exportDialogOpen = false,445,finalA
+433,components/BomManager.vue,7541,button,确认导出,click confirmWearPartExport,446,"Chrome,组件"
+434,components/BomManager.vue,7545,div,,click !reclassifyPending && (reclassifyPreviewOpen = false),447,无独立事件记录
+435,components/BomManager.vue,7550,button,关闭重新归类预览,click reclassifyPreviewOpen = false,448,finalT
+436,components/BomManager.vue,7557,button,取消,click reclassifyPreviewOpen = false,449,finalT
+437,components/BomManager.vue,7557,button,{{ reclassifyPending ? '处理中…' : '确认重新归类并同步' }},click confirmSourceReclassification,450,组件
+438,components/BomManager.vue,7561,div,,click u9BomPreviewOpen = false,456,Chrome
+439,components/BomManager.vue,7566,input,`${item.row.drawingNumber} ${item.label}`,v-model item.selected,457,"Chrome,组件"
+440,components/BomManager.vue,7568,button,取消,click u9BomPreviewOpen = false,458,finalA
+441,components/BomManager.vue,7568,button,确认保存,click confirmU9BomDifferences,459,"Chrome,组件"
+442,components/BomManager.vue,7571,div,,click batchOpen = false,460,Chrome
+443,components/BomManager.vue,7576,button,关闭批量编辑,click batchOpen = false,461,finalT
+444,components/BomManager.vue,7579,input,修改物料分类,v-model batchDraft.kindEnabled,462,组件
+445,components/BomManager.vue,7579,select,,v-model batchDraft.targetKind,463,组件
+446,components/BomManager.vue,7579,option,mechanicalCategoryHints[category],,"323,464",无独立事件记录
+447,components/BomManager.vue,7580,input,修改易损件,v-model batchDraft.wearPartEnabled,465,组件
+448,components/BomManager.vue,7580,select,易损件批量值,v-model batchDraft.isWearPart,466,组件
+449,components/BomManager.vue,7580,option,否,,"362,467",无独立事件记录
+450,components/BomManager.vue,7580,option,是,,"363,468",无独立事件记录
+451,components/BomManager.vue,7581,input,修改单位,v-model batchDraft.unitEnabled,469,physical 启用
+452,components/BomManager.vue,7581,select,,v-model batchDraft.unit,470,physical 值已核对
+453,components/BomManager.vue,7581,option,{{ unit.name }},,471,无独立事件记录
+454,components/BomManager.vue,7582,input,修改物料编码,v-model batchDraft.drawingNumberEnabled,472,physical 启用
+455,components/BomManager.vue,7582,input,允许多行使用同一料号,v-model batchDraft.drawingNumber,473,physical 值已核对
+456,components/BomManager.vue,7583,input,修改物料名称,v-model batchDraft.nameEnabled,474,physical 启用
+457,components/BomManager.vue,7583,input,必填,v-model batchDraft.name,475,physical 值已核对
+458,components/BomManager.vue,7584,input,修改型号,v-model batchDraft.specificationEnabled,476,组件
+459,components/BomManager.vue,7584,input,勾选后留空即清空,v-model batchDraft.specification,477,组件
+460,components/BomManager.vue,7585,input,修改备注信息,v-model batchDraft.remarkEnabled,478,physical 启用
+461,components/BomManager.vue,7585,input,勾选后留空即清空,v-model batchDraft.remark,479,physical 值已核对
+462,components/BomManager.vue,7586,input,修改品牌,v-model batchDraft.brandEnabled,480,Chrome
+463,components/BomManager.vue,7586,input,勾选后留空即清空,v-model batchDraft.brand,481,Chrome
+464,components/BomManager.vue,7587,input,修改材质,v-model batchDraft.materialEnabled,482,physical 启用
+465,components/BomManager.vue,7587,input,勾选后留空即清空,v-model batchDraft.material,483,physical 值已核对
+466,components/BomManager.vue,7588,input,修改表面处理,v-model batchDraft.surfaceTreatmentEnabled,484,physical 启用
+467,components/BomManager.vue,7588,input,勾选后留空即清空,v-model batchDraft.surfaceTreatment,485,physical 值已核对
+468,components/BomManager.vue,7589,input,修改重量,v-model batchDraft.weightEnabled,486,physical 启用
+469,components/BomManager.vue,7589,input,勾选后留空即清空,v-model batchDraft.weight,487,physical 值已核对
+470,components/BomManager.vue,7590,input,修改影响,v-model batchDraft.impactEnabled,488,physical 启用
+471,components/BomManager.vue,7590,select,,v-model batchDraft.impactStage,489,physical 值已核对
+472,components/BomManager.vue,7590,option,不设置,,490,无独立事件记录
+473,components/BomManager.vue,7590,option,装配,,"366,491",无独立事件记录
+474,components/BomManager.vue,7590,option,调试,,"367,492",无独立事件记录
+475,components/BomManager.vue,7591,input,修改数量,v-model batchDraft.quantityEnabled,493,physical 启用
+476,components/BomManager.vue,7591,input,,v-model batchDraft.quantity,494,physical 值已核对
+477,components/BomManager.vue,7592,input,修改版本,v-model batchDraft.revisionEnabled,495,physical 启用
+478,components/BomManager.vue,7592,input,必填,v-model batchDraft.revision,496,physical 值已核对
+479,components/BomManager.vue,7600,button,取消,click batchOpen = false,497,Chrome
+480,components/BomManager.vue,7600,button,确认批量修改,click withUnlockedSelection(submitBatchUpdate),498,组件
+481,components/BomManager.vue,7604,div,,click recycleBinOpen = false,499,Chrome
+482,components/BomManager.vue,7609,button,关闭BOM回收站,click recycleBinOpen = false,500,Chrome
+483,components/BomManager.vue,7617,input,选择回收站全部物料,change toggleRecycleBinAll,501,组件
+484,components/BomManager.vue,7619,input,选择回收站物料,"change toggleRecycleBinRow(item.id, $event)",502,"Chrome,组件"
+485,components/BomManager.vue,7629,button,彻底删除人工项（ {{ recycleBinManualSelectedIds.length }} ）,click permanentlyDeleteManualRecycleBin,503,组件
+486,components/BomManager.vue,7630,button,恢复选中,click restoreRecycleBin,504,"Chrome,组件"
+487,components/BomManager.vue,7651,button,重试,click requestGenerate,505,组件
+488,components/BomManager.vue,7656,button,,click reconciliationFilter = 'All',506,组件
+489,components/BomManager.vue,7657,button,,click reconciliationFilter = 'Added',507,组件
+490,components/BomManager.vue,7658,button,,click reconciliationFilter = 'Quantity',508,组件
+491,components/BomManager.vue,7659,button,,click reconciliationFilter = 'Attribute',509,组件
+492,components/BomManager.vue,7660,button,,click reconciliationFilter = 'Classification',510,组件
+493,components/BomManager.vue,7661,button,,click reconciliationFilter = 'Manual',511,组件
+494,components/BomManager.vue,7662,button,,click reconciliationFilter = 'Removed',512,组件
+495,components/BomManager.vue,7676,button,保留并注明原因,"click decideSourceQuantity(diff, 'quantity-retain')",513,组件
+496,components/BomManager.vue,7677,button,diff.canFollow ? '按本次图档数量调整' : '请在工作BOM核对多个分配行、套件或关联配件',"click decideSourceQuantity(diff, 'quantity-follow')",514,组件
+497,components/BomManager.vue,7680,button,待确认,"click decideSourceQuantity(diff, 'quantity-pending')",515,组件
+498,components/BomManager.vue,7703,button,关闭,click reconciliationDrawerOpen = false,516,组件
+499,components/BomManager.vue,7708,button,计划外购买,click switchReleaseTab('Outside'),517,"Chrome,组件"
+500,components/BomManager.vue,7741,input,BOM需求数量,click requestMultiplierEdit / keydown multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit() / keydown lockMultiplierEdit / blur lockMultiplierEdit / change saveMultiplier,518,"Chrome,组件"
+501,components/BomManager.vue,7758,button,{{ releaseLabels[tab] }},click switchReleaseTab(tab),519,"Chrome,组件"
+502,components/BomManager.vue,7775,ReleasePackageHistory,,select selectReleasePackage,"520,522",Chrome
+503,components/BomManager.vue,7777,ReleaseCenter,,"edit-outside outsideEditing = true / cancel-new cancelReleaseEdit / create-outside switchReleaseTab('Outside', '') / review-documents (id, documentId) => { releaseDrawerOpen = false; emit('releaseReviewDocuments', id, documentId) } / retry-quantities refreshQuantities / create emit('releaseCreate', $event) / update-draft (releasePackageId, input) => emit('releaseUpdateDraft', releasePackageId, input) / delete-draft releasePackageId => emit('releaseDeleteDraft', releasePackageId) / upload (releasePackageId, file) => emit('releaseUpload', releasePackageId, file) / submit id => outsideMode ? emit('releaseSubmit', id) : submitReleaseWithRelationReminder(id) / withdraw releasePackageId => emit('releaseWithdraw', releasePackageId) / retry-u9 releasePackageId => emit('releaseRetryU9', releasePackageId) / retry-preview releasePackageId => emit('releaseRetryPreview', releasePackageId) / decide (taskId, decision, comment, note) => emit('releaseDecide', taskId, decision, comment, note) / transfer (taskId, targetUsername, comment) => emit('releaseTransfer', taskId, targetUsername, comment) / emergency-decide (taskId, decision, reason) => emit('releaseEmergencyDecide', taskId, decision, reason)",521,无独立事件记录
+504,components/BomManager.vue,7826,ReleasePackageHistory,,select selectReleasePackage,"520,522",Chrome
+505,components/BomMaterialCopyDialog.vue,73,form,,submit save / input error = '',523,"Chrome,组件"
+506,components/BomMaterialCopyDialog.vue,77,input,label,v-model form[key],524,"Chrome,组件"
+507,components/BomMaterialCopyDialog.vue,81,input,单套数量,v-model form.quantity,525,组件
+508,components/BomMaterialCopyDialog.vue,89,input,,v-model processConfirmed,526,"Chrome,组件"
+509,components/BomMaterialCopyDialog.vue,96,button,取消,click emit('close'),527,finalA
+510,components/BomMaterialCopyDialog.vue,97,button,{{ busy ? '保存中…' : '确认新增' }},,528,Chrome
+511,components/BomReleaseComparison.vue,65,select,选择对比基准,change baselineId = ($event.target as HTMLSelectElement).value,529,"Chrome,组件"
+512,components/BomReleaseComparison.vue,66,option,{{ snapshot.label }} {{ snapshot.packageNumber && snapshot.packageNumber !== snapshot.label ? ` · ${snapshot.packageNumber}` : '' }},,530,无独立事件记录
+513,components/BomReleaseComparison.vue,71,input,,v-model differencesOnly,531,组件
+514,components/BomReleaseComparison.vue,98,button,`查看基准物料详情 ${row.material.drawingNumber}`,"click openDetail(row, baselineIndex)",532,finalA
+515,components/BomReleaseComparison.vue,104,button,row.cells[index]!.changes.map(changeText).join('；'),"click openDetail(row, index)",533,Chrome
+516,components/BomReleaseComparison.vue,115,button,`查看物料详情 ${row.material.drawingNumber}`,"click openDetail(row, index)",534,finalA
+517,components/BomReleaseComparison.vue,128,button,对比上一页,click page--,535,finalA
+518,components/BomReleaseComparison.vue,130,button,对比下一页,click page++,536,finalA
+519,components/BomSetConfigurations.vue,219,button,单套配置,"click emit('mode', 'edit')",537,"Chrome,组件"
+520,components/BomSetConfigurations.vue,224,button,新增配置,click addConfiguration(false),538,finalA
+521,components/BomSetConfigurations.vue,225,button,复制配置,click addConfiguration(true),539,"Chrome,组件"
+522,components/BomSetConfigurations.vue,226,button,active.publishedSets ? '已按套发布的配置须保留' : '',click removeConfiguration,540,finalA
+523,components/BomSetConfigurations.vue,231,button,{{ config.name || '待命名' }}  ·  {{ config.sets }}  套,click activeId = config.id,541,Chrome
+524,components/BomSetConfigurations.vue,240,input,本次发布套数,v-model requestedSets,542,"Chrome,组件"
+525,components/BomSetConfigurations.vue,243,button,{{ pending ? '核对中…' : '预览抵扣' }},click previewCredit,543,"Chrome,组件"
+526,components/BomSetConfigurations.vue,252,input,配置名称,v-model active.name,544,"Chrome,组件"
+527,components/BomSetConfigurations.vue,254,input,配置需求套数,v-model active.sets,545,"Chrome,组件"
+528,components/BomSetConfigurations.vue,258,button,differences.length ? '预览并选择要更新的内容' : '与当前 BOM 一致',click previewUpdate,546,组件
+529,components/BomSetConfigurations.vue,268,input,筛选配置物料,v-model keyword,547,physical 原生输入
+530,components/BomSetConfigurations.vue,283,input,全选筛选结果,"change toggle(selectable.map(row => row.id), ($event.target as HTMLInputElement).checked)",548,无独立事件记录
+531,components/BomSetConfigurations.vue,298,input,(updating ? '应用更新 ' : '纳入 ') + row.label,"change toggle([row.id], ($event.target as HTMLInputElement).checked)",549,"Chrome,组件"
+532,components/BomSetConfigurations.vue,314,input,'单套数量 ' + row.label,v-model row.line.quantity,550,"Chrome,组件"
+533,components/BomSetConfigurations.vue,332,button,取消更新,click updating = false,551,finalA
+534,components/BomSetConfigurations.vue,333,button,应用更新,click applyUpdate,552,组件
+535,components/BomSetConfigurations.vue,336,button,关闭,click emit('close'),553,Chrome
+536,components/BomSetConfigurations.vue,337,button,返回,"click emit('mode', 'release')",554,组件
+537,components/BomSetConfigurations.vue,338,button,下一步,click release,555,"Chrome,组件"
+538,components/BomSetConfigurations.vue,339,button,保存,click save,556,"Chrome,组件"
+539,components/BomStructureToggle.vue,6,button,,,557,finalA
+540,components/ElectricalApprovalTask.vue,148,button,返回待办,click opinion = ''; emit('back'),"558,565",finalA / finalA
+541,components/ElectricalApprovalTask.vue,149,button,{{ ready ? '刷新' : '重新加载' }},click load,"559,570",finalA / 组件
+542,components/ElectricalApprovalTask.vue,152,button,退回,click decide('Rejected'),"560,571",组件 / 组件
+543,components/ElectricalApprovalTask.vue,153,button,{{ saving ? '提交中…' : '通过' }},click decide('Approved'),"561,572",组件 / 组件
+544,components/ElectricalApprovalTask.vue,158,textarea,detail.requireOpinion ? '请填写审批意见' : '退回时请填写原因',input error = '' / v-model opinion,562,组件
+545,components/ElectricalApprovalTask.vue,175,button,{{ progress?.diagrams.some(d => d.versionId === file.versionId && d.complete) ? '已查看' : '审阅图纸' }},click progress?.openPdf(file.versionId),563,finalA
+546,components/ElectricalApprovalTask.vue,177,button,下载图纸,"click downloadDrawing(file.versionId, file.fileName)",564,组件
+547,components/ElectricalApprovalTask.vue,183,button,返回待办,click opinion = ''; emit('back'),"558,565",finalA / finalA
+548,components/ElectricalApprovalTask.vue,191,input,,v-model checked,566,无独立事件记录
+549,components/ElectricalApprovalTask.vue,235,button,上一页,click page--,567,finalA
+550,components/ElectricalApprovalTask.vue,237,button,下一页,click page++,568,finalA
+551,components/ElectricalApprovalTask.vue,241,textarea,detail?.requireOpinion || sheet?.title === '项目奖金' ? '请填写审批意见' : '退回时请填写原因',input error = '' / v-model opinion,569,组件
+552,components/ElectricalApprovalTask.vue,246,button,{{ ready ? '刷新' : '重新加载' }},click load,"559,570",finalA / 组件
+553,components/ElectricalApprovalTask.vue,248,button,退回,click decide('Rejected'),"560,571",组件 / 组件
+554,components/ElectricalApprovalTask.vue,249,button,{{ saving ? '提交中…' : '通过' }},click decide('Approved'),"561,572",组件 / 组件
+555,components/ElectricalDrawingReleaseLayout.vue,40,button,创建草稿,,573,Chrome
+556,components/ElectricalDrawingReleaseLayout.vue,54,textarea,,v-model draftNote,574,组件
+557,components/ElectricalDrawingReleaseLayout.vue,66,component,create ? '选择主项目电气图纸' : '本次发布图纸',submit emit('create'),575,"Chrome,组件"
+558,components/ElectricalDrawingReleaseLayout.vue,79,input,`选择 ${file.fileName}`,v-model selected,576,"Chrome,组件"
+559,components/ElectricalDrawingReleaseLayout.vue,87,button,上一页,click currentPage--,577,finalA
+560,components/ElectricalDrawingReleaseLayout.vue,89,button,下一页,click currentPage++,578,finalA
+561,components/ElectricalDrawingReleasePanel.vue,281,button,刷新,click load,"579,583",Chrome / finalA
+562,components/ElectricalDrawingReleasePanel.vue,282,button,新建发布,"click emit('open', '')",580,"Chrome,组件"
+563,components/ElectricalDrawingReleasePanel.vue,290,button,,"click emit('open', row.id)",581,"Chrome,组件"
+564,components/ElectricalDrawingReleasePanel.vue,294,button,{{ downloadingDrawingsId === row.id ? '正在下载…' : '下载' }},click downloadDrawings(row),582,Chrome
+565,components/ElectricalDrawingReleasePanel.vue,308,button,刷新,click load,"579,583",Chrome / finalA
+566,components/ElectricalDrawingReleasePanel.vue,311,input,,v-model reason,584,组件
+567,components/ElectricalDrawingReleasePanel.vue,313,button,取消,click confirmAction = undefined; reason = '',585,Chrome
+568,components/ElectricalDrawingReleasePanel.vue,314,button,确认,"click act(currentRelease, confirmAction)",586,组件
+569,components/ElectricalDrawingReleasePanel.vue,318,button,删除草稿,click confirmAction = 'delete',587,finalA
+570,components/ElectricalDrawingReleasePanel.vue,320,button,撤回,click confirmAction = 'withdraw',588,"Chrome,组件"
+571,components/ElectricalDrawingReleasePanel.vue,322,button,自审并提交,"click act(currentRelease, 'submit')",589,"Chrome,组件"
+572,components/ElectricalDrawingReleasePanel.vue,324,button,重试发布,"click act(currentRelease, 'retry')",590,finalA
+573,components/ElectricalDrawingReleasePanel.vue,329,button,查看图纸,click viewDrawings(currentRelease),591,Chrome
+574,components/ElectricalDrawingReleasePanel.vue,331,button,{{ downloadingDrawingsId ? '正在下载…' : '下载图纸' }},click downloadDrawings(currentRelease),592,finalA
+575,components/ElectricalDrawingReleasePanel.vue,337,ReleasePackageHistory,,select selectRelease,593,无独立事件记录
+576,components/EngineeringKitActivityButton.vue,30,el-button,{{ kit.isActive === false ? '恢复启用' : '停用' }},click toggle,594,组件
+577,components/EngineeringKitAssets.vue,88,el-button,组成明细,click emit('details'),595,finalA
+578,components/EngineeringKitAssets.vue,89,el-button,调整分类,click emit('category'),596,finalA
+579,components/EngineeringKitDetails.vue,21,el-select,套件版本,v-model revisionId,597,无独立事件记录
+580,components/EngineeringKitDetails.vue,21,el-option,"`V${String(item.versionNumber).padStart(2, '0')} ${item.state === 'Draft' ? '草稿' : '已发布'}`",,598,无独立事件记录
+581,components/EngineeringKitDetails.vue,33,el-button,关闭,click emit('close'),599,finalA
+582,components/EngineeringKitLibrary.vue,293,el-button,刷新,click load,600,组件
+583,components/EngineeringKitLibrary.vue,294,el-select,筛选品牌,v-model brandFilter,601,无独立事件记录
+584,components/EngineeringKitLibrary.vue,294,el-option,brand,,602,无独立事件记录
+585,components/EngineeringKitLibrary.vue,295,el-input,搜索套件料号、名称、型号或品牌,v-model query,603,physical 组件更新
+586,components/EngineeringKitLibrary.vue,297,el-button,新建套件,click openEditor(),604,组件
+587,components/EngineeringKitLibrary.vue,309,button,`复制料号 ${row.code || ''}`,"click copyText(row.code, '料号')",605,组件
+588,components/EngineeringKitLibrary.vue,311,button,`复制型号 ${row.model}`,"click copyText(row.model, '型号')",606,组件
+589,components/EngineeringKitLibrary.vue,315,el-button,{{ displayRevision(row)?.components.length ?? 0 }},click detailKit = row,607,组件
+590,components/EngineeringKitLibrary.vue,319,el-button,维护,click openEditor(row),608,组件
+591,components/EngineeringKitLibrary.vue,321,el-button,删除,click deleteDraft(row),609,finalA
+592,components/EngineeringKitLibrary.vue,331,el-button,返回套件列表,click closeEditor,610,组件
+593,components/EngineeringKitLibrary.vue,337,el-input,请输入套件名称,v-model form.name,611,无独立事件记录
+594,components/EngineeringKitLibrary.vue,342,el-radio-button,Auto,,612,无独立事件记录
+595,components/EngineeringKitLibrary.vue,343,el-radio-button,Manual,,613,无独立事件记录
+596,components/EngineeringKitLibrary.vue,346,el-input,请输入套件型号,v-model form.model,614,无独立事件记录
+597,components/EngineeringKitLibrary.vue,347,el-input,,,"615,618",无独立事件记录
+598,components/EngineeringKitLibrary.vue,351,el-input,备注信息（可选）,v-model form.description,616,无独立事件记录
+599,components/EngineeringKitLibrary.vue,355,el-input,说明本次套件变化,v-model form.changeNote,617,无独立事件记录
+600,components/EngineeringKitLibrary.vue,358,el-input,,,"615,618",无独立事件记录
+601,components/EngineeringKitLibrary.vue,360,el-button,添加物料,click addComponent,619,组件
+602,components/EngineeringKitLibrary.vue,363,el-select,输入料号、名称或型号搜索,v-model row.materialId,620,无独立事件记录
+603,components/EngineeringKitLibrary.vue,363,el-option,materialLabel(material),,621,无独立事件记录
+604,components/EngineeringKitLibrary.vue,369,el-button,移除,click removeComponent($index),622,补点观察
+605,components/EngineeringKitLibrary.vue,373,el-button,返回,click closeEditor,623,补点观察
+606,components/EngineeringKitLibrary.vue,375,el-button,保存草稿,click save,624,组件
+607,components/EngineeringKitLibrary.vue,376,el-button,发布生效,click publishCurrent,625,组件
+608,components/ExpenseRequests.vue,167,select,审批部门,v-model draft.department,626,"Chrome,组件"
+609,components/ExpenseRequests.vue,174,option,物料,,627,无独立事件记录
+610,components/ExpenseRequests.vue,175,input,`第${index + 1}行物料编码`,v-model line.materialCode,628,无独立事件记录
+611,components/ExpenseRequests.vue,191,button,预览审批流程,click preview,629,"Chrome,组件"
+612,components/ExpenseRequests.vue,191,button,提交审批,,630,Chrome
+613,components/ExpenseRequests.vue,195,button,{{ view.canApprove ? '查看并审批' : '查看' }},click select(view),631,finalA
+614,components/ExpenseRequests.vue,207,textarea,审批意见,v-model comment,632,无独立事件记录
+615,components/HistoricalBomReview.vue,113,el-select,'选择' + kindLabels[kind] + '候选料号',v-model choices[kind],633,无独立事件记录
+616,components/HistoricalBomReview.vue,114,el-option,code,,634,无独立事件记录
+617,components/HistoricalBomReview.vue,128,el-button,kindLabels[row.kind] + '关联已有料号',click inspect(row),635,组件
+618,components/HistoricalBomReview.vue,130,el-button,kindLabels[row.kind] + '确认无旧料号',click inspect(row),636,组件
+619,components/HistoricalBomReview.vue,141,el-button,关闭,click open = false,637,finalA
+620,components/HistoricalBomReview.vue,142,el-button,核对候选,click reviewChoices,638,组件
+621,components/HistoricalBomReview.vue,143,el-button,重新核对,click inspect(),639,finalA
+622,components/HistoricalBomSync.vue,205,el-button,{{ projectId ? '同步历史料号' : '历史 BOM 批量同步' }},click load,640,组件
+623,components/HistoricalBomSync.vue,211,button,,click chooseCard(card.state),641,finalA
+624,components/HistoricalBomSync.vue,219,el-input,筛选历史项目,input filters.exactNumbers = false / paste pasteQuery / v-model filters.query,642,physical 组件更新
+625,components/HistoricalBomSync.vue,221,el-button,粘贴项目号,click pasteOpen = !pasteOpen,643,组件
+626,components/HistoricalBomSync.vue,222,el-select,事业部,v-model filters.division,644,无独立事件记录
+627,components/HistoricalBomSync.vue,223,el-option,division,,645,无独立事件记录
+628,components/HistoricalBomSync.vue,225,el-select,项目层级,v-model filters.level,646,无独立事件记录
+629,components/HistoricalBomSync.vue,226,el-option,主项目,,647,无独立事件记录
+630,components/HistoricalBomSync.vue,226,el-option,子项目,,648,无独立事件记录
+631,components/HistoricalBomSync.vue,228,el-select,日期口径,v-model filters.dateField,649,无独立事件记录
+632,components/HistoricalBomSync.vue,229,el-option,建项日期,,650,无独立事件记录
+633,components/HistoricalBomSync.vue,229,el-option,订单日期,,651,无独立事件记录
+634,components/HistoricalBomSync.vue,231,el-date-picker,,v-model filters.dates,652,无独立事件记录
+635,components/HistoricalBomSync.vue,233,el-select,核对结果,v-model filters.state,653,无独立事件记录
+636,components/HistoricalBomSync.vue,234,el-option,label + ' ' + counts[key],,654,无独立事件记录
+637,components/HistoricalBomSync.vue,236,el-button,清空筛选,click clearFilters,655,finalA
+638,components/HistoricalBomSync.vue,239,el-input,批量项目号,v-model pasted,656,组件
+639,components/HistoricalBomSync.vue,240,el-button,应用筛选,click applyPaste(pasted),657,组件
+640,components/HistoricalBomSync.vue,244,el-checkbox,仅本次任务,v-model filters.jobOnly,658,无独立事件记录
+641,components/HistoricalBomSync.vue,246,el-input-number,每批项目数,v-model batchSize,659,无独立事件记录
+642,components/HistoricalBomSync.vue,248,el-button,核对筛选范围,click preview,660,组件
+643,components/HistoricalBomSync.vue,249,el-button,重新载入项目和最近任务，未提交的手选候选将清空,click load,661,组件
+644,components/HistoricalBomSync.vue,251,el-button,导出 Excel,click exportResults(false),662,finalA
+645,components/HistoricalBomSync.vue,252,el-button,导出异常（ {{ exceptions.length }} ）,click exportResults(true),663,finalA
+646,components/HistoricalBomSync.vue,261,el-button,暂停,click refresh('pause'),664,组件
+647,components/HistoricalBomSync.vue,262,el-button,继续,click refresh('resume'),665,组件
+648,components/HistoricalBomSync.vue,263,el-button,重试失败项,click confirm(true),666,组件
+649,components/HistoricalBomSync.vue,279,input,跨页全选筛选结果中的完整唯一匹配项,change selectAll,667,组件
+650,components/HistoricalBomSync.vue,286,input,'选择 ' + entry.projectCode,change toggle(entry),668,组件
+651,components/HistoricalBomSync.vue,303,el-button,'复核 ' + entry.projectCode,click review = entry,669,组件
+652,components/HistoricalBomSync.vue,316,el-button,关闭,click open = false,670,组件
+653,components/HistoricalBomSync.vue,317,el-button,同步所选,click confirm(),671,组件
+654,components/MaterialAttachmentPreview.vue,90,el-button,下载原件,click emit('download'),672,finalA
+655,components/MaterialAttachmentPreview.vue,91,button,关闭预览,click emit('close'),673,"Chrome,组件"
+656,components/MaterialAttachmentPreview.vue,94,el-button,{{ view.label }},click stepViewer?.setView(view.value),674,finalA
+657,components/MaterialAttachmentPreview.vue,100,el-button,重新加载,click loadPreview,675,组件
+658,components/MaterialBrandLibrary.vue,32,el-input,搜索品牌,v-model query,676,Chrome
+659,components/MaterialBrandLibrary.vue,33,el-input,品牌名称,v-model name,677,Chrome
+660,components/MaterialBrandLibrary.vue,33,el-button,{{ editing ? '保存品牌' : '新增品牌' }},click save(),678,Chrome
+661,components/MaterialBrandLibrary.vue,33,el-button,取消编辑,click edit(),679,finalA
+662,components/MaterialBrandLibrary.vue,34,el-button,编辑,click edit(row),680,Chrome
+663,components/MaterialBrandLibrary.vue,34,el-button,{{ row.isActive ? '停用' : '启用' }},"click save(row, !row.isActive)",681,finalA
+664,components/MaterialBrandLibrary.vue,36,el-button,关闭,click emit('close'),682,Chrome
+665,components/MaterialBrandSelect.vue,12,el-select,品牌,"update:model-value emit('update:modelValue', $event ?? '')",683,Chrome
+666,components/MaterialBrandSelect.vue,13,el-option,legacyValue,,684,无独立事件记录
+667,components/MaterialBrandSelect.vue,14,el-option,`${brand.name}${brand.isActive ? '' : '（已停用）'}`,,685,Chrome
+668,components/MaterialEditorDialog.vue,179,el-tab-pane,料品信息,,686,无独立事件记录
+669,components/MaterialEditorDialog.vue,180,el-tab-pane,关联物料,,687,无独立事件记录
+670,components/MaterialEditorDialog.vue,181,el-tab-pane,验证内容,,688,无独立事件记录
+671,components/MaterialEditorDialog.vue,187,el-button,清除当前封面,click emit('clearCover'),689,Chrome
+672,components/MaterialEditorDialog.vue,188,input,kitMode ? '选择套件图片' : '选择料品图片',change selectImages,690,"Chrome,组件"
+673,components/MaterialEditorDialog.vue,191,button,`预览 ${image.originalFileName}`,click previewImage(image.id),691,finalA
+674,components/MaterialEditorDialog.vue,193,el-button,`将 ${image.originalFileName} 设为封面`,"click emit('setCover', image)",692,Chrome
+675,components/MaterialEditorDialog.vue,195,MaterialImageAdd,editingId ? '添加图片' : '保存后上传',click chooseAttachment('CoverImage'),693,补点观察
+676,components/MaterialEditorDialog.vue,207,el-input,materialCodePlaceholder,v-model form.materialCode,694,无独立事件记录
+677,components/MaterialEditorDialog.vue,208,el-input,,v-model form.name,695,组件
+678,components/MaterialEditorDialog.vue,209,el-select,请选择U9C对应分类,"change emit('categoryChange', String($event)) / v-model form.categoryCode",696,无独立事件记录
+679,components/MaterialEditorDialog.vue,209,el-option,`${category.code} ${category.name}`,,697,无独立事件记录
+680,components/MaterialEditorDialog.vue,210,el-select,,v-model form.kind,698,无独立事件记录
+681,components/MaterialEditorDialog.vue,210,el-option,电气件,,699,无独立事件记录
+682,components/MaterialEditorDialog.vue,210,el-option,机械外购件,,700,无独立事件记录
+683,components/MaterialEditorDialog.vue,210,el-option,非标机加件,,701,无独立事件记录
+684,components/MaterialEditorDialog.vue,210,el-option,产品/组件,,702,无独立事件记录
+685,components/MaterialEditorDialog.vue,211,el-select,请选择U9C计量单位,v-model form.unitCode,703,无独立事件记录
+686,components/MaterialEditorDialog.vue,211,el-option,unit.name,,704,无独立事件记录
+687,components/MaterialEditorDialog.vue,212,el-input,,v-model form.specification,705,无独立事件记录
+688,components/MaterialEditorDialog.vue,213,el-input,,v-model form.material,706,无独立事件记录
+689,components/MaterialEditorDialog.vue,214,el-input,,v-model form.brand,707,无独立事件记录
+690,components/MaterialEditorDialog.vue,215,el-input,,v-model form.surfaceTreatment,708,无独立事件记录
+691,components/MaterialEditorDialog.vue,216,el-input-number,,v-model form.weight,709,无独立事件记录
+692,components/MaterialEditorDialog.vue,217,el-input-number,,v-model form.referencePrice,710,无独立事件记录
+693,components/MaterialEditorDialog.vue,219,el-button,{{ form.isRecommended ? '已推荐' : '推荐' }},click form.isRecommended = !form.isRecommended,711,组件
+694,components/MaterialEditorDialog.vue,220,el-input,https://...,v-model form.purchaseLink,712,无独立事件记录
+695,components/MaterialEditorDialog.vue,221,el-input,,v-model form.remark,713,"Chrome,组件"
+696,components/MaterialEditorDialog.vue,222,el-input,,v-model form.selectionAdvice,714,"Chrome,组件"
+697,components/MaterialEditorDialog.vue,228,input,选择2D附件,"change emit('attachmentFiles', 'Drawing2D', $event)",715,"Chrome,组件"
+698,components/MaterialEditorDialog.vue,229,input,kitMode ? '上传套件3D附件' : '选择3D附件',"change emit('attachmentFiles', 'Model3D', $event)",716,"Chrome,组件"
+699,components/MaterialEditorDialog.vue,230,input,kitMode ? '上传套件资料附件' : '选择资料附件',"change emit('attachmentFiles', 'Document', $event)",717,"Chrome,组件"
+700,components/MaterialEditorDialog.vue,232,el-button,{{ canManageDrawings ? '版本管理' : '版本记录' }},click drawingVersionsOpen = true,718,Chrome
+701,components/MaterialEditorDialog.vue,232,el-button,{{ editingId ? '上传附件' : '保存后上传' }},click chooseAttachment(kind),719,补点观察
+702,components/MaterialEditorDialog.vue,234,el-button,`下载 ${attachment.originalFileName}`,"click emit('downloadAttachment', attachment)",720,组件
+703,components/MaterialEditorDialog.vue,234,el-button,`删除 ${attachment.originalFileName}`,click removeAttachment(attachment),721,finalA
+704,components/MaterialEditorDialog.vue,245,el-button,{{ activePane !== 'material' ? '关闭' : '取消' }},"click emit('update:modelValue', false)",722,Chrome
+705,components/MaterialEditorDialog.vue,245,el-button,{{ editingId ? '保存修改' : '保存草稿' }},click emit('save'),723,"Chrome,组件"
+706,components/MaterialImageAdd.vue,7,button,{{ label }},click $emit('click'),724,finalA
+707,components/MaterialImagePreview.vue,108,el-dropdown,,command download(String($event)),725,Chrome
+708,components/MaterialImagePreview.vue,110,button,{{ group.label }},,726,Chrome
+709,components/MaterialImagePreview.vue,113,el-dropdown-item,,,727,Chrome
+710,components/MaterialImagePreview.vue,120,button,{{ group.label }},click download(group.files[0]?.id),728,Chrome
+711,components/MaterialImagePreview.vue,127,img,点击查看原图，可缩放和旋转,click originalOpen = true / keydown originalOpen = true / keydown originalOpen = true / error errorMessage = '图片无法显示，请重新加载或检查图片文件。',729,无独立事件记录
+712,components/MaterialImagePreview.vue,128,el-button,重新加载,click images.length ? loadImage() : openImages(),730,finalA
+713,components/MaterialImagePreview.vue,132,el-button,上一张,click move(-1),731,finalA
+714,components/MaterialImagePreview.vue,134,el-button,下一张,click move(1),732,Chrome
+715,components/MaterialInventory.vue,166,el-input,搜索库存料品,keyup applyFilters / v-model filters.query,733,组件
+716,components/MaterialInventory.vue,169,el-select,存储地点名称,v-model filters.warehouse,734,无独立事件记录
+717,components/MaterialInventory.vue,170,el-option,warehouse,,735,无独立事件记录
+718,components/MaterialInventory.vue,172,el-select,库存品牌,v-model filters.brand,736,无独立事件记录
+719,components/MaterialInventory.vue,173,el-option,brand,,737,无独立事件记录
+720,components/MaterialInventory.vue,175,el-select,库存项目号,change handleProjectChange / v-model filters.projectCode,738,组件
+721,components/MaterialInventory.vue,176,el-option,projectCode,,739,无独立事件记录
+722,components/MaterialInventory.vue,178,el-select,库存子项目号,v-model filters.subproject,740,无独立事件记录
+723,components/MaterialInventory.vue,179,el-option,subproject,,741,无独立事件记录
+724,components/MaterialInventory.vue,183,el-checkbox,仅显示现存量大于0,v-model filters.positiveStockOnly,742,无独立事件记录
+725,components/MaterialInventory.vue,184,el-button,清空,click resetFilters,743,组件
+726,components/MaterialManagement.vue,1856,el-form,,submit saveClassification,744,无独立事件记录
+727,components/MaterialManagement.vue,1858,el-select,PLM 业务分类,v-model classificationKind,745,无独立事件记录
+728,components/MaterialManagement.vue,1859,el-option,label,,746,无独立事件记录
+729,components/MaterialManagement.vue,1862,el-button,保存,,747,finalA
+730,components/MaterialManagement.vue,1867,el-tab-pane,料品主档,,748,"Chrome,组件"
+731,components/MaterialManagement.vue,1873,el-button,刷新,click load,749,补点观察
+732,components/MaterialManagement.vue,1873,el-button,勾选本页草稿,click selectPageDrafts,750,组件
+733,components/MaterialManagement.vue,1873,el-button,新增料品,click openCreate,751,"Chrome,组件"
+734,components/MaterialManagement.vue,1873,el-button,{{ selectedMaterials.length > 1 ? '批量编辑' : '编辑' }},click selectedMaterials.length > 1 ? openBatchEdit() : openSelectedEdit(),752,"Chrome,组件"
+735,components/MaterialManagement.vue,1873,el-button,批准,click approveSelected,753,组件
+736,components/MaterialManagement.vue,1873,el-button,品牌库,click brandLibraryOpen = true,754,Chrome
+737,components/MaterialManagement.vue,1873,el-button,批量导入,click openMaterialImport,755,"Chrome,组件"
+738,components/MaterialManagement.vue,1873,el-button,查询U9C,click querySelected,756,组件
+739,components/MaterialManagement.vue,1873,el-button,库存查询,click querySelectedInventory,757,组件
+740,components/MaterialManagement.vue,1873,el-button,停用,click archiveSelected,758,组件
+741,components/MaterialManagement.vue,1873,el-button,启用,click reactivateSelected,759,"Chrome,组件"
+742,components/MaterialManagement.vue,1873,el-button,删除,click deleteSelected,760,组件
+743,components/MaterialManagement.vue,1874,el-checkbox,显示已停用,change searchMaterials / v-model showArchived,761,Chrome
+744,components/MaterialManagement.vue,1874,el-select,筛选品牌,visible-change openBrandFilter / v-model brandFilter,762,无独立事件记录
+745,components/MaterialManagement.vue,1874,el-option,brand,,763,无独立事件记录
+746,components/MaterialManagement.vue,1875,el-input,搜索料品,keyup searchMaterials / v-model query,764,"Chrome,组件"
+747,components/MaterialManagement.vue,1875,el-button,搜索,click searchMaterials,765,"Chrome,组件"
+748,components/MaterialManagement.vue,1884,button,`复制料号 ${row.materialCode}`,"click copyText(row.materialCode, '料号')",766,组件
+749,components/MaterialManagement.vue,1891,button,`查看料品 ${row.materialCode || row.name} 详情`,click inspectMaterial(row),767,组件
+750,components/MaterialManagement.vue,1892,button,`归类料品 ${row.materialCode}`,click openClassification(row),768,finalA
+751,components/MaterialManagement.vue,1897,el-button,`查看 ${row.materialCode} 的关联物料`,click openRelationDetail(row),769,"Chrome,组件"
+752,components/MaterialManagement.vue,1899,el-button,`查询 ${row.materialCode} 的库存`,click queryRowInventory(row),770,组件
+753,components/MaterialManagement.vue,1902,button,`复制规格 ${row.specification}`,"click copyText(row.specification, '规格')",771,组件
+754,components/MaterialManagement.vue,1913,el-button,"{{ attachmentCount(row, 'Model3D') || '—' }}","click openAttachmentViewer(row, 'Model3D')",772,finalA
+755,components/MaterialManagement.vue,1914,el-button,"{{ attachmentCount(row, 'Document') || '—' }}","click openAttachmentViewer(row, 'Document')",773,finalA
+756,components/MaterialManagement.vue,1920,el-button,重试同步,click retryMaterialSynchronization(row),774,"Chrome,组件"
+757,components/MaterialManagement.vue,1920,el-button,核对并同步,click reconcileSelectedMaster(row),775,组件
+758,components/MaterialManagement.vue,1929,el-tab-pane,料品库存,,776,无独立事件记录
+759,components/MaterialManagement.vue,1934,el-tab-pane,关联配置,,777,Chrome
+760,components/MaterialManagement.vue,1948,el-tab-pane,料品套件,,778,Chrome
+761,components/MaterialManagement.vue,1953,el-tab-pane,BOM料号,,779,Chrome
+762,components/MaterialManagement.vue,1958,el-tab-pane,,,"780,781,794",Chrome / Chrome
+763,components/MaterialManagement.vue,1962,el-tab-pane,,,"780,781,794",Chrome / Chrome
+764,components/MaterialManagement.vue,1966,el-button,批量批准,click decideSelectedCodeApplications(true),782,组件
+765,components/MaterialManagement.vue,1966,el-button,批量退回,click decideSelectedCodeApplications(false),783,组件
+766,components/MaterialManagement.vue,1966,el-button,{{ batchSyncActionLabel }},click executeSelectedTasks,784,组件
+767,components/MaterialManagement.vue,1966,el-button,刷新料号审批,click loadCodeApplications,785,"Chrome,组件"
+768,components/MaterialManagement.vue,1975,el-select,,"update:model-value setApprovalCategoryCode(row.approval, String($event))",786,无独立事件记录
+769,components/MaterialManagement.vue,1975,el-option,`${category.code} ${category.name}`,,787,无独立事件记录
+770,components/MaterialManagement.vue,1988,el-button,批准,"click decideCodeApplication(row.approval, true)",788,组件
+771,components/MaterialManagement.vue,1988,el-button,退回,"click decideCodeApplication(row.approval, false)",789,组件
+772,components/MaterialManagement.vue,1988,el-button,紧急代批,"click emergencyCodeApplication(row.approval, true)",790,finalA
+773,components/MaterialManagement.vue,1988,el-button,紧急代退回,"click emergencyCodeApplication(row.approval, false)",791,finalA
+774,components/MaterialManagement.vue,1988,el-button,查看请求,click showPreview(row.syncTask),792,补点观察
+775,components/MaterialManagement.vue,1988,el-button,{{ syncTaskActionLabel(row.syncTask) }},click executeTask(row.syncTask),793,组件
+776,components/MaterialManagement.vue,1994,el-tab-pane,,,"780,781,794",Chrome / Chrome
+777,components/MaterialManagement.vue,1997,el-button,刷新审批同步历史,click loadCodeApplications,795,finalA
+778,components/MaterialManagement.vue,2025,el-tab-pane,取号设置,,796,Chrome
+779,components/MaterialManagement.vue,2029,el-input-number,PLM料号起始流水,v-model numberingStartSequence,797,无独立事件记录
+780,components/MaterialManagement.vue,2029,el-button,保存基线设置,click saveNumberingSettings,798,组件
+781,components/MaterialManagement.vue,2029,el-button,保存规则,click saveMaterialRules,799,"Chrome,组件"
+782,components/MaterialManagement.vue,2033,el-checkbox,{{ field.label }},,800,无独立事件记录
+783,components/MaterialManagement.vue,2034,el-switch,,"update:model-value updateApprovalRequirement(rule.categoryCode, $event)",801,无独立事件记录
+784,components/MaterialManagement.vue,2047,el-tab-pane,分类维护,,802,无独立事件记录
+785,components/MaterialManagement.vue,2051,el-button,新增根分类,click startCategory(null),803,finalA
+786,components/MaterialManagement.vue,2051,el-button,新增下级,click startCategory(selectedCategoryCode),804,finalA
+787,components/MaterialManagement.vue,2052,el-tree,,node-click selectCategory,805,无独立事件记录
+788,components/MaterialManagement.vue,2060,el-input,,v-model categoryDraft.code,806,physical 组件更新
+789,components/MaterialManagement.vue,2061,el-input,,v-model categoryDraft.name,807,physical 组件更新
+790,components/MaterialManagement.vue,2062,el-select,,v-model categoryDraft.parentCode,808,无独立事件记录
+791,components/MaterialManagement.vue,2062,el-option,`${item.code} ${item.name}`,,809,无独立事件记录
+792,components/MaterialManagement.vue,2063,el-input,同步后保存稳定ID,v-model categoryDraft.u9CategoryId,810,physical 组件更新
+793,components/MaterialManagement.vue,2064,el-select,,v-model categoryDraft.pdmKind,811,无独立事件记录
+794,components/MaterialManagement.vue,2064,el-option,电气件,,812,无独立事件记录
+795,components/MaterialManagement.vue,2064,el-option,机械外购件,,813,无独立事件记录
+796,components/MaterialManagement.vue,2064,el-option,非标机加件,,814,无独立事件记录
+797,components/MaterialManagement.vue,2064,el-option,产品/组件,,815,无独立事件记录
+798,components/MaterialManagement.vue,2065,el-select,,v-model categoryDraft.defaultSupplyMode,816,无独立事件记录
+799,components/MaterialManagement.vue,2065,el-option,采购,,"817,831",无独立事件记录
+800,components/MaterialManagement.vue,2065,el-option,自制,,"818,832",无独立事件记录
+801,components/MaterialManagement.vue,2065,el-option,委外,,"819,833",无独立事件记录
+802,components/MaterialManagement.vue,2066,el-input,categoryDraft.code,v-model categoryDraft.numberPrefix,820,physical 组件更新
+803,components/MaterialManagement.vue,2067,el-input-number,,v-model categoryDraft.sequenceLength,821,physical 组件更新
+804,components/MaterialManagement.vue,2068,el-input,categoryDraft.code,v-model categoryDraft.counterScope,822,physical 组件更新
+805,components/MaterialManagement.vue,2069,el-input-number,,v-model categoryDraft.sortOrder,823,physical 组件更新
+806,components/MaterialManagement.vue,2071,el-switch,,v-model categoryDraft.allowCreate,824,physical 组件更新
+807,components/MaterialManagement.vue,2071,el-switch,,v-model categoryDraft.isVisible,825,physical 组件更新
+808,components/MaterialManagement.vue,2071,el-switch,,v-model categoryDraft.isActive,826,physical 组件更新
+809,components/MaterialManagement.vue,2074,el-button,保存分类,click saveCategory,827,finalA
+810,components/MaterialManagement.vue,2124,el-button,下载,click downloadAttachment(row),828,finalA
+811,components/MaterialManagement.vue,2133,el-checkbox,供给方式,,829,无独立事件记录
+812,components/MaterialManagement.vue,2133,el-select,,v-model batchForm.supplyMode,830,无独立事件记录
+813,components/MaterialManagement.vue,2133,el-option,采购,,"817,831",无独立事件记录
+814,components/MaterialManagement.vue,2133,el-option,自制,,"818,832",无独立事件记录
+815,components/MaterialManagement.vue,2133,el-option,委外,,"819,833",无独立事件记录
+816,components/MaterialManagement.vue,2134,el-checkbox,计量单位,,834,无独立事件记录
+817,components/MaterialManagement.vue,2134,el-select,,v-model batchForm.unitCode,835,无独立事件记录
+818,components/MaterialManagement.vue,2134,el-option,unit.name,,836,无独立事件记录
+819,components/MaterialManagement.vue,2135,el-checkbox,规格,,837,无独立事件记录
+820,components/MaterialManagement.vue,2135,el-input,,v-model batchForm.specification,838,无独立事件记录
+821,components/MaterialManagement.vue,2136,el-checkbox,材质,,839,无独立事件记录
+822,components/MaterialManagement.vue,2136,el-input,,v-model batchForm.material,840,无独立事件记录
+823,components/MaterialManagement.vue,2137,el-checkbox,品牌,,841,组件
+824,components/MaterialManagement.vue,2138,el-checkbox,表面处理,,842,无独立事件记录
+825,components/MaterialManagement.vue,2138,el-input,,v-model batchForm.surfaceTreatment,843,无独立事件记录
+826,components/MaterialManagement.vue,2140,el-checkbox,备注,,844,无独立事件记录
+827,components/MaterialManagement.vue,2140,el-input,,v-model batchForm.remark,845,无独立事件记录
+828,components/MaterialManagement.vue,2143,el-button,取消,click batchEditorOpen = false,846,finalA
+829,components/MaterialManagement.vue,2143,el-button,保存批量修改,click saveBatchEdit,847,组件
+830,components/MaterialManagement.vue,2147,input,,change selectImportFile,848,组件
+831,components/MaterialManagement.vue,2150,el-button,下载Excel模板,click downloadImportTemplate,849,finalA
+832,components/MaterialManagement.vue,2151,el-button,{{ importFile ? '重新选择Excel' : '上传Excel' }},click importFileInput?.click(),850,finalA
+833,components/MaterialManagement.vue,2166,el-button,取消,click importDialogOpen=false,851,finalA
+834,components/MaterialManagement.vue,2166,el-button,确认导入,click confirmMaterialImport,852,组件
+835,components/MaterialRelationCategories.vue,35,el-button,保存分类,click save,853,组件
+836,components/MaterialRelationDirectory.vue,164,el-button,刷新,click refresh,854,finalA
+837,components/MaterialRelationDirectory.vue,165,el-select,筛选品牌,v-model brandFilter,855,无独立事件记录
+838,components/MaterialRelationDirectory.vue,166,el-option,brand,,856,无独立事件记录
+839,components/MaterialRelationDirectory.vue,168,el-input,搜索编码、名称、规格、品牌、分类或配置名称,v-model query,857,组件
+840,components/MaterialRelationDirectory.vue,169,el-button,新增配置,click openCreate,858,finalA
+841,components/MaterialRelationDirectory.vue,174,button,`复制料号 ${displayMains(row)[0]?.materialCode || row.mainMaterialCode}`,"click copyText(displayMains(row)[0]?.materialCode || row.mainMaterialCode, '料号')",859,组件
+842,components/MaterialRelationDirectory.vue,176,button,`复制型号 ${directoryMaterial(row)?.specification}`,"click copyText(directoryMaterial(row)?.specification, '型号')",860,组件
+843,components/MaterialRelationDirectory.vue,190,el-button,查看,click toggleExpansion(row),861,finalA
+844,components/MaterialRelationDirectory.vue,191,el-button,`维护 ${displayMains(row)[0]?.materialCode || row.mainMaterialCode} 的关联配置`,click openEditor(row),862,组件
+845,components/MaterialRelationDirectory.vue,192,el-button,删除,"click changeRelation(row, 'delete')",863,finalA
+846,components/MaterialRelationDirectory.vue,193,el-button,{{ row.isArchived ? '恢复启用' : '停用' }},"click changeRelation(row, 'activity')",864,finalA
+847,components/MaterialRelationEditor.vue,264,el-input,关联配置名称,v-model draft.name,865,组件
+848,components/MaterialRelationEditor.vue,273,el-button,`移除主料 ${main.materialCode}`,click mainIds = mainIds.filter(id => id !== main.materialId),866,补点观察
+849,components/MaterialRelationEditor.vue,275,el-select,新增主物料,change addMain / v-model mainSelection,867,组件
+850,components/MaterialRelationEditor.vue,276,el-option,`${material.isEngineeringKit ? '【料品套件】' : ''}${material.materialCode} · ${material.materialName} · ${material.specification || '—'}`,,868,无独立事件记录
+851,components/MaterialRelationEditor.vue,286,el-button,开始配置关联物料,click startConfiguration,869,finalA
+852,components/MaterialRelationEditor.vue,292,el-input,说明本次关联物料变化,v-model draft.changeNote,870,physical 组件更新
+853,components/MaterialRelationEditor.vue,296,el-input,分类名称（必填）,v-model group.name,871,组件
+854,components/MaterialRelationEditor.vue,297,el-checkbox,需要工程师核对,change normalizeGroup(group) / v-model group.isRequired,872,无独立事件记录
+855,components/MaterialRelationEditor.vue,298,el-checkbox,只有一个有效候选时预选，工程师保存后生效,v-model group.autoSelectUnique,873,无独立事件记录
+856,components/MaterialRelationEditor.vue,299,el-select,工程师选择方式,change normalizeGroup(group) / v-model group.selectionMode,874,无独立事件记录
+857,components/MaterialRelationEditor.vue,299,el-option,只能选 1 项,,875,无独立事件记录
+858,components/MaterialRelationEditor.vue,299,el-option,可同时选多项,,876,无独立事件记录
+859,components/MaterialRelationEditor.vue,300,el-button,删除组,"click draft.groups.splice(groupIndex, 1)",877,补点观察
+860,components/MaterialRelationEditor.vue,305,el-select,option.materialId ? `候选配件 ${relationMaterial(option.materialId)?.materialCode || optionIndex + 1}` : '新增候选配件',"change selectOption(group, option) / v-model option.materialId",878,Chrome
+861,components/MaterialRelationEditor.vue,307,el-option,item.materialCode,,879,无独立事件记录
+862,components/MaterialRelationEditor.vue,315,el-input,option.materialId ? '选型建议' : '新增候选选型建议',v-model option.selectionAdvice,880,"Chrome,组件"
+863,components/MaterialRelationEditor.vue,316,el-select,,v-model option.quantityMode,881,无独立事件记录
+864,components/MaterialRelationEditor.vue,316,el-option,按主物料数量,,882,无独立事件记录
+865,components/MaterialRelationEditor.vue,316,el-option,固定数量,,883,无独立事件记录
+866,components/MaterialRelationEditor.vue,317,el-input-number,,v-model option.quantityPerSet,884,无独立事件记录
+867,components/MaterialRelationEditor.vue,318,el-checkbox,默认候选,v-model option.isDefault,885,无独立事件记录
+868,components/MaterialRelationEditor.vue,319,el-button,移除,"click group.options.splice(optionIndex, 1)",886,finalA
+869,components/MaterialRelationEditor.vue,325,el-button,添加配件组,click addGroup,887,组件
+870,components/MaterialRelationEditor.vue,327,el-button,保存修改,click save,888,"Chrome,组件"
+871,components/MaterialRelationEditor.vue,328,el-button,hasCategory ? '' : '请先由标准化人员补选主料的标准物料分类',click publish,889,finalA
+872,components/MaterialReminderSettings.vue,41,form,,submit submit,890,无独立事件记录
+873,components/MaterialReminderSettings.vue,42,input,,v-model current.policy.todoDays,891,physical 原生输入
+874,components/MaterialReminderSettings.vue,43,input,,v-model current.policy.popupDays,892,physical 原生输入
+875,components/MaterialReminderSettings.vue,44,input,,v-model current.policy.riskDays,893,physical 原生输入
+876,components/MaterialReminderSettings.vue,45,button,保存时间,,894,finalA
+877,components/MaterialReminderSettings.vue,47,button,重新读取,click refresh(),895,finalA
+878,components/MaterialValidationLinks.vue,44,el-button,关联验证内容,click openPicker,896,Chrome
+879,components/MaterialValidationLinks.vue,45,el-button,保存关联,click save,897,Chrome
+880,components/MaterialValidationLinks.vue,47,el-button,重新载入,click load,898,finalA
+881,components/MaterialValidationLinks.vue,51,el-button,解除,click selected = selected.filter(id => id !== row.id),899,Chrome
+882,components/MaterialValidationLinks.vue,54,el-select,验证分类,v-model category,900,无独立事件记录
+883,components/MaterialValidationLinks.vue,54,el-option,c.name,,901,无独立事件记录
+884,components/MaterialValidationLinks.vue,55,el-input,搜索验证内容,v-model query,902,Chrome
+885,components/MaterialValidationLinks.vue,56,el-checkbox,{{ categories.get(i.categoryId)?.name }}  ·  {{ i.content }},,903,Chrome
+886,components/MaterialValidationLinks.vue,58,el-button,取消,click picking = false,904,finalA
+887,components/MaterialValidationLinks.vue,58,el-button,加入（ {{ checked.length }} ）,click addChecked,905,Chrome
+888,components/MobileApproval.vue,91,button,返回待办,click emit('back'),906,finalA
+889,components/MobileApproval.vue,95,button,刷新,click load,907,finalT
+890,components/MobileApproval.vue,103,button,查看此版本图纸,click showDrawing(binding),908,Chrome
+891,components/MobileApproval.vue,112,button,{{ file.originalFileName }}  · 第 {{ file.fileVersion }} 版,"click attachment(file.id, file.originalFileName)",909,finalA
+892,components/MobileApproval.vue,117,form,,submit decide('Approved'),910,Chrome
+893,components/MobileApproval.vue,118,textarea,审批处理意见,v-model comment,911,"Chrome,组件"
+894,components/MobileApproval.vue,119,button,{{ pending ? '正在处理…' : '通过审批' }},,912,finalA
+895,components/MobileApproval.vue,120,button,退回修改,click decide('Rejected'),913,"Chrome,组件"
+896,components/MobileApproval.vue,121,button,清空意见,click comment = '',914,finalA
+897,components/MyTasks.vue,593,button,{{ notificationActionLabel(n) }},click openWork(n),915,finalA
+898,components/MyTasks.vue,598,button,compact ? label + '（' + filterCounts[key] + '）' : undefined,click setTaskFilter(key),916,"Chrome,组件"
+899,components/MyTasks.vue,604,button,刷新,click $emit('refresh'),917,"Chrome,组件"
+900,components/MyTasks.vue,605,input,,v-model showHistory,918,"Chrome,组件"
+901,components/MyTasks.vue,607,input,搜索待办,v-model keyword,919,组件
+902,components/MyTasks.vue,610,button,编辑权限（ {{ filterCounts.lock }} ）,click setTaskFilter(taskFilter === 'lock' ? 'all' : 'lock'),920,组件
+903,components/MyTasks.vue,612,button,可代批（ {{ filterCounts.substitute }} ）,click setTaskFilter(taskFilter === 'substitute' ? 'all' : 'substitute'),921,"Chrome,组件"
+904,components/MyTasks.vue,615,button,全部已读,click onMarkAllNotificationsRead,922,Chrome
+905,components/MyTasks.vue,617,button,看板,click setViewMode('type'),923,Chrome
+906,components/MyTasks.vue,618,button,列表,click setViewMode('list'),924,"Chrome,组件"
+907,components/MyTasks.vue,623,button,返回看板,click closeDetail,925,finalA
+908,components/MyTasks.vue,633,tr,,click openRow(row),926,"Chrome,组件"
+909,components/MyTasks.vue,652,button,'复制单号 ' + card.number,"click copyText(card.number, '单号')",927,组件
+910,components/MyTasks.vue,653,button,完成,click complete(row.notification),"928,935",finalA / finalA
+911,components/MyTasks.vue,654,button,查看首项,click openRow(row.bundle[0]),929,finalA
+912,components/MyTasks.vue,655,button,{{ card.action }},,930,"Chrome,组件"
+913,components/MyTasks.vue,668,button,{{ row.planTodo ? (row.planTodo.items.length > 1 ? '展开明细' : '查看任务') : row.stockAlert ? '展开明细' : row.approval ? '查看' : row.notification ? notificationActionLabel(row.notification) : row.material ? '查看申请' : '查看模板' }},click openRow(row),931,组件
+914,components/MyTasks.vue,669,button,重置密码,click resetPassword(row.password),932,finalA
+915,components/MyTasks.vue,670,button,{{ forceReleaseLabel(row.locks) }},click openForceRelease(row.locks!),933,组件
+916,components/MyTasks.vue,671,button,{{ requestReleaseLabel(row.locks) }},click requestRelease(row.locks!),934,组件
+917,components/MyTasks.vue,675,button,完成,click complete(row.notification),"928,935",finalA / finalA
+918,components/MyTasks.vue,676,button,紧急接管,"click openForceRelease(row.locks!, true)",936,finalA
+919,components/MyTasks.vue,686,button,清空搜索,click keyword = '',937,finalA
+920,components/MyTasks.vue,701,button,{{ reason }},click forceReleaseReason = reason,938,组件
+921,components/MyTasks.vue,704,textarea,强制释放原因,v-model forceReleaseReason,939,组件
+922,components/MyTasks.vue,708,button,取消,click forceReleaseDialogOpen = false,940,finalA
+923,components/MyTasks.vue,709,button,{{ forceReleaseSubmitting ? '释放中…' : '确认释放' }},click confirmForceRelease,941,组件
+924,components/OutsidePurchaseEditor.vue,142,button,{{ release ? '取消编辑' : '取消' }},click emit('cancel'),942,"Chrome,组件"
+925,components/OutsidePurchaseEditor.vue,143,button,保存草稿,click save(false),943,组件
+926,components/OutsidePurchaseEditor.vue,144,button,提交审批,click save(true),944,组件
+927,components/OutsidePurchaseEditor.vue,151,select,购买原因,v-model draft.reasonCode,945,组件
+928,components/OutsidePurchaseEditor.vue,152,option,请选择原因,,946,无独立事件记录
+929,components/OutsidePurchaseEditor.vue,153,option,{{ name }},,947,无独立事件记录
+930,components/OutsidePurchaseEditor.vue,156,input,部门（选填）,v-model draft.costDepartment,948,组件
+931,components/OutsidePurchaseEditor.vue,157,input,draft.reasonCode === 'other' ? '请填写具体原因（必填）' : '补充说明（选填）',v-model draft.detail,949,组件
+932,components/OutsidePurchaseEditor.vue,173,input,row.materialCode + ' 额外数量',v-model row.quantity,950,组件
+933,components/OutsidePurchaseEditor.vue,176,button,移除,"click draft.items.splice(index, 1)",951,组件
+934,components/OutsidePurchaseEditor.vue,184,select,物料分类,v-model kind,952,组件
+935,components/OutsidePurchaseEditor.vue,185,option,{{ outsideKinds[type] }},,953,无独立事件记录
+936,components/OutsidePurchaseEditor.vue,187,select,物料来源,v-model source,954,组件
+937,components/OutsidePurchaseEditor.vue,188,option,项目 BOM,,955,无独立事件记录
+938,components/OutsidePurchaseEditor.vue,189,option,料品主档,,956,无独立事件记录
+939,components/OutsidePurchaseEditor.vue,191,input,搜索物料,keydown find / search !search && find() / v-model search,957,无独立事件记录
+940,components/OutsidePurchaseEditor.vue,192,button,搜索,click find,958,finalA
+941,components/OutsidePurchaseEditor.vue,196,button,上一页,click lookup(page - 1),959,finalA
+942,components/OutsidePurchaseEditor.vue,198,button,下一页,click lookup(page + 1),960,组件
+943,components/OutsidePurchaseEditor.vue,209,button,{{ codes.has(outsideMaterialKey(row)) ? '已添加' : '添加' }},click add(row),961,组件
+944,components/PreviewWorkspace.vue,623,button,转到BOM,click locateSelectedComponent,962,"Chrome,组件"
+945,components/ProcurementTracking.vue,721,input,搜索料号、名称、型号,v-model filters.keyword,963,组件
+946,components/ProcurementTracking.vue,725,select,筛选物料分类,v-model filters.bomKind,964,"Chrome,组件"
+947,components/ProcurementTracking.vue,828,button,`${row.materialCode} · 图纸附件`,click selectedFiles = row,965,组件
+948,components/ProcurementTracking.vue,829,button,"`${row.materialCode} 采购退货核实，补购缺口${cellText(row, column.key)}`",click openReturnReview(row),966,组件
+949,components/ProcurementTracking.vue,839,el-button,`查看${row.materialName}制造明细`,click showManufacturing(row),967,组件
+950,components/ProductionDrawingCenter.vue,365,button,下载BOM,"click downloadBom(checked, true)",968,组件
+951,components/ProductionDrawingCenter.vue,371,button,同时下载本包STEP、PDF和BOM,click downloadPackage,969,组件
+952,components/ProductionWorkbench.vue,951,input,搜索生产发布包,v-model projectSearch,970,组件
+953,components/ProductionWorkbench.vue,954,select,发布包排序,v-model packageOrder,971,组件
+954,components/ProductionWorkbench.vue,958,button,hasExpandedProjects ? '折叠全部项目发布包' : '展开全部项目发布包',click toggleAllProjects,972,组件
+955,components/ProductionWorkbench.vue,961,input,勾选当前筛选下可转线下的发布包,change checkedPackages = ($event.target as HTMLInputElement).checked ? offlineCandidates.map(item => item.releasePackageId) : [],973,组件
+956,components/ProductionWorkbench.vue,967,button,`${expandedProjectIds.includes(project.id) ? '折叠' : '展开'}项目 ${project.code} 的发布包`,"click toggleProject(project.id, $event)",974,组件
+957,components/ProductionWorkbench.vue,974,input,`勾选发布包 ${item.packageNumber}`,v-model checkedPackages,975,无独立事件记录
+958,components/ProductionWorkbench.vue,975,button,packageWarnings(item).join('；') || attentionTitle(packageAttention(item)),"click chooseRelease(item.projectId, item.releasePackageId, $event)",976,组件
+959,components/ProductionWorkbench.vue,1029,input,搜索本包物料,v-model lineSearch,"977,978",组件
+960,components/ProductionWorkbench.vue,1038,input,搜索本包物料,v-model lineSearch,"977,978",组件
+961,components/ProductionWorkbench.vue,1058,button,批量下载 BOM,click downloadCheckedDrawings('Bom'),979,组件
+962,components/ProductionWorkbench.vue,1058,button,同时下载本包 STEP、PDF 和 BOM，不受勾选及列表筛选影响,click downloadCheckedDrawings('Package'),980,组件
+963,components/ProductionWorkbench.vue,1066,input,全选当前筛选物料（跨页）,change toggleVisibleLines,981,组件
+964,components/ProductionWorkbench.vue,1068,button,`打开发布包 ${source.packageNumber} 的物料 ${line.drawingNumber}`,"click openOverviewLine(source, line)",982,finalA
+965,components/ProductionWorkbench.vue,1068,input,`选择物料 ${line.drawingNumber} ${line.revision}`,click undefined / v-model checkedLineIds,983,组件
+966,components/ProductionWorkbench.vue,1158,button,`打开发布包 ${lot.source.packageNumber} 的自制批次 ${lot.line?.drawingNumber} ${lot.id}`,"click openOverviewLot(lot.source, lot)",984,finalA
+967,components/ProgramTemplateLibrary.vue,791,el-input,审批意见（退回时必填）,v-model decisionComment,985,无独立事件记录
+968,components/ProjectApplications.vue,430,button,{{ canReview(app) ? '引用并审批' : '查看详情' }},click show(app.id),986,"Chrome,组件"
+969,components/ProjectApplications.vue,519,button,{{ pending ? '正在保存…' : editing?.status === '待审批' ? '保存修改并重新提交' : '提交申请' }},click save(true),987,"Chrome,组件"
+970,components/ProjectApplications.vue,558,input,审批项目名称,v-model approvalData.projectName,988,"Chrome,组件"
+971,components/ProjectApplications.vue,560,input,审批订单日期,v-model approvalData.orderDate,989,"Chrome,组件"
+972,components/ProjectApplications.vue,561,input,审批交货日期,v-model approvalData.deliveryDate,990,"Chrome,组件"
+973,components/ProjectApplications.vue,564,textarea,审批备注,v-model approvalData.remarks,991,"Chrome,组件"
+974,components/ProjectApplications.vue,567,select,BOM根节点类型,v-model approval.bomItemCategoryCode,992,无独立事件记录
+975,components/ProjectApplications.vue,570,textarea,审批意见,v-model approval.comment,993,Chrome
+976,components/ProjectBonusApprovalEditor.vue,73,select,审批人来源,change changeMode,994,组件
+977,components/ProjectBonusApprovalEditor.vue,74,option,多部门并行审批,,995,无独立事件记录
+978,components/ProjectBonusApprovalEditor.vue,84,select,并行审批部门,v-model current.departmentKeys[index],996,组件
+979,components/ProjectBonusManager.vue,110,textarea,填写发货单 / 终验收报告编号、实际日期及完成情况；批准延期请注明审批记录。,v-model milestone,997,无独立事件记录
+980,components/ProjectBonusManager.vue,121,textarea,审批、退回与撤回须填写意见；重复负责多个并行部门时，逐部门确认。,v-model comment,998,physical 原生输入
+981,components/ProjectBonusManager.vue,121,button,确认分配并提交审批,click act('submit'),999,finalA
+982,components/ProjectFileForms.vue,313,input,'物料名称 ' + (row + 1),v-model item.materialName,1000,无独立事件记录
+983,components/ProjectManager.vue,588,select,,v-model form.bomItemCategoryCode,1001,无独立事件记录
+984,components/ProjectOplManager.vue,509,button,{{ record.packageNumber }},click openRelease(record),1002,组件
+985,components/ProjectReleaseChangeOverview.vue,58,select,发布物料类别,v-model category,1003,physical 原生输入
+986,components/ProjectReleaseChangeOverview.vue,59,option,{{ label }},,1004,无独立事件记录
+987,components/ProjectReleaseChangeOverview.vue,71,button,重试,click retry++,1005,finalA
+988,components/ProjectReportWorkspace.vue,51,button,未发布物料,click mode = 'unreleased',1006,Chrome
+989,components/ProjectSettingsDrawer.vue,274,el-checkbox,BOM,change refreshCopyPreview() / v-model copyInput.copyBom,1007,无独立事件记录
+990,components/ProjectSettingsDrawer.vue,310,input,"[row.materialCode, row.materialName, copyRowLocation(row), '拟复制数量'].filter(Boolean).join(' ')",v-model copyReviewQuantities[row.sourceBomItemId],1008,组件
+991,components/PurchaseAnalysis.vue,80,form,,submit load(),1009,Chrome
+992,components/PurchaseAnalysis.vue,81,el-date-picker,开始日期,v-model filter.from,1010,无独立事件记录
+993,components/PurchaseAnalysis.vue,82,el-date-picker,结束日期,v-model filter.through,1011,无独立事件记录
+994,components/PurchaseAnalysis.vue,83,el-select,scope.label,v-model filter[scope.key],1012,Chrome
+995,components/PurchaseAnalysis.vue,84,el-option,option.label,,1013,Chrome
+996,components/PurchaseAnalysis.vue,85,el-input,采购关键词,v-model filter.query,1014,Chrome
+997,components/PurchaseAnalysis.vue,87,el-button,查询,,1015,Chrome
+998,components/PurchaseAnalysis.vue,88,el-button,重置,click reset,1016,Chrome
+999,components/PurchaseAnalysis.vue,89,el-button,刷新,click load(false),1017,Chrome
+1000,components/PurchaseAnalysis.vue,90,el-button,导出,click download(),1018,finalA
+1001,components/PurchaseAnalysis.vue,91,el-button,{{ running ? '同步中' : '同步' }},click synchronize,1019,finalA
+1002,components/PurchaseAnalysis.vue,92,el-button,分析条件,click advanced = !advanced,1020,Chrome
+1003,components/PurchaseAnalysis.vue,95,el-input-number,采购次数下限,v-model filter.minOrders,1021,无独立事件记录
+1004,components/PurchaseAnalysis.vue,95,el-input-number,采购次数上限,v-model filter.maxOrders,1022,无独立事件记录
+1005,components/PurchaseAnalysis.vue,97,el-input-number,金额下限,v-model filter.minAmount,1023,无独立事件记录
+1006,components/PurchaseAnalysis.vue,97,el-input-number,金额上限,v-model filter.maxAmount,1024,无独立事件记录
+1007,components/PurchaseAnalysis.vue,98,el-input-number,价格涨幅下限,v-model filter.minPriceChange,1025,无独立事件记录
+1008,components/PurchaseAnalysis.vue,98,el-input-number,小额订单阈值,v-model filter.smallOrderAmount,1026,无独立事件记录
+1009,components/PurchaseAnalysis.vue,99,el-input-number,高频采购次数,v-model filter.frequentOrders,1027,无独立事件记录
+1010,components/PurchaseAnalysis.vue,99,el-input-number,零散采购窗口,v-model filter.fragmentDays,1028,无独立事件记录
+1011,components/PurchaseAnalysis.vue,100,el-select,排名数量,v-model filter.top,1029,无独立事件记录
+1012,components/PurchaseAnalysis.vue,100,el-option,`${n}项`,,1030,无独立事件记录
+1013,components/PurchaseAnalysis.vue,101,el-select,金额分析维度,v-model filter.dimension,1031,无独立事件记录
+1014,components/PurchaseAnalysis.vue,101,el-option,物料,,1032,无独立事件记录
+1015,components/PurchaseAnalysis.vue,101,el-option,物料分类,,1033,无独立事件记录
+1016,components/PurchaseAnalysis.vue,101,el-option,供应商,,1034,无独立事件记录
+1017,components/PurchaseAnalysis.vue,111,el-tab-pane,tab.label,,1035,无独立事件记录
+1018,components/PurchaseAnalysis.vue,112,el-button,全部明细,click showDetail(),1036,finalA
+1019,components/PurchaseAnalysis.vue,127,el-button,查看明细,click showDetail(row),1037,Chrome
+1020,components/PurchaseAnalysis.vue,134,el-button,导出,click download(true),1038,finalA
+1021,components/PurchaseCollectionActivity.vue,86,button,configured ? '按已保存的采集设置执行' : '请先保存采集组织编码',click start,1039,Chrome
+1022,components/PurchaseCollectionActivity.vue,90,button,刷新状态,click refresh,1040,Chrome
+1023,components/PurchaseCostSettings.vue,113,el-button,刷新,click load(),1041,finalA
+1024,components/PurchaseCostSettings.vue,114,el-button,立即同步,click start,1042,finalA
+1025,components/PurchaseCostSettings.vue,126,el-form,,submit save,1043,无独立事件记录
+1026,components/PurchaseCostSettings.vue,128,el-input-number,成本显示倍率,v-model form.displayMultiplier,1044,physical 组件更新
+1027,components/PurchaseCostSettings.vue,129,el-input,U9C 采购组织,v-model form.u9OrganizationCode,1045,physical 组件更新
+1028,components/PurchaseCostSettings.vue,130,el-input,U9C 本位币,v-model form.currency,1046,physical 组件更新
+1029,components/PurchaseCostSettings.vue,131,el-switch,自动同步,v-model form.autoSyncEnabled,1047,physical 组件更新
+1030,components/PurchaseCostSettings.vue,133,el-input-number,同步间隔,v-model form.intervalMinutes,1048,physical 组件更新
+1031,components/PurchaseCostSettings.vue,135,el-input-number,每批料号数,v-model form.batchSize,1049,无独立事件记录
+1032,components/PurchaseCostSettings.vue,140,el-button,保存设置,,1050,finalA
+1033,components/QuickCommand.vue,91,input,查找项目、图档、发布包或料品,keydown moveResult(1) / keydown chooseFirst() / v-model query,1051,组件
+1034,components/QuickCommand.vue,94,button,,click material = item; detailOpen = true,1052,finalA
+1035,components/ReleaseApprovalProgress.vue,97,component,,click workspace && state !== '草稿' && inspect(node.step.id),1053,"Chrome,组件"
+1036,components/ReleaseApprovalProgress.vue,112,button,收起,click inspectedId = '',1054,补点观察
+1037,components/ReleaseCenter.vue,1560,component,审批与生产发包,submit canShowReleaseForm && create(),1055,组件
+1038,components/ReleaseCenter.vue,1565,button,取消编辑,click editingDraft = false,1056,finalA
+1039,components/ReleaseCenter.vue,1566,button,取消,click emit('cancelNew'),1057,finalA
+1040,components/ReleaseCenter.vue,1567,button,{{ editingDraft ? '保存草稿' : '创建草稿' }},,1058,"Chrome,组件"
+1041,components/ReleaseCenter.vue,1571,button,编辑草稿,click outside ? emit('editOutside') : startDraftEdit(),1059,组件
+1042,components/ReleaseCenter.vue,1572,button,删除草稿,click deleteDraft,1060,组件
+1043,components/ReleaseCenter.vue,1575,button,{{ releasePackage.state === '已退回' ? '重新提交审批' : '提交审批' }},"click emit('submit', releasePackage.id)",1061,"Chrome,组件"
+1044,components/ReleaseCenter.vue,1578,textarea,审批意见,input approvalCommentError = '' / v-model comment,1062,"Chrome,组件"
+1045,components/ReleaseCenter.vue,1579,button,退回,click submitDecision('Rejected'),1063,组件
+1046,components/ReleaseCenter.vue,1580,button,转交,click openTransfer,"1064,1070",组件 / finalT
+1047,components/ReleaseCenter.vue,1581,button,通过,click submitDecision('Approved'),1065,"Chrome,组件"
+1048,components/ReleaseCenter.vue,1584,textarea,紧急代批原因,v-model emergencyReason,1066,组件
+1049,components/ReleaseCenter.vue,1585,button,紧急代退回,"click emit('emergencyDecide', currentTask.id, 'Rejected', emergencyReason)",1067,组件
+1050,components/ReleaseCenter.vue,1586,button,紧急代批当前节点,"click emit('emergencyDecide', currentTask.id, 'Approved', emergencyReason)",1068,finalA
+1051,components/ReleaseCenter.vue,1589,button,{{ pending ? '处理中…' : '重试U9C' }},"click emit('retryU9', releasePackage.id)",1069,组件
+1052,components/ReleaseCenter.vue,1592,button,转交,click openTransfer,"1064,1070",组件 / finalT
+1053,components/ReleaseCenter.vue,1595,button,{{ releasePackage.state === '发布失败' ? '退回草稿' : releasePackage.state === '已退回' ? '撤回为草稿' : '撤回审批' }},"click emit('withdraw', releasePackage.id)",1071,组件
+1054,components/ReleaseCenter.vue,1597,button,图档审核,"click emit('reviewDocuments', releasePackage.id)",1072,"Chrome,组件"
+1055,components/ReleaseCenter.vue,1607,select,发布类型,v-model scope,1073,"Chrome,组件"
+1056,components/ReleaseCenter.vue,1608,option,{{ item.label }},,1074,无独立事件记录
+1057,components/ReleaseCenter.vue,1613,select,整包紧急程度,v-model drawingPriority,1075,bound 原生输入
+1058,components/ReleaseCenter.vue,1613,option,普通,,"1076,1091,1097,1104",无独立事件记录
+1059,components/ReleaseCenter.vue,1613,option,优先,,"1077,1092,1098,1105",无独立事件记录
+1060,components/ReleaseCenter.vue,1613,option,紧急,,"1078,1093,1099,1106",无独立事件记录
+1061,components/ReleaseCenter.vue,1623,textarea,可填写本次发布备注（选填）,v-model releaseNote,1079,组件
+1062,components/ReleaseCenter.vue,1664,button,{{ drawing.fileName }},"click emit('reviewDocuments', releasePackage.id, drawing.documentId)",1080,finalA
+1063,components/ReleaseCenter.vue,1673,button,{{ releasePackage.state === '发布失败' ? '续跑发布' : '重试转图' }},"click emit('retryPreview', releasePackage.id)",1081,"Chrome,组件"
+1064,components/ReleaseCenter.vue,1712,button,重试,click configurationRetry++,1082,组件
+1065,components/ReleaseCenter.vue,1715,button,重试,click emit('retryQuantities'),1083,组件
+1066,components/ReleaseCenter.vue,1721,button,{{ showUnavailableRows ? '隐藏不可发布' : '显示不可发布' }} （ {{ unavailableReleaseCount }} ）,click toggleUnavailableRows,1084,"Chrome,组件"
+1067,components/ReleaseCenter.vue,1723,button,重试校验,click releaseIssuesRetry++,1085,finalT
+1068,components/ReleaseCenter.vue,1728,button,{{ label }}   {{ changeSets.get(label)?.length }},click selectedChangeFilter=label,1086,组件
+1069,components/ReleaseCenter.vue,1737,input,全选可发布变更,change toggleAllSupplement(($event.target as HTMLInputElement).checked),1087,组件
+1070,components/ReleaseCenter.vue,1744,input,`选择长交期物料 ${row.item.drawingNumber || row.item.name}`,"change toggleLongLeadSelection(row.key, ($event.target as HTMLInputElement).checked, Number(row.item.quantity))",1088,"Chrome,组件"
+1071,components/ReleaseCenter.vue,1745,input,`本次发布数量 ${row.item.drawingNumber}`,v-model longLeadRequestedQuantities[row.key],1089,"Chrome,组件"
+1072,components/ReleaseCenter.vue,1748,select,`${deliveryItemLabel(row.item)}紧急程度`,"change setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)","1090,1096,1103",组件 / 组件
+1073,components/ReleaseCenter.vue,1748,option,普通,,"1076,1091,1097,1104",无独立事件记录
+1074,components/ReleaseCenter.vue,1748,option,优先,,"1077,1092,1098,1105",无独立事件记录
+1075,components/ReleaseCenter.vue,1748,option,紧急,,"1078,1093,1099,1106",无独立事件记录
+1076,components/ReleaseCenter.vue,1749,ElDatePicker,`${deliveryItemLabel(row.item)}需求时间`,"change setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)","1094,1100,1107",无独立事件记录
+1077,components/ReleaseCenter.vue,1754,input,`本次发布物料 ${row.item.drawingNumber || row.item.name}`,"change toggleFormalSelection(row.key, ($event.target as HTMLInputElement).checked)",1095,"Chrome,组件"
+1078,components/ReleaseCenter.vue,1758,select,`${deliveryItemLabel(row.item)}紧急程度`,"change setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)","1090,1096,1103",组件 / 组件
+1079,components/ReleaseCenter.vue,1758,option,普通,,"1076,1091,1097,1104",无独立事件记录
+1080,components/ReleaseCenter.vue,1758,option,优先,,"1077,1092,1098,1105",无独立事件记录
+1081,components/ReleaseCenter.vue,1758,option,紧急,,"1078,1093,1099,1106",无独立事件记录
+1082,components/ReleaseCenter.vue,1759,ElDatePicker,`${deliveryItemLabel(row.item)}需求时间`,"change setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)","1094,1100,1107",无独立事件记录
+1083,components/ReleaseCenter.vue,1764,input,`本次纳入 ${deliveryItemLabel(row.item)}`,"change toggleSupplementSelection(row, ($event.target as HTMLInputElement).checked)",1101,"Chrome,组件"
+1084,components/ReleaseCenter.vue,1764,input,row.change === '修改' ? '已发布物料的修改随本次变更单一起发布，不能单独顺延' : '删除项必须明确确认后才生效',,1102,无独立事件记录
+1085,components/ReleaseCenter.vue,1768,select,`${deliveryItemLabel(row.item)}紧急程度`,"change setBomItemDeliveryOverride(row.item.id!, ($event.target as HTMLSelectElement).value as DrawingPriority, itemDeliveryOverride(row.item.id!).requiredOn)","1090,1096,1103",组件 / 组件
+1086,components/ReleaseCenter.vue,1768,option,普通,,"1076,1091,1097,1104",无独立事件记录
+1087,components/ReleaseCenter.vue,1768,option,优先,,"1077,1092,1098,1105",无独立事件记录
+1088,components/ReleaseCenter.vue,1768,option,紧急,,"1078,1093,1099,1106",无独立事件记录
+1089,components/ReleaseCenter.vue,1769,ElDatePicker,`${deliveryItemLabel(row.item)}需求时间`,"change setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)","1094,1100,1107",无独立事件记录
+1090,components/ReleaseCenter.vue,1778,button,发布明细上一页,click moveReleaseDetailPage(-1),1108,补点观察
+1091,components/ReleaseCenter.vue,1780,button,发布明细下一页,click moveReleaseDetailPage(1),1109,组件
+1092,components/ReleaseCenter.vue,1792,button,{{ showBatchCredits ? '返回明细' : '抵扣明细' }},click showBatchCredits = !showBatchCredits,1110,finalA
+1093,components/ReleaseCenter.vue,1795,button,本次变更  {{ frozenChangeRows.length }},click frozenShowFullBom=false,1111,组件
+1094,components/ReleaseCenter.vue,1796,button,完整 BOM  {{ frozenSummaryRows.length }},click frozenShowFullBom=true,1112,"Chrome,组件"
+1095,components/ReleaseCenter.vue,1799,button,isFrozenSupplement ? '导出全部变更；增加为正数，减少和删除为负数' : '导出本发布包的全部冻结BOM，不受分页和显示方式影响',click exportFrozenBom,1113,组件
+1096,components/ReleaseCenter.vue,1851,button,`查看或添加物料批注 ${row.item.drawingNumber || row.item.name}`,click openItemComment(row),1114,组件
+1097,components/ReleaseCenter.vue,1860,button,固化快照上一页,click frozenPage--,1115,finalT
+1098,components/ReleaseCenter.vue,1862,button,固化快照下一页,click frozenPage++,1116,组件
+1099,components/ReleaseCenter.vue,1866,div,,click itemCommentOpen = false,1117,无独立事件记录
+1100,components/ReleaseCenter.vue,1868,button,关闭物料批注,click itemCommentOpen = false,1118,finalT
+1101,components/ReleaseCenter.vue,1874,form,,submit saveItemComment,1119,无独立事件记录
+1102,components/ReleaseCenter.vue,1875,textarea,物料审批批注,v-model itemCommentText,1120,无独立事件记录
+1103,components/ReleaseCenter.vue,1877,button,关闭,click itemCommentOpen = false,"1121,1123",finalT / finalA
+1104,components/ReleaseCenter.vue,1877,button,{{ itemCommentSaving ? '保存中…' : '保存批注' }},,1122,finalA
+1105,components/ReleaseCenter.vue,1879,button,关闭,click itemCommentOpen = false,"1121,1123",finalT / finalA
+1106,components/ReleaseCenter.vue,1883,div,,click transferOpen = false,1124,无独立事件记录
+1107,components/ReleaseCenter.vue,1885,button,关闭转交审批,click transferOpen = false,1125,组件
+1108,components/ReleaseCenter.vue,1886,input,筛选审批转交人员,v-model transferQuery,1126,bound 原生输入
+1109,components/ReleaseCenter.vue,1888,button,,click transferTarget = candidate.username,1127,组件
+1110,components/ReleaseCenter.vue,1893,textarea,选填,v-model transferComment,1128,bound 原生输入
+1111,components/ReleaseCenter.vue,1894,button,取消,click transferOpen = false,1129,组件
+1112,components/ReleaseCenter.vue,1894,button,确认转交,click confirmTransfer,1130,组件
+1113,components/ReleaseDrawingReviewPanel.vue,176,button,下一张,click move(1),"1131,1136",组件 / 组件
+1114,components/ReleaseDrawingReviewPanel.vue,177,button,上一张,click move(-1),"1132,1137",finalA / 组件
+1115,components/ReleaseDrawingReviewPanel.vue,189,textarea,emergency ? '紧急代批原因' : '图纸审核意见',v-model comment,1133,组件
+1116,components/ReleaseDrawingReviewPanel.vue,191,button,cannotApprove,click approve,1134,"Chrome,组件"
+1117,components/ReleaseDrawingReviewPanel.vue,192,button,{{ canUndo ? '撤回退回' : emergency ? '代批退回' : '退回' }},click returnDrawing,1135,组件
+1118,components/ReleaseDrawingReviewPanel.vue,194,button,下一张,click move(1),"1131,1136",组件 / 组件
+1119,components/ReleaseDrawingReviewPanel.vue,195,button,上一张,click move(-1),"1132,1137",finalA / 组件
+1120,components/ReleaseDrawingReviewPanel.vue,204,input,搜索审核图纸,v-model query,1138,组件
+1121,components/ReleaseDrawingReviewPanel.vue,204,select,图纸审核状态,v-model filter,1139,bound 原生输入
+1122,components/ReleaseDrawingReviewPanel.vue,204,option,全部图纸,,1140,无独立事件记录
+1123,components/ReleaseDrawingReviewPanel.vue,204,option,待确认,,1141,无独立事件记录
+1124,components/ReleaseDrawingReviewPanel.vue,204,option,已确认,,1142,无独立事件记录
+1125,components/ReleaseDrawingReviewPanel.vue,204,option,待修改,,1143,无独立事件记录
+1126,components/ReleaseDrawingReviewPanel.vue,205,button,,click selectedId = item.documentId,1144,finalT
+1127,components/ReleaseExecutionPanel.vue,70,button,重新读取,click load,1145,finalA
+1128,components/ReleaseExecutionPanel.vue,86,button,确认接收,"click acknowledge(item.id, false)",1146,finalT
+1129,components/ReleaseExecutionPanel.vue,86,textarea,`${item.departmentName}执行说明`,v-model notes[item.id],1147,组件
+1130,components/ReleaseExecutionPanel.vue,86,button,确认执行,"click acknowledge(item.id, true)",1148,组件
+1131,components/ReleaseExecutionPanel.vue,89,input,,v-model retryConfirmation[item.id],1149,组件
+1132,components/ReleaseExecutionPanel.vue,89,button,重试此通知,click retry(item),1150,组件
+1133,components/ReleaseOplPicker.vue,66,input,搜索关联OPL问题,v-model query,1151,bound 原生输入
+1134,components/ReleaseOplPicker.vue,67,select,关联OPL问题状态,v-model state,1152,bound 原生输入
+1135,components/ReleaseOplPicker.vue,67,option,未完成,,1153,无独立事件记录
+1136,components/ReleaseOplPicker.vue,67,option,全部有效状态,,1154,无独立事件记录
+1137,components/ReleaseOplPicker.vue,67,option,已完成,,1155,无独立事件记录
+1138,components/ReleaseOplPicker.vue,68,select,关联OPL问题责任人,v-model ownerFilter,1156,无独立事件记录
+1139,components/ReleaseOplPicker.vue,69,option,全部责任人,,1157,无独立事件记录
+1140,components/ReleaseOplPicker.vue,70,option,{{ owner.name }},,1158,无独立事件记录
+1141,components/ReleaseOplPicker.vue,74,button,重试,click load,1159,finalT
+1142,components/ReleaseOplPicker.vue,77,input,`关联OPL ${issue.number}`,"change toggle(issue.id, ($event.target as HTMLInputElement).checked)",1160,Chrome
+1143,components/ReleaseOplPicker.vue,83,input,移除不可用OPL关联,"change toggle(id, false)",1161,无独立事件记录
+1144,components/ReleaseOverview.vue,245,button,重新读取,click refreshFinalizations,1162,finalA
+1145,components/ReleaseOverview.vue,251,button,'打开' + streamRef.value.label + '发布记录',"click emit('openCategory', streamRef.value.kind)",1163,组件
+1146,components/ReleaseOverview.vue,270,button,,"click openRecord(release, streamRef.value.kind)","1164,1167","Chrome,组件 / Chrome,组件"
+1147,components/ReleaseOverview.vue,276,button,{{ pending && retryRequestedId === release.id ? '正在提交…' : release.state === '发布失败' ? '续跑发布' : '重试转图' }},click requestConversionRetry(release.id),1165,"Chrome,组件"
+1148,components/ReleaseOverview.vue,283,button,{{ expandedHistory[streamRef.value.kind] ? '收起历史' : '全部记录' }},click expandedHistory[streamRef.value.kind] = !expandedHistory[streamRef.value.kind],1166,组件
+1149,components/ReleaseOverview.vue,290,button,,"click openRecord(release, streamRef.value.kind)","1164,1167","Chrome,组件 / Chrome,组件"
+1150,components/ReleaseOverview.vue,292,button,设为定版,"click finalize(release, streamRef.value.kind, streamRef.value.label)",1168,组件
+1151,components/ReleaseOverview.vue,299,button,{{ pending && retryRequestedId === release.id ? '正在提交…' : '重试转图' }},click requestConversionRetry(release.id),1169,组件
+1152,components/ReleasePackageHistory.vue,22,button,{{ outside ? '新建购买' : '＋ 新建发布' }},"click $emit('select','')",1170,组件
+1153,components/ReleasePackageHistory.vue,24,button,,"click $emit('select',item.id)",1171,"Chrome,组件"
+1154,components/ReleaseReasonPicker.vue,55,input,变更原因 正式补充,v-model selected,1172,无独立事件记录
+1155,components/ReleaseReasonPicker.vue,67,button,releaseReasonCategoryLabel(group.category) + '，已选 ' + counts.get(group.category) + ' 项',"click active = group.category / keydown switchTab($event, i)",1173,"Chrome,组件"
+1156,components/ReleaseReasonPicker.vue,79,input,'变更原因 ' + item.value,v-model selected,1174,"Chrome,组件"
+1157,components/ReleaseReasonPicker.vue,83,input,其他具体原因,v-model other,1175,组件
+1158,components/ReleaseReasonPicker.vue,87,button,'取消选择' + chipText(key),click selected = selected.filter(reason => reason !== key),1176,组件
+1159,components/ReleaseReasonPicker.vue,96,button,计划外购买,click $emit('createOutside'),1177,组件
+1160,components/ReleaseReviewProgress.vue,99,button,重试,click reload,1178,组件
+1161,components/ReleaseReviewProgress.vue,107,button,{{ hasPdf ? '审阅图纸' : '定位未审' }},click locate,1179,"Chrome,组件"
+1162,components/ReleaseReviewProgress.vue,108,button,{{ expanded ? '收起明细' : '审核明细' }},click expanded = !expanded,1180,"Chrome,组件"
+1163,components/ReleaseReviewProgress.vue,111,button,上一页,click switchSheet(-1),1181,finalT
+1164,components/ReleaseReviewProgress.vue,113,button,下一页,click switchSheet(1),1182,组件
+1165,components/ReleaseReviewProgress.vue,119,button,上一页,click rowPage--,1183,finalT
+1166,components/ReleaseReviewProgress.vue,121,button,下一页,click rowPage++,1184,组件
+1167,components/ReleaseReviewProgress.vue,136,button,下一份,click locate,1185,finalA
+1168,components/ReleaseReviewProgress.vue,137,button,返回审批,click closePdf,1186,finalA
+1169,components/SparePartWorkbench.vue,366,input,物料编码 / 物料名称,v-model materialQuery,1187,physical 原生输入
+1170,components/SparePartWorkbench.vue,467,form,,submit fromBom ? addBom() : addManual(),1188,组件
+1171,components/SparePartWorkbench.vue,469,button,手工录入,click fromBom = false,1189,finalA
+1172,components/SparePartWorkbench.vue,470,button,从当前 BOM 选择,click fromBom = true,1190,组件
+1173,components/SparePartWorkbench.vue,474,select,,v-model bomKind,1191,组件
+1174,components/SparePartWorkbench.vue,477,input,,v-model manual.materialCode,1192,无独立事件记录
+1175,components/SparePartWorkbench.vue,484,input,,v-model manual.material,1193,无独立事件记录
+1176,components/SparePartWorkbench.vue,490,input,搜索当前BOM,v-model bomQuery,1194,无独立事件记录
+1177,components/SparePartWorkbench.vue,497,input,,v-model bomIds,1195,组件
+1178,components/SparePartWorkbench.vue,502,button,加入备件（ {{ bomIds.length }} ）,,1196,finalA
+1179,components/SparePartWorkbench.vue,540,input,,v-model detail.materialCode,1197,无独立事件记录
+1180,components/StandardCategoryManager.vue,175,el-button,新增顶级分类,click openCategoryEditor(),1198,finalT
+1181,components/StandardCategoryManager.vue,180,button,`${expanded.has(item.category.id) ? '折叠' : '展开'}${item.category.name}`,click toggleBranch(item.category.id),1199,"Chrome,组件"
+1182,components/StandardCategoryManager.vue,190,el-button,上移,"click moveCategory(item.category, -1)",1200,finalT
+1183,components/StandardCategoryManager.vue,191,el-button,下移,"click moveCategory(item.category, 1)",1201,Chrome
+1184,components/StandardCategoryManager.vue,192,el-button,添加子级,"click openCategoryEditor(undefined, item.category.id)",1202,组件
+1185,components/StandardCategoryManager.vue,193,el-button,编辑,click openCategoryEditor(item.category),1203,"Chrome,组件"
+1186,components/StandardCategoryManager.vue,194,el-button,{{ item.category.isHidden ? '恢复显示' : '隐藏' }},click toggleCategoryVisibility(item.category),1204,Chrome
+1187,components/StandardCategoryManager.vue,195,el-button,删除,click deleteCategory(item.category),1205,finalT
+1188,components/StandardCategoryManager.vue,204,el-input,,v-model categoryForm.name,1206,"Chrome,组件"
+1189,components/StandardCategoryManager.vue,205,el-input,categoryForm.parentId ? '沿用所属一级分类编号' : '保存时自动生成，如 UTJ-01',,1207,无独立事件记录
+1190,components/StandardCategoryManager.vue,206,el-select,顶级分类,v-model categoryForm.parentId,1208,无独立事件记录
+1191,components/StandardCategoryManager.vue,206,el-option,item.name,,1209,无独立事件记录
+1192,components/StandardCategoryManager.vue,208,el-select,图标,v-model categoryForm.iconKey,1210,"Chrome,组件"
+1193,components/StandardCategoryManager.vue,213,el-option,option.label,,1211,"Chrome,组件"
+1194,components/StandardCategoryManager.vue,219,el-switch,,v-model categoryForm.isActive,1212,无独立事件记录
+1195,components/StandardCategoryManager.vue,221,el-button,取消,click closeCategoryEditor,1213,finalT
+1196,components/StandardCategoryManager.vue,221,el-button,保存,click saveCategory,1214,"Chrome,组件"
+1197,components/StandardCategoryManager.vue,226,el-button,关闭,click open = false,1215,Chrome
+1198,components/StandardLibrary.vue,704,el-button,分类维护,click categoryManagerOpen = true,1216,"Chrome,组件"
+1199,components/StandardLibrary.vue,707,el-button,刷新,click load(true),1217,"Chrome,组件"
+1200,components/StandardLibrary.vue,708,el-button,canManage ? undefined : '需要标准物料管理权限',click openAddDialog,1218,组件
+1201,components/StandardLibrary.vue,709,el-button,canManage ? undefined : '需要标准物料管理权限',click openImport,1219,组件
+1202,components/StandardLibrary.vue,710,el-button,Excel导入,click excelDialogOpen = true,1220,组件
+1203,components/StandardLibrary.vue,711,el-button,维护,click openSelectedMaintenance,1221,"Chrome,组件"
+1204,components/StandardLibrary.vue,712,el-button,removeDisabledReason || '移除标准库收录关系，保留料品主档及BOM引用',click removeSelectedMaterials,1222,组件
+1205,components/StandardLibrary.vue,713,el-checkbox,仅看推荐,v-model recommendedOnly,1223,physical 组件更新
+1206,components/StandardLibrary.vue,713,el-checkbox,勾选后包含已停用的物料和套件,change searchMaterials / v-model showInactive,1224,physical 组件更新
+1207,components/StandardLibrary.vue,713,el-select,筛选标准物料品牌,v-model brand,1225,Chrome
+1208,components/StandardLibrary.vue,713,el-option,item,,"1226,1245",Chrome
+1209,components/StandardLibrary.vue,713,input,搜索标准物料,keydown searchMaterials / v-model query,1227,"Chrome,组件"
+1210,components/StandardLibrary.vue,718,button,`${row.material.materialCode} · 查看图片`,"click imagePreview = { materialId: row.material.id, initialId: row.coverImage.id }",1228,"Chrome,组件"
+1211,components/StandardLibrary.vue,719,button,`查看 ${row.material.materialCode} 的关联配置`,click detailRelation = row.relation,1229,finalA
+1212,components/StandardLibrary.vue,728,el-button,`${row.material.materialCode} · 2D图纸版本`,"click drawingMaterial = { id: row.material.id, code: row.material.materialCode, kind: 'Drawing2D' }",1230,Chrome
+1213,components/StandardLibrary.vue,729,el-button,`${row.material.materialCode} · ${row.material.model3DAttachmentCount} 个3D文件`,"click openAttachments(row, 'Model3D')",1231,finalT
+1214,components/StandardLibrary.vue,729,el-button,`${row.material.materialCode} · 3D模型版本`,"click drawingMaterial = { id: row.material.id, code: row.material.materialCode, kind: 'Model3D' }",1232,Chrome
+1215,components/StandardLibrary.vue,730,el-button,`${row.material.materialCode} · ${row.material.documentAttachmentCount} 份资料`,"click openAttachments(row, 'Document')",1233,"Chrome,组件"
+1216,components/StandardLibrary.vue,742,el-button,选择料号文件,click importFileInput?.click(),1234,finalT
+1217,components/StandardLibrary.vue,742,input,选择料号文件,change readImportFile,1235,组件
+1218,components/StandardLibrary.vue,743,el-input,待导入料号,v-model importText,1236,组件
+1219,components/StandardLibrary.vue,753,el-button,关闭,click importDialogOpen = false,1237,finalT
+1220,components/StandardLibrary.vue,753,el-button,从ERP导入,click importMaterials,1238,组件
+1221,components/StandardLibrary.vue,762,el-select,选择标准物料分类,v-model moveCategoryId,1239,无独立事件记录
+1222,components/StandardLibrary.vue,762,el-option,item.code ? `${item.name}（${item.code}）` : item.name,,1240,无独立事件记录
+1223,components/StandardLibrary.vue,763,el-button,取消,click movingKit = null,1241,finalA
+1224,components/StandardLibrary.vue,763,el-button,保存分类,click saveKitCategory,1242,组件
+1225,components/StandardLibrary.vue,775,el-input,搜索料号/名称/型号/品牌,keyup queueEligibleSearch / v-model eligibleQuery,1243,组件
+1226,components/StandardLibrary.vue,775,el-select,筛选品牌,v-model eligibleBrand,1244,无独立事件记录
+1227,components/StandardLibrary.vue,775,el-option,item,,"1226,1245",Chrome
+1228,components/StandardLibrary.vue,788,el-button,清空,click clearEligibleSelection,1246,finalT
+1229,components/StandardLibrary.vue,795,el-button,移除,click removeEligibleSelection(row),1247,组件
+1230,components/StandardLibrary.vue,801,el-input,筛选分类名称,v-model categoryQuery,1248,组件
+1231,components/StandardLibrary.vue,803,el-tree,,check updateAddCategories,1249,无独立事件记录
+1232,components/StandardLibrary.vue,809,el-button,取消,click addDialogOpen = false,1250,组件
+1233,components/StandardLibrary.vue,810,el-button,批量加入指定分类,click addMaterials,1251,组件
+1234,components/StandardLibrary.vue,818,el-checkbox,修改图片与封面,v-model batchImagesEnabled,1252,bound 组件更新
+1235,components/StandardLibrary.vue,818,el-button,清除封面,click batchCoverFile = null,1253,finalT
+1236,components/StandardLibrary.vue,818,el-button,上传图片,click batchImageInput?.click(),1254,finalT
+1237,components/StandardLibrary.vue,819,input,选择批量料品图片,change selectBatchImages,1255,组件
+1238,components/StandardLibrary.vue,820,el-button,`将 ${image.file.name} 设为封面`,click batchCoverFile = image.file; batchImagesEnabled = true,1256,组件
+1239,components/StandardLibrary.vue,820,el-button,`移除本次图片 ${image.file.name}`,click removeBatchImage(index),1257,finalT
+1240,components/StandardLibrary.vue,820,MaterialImageAdd,,click batchImageInput?.click(),1258,无独立事件记录
+1241,components/StandardLibrary.vue,826,el-input,batchValue(field.key),,1259,无独立事件记录
+1242,components/StandardLibrary.vue,827,el-select,,v-model batchRecommendation,1260,无独立事件记录
+1243,components/StandardLibrary.vue,827,el-option,保持不变,,1261,无独立事件记录
+1244,components/StandardLibrary.vue,827,el-option,设为推荐,,1262,无独立事件记录
+1245,components/StandardLibrary.vue,827,el-option,取消推荐,,1263,无独立事件记录
+1246,components/StandardLibrary.vue,827,el-input,,,"1264,1265,1266,1269",无独立事件记录
+1247,components/StandardLibrary.vue,828,el-input,,,"1264,1265,1266,1269",无独立事件记录
+1248,components/StandardLibrary.vue,829,el-input,,,"1264,1265,1266,1269",无独立事件记录
+1249,components/StandardLibrary.vue,830,el-checkbox,修改选型建议,v-model batchSelectionAdviceEnabled,1267,bound 组件更新
+1250,components/StandardLibrary.vue,830,el-input,,v-model batchSelectionAdvice,1268,无独立事件记录
+1251,components/StandardLibrary.vue,830,el-input,,,"1264,1265,1266,1269",无独立事件记录
+1252,components/StandardLibrary.vue,833,el-button,取消,click batchEditorOpen = false,1270,finalT
+1253,components/StandardLibrary.vue,833,el-button,批量保存,click saveBatchMaintenance,1271,组件
+1254,components/StandardLibrary.vue,841,el-button,materialAttachmentPreviewKind(row.originalFileName) ? '在列表下方预览' : '此格式暂不支持在线预览，请下载查看',click attachmentPreview = row,1272,"Chrome,组件"
+1255,components/StandardLibrary.vue,842,el-button,下载,click downloadAttachment(row),1273,"Chrome,组件"
+1256,components/StandardLibrary.vue,849,el-button,{{ editingMaterial.isArchived ? '恢复启用' : '停用' }},click toggleMaterialActive,1274,组件
+1257,components/StandardLibrarySpreadsheetDialog.vue,92,el-button,下载模板,click downloadTemplate,1275,组件
+1258,components/StandardLibrarySpreadsheetDialog.vue,93,el-button,选择文件,click filePicker?.click(),1276,finalT
+1259,components/StandardLibrarySpreadsheetDialog.vue,94,input,选择标准物料 Excel 文件,change pickFile,1277,组件
+1260,components/StandardLibrarySpreadsheetDialog.vue,118,el-button,关闭,click open = false,1278,finalT
+1261,components/StandardLibrarySpreadsheetDialog.vue,119,el-button,确认导入,click commit,1279,组件
+1262,components/StandardMaterialDrawings.vue,52,input,`上传${label}新版本`,change upload,1280,"Chrome,组件"
+1263,components/StandardMaterialDrawings.vue,61,el-button,materialAttachmentPreviewKind(row.originalFileName) ? '在列表下方预览' : '此格式暂不支持在线预览，请下载查看',click preview = row,1281,Chrome
+1264,components/StandardMaterialDrawings.vue,62,el-button,下载,click download(row),1282,finalT
+1265,components/StandardMaterialDrawings.vue,63,el-button,启用,click enable(row),1283,"Chrome,组件"
+1266,components/StandardMaterialDrawings.vue,67,el-button,关闭,click emit('close'),1284,Chrome
+1267,components/StandardStructureLibrary.vue,293,button,全部分类,click categoryId = '',1285,finalT
+1268,components/StandardStructureLibrary.vue,294,el-tree,,node-click categoryId = $event.id,1286,无独立事件记录
+1269,components/StandardStructureLibrary.vue,295,el-button,移入,click openMove(data.id),1287,finalT
+1270,components/StandardStructureLibrary.vue,297,el-button,分类维护,click managerOpen = true,1288,组件
+1271,components/StandardStructureLibrary.vue,302,button,图档,click activeTab = 'drawings',1289,Chrome
+1272,components/StandardStructureLibrary.vue,303,button,BOM,click activeTab = 'bom',1290,"Chrome,组件"
+1273,components/StandardStructureLibrary.vue,305,el-button,调整分类,click openMove(),1291,组件
+1274,components/StandardStructureLibrary.vue,306,select,标准结构状态,v-model statusFilter,1292,组件
+1275,components/StandardStructureLibrary.vue,306,option,正常,,1293,无独立事件记录
+1276,components/StandardStructureLibrary.vue,306,option,已停用,,1294,无独立事件记录
+1277,components/StandardStructureLibrary.vue,306,option,回收站,,1295,无独立事件记录
+1278,components/StandardStructureLibrary.vue,308,el-button,{{ selectedStructure.isActive === false ? '启用' : '停用' }},click changeStructureState(selectedStructure.isActive === false ? 'Enable' : 'Disable'),1296,组件
+1279,components/StandardStructureLibrary.vue,309,el-button,删除,click changeStructureState('Delete'),1297,组件
+1280,components/StandardStructureLibrary.vue,310,el-button,恢复,click changeStructureState('Restore'),1298,组件
+1281,components/StandardStructureLibrary.vue,311,el-button,查看引用,click showReferences,1299,finalT
+1282,components/StandardStructureLibrary.vue,313,el-button,{{ catalog?.categories.find(c => c.id === categoryId)?.isActive ? '停用分类' : '启用分类' }},click toggleSelectedCategory,1300,finalT
+1283,components/StandardStructureLibrary.vue,315,el-button,刷新标准结构,click load,1301,finalT
+1284,components/StandardStructureLibrary.vue,320,el-button,重新加载,click load,1302,组件
+1285,components/StandardStructureLibrary.vue,324,el-input,搜索标准结构图档,v-model search,1303,组件
+1286,components/StandardStructureLibrary.vue,325,button,{{ filter.label }}   {{ drawingCount(filter.key) }},click fileFilter = filter.key,1304,finalT
+1287,components/StandardStructureLibrary.vue,327,el-tree,,node-click selectNode,1305,无独立事件记录
+1288,components/StandardStructureLibrary.vue,334,select,标准结构版本,v-model revisionId,1306,无独立事件记录
+1289,components/StandardStructureLibrary.vue,334,option,{{ structureVersion(rev.version) }},,1307,无独立事件记录
+1290,components/StandardStructureLibrary.vue,334,option,{{ structureVersion(revision.version) }},,1308,无独立事件记录
+1291,components/StandardStructureLibrary.vue,335,el-button,{{ control.label }},click stepViewer?.setView(control.key),1309,finalA
+1292,components/StandardStructureLibrary.vue,335,el-button,{{ previewState === 'idle' ? '加载预览' : '重新加载' }},click loadPreview,1310,finalT
+1293,components/StandardStructureLibrary.vue,335,el-button,全屏,click fullscreen,1311,finalT
+1294,components/StandardStructureLibrary.vue,339,el-button,加载预览,click loadPreview,1312,finalT
+1295,components/StandardStructureLibrary.vue,344,el-select,选择标准结构,update:model-value selectStructure,1313,无独立事件记录
+1296,components/StandardStructureLibrary.vue,344,el-option,`${s.code} · ${s.name}`,,"1314,1322",无独立事件记录
+1297,components/StandardStructureLibrary.vue,344,el-select,BOM来源版本,v-model revisionId,1315,无独立事件记录
+1298,components/StandardStructureLibrary.vue,344,el-option,structureVersion(rev.version),,1316,无独立事件记录
+1299,components/StandardStructureLibrary.vue,344,el-button,引用到项目,click openReference,1317,组件
+1300,components/StandardStructureLibrary.vue,345,button,标准件BOM,click bomKind = 'Standard',1318,Chrome
+1301,components/StandardStructureLibrary.vue,345,button,非标件BOM,click bomKind = 'NonStandard',1319,"Chrome,组件"
+1302,components/StandardStructureLibrary.vue,345,button,待分类,click bomKind = 'Unclassified',1320,finalA
+1303,components/StandardStructureLibrary.vue,364,el-select,选择一份或多份根图档,v-model moveIds,1321,无独立事件记录
+1304,components/StandardStructureLibrary.vue,364,el-option,`${s.code} · ${s.name}`,,"1314,1322",无独立事件记录
+1305,components/StandardStructureLibrary.vue,366,el-button,取消,click moveOpen = false,1323,finalT
+1306,components/StandardStructureLibrary.vue,366,el-button,确认调整,click moveStructures,1324,组件
+1307,components/StandardStructureLibrary.vue,369,el-button,新增顶级分类,click editCategory(),1325,finalT
+1308,components/StandardStructureLibrary.vue,369,el-button,上移,"click moveCategory(c, -1)",1326,finalT
+1309,components/StandardStructureLibrary.vue,369,el-button,下移,"click moveCategory(c, 1)",1327,finalT
+1310,components/StandardStructureLibrary.vue,369,el-button,添加子级,"click editCategory(undefined, c.id)",1328,finalT
+1311,components/StandardStructureLibrary.vue,369,el-button,编辑,click editCategory(c),1329,组件
+1312,components/StandardStructureLibrary.vue,369,el-button,删除,click removeCategory(c),1330,finalT
+1313,components/StandardStructureLibrary.vue,369,el-input,,v-model categoryForm.name,1331,bound 组件更新
+1314,components/StandardStructureLibrary.vue,369,el-select,顶级分类,clear categoryForm.parentId = null / v-model categoryForm.parentId,1332,无独立事件记录
+1315,components/StandardStructureLibrary.vue,369,el-option,c.name,,1333,无独立事件记录
+1316,components/StandardStructureLibrary.vue,369,el-switch,,v-model categoryForm.isActive,1334,bound 组件更新
+1317,components/StandardStructureLibrary.vue,369,el-button,保存分类,click saveCategory,1335,finalT
+1318,components/StandardStructureLibrary.vue,371,el-select,选择有BOM维护权限的项目,v-model targetProjectId,1336,无独立事件记录
+1319,components/StandardStructureLibrary.vue,371,el-option,`${p.code} · ${p.name}`,,1337,无独立事件记录
+1320,components/StandardStructureLibrary.vue,371,el-button,取消,click referenceOpen = false,1338,finalT
+1321,components/StandardStructureLibrary.vue,371,el-button,确认引用,click referenceBom,1339,组件
+1322,components/StandardStructureStorageSettings.vue,36,el-button,重新加载,click load,1340,finalA
+1323,components/StandardStructureStorageSettings.vue,41,input,,v-model storageRoot,1341,physical 原生输入
+1324,components/StandardStructureStorageSettings.vue,44,button,保存标准化存档目录,click save,1342,finalA
+1325,components/StockAlertDetails.vue,83,button,`将 ${material.fields?.code ?? material.latest.title} 标为已读`,"click update(true, material.key)",1343,finalA
+1326,components/StockCycleDialog.vue,124,input,'调整 ' + a.row.material.materialCode,v-model a.selected,1344,无独立事件记录
+1327,components/StockedMaterials.vue,266,el-button,刷新,click load(),1345,Chrome
+1328,components/StockedMaterials.vue,266,el-button,新增常备件,click openAdd,1346,finalA
+1329,components/StockedMaterials.vue,266,el-button,维护,click maintain,1347,finalA
+1330,components/StockedMaterials.vue,266,el-button,移除,click remove,1348,finalA
+1331,components/StockedMaterials.vue,267,el-button,核算勾选项，未勾选时筛出待复核项并打开当前页,click optimize,1349,finalA
+1332,components/StockedMaterials.vue,268,el-checkbox,仅低库存,change search / v-model lowOnly,1350,physical 组件更新
+1333,components/StockedMaterials.vue,268,el-select,筛选常备件品牌,v-model brand,1351,Chrome
+1334,components/StockedMaterials.vue,268,el-option,item,,"1352,1362",Chrome
+1335,components/StockedMaterials.vue,268,input,搜索常备件,keydown search / v-model query,1353,Chrome
+1336,components/StockedMaterials.vue,268,el-button,result?.canSynchronize ? '从U9C同步全部常备件及库存数据' : '当前账号没有立即同步权限',click refresh(true),1354,finalA
+1337,components/StockedMaterials.vue,273,button,{{ label }},click selectCycle(key),1355,Chrome
+1338,components/StockedMaterials.vue,275,button,待复核,click selectCycle('review'),1356,finalA
+1339,components/StockedMaterials.vue,288,button,预览料品图片,"click preview = { materialId: row.material.id, initialId: row.coverImage.id }",1357,finalA
+1340,components/StockedMaterials.vue,303,button,,click cycleDialog?.show(row),1358,Chrome
+1341,components/StockedMaterials.vue,305,button,查看采购明细与趋势,click cycleDialog?.show(row),1359,finalA
+1342,components/StockedMaterials.vue,326,el-input,搜索可选料品,keyup searchEligible / v-model eligibleQuery,1360,无独立事件记录
+1343,components/StockedMaterials.vue,326,el-select,筛选可选料品品牌,v-model eligibleBrand,1361,无独立事件记录
+1344,components/StockedMaterials.vue,326,el-option,item,,"1352,1362",Chrome
+1345,components/StockedMaterials.vue,330,el-button,移除,click unpick(row),1363,finalA
+1346,components/StockedMaterials.vue,331,el-tree,,"check (_node: unknown, checked: { checkedKeys: string[] }) => targetIds = checked.checkedKeys",1364,无独立事件记录
+1347,components/StockedMaterials.vue,333,el-button,取消,click addOpen = false,1365,finalA
+1348,components/StockedMaterials.vue,333,el-button,批量加入指定分类,click add,1366,finalA
+1349,components/StockedMaterials.vue,338,el-input-number,安全库存量,v-model form.safetyStockQuantity,1367,无独立事件记录
+1350,components/StockedMaterials.vue,338,el-input-number,再订货量,v-model form.reorderQuantity,1368,无独立事件记录
+1351,components/StockedMaterials.vue,340,el-button,取消,click editorOpen = false,1369,finalA
+1352,components/StockedMaterials.vue,340,el-button,保存并同步U9C,click savePlan,1370,finalA
+1353,components/StockedMaterialSettings.vue,59,el-button,刷新,click load,1371,finalA
+1354,components/StockedMaterialSettings.vue,59,el-button,{{ synchronizing ? '同步中…' : '立即同步' }},click synchronize,1372,finalA
+1355,components/StockedMaterialSettings.vue,62,el-form,,submit save,1373,无独立事件记录
+1356,components/StockedMaterialSettings.vue,63,el-input-number,U9C自动回读间隔（小时）,v-model hours,1374,physical 组件更新
+1357,components/StockedMaterialSettings.vue,69,el-input-number,label,v-model value.settings.cycle[key],1375,无独立事件记录
+1358,components/StockedMaterialSettings.vue,74,el-switch,启用低库存提醒,v-model value.settings.notifyLowStock,1376,physical 组件更新
+1359,components/StockedMaterialSettings.vue,76,el-radio,所有获授权人员,,1377,无独立事件记录
+1360,components/StockedMaterialSettings.vue,76,el-radio,从获授权人员中指定,,1378,无独立事件记录
+1361,components/StockedMaterialSettings.vue,78,el-option,user.displayName || '姓名待补充',,1379,无独立事件记录
+1362,components/StockedMaterialSettings.vue,83,el-button,保存设置,click save,1380,finalA
+1363,components/StorageSettings.vue,287,input,,v-model storageDraft.checkoutOverdueReleaseGraceHours,1381,组件
+1364,components/StorageSettings.vue,288,input,,v-model storageDraft.checkoutAutoReleaseEnabled,1382,无独立事件记录
+1365,components/StorageSettings.vue,289,input,,v-model storageDraft.checkoutIdleReleaseMinutes,1383,无独立事件记录
+1366,components/StorageSettings.vue,290,input,,v-model storageDraft.checkoutReleaseCountdownSeconds,1384,无独立事件记录
+1367,components/StorageSettings.vue,326,el-tab-pane,BOM属性映射,,1385,组件
+1368,components/StorageSettings.vue,351,button,保存属性映射,click saveBomMappings,1386,组件
+1369,components/StorageSettings.vue,354,el-tab-pane,BOM资料校验,,1387,无独立事件记录
+1370,components/SystemManagement.vue,92,button,审批流程,click selectTab('approval'),1388,组件
+1371,components/U9BomQuery.vue,146,el-button,新建BOM,click openCreate,1389,组件
+1372,components/U9BomQuery.vue,150,el-form,,submit runQuery,1390,组件
+1373,components/U9BomQuery.vue,152,el-input,,v-model form.itemCode,1391,组件
+1374,components/U9BomQuery.vue,153,el-input,,v-model form.bomVersionCode,1392,组件
+1375,components/U9BomQuery.vue,154,el-input,,,1393,无独立事件记录
+1376,components/U9BomQuery.vue,156,el-input,,v-model form.productUomCode,1394,physical 组件更新
+1377,components/U9BomQuery.vue,157,el-button,查询U9C,,1395,finalA
+1378,components/U9BomQuery.vue,193,el-button,追加修改,click loadExisting(scope.row),1396,finalA
+1379,components/U9BomQuery.vue,202,el-input,,v-model editor.itemCode,1397,组件
+1380,components/U9BomQuery.vue,203,el-input,,v-model editor.bomVersionCode,1398,无独立事件记录
+1381,components/U9BomQuery.vue,204,el-input,,v-model editor.productUomCode,1399,bound 组件更新
+1382,components/U9BomQuery.vue,206,el-date-picker,,v-model editor.effectiveDate,1400,无独立事件记录
+1383,components/U9BomQuery.vue,207,el-date-picker,,v-model editor.disableDate,1401,无独立事件记录
+1384,components/U9BomQuery.vue,208,el-input,,v-model editor.projectMapNum,1402,bound 组件更新
+1385,components/U9BomQuery.vue,209,el-input,,v-model editor.explain,1403,bound 组件更新
+1386,components/U9BomQuery.vue,211,el-button,添加子件,click addComponent,1404,补点观察
+1387,components/U9BomQuery.vue,213,el-input-number,,v-model scope.row.sequence,1405,无独立事件记录
+1388,components/U9BomQuery.vue,214,el-input,,v-model scope.row.itemCode,1406,无独立事件记录
+1389,components/U9BomQuery.vue,216,el-input,,v-model scope.row.issueUomCode,1407,无独立事件记录
+1390,components/U9BomQuery.vue,218,el-input,,v-model scope.row.remark,1408,无独立事件记录
+1391,components/U9BomQuery.vue,219,el-button,移除,click removeComponent(scope.$index),1409,补点观察
+1392,components/U9BomQuery.vue,222,el-button,取消,click editorOpen = false,1410,补点观察
+1393,components/U9BomQuery.vue,222,el-button,生成请求预览,click buildPreview,1411,组件
+1394,components/U9BomQuery.vue,232,el-checkbox,我已核对母件、版本、子件、用量和接口路径,v-model confirmed,1412,无独立事件记录
+1395,components/U9BomQuery.vue,233,el-input,,v-model confirmation,1413,无独立事件记录
+1396,components/U9BomQuery.vue,235,el-button,取消,click confirmOpen = false,1414,finalA
+1397,components/U9BomQuery.vue,235,el-button,确认执行并自动回查,click executeWrite,1415,finalA
+1398,components/U9IntegrationManagement.vue,646,el-tab-pane,基础设置,,1416,无独立事件记录
+1399,components/U9IntegrationManagement.vue,655,el-input,http://服务器/U9,v-model integration.baseUrl,1417,无独立事件记录
+1400,components/U9IntegrationManagement.vue,656,el-input,,v-model integration.clientId,1418,无独立事件记录
+1401,components/U9IntegrationManagement.vue,657,el-input,,v-model integration.enterpriseCode,1419,无独立事件记录
+1402,components/U9IntegrationManagement.vue,658,el-input,,v-model integration.organizationCode,1420,组件
+1403,components/U9IntegrationManagement.vue,659,el-input,,v-model integration.userCode,1421,无独立事件记录
+1404,components/U9IntegrationManagement.vue,661,el-input,,v-model integration.clientSecret,1422,无独立事件记录
+1405,components/U9IntegrationManagement.vue,665,el-button,保存基础设置,click saveBaseSettings,1423,组件
+1406,components/U9IntegrationManagement.vue,666,el-button,测试已保存连接,click testConnection,1424,补点观察
+1407,components/U9IntegrationManagement.vue,672,el-tab-pane,接口设置,,1425,无独立事件记录
+1408,components/U9IntegrationManagement.vue,678,el-input,,v-model integration.customerQueryPath,1426,无独立事件记录
+1409,components/U9IntegrationManagement.vue,684,el-input,,v-model integration.itemCreatePath,1427,无独立事件记录
+1410,components/U9IntegrationManagement.vue,685,el-input,,v-model integration.itemQueryPath,1428,无独立事件记录
+1411,components/U9IntegrationManagement.vue,686,el-input,,v-model integration.itemModifyPath,1429,无独立事件记录
+1412,components/U9IntegrationManagement.vue,687,el-input,,v-model integration.itemDeletePath,1430,无独立事件记录
+1413,components/U9IntegrationManagement.vue,693,el-input,,v-model inventorySyncForm.queryPath,1431,无独立事件记录
+1414,components/U9IntegrationManagement.vue,694,el-input,,v-model procurementSyncForm.queryPath,1432,无独立事件记录
+1415,components/U9IntegrationManagement.vue,700,el-input,,v-model integration.bomCreatePath,1433,无独立事件记录
+1416,components/U9IntegrationManagement.vue,701,el-input,,v-model integration.bomQueryPath,1434,无独立事件记录
+1417,components/U9IntegrationManagement.vue,702,el-input,,v-model integration.bomModifyPath,1435,无独立事件记录
+1418,components/U9IntegrationManagement.vue,703,el-input,,v-model integration.bomDeletePath,1436,无独立事件记录
+1419,components/U9IntegrationManagement.vue,704,el-input,,v-model integration.bomBatchUnapprovePath,1437,无独立事件记录
+1420,components/U9IntegrationManagement.vue,705,el-input,,v-model integration.bomBipQueryPagePath,1438,无独立事件记录
+1421,components/U9IntegrationManagement.vue,708,el-checkbox,启用人工确认后的真实写入,v-model integration.writeEnabled,1439,无独立事件记录
+1422,components/U9IntegrationManagement.vue,710,el-button,保存接口设置,click saveInterfaceSettings,1440,组件
+1423,components/U9IntegrationManagement.vue,715,el-tab-pane,客户查询,,1441,组件
+1424,components/U9IntegrationManagement.vue,727,el-tab-pane,料品同步,,1442,Chrome
+1425,components/U9IntegrationManagement.vue,734,el-button,立即全量同步,click runFullSyncNow,1443,补点观察
+1426,components/U9IntegrationManagement.vue,735,el-button,按料号同步,click openCodeSync,1444,"Chrome,组件"
+1427,components/U9IntegrationManagement.vue,736,el-button,导出差异,click exportDifferences,1445,组件
+1428,components/U9IntegrationManagement.vue,738,el-button,刷新,click loadFullSyncStatus,1446,"Chrome,组件"
+1429,components/U9IntegrationManagement.vue,762,el-form,,submit runCodeSync,1447,"Chrome,组件"
+1430,components/U9IntegrationManagement.vue,764,el-input,U9C 料号,input codeSyncResults = []; codeSyncError = '' / v-model codeSyncInput,1448,"Chrome,组件"
+1431,components/U9IntegrationManagement.vue,769,el-button,开始同步,,1449,Chrome
+1432,components/U9IntegrationManagement.vue,781,el-form,,submit saveFullSyncSettings,1450,"Chrome,组件"
+1433,components/U9IntegrationManagement.vue,783,el-switch,自动对账,v-model fullSyncForm.autoSyncEnabled,1451,Chrome
+1434,components/U9IntegrationManagement.vue,785,el-input,执行时间,v-model fullSyncForm.scheduleTime,1452,Chrome
+1435,components/U9IntegrationManagement.vue,788,el-select,同步间隔（小时）,v-model fullSyncForm.syncIntervalHours,1453,Chrome
+1436,components/U9IntegrationManagement.vue,789,el-option,`${hours} 小时`,,1454,Chrome
+1437,components/U9IntegrationManagement.vue,792,el-input-number,料号每页上限,v-model fullSyncForm.referencePageSize,1455,无独立事件记录
+1438,components/U9IntegrationManagement.vue,793,el-input-number,明细每批上限,v-model fullSyncForm.detailBatchSize,1456,Chrome
+1439,components/U9IntegrationManagement.vue,800,el-button,保存对账设置,,1457,Chrome
+1440,components/U9IntegrationManagement.vue,842,el-button,刷新,click runInventorySyncNow,1458,补点观察
+1441,components/U9IntegrationManagement.vue,842,el-button,刷新,click loadInventorySyncStatus,1459,补点观察
+1442,components/U9IntegrationManagement.vue,846,el-switch,,v-model inventorySyncForm.autoSyncEnabled,1460,bound 组件更新
+1443,components/U9IntegrationManagement.vue,847,el-input-number,,v-model inventorySyncForm.syncIntervalMinutes,1461,bound 组件更新
+1444,components/U9IntegrationManagement.vue,849,el-button,保存库存同步设置,click saveInventorySyncSettings,1462,补点观察
+1445,components/U9IntegrationManagement.vue,866,el-button,刷新,click runProcurementSyncNow,1463,补点观察
+1446,components/U9IntegrationManagement.vue,866,el-button,刷新,click loadProcurementSyncStatus,1464,补点观察
+1447,components/U9IntegrationManagement.vue,870,el-switch,,v-model procurementSyncForm.autoSyncEnabled,1465,bound 组件更新
+1448,components/U9IntegrationManagement.vue,871,el-input-number,,v-model procurementSyncForm.syncIntervalMinutes,1466,bound 组件更新
+1449,components/U9IntegrationManagement.vue,873,el-button,保存采购跟踪同步设置,click saveProcurementSyncSettings,1467,补点观察
+1450,components/U9IntegrationManagement.vue,888,el-tab-pane,采购采集,,1468,Chrome
+1451,components/U9IntegrationManagement.vue,895,el-form,,submit savePurchaseSettings,1469,Chrome
+1452,components/U9IntegrationManagement.vue,897,el-input,采集组织编码,v-model purchaseOrganizations,1470,Chrome
+1453,components/U9IntegrationManagement.vue,898,el-input-number,历史范围（月）,v-model purchaseSettings.historyMonths,1471,无独立事件记录
+1454,components/U9IntegrationManagement.vue,899,el-input-number,同步间隔（分钟）,v-model purchaseSettings.intervalMinutes,1472,无独立事件记录
+1455,components/U9IntegrationManagement.vue,900,el-switch,自动同步,v-model purchaseSettings.autoSync,1473,无独立事件记录
+1456,components/U9IntegrationManagement.vue,902,el-button,保存采集设置,,1474,Chrome
+1457,components/U9IntegrationManagement.vue,909,el-tab-pane,钉钉应用,,1475,无独立事件记录
+1458,components/U9IntegrationManagement.vue,912,el-tab-pane,常备件设置,,1476,无独立事件记录
+1459,components/U9IntegrationManagement.vue,915,el-tab-pane,未税成本同步,,1477,无独立事件记录
+1460,components/U9MaterialSyncScope.vue,56,el-button,全选,click codes = [...selectableCodes],1478,"Chrome,组件"
+1461,components/U9MaterialSyncScope.vue,57,el-button,清空,click codes = [],1479,"Chrome,组件"
+1462,components/U9MaterialSyncScope.vue,71,button,(collapsed.has(item.code) ? '展开' : '折叠') + item.name,click toggleBranch(item.code),1480,"Chrome,组件"
+1463,components/U9MaterialSyncScope.vue,76,input,'参与同步 ' + item.code + ' ' + item.name,change toggleCategory(item),1481,"Chrome,组件"
+1464,components/U9SyncBlockerDrawer.vue,58,button,取消,click decide(false),1482,finalA
+1465,components/U9SyncBlockerDrawer.vue,59,button,继续送审,click decide(true),1483,finalA
+1466,components/U9SyncBlockerDrawer.vue,61,button,知道了,click close,1484,finalT
+1467,components/UnreleasedMaterials.vue,89,input,搜索未发布物料,v-model search,1485,"Chrome,组件"
+1468,components/UnreleasedMaterials.vue,90,select,部门,v-model department,1486,Chrome
+1469,components/UnreleasedMaterials.vue,90,option,全部部门,,1487,无独立事件记录
+1470,components/UnreleasedMaterials.vue,91,option,{{ unit }},,1488,无独立事件记录
+1471,components/UnreleasedMaterials.vue,92,select,责任工程师,v-model person,1489,Chrome
+1472,components/UnreleasedMaterials.vue,92,option,全部工程师,,1490,无独立事件记录
+1473,components/UnreleasedMaterials.vue,93,option,{{ engineer.name }},,1491,无独立事件记录
+1474,components/UnreleasedMaterials.vue,94,button,延期提醒,click startDelay,1492,Chrome
+1475,components/UnreleasedMaterials.vue,95,button,刷新,click report ? load() : emit('refresh'),1493,finalT
+1476,components/UnreleasedMaterials.vue,98,button,{{ d ? d + ' 个工作日及以上' : '全部' }}   {{ matching.filter(a => a.row.days >= d).length }},click age = d,1494,Chrome
+1477,components/UnreleasedMaterials.vue,113,input,全选可延期物料,change toggle,1495,无独立事件记录
+1478,components/UnreleasedMaterials.vue,120,input,'选择 ' + (row.code || row.name),v-model selected,1496,Chrome
+1479,components/UnreleasedMaterials.vue,131,button,row.locked ? row.status : undefined,"click emit('locate', p.projectId, row)",1497,Chrome
+1480,components/UnreleasedMaterials.vue,135,button,加载更多,click limit += 100,1498,finalA
+1481,components/UnreleasedMaterials.vue,140,select,延期原因,v-model reason,1499,Chrome
+1482,components/UnreleasedMaterials.vue,140,option,请选择,,1500,无独立事件记录
+1483,components/UnreleasedMaterials.vue,140,option,{{ r }},,1501,无独立事件记录
+1484,components/UnreleasedMaterials.vue,141,input,其他延期原因,v-model other,1502,无独立事件记录
+1485,components/UnreleasedMaterials.vue,142,el-date-picker,选择预计发布日期,v-model until,1503,无独立事件记录
+1486,components/UnreleasedMaterials.vue,144,button,取消,click showDelay=false,1504,finalA
+1487,components/UnreleasedMaterials.vue,145,button,确认延期,click save,1505,Chrome
+1488,components/ValidationPlanManager.vue,1141,button,`提交计划审批 ${project.code}`,"click actFromSummary(project, 'submit')",1506,组件
+1489,components/ValidationPlanManager.vue,1176,button,验证计划审批完成并生效后可上传,click planFileInput?.click(),1507,finalT
+1490,components/ValidationPlanManager.vue,1177,button,验证计划审批完成并生效后可上传,click evidenceFileInput?.click(),1508,finalT
+1491,components/ValidationPlanManager.vue,1193,button,提交审批,click submitForApproval,1509,finalT

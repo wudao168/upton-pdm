@@ -127,7 +127,8 @@ public static class BomDrawingRevision
 
     public static async Task<IReadOnlyList<BomItem>> CurrentAsync(IPdmRepository repository,
         IReadOnlyList<BomItem> items, CancellationToken ct,
-        (Guid ProjectId, IReadOnlyList<ReleasePackage> Packages)? loadedReleaseHistory = null)
+        (Guid ProjectId, IReadOnlyList<ReleasePackage> Packages)? loadedReleaseHistory = null,
+        (Guid ProjectId, IReadOnlyList<BomVersion> Versions)? loadedVersions = null)
     {
         var publishedIds = new HashSet<Guid>();
         var histories = new Dictionary<Guid, PublicationHistory>();
@@ -137,8 +138,9 @@ public static class BomDrawingRevision
                 ? loaded.Packages : await repository.ListReleasePackagesAsync(projectId, ct);
             foreach (var package in history)
                 if (package.State == ReleasePackageState.Published) publishedIds.Add(package.Id);
-            var versions = (await repository.ListBomVersionsAsync(projectId, null, ct))
-                .Where(version => version.State == BomVersionState.Released).ToArray();
+            var allVersions = loadedVersions is { } cached && cached.ProjectId == projectId
+                ? cached.Versions : await repository.ListBomVersionsAsync(projectId, null, ct);
+            var versions = allVersions.Where(version => version.State == BomVersionState.Released).ToArray();
             histories[projectId] = new PublicationHistory(history, versions);
         }
         var documentIds = items.Where(item => item.SourceDocumentId.HasValue).Select(item => item.SourceDocumentId!.Value).Distinct().ToArray();
@@ -146,24 +148,32 @@ public static class BomDrawingRevision
         return items.Select(item =>
         {
             var match = histories[item.ProjectId].Find(item);
-            item = item with { IsPublishedInBom = match is not null, BomPublishedVersion = match?.Label };
+            BomItem Display(string value) => item with
+            {
+                DisplayRevision = value,
+                IsPublishedInBom = match is not null,
+                BomPublishedVersion = match?.Label
+            };
             var label = item.SourceDocumentId is Guid id ? revisions.GetValueOrDefault(id) ?? "未发布" : ForHistory(item, []);
             if (match is null || item.Kind is not (BomKind.Standard or BomKind.Electrical)
                 || !string.IsNullOrWhiteSpace(label) && label is not ("未发布" or "—"))
-                return item with { DisplayRevision = label };
+                return Display(label);
             var frozen = match.Frozen;
             if (match.Package is { } package)
             {
                 var versionLabel = match.Version?.Label;
-                var resolved = package with {
+                var standard = item.Kind == BomKind.Standard;
+                var needsVersion = standard ? string.IsNullOrWhiteSpace(package.StandardBomRevision)
+                    : string.IsNullOrWhiteSpace(package.ElectricalBomRevision);
+                var resolved = !needsVersion || string.IsNullOrWhiteSpace(versionLabel) ? package : package with {
                     StandardBomRevision = !string.IsNullOrWhiteSpace(package.StandardBomRevision) ? package.StandardBomRevision : item.Kind == BomKind.Standard ? versionLabel : null,
                     ElectricalBomRevision = !string.IsNullOrWhiteSpace(package.ElectricalBomRevision) ? package.ElectricalBomRevision : item.Kind == BomKind.Electrical ? versionLabel ?? "" : ""
                 };
-                return item with { DisplayRevision = ForPackage(frozen with { Kind = item.Kind }, resolved) };
+                return Display(ForPackage(frozen.Kind == item.Kind ? frozen : frozen with { Kind = item.Kind }, resolved));
             }
             label = DrawingRevision.IsWork(frozen.Revision) || string.IsNullOrWhiteSpace(frozen.Revision)
                 ? System.Text.RegularExpressions.Regex.Replace(match.Version!.Label, @"-B(?=\d+$)", "-V") : DrawingRevision.Display(frozen.Revision);
-            return item with { DisplayRevision = label };
+            return Display(label);
         }).ToArray();
     }
 

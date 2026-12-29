@@ -27,45 +27,90 @@ async function load() {
     : await readBomFiles(props.projectId, props.row.id!, props.token, props.bomVersionId)
   if (generation === loadGeneration) update(value)
 }
-watch(() => [props.projectId, props.row.id, props.bomVersionId, props.token], () => { view.value = emptyView(); void load().catch(() => { if (!disposed) ElMessage.error('BOM图纸及附件读取失败，请刷新后重试。') }) }, { immediate: true })
-function clearPreview() { if (previewUrl.value) URL.revokeObjectURL(previewUrl.value); previewUrl.value = '' }
-onBeforeUnmount(() => { disposed = true; ++loadGeneration; clearPreview() })
+let contextRevision = 0, previewRevision = 0
+function clearPreview() {
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = ''
+}
+function invalidate() {
+  ++contextRevision
+  ++previewRevision
+  ++loadGeneration
+  clearPreview()
+  busy.value = false
+  progress.value = 0
+  view.value = emptyView()
+}
+watch([() => props.projectId, () => props.row.id, () => props.row.drawingNumber, () => props.bomVersionId,
+  () => props.token, () => props.procurement, () => props.canEdit, projectWritable, projectDownload], () => {
+  invalidate()
+  const revision = contextRevision
+  void load().catch(() => {
+    if (revision === contextRevision) ElMessage.error('BOM图纸及附件读取失败，请刷新后重试。')
+  })
+}, { immediate: true })
+onBeforeUnmount(() => { disposed = true; invalidate() })
+
+// 确认框与网络等待期间可能换行、切换项目或撤销授权。旧操作不得使用新的目标和版本。
+async function editFiles(action: (current: () => boolean) => Promise<void>, failure: string) {
+  if (!editable.value || busy.value) return
+  const revision = contextRevision
+  const current = () => revision === contextRevision && editable.value
+  busy.value = true
+  try { await action(current) }
+  catch (error) {
+    if (current() && error !== 'cancel' && error !== 'close') ElMessage.error(failure)
+  } finally {
+    if (revision === contextRevision) busy.value = false
+  }
+}
 async function upload(event: Event) {
-  if (!editable.value) return
   const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? []); input.value = ''
-  busy.value = true; progress.value = 0
-  try {
-    for (const file of files) update(await uploadBomFile(props.projectId, props.row.id!, file, purpose.value, props.token, value => progress.value = value))
-    ElMessage.success('项目附件已上传，无需审批')
-  } catch { ElMessage.error('附件上传失败，请刷新并核对附件维护权限后重试。') }
-  finally { busy.value = false }
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  if (!files.length) return
+  await editFiles(async current => {
+    progress.value = 0
+    for (const file of files) {
+      if (!current()) return
+      const result = await uploadBomFile(props.projectId, props.row.id!, file, purpose.value, props.token,
+        value => { if (current()) progress.value = value })
+      if (!current()) return
+      update(result)
+    }
+    if (current()) ElMessage.success('项目附件已上传，无需审批')
+  }, '附件上传失败，请刷新并核对附件维护权限后重试。')
 }
 async function adopt() {
-  if (!editable.value) return
-  try {
+  await editFiles(async current => {
+    const expected = view.value.rowVersion
     await ElMessageBox.confirm('采用标准物料当前启用的2D、3D版本及资料？仅更新当前工作BOM的引用，已发布BOM保持不变。', '更新标准物料引用', { confirmButtonText: '确认采用', cancelButtonText: '取消' })
-    busy.value = true
-    update(await adoptBomLibraryFiles(props.projectId, props.row.id!, view.value.rowVersion, props.token))
-  } catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error('引用更新失败，请刷新核对后重试。') }
-  finally { busy.value = false }
+    if (!current() || expected !== view.value.rowVersion || !view.value.libraryUpdateAvailable) return
+    const result = await adoptBomLibraryFiles(props.projectId, props.row.id!, expected, props.token)
+    if (current()) update(result)
+  }, '引用更新失败，请刷新核对后重试。')
 }
 async function remove(file: BomFileReference) {
-  if (!editable.value) return
-  try {
+  await editFiles(async current => {
+    const expected = view.value.rowVersion
     await ElMessageBox.confirm(`从当前项目资料中移除“${file.fileName}”？历史发布记录及原文件仍保留。`, '移除项目附件', { confirmButtonText: '确认移除', cancelButtonText: '取消' })
-    busy.value = true
-    await removeBomFile(props.projectId, props.row.id!, file.id, view.value.rowVersion, props.token); await load()
-  } catch (error) { if (error !== 'cancel' && error !== 'close') ElMessage.error('移除失败，请刷新后重试。') }
-  finally { busy.value = false }
+    if (!current() || expected !== view.value.rowVersion || !view.value.files.some(item => item.id === file.id && item.source === '项目上传')) return
+    await removeBomFile(props.projectId, props.row.id!, file.id, expected, props.token)
+    if (current()) await load()
+  }, '移除失败，请刷新后重试。')
 }
 async function open(file: BomFileReference, preview: boolean) {
+  if (!preview && !projectDownload.value) return
+  const revision = contextRevision
+  const request = preview ? ++previewRevision : 0
+  const current = () => revision === contextRevision && (preview ? request === previewRevision : projectDownload.value)
   try {
     const blob = props.procurement ? await readProcurementFileBlob(props.projectId, props.row.drawingNumber, file.id, props.token, preview)
       : await readBomFileBlob(props.projectId, props.row.id!, file.id, props.token, props.bomVersionId, preview)
+    if (!current()) return
     if (preview) { clearPreview(); previewImage.value = /\.(png|jpe?g|webp)$/i.test(file.fileName); previewUrl.value = URL.createObjectURL(blob); return }
     const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = file.fileName; a.click(); URL.revokeObjectURL(url)
-  } catch { ElMessage.error('文件读取失败，请刷新后重试。') }
+  } catch { if (current()) ElMessage.error('文件读取失败，请刷新后重试。') }
 }
 </script>
 <template>

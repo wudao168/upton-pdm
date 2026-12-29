@@ -1,0 +1,159 @@
+﻿批次,用例文件,场景,结果,毫秒
+finalA,coverfinalA.test.ts,助手模板和物料查询模式,passed,609.6
+finalA,coverfinalA.test.ts,明细复制,passed,258.6
+finalA,coverfinalA.test.ts,添加删除审批条件和接收人,passed,2282.8
+finalA,coverfinalA.test.ts,新增节点类型,passed,95.3
+finalA,coverfinalA.test.ts,审批分支优先级、抄送、删除及并行部门,passed,8039.8
+finalA,coverfinalA.test.ts,材质行和结构开关,passed,374.2
+finalA,coverfinalA.test.ts,工作行附件下载采用和移除,passed,437.1
+finalA,coverfinalA.test.ts,导入冲突过滤,passed,132.4
+finalA,coverfinalA.test.ts,库存仓库设置恢复、取消和关闭,passed,544.8
+finalA,coverfinalA.test.ts,复制退出,passed,120.0
+finalA,coverfinalA.test.ts,指派审批无法读取后重试和返回,passed,3421.2
+finalA,coverfinalA.test.ts,分类刷新,passed,82.8
+finalA,coverfinalA.test.ts,多级同步失败提示与历史刷新,passed,700.3
+finalA,coverfinalA.test.ts,发布对比双向翻页及基准、当前明细,passed,578.5
+finalA,coverfinalA.test.ts,新增未发布配置、移除和取消更新,passed,219.4
+finalA,coverfinalA.test.ts,电气BOM翻页和返回,passed,494.4
+finalA,coverfinalA.test.ts,电气审阅图纸、刷新和翻页,passed,320.9
+finalA,coverfinalA.test.ts,电气草稿确认、重试发布及下载,passed,284.9
+finalA,coverfinalA.test.ts,套件明细分类和关闭,passed,1562.6
+finalA,coverfinalA.test.ts,未发布未引用套件删除,passed,1234.6
+finalA,coverfinalA.test.ts,费用审批详情选择,passed,213.5
+finalA,coverfinalA.test.ts,历史保护读取失败再核对,passed,342.1
+finalA,coverfinalA.test.ts,历史同步筛选及两类导出,passed,742.5
+finalA,coverfinalA.test.ts,三维附件视角和下载,passed,26.2
+finalA,coverfinalA.test.ts,品牌编辑取消及停用,passed,198.3
+finalA,coverfinalA.test.ts,料品封面预览和附件删除,passed,266.4
+finalA,coverfinalA.test.ts,图片载入失败重试后向前翻页,passed,46.9
+finalA,coverfinalA.test.ts,主档附件下载、归类与保存,passed,2817.5
+finalA,coverfinalA.test.ts,料号申请两种紧急决定和历史刷新,passed,1104.5
+finalA,coverfinalA.test.ts,根分类新建、保存和下级父键,passed,710.3
+finalA,coverfinalA.test.ts,批量资料取消及导入模板、选取和退出,passed,1264.3
+finalA,coverfinalA.test.ts,关联目录刷新、新增、查看、删除草稿、恢复启用,passed,414.4
+finalA,coverfinalA.test.ts,关联物料开始、移除配件和发布,passed,198.3
+finalA,coverfinalA.test.ts,提醒策略保存和重读,passed,126.0
+finalA,coverfinalA.test.ts,验证链接重试与取消,passed,104.2
+finalA,coverfinalA.test.ts,移动端验证计划附件、批准和退出,passed,426.1
+finalA,coverfinalA.test.ts,手工待办看板、列表、完成及搜索,passed,541.6
+finalA,coverfinalA.test.ts,待办分组明细及打开首项,passed,156.1
+finalA,coverfinalA.test.ts,展开待办明细,passed,76.6
+finalA,coverfinalA.test.ts,重置申请及紧急接管对话,passed,72.8
+finalA,coverfinalA.test.ts,外购来源检索翻页,passed,164.5
+finalA,coverfinalA.test.ts,生产按物料及生产批次定位发布包,passed,8669.0
+finalA,coverfinalA.test.ts,奖金分配送审,passed,238.1
+finalA,coverfinalA.test.ts,发布变更重试,passed,91.7
+finalA,coverfinalA.test.ts,采购总表和明细导出、同步,passed,741.8
+finalA,coverfinalA.test.ts,采购价格刷新、立即同步和设置保存,passed,418.9
+finalA,coverfinalA.test.ts,快捷命令查看物料,passed,125.1
+finalA,coverfinalA.test.ts,取消新建与取消草稿编辑,passed,522.5
+finalA,coverfinalA.test.ts,完成审批阅读后才能紧急代批,passed,60.0
+finalA,coverfinalA.test.ts,物料批注提交、只读关闭与批次折抵,passed,108.0
+finalA,coverfinalA.test.ts,退回图纸跳转及切换上一张,passed,98.2
+finalA,coverfinalA.test.ts,执行状态失败重试,passed,9.2
+finalA,coverfinalA.test.ts,定版失败重读,passed,259.8
+finalA,coverfinalA.test.ts,审阅下一份文件及退出,passed,23.3
+finalA,coverfinalA.test.ts,备件手工录入及从BOM添加,passed,248.9
+finalA,coverfinalA.test.ts,标准库关联查看和取消移入,passed,1190.3
+finalA,coverfinalA.test.ts,标准结构模型视角及待分类BOM,passed,585.7
+finalA,coverfinalA.test.ts,存档目录重读保存,passed,155.4
+finalA,coverfinalA.test.ts,按单个低库存物料标记已读,passed,31.1
+finalA,coverfinalA.test.ts,常备件挑选移除、取消、按分类批量新增,passed,1022.6
+finalA,coverfinalA.test.ts,常备件规划取消、保存、移除,passed,1099.1
+finalA,coverfinalA.test.ts,常备件复核、同步、图片与趋势,passed,588.9
+finalA,coverfinalA.test.ts,常备设置刷新同步及保存,passed,242.1
+finalA,coverfinalA.test.ts,U9C查询、追加和模拟回查仅允许受控A1,passed,960.6
+finalA,coverfinalA.test.ts,同步阻塞抽屉退出与仍送审,passed,10.4
+finalA,coverfinalA.test.ts,未发布加载更多及延期取消,passed,631.9
+finalA,coverfinalA.test.ts,多图档定位切换物料,passed,3687.9
+finalA,coverfinalA.test.ts,待发布筛选及数量读取失败重试,passed,279.9
+finalA,coverfinalA.test.ts,图档源只读且不能从来源加备件，允许重新读取,passed,30.3
+finalA,coverfinalA.test.ts,工作BOM选择已保存物料加入备件,passed,197.2
+finalA,coverfinalA.test.ts,非标属性候选项打开取消及保存,passed,471.6
+finalA,coverfinalA.test.ts,本页资料缺项定位,passed,212.6
+finalA,coverfinalA.test.ts,主料删除组合及统一选配数量守恒,passed,337.6
+finalA,coverfinalA.test.ts,料品引用上一页,passed,274.6
+finalA,coverfinalA.test.ts,易损件导出双出口与U9校正取消,passed,185.9
+finalA,coverfinalA.test.ts,有库存候选时定位行内推荐,passed,327.5
+finalT,QABomHierarchyOverview.test.ts,BomHierarchyOverview 专项1484 已发布版本缺料号时把U9C BOM状态显示为待补料号清单，不把原文报错挂成失败,passed,355.2
+finalT,QABomManager.test.ts,BomManager 发布行锁 专项461 混选需确认未锁定数量，取消不改变勾选，无明细权限仅提示原因,passed,1141.4
+finalT,QABomManager.test.ts,BomManager 专项449 previews and confirms source-backed reclassification before writing,passed,206.8
+finalT,QABomManager.test.ts,BomManager 专项448 previews and confirms source-backed reclassification before writing,passed,239.3
+finalT,QAMyTasks.test.ts,MyTasks 专项940 groups edit permissions by project and releases the project in one action,passed,346.6
+finalT,QAOutsidePurchase.test.ts,专项958 按来源搜索并一次提交混合清单，不带入原数量和倍率，其他原因必须填写说明,passed,288.5
+finalT,QAOutsidePurchase.test.ts,专项914 移动审批无完整清单时隐藏操作，正常清单退回要求意见，失败重试保留意见,passed,171.7
+finalT,QAOutsidePurchase.test.ts,专项907 移动审批无完整清单时隐藏操作，正常清单退回要求意见，失败重试保留意见,passed,108.0
+finalT,QAReleaseCenter.test.ts,ReleaseCenter 专项1159 标准配置已发两套，特殊配置已发一套，增补只提交勾选的 5 → 7，不将另一行 8 → 7 同时下发,passed,855.4
+finalT,QAReleaseCenter.test.ts,ReleaseCenter 专项1070 联合发布只在图档页审核，发布页保留入口而不重复通过,passed,64.8
+finalT,QAReleaseCenter.test.ts,ReleaseCenter 专项1085 defaults the formal drawing delivery date to the assembly task start date,passed,192.0
+finalT,QAReleaseCenter.test.ts,ReleaseCenter 专项1121 keeps approval snapshots summarized with per-material comments and no structure switch,passed,85.6
+finalT,QAReleaseCenter.test.ts,ReleaseCenter 专项1118 keeps approval snapshots summarized with per-material comments and no structure switch,passed,58.2
+finalT,QAReleaseChangeExport.test.ts,发布BOM变更导出 专项1115 正式发布第二页仍导出全部冻结物料，不只导出当前页,passed,525.5
+finalT,QAReleaseDrawingReviewPanel.test.ts,原图与冻结BOM联合审核 专项1144 浏览器不能通过PDF替代原图审核,passed,243.6
+finalT,QAReleaseExecutionPanel.test.ts,专项1146 标准和电气发布隐藏整个生产图纸转图状态，不展示无需转图文字,passed,140.7
+finalT,QAReleaseReviewProgress.test.ts,发布审核服务端进度 专项1181 原图按版本与实际图页计时，不把旧客户端或其他图的信号当成已查看,passed,190.6
+finalT,QAReleaseReviewProgress.test.ts,发布审核服务端进度 专项1183 只向服务器上报当前可见的一条，翻页、遮挡、失焦、空闲暂停；组件卸载后停止请求,passed,137.6
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1231 shows kits in the same table and routes their maintenance away from the material master editor,passed,1140.5
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1270 moves maintenance above the table and opens PLM-only batch editing for multiple selections,passed,1090.2
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1254 moves maintenance above the table and opens PLM-only batch editing for multiple selections,passed,795.4
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1257 retries an interrupted batch without uploading completed images twice,passed,1198.9
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1253 retries an interrupted batch without uploading completed images twice,passed,1376.2
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1246 shows available materials on the left and mirrors the batch selection on the right,passed,1708.4
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1213 keeps all classification actions in one manager and hides the manual sort number,passed,979.1
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1205 keeps all classification actions in one manager and hides the manual sort number,passed,884.8
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1198 keeps all classification actions in one manager and hides the manual sort number,passed,1625.8
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1200 仅顶级分类可选图标，并按名称匹配默认图标,passed,1602.2
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1237 filters uncategorized and imports only deduplicated codes with ERP results on the same page,passed,1283.2
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1234 filters uncategorized and imports only deduplicated codes with ERP results on the same page,passed,1231.5
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1278 downloads the template and saves the selected Excel preview,passed,1253.3
+finalT,QAStandardLibrary.test.ts,StandardLibrary 专项1276 downloads the template and saves the selected Excel preview,passed,1295.3
+finalT,QAStandardMaterialDrawings.test.ts,标准物料图纸版本与BOM资料 专项1282 上传自动升版后仍保留原启用版本，启用需要标准化明确选择,passed,340.9
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1312 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,607.3
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1311 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,202.3
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1310 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,324.6
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1304 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,270.2
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1301 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,239.1
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1300 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,377.7
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1299 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,328.8
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1287 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,651.1
+finalT,QAStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1285 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,198.1
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1328 shows automatic model folders below unclassified and permits editing their existing parent,passed,556.1
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1325 shows automatic model folders below unclassified and permits editing their existing parent,passed,498.1
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1330 shows automatic model folders below unclassified and permits editing their existing parent,passed,377.4
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1335 shows automatic model folders below unclassified and permits editing their existing parent,passed,554.9
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1327 shows automatic model folders below unclassified and permits editing their existing parent,passed,432.8
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1326 shows automatic model folders below unclassified and permits editing their existing parent,passed,337.0
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1338 shows exactly standard and nonstandard BOM and retains request identity when a reference is retried,passed,674.4
+finalT,QAStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1323 moves a complete root and its BOM to the selected category while preserving its number and version,passed,455.4
+finalT,QAU9IntegrationManagement.test.ts,U9IntegrationManagement 专项1414 BOM真实写入必须先预览并输入完全一致的确认文字,passed,2054.8
+finalT,QAunreleasedMaterials.test.ts,未发布物料 专项1493 项目完整合计包括足量及审批物料，筛选只改变当前清单合计,passed,263.6
+finalT,QAValidationPlanManager.test.ts,ValidationPlanManager 专项1509 同一账号续期保留未保存明细并忽略旧令牌的执行记录,passed,619.4
+finalT,QAValidationPlanManager.test.ts,ValidationPlanManager 专项1508 审批生效后开放上传并由人工确认OCR结果到执行记录,passed,140.0
+finalT,QAValidationPlanManager.test.ts,ValidationPlanManager 专项1507 审批生效后开放上传并由人工确认OCR结果到执行记录,passed,220.4
+t2,QEXBomManager.test.ts,专项393 Standard 保留列顺序，旧版不再自动添加数量明细，个人选择可保存和恢复默认,passed,928.4
+t2,QEXBomManager.test.ts,"BomManager 专项387 fills brand and uses master name ""接头"" when available",passed,407.3
+proof4,QProofReleaseExecutionPanel.test.ts,专项1146 标准和电气发布隐藏整个生产图纸转图状态，不展示无需转图文字,passed,87.4
+proof4,QProofReleaseReviewProgress.test.ts,发布审核服务端进度 专项1181 原图按版本与实际图页计时，不把旧客户端或其他图的信号当成已查看,passed,115.7
+proof4,QProofStandardLibrary.test.ts,StandardLibrary 专项1254 moves maintenance above the table and opens PLM-only batch editing for multiple selections,passed,973.0
+proof4,QProofStandardLibrary.test.ts,StandardLibrary 专项1198 keeps all classification actions in one manager and hides the manual sort number,passed,737.8
+proof4,QProofStandardLibrary.test.ts,StandardLibrary 专项1200 仅顶级分类可选图标，并按名称匹配默认图标,passed,787.2
+proof4,QProofStandardLibrary.test.ts,StandardLibrary 专项1237 filters uncategorized and imports only deduplicated codes with ERP results on the same page,passed,592.1
+proof4,QProofStandardLibrary.test.ts,StandardLibrary 专项1234 filters uncategorized and imports only deduplicated codes with ERP results on the same page,passed,556.1
+proof4,QProofStandardLibrary.test.ts,StandardLibrary 专项1278 downloads the template and saves the selected Excel preview,passed,658.0
+proof4,QProofStandardLibrary.test.ts,StandardLibrary 专项1276 downloads the template and saves the selected Excel preview,passed,463.2
+proof4,QProofStandardMaterialDrawings.test.ts,标准物料图纸版本与BOM资料 专项1282 上传自动升版后仍保留原启用版本，启用需要标准化明确选择,passed,281.3
+proof4,QProofStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1311 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,498.0
+proof4,QProofStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1304 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,251.6
+proof4,QProofStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1301 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,209.8
+proof4,QProofStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1299 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,285.7
+proof4,QProofStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1287 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,527.9
+proof4,QProofStandardStructureLibrary.test.ts,"StandardStructureLibrary 专项1285 renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,190.5
+proof4,QProofStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1328 shows automatic model folders below unclassified and permits editing their existing parent,passed,519.7
+proof4,QProofStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1325 shows automatic model folders below unclassified and permits editing their existing parent,passed,435.6
+proof4,QProofStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1330 shows automatic model folders below unclassified and permits editing their existing parent,passed,331.6
+proof4,QProofStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1338 shows exactly standard and nonstandard BOM and retains request identity when a reference is retried,passed,511.9
+proof4,QProofStandardStructureLibrary.test.ts,StandardStructureLibrary 专项1323 moves a complete root and its BOM to the selected category while preserving its number and version,passed,440.1
+proof4,QProofunreleasedMaterials.test.ts,未发布物料 专项1493 项目完整合计包括足量及审批物料，筛选只改变当前清单合计,passed,165.2
+proof4,QProofValidationPlanManager.test.ts,ValidationPlanManager 专项1509 同一账号续期保留未保存明细并忽略旧令牌的执行记录,passed,240.7
+proof4,QProofValidationPlanManager.test.ts,ValidationPlanManager 专项1508 审批生效后开放上传并由人工确认OCR结果到执行记录,passed,125.0
+proof4,QProofValidationPlanManager.test.ts,ValidationPlanManager 专项1507 审批生效后开放上传并由人工确认OCR结果到执行记录,passed,109.2

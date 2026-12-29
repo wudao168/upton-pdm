@@ -1,0 +1,31 @@
+﻿批次,测试文件,场景,结果,耗时毫秒
+red,BomFilesDialogRace.test.ts,标准库物料依据服务端维护权限显示只读，既有附件仍可查看,passed,497.4
+red,BomFilesDialogRace.test.ts,切换行和关闭后，旧附件请求不能回写到新行,passed,70.1
+red,BomFilesDialogRace.test.ts,确认采用时切换行，不向新行提交旧行的操作,failed,249.4
+red,BomFilesDialogRace.test.ts,批量上传中切换项目，中止剩余文件且不回写旧附件,failed,226.6
+red,ReleaseTaskContext.test.ts,BOM 审批办理上下文 同一发布包进入下一节点时关闭转交、清空审批意见，迟到的候选不能进入新节点,passed,293.3
+red,ReleaseTaskContext.test.ts,BOM 审批办理上下文 取消、关闭和撤权后不能提交上次选择，重新读取失败显示中文,passed,102.2
+red,ReleaseTaskContext.test.ts,BOM 审批办理上下文 紧急代批原因不能沿用到下一审批，未读完不能批准，代退回只提交当前原因,passed,41.9
+red,ReleaseTaskContext.test.ts,切换发布包后，历史批注的保存响应不能污染新包或清空新输入,failed,71.1
+red,ReleaseTaskContext.test.ts,会话续期后丢弃旧会话迟到的物料批注列表,failed,31.3
+green,BomFilesDialogRace.test.ts,标准库物料依据服务端维护权限显示只读，既有附件仍可查看,passed,313.4
+green,BomFilesDialogRace.test.ts,切换行和关闭后，旧附件请求不能回写到新行,passed,41.3
+green,BomFilesDialogRace.test.ts,确认采用时切换行，不向新行提交旧行的操作,passed,134.4
+green,BomFilesDialogRace.test.ts,批量上传中切换项目，中止剩余文件且不回写旧附件,passed,145.1
+green,ReleaseTaskContext.test.ts,BOM 审批办理上下文 同一发布包进入下一节点时关闭转交、清空审批意见，迟到的候选不能进入新节点,passed,233.0
+green,ReleaseTaskContext.test.ts,BOM 审批办理上下文 取消、关闭和撤权后不能提交上次选择，重新读取失败显示中文,passed,80.6
+green,ReleaseTaskContext.test.ts,BOM 审批办理上下文 紧急代批原因不能沿用到下一审批，未读完不能批准，代退回只提交当前原因,passed,42.5
+green,ReleaseTaskContext.test.ts,切换发布包后，历史批注的保存响应不能污染新包或清空新输入,passed,47.8
+green,ReleaseTaskContext.test.ts,会话续期后丢弃旧会话迟到的物料批注列表,passed,23.7
+batchRed,BomSelectionContext.test.ts,批量编辑的输入与异步确认 分类与数量互斥，批改只提交勾选行和启用字段,passed,561.4
+batchRed,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前取消，核对提交目标,failed,262.8
+batchRed,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前切换项目，核对提交目标,failed,324.3
+batchRed,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前撤销权限，核对提交目标,failed,226.5
+batchRed,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前修改输入，核对提交目标,failed,227.5
+batchRed,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前正常提交，核对提交目标,passed,213.2
+batchGreen,BomSelectionContext.test.ts,批量编辑的输入与异步确认 分类与数量互斥，批改只提交勾选行和启用字段,passed,1047.3
+batchGreen,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前取消，核对提交目标,passed,405.5
+batchGreen,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前切换项目，核对提交目标,passed,548.3
+batchGreen,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前撤销权限，核对提交目标,passed,374.3
+batchGreen,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前修改输入，核对提交目标,passed,341.6
+batchGreen,BomSelectionContext.test.ts,批量编辑的输入与异步确认 料品匹配返回前正常提交，核对提交目标,passed,420.3

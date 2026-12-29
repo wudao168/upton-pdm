@@ -9535,7 +9535,15 @@ test('three BOM categories compare inside the release picker and return to the p
     })
     expect(fits).toBe(true)
     const searchFilters = page.getByRole('search', { name: '筛选BOM物料', exact: true })
-    await expect(searchFilters.getByRole('searchbox')).toHaveCSS('width', '208px')
+    // 300px 约束整个复合搜索框，文字输入区域随图标、按钮和内边距分配。
+    const searchField = searchFilters.locator('.pdm-search-field')
+    await expect(searchField).toHaveCSS('width', '300px')
+    await expect(searchField.getByRole('searchbox')).toBeEditable()
+    expect(await searchField.evaluate(field => {
+      const bounds = field.getBoundingClientRect()
+      const input = field.querySelector('input')!.getBoundingClientRect()
+      return input.width > 0 && input.left >= bounds.left && input.right <= bounds.right
+    })).toBe(true)
     for (const select of await searchFilters.locator('select').all()) await expect(select).toHaveCSS('width', '120px')
     await page.screenshot({ path: testInfo.outputPath(`${kind}-summary-actions.png`) })
     const picker = page.getByRole('dialog', { name: '选择发布包', exact: true })

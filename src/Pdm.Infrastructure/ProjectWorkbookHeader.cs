@@ -65,10 +65,25 @@ public static partial class ProjectWorkbookHeader
                 foreach(var row in data.Elements().Where(r=>(int?)r.Attribute("r")<=removeRows).ToArray())row.Remove();
                 if(removeRows>0) foreach(var merge in root.Descendants(Ns+"mergeCell").Where(e=>int.Parse(Regex.Match((string)e.Attribute("ref")!,@"\d+").Value,CultureInfo.InvariantCulture)<=removeRows).ToArray())merge.Remove();
                 string Shift(string value) => Regex.Replace(value,@"(\$?[A-Z]+\$?)(\d+)",m=>m.Groups[1].Value+(int.Parse(m.Groups[2].Value,CultureInfo.InvariantCulture)+delta));
-                foreach(var element in root.Descendants())foreach(var attribute in element.Attributes().ToArray())
-                    if(attribute.Name.LocalName=="r" && element.Name.LocalName=="row")attribute.Value=(int.Parse(attribute.Value,CultureInfo.InvariantCulture)+delta).ToString(CultureInfo.InvariantCulture);
-                    else if(new[]{"r","ref","sqref","topLeftCell","activeCell"}.Contains(attribute.Name.LocalName))attribute.Value=Shift(attribute.Value);
-                var lastColumn=data.Descendants(Ns+"c").Select(e=>ColumnNumber(Regex.Match((string)e.Attribute("r")!,"[A-Z]+").Value)).DefaultIfEmpty(8).Max();var columns=Math.Max(8,Math.Min(18,lastColumn));
+                // BOM already reserves the six header rows. Avoid rewriting every cell address
+                // when the new header occupies exactly the space of the old one.
+                if (delta != 0)
+                {
+                    foreach (var element in root.Descendants())
+                    foreach (var attribute in element.Attributes())
+                    {
+                        if (attribute.Name.LocalName == "r" && element.Name.LocalName == "row")
+                            attribute.Value = (int.Parse(attribute.Value, CultureInfo.InvariantCulture) + delta).ToString(CultureInfo.InvariantCulture);
+                        else if (attribute.Name.LocalName is "r" or "ref" or "sqref" or "topLeftCell" or "activeCell")
+                            attribute.Value = Shift(attribute.Value);
+                    }
+                }
+                var columns = 8;
+                foreach (var cell in data.Descendants(Ns + "c"))
+                {
+                    columns = Math.Max(columns, ColumnNumber(Regex.Match((string)cell.Attribute("r")!, "[A-Z]+").Value));
+                    if (columns >= 18) { columns = 18; break; }
+                }
                 var merges=root.Element(Ns+"mergeCells");if(merges is null){merges=new XElement(Ns+"mergeCells");data.AddAfterSelf(merges);}
                 void Merge(string reference) { merges.Add(new XElement(Ns+"mergeCell",new XAttribute("ref",reference))); }
                 XElement Cell(int row,int col,string text,int style) => new(Ns+"c",new XAttribute("r",Column(col)+row),new XAttribute("s",style),new XAttribute("t","inlineStr"),new XElement(Ns+"is",new XElement(Ns+"t",text)));
