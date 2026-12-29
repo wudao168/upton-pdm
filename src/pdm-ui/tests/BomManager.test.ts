@@ -1,6 +1,6 @@
 import { config, flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from '../src/statusMessage'
-import { ElMessageBox } from 'element-plus'
+import { ElDropdown, ElMessageBox } from 'element-plus'
 import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { refreshMaterialStockPlans, setMaterialStockContext } from '../src/materialStockPlans'
@@ -731,18 +731,39 @@ it('保存关联核对期间锁定选项、数量和主料切换，避免新编�
   } finally { wrapper.unmount() }
 })
 
+function mockSetSheet(demandSets = 3) {
+  materialApi.requestJson.mockResolvedValueOnce({
+    revision: 0, demandSets, bomFingerprint: 'source', availableItems: [], configurations: [],
+  })
+}
+async function openSetPanel(wrapper: ReturnType<typeof mount>, sets = 3) {
+  await flushPromises()
+  mockSetSheet(sets)
+  await wrapper.get('.pdm-bom-set-action').trigger('click')
+  await flushPromises()
+}
+async function chooseClassification(wrapper: ReturnType<typeof mount>, category: string) {
+  expect(wrapper.get('.pdm-bom-classify').attributes('disabled')).toBeUndefined()
+  wrapper.getComponent(ElDropdown).vm.$emit('command', category)
+  await flushPromises()
+}
+
 it('BOM倍率默认使用当前项目数量，允许手动保存，并显示手动值及精简分类页签', async () => {
   const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
   const wrapper = mount(BomManager, { props: { standard: [], nonStandard: [], electrical: [], declarations: [], pending: false,
     editable: true, projectId: 'child', project: { id:'child', quantity:3 } as never, requestedBomKind:'Standard' },
     global: {stubs:{BomHierarchyOverview:true}} })
-  await flushPromises()
+  expect(wrapper.find('[aria-label="BOM需求数量"]').exists()).toBe(false)
+  expect(wrapper.get('.pdm-bom-set-action').text()).toBe('按套设置')
+  await openSetPanel(wrapper)
+  expect(wrapper.find('[aria-label="本次发布套数"]').exists()).toBe(false)
+  expect(wrapper.get('.set-config').text()).toContain('单套配置')
   const input = wrapper.get('input[aria-label="BOM需求数量"]')
   expect((input.element as HTMLInputElement).value).toBe('3')
   expect(wrapper.get('.pdm-bom-multiplier-control').attributes('title')).toContain('项目默认')
   expect(wrapper.findAll('input[aria-label="BOM需求数量"]')).toHaveLength(1)
   expect(wrapper.get('.pdm-bom-operation-menu').find('input[aria-label="BOM需求数量"]').exists()).toBe(false)
-  expect(wrapper.get('.pdm-bom-publish-actions .pdm-bom-multiplier-control').text()).toBe('需求数量套')
+  expect(wrapper.get('.set-config .pdm-bom-multiplier-control').text()).toBe('需求数量套')
   expect(input.attributes('readonly')).toBeDefined()
   await input.trigger('click'); await flushPromises()
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining('发布总数量'), '修改需求数量确认', expect.objectContaining({ confirmButtonText: '确认修改', cancelButtonText: '取消' }))
@@ -750,15 +771,47 @@ it('BOM倍率默认使用当前项目数量，允许手动保存，并显示手�
   await input.setValue(5)
   expect(wrapper.emitted('saveMultiplier')?.[0]).toEqual(['Standard',5,3])
   expect(input.attributes('readonly')).toBeDefined()
+  mockSetSheet(5)
   await wrapper.setProps({versions:[{id:'bom-draft',projectId:'child',kind:'Standard',versionNumber:1,label:'S-CHILD-B01',state:'Draft',items:[],
     createdBy:'admin',createdAt:'2026-11-02T00:00:00Z',updatedBy:'admin',updatedAt:'2026-11-02T00:00:00Z',wholeSetMultiplier:5,isMultiplierOverridden:true}]})
-  expect((input.element as HTMLInputElement).value).toBe('5')
+  await flushPromises()
+  expect(wrapper.get<HTMLInputElement>('[aria-label="BOM需求数量"]').element.value).toBe('5')
   expect(wrapper.get('.pdm-bom-multiplier-control').attributes('title')).toContain('手动设置')
   const labels = wrapper.findAll('button[role="tab"]').map(tab=>tab.text())
   expect(labels).toEqual(expect.arrayContaining(['标准件 0','非标件 0','电气件 0','易损件 0']))
   expect(labels.some(label=>/^(标准件|非标件|电气件|易损件)BOM/.test(label))).toBe(false)
   wrapper.unmount()
   confirm.mockRestore()
+})
+
+it.each(['Standard', 'NonStandard', 'Electrical'] as const)('%s 表格只在多选时显示批量编辑，按套设置集中在同一处', async kind => {
+  const data = ['轴承', '支架'].map((name, index) => ({
+    id: 'row-' + index, sequence: index + 1, kind, drawingNumber: 'STD-' + index, name,
+    quantity: 1, unit: '个', revision: 'W1', complete: true,
+  }))
+  const wrapper = mount(BomManager, { props: {
+    standard: kind === 'Standard' ? data : [], nonStandard: kind === 'NonStandard' ? data : [],
+    electrical: kind === 'Electrical' ? data : [], declarations: [], editable: true, pending: false,
+    canManageMechanicalRelease: true, canManageRelease: true, requestedBomKind: kind, projectId: 'child',
+  } })
+  try {
+    await flushPromises()
+    const toolbar = wrapper.get('.pdm-bom-selection-actions')
+    const editActions = () => toolbar.findAll('button').map(button => button.text()).filter(text => /^(批量)?编辑$/.test(text))
+    expect(editActions()).toEqual([])
+    expect(toolbar.text()).not.toContain('单套配置')
+    expect(toolbar.find('[aria-label="BOM需求数量"]').exists()).toBe(false)
+    const boxes = wrapper.findAll('input[aria-label="选择物料"]')
+    await boxes[0].setValue(true)
+    expect(editActions()).toEqual([])
+    await boxes[1].setValue(true)
+    expect(editActions()).toEqual(['批量编辑'])
+    await boxes[0].setValue(false)
+    expect(editActions()).toEqual([])
+    await openSetPanel(wrapper)
+    expect(wrapper.find('.set-config [aria-label="BOM需求数量"]').exists()).toBe(true)
+    expect(wrapper.get('.set-config').text()).toContain('单套配置')
+  } finally { wrapper.unmount() }
 })
 
 describe('倍率修改前二次确认', () => {
@@ -769,7 +822,7 @@ describe('倍率修改前二次确认', () => {
   }
   it('默认只读，直接触发变更和取消确认都不保存', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue('cancel')
-    const wrapper = openMultiplier(); await flushPromises()
+    const wrapper = openMultiplier(); await openSetPanel(wrapper)
     const input = wrapper.get<HTMLInputElement>('[aria-label="BOM需求数量"]')
     await input.setValue(7)
     expect(input.element.value).toBe('3')
@@ -782,7 +835,7 @@ describe('倍率修改前二次确认', () => {
   it.each(['项目', '工作版'])('确认未完成时不解锁且不重复弹窗，%s变化后旧确认失效', async context => {
     let approve!: (value: never) => void
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockImplementation(() => new Promise(resolve => { approve = resolve }) as never)
-    const wrapper = openMultiplier(); await flushPromises()
+    const wrapper = openMultiplier(); await openSetPanel(wrapper)
     const input = wrapper.get('[aria-label="BOM需求数量"]')
     await input.trigger('click'); await input.trigger('click')
     expect(confirm).toHaveBeenCalledTimes(1)
@@ -796,7 +849,7 @@ describe('倍率修改前二次确认', () => {
   })
   it('确认后可编辑，Esc取消并恢复原值，权限或类别变化重新锁定', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
-    const wrapper = openMultiplier(); await flushPromises()
+    const wrapper = openMultiplier(); await openSetPanel(wrapper)
     const input = wrapper.get<HTMLInputElement>('[aria-label="BOM需求数量"]')
     await input.trigger('keydown', { key: 'Enter' }); await flushPromises()
     expect(input.attributes('readonly')).toBeUndefined()
@@ -812,12 +865,14 @@ describe('倍率修改前二次确认', () => {
     await wrapper.setProps({ editable: true })
     await input.trigger('click'); await flushPromises()
     await wrapper.setProps({ requestedBomKind: 'NonStandard' }); await flushPromises()
+    expect(wrapper.find('[aria-label="BOM需求数量"]').exists()).toBe(false)
+    await openSetPanel(wrapper)
     expect(wrapper.get('[aria-label="BOM需求数量"]').attributes('readonly')).toBeDefined()
     wrapper.unmount(); confirm.mockRestore()
   })
   it.each([0, 2.5, 1001])('确认后仍拒绝无效倍率 %s，不改写原值', async value => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
-    const wrapper = openMultiplier(); await flushPromises()
+    const wrapper = openMultiplier(); await openSetPanel(wrapper)
     const input = wrapper.get<HTMLInputElement>('[aria-label="BOM需求数量"]')
     await input.trigger('click'); await flushPromises()
     await input.setValue(value)
@@ -1886,11 +1941,13 @@ describe('BomManager', () => {
         expect(badge.text()).toBe('审批中')
         for (const value of ['RP-1', '标准件长交期', '终审', '张一、李二']) expect(badge.attributes('title')).toContain(value)
         expect(wrapper.findAll('button[aria-label="编辑品牌"]')).toHaveLength(1)
+        await openSetPanel(wrapper, 1)
         expect(wrapper.get('input[aria-label="BOM需求数量"]').attributes('disabled')).toBeDefined()
         await wrapper.findAll('button[role="tab"]').find(tab => tab.text().startsWith('电气件'))!.trigger('click')
         await flushPromises()
         expect(wrapper.find('.pdm-bom-release-lock').exists()).toBe(false)
         expect(wrapper.findAll('button[aria-label="编辑品牌"]')).toHaveLength(1)
+        await openSetPanel(wrapper, 1)
         expect(wrapper.get('input[aria-label="BOM需求数量"]').attributes('disabled')).toBeUndefined()
       } finally { wrapper.unmount() }
     })
@@ -1927,7 +1984,7 @@ describe('BomManager', () => {
         await flushPromises()
         expect(wrapper.findAll('.pdm-bom-release-lock')).toHaveLength(1)
         await wrapper.get('input[aria-label="选择全部源数据物料"]').setValue(true)
-        await wrapper.findAll('button').find(button => button.text() === '归虚拟件')!.trigger('click')
+        await chooseClassification(wrapper, 'Virtual')
         await flushPromises()
         expect(confirm).toHaveBeenCalledWith(expect.stringContaining('1 条未锁定'), '部分物料已锁定',
           expect.objectContaining({ confirmButtonText: '仅处理未锁定物料' }))
@@ -2228,9 +2285,7 @@ describe('BomManager', () => {
     expect(wrapper.find('.pdm-bom-selection-summary').exists()).toBe(false)
     expect(wrapper.get('.pdm-bom-selection-actions').classes()).toContain('pdm-bom-selection-actions')
     const sourceActions = wrapper.findAll('.pdm-bom-selection-actions button').map(button => button.text())
-    expect(sourceActions[0]).toContain('归标准件')
-    expect(sourceActions[1]).toContain('归非标件')
-    expect(sourceActions.slice(2)).toEqual(['归虚拟件', '归部件图', '回收站 0'])
+    expect(sourceActions).toEqual(['归类', '回收站 0'])
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     expect(wrapper.find('.pdm-bom-empty-declaration').exists()).toBe(false)
@@ -2383,11 +2438,11 @@ describe('BomManager', () => {
     wrapper.unmount()
 
     const electricalWrapper = mount(BomManager, {
-      props: { standard: [], nonStandard: [], electrical: [{ id: 'electrical-1', kind: 'Electrical', sequence: 1, drawingNumber: 'E-001', name: '电气件', quantity: 1, unit: '001', revision: 'W1', complete: true }], declarations: [], pending: false, editable: true },
+      props: { standard: [], nonStandard: [], electrical: standard.map(row => ({ ...row, kind: 'Electrical' as const, isWearPart: false })), declarations: [], pending: false, editable: true },
     })
     await electricalWrapper.findAll('button[role="tab"]')[3].trigger('click')
-    await electricalWrapper.get('input[aria-label="选择物料"]').setValue(true)
-    await electricalWrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '编辑')!.trigger('click')
+    for (const checkbox of electricalWrapper.findAll('input[aria-label="选择物料"]')) await checkbox.setValue(true)
+    await electricalWrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '批量编辑')!.trigger('click')
     expect(electricalWrapper.find('input[aria-label="修改易损件"]').exists()).toBe(false)
     electricalWrapper.unmount()
   })
@@ -2691,7 +2746,7 @@ describe('BomManager', () => {
     expect(wrapper.get('.pdm-bom-quantity-audit').text()).toBe('3')
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     await wrapper.get('input[aria-label="选择物料"]').setValue(true)
-    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '归标准件')!.trigger('click')
+    await chooseClassification(wrapper, 'Standard')
     await flushPromises()
 
     expect(wrapper.emitted('batchUpdate')).toEqual([[{
@@ -2721,7 +2776,7 @@ describe('BomManager', () => {
     })
 
     await wrapper.get('input[aria-label="选择物料"]').setValue(true)
-    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '归非标件')!.trigger('click')
+    await chooseClassification(wrapper, 'NonStandard')
     await flushPromises()
 
     expect(materialApi.previewBomSourceReclassification).toHaveBeenCalledWith('project-1', ['source-classified'], 'NonStandard', 'token')
@@ -4107,7 +4162,7 @@ describe('BomManager', () => {
     expect(wrapper.findAll('tbody td')[1].find('.pdm-bom-classification-indicator').exists()).toBe(true)
     expect(wrapper.findAll('tbody td')[2].find('.pdm-bom-classification-indicator').exists()).toBe(false)
     await wrapper.get('input[aria-label="选择物料"]').setValue(true)
-    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '归标准件')!.trigger('click')
+    await chooseClassification(wrapper, 'Standard')
 
     expect(wrapper.emitted('batchUpdate')).toEqual([[{
       itemIds: ['bom-pending'], fields: ['kind'], targetKind: 'Standard',
@@ -4130,7 +4185,7 @@ describe('BomManager', () => {
     expect(wrapper.get('tbody').text()).not.toContain('缺少')
     await wrapper.get('select[aria-label="筛选物料分类"]').setValue('Unclassified')
     await wrapper.get('input[aria-label="选择物料"]').setValue(true)
-    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '归部件图')!.trigger('click')
+    await chooseClassification(wrapper, 'ComponentDrawing')
     expect(wrapper.emitted('batchUpdate')).toEqual([[{ itemIds: ['pending-1'], fields: ['kind'], targetKind: 'ComponentDrawing' }]])
     expect(wrapper.findAll('button[role="tab"]').some(button => button.text() === '非标件 0')).toBe(true)
   })
@@ -4572,9 +4627,7 @@ describe('BomManager', () => {
     await wrapper.get('input[aria-label="选择全部源数据物料"]').setValue(true)
     expect(wrapper.get('.pdm-bom-selection-summary').text()).toBe('已选择 2 项')
     const sourceActions = wrapper.findAll('.pdm-bom-selection-actions button').map(button => button.text())
-    expect(sourceActions[0]).toContain('归标准件')
-    expect(sourceActions[1]).toContain('归非标件')
-    expect(sourceActions.slice(2)).toEqual(['归虚拟件', '归部件图', '回收站 0'])
+    expect(sourceActions).toEqual(['归类', '回收站 0'])
     expect(wrapper.emitted('batchDelete')).toBeUndefined()
   })
 
@@ -4645,7 +4698,8 @@ describe('BomManager', () => {
       await wrapper.setProps({ project: { ...projectWith('bom.mechanical.row.view'), canReadContent: false } })
       expect(wrapper.find('.pdm-bom-classification-trigger').exists()).toBe(false)
       await wrapper.setProps({ project: projectWith('bom.mechanical.row.view', 'bom.mechanical.row.update') })
-      expect(maintenance()).toEqual(['归标准件', '归非标件', '归虚拟件', '归部件图'])
+      expect(maintenance()).toEqual(['归类'])
+      expect(wrapper.get('.pdm-bom-classify').attributes('disabled')).toBeDefined()
       await wrapper.setProps({ project: projectWith('bom.electrical.row.view') })
       expect(wrapper.find('.pdm-bom-classification-trigger').exists()).toBe(false)
       expect(maintenance()).toEqual([])
@@ -4730,7 +4784,7 @@ describe('BomManager', () => {
     expect(wrapper.findAll('button[role="tab"]')[1].text()).toBe('标准件 1')
     expect(wrapper.findAll('.pdm-bom-name-value').map(value => value.text())).toEqual(['人工标准件'])
     expect(wrapper.findAll('thead th').map(header => header.text())).not.toContain('操作')
-    expect(wrapper.findAll('.pdm-bom-selection-toolbar button').map(button => button.text())).toContain('编辑')
+    expect(wrapper.findAll('.pdm-bom-selection-toolbar button').map(button => button.text())).not.toContain('编辑')
   })
 
   it('lists deleted source and manual rows in the recycle bin and restores both by their original source', async () => {
@@ -4975,7 +5029,10 @@ describe('BomManager', () => {
 
     await wrapper.get('input[aria-label="选择物料"]').setValue(true)
     expect((wrapper.get('input[aria-label="选择物料"]').element as HTMLInputElement).checked).toBe(true)
-    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '编辑')!.trigger('click')
+    expect(wrapper.get('.pdm-bom-selection-actions').text()).not.toContain('编辑')
+    await wrapper.setProps({ standard: [...wrapper.props('standard'), { ...wrapper.props('standard')[0], id: 'second', name: '另一行', drawingNumber: 'STD-002', sequence: 2 }] })
+    for (const checkbox of wrapper.findAll('input[aria-label="选择物料"]')) await checkbox.setValue(true)
+    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '批量编辑')!.trigger('click')
     expect(wrapper.get('[role="dialog"]').isVisible()).toBe(true)
     const classificationField = wrapper.get('.pdm-bom-batch-field')
     expect(classificationField.findAll('option').map(option => option.text())).toEqual(['标准件', '非标件', '虚拟件', '部件图'])
@@ -4983,7 +5040,7 @@ describe('BomManager', () => {
     await classificationField.get('select').setValue('Virtual')
     await wrapper.findAll('[role="dialog"] button').find(button => button.text() === '确认批量修改')!.trigger('click')
     expect(wrapper.emitted('batchUpdate')?.[1]).toEqual([{
-      itemIds: ['bom-edit'], fields: ['kind'], targetKind: 'Virtual',
+      itemIds: ['bom-edit', 'second'], fields: ['kind'], targetKind: 'Virtual',
     }])
   })
 
@@ -5064,7 +5121,7 @@ describe('BomManager', () => {
     })
 
     await wrapper.get('input[aria-label="选择物料"]').setValue(true)
-    await wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '归非标件')!.trigger('click')
+    await chooseClassification(wrapper, 'NonStandard')
 
     expect(wrapper.emitted('batchUpdate')).toEqual([[{
       itemIds: ['bom-first-classification'], fields: ['kind'], targetKind: 'NonStandard',
@@ -5263,10 +5320,10 @@ describe('BomManager', () => {
 
     await draftCheckbox.setValue(true)
     const referenceButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '新增引用')!
-    const editButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '编辑')!
+    const editButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text().includes('编辑'))
     const deleteButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '删除')!
     expect((referenceButton.element as HTMLButtonElement).disabled).toBe(false)
-    expect((editButton.element as HTMLButtonElement).disabled).toBe(true)
+    expect(editButton).toBeUndefined()
     expect((deleteButton.element as HTMLButtonElement).disabled).toBe(true)
 
     await referenceButton.trigger('click')
@@ -5565,8 +5622,9 @@ describe('BomManager', () => {
     })
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
-    await wrapper.get('input[aria-label="选择物料"]').setValue(true)
-    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '编辑')!.trigger('click')
+    await wrapper.setProps({ standard: [...wrapper.props('standard'), { ...wrapper.props('standard')[0], id: 'bom-2', name: '另一物料', drawingNumber: 'OLD-002', sequence: 2 }] })
+    for (const checkbox of wrapper.findAll('input[aria-label="选择物料"]')) await checkbox.setValue(true)
+    await wrapper.findAll('.pdm-bom-selection-toolbar button').find(button => button.text() === '批量编辑')!.trigger('click')
     const modelField = wrapper.findAll('.pdm-bom-batch-field').find(field => field.text().includes('型号'))!
     await modelField.get('input[type="checkbox"]').setValue(true)
     await modelField.findAll('input')[1]!.setValue('PH602')
@@ -6307,7 +6365,7 @@ describe('BomManager', () => {
       props: {
         standard: [currentItem], nonStandard: [], electrical: [], declarations: [], pending: false, editable: true,
         versions: [
-          { id: 'standard-draft', projectId: 'project', kind: 'Standard', versionNumber: 2, label: 'S-B02', state: 'Draft', baseVersionId: 'standard-released', items: [currentItem], createdBy: 'admin', createdAt: '2026-08-19', updatedBy: 'admin', updatedAt: '2026-08-19' },
+          { id: 'standard-draft', projectId: 'project', kind: 'Standard', versionNumber: 2, label: 'S-B02', state: 'Draft', baseVersionId: 'standard-released', wholeSetMultiplier: 4, items: [currentItem], createdBy: 'admin', createdAt: '2026-08-19', updatedBy: 'admin', updatedAt: '2026-08-19' },
           { id: 'standard-released', projectId: 'project', kind: 'Standard', versionNumber: 1, label: 'S-B01', state: 'Released', changeNumber: 'ECN-001', items: [releasedItem], createdBy: 'admin', createdAt: '2026-08-18', updatedBy: 'admin', updatedAt: '2026-08-18', releasedAt: '2026-08-18' },
           { id: 'nonstandard-released', projectId: 'project', kind: 'NonStandard', versionNumber: 1, label: 'N-B01', state: 'Released', items: [], createdBy: 'admin', createdAt: '2026-08-18', updatedBy: 'admin', updatedAt: '2026-08-18' },
           { id: 'electrical-released', projectId: 'project', kind: 'Electrical', versionNumber: 1, label: 'E-B01', state: 'Released', items: [], createdBy: 'admin', createdAt: '2026-08-18', updatedBy: 'admin', updatedAt: '2026-08-18' },
@@ -6332,7 +6390,9 @@ describe('BomManager', () => {
     expect(wrapper.get('.pdm-bom-comparison-summary').text()).toContain('修改 1')
 
     await wrapper.get('select[aria-label="选择BOM版本"]').setValue('standard-draft')
-    expect(wrapper.get('.pdm-bom-version-state').text()).toBe('工作中 · 只读')
+    expect(wrapper.get('.pdm-bom-version-state').text()).toBe('工作中 · 只读 · 冻结需求 4 套')
+    expect(wrapper.find('.pdm-bom-set-action').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="BOM需求数量"]').exists()).toBe(false)
     expect(wrapper.find('.pdm-bom-selection-toolbar').exists()).toBe(true)
     expect(wrapper.find('.pdm-bom-selection-toolbar > button').exists()).toBe(false)
     expect(wrapper.find('.pdm-bom-version-picker').exists()).toBe(true)

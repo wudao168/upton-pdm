@@ -14,6 +14,7 @@ import { hasReviewQuantity } from '../bomQuantities'
 
 const props = defineProps<{
   mode: 'edit' | 'release'
+  canRelease: boolean
   sheet: BomSetConfigurationSheet
   readonly?: boolean
   pending?: boolean
@@ -22,16 +23,19 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
+  mode: [mode: 'edit' | 'release']
   save: [value: BomSetConfigurationInput]
   preview: [value: BomSetRequest]
   release: [value: BomSetRequest]
 }>()
 
 const releaseMode = computed(() => props.mode === 'release')
+const publishing = computed(() => releaseMode.value && props.canRelease)
 const editable = computed(() => !releaseMode.value && !props.readonly && !props.pending)
-const configurations = ref(props.sheet.configurations.length
+const readConfigurations = () => props.sheet.configurations.length
   ? props.sheet.configurations.map(copyConfiguration)
-  : [configurationFromBom(props.sheet.availableItems, '标准配置', props.sheet.demandSets)])
+  : [configurationFromBom(props.sheet.availableItems, '标准配置', props.sheet.demandSets)]
+const configurations = ref(readConfigurations())
 const firstAvailable = releaseMode.value ? configurations.value.find(remainingSets) : undefined
 const activeId = ref((firstAvailable ?? configurations.value[0]).id)
 const active = computed(() => configurations.value.find(config => config.id === activeId.value)!)
@@ -48,9 +52,9 @@ const page = ref(1)
 const pageSize = 50
 const table = ref<HTMLDivElement>()
 const requestedSets = ref<number | ''>(remainingSets(active.value) ? 1 : '')
-const displayedSets = computed(() => releaseMode.value ? requestedSets.value : active.value.sets)
+const displayedSets = computed(() => publishing.value ? requestedSets.value : active.value.sets)
 const request = ref<BomSetRequest>()
-const preview = computed(() => request.value && !props.pending && props.preview?.previewKey ? props.preview : undefined)
+const preview = computed(() => publishing.value && request.value && !props.pending && props.preview?.previewKey ? props.preview : undefined)
 const canProceed = computed(() => !!preview.value?.rows.length && !preview.value.rows.some(hasReviewQuantity))
 const changedSource = computed(() => props.sheet.bomChanged ? 'BOM 或需求套数已变化，请核对并保存单套配置后再按套发布。' : '')
 const releaseIssue = computed(() => {
@@ -63,15 +67,28 @@ const releaseIssue = computed(() => {
 const problem = computed(() => {
   if (props.error) return userErrorMessage(props.error)
   if (updating.value) return ''
-  return validation.value || (releaseMode.value ? releaseIssue.value : changedSource.value)
+  return validation.value || (publishing.value ? releaseIssue.value : changedSource.value)
 })
 
+// 从单套配置返回时使用最新保存值，丢弃取消的编辑和旧的抵扣预览。
+watch([releaseMode, () => props.sheet], () => {
+  request.value = undefined
+  updating.value = false
+  selectedUpdates.value.clear()
+  keyword.value = ''
+  page.value = 1
+  if (!releaseMode.value) return
+  configurations.value = readConfigurations()
+  const current = configurations.value.find(config => config.id === activeId.value && remainingSets(config))
+  activeId.value = (current ?? configurations.value.find(remainingSets) ?? configurations.value[0]).id
+  requestedSets.value = remainingSets(active.value) ? 1 : ''
+})
 watch(activeId, () => {
   keyword.value = ''
   requestedSets.value = remainingSets(active.value) ? 1 : ''
   request.value = undefined
 })
-watch(requestedSets, () => { request.value = undefined })
+watch([requestedSets, publishing], () => { request.value = undefined })
 watch([keyword, activeId, updating, preview], () => { page.value = 1 })
 watch([page, keyword, activeId, updating, preview], () => {
   if (table.value) table.value.scrollTop = 0
@@ -181,23 +198,26 @@ function save() {
   })
 }
 function previewCredit() {
-  if (props.pending || validation.value || releaseIssue.value || !requestedSets.value) return
+  if (!publishing.value || props.pending || validation.value || releaseIssue.value || !requestedSets.value) return
   const { revision, bomFingerprint } = props.sheet
   request.value = { configurationId: active.value.id, revision, bomFingerprint, sets: requestedSets.value }
   emit('preview', { ...request.value })
 }
 function release() {
-  if (props.pending || !request.value || !preview.value || !canProceed.value || problem.value) return
+  if (!publishing.value || props.pending || !request.value || !preview.value || !canProceed.value || problem.value) return
   emit('release', { ...request.value, previewKey: preview.value.previewKey })
 }
 </script>
 
 <template>
-  <el-drawer :model-value="true" append-to-body size="min(1100px, 96vw)" :title="releaseMode ? '按套发布' : '单套配置'"
+  <el-drawer :model-value="true" append-to-body size="min(1100px, 96vw)" :title="releaseMode ? (canRelease ? '按套发布' : '按套设置') : '单套配置'"
     :close-on-click-modal="false" :close-on-press-escape="!pending" :show-close="!pending" @close="emit('close')">
     <section class="set-config" :aria-busy="pending">
       <div class="set-toolbar">
-        <strong>需求 {{ sheet.demandSets }} 套</strong>
+        <slot v-if="releaseMode" name="demand" />
+        <strong v-else>需求 {{ sheet.demandSets }} 套</strong>
+        <button v-if="releaseMode" type="button" class="pdm-secondary-action" :disabled="pending"
+          @click="emit('mode', 'edit')">单套配置</button>
         <span v-if="!releaseMode">已分配 {{ allocated }} 套</span>
         <span class="version">{{ configVersion }}</span>
         <div v-if="!readonly && !releaseMode && !updating" class="actions">
@@ -213,7 +233,7 @@ function release() {
           {{ config.name || '待命名' }} · {{ config.sets }} 套
         </button>
       </nav>
-      <div v-if="releaseMode" class="set-toolbar">
+      <div v-if="publishing" class="set-toolbar">
         <span>已按套发布 {{ active.publishedSets ?? 0 }} 套</span>
         <span>剩余 {{ remainingSets(active) }} 套</span>
         <label>本次发布
@@ -228,7 +248,7 @@ function release() {
         <span>勾选要应用的差异，保存后生效。</span>
         <span>已选 {{ selectedUpdates.size }} 项</span>
       </div>
-      <div v-else-if="!readonly" class="set-toolbar">
+      <div v-else-if="!releaseMode && !readonly" class="set-toolbar">
         <label>配置名称<input v-model="active.name" type="text" maxlength="100" aria-label="配置名称" :disabled="pending"></label>
         <label>需求套数
           <input v-model.number="active.sets" v-quantity="true" type="number" aria-label="配置需求套数"
@@ -269,7 +289,7 @@ function release() {
                 <th>序号</th><th>物料编码</th><th>物料名称</th><th>型号</th><th>品牌</th><th>单位</th>
                 <th>{{ updating ? '当前配置' : 'BOM 数量' }}</th>
                 <th>{{ updating ? '更新后' : '单套数量' }}</th>
-                <th>{{ updating ? '差异' : releaseMode ? '本批需求' : '合计' }}</th>
+                <th>{{ updating ? '差异' : publishing ? '本批需求' : '合计' }}</th>
               </tr>
             </thead>
             <tbody>
@@ -313,9 +333,10 @@ function release() {
         <button type="button" class="pdm-primary-action" :disabled="!selectedUpdates.size || pending" @click="applyUpdate">应用更新</button>
       </template>
       <template v-else>
-        <button type="button" class="pdm-danger-action" :disabled="pending" @click="emit('close')">关闭</button>
-        <button v-if="releaseMode" type="button" class="pdm-primary-action" :disabled="!canProceed || !!problem || pending" @click="release">下一步</button>
-        <button v-else-if="!readonly" type="button" class="pdm-primary-action" :disabled="pending || !!validation" @click="save">保存</button>
+        <button v-if="releaseMode" type="button" class="pdm-danger-action" :disabled="pending" @click="emit('close')">关闭</button>
+        <button v-else type="button" class="pdm-secondary-action" :disabled="pending" @click="emit('mode', 'release')">返回</button>
+        <button v-if="publishing" type="button" class="pdm-primary-action" :disabled="!canProceed || !!problem || pending" @click="release">下一步</button>
+        <button v-if="!releaseMode && !readonly" type="button" class="pdm-primary-action" :disabled="pending || !!validation" @click="save">保存</button>
       </template>
     </template>
   </el-drawer>

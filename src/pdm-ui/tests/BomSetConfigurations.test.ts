@@ -18,7 +18,7 @@ function sheet(): BomSetConfigurationSheet {
 }
 function open(source: BomSetConfigurationSheet, mode: 'edit' | 'release' = 'edit', readonly = false) {
   return mount(BomSetConfigurations, {
-    props: { mode, sheet: source, readonly },
+    props: { mode, sheet: source, readonly, canRelease: true },
     global: { stubs: {
       ElDrawer: { template: '<section><slot/><footer><slot name="footer"/></footer></section>' },
       ElPagination: true,
@@ -29,6 +29,41 @@ function open(source: BomSetConfigurationSheet, mode: 'edit' | 'release' = 'edit
 const button = (wrapper: ReturnType<typeof open>, text: string) => wrapper.findAll('button').find(item => item.text() === text)!
 
 describe('BOM 单套配置', () => {
+  it('从配置返回时丢弃未保存修改并作废旧的抵扣预览', async () => {
+    const wrapper = open(sheet(), 'release')
+    await button(wrapper, '预览抵扣').trigger('click')
+    await wrapper.setProps({ preview: { scope: 'StandardFormal', previewKey: 'previous', rows: [] } })
+    await button(wrapper, '单套配置').trigger('click')
+    expect(wrapper.emitted('mode')).toEqual([['edit']])
+    await wrapper.setProps({ mode: 'edit' })
+    await wrapper.get('[aria-label="配置名称"]').setValue('不应保存')
+    await button(wrapper, '返回').trigger('click')
+    expect(wrapper.emitted('mode')).toEqual([['edit'], ['release']])
+    await wrapper.setProps({ mode: 'release' })
+    expect(wrapper.text()).toContain('标准配置')
+    expect(wrapper.text()).not.toContain('不应保存')
+    expect(wrapper.emitted('save')).toBeUndefined()
+    expect(wrapper.find('[aria-label="按套发布抵扣明细"]').exists()).toBe(false)
+    expect(button(wrapper, '下一步').attributes()).toHaveProperty('disabled')
+    wrapper.unmount()
+  })
+
+  it('没有建单权限时仍按配置总套数查看，按原有权限维护单套配置', async () => {
+    const wrapper = open(sheet(), 'release')
+    await wrapper.setProps({ canRelease: false })
+    expect(button(wrapper, '预览抵扣')).toBeUndefined()
+    expect(button(wrapper, '下一步')).toBeUndefined()
+    expect(wrapper.find('[aria-label="本次发布套数"]').exists()).toBe(false)
+    expect(wrapper.get('tbody tr').findAll('td').at(-1)?.text()).toBe('6')
+    await button(wrapper, '单套配置').trigger('click')
+    await wrapper.setProps({ mode: 'edit' })
+    expect(button(wrapper, '保存')).toBeDefined()
+    await wrapper.setProps({ readonly: true })
+    expect(button(wrapper, '保存')).toBeUndefined()
+    expect(button(wrapper, '返回')).toBeDefined()
+    wrapper.unmount()
+  })
+
   it('分配套数后独立保存每套选料和数量，保留原 BOM 与已发配置', async () => {
     const data = sheet()
     const wrapper = open(data)

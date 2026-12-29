@@ -2203,8 +2203,7 @@ describe('PLM client workspace', () => {
     expect(wrapper.get('[aria-label="BOM多级总览"]').text()).toContain('本级BOM料号')
     expect(wrapper.get('[aria-label="BOM多级总览"]').text()).toContain('上级BOM料号')
     await wrapper.findAll('button[role="tab"]').find(button => button.text().includes('源数据'))!.trigger('click')
-    expect(wrapper.text()).toContain('归标准件')
-    expect(wrapper.text()).toContain('归非标件')
+    expect(wrapper.get('.pdm-bom-classify').text()).toBe('归类')
     expect(wrapper.text()).not.toContain('归入电气件BOM')
     expect(wrapper.get('[aria-label="BOM维护"]').isVisible()).toBe(true)
 

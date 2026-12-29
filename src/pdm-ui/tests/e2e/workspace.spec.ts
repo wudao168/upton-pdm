@@ -1417,6 +1417,11 @@ test('release quantity simulation keeps BOM multiplier and formal net demand con
       versions=[version];await route.fulfill({json:version})
     } else await route.fulfill({json:[item]})
   })
+  await page.route('**/api/projects/*/boms/Standard/set-quantities', route => {
+    const targetQuantity = (versions.length ? 5 : 3) * item.quantity
+    return route.fulfill({ json: [{ sourceBomItemIds: [item.id], materialKey: item.id, materialCode: item.drawingNumber,
+      name: item.name, unit: item.unit, targetQuantity, publishedQuantity: 4, inReviewQuantity: 0, quantity: targetQuantity - 4 }] })
+  })
   await page.route('**/api/projects/*/bom-versions**',route=>route.fulfill({json:versions}))
   const early={id:'sim-early',projectId,number:'RP-SIM-EARLY',scope:'StandardLongLead',state:'Published',workflowVersion:1,
     publishedAt:'2026-11-01T01:00:00Z',standardBomSnapshot:[{...item,quantity:4}],nonStandardBomSnapshot:[],electricalBomSnapshot:[],approvalTasks:[],selectedBomItemIds:[item.id],wholeSetMultiplier:1}
@@ -1434,8 +1439,16 @@ test('release quantity simulation keeps BOM multiplier and formal net demand con
   await enterProject(page)
   await page.getByRole('button',{name:'BOM',exact:true}).click()
   await page.getByRole('tab',{name:/^标准件(?:\s|（)/}).click()
-  const multiplier=page.getByLabel('BOM需求数量',{exact:true})
-  await expect(page.locator('.pdm-bom-publish-actions').getByLabel('BOM需求数量', { exact: true })).toBeVisible()
+  const setDrawer = page.getByRole('dialog', { name: '按套发布', exact: true })
+  await expect(page.locator('.pdm-bom-set-action')).toHaveText('按套发布')
+  await page.route('**/api/projects/*/boms/Standard/set-configurations', route => {
+    const demandSets = versions.length ? 5 : 3
+    return route.fulfill({ json: { revision: 0, demandSets, bomFingerprint: 'source', availableItems: [item],
+      configurations: [{ id: 'standard', name: '标准配置', sets: demandSets, items: [{ bomItemId: item.id, quantity: item.quantity }] }] } })
+  })
+  const multiplier=setDrawer.getByLabel('BOM需求数量',{exact:true})
+  await expect(page.locator('.pdm-bom-publish-actions').getByLabel('BOM需求数量', { exact: true })).toHaveCount(0)
+  await page.locator('.pdm-bom-publish-actions').getByRole('button',{name:'按套发布',exact:true}).click()
   await expect(page.locator('.pdm-bom-operation-menu').getByLabel('BOM需求数量', { exact: true })).toHaveCount(0)
   await expect(multiplier).toHaveValue('3')
   for (const width of [1534, 850]) {
@@ -1447,7 +1460,7 @@ test('release quantity simulation keeps BOM multiplier and formal net demand con
       range.selectNodeContents(label)
       const text = range.getBoundingClientRect()
       const bounds = control.getBoundingClientRect()
-      const toolbar = control.closest('.pdm-bom-selection-actions')!.getBoundingClientRect()
+      const toolbar = control.closest('.set-toolbar')!.getBoundingClientRect()
       return text.left >= Math.max(bounds.left, toolbar.left) - 1
         && text.right <= Math.min(bounds.right, input.getBoundingClientRect().left) + 1
     })
@@ -1457,7 +1470,10 @@ test('release quantity simulation keeps BOM multiplier and formal net demand con
   await multiplier.click();await page.getByRole('button',{name:'确认修改',exact:true}).click();await multiplier.fill('5');await multiplier.press('Tab')
   await expect(multiplier).toHaveValue('5')
   await expect(page.getByRole('tab',{name:/标准件BOM|非标件BOM|电气件BOM|易损件BOM/})).toHaveCount(0)
+  await expect(setDrawer.getByRole('button', { name: '标准配置 · 5 套' })).toBeVisible()
   await page.screenshot({path:testInfo.outputPath('bom-multiplier.png')})
+  await setDrawer.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(setDrawer).toHaveCount(0)
   await page.locator('.pdm-bom-publish-actions').getByRole('button',{name:'发布',exact:true}).click()
   const drawer=page.locator('.release-surface-drawer:not([data-pdm-genie-layer] *)')
   await drawer.getByRole('combobox',{name:'发布类型',exact:true}).selectOption('StandardFormal')
@@ -7237,6 +7253,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     if (route.request().method() === 'GET' && path.endsWith('/plan')) return fulfill(null)
     if (route.request().method() === 'GET' && path.endsWith('/opl')) return fulfill({ rows: [], people: [] })
     if (route.request().method() === 'GET' && path.endsWith('/budget')) return fulfill({ projectId: path.split('/')[3], rows: [], orders: [], notes: [], budgetAmount: null, actualAmount: null, estimatedAmount: null, overrunAmount: null, canEdit: false, canViewReserve: false, canViewSettlement: false, rowVersion: 0, updatedBy: null, updatedAt: null })
+    if (path.endsWith('/unreleased-materials') && path.startsWith('/api/projects/')) return fulfill({ projectId: path.split('/')[3], projectCode: '', version: 0, department: '', rows: [], totals: [] })
     if (path.endsWith('/boms/Standard')) return fulfill([
       { id: 'bom-standard-1', kind: 'Standard', sequence: 1, drawingNumber: 'REAL-STD-001', name: '标准紧固件', quantity: 4, unit: '件', material: null, specification: 'M8', brand: 'FESTO', revision: 'A', isComplete: true, source: 'Auto', isWearPart: true, isManuallyOverridden: false, isPendingRemoval: false },
       { id: 'bom-standard-2', kind: 'Standard', sequence: 2, drawingNumber: 'REAL-STD-001', name: '标准紧固件', quantity: 6, unit: '件', material: null, specification: 'M8', brand: 'FESTO', revision: 'A', isComplete: true, source: 'Auto', isWearPart: true, isManuallyOverridden: false, isPendingRemoval: false },
@@ -14368,9 +14385,22 @@ test('component drawings stay in source data and support classification filterin
   expect(await page.title()).not.toBe('')
   await page.screenshot({ path: testInfo.outputPath('pdm-component-drawing-filter.png'), fullPage: true })
   await manager.getByLabel('筛选物料分类').selectOption('Unclassified')
+  const classify = manager.getByRole('button', { name: '归类', exact: true })
+  await expect(classify).toBeDisabled()
   await manager.getByLabel('选择物料', { exact: true }).check()
+  await classify.click()
+  const choices = page.getByRole('menuitem').filter({ hasText: /^归/ })
+  await expect(choices).toHaveText(['归标准件', '归非标件', '归虚拟件', '归部件图'])
+  await page.screenshot({ path: testInfo.outputPath('bom-classify.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(choices).toHaveCount(0)
+  await page.setViewportSize({ width: 834, height: 855 })
+  await classify.click()
+  await expect(choices.last()).toBeInViewport()
+  await page.screenshot({ path: testInfo.outputPath('bom-classify-narrow.png'), animations: 'disabled' })
   const requestPromise = page.waitForRequest(request => request.url().includes('/boms/items/batch') && request.method() !== 'GET')
-  await manager.getByRole('button', { name: '归部件图', exact: true }).click()
+  await page.getByRole('menuitem', { name: '归部件图', exact: true }).click()
+  await expect(choices).toHaveCount(0)
   const request = await requestPromise
   expect(request.postDataJSON()).toMatchObject({ itemIds: ['pending-component'], fields: ['kind'], targetKind: 'ComponentDrawing' })
   await manager.getByLabel('筛选物料分类').selectOption('ComponentDrawing')
@@ -15460,6 +15490,9 @@ test('OPL uses the existing sidebar and a responsive right drawer on LAN HTTP', 
 })
 
 test('custom BOM drawer keeps batch actions beside the header close button', async ({ page }) => {
+  await page.route(/\/api\/projects\/[^/]+\/boms\/Standard(\?.*)?$/, route => route.fulfill({ json: ['支架', '气缸'].map((name, i) => ({
+    id: 'part-' + i, kind: 'Standard', drawingNumber: 'STD-00' + i, name, quantity: i + 1, sequence: i + 1, unit: '001', revision: 'W1', isComplete: true,
+  })) }))
   await page.setViewportSize({ width: 1518, height: 891 })
   await page.goto('/')
   const login = page.getByLabel('登录PLM')
@@ -15469,8 +15502,12 @@ test('custom BOM drawer keeps batch actions beside the header close button', asy
   await enterProject(page)
   await page.getByRole('button', { name: 'BOM', exact: true }).click()
   await page.getByRole('tab', { name: '标准件' }).click()
-  await page.locator('.pdm-edit-table tbody tr:not(.is-quick-entry)').first().getByLabel('选择物料').check()
-  await page.getByRole('button', { name: '编辑', exact: true }).click()
+  const toolbar = page.locator('.pdm-bom-selection-actions')
+  const select = page.locator('.pdm-bom-table').getByLabel('选择物料', { exact: true })
+  await select.first().check()
+  await expect(toolbar.getByRole('button', { name: /^(批量)?编辑$/ })).toHaveCount(0)
+  await select.nth(1).check()
+  await toolbar.getByRole('button', { name: '批量编辑', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '批量编辑BOM属性' })
   const header = dialog.locator(':scope > header')
   await expect(header.locator('.pdm-panel-topbar-title h3')).toHaveCSS('font-size', '16px')

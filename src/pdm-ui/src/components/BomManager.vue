@@ -51,7 +51,8 @@ import type { InventoryBomRow } from '../bomInventoryRecommendations'
 import { clearGlobalStatus, ElMessage } from '../statusMessage'
 import { recordClientDiagnostic } from '../clientDiagnostics'
 import { userErrorMessage } from '../userErrorMessage'
-import { ElMessageBox, ElPopover } from 'element-plus'
+import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox, ElPopover } from 'element-plus'
+import { ChevronDown } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import type { ComputedRef } from 'vue'
 import { applyForBomMaterialCodes, applyMaterialRelations, downloadDocumentPreviewFile, expandEngineeringKit, getMaterialRelationCompleteness, linkBomMaterial, linkBomMaterials, listCadPropertyWritebackVersions, listDocumentVersions, listDrawingReviewCandidates, listEngineeringKits, listMaterialPage, previewBomSourceReclassification, reclassifyBomItemsFromSource, resolveBomMaterialCodes, validateBomMaterialCodes, withdrawMaterialCodeApplication } from '../api'
@@ -253,7 +254,7 @@ const releaseDrawerOpen = ref(false)
 type SetBatch = { request: BomSetRequest; preview: BomSetPreview; name: string }
 const setBatch = ref<SetBatch>()
 const setSheet = ref<BomSetConfigurationSheet>()
-const setMode = ref<'edit' | 'release'>('edit')
+const setMode = ref<'edit' | 'release'>('release')
 const setPreview = ref<BomSetPreview>()
 const setError = ref('')
 const setPending = ref(false)
@@ -279,28 +280,42 @@ async function runSetAction<T>(path: string, input: object | undefined, done: (r
   } catch (error) {
     if (operation !== setOperation) return
     setError.value = userErrorMessage(error instanceof Error ? error.message : '单套配置操作未完成，请刷新后重试。')
-    if (!setSheet.value) ElMessage.error(setError.value)
+    if (!input) {
+      ElMessage.error(setError.value)
+      closeSetSheet()
+    }
   } finally {
     if (operation === setOperation) setPending.value = false
   }
 }
-function openSetSheet(mode: 'edit' | 'release') {
+function switchSetMode(mode: 'edit' | 'release') {
   setMode.value = mode
+  setPreview.value = undefined
+  setError.value = ''
+  lockMultiplierEdit()
+}
+function openSetSheet() {
+  if (selectedVersion.value || props.pending || setPending.value) return
+  switchSetMode('release')
   return runSetAction<BomSetConfigurationSheet>('set-configurations', undefined, sheet => { setSheet.value = sheet })
 }
 function saveSetSheet(input: BomSetConfigurationInput) {
-  return runSetAction<BomSetConfigurationSheet>('set-configurations', input, () => {
-    closeSetSheet()
+  if (setMode.value !== 'edit' || !canEditCurrentView.value || multiplierLocked.value || props.pending) return
+  return runSetAction<BomSetConfigurationSheet>('set-configurations', input, sheet => {
+    setSheet.value = sheet
+    switchSetMode('release')
     refreshQuantities()
     emit('setConfigurationsSaved')
     ElMessage.success('单套配置已保存')
   })
 }
 function previewBatch(request: BomSetRequest) {
+  if (setMode.value !== 'release' || !canManageReleaseAction('create') || props.pending) return
   setPreview.value = undefined
   return runSetAction<BomSetPreview>('set-release-preview', request, preview => { setPreview.value = preview })
 }
 function prepareSetRelease(request: BomSetRequest) {
+  if (setMode.value !== 'release' || !canManageReleaseAction('create') || props.pending) return
   const preview = setPreview.value
   const config = setSheet.value?.configurations.find(row => row.id === request.configurationId)
   if (!config || !preview || preview.previewKey !== request.previewKey || setPending.value || preview.rows.some(hasReviewQuantity)) return
@@ -450,6 +465,7 @@ const selectedIds = ref<string[]>([])
 const batchOpen = ref(false)
 const reclassifyPreviewOpen = ref(false)
 const reclassifyPending = ref(false)
+const classificationDisabled = computed(() => props.pending || reclassifyPending.value || !selectedIds.value.length)
 const reclassifyPreview = ref<BomSourceReclassificationPreview | null>(null)
 const reclassifyItemIds = ref<string[]>([])
 const recycleBinOpen = ref(false)
@@ -905,16 +921,26 @@ const currentBomMultiplier = computed(() => categoryVersions.value[0]?.isMultipl
   ? categoryVersions.value[0].wholeSetMultiplier ?? 1 : props.project?.quantity ?? categoryVersions.value[0]?.wholeSetMultiplier ?? 1)
 const multiplierEditEnabled = ref(false), multiplierConfirmationPending = ref(false)
 const multiplierInput = ref<HTMLInputElement>()
-const multiplierContext = () => JSON.stringify([props.projectId, kind.value, selectedVersionId.value, categoryVersions.value[0]?.id, currentBomMultiplier.value])
+const multiplierContext = () => JSON.stringify([props.projectId, kind.value, selectedVersionId.value, categoryVersions.value[0]?.id, currentBomMultiplier.value, setOperation])
+const demandSets = computed(() => setSheet.value?.demandSets ?? currentBomMultiplier.value)
+const canEditMultiplier = computed(() => !!setSheet.value && setMode.value === 'release' && !setPending.value
+  && !multiplierLocked.value && !props.pending && canEditCurrentView.value && !hasStagedEdits.value)
+watch(selectedVersionId, closeSetSheet)
+watch(currentBomMultiplier, () => {
+  // 套数保存后，服务端会重新计算默认配置、需求套数及配置是否过期。
+  if (!setSheet.value || setMode.value !== 'release') return
+  if (props.pending || setPending.value || hasStagedEdits.value) return closeSetSheet()
+  void openSetSheet()
+}, { flush: 'post' })
 async function requestMultiplierEdit() {
-  if (multiplierLocked.value || multiplierEditEnabled.value || multiplierConfirmationPending.value || props.pending || !canEditCurrentView.value || hasStagedEdits.value) return
+  if (!canEditMultiplier.value || multiplierEditEnabled.value || multiplierConfirmationPending.value) return
   const context = multiplierContext()
   multiplierConfirmationPending.value = true
   try {
     await ElMessageBox.confirm('修改需求数量会影响后续发布总数量。请核对需求套数，确认后修改，离开输入框时保存。', '修改需求数量确认', {
       type: 'warning', confirmButtonText: '确认修改', cancelButtonText: '取消', closeOnClickModal: false,
     })
-    if (!multiplierLocked.value && context === multiplierContext() && !props.pending && canEditCurrentView.value && !hasStagedEdits.value) {
+    if (canEditMultiplier.value && context === multiplierContext()) {
       const input = multiplierInput.value
       if (!input) return
       input.setCustomValidity('')
@@ -927,11 +953,11 @@ async function requestMultiplierEdit() {
 }
 function lockMultiplierEdit() {
   multiplierEditEnabled.value = false
-  if (multiplierInput.value) multiplierInput.value.value = String(selectedVersion.value?.wholeSetMultiplier ?? currentBomMultiplier.value)
+  if (multiplierInput.value) multiplierInput.value.value = String(demandSets.value)
 }
 function saveMultiplier(event: Event) {
   const input = event.target as HTMLInputElement
-  if (multiplierLocked.value || !multiplierEditEnabled.value || props.pending || !canEditCurrentView.value || hasStagedEdits.value) { lockMultiplierEdit(); return }
+  if (!canEditMultiplier.value || !multiplierEditEnabled.value) { lockMultiplierEdit(); return }
   multiplierEditEnabled.value = false
   const multiplier = Number(input.value)
   if (!Number.isInteger(multiplier) || multiplier < 1 || multiplier > 1000) {
@@ -939,9 +965,12 @@ function saveMultiplier(event: Event) {
     input.reportValidity()
   } else {
     input.setCustomValidity('')
-    if (multiplier !== currentBomMultiplier.value) emit('saveMultiplier', kind.value as BomKind, multiplier, currentBomMultiplier.value)
+    if (multiplier !== demandSets.value) {
+      setPreview.value = undefined
+      emit('saveMultiplier', kind.value as BomKind, multiplier, demandSets.value)
+    }
   }
-  input.value = String(currentBomMultiplier.value)
+  input.value = String(demandSets.value)
 }
 const selectedVersion = computed(() => selectedVersionId.value === 'current' ? undefined : categoryVersions.value.find(version => version.id === selectedVersionId.value))
 function rowPublishedVersion(row: BomItem): string {
@@ -1053,7 +1082,6 @@ function hasBomOperation(action: string) {
   return props.project.effectiveProjectPermissions?.includes(`bom.${kind.value === 'Electrical' ? 'electrical' : 'mechanical'}.row.${action}`) === true
 }
 const canOperateCurrentView = computed(() => !releaseComparisonActive.value && comparisonFilter.value !== 'Removed' && props.editable && !isSourceView.value && !isOverviewView.value && !isWearPartView.value && selectedVersionId.value === 'current')
-watch([() => props.projectId, kind, selectedVersionId, () => categoryVersions.value[0]?.id, currentBomMultiplier, () => props.pending, canOperateCurrentView, hasStagedEdits], () => { multiplierEditEnabled.value = false })
 const canEditCurrentView = computed(() => canOperateCurrentView.value && hasBomOperation('update'))
 const canShowQuickEntry = computed(() => canOperateCurrentView.value && hasBomOperation('create') && !!props.projectId && comparisonFilter.value === 'All')
 const canSelectSpareParts = computed(() => props.canAddSpareParts && !releaseComparisonActive.value && !isSourceView.value
@@ -3276,7 +3304,7 @@ function rowLock(row: EditableBomRow) {
   return releaseLocks.lookup(row)
 }
 const multiplierLocked = computed(() => releaseLocks.hasKind(kind.value))
-watch(multiplierLocked, locked => { if (locked) lockMultiplierEdit() })
+watch([() => props.projectId, kind, selectedVersionId, () => categoryVersions.value[0]?.id, currentBomMultiplier, canEditMultiplier], lockMultiplierEdit)
 function canEditRow(row: EditableBomRow) {
   return canEditCurrentView.value && !rowLock(row)
 }
@@ -6103,6 +6131,12 @@ async function confirmManualDelete(row: BomItem) {
   await deleteItems([row.id])
 }
 
+function chooseClassification(targetKind: MechanicalCategory) {
+  if (!classificationDisabled.value && canClassifySourceView.value) {
+    void withUnlockedSelection(() => classifySelected(targetKind))
+  }
+}
+
 async function classifySelected(targetKind: MechanicalCategory) {
   if (!canClassifySourceView.value || selectedIds.value.length === 0) return
   if (targetKind !== 'Virtual' && targetKind !== 'ComponentDrawing') {
@@ -6864,13 +6898,19 @@ async function submitBatchUpdate() {
         <button v-if="canCopyMaterial" type="button" class="pdm-secondary-action pdm-bom-copy-action"
           :disabled="!!copyDisabledReason" :title="copyDisabledReason || '沿用原图，新增一条独立的非标件物料'"
           @click="copyingMaterial = true">复制为新物料</button>
-        <template v-if="canClassifySourceView">
-          <button v-for="(label, category) in mechanicalCategoryLabels" :key="category" type="button" class="pdm-secondary-action"
-            :disabled="pending || reclassifyPending || selectedIds.length === 0" :title="mechanicalCategoryHints[category]"
-            @click="withUnlockedSelection(() => classifySelected(category))">归{{ label }}</button>
-        </template>
+        <ElDropdown v-if="canClassifySourceView" trigger="click" placement="bottom-start" :disabled="classificationDisabled" :persistent="false" @command="chooseClassification">
+          <button type="button" class="pdm-secondary-action pdm-bom-classify" :disabled="classificationDisabled">
+            归类<ChevronDown :size="14" aria-hidden="true" />
+          </button>
+          <template #dropdown>
+            <ElDropdownMenu>
+              <ElDropdownItem v-for="(label, category) in mechanicalCategoryLabels" :key="category" :command="category"
+                :disabled="classificationDisabled" :title="mechanicalCategoryHints[category]">归{{ label }}</ElDropdownItem>
+            </ElDropdownMenu>
+          </template>
+        </ElDropdown>
         <template v-else-if="canEditCurrentView">
-          <button type="button" class="pdm-secondary-action" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows || hasSelectedCopy" :title="hasSelectedCopy ? '复制的物料请直接编辑表格中的可修改字段' : hasSelectedDraftRows ? '新增行请直接编辑表格字段' : ''" @click="withUnlockedSelection(openBatchEditor)">{{ selectedIds.length > 1 ? '批量编辑' : '编辑' }}</button>
+          <button v-if="selectedIds.length > 1" type="button" class="pdm-secondary-action" :disabled="pending || hasSelectedDraftRows || hasSelectedCopy" :title="hasSelectedCopy ? '复制的物料请直接编辑表格中的可修改字段' : hasSelectedDraftRows ? '新增行请直接编辑表格字段' : ''" @click="withUnlockedSelection(openBatchEditor)">批量编辑</button>
           <button v-if="!isSourceView" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedIds.length > 1 || hasSelectedCopy || !token || !projectId || !hasBomOperation(selectedRows[0]?.id ? 'update' : 'create')" @click="withUnlockedSelection(openMaterialReference)">{{ selectedRows[0]?.id ? '替换物料' : '新增引用' }}</button>
           <button v-if="kind === 'Standard' || kind === 'Electrical'" type="button" class="pdm-secondary-action pdm-bom-relation-action pdm-bom-material-code-toolbar-action" :class="{ 'is-warning': !relationReviewComplete, 'is-complete': relationReviewComplete }" :title="relationReviewTitle" :disabled="pending || !token || !projectId || selectedVersionId !== 'current'" @click="openMaterialRelations()">关联物料</button>
           <button v-if="supportsMaterialCodes" type="button" class="pdm-primary-action pdm-bom-material-code-toolbar-action pdm-bom-code-check-action" :disabled="pending || materialCodeResolving || !token || !projectId" @click="resolveMissingStandardMaterialCodes('apply')">核对料号</button>
@@ -6909,27 +6949,13 @@ async function submitBatchUpdate() {
           title="查看勾选物料的型号、品牌差异，确认后按料品主档填入" @click="withUnlockedSelection(openMasterFill)">按主档填入</button>
         <span v-if="selectedIds.length" class="pdm-bom-selection-summary" role="status" aria-live="polite">已选择 {{ selectedIds.length }} 项</span>
         <div v-if="!isSourceView && (usesMergedBomStatus() || canEditCurrentView || canManageReleaseAction('create'))" class="pdm-bom-publish-actions">
-          <button v-if="usesMergedBomStatus() && !selectedVersion" type="button" class="pdm-secondary-action"
-            :disabled="pending || setPending" @click="openSetSheet('edit')">单套配置</button>
-          <label v-if="usesMergedBomStatus()" class="pdm-bom-multiplier-control"
-            :title="selectedVersion ? '历史版本的冻结需求数量' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认'">
-            <span>需求数量</span>
-            <input ref="multiplierInput" class="pdm-bom-multiplier" type="number" min="1" max="1000" step="1"
-              aria-label="BOM需求数量" :value="selectedVersion?.wholeSetMultiplier ?? currentBomMultiplier" :readonly="!multiplierEditEnabled"
-              :disabled="multiplierLocked || pending || !canEditCurrentView || hasStagedEdits"
-              :title="multiplierLocked ? '此类BOM含审批或发布中的物料，暂不可修改需求数量。' : canEditCurrentView ? multiplierEditEnabled ? '修改后离开输入框保存；按Esc取消' : '点击确认后修改需求数量' : undefined"
-              @click="requestMultiplierEdit"
-              @keydown.enter.prevent="multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit()"
-              @keydown.esc.stop.prevent="lockMultiplierEdit" @blur="lockMultiplierEdit" @change="saveMultiplier">
-            <span>套</span>
-          </label>
           <select v-if="canEditCurrentView" :value="autoSaveMinutes" aria-label="BOM 自动保存间隔" :disabled="pending"
             @change="changeAutoSaveMinutes">
             <option v-for="minutes in autoSaveIntervals" :key="minutes" :value="minutes">{{ minutes ? `自动保存 ${minutes} 分钟` : '关闭自动保存' }}</option>
           </select>
           <button v-if="canEditCurrentView" type="button" class="pdm-primary-action pdm-bom-save-action" :disabled="pending" @click="saveCurrentBom">{{ pending ? '保存中…' : '保存BOM' }}</button>
-          <button v-if="usesMergedBomStatus() && !selectedVersion && canManageReleaseAction('create')" type="button" class="pdm-secondary-action"
-            :disabled="pending || setPending" @click="openSetSheet('release')">按套发布</button>
+          <button v-if="usesMergedBomStatus() && !selectedVersion" type="button" class="pdm-secondary-action pdm-bom-set-action"
+            :disabled="pending || setPending" @click="openSetSheet">{{ canManageReleaseAction('create') ? '按套发布' : '按套设置' }}</button>
           <button v-if="canManageReleaseAction('create')" type="button" class="pdm-primary-action" title="按物料发布" data-pdm-primary @click="withUnlockedSelection(() => openReleaseDrawer())">发布</button>
         </div>
       </div>
@@ -6974,7 +7000,7 @@ async function submitBatchUpdate() {
           </select>
         </label>
         </details>
-<span v-if="selectedVersion" class="pdm-bom-version-state" :class="`is-${selectedVersion.state.toLocaleLowerCase()}`">{{ versionStateLabel(selectedVersion.state) }} · 只读</span>
+<span v-if="selectedVersion" class="pdm-bom-version-state" :class="`is-${selectedVersion.state.toLocaleLowerCase()}`">{{ versionStateLabel(selectedVersion.state) }} · 只读 · 冻结需求 {{ selectedVersion.wholeSetMultiplier ?? 1 }} 套</span>
         <span v-if="selectedVersion?.state === 'Released'" class="pdm-muted">2D／3D按此BOM的发布版本取用</span>
           </div>
         </ElPopover>
@@ -7725,8 +7751,24 @@ async function submitBatchUpdate() {
         :active="active" :refresh-version="publishedSupplementCount" />
     </section>
     <BomSetConfigurations v-if="setSheet" :sheet="setSheet" :mode="setMode" :pending="pending || setPending"
-      :readonly="setMode === 'edit' && (!canEditCurrentView || multiplierLocked)" :error="setError" :preview="setPreview"
-      @save="saveSetSheet" @close="closeSetSheet" @preview="previewBatch" @release="prepareSetRelease" />
+      :readonly="!canEditCurrentView || multiplierLocked || hasStagedEdits" :can-release="canManageReleaseAction('create')"
+      :error="setError" :preview="setPreview" @mode="switchSetMode"
+      @save="saveSetSheet" @close="closeSetSheet" @preview="previewBatch" @release="prepareSetRelease">
+      <template #demand>
+        <label class="pdm-bom-multiplier-control"
+          :title="categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认'">
+          <span>需求数量</span>
+          <input ref="multiplierInput" class="pdm-bom-multiplier" type="number" min="1" max="1000" step="1"
+            aria-label="BOM需求数量" :value="demandSets" :readonly="!multiplierEditEnabled"
+            :disabled="!canEditMultiplier"
+            :title="multiplierLocked ? '此类BOM含审批或发布中的物料，暂不可修改需求数量。' : canEditCurrentView ? multiplierEditEnabled ? '修改后离开输入框保存；按Esc取消' : '点击确认后修改需求数量' : undefined"
+            @click="requestMultiplierEdit"
+            @keydown.enter.prevent="multiplierEditEnabled ? ($event.target as HTMLInputElement).blur() : requestMultiplierEdit()"
+            @keydown.esc.stop.prevent="lockMultiplierEdit" @blur="lockMultiplierEdit" @change="saveMultiplier">
+          <span>套</span>
+        </label>
+      </template>
+    </BomSetConfigurations>
     <ReleaseSurface v-if="releaseDrawerOpen" v-model="releaseDrawerOpen" :inline="false"
       :busy="releaseBusy" :title="releaseTitle">
       <template #tabs>
@@ -7827,16 +7869,14 @@ async function submitBatchUpdate() {
 .pdm-bom-removal-scopes{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;color:var(--pdm-muted);font-size:12px}.pdm-bom-removal-scopes button[aria-pressed=true]{background:var(--pdm-theme-accent-soft); color:var(--pdm-text);border-color:var(--pdm-theme-accent)}.pdm-bom-removed-table{min-width:1000px!important}.pdm-bom-removed-table td{overflow-wrap:anywhere}.pdm-bom-comparison-summary .is-history-removed{color:var(--pdm-danger)}
 .pdm-bom-manager-panel .pdm-bom-comparison-filters>button{flex:0 0 auto!important;width:auto!important;min-width:max-content!important;white-space:nowrap}
 .pdm-bom-manager-panel .pdm-bom-summary-actions .pdm-bom-comparison-filters{flex-wrap:wrap!important;overflow:visible!important;height:auto!important}
-.pdm-bom-multiplier-control {
+:root body .set-config .pdm-bom-multiplier-control {
   display: inline-flex;
-  flex: 0 0 auto;
   align-items: center;
-  height: 28px;
-  color: var(--pdm-text);
+  gap: 5px;
   white-space: nowrap;
 }
-.pdm-bom-multiplier-control>span{flex:none;font-size:11px}
-.pdm-bom-multiplier-control>.pdm-bom-multiplier{box-sizing:border-box;width:26px;min-width:0;max-width:26px;padding:0;border:0;background:transparent;box-shadow:none;font-size:11px!important;font-weight:600!important;text-align:center;color:inherit;appearance:textfield}
+.pdm-bom-multiplier { appearance: textfield; }
+.pdm-bom-classify { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
 .pdm-bom-multiplier::-webkit-inner-spin-button,.pdm-bom-multiplier::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 @media(max-width:1200px){.pdm-bom-release-strip{flex-wrap:wrap}}
 .pdm-bom-release-picker-actions{display:flex;align-items:center;gap:8px;white-space:nowrap}
@@ -8276,19 +8316,6 @@ async function submitBatchUpdate() {
   :root body .pdm-bom-selection-toolbar.is-category-bom > .pdm-bom-selection-actions > * {
     flex-shrink: 0 !important;
   }
-  :root body .pdm-bom-selection-actions > label.pdm-bom-multiplier-control {
-    flex: 0 0 auto;
-    width: auto;
-    border: 0 !important;
-    border-radius: 0 !important;
-    background: transparent !important;
-  }
-  :root body .pdm-bom-selection-actions > label.pdm-bom-multiplier-control > input.pdm-bom-multiplier {
-    border: 0 !important;
-    border-radius: 0 !important;
-    background: transparent !important;
-    box-shadow: none !important;
-  }
 }
 .pdm-bom-publish-actions {
   display: inline-flex;
@@ -8299,7 +8326,6 @@ async function submitBatchUpdate() {
   max-width: 100%;
   justify-content: flex-end;
 }
-:root body .pdm-bom-publish-actions .pdm-bom-multiplier-control { gap: 4px; }
 .pdm-bom-publish-actions > select {
   min-width: 132px;
   text-align: center;

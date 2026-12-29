@@ -23,6 +23,7 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
     workflowVersion: 1, publishedAt: '2026-11-01T01:00:00Z', selectedBomItemIds: items.map(item => item.id),
     standardBomSnapshot: items.map((item, i) => ({ ...item, quantity: i ? 6 : 1 })), wholeSetMultiplier: 1,
     nonStandardBomSnapshot: [], electricalBomSnapshot: [], approvalTasks: [] }
+  let configReads = 0
   let watchRevision = -1
   let saved: BomSetConfigurationInput = { revision: 0, demandSets: 3, bomFingerprint: 'bom-1',
     configurations: [{ id: 'standard', name: '标准配置', sets: 3, publishedSets: 0,
@@ -73,6 +74,7 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
     }
     if (path.endsWith('/boms/Standard/set-configurations')) {
       if (request.method() === 'PUT') saved = { ...request.postDataJSON(), revision: saved.revision + 1 }
+      else configReads++
       return send({ ...saved, availableItems: items })
     }
     if (path.endsWith('/boms/Standard/set-release-preview')) {
@@ -115,7 +117,12 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
   await expect(amounts).toHaveText(['15', '7', '0', '8'])
   await page.screenshot({ path: testInfo.outputPath('bom-set-toolbar.png'), animations: 'disabled' })
   const started = Date.now()
-  await button('单套配置').click()
+  await expect(button('单套配置')).toHaveCount(0)
+  await expect(page.getByLabel('BOM需求数量')).toHaveCount(0)
+  await button('按套发布').click()
+  await expect(drawer.getByLabel('BOM需求数量')).toHaveValue('3')
+  await page.screenshot({ path: testInfo.outputPath('bom-set-panel.png'), animations: 'disabled' })
+  await drawer.getByRole('button', { name: '单套配置' }).click()
   await expect(drawer.getByLabel('配置名称')).toHaveValue('标准配置')
   await drawer.getByLabel('配置需求套数').fill('2')
   await button('复制配置').click()
@@ -123,7 +130,8 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
   await drawer.getByLabel('单套数量 01021000000').fill('1')
   await drawer.getByLabel('纳入 01021000001').uncheck()
   await drawer.getByRole('button', { name: '保存', exact: true }).click()
-  await expect(drawer).toHaveCount(0)
+  await expect(drawer.getByLabel('本次发布套数')).toBeVisible()
+  expect(configReads).toBe(1)
   const configured = Date.now()
   await expect.poll(() => watchRevision, { message: '单套配置保存后应刷新项目催办' }).toBe(1)
   expect(saved.configurations).toMatchObject([
@@ -131,7 +139,7 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
     { name: '特殊配置', sets: 1, items: [{ bomItemId: 'part-0', quantity: 1 }] },
   ])
   await expect(amounts).toHaveText(['11', '7', '0', '4'])
-  await button('按套发布').click()
+  await drawer.getByRole('button', { name: '标准配置 · 2 套' }).click()
   await drawer.getByLabel('本次发布套数').fill('2')
   await button('预览抵扣').click()
   const credits = page.getByRole('region', { name: '按套发布抵扣明细' })
