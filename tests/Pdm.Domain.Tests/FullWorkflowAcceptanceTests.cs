@@ -13,7 +13,7 @@ public sealed class FullWorkflowAcceptanceTests
         var repository = BusinessTestRepository.Create(time);
         var storage = new RecordingFileStorage(time);
         var publisher = new RecordingPublisher();
-        var projectPlans = new InMemoryProjectPlanningRepository();
+        var projectPlans = new InMemoryProjectPlanningRepository(repository);
         var planning = new ProjectPlanningService(projectPlans, repository, time);
         var workflow = new PdmWorkflowService(repository, storage, publisher, time, projectPlanningService: planning);
         var validationPlans = new InMemoryValidationPlanRepository();
@@ -75,11 +75,10 @@ public sealed class FullWorkflowAcceptanceTests
         var plan = await planning.GenerateAsync(child.Id,
             new(template.Id, new DateOnly(2026, 9, 13), 90, false, null), "qa_pm", UserRole.Engineer, default);
         Assert.Contains(plan.Tasks, item => item.Assignee == "qa_engineer");
-        plan = await planning.SubmitApprovalAsync(child.Id, plan.RowVersion, "qa_pm", UserRole.Engineer, default);
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => planning.DecideApprovalAsync(
-            child.Id, plan.RowVersion, true, "越权审批", "qa_reviewer", UserRole.ProcessReviewer, default));
-        plan = await planning.DecideApprovalAsync(child.Id, plan.RowVersion, true, "事业部批准首版计划", "qa_bu_manager", UserRole.BusinessUnitManager, default);
-        plan = await planning.SetBaselineAsync(child.Id, plan.RowVersion, "qa_pm", UserRole.Engineer, default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            planning.SubmitBaselineAsync(child.Id, plan.RowVersion, "qa_reviewer", default));
+        plan = await planning.SubmitBaselineAsync(child.Id, plan.RowVersion, "qa_pm", default);
+        Assert.Equal(1, plan.BaselineVersion);
         var engineerTask = plan.Tasks.First(item => item.Assignee == "qa_engineer" && !item.IsMilestone);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => planning.UpdateProgressAsync(child.Id, engineerTask.Id,
             new(50, new DateOnly(2026, 9, 13), null, plan.RowVersion), "qa_engineer", UserRole.Engineer, default));
@@ -217,7 +216,7 @@ public sealed class FullWorkflowAcceptanceTests
         {
             "project.create", "project.child.create", "project.staffing.update", "document.checkin",
             "drawing-review.create", "drawing-review.decide", "release-package.publish",
-            "project-plan.approval.submit", "project-plan.approval.approve",
+            "project-plan.baseline.submit",
             "project.validation-plan.submit", "project.validation-plan.execution.confirm"
         })
             Assert.Contains(audit, item => item.Action == action);

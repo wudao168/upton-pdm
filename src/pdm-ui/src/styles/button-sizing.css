@@ -143,8 +143,6 @@
     min-width: 60px !important;
     flex: 0 1 auto !important;
   }
-  .pdm-project-code-cell { grid-template-columns: 24px minmax(0, auto) 24px !important; }
-  @media(max-width:1100px) { .pdm-project-code-cell { grid-template-columns: 24px minmax(0, auto) !important; } }
 }
 
 /* 项目页面已确认的固定操作宽度，覆盖自动紧凑按钮分类。 */

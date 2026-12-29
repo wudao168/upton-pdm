@@ -11,6 +11,7 @@ export type ProjectPhaseOwners = Partial<Record<ProjectPhaseOwnerKey, string>>
 export type ProjectPhaseOwnerUpdateScope = ProjectPhaseOwnerKey | 'selected'
 
 export interface ProjectSummary {
+  productFilters?: import('./projectProducts').ProductFilterRow[]
   permissionSchemaVersion?: number
   id: string
   code: string
@@ -250,6 +251,7 @@ export interface ProjectPlan {
   followsParentPlan?: boolean
   parentPlanId?: string | null
   parentPlanRowVersion?: number | null
+  parentBaselineVersion?: number | null
   childSyncResults?: Array<{ projectId: string; projectCode: string; result: string; differences: string[] }>
   stageSchedules?: Array<{ stage: string; startDate: string; durationDays: number }>
   stages?: ProjectPlanStageDefinition[]
@@ -1010,7 +1012,6 @@ export interface BomItem {
 }
 
 export type BomKind = 'Standard' | 'NonStandard' | 'Unclassified' | 'Electrical'
-export type BomExportMode = 'Summary' | 'Structure'
 export type BomClassification = BomKind | 'Virtual' | 'ComponentDrawing'
 
 export type EngineeringKitRevisionState = 'Draft' | 'Released'

@@ -1265,11 +1265,11 @@ button.pdm-header-clock:hover { color: var(--pdm-text); }
 /* 项目列表在拖动前后均适应可用宽度。 */
 .pdm-project-number-table { min-width: 1040px; width: 100%; table-layout: fixed; }
 .pdm-project-number-table :is(th, td) { min-width: 0 !important; overflow: hidden; text-overflow: ellipsis; }
-.pdm-project-number-table .pdm-project-code-cell { grid-template-columns: 16px minmax(0, 1fr) 16px; }
-/* 项目号保留可读列宽；手动缩窄列时换行展示完整编号。 */
+.pdm-project-number-table .pdm-project-code-cell { grid-template-columns: var(--pdm-button-compact) minmax(0, auto) var(--pdm-button-compact); }
+/* 项目号列的下限也用于恢复已保存的列宽，超长编号可以换行。 */
 .pdm-project-number-table:not(.pdm-columns-resized) { table-layout: auto; }
-.pdm-project-number-table :is(th, td):nth-child(1 of :where(:not(.pdm-project-selection-cell))) { min-width: 170px !important; }
-.pdm-project-number-table .pdm-project-code-link { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
+.pdm-project-number-table :is(th, td):nth-child(1 of :where(:not(.pdm-project-selection-cell))) { min-width: var(--pdm-project-number-min-width) !important; }
+.pdm-project-number-table .pdm-project-code-link { min-height: var(--pdm-button-compact); overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .pdm-project-filters > .pdm-secondary-action { width: 90px; flex: 0 0 90px; }
 .pdm-project-number-table .pdm-project-selection-cell { width: 32px; padding-inline: 4px; }
 .pdm-project-number-table .pdm-project-selection-cell input { vertical-align: middle; }

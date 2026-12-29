@@ -73,7 +73,6 @@ export function projectActions(item: WorkbenchProject, view: WorkbenchView, toda
   const push = (id: string, title: string, impact: string, kind: WorkbenchAction['kind'], tab: WorkbenchTab, priority: number, owner = manager, due?: string, upcoming = false) =>
     output.push({ id: `${item.project.id}-${id}`, projectId: item.project.id, title, impact, kind, tab, priority, owner, due, upcoming, group: group(owner) })
   if (!isEffective(item)) push('plan', item.plan ? '计划未生效' : '待补充计划', item.plan ? '草稿仅供预估，节点与进度尚未确认' : '无法判断交期与提前准备时间', 'missing', 'project-plan', 2)
-  if (item.planState === 'Pending' || item.plan?.changeRequest?.status === 'Pending') push('approval', '计划／变更待审批', '待确认后续任务与交期', 'approval', 'project-plan', 2, item.plan?.changeRequest?.approvalAssignee || item.plan?.approvalAssignee)
   for (const task of tasks.filter(unfinished)) {
     const ownsTask = isMine(task.assignee, actor)
     if (view === 'engineer' && !ownsTask) continue

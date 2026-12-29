@@ -164,13 +164,7 @@ internal sealed class DrawingToolView : UserControl
         filter.TextChanged += (_, _) => RenderFiles();
         fileTree.DpiChangedAfterParent += (_, _) => ApplyFileTreeLabelGap();
         ApplyFileTreeLabelGap();
-        fileTree.NodeMouseClick += (_, e) =>
-        {
-            if (e.Button == MouseButtons.Left && fileTree.Enabled && !synchronizing && !e.Node.Checked &&
-                e.Node.Tag is FileChoice item && InScope(item) &&
-                (fileTree.HitTest(e.Location).Location & TreeViewHitTestLocations.Label) != 0)
-                e.Node.Checked = true;
-        };
+        fileTree.MouseDown += ToggleFileRow;
         fileTree.BeforeCheck += (_, e) =>
         {
             if (e.Node.Tag is FileChoice item && DrawingToolProtocol.IsDrawing(item.Model.Path))
@@ -1075,6 +1069,23 @@ internal sealed class DrawingToolView : UserControl
         fileTree.ImageList = fileTreeSpacing;
         fileTree.ImageIndex = fileTree.SelectedImageIndex = 0;
         previous?.Dispose();
+    }
+
+    private void ToggleFileRow(object sender, MouseEventArgs e)
+    {
+        if (e.Button != MouseButtons.Left || !fileTree.Enabled || !fileTree.CheckBoxes ||
+            synchronizing || stopSource != null) return;
+
+        // 右侧空白也属于当前行。复选框和展开按钮交给原生树控件，避免一次点击切换两次。
+        var hit = fileTree.HitTest(e.Location);
+        const TreeViewHitTestLocations row = TreeViewHitTestLocations.Indent | TreeViewHitTestLocations.Image |
+            TreeViewHitTestLocations.Label | TreeViewHitTestLocations.RightOfLabel;
+        if ((hit.Location & row) == 0 ||
+            (hit.Location & (TreeViewHitTestLocations.StateImage | TreeViewHitTestLocations.PlusMinus)) != 0 ||
+            hit.Node?.Tag is not FileChoice item || !InScope(item)) return;
+
+        fileTree.SelectedNode = hit.Node;
+        hit.Node.Checked = !hit.Node.Checked;
     }
 
     private void ChangeCheck(TreeNode node)

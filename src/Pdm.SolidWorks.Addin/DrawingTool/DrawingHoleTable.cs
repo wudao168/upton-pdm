@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.IO;
+using System.Runtime.InteropServices;
 using System.Globalization;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
@@ -9,167 +9,265 @@ using Rules = Upton.Pdm.SolidWorks.Drawing.DrawingAnnotationRules;
 
 namespace Upton.Pdm.SolidWorks.Drawing;
 
+// 已调用原生建表且不能证明草稿恢复原状时，立即退出当前标注流程。
+internal sealed class DrawingHoleTableFallback : Exception
+{
+    internal DrawingHoleTableFallback(string message) : base(message) { }
+}
+
 internal sealed partial class DrawingDimensioner
 {
-    private (double X,double Y)[] tableHoles;
-    private IView tableParent;
-    private bool localTablePlan;
-    // 主图定位先保留。同页原生孔表逐孔核实后才允许撤掉对应的普通原生定位。
-    private readonly HashSet<string> pendingTableLocations=new(StringComparer.Ordinal);
-    private string tableSourceName;
-    private readonly List<(string View,bool Horizontal,double Offset)> plannedMain=new();
-    private string templateFile;
     private Lazy<string> holeTemplate;
     private DrawingBounds[] tableObstacles;
     private DrawingBounds tableFrame;
-    private bool nativeTableAttempted;
     private static void TraceTable(string message) => PluginDiagnosticLog.Record("工程图孔表",message);
 
-    internal void PrepareHoleTemplate(Func<string> resolve) => holeTemplate=new Lazy<string>(resolve);
-
-    private bool PlanCoordinates(ViewGeometry geometry,Anchor[] holes,Anchor? datum,List<string> findings)
+    internal void PrepareHoleTemplate(Func<string> resolve,DrawingBounds frame,DrawingBounds[] reserved)
     {
-        if(holeTemplate==null || tableHoles!=null || holes.Length<3) return false;
-        var paper=holes.Select(h=>(h.X,h.Y)).ToArray();
-        var selected=Rules.TableHoleIndices(paper,geometry.Scale);
-        if(selected.Length==0) return false;
-        var all=holes;
-        holes=selected.Select(i=>all[i]).ToArray();
-        var local=holes.Length<all.Length || Rules.TightHoleTable(paper,geometry.Scale);
-        var box=geometry.Bounds.Inset(geometry.Border);
-        var v=geometry.View;
-        var available=page.Inset(Rules.CoordinateGap);
-        var estimate=(holes.Length+1)*Rules.NativeRowBudget;
-        // 单侧及上下均容不下时，直接走原生定位，避免建表后才发现没有空位而重做整张图。
-        if(!File.Exists(holeTemplate.Value) || v.GetDatumOriginCount()!=0 ||
-            estimate>available.Height || Rules.CompanyColumnPitch>available.Width ||
-            Math.Max(box.Left-available.Left,available.Right-box.Right)<Rules.CompanyColumnPitch &&
-            Math.Max(box.Bottom-available.Bottom,available.Top-box.Top)<estimate ||
-            !(LocationOrigin(geometry,true,datum) is Anchor x) || !(LocationOrigin(geometry,false,datum) is Anchor y) ||
-            Math.Abs(x.X-box.Left)>Rules.StationTolerance*geometry.Scale ||
-            Math.Abs(y.Y-box.Bottom)>Rules.StationTolerance*geometry.Scale ||
-            !geometry.Lines.Any(l=>l.Aligned(true) && Rules.DatumEdge(l.Start[1],l.End[1],box.Bottom,l.Length,geometry.Scale)) ||
-            !geometry.Lines.Any(l=>l.Aligned(false) && Rules.DatumEdge(l.Start[0],l.End[0],box.Left,l.Length,geometry.Scale)))
-        {
-            findings.Add(v.GetName2()+" · PG03/09 同页孔表缺少可用模板、空间或左下实体基准，保留原定位方式，不自动加页，请核对孔位。");
-            return false;
-        }
-        tableParent=v;
-        localTablePlan=local;
-        var designSpans=geometry.OriginalLocationSpans??=ReadLinearSpans(v,geometry.OriginalDimensions);
-        tableHoles=holes.Select(h=>((h.X-x.X)/geometry.Scale,(h.Y-y.Y)/geometry.Scale)).ToArray();
-        // SW33 由本次配套原生孔表的实际精度决定，无法逐孔表达时仍回退主图定位。
-        templateFile=holeTemplate.Value;
-        tableSourceName=v.GetName2();
-        if(local)
-        {
-            TraceTable("D129 仅选密集孔 "+holes.Length+" / "+all.Length+"，其余孔继续按主图基准定位");
-            var remaining=all.Where(h=>!TableContains(geometry,h)).ToArray();
-            var tolerance=Rules.StationTolerance*geometry.Scale;
-            foreach(var s in designSpans)
-            {
-                var origin=s.Horizontal?x.X:y.Y;
-                var at=Math.Abs(s.Start-origin)<=tolerance?s.End:s.Start;
-                if(remaining.Any(h=>Math.Abs(Coordinate(h,s.Horizontal)-at)<=tolerance) ||
-                    s.ChainAnchor!=null || s.Annotation.GetAttachedEntityCount3()!=2 || s.Annotation.IsDangling() ||
-                    !DatumHoleSpan(geometry,holes,s,s.Horizontal,origin) ||
-                    !holes.Any(h=>Math.Abs(Coordinate(h,s.Horizontal)-at)<=tolerance &&
-                        HasHoleReference(s.Dimension,h,geometry))) continue;
-                var key=s.Dimension.GetNameForSelection();
-                if(!string.IsNullOrWhiteSpace(key)) pendingTableLocations.Add(key);
-            }
-            return true;
-        }
-        if(!geometry.LinkedLocations) return true;
-        foreach(bool horizontal in new[]{true,false})
-        {
-            var origin=horizontal?x:y;
-            var pending=PendingStations(geometry,holes,horizontal,origin,known:designSpans);
-            if (pending.Length>0 && !AddLocations(geometry,pending,origin,horizontal,tableOverview:true,findings:findings))
-                findings.Add(v.GetName2()+" · "+Rules.MissingMainStations);
-            // 表内孔只登记计划，重开后再核对孔号、坐标及主图，不得提前置为已定位。
-            RememberStation(v,horizontal,horizontal?x.X:y.Y);
-        }
-        return true;
+        holeTemplate=new Lazy<string>(resolve);
+        sheetTableFrame=frame;
+        sheetTableReserved=reserved;
     }
 
-    // 首先在现有投影、标注和图签外寻找空矩形。以障碍物右边界为候选列，逐列向下找空隙。
-    private DrawingBounds FindTableSpace(double width,double height)
+    // 原图只读时仅列出可核实的重复项。生成时也只处理该视图、同一真实孔口的普通标注。
+    private IEnumerable<IDisplayDimension> RedundantTableDimensions(ViewGeometry g,Anchor[] holes,Anchor[] all,
+        IEnumerable<LinearSpan> spans,IDisplayDimension[] dimensions,double x,double y)
     {
-        if(!(width>0 && height>0) || width>tableFrame.Width || height>tableFrame.Height) return default;
-        foreach(var x in new[]{tableFrame.Left,tableFrame.Right-width}.Concat(tableObstacles.Select(o=>o.Right)).Distinct())
+        if(holes.Length==0 || !(g.Scale>0)) yield break;
+        var remaining=all.Where(h=>!TableContains(g,h)).ToArray();
+        var body=g.Bounds.Inset(g.Border);
+        var tolerance=Rules.StationTolerance*g.Scale;
+        bool Shared(bool horizontal,double at)
         {
-            if(x<tableFrame.Left || x+width>tableFrame.Right) continue;
-            var top=tableFrame.Top;
-            foreach(var block in tableObstacles)
-            {
-                if(block.Left>=x+width || block.Right<=x || block.Bottom>=top) continue;
-                if(block.Top<=top-height) break;
-                top=block.Bottom;
-            }
-            if(top-height>=tableFrame.Bottom) return new DrawingBounds(x,top-height,x+width,top);
+            if(Rules.DatumStation(at,horizontal?body.Left:body.Bottom,g.Scale) ||
+                Rules.DatumStation(at,horizontal?body.Right:body.Top,g.Scale) ||
+                remaining.Any(h=>Rules.DatumStation(Coordinate(h,horizontal),at,g.Scale))) return true;
+            if(featureSpans.TryGetValue(g.View,out var features) && features.Any(r=>r.Horizontal==horizontal &&
+                (Rules.DatumStation(r.Low,at,g.Scale) || Rules.DatumStation(r.High,at,g.Scale)))) return true;
+            return g.MeasuredSlots!=null && g.MeasuredSlots.Any(slot=>
+                Rules.DatumStation(Coordinate(SlotAnchor(slot.First),horizontal),at,g.Scale) ||
+                Rules.DatumStation(Coordinate(SlotAnchor(slot.Second),horizontal),at,g.Scale));
         }
-        return default;
+        foreach(var s in spans)
+        {
+            var origin=s.Horizontal?x:y;
+            var at=Math.Abs(s.Start-origin)<=tolerance?s.End:s.Start;
+            if(s.ChainAnchor!=null || s.Annotation.GetAttachedEntityCount3()!=2 || s.Annotation.IsDangling() ||
+                !DatumHoleSpan(g,holes,s,s.Horizontal,origin)) continue;
+            if(Shared(s.Horizontal,at)) continue;
+            // DatumHoleSpan 已核对普通尺寸及独立控制。先按坐标缩小范围，避免逐孔重复读取同一原生尺寸。
+            if(holes.Any(h=>Math.Abs(Coordinate(h,s.Horizontal)-at)<=tolerance &&
+                Rules.TableReplacesStation(s.Start,s.End,origin,Coordinate(h,s.Horizontal),g.Scale,
+                    HasHoleReference(s.Dimension,h,g),shared:false,controlled:false)))
+                yield return s.Dimension;
+        }
+
+        var indexed=holes.Where(h=>h.Entity!=null).ToLookup(h=>h.Entity);
+        foreach(var d in dimensions)
+        {
+            var kind=audit?.Kind(d)??g.SheetKind(d);
+            var ordinate=kind is swDimensionType_e.swHorOrdinateDimension or swDimensionType_e.swVertOrdinateDimension;
+            var callout=audit?.Callout(d)??d.IsHoleCallout();
+            if(!ordinate && !callout && kind!=swDimensionType_e.swDiameterDimension) continue;
+            var a=audit==null?d.GetAnnotation() as IAnnotation:audit.Annotation(d);
+            if(a==null || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                (audit?.Dangling(a)??a.IsDangling()) || (audit?.Overridden(d)??d.GetOverride()) ||
+                d.ShowParenthesis || d.IsLinked || !d.ShowDimensionValue) continue;
+            var refs=audit?.Attached(a)??(a.GetAttachedEntities3() as object[]??Array.Empty<object>());
+            var linked=refs.SelectMany(r=>indexed[r]).Take(2).ToArray();
+            if(linked.Length!=1) continue;
+            var h=linked[0];
+            if(ordinate)
+            {
+                var horizontal=kind==swDimensionType_e.swHorOrdinateDimension;
+                var zero=horizontal?x:y;
+                var at=Coordinate(h,horizontal);
+                if(!PlainLinearCandidate(d) || Shared(horizontal,at)) continue;
+                var value=audit?.Value(d)??ReadValue(d);
+                if(!Rules.StationMatches(at,zero,value,g.Scale) || Math.Abs(value)<=Rules.StationTolerance) continue;
+                // 只有原点与真实站位都可确认时才撤非零成员，不能凭坐标值删共用零点或其他站位。
+                if(audit!=null && audit.CheckedOrdinates.TryGetValue(d,out var proof))
+                {
+                    if(proof.Direction!=(int)kind || !Rules.TableReplacesStation(proof.Origin,proof.Target,
+                        zero,at,g.Scale,true,false,false)) continue;
+                }
+                else
+                {
+                    if(refs.Length!=2 || g.View.ModelToViewTransform?.ArrayData is not double[] matrix ||
+                        !refs.Any(r=>!Equals(r,h.Entity) && AttachedStation(r,matrix,horizontal?0:1,tolerance,g.Bounds)
+                            is double origin && Rules.DatumStation(origin,zero,g.Scale))) continue;
+                }
+                yield return d;
+                continue;
+            }
+            if(refs.Length!=1) continue;
+            if(audit==null)
+            {
+                if(ProtectedDesignDimension(d) || d.GetDimension2(0)?.Tolerance?.Type!=(int)swTolType_e.swTolNONE) continue;
+            }
+            else if(audit.HasDisplayControl(d) || Rules.PreserveChainControl(audit.SelectionName(d))) continue;
+            if(callout)
+            {
+                var text=Rules.NoteText(CheckedText(d));
+                if(!g.TableSpecs.TryGetValue(h.Entity,out var spec) || string.IsNullOrWhiteSpace(text) ||
+                    text!=Rules.NoteText(spec) || !Rules.HoleCountMatches(text,1) ||
+                    Rules.FitEvidence(text) || Rules.IndependentHoleRequirement(text)) continue;
+            }
+            else if(!EquivalentValue(audit?.Value(d)??ReadValue(d),h.Diameter) ||
+                (audit==null ? !PlainDiameter(d) : !Rules.PlainLinearForAudit(audit.SelectionName(d),
+                    Rules.NoteText(CheckedText(d)).TrimStart('⌀','Φ','φ','∅').Trim()))) continue;
+            yield return d;
+        }
     }
 
-    internal bool CreateSameSheetTable(IReadOnlyList<DrawingDimensionLabel> labels,
+    internal bool ArrangeSameSheetTables(IReadOnlyList<DrawingDimensionLabel> labels,
         DrawingBounds frame,DrawingBounds[] reserved,List<string> findings)
     {
-        if(tableHoles==null) return true;
-        var view=tableParent;
-        var drawing=(IDrawingDoc)document;
-        var views=SheetModelViews(drawing).ToArray();
-        if(!frame.Valid || !views.Contains(view) || view.GetDatumOriginCount()!=0) return false;
-        if(views.Prepend(drawing.GetFirstView() as IView).Any(v=>v!=null &&
-            v.GetTableAnnotations() is object[] tables && tables.Length!=0)) return false;
-        var gap=Rules.CoordinateGap;
-        tableFrame=new DrawingBounds(Math.Max(frame.Left,page.Left),Math.Max(frame.Bottom,page.Bottom),
-            Math.Min(frame.Right,page.Right),Math.Min(frame.Top,page.Top)).Inset(gap);
-        tableObstacles=views.Select(DrawingBounds.Read).Concat(reserved).Concat(labels.Select(l=>l.Envelope))
-            .Append(title).Where(r=>r.Valid).Select(r=>r.Inset(-gap)).OrderByDescending(r=>r.Top).ToArray();
-        var space=FindTableSpace(Rules.CompanyColumnPitch,(tableHoles.Length+1)*Rules.NativeRowBudget);
-        if(!space.Valid)
+        if(!HasFaceTables) return true;
+        try { return PositionSheetTables(labels,frame,reserved,findings); }
+        catch(Exception ex) when(ex is DrawingToolException or InvalidComObjectException ||
+            ex is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode))
         {
-            TraceTable("PG09 正式图框内没有满足文字和视图净空的孔表位置，尚未调用原生建表。");
-            return false;
+            return RejectTable("孔表定排未能完成原生回读。"+ex.Message);
         }
-        var timer=System.Diagnostics.Stopwatch.StartNew();
+    }
+
+    private bool PositionSheetTables(IReadOnlyList<DrawingDimensionLabel> labels,
+        DrawingBounds frame,DrawingBounds[] reserved,List<string> findings)
+    {
+        if(!frame.Valid) return RejectTable("定排时图框范围不可用");
+        var views=SheetModelViews((IDrawingDoc)document).ToArray();
+        SetTableSpace(views,frame,reserved,labels);
+        // 先排占用行数最多的表，后续每表均保留上一表实际范围。
+        foreach(var source in faceTables.OrderByDescending(p=>p.Value.Points.Length).Select(p=>p.Key))
+        {
+            stop.ThrowIfCancellationRequested();
+            if(!views.Contains(source)) return RejectTable("孔表源视图丢失");
+            var plan=faceTables[source];
+            if(plan.AppendixView!=null) continue;
+            if(source.GetDatumOriginCount()!=1 ||
+                source.GetFirstDatumOrigin()?.Table is not IHoleTable current)
+                return RejectTable("定排时原视图、孔表或原点失联");
+            if(!PlaceColumns(current,source) && (!CanUseHoleSheet(insufficientTableSpace) ||
+                !MoveToHoleSheet(source,current,plan,findings))) return false;
+        }
+        return !HasHoleSheet || PlaceHomeIndex();
+    }
+
+    private static bool RejectTable(string reason)
+    {
+        TraceTable("PG09 "+reason);
+        return false;
+    }
+
+    // 仅在没有旧孔表原点的本次新视图中，用原生对象核实清理前后的一致性。
+    private static HashSet<object> ExistingTableItems(IView view)
+    {
+        var items=new HashSet<object>((view.GetNotes() as object[] ?? Array.Empty<object>()));
+        items.UnionWith(view.GetTableAnnotations() as object[] ?? Array.Empty<object>());
+        items.UnionWith(Dimensions(view).Cast<object>());
+        return items;
+    }
+
+    private bool DiscardNewTable(IView view,IHoleTable created,HashSet<object> before)
+    {
         try
         {
-            var g=ReadGeometry(view,true,tableOnly:true);
-            if(!g.Bounds.Valid || !(g.Scale>0)) return false;
-            var holes=InteriorCircles(g,null);
-            var b=g.Bounds.Inset(g.Border);
-            var selected=Rules.MatchTableRows(holes.Select(c=>((c.X-b.Left)/g.Scale,(c.Y-b.Bottom)/g.Scale)).ToArray(),tableHoles);
-            if(selected.Length!=tableHoles.Length) return false;
-            var candidates=holes;
-            holes=selected.Select(i=>candidates[i]).ToArray();
-            var bottom=g.Lines.Where(l=>l.Aligned(true) && Rules.DatumEdge(l.Start[1],l.End[1],b.Bottom,l.Length,g.Scale)).OrderByDescending(l=>l.Length).FirstOrDefault();
-            var left=g.Lines.Where(l=>l.Aligned(false) && Rules.DatumEdge(l.Start[0],l.End[0],b.Left,l.Length,g.Scale)).OrderByDescending(l=>l.Length).FirstOrDefault();
-            if(bottom.Entity==null || left.Entity==null) return false;
-            var mgr=(ISelectionMgr)document.SelectionManager;
             document.ClearSelection2(true);
-            var data=(SelectData)mgr.CreateSelectData();
-            data.View=(View)view;
-            bool Pick(object entity,int mark)
+            if(view.GetDatumOriginCount()==0) return created==null && before.SetEquals(ExistingTableItems(view));
+            if(created==null || view.GetDatumOriginCount()!=1 ||
+                !Equals(view.GetFirstDatumOrigin()?.Table,created)) return false;
+            var pieces=Pieces(created);
+            if(pieces.Length==0 || pieces.Any(t=>before.Contains(t) || t is not IHoleTableAnnotation a ||
+                !Equals(a.HoleTable,created))) return false;
+            var selection=(ISelectionMgr)document.SelectionManager;
+            if(pieces[0].GetAnnotation() is not IAnnotation table || !table.Select3(false,null) ||
+                selection.GetSelectedObjectCount2(-1)!=1) return false;
+            var selected=selection.GetSelectedObject6(1,-1);
+            if(!Equals(selected,table) && !Equals(selected,created) &&
+                !pieces.Any(t=>Equals(t,selected))) return false;
+            // 不连带删除子特征，不对用户原图使用撤销。拆栏未全撤或遗留孔号即放弃该稿。
+            if(!document.Extension.DeleteSelection2(0)) return false;
+            document.ClearSelection2(true);
+            return view.GetDatumOriginCount()==0 && before.SetEquals(ExistingTableItems(view));
+        }
+        catch(COMException error) when(!Rules.IsDraftDisconnect(error.ErrorCode))
+        {
+            TraceTable("PG09 清理新建孔表异常 "+error.Message);
+            return false;
+        }
+        finally { document.ClearSelection2(true); }
+    }
+
+    private bool InsertVerifiedTable(ViewGeometry g,Anchor[] holes,(double X,double Y)[] tableHoles,
+        DrawingBounds space,string templateFile,List<string> findings,FaceTable plan=null,bool onNewHoleSheet=false)
+    {
+        var b=g.Bounds.Inset(g.Border);
+        var view=g.View;
+        var bottom=g.Lines.Where(l=>l.Aligned(true) && Rules.DatumEdge(l.Start[1],l.End[1],b.Bottom,l.Length,g.Scale)).OrderByDescending(l=>l.Length).FirstOrDefault();
+        var left=g.Lines.Where(l=>l.Aligned(false) && Rules.DatumEdge(l.Start[0],l.End[0],b.Left,l.Length,g.Scale)).OrderByDescending(l=>l.Length).FirstOrDefault();
+        if((bottom.Entity==null || left.Entity==null) && DesignOrigin(g)?.Entity is not IVertex) return RejectTable("缺少孔表实体原点或两条基准边");
+        var mgr=(ISelectionMgr)document.SelectionManager;
+        document.ClearSelection2(true);
+        var data=(SelectData)mgr.CreateSelectData();
+        data.View=(View)view;
+        bool Pick(object entity,int mark)
+        {
+            data.Mark=mark;
+            return ((IEntity)entity).Select4(true,data);
+        }
+        // 仅选两条有向边时 SOLIDWORKS 可能将正轴指向板外，导致孔表坐标反号。
+        var vertex=DesignOrigin(g)??CornerDatum(g);
+        bool originPicked=vertex is Anchor point && point.Entity is IVertex && Pick(point.Entity,1);
+        TraceTable(originPicked ? "实体顶点定位" : "左下两条外缘定位");
+        var recesses=VerifiedCounterbores(g);
+        if((!originPicked && (DesignOrigin(g).HasValue || !Pick(bottom.Entity,4) || !Pick(left.Entity,8))) ||
+            !holes.All(c=>Pick(EntryRecess(recesses,c)?.Mouth.Entity??c.Entity,2)) ||
+            mgr.GetSelectedObjectCount2(2)!=holes.Length)
+            throw new DrawingToolException("孔表基准或孔边未能完整关联，请核对原生视图。");
+        if(view.GetDatumOriginCount()!=0) return RejectTable("该视图已存在原点，保留原表");
+        var before=ExistingTableItems(view);
+        var firstColumn=placedColumns.Count;
+        IHoleTable created=null;
+        try
+        {
+            if(CreateAndRead())
             {
-                data.Mark=mark;
-                return ((IEntity)entity).Select4(true,data);
+                if(plan!=null)
+                    plan.GeneratedNotes=new HashSet<object>((view.GetNotes() as object[]??Array.Empty<object>()).Except(before));
+                return true;
             }
-            // 仅选两条有向边时 SOLIDWORKS 可能将正轴指向板外，导致孔表坐标反号。
-            var vertex=CornerDatum(g);
-            bool originPicked=vertex is Anchor point && point.Entity is IVertex && Pick(point.Entity,1);
-            TraceTable(originPicked ? "左下顶点定位" : "左下两条外缘定位");
-            if((!originPicked && (!Pick(bottom.Entity,4) || !Pick(left.Entity,8))) || !holes.All(c=>Pick(c.Entity,2)))
-                throw new DrawingToolException("孔表基准或孔边未能完整关联，请核对原生视图。");
-            // SW 即使未返回表对象也可能建立了孔号或原点，因此从调用前起按已修改草稿处理。
-            nativeTableAttempted=true;
+        }
+        catch(Exception error) when(error is DrawingToolException or InvalidComObjectException ||
+            error is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode))
+        {
+            TraceTable("PG09 原生建表或读取异常 "+error.Message);
+        }
+        stop.ThrowIfCancellationRequested();
+        // 附页尚未交付给首页，优先按页身份整体撤回，不在分栏上反复执行删除。
+        if(onNewHoleSheet) return RejectTable("新增孔表页未通过核实，转入附页撤回");
+        bool restored;
+        try { restored=DiscardNewTable(view,created,before); }
+        catch(Exception error) when(error is InvalidComObjectException ||
+            error is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode))
+        {
+            TraceTable("PG09 撤回后未能核实原对象 "+error.Message);
+            restored=false;
+        }
+        if(!restored) throw new DrawingHoleTableFallback("未能证明本次表格、原点和孔号已安全撤回");
+        resizedTables.Remove(view.GetName2());
+        placedColumns.RemoveRange(firstColumn,placedColumns.Count-firstColumn);
+        TraceTable("PG09 已核实原视图的孔表、孔号及尺寸恢复。");
+        return false;
+
+        bool CreateAndRead()
+        {
             var obj=DrawingSheetLayout.PlaceNativeAnnotation(document,()=>view.InsertHoleTable3(false,space.Left,space.Top,1,"1",templateFile,
                 (int)swHoleTableTagOrder_e.swHoleTableTagOrder_XY,(int)swHoleTableTagStyle_e.swHoleTable_NumericTags,null));
             if(obj is not ITableAnnotation table || obj is not IHoleTableAnnotation ht)
                 throw new DrawingToolException("无法建立原生孔表，请核对孔表模板。");
-            var native=(IHoleTable)ht.HoleTable;
-            // SW33 复开时逐孔核实，不改写模板精度或合号方式。
+            var native=created=(IHoleTable)ht.HoleTable;
+            // SW33 只在 InsertHoleTable3 返回的新表上调整 X、Y，不改文档、模板或合号方式。
             bool combined=native.CombineTags;
             TraceTable($"新建孔位 {holes.Length} · 可见行/总行 {table.RowCount}/{table.TotalRowCount} · 模板合号 {combined}");
             if(native.DatumOrigin is IDatumOrigin axes && axes.GetAxisPoints2() is double[] tips &&
@@ -178,123 +276,71 @@ internal sealed partial class DrawingDimensioner
                 bool applied=axes.SetAxisPoints(corrected);
                 TraceTable("校准孔表箭头 "+applied+" · "+string.Join(",",tips)+" → "+string.Join(",",corrected));
             }
-            if(table.ColumnCount<4 || table.Anchored || table.GetAnnotation() is not IAnnotation a ||
-                native.GetHoleLocationPrecision()<Rules.RequiredTableDigits(tableHoles)) return false;
-            var actual=FindTableSpace(TableWidth(table),Enumerable.Range(0,table.RowCount).Sum(r=>table.GetRowHeight(r)));
-            if(!actual.Valid) return false;
-            if(a.GetPosition() is not double[] pos || pos.Length<2 ||
-                Math.Abs(pos[0]-actual.Left)>1e-7 || Math.Abs(pos[1]-actual.Top)>1e-7)
-                if(!a.SetPosition2(actual.Left,actual.Top,0)) return false;
-            ClearTagRims(g,holes,table,native);
-            if(!ReviewTable(view,native,tableHoles,findings,geometry:g)) return false;
-            TraceTable($"PG09 同页选孔、建表及核对 {timer.ElapsedMilliseconds} 毫秒");
-        }
-        catch(DrawingToolException error)
-        {
-            TraceTable("PG09 同页孔表未完成，回到主图实体定位。"+error.Message);
-            return false;
-        }
-        finally { document.ClearSelection2(true); }
-        if(pendingTableLocations.Count>0)
-        {
-            foreach(var d in Dimensions(tableParent).ToArray())
-                if(pendingTableLocations.Contains(d.GetNameForSelection()) && PlainLinearCandidate(d) &&
-                    d.GetAnnotation() is IAnnotation a && !a.IsDangling() && a.GetAttachedEntityCount3()==2)
-                    HideDimension(d);
-        }
-        return true;
-    }
-
-    internal bool RecoverUninsertedHoleTable(List<string> findings)
-    {
-        if(nativeTableAttempted || tableHoles==null) return false;
-        var timer=System.Diagnostics.Stopwatch.StartNew();
-        var stations=tableHoles;
-        var view=tableParent;
-        var name=tableSourceName;
-        // 该计划未写入原生孔表，不能继续计入孔位覆盖，也不撤原草稿的任何有效定位。
-        tableHoles=null;
-        tableParent=null;
-        localTablePlan=false;
-        tableSourceName=null;
-        templateFile=null;
-        holeTemplate=null;
-        pendingTableLocations.Clear();
-        plannedMain.RemoveAll(p=>p.View==name);
-        findings.Add(Rules.TableFallback);
-
-        bool Complete()
-        {
-            if(!SheetModelViews((IDrawingDoc)document).Contains(view)) return false;
-            var g=ReadGeometry(view,true);
-            if(!g.Bounds.Valid || !(g.Scale>0) || view.ModelToViewTransform?.ArrayData is not double[] matrix ||
-                matrix.Length<13) return false;
-            var box=g.Bounds.Inset(g.Border);
-            var candidates=InteriorCircles(g,null);
-            var selected=Rules.MatchTableRows(candidates.Select(c=>((c.X-box.Left)/g.Scale,(c.Y-box.Bottom)/g.Scale)).ToArray(),stations);
-            if(selected.Length!=stations.Length) return false;
-            var holes=selected.Select(i=>candidates[i]).ToArray();
-            var corner=CornerDatum(g);
-            g.LinkedLocations=DenseLocationSide(g,candidates,corner) ||
-                attemptedDenseLocationAxes.Any(a=>Equals(a.View,view)) || verifiedOrdinateAxes.Any(a=>a.View==name);
-            bool Locate(bool horizontal)
+            if(table.ColumnCount<4 || table.Anchored || table.GetAnnotation() is not IAnnotation)
+                return RejectTable($"原生孔表列数 {table.ColumnCount}，锚定 {table.Anchored}，请核实表格与定位");
+            var digits=native.GetHoleLocationPrecision();
+            var target=Rules.NewTableDigits(digits,tableHoles);
+            if(digits<target)
             {
                 stop.ThrowIfCancellationRequested();
-                if(LocationOrigin(g,horizontal,corner) is not Anchor datum) return false;
-                var zero=Coordinate(datum,horizontal);
-                if(!Rules.DatumStation(zero,horizontal?box.Left:box.Bottom,g.Scale)) return false;
-                var axis=horizontal?0:1;
-                var kind=(int)(horizontal?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension);
-                var nativeStations=verifiedOrdinateAxes.Where(r=>r.View==name && r.Direction==kind)
-                    .SelectMany(r=>r.Names).Select(n=>ordinateProjection[(name,n)])
-                    .Where(p=>Rules.DatumStation(p.Origin*g.Scale+matrix[9+axis],zero,g.Scale))
-                    .Select(p=>p.Target*g.Scale+matrix[9+axis]).ToArray();
-                var pending=PendingStations(g,holes,horizontal,datum).Where(h=>
-                    !Rules.LocationCovered(Coordinate(h,horizontal),nativeStations,g.Scale)).ToArray();
-                if(pending.Length==0) return true;
-                if(g.LinkedLocations && OrdinateAxisRejected(view,horizontal))
-                {
-                    TraceTable("PG09 "+name+" · "+(horizontal?"X":"Y")+" 向坐标已尝试且未全部核实，保留已有定位，不重复进入放置。");
-                    return false;
-                }
-                if(!AddLocations(g,pending,datum,horizontal,findings:findings,uninsertedTable:true)) return false;
-                RememberStation(view,horizontal,zero);
-                return true;
+                var applied=native.SetHoleLocationPrecision(false,target);
+                var actual=native.GetHoleLocationPrecision();
+                TraceTable($"NU09 新建孔表坐标精度 {digits} 位，申请 {target} 位，回读 {actual} 位，设置成功 {applied}");
+                if(!applied || actual<target || native.GetHoleLocationUseDocPrecision())
+                    return RejectTable("新建孔表独立坐标精度未能生效");
             }
-            var x=Locate(true);
-            var y=Locate(false);
-            TraceTable($"PG09 原稿补定位 {name} · 孔 {holes.Length} · X {x} · Y {y}");
-            return x && y;
+            // 先确定精度再按实绘列宽、行高分栏。复开和历史图只执行后面的只读检查。
+            var initial=CaptureHoleRows(native,new HoleRows(Pieces(native)),"分栏前");
+            if(!PlaceColumns(native,view)) return false;
+            var layout=new HoleRows(Pieces(native));
+            var printed=CaptureHoleRows(native,layout,"分栏后");
+            foreach(var key in initial.Keys.Union(printed.Keys))
+            {
+                if(!initial.TryGetValue(key,out var oldPoint)) TraceTable($"D130g 分栏后新增孔号「{key}」");
+                else if(!printed.TryGetValue(key,out var now)) TraceTable($"D130g 分栏后未匹配孔号「{key}」 原坐标 {AtHole(oldPoint.X,oldPoint.Y)}");
+                else if(oldPoint!=now) TraceTable($"D130g 孔号「{key}」坐标 {AtHole(oldPoint.X,oldPoint.Y)} → {AtHole(now.X,now.Y)}");
+            }
+            ClearTagRims(g,holes,printed,native,before);
+            return ReviewTable(view,native,tableHoles,findings,geometry:g);
         }
-
-        var complete=Complete();
-        if(!complete) findings.Add(name+" · PG09 孔表原计划仍有定位项需核对，已保留原稿和有效尺寸。");
-        TraceTable($"PG09 未调用原生建表，沿用原稿 · 本轮补定位 {timer.ElapsedMilliseconds} 毫秒 · 完整 {complete}");
-        return true;
     }
 
     // 原生孔表按最小孔径放孔号。沉孔和密集相邻孔还要给最外层孔口留空。
-    private static void ClearTagRims(ViewGeometry view,Anchor[] holes,ITableAnnotation table,IHoleTable native)
+    private void ClearTagRims(ViewGeometry view,Anchor[] holes,Dictionary<string,(double X,double Y)> printed,
+        IHoleTable native,HashSet<object> before)
     {
         var box=view.Bounds.Inset(view.Border);
+        var zero=TableZero(view);
         var rings=holes.Select(h=>(h.X,h.Y,R:view.Circles.Where(c=>SameCenter(c,h)).Max(c=>c.Diameter)*view.Scale*.5)).ToArray();
         var tags=new Dictionary<string,(double X,double Y,double R)>();
-        int rows=table.RowCount;
-        for(int row=1;row<rows;row++)
+        var positions=rings.Select(r=>((r.X-zero.X)/view.Scale,(r.Y-zero.Y)/view.Scale)).ToArray();
+        foreach(var entry in printed)
         {
-            if(!ReadXY(table,row,out var x,out var y)) continue;
-            var rim=rings.FirstOrDefault(c=>Math.Abs((c.X-box.Left)/view.Scale-x)<=Rules.StationTolerance &&
-                Math.Abs((c.Y-box.Bottom)/view.Scale-y)<=Rules.StationTolerance);
-            if(rim.R>0) tags[table.get_DisplayedText2(row,0,false)]=rim;
+            var index=Rules.MatchTableRows(positions,new[]{entry.Value});
+            if(index.Length==1 && rings[index[0]].R>0) tags.Add(entry.Key,rings[index[0]]);
+            else TraceTable($"D130g 孔号「{entry.Key}」坐标 {AtHole(entry.Value.X,entry.Value.Y)} 未能唯一对应可见孔口");
         }
         var items=new List<(IAnnotation Tag,DrawingBounds Text,double X,double Y,double R)>();
-        foreach(var note in (view.View.GetNotes() as object[] ?? Array.Empty<object>()).OfType<INote>())
+        var notes=(view.View.GetNotes() as object[]??Array.Empty<object>()).OfType<INote>()
+            .Where(n=>!before.Contains(n)).ToLookup(n=>TagKey(n.GetText()),StringComparer.Ordinal);
+        foreach(var entry in tags)
         {
-            var key=note.GetText().Trim();
-            if(!tags.TryGetValue(key,out var h) || note.GetAnnotation() is not IAnnotation tag ||
-                tag.GetPosition() is not double[] p) continue;
-            items.Add((tag,new DrawingBounds(p[0],p[1]-.0035,p[0]+.0018*key.Length,p[1]),h.X,h.Y,h.R));
+            var key=entry.Key;
+            var h=entry.Value;
+            var found=notes[key].ToArray();
+            string reason;
+            if(found.Length!=1) reason=$"本次新建的同号标记有 {found.Length} 个";
+            else if(found[0].GetAnnotation() is not IAnnotation tag || tag.IsDangling()) reason="标记未关联";
+            else if(tag.GetPosition() is not double[] p || p.Length<2 || !FinitePoint(p)) reason="位置不可读";
+            else
+            {
+                items.Add((tag,new DrawingBounds(p[0],p[1]-.0035,p[0]+.0018*key.Length,p[1]),h.X,h.Y,h.R));
+                continue;
+            }
+            TraceTable($"D130g 孔号「{key}」{AtHole(printed[key].X,printed[key].Y)} 不参与避让，{reason}");
         }
+        static bool FinitePoint(double[] p)=>!double.IsNaN(p[0]) && !double.IsNaN(p[1]) &&
+            !double.IsInfinity(p[0]) && !double.IsInfinity(p[1]);
         var areas=items.Select(i=>i.Text).ToArray();
         int moved=0,attempted=0;
         // 仅合并孔号调整触发的图形更新。原生调用仍在所属 STA 串行，异常时也恢复原状态。
@@ -304,7 +350,7 @@ internal sealed partial class DrawingDimensioner
             for(int i=0;i<items.Count;i++) MoveTag(i);
         }
         finally { if(batch) native.EnableUpdate=true; }
-        TraceTable($"孔号 {items.Count} · 避让孔边 {moved}/{attempted} · 合并更新 {batch}");
+        TraceTable($"D130g 表内唯一孔号 {printed.Count} · 已匹配孔口 {tags.Count} · 可定位标记 {items.Count} · 避让孔边 {moved}/{attempted} · 合并更新 {batch}");
 
         void MoveTag(int i)
         {
@@ -333,9 +379,9 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
-    private static bool ReadXY(ITableAnnotation table,int row,out double x,out double y)
+    private static bool ReadXY(ITableAnnotation table,int row,out double x,out double y,string[,] checkedText=null)
     {
-        bool Parse(int col,out double value) => double.TryParse(table.get_DisplayedText2(row,col,false)?.Replace(',','.'),
+        bool Parse(int col,out double value) => double.TryParse((checkedText?[row,col]??table.get_DisplayedText2(row,col,false))?.Replace(',','.'),
             NumberStyles.Float,CultureInfo.InvariantCulture,out value);
         var valid=Parse(1,out x) & Parse(2,out y);
         x*=.001;
@@ -359,68 +405,113 @@ internal sealed partial class DrawingDimensioner
         var result=new List<(double X,double Y)>();
         var seen=new HashSet<string>();
         var parts=Pieces(native);
-        if(parts.Length==0 || !native.HoleTagsVisible) return false;
+        if(parts.Length==0 || !native.HoleTagsVisible) return RejectTable("没有可读取的表格分栏或孔号不可见");
         if(!view.GetVisible() || parts.Any(t=>t.GetAnnotation() is not IAnnotation item || !Printable(item)))
         {
             findings.Add(view.GetName2()+" · LY15 孔表或分栏未核实为可见且可打印，不能替代孔位尺寸。");
-            return false;
+            return RejectTable(view.GetName2()+" · LY15 视图或孔表分栏不满足可打印条件");
         }
-        var table=parts[0];
+        HoleRows layout;
+        try { layout=new HoleRows(parts); }
+        catch(DrawingToolException ex) { return RejectTable(view.GetName2()+" · "+ex.Message); }
         var ranges=new List<(int,int)>();
         var boxes=new List<DrawingBounds>();
         var body=DrawingBounds.Projection(view,viewBorder);
-        var rows=table.RowCount;
-        var total=table.TotalRowCount;
+        var rows=layout.Count;
+        var total=parts[0].TotalRowCount;
         TraceTable($"复核孔位 {expected.Length} · 可见行/总行 {rows}/{total} · 分栏 {parts.Length} · 合号 {native.CombineTags}");
-        if(rows<2 || rows>total || table.ColumnCount<4 || table.get_ColumnHidden(3)) return false;
+        if(!TablePrintValid(view,layout,findings,out var checkedText)) return false;
         var combinedSize=native.CombineSameSize;
         var entries=new List<(string Tag,string Specification)>();
         string spec=null;
-        if(total!=rows)
-        {
-            var hidden=Enumerable.Range(0,total).Where(i=>table.get_RowHidden(i));
-            TraceTable("隐藏行 "+string.Join(",",hidden));
-            return false;
-        }
-        // 各分栏共享同一逻辑表，只读取一次数据。逐段检查纸面范围。
         var heights=new double[rows+1];
+        bool FailRow(int i,string detail)=>RejectTable($"{view.GetName2()} · {detail} · "+RowEvidence(native,layout,i,checkedText));
         for(int i=0;i<rows;i++)
         {
-            heights[i+1]=heights[i]+table.GetRowHeight(i);
+            stop.ThrowIfCancellationRequested();
+            var physical=layout.Physical(i);
+            var height=layout.Owners[i].GetRowHeight(physical);
+            if(!Rules.Positive(height)) return RejectTable($"数据行 {i} 原生行高无效");
+            heights[i+1]=heights[i]+height;
             if(i==0) continue;
-            var tag=table.get_DisplayedText2(i,0,false)?.Trim();
-            if(string.IsNullOrWhiteSpace(tag) || !seen.Add(tag) ||
-                !ReadXY(table,i,out var x,out var y) ||
-                ((!combinedSize || i==1) && string.IsNullOrWhiteSpace(table.get_DisplayedText2(i,3,false)))) return false;
-            var description=table.get_DisplayedText2(i,3,false)?.Trim();
+            var tag=TagKey(layout.Cell(i,layout.Tag,checkedText));
+            var description=layout.Cell(i,layout.Size,checkedText);
+            if(string.IsNullOrWhiteSpace(tag)) return FailRow(i,"孔号为空");
+            if(!seen.Add(tag)) return FailRow(i,"表内孔号重复");
+            if(!ParseCoordinate(layout.Cell(i,layout.X,checkedText),out var x)) return FailRow(i,"X 坐标不可读");
+            if(!ParseCoordinate(layout.Cell(i,layout.Y,checkedText),out var y)) return FailRow(i,"Y 坐标不可读");
+            if((!combinedSize || i==1) && string.IsNullOrWhiteSpace(description)) return FailRow(i,"规格为空");
             if(!string.IsNullOrEmpty(description)) spec=description.Replace(',','.');
             entries.Add((tag,spec));
             result.Add((x,y));
         }
         var matches=Rules.MatchTableRows(expected,result.ToArray());
-        if(matches.Length!=result.Count || !allowSubset && matches.Length!=expected.Length) return false;
+        if(matches.Length!=result.Count || !allowSubset && matches.Length!=expected.Length)
+        {
+            var used=new HashSet<int>();
+            for(int i=0;i<result.Count;i++)
+            {
+                var single=Rules.MatchTableRows(expected,new[]{result[i]});
+                if(single.Length!=1) return FailRow(i+1,"坐标没有唯一对应的模型孔位");
+                if(!used.Add(single[0])) return FailRow(i+1,"同一孔位被重复占用");
+            }
+            var missing=expected.Where((_,i)=>!used.Contains(i)).Select(p=>AtHole(p.X,p.Y));
+            return RejectTable($"坐标对不完整，候选 {expected.Length}，实绘 {result.Count}，缺 {string.Join("、",missing)}");
+        }
         if(allowSubset)
         {
             var available=expected;
             expected=matches.Select(i=>available[i]).ToArray();
         }
-        if(native.GetHoleLocationPrecision()<Rules.RequiredTableDigits(expected)) return false;
-        var byTag=(view.GetNotes() as object[] ?? Array.Empty<object>()).OfType<INote>()
-            .Where(n=>n.GetAnnotation() is IAnnotation a && Printable(a) && !a.IsDangling())
-            .ToLookup(n=>(n.GetText()??"").Trim(),StringComparer.Ordinal);
+        var digits=native.GetHoleLocationPrecision();
+        var required=Rules.RequiredTableDigits(expected);
+        if(digits<required) return RejectTable($"孔表回读精度 {digits} 位，实际孔位要求至少 {required} 位");
+        // 对照表格顺序而非选孔顺序，排除精度设置已生效但单元格仍显示旧值的情况。
+        for(int i=0;i<result.Count;i++)
+        {
+            var model=expected[allowSubset?i:matches[i]];
+            if(!Rules.TableCoordinateMatches(model.X,result[i].X,digits) ||
+                !Rules.TableCoordinateMatches(model.Y,result[i].Y,digits))
+                return FailRow(i+1,$"实显坐标与模型 {AtHole(model.X,model.Y)} 不符，精度 {digits} 位");
+        }
+        var notes=(view.GetNotes() as object[] ?? Array.Empty<object>()).OfType<INote>()
+            .Select(n=>(Note:n,Key:TagKey(n.GetText()))).Where(n=>Rules.CoordinateTag(n.Key,seen)).ToArray();
+        var byTag=notes.Where(n=>n.Note.GetAnnotation() is IAnnotation a && Printable(a) && !a.IsDangling())
+            .ToLookup(n=>n.Key,n=>n.Note,StringComparer.Ordinal);
         var numbered=byTag.Where(group=>Rules.CoordinateTag(group.Key,seen))
             .SelectMany(group=>group.Select(_=>group.Key)).ToArray();
         var complete=Rules.CompleteCoordinateInventory(expected.Length,rows,total,seen,numbered);
+        TraceTable($"D130g {view.GetName2()} · 表内 {seen.Count} · 视图候选 {notes.Length} · 可打印且关联 {numbered.Length} · 唯一 {byTag.Count}");
+        if(!complete)
+        {
+            for(int i=0;i<entries.Count;i++)
+            {
+                var tag=entries[i].Tag;
+                var count=byTag[tag].Count();
+                if(count==1) continue;
+                var raw=notes.Where(n=>n.Key==tag).ToArray();
+                var reasons=raw.Select(n=>n.Note.GetAnnotation() is not IAnnotation a?"无注解":
+                    a.IsDangling()?"失联":!Printable(a)?"隐藏或不可打印":"有效");
+                TraceTable($"PG09 视图同号 {raw.Length} · 可打印且关联 {count} · {string.Join("、",reasons)} · "+RowEvidence(native,layout,i+1,checkedText));
+            }
+            return RejectTable($"孔号清单不一致，表内 {seen.Count}，可用 {numbered.Length}，仅视图「{string.Join(",",numbered.Except(seen))}」");
+        }
         var verifiedRims=new HashSet<object>();
+        var specs=new Dictionary<object,string>();
         if(complete && geometry!=null)
         {
             var bound=geometry.Bounds.Inset(geometry.Border);
             var openings=InteriorCircles(geometry,null);
-            var order=Rules.MatchTableRows(openings.Select(h=>((h.X-bound.Left)/geometry.Scale,
-                (h.Y-bound.Bottom)/geometry.Scale)).ToArray(),result.ToArray());
-            if(order.Length!=entries.Count || !bound.Valid || native.DatumOrigin==null ||
-                native.DatumOrigin.GetAxisPoints2() is not double[] axis || !Rules.VerifiedTableAxes(axis))
-                return false;
+            var zero=TableZero(geometry);
+            var order=Rules.MatchTableRows(openings.Select(h=>((h.X-zero.X)/geometry.Scale,
+                (h.Y-zero.Y)/geometry.Scale)).ToArray(),result.ToArray());
+            if(order.Length!=entries.Count) return RejectTable($"可见孔口与表内行未能一一对应，孔口 {openings.Length}，表内 {entries.Count}");
+            if(!bound.Valid) return RejectTable("投影边界不可核实");
+            if(native.DatumOrigin==null || native.DatumOrigin.GetAxisPoints2() is not double[] axis || !Rules.VerifiedTableAxes(axis))
+                return RejectTable("孔表原点或两轴正方向未核实");
+            var cuts=VerifiedCounterbores(geometry);
+            var probes=new Dictionary<IFace2,WallProbe>();
+            var projection=view.ModelToViewTransform?.ArrayData as double[];
             for(int i=0;i<entries.Count;i++)
             {
                 stop.ThrowIfCancellationRequested();
@@ -429,45 +520,53 @@ internal sealed partial class DrawingDimensioner
                 var annotation=byTag[row.Tag].SingleOrDefault()?.GetAnnotation() as IAnnotation;
                 var refs=annotation==null?Array.Empty<object>():pageProof?.Attached(annotation)??
                     (annotation.GetAttachedEntities3() as object[]??Array.Empty<object>());
+                var cut=EntryRecess(cuts,hole);
                 var entityMatch=hole.Entity is IEdge && (refs.Contains(hole.Entity) ||
-                    geometry.OpeningFor(hole).Wall is IFace2 wall && refs.Contains(wall));
-                var profile=Profile(geometry,hole);
-                var specMatch=profile!=null && !profile.Reverse.HasValue &&
-                    Rules.MentionsDiameter(row.Specification,hole.Diameter) &&
-                    Rules.MatchesScopedEnd(row.Specification,profile.End,profile.Depth,profile.Extent) &&
-                    (!Rules.FitRequired(profile.Scope) || Rules.FitEvidence(row.Specification));
+                    geometry.OpeningFor(hole).Wall is IFace2 wall && refs.Contains(wall) ||
+                    cut is Counterbore recess && (refs.Contains(recess.Mouth.Entity) ||
+                    recess.MouthWall!=null && refs.Contains(recess.MouthWall)));
+                var specMatch=EntryFace(geometry,hole,cut,projection)!=null &&
+                    !string.IsNullOrWhiteSpace(row.Specification) && TableSpec(geometry,hole,cut,row.Specification,probes);
                 if(!entityMatch || !specMatch || !verifiedRims.Add(hole.Entity))
                 {
+                    TraceTable($"PG09 实体关联 {entityMatch}，规格与终止 {specMatch}，附件数 {refs.Length}，孔口已占用 {verifiedRims.Contains(hole.Entity)} · "+RowEvidence(native,layout,i+1,checkedText));
                     findings.Add(view.GetName2()+" · PG09 孔表第 "+(i+1)+" 行「"+row.Tag+
                         "」未能逐项核实孔口实体、规格、配合或深度，保留原生定位。");
                     return false;
                 }
+                specs[hole.Entity]=row.Specification;
             }
         }
-        else if(geometry==null) return false;
-        if(!complete)
-            TraceTable($"表内孔号 {seen.Count} · 可见孔号 {numbered.Length} · 仅视图 {string.Join(",",numbered.Except(seen))} · 仅表内 {string.Join(",",seen.Except(numbered))}");
+        else if(geometry==null) return RejectTable("未取得孔表实体几何");
         foreach(var t in parts)
         {
-            int order=0,count=0,start=0,end=0;
-            if(parts.Length>1) t.GetSplitInformation(ref order,ref count,ref start,ref end);
-            else end=rows-1;
-            if(start<0 || end<start || end>=rows || t.GetAnnotation() is not IAnnotation a ||
+            var (start,end)=layout.Range(t,parts.Length);
+            if(start<1 || end<start || end>=rows || t.GetAnnotation() is not IAnnotation a ||
                 a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || a.GetPosition() is not double[] pos ||
-                t.get_ColumnHidden(0) || t.get_ColumnHidden(1) || t.get_ColumnHidden(2)) return false;
+                pos.Length<2) return RejectTable($"分栏 {start}..{end} 的行段、可见性或锚点未核实");
             var height=heights[end+1]-heights[Math.Max(start,1)]+heights[1];
             var width=TableWidth(t);
-            var area=new DrawingBounds(pos[0],pos[1]-height,pos[0]+width,pos[1]);
+            var area=ColumnBounds(t,a,width,height);
             TraceTable($"行 {start}..{end} 范围 {area.Left:F4},{area.Bottom:F4},{area.Right:F4},{area.Top:F4}");
-            if(!page.Contains(area,0) || body.Intersects(area,0) || title.Valid && title.Intersects(area,0) ||
-                boxes.Any(box=>box.Intersects(area,0))) findings.Add("孔位坐标 · 表格与图框、视图或其他分栏冲突，请调整表格位置。");
+            if(!area.Valid || !page.Contains(area,0) || body.Intersects(area,0) || title.Valid && title.Intersects(area,0) ||
+                boxes.Any(box=>box.Inset(-Rules.CoordinateGap).Intersects(area,Rules.HoleTableSizeTolerance)))
+            {
+                findings.Add("孔位坐标 · 表格与图框、视图或其他分栏冲突，请调整表格位置。");
+                return RejectTable($"行 {start}..{end} 与图框、视图或其他分栏冲突");
+            }
             if(tableObstacles!=null && (body.Intersects(area,0) || !tableFrame.Contains(area,1e-7) ||
-                tableObstacles.Any(o=>o.Intersects(area,1e-7)))) return false;
+                tableObstacles.Any(o=>o.Intersects(area,1e-7)))) return RejectTable($"行 {start}..{end} 超出排版范围或净空不足");
             boxes.Add(area);
             ranges.Add((start,end));
         }
         bool ok=complete && Rules.CoversRows(expected.Length,ranges.ToArray());
-        if(ok && pageProof!=null) pageProof.VerifiedTableRims[view]=verifiedRims;
+        if(ok && geometry!=null) geometry.TableSpecs=specs;
+        if(ok && pageProof!=null)
+        {
+            pageProof.VerifiedTableRims[view]=verifiedRims;
+            pageProof.VerifiedTableSpecs[view]=specs;
+            pageProof.HoleTableAreas[view]=boxes.ToArray();
+        }
         if(ok && allowSubset && audit!=null && audit.LegacyCoordinatePage(view))
         {
             audit.VerifiedCoordinates=view;
@@ -477,6 +576,7 @@ internal sealed partial class DrawingDimensioner
         TraceTable($"坐标 {expected.Length}/{result.Count} 成对核对 {ok} 标签 {native.HoleTagsVisible} 分栏 {parts.Length} 比例 {view.ScaleDecimal}");
         if(!ok)
         {
+            TraceTable($"PG09 实绘孔号匹配 {complete}，行段完整 {Rules.CoversRows(expected.Length,ranges.ToArray())}");
             // 只用本次读取的坐标定位偏差，严禁放宽验证或自动平移表格数据。
             string FormatRows(IEnumerable<(double X,double Y)> points) =>
                 string.Join(" | ",points.OrderBy(p=>p.X).ThenBy(p=>p.Y)
@@ -493,8 +593,8 @@ internal sealed partial class DrawingDimensioner
         if(holes.Length==0 || main.Scale<=0 || audit==null) return false;
         if(audit.LocalHoleTables.TryGetValue(main.View,out var local) || main.View.GetDatumOriginCount()>0)
         {
-            var box=main.Bounds.Inset(main.Border);
-            var points=holes.Select(h=>((h.X-box.Left)/main.Scale,(h.Y-box.Bottom)/main.Scale)).ToArray();
+            var zero=TableZero(main);
+            var points=holes.Select(h=>((h.X-zero.X)/main.Scale,(h.Y-zero.Y)/main.Scale)).ToArray();
             if(local==null)
             {
                 if(main.View.GetDatumOriginCount()!=1 || main.View.GetFirstDatumOrigin()?.Table is not IHoleTable table ||
@@ -510,6 +610,7 @@ internal sealed partial class DrawingDimensioner
             if(!audit.VerifiedTableRims.TryGetValue(main.View,out var boundRims) ||
                 indices.Any(i=>!boundRims.Contains(holes[i].Entity))) return false;
             main.CheckedTableHoles=indices.Select(i=>holes[i]).ToArray();
+            if(audit.VerifiedTableSpecs.TryGetValue(main.View,out var descriptions)) main.TableSpecs=descriptions;
             return indices.Length==holes.Length;
         }
         if(audit.Pages.Length<2) return false;
@@ -547,6 +648,7 @@ internal sealed partial class DrawingDimensioner
 
     private sealed partial class ViewGeometry
     {
+        internal Dictionary<object,string> TableSpecs=new();
         internal Anchor[] CheckedTableHoles=Array.Empty<Anchor>();
         internal bool InCheckedTable(Anchor p)=>p.Entity!=null && CheckedTableHoles.Any(h=>
             Equals(h.Entity,p.Entity) && EquivalentValue(h.Diameter,p.Diameter) &&
@@ -555,12 +657,17 @@ internal sealed partial class DrawingDimensioner
 
     internal bool CheckTable(IView view,List<string> findings,(double X,double Y)[] expected=null,DrawingReadback output=null)
     {
-        var origin=view.GetFirstDatumOrigin();
-        if(origin?.Table is not IHoleTable table) return false;
-        var g=ReadGeometry(view,true,tableOnly:true);
-        if(!(g.Scale>0)) return false;
-        var b=g.Bounds.Inset(g.Border);
-        var available=InteriorCircles(g,null).Select(h=>((h.X-b.Left)/g.Scale,(h.Y-b.Bottom)/g.Scale)).ToArray();
+        using var reads=new HoleDefinitions();
+        return CheckTableGeometry(ReadGeometry(view,true,tableOnly:true),findings,expected,output);
+    }
+
+    private bool CheckTableGeometry(ViewGeometry g,List<string> findings,(double X,double Y)[] expected,DrawingReadback output)
+    {
+        var view=g.View;
+        if(!(g.Scale>0) || view.GetFirstDatumOrigin()?.Table is not IHoleTable table) return false;
+        designatedOrigins.Remove(view);
+        var zero=TableZero(g);
+        var available=InteriorCircles(g,null).Select(h=>((h.X-zero.X)/g.Scale,(h.Y-zero.Y)/g.Scale)).ToArray();
         if(expected!=null && Rules.MatchTableRows(available,expected).Length!=expected.Length) return false;
         return ReviewTable(view,table,expected??available,findings,allowSubset:expected==null,output:output,geometry:g);
     }
@@ -613,14 +720,55 @@ internal sealed partial class DrawingDimensioner
         return true;
     }
 
-    internal bool VerifySavedTable(DrawingReadback saved,List<string> findings)
+    internal static bool CheckTableClearance(DrawingReadback snapshot,IView[] views,DrawingBounds frame,
+        IEnumerable<DrawingBounds> occupied,List<string> findings)
     {
-        if(tableHoles==null) return true;
-        var matches=saved.Views.Where(v=>v.GetName2()==tableSourceName).Take(2).ToArray();
-        if(matches.Length!=1 || matches[0].GetDatumOriginCount()!=1 ||
-            !CheckTable(matches[0],findings,tableHoles,saved)) return false;
-        saved.LocalHoleTables[matches[0]]=tableHoles;
-        saved.MainPlan.AddRange(plannedMain);
+        var columns=views.Where(snapshot.HoleTableAreas.ContainsKey)
+            .SelectMany(v=>snapshot.HoleTableAreas[v]).ToArray();
+        if(columns.Length==0) return true;
+        const double eps=Rules.HoleTableSizeTolerance;
+        var blocks=occupied.Where(b=>b.Valid).Select(b=>b.Inset(-Rules.CoordinateGap)).ToList();
+        foreach(var column in columns)
+        {
+            if(!column.Valid || !frame.Valid || !frame.Contains(column,eps) || blocks.Any(b=>b.Intersects(column,eps)))
+            {
+                const string issue="D130d 孔表与图框、加工视图、轴测图、标注或相邻分栏净空不足，请核对同页排版。";
+                findings.Add(issue);
+                TraceTable(issue);
+                return false;
+            }
+            blocks.Add(column.Inset(-Rules.CoordinateGap));
+        }
+        return true;
+    }
+
+    internal bool VerifySavedTable(IDrawingDoc drawing,DrawingReadback saved,List<string> findings)
+    {
+        if(!HasFaceTables) return true;
+        foreach(var plan in faceTables.Values)
+        {
+            if(plan.AppendixView!=null)
+            {
+                if(!ReadHoleSheet(drawing,saved,plan,findings)) return RejectTable("孔表附页未能核实，保留首页补标");
+                continue;
+            }
+            var targets=saved.Views.Where(v=>v.GetName2()==plan.Name).Take(2).ToArray();
+            if(targets.Length!=1 || targets[0].GetDatumOriginCount()!=1 ||
+                !string.Equals(targets[0].GetReferencedModelName(),plan.Model,StringComparison.OrdinalIgnoreCase) ||
+                targets[0].ReferencedConfiguration!=plan.Configuration ||
+                !Rules.SameDrawingOrientation(targets[0].ModelToViewTransform?.ArrayData as double[],plan.Matrix) ||
+                !CheckTable(targets[0],findings,plan.Points,saved)) return false;
+            saved.LocalHoleTables[targets[0]]=plan.Points;
+        }
+        // 不能沿用建表时的轴测、剖视或分栏外框。每次重建、保存或复开都查看同页实际范围。
+        foreach(var group in saved.Pages)
+        {
+            var views=group.Skip(1).OfType<IView>().ToArray();
+            if(views.Any(v=>v==saved.VerifiedHoleSheet) || !views.Any(saved.HoleTableAreas.ContainsKey)) continue;
+            var bodies=views.Select(v=>DrawingSheetLayout.Isometric(v)?
+                DrawingSheetLayout.ReferenceBounds(v,viewBorder):DrawingBounds.Projection(v,viewBorder));
+            if(!CheckTableClearance(saved,views,tableFrame,bodies,findings)) return false;
+        }
         return true;
     }
 }

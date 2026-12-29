@@ -42,6 +42,7 @@ export function contractDraftError(value: ProjectApplicationContractDraft, requi
 }
 
 export interface ProjectApplicationInput {
+  products?: import('./projectProducts').ProjectProduct[] | null
   customerId: string | null; customerName: string; projectName: string; orderDate: string | null; deliveryDate: string | null
   salesUsername: string; presalesUsernames: string[]; remarks: string; isSpecial: boolean
   budgetAmounts?: Record<string, number | null> | null
@@ -105,6 +106,8 @@ export interface ProjectApplicationDetail {
   canSupplementContract?: boolean; canConfirmPresales?: boolean; canSupplementPresales?: boolean; presalesPeople?: ProjectApplicationPerson[]
 }
 export interface ProjectApplicationView extends ProjectApplicationBudgetAccess {
+  productCatalog?: import('./projectProducts').ProductCatalog | null
+  canManageProductCategories?: boolean
   applications: ProjectApplication[]; canApply: boolean; canApprove: boolean; people: ProjectApplicationPerson[]
   customers: PdmCustomer[]; numberingOptions: ProjectNumberingOptions
 }

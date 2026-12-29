@@ -148,12 +148,16 @@ internal sealed partial class DrawingReadback
     }
 
     internal readonly List<(string Model,string Config,IFace2 Mouth,IFace2 Pilot)> SectionBoreWalls=new();
-    internal readonly List<(string View,bool Horizontal,double Offset)> MainPlan=new();
     // 孔表属于原视图时只抵扣已核实的孔位，不能跳过该视图的尺寸及说明检查。
     // 每张表的核实范围限于实际附着的孔口，不能凭同一投影中心传播到另一层孔、反面孔。
     internal readonly Dictionary<IView,HashSet<object>> VerifiedTableRims=new();
     internal readonly Dictionary<IView,(double X,double Y)[]> LocalHoleTables=new();
-    internal bool LegacyCoordinatePage(IView view)=>Pages.Length>1 && Pages.Any(p=>p.Length==2 &&
+    internal readonly Dictionary<IView,Dictionary<object,string>> VerifiedTableSpecs=new();
+    internal readonly Dictionary<IView,DrawingBounds[]> HoleTableAreas=new();
+    // 新附页必须先核实双向索引及全部对应孔口。仅凭图页名不能跳过正常加工图的检查。
+    internal IView VerifiedHoleSheet;
+    internal bool LegacyCoordinatePage(IView view)=>VerifiedHoleSheet!=null && Equals(VerifiedHoleSheet,view) ||
+        Pages.Length>1 && Pages.Any(p=>p.Length==2 &&
         Equals(p[1],view) && (p[0] as IView)?.GetName2()==DrawingAnnotationRules.HoleSheetName) &&
         (view.GetDatumOriginCount()>0 || Dimensions(view).Any(d=>Kind(d) is swDimensionType_e.swHorOrdinateDimension or
             swDimensionType_e.swVertOrdinateDimension or swDimensionType_e.swOrdinateDimension));

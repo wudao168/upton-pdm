@@ -423,8 +423,10 @@ internal sealed partial class DrawingDimensioner
             foreach (var group in profiles)
                 if(group.Length>=3) AddPatternNote(geometry,group.Select(p=>p.Rim).ToArray(),findings);
         }
-        var unindexed=interior.Where(h=>!geometry.Indexed.Any(r=>SameCenter(h,r))).ToArray();
-        var hasDatum = UseOrdinateLocation(geometry, unindexed, findings);
+        TryFaceTable(geometry,interior,axis,findings);
+        var unindexed=interior.Where(h=>!geometry.Indexed.Any(r=>SameCenter(h,r)) &&
+            !SkipAutomaticHoleLocation(geometry,h)).ToArray();
+        var hasDatum = unindexed.Length==0 || UseOrdinateLocation(geometry, unindexed, findings);
         AnnotateProfiles(geometry,profiles,findings);
         return hasDatum;
     }
@@ -453,8 +455,10 @@ internal sealed partial class DrawingDimensioner
     private void AnnotateProfiles(ViewGeometry view, HoleProfile[][] profiles, List<string> findings)
     {
         var row = 0;
-        foreach (var group in profiles.OrderByDescending(p=>p[0].Rim.Diameter))
+        foreach (var original in profiles.OrderByDescending(p=>p[0].Rim.Diameter))
         {
+            var group=original.Where(p=>!FaceTableCovers(view,p.Rim)).ToArray();
+            if(group.Length==0) continue;
             var rims = group.Select(p => p.Rim).ToArray();
             var first = group[0];
             var blind=first.End is End.Flat or End.DrillPoint;

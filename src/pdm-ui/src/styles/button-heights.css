@@ -8,7 +8,7 @@
   :root body .pdm-search-field.pdm-search-field .pdm-search-field__action > button {
     height: 28px !important; min-height: 28px !important; max-height: 28px !important;
   }
-  :root body :is(table, .el-table, .pdm-row-actions) button:not(.caret-wrapper):not([data-pdm-action-icon]) {
+  :root body :is(table, .el-table, .pdm-row-actions) button:not(.caret-wrapper, .pdm-project-code-link):not([data-pdm-action-icon]) {
     height: 24px !important; min-height: 24px !important; max-height: 24px !important;
     border-radius: 999px !important;
   }

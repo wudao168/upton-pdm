@@ -23,12 +23,39 @@ public sealed partial class HistoricalBomService
     private static readonly ProjectBomHeaderKind[] CollectionKinds =
         [ProjectBomHeaderKind.Standard, ProjectBomHeaderKind.NonStandard, ProjectBomHeaderKind.Electrical];
 
+    // PLM 生成的合集名称带项目号。仅接受完整项目号前缀，避免按关键字猜测用途。
+    internal static ProjectBomHeaderKind? CollectionKind(U9ItemReference item) =>
+        CollectionKind(item.U9ItemName, item.U9Specification);
+
+    internal static ProjectBomHeaderKind? CollectionKind(string? itemName, string? projectCode)
+    {
+        var name = itemName?.Trim();
+        var prefix = projectCode + " ";
+        return Classify(name?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true
+            ? name[prefix.Length..].Trim() : name);
+    }
+
     // 预览、确认以及发布前检查共用同一套母件和合集规则。手选不能改变组织、规格、类型或 A1 关系。
     internal static HistoricalBomMatch MatchSource(HistoricalBomState state, U9ItemReference[] items,
-        ILookup<string, HistoricalBomEdge> edges, IReadOnlyDictionary<string, string>? choices = null, bool masterOnly = false)
+        ILookup<string, HistoricalBomEdge> edges, IReadOnlyDictionary<string, string>? choices = null, bool masterOnly = false,
+        IReadOnlySet<ProjectBomHeaderKind>? scope = null, IReadOnlySet<string>? managedCodes = null)
     {
         var result = new HistoricalBomMatch();
         if (!ValidKey(state.Code)) return result.Block("项目号格式需人工核对");
+        // 发布只排除明确属于其他分类的合集。未知用途、同类多号及未能辨认的 A1 子件仍需核实。
+        var ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (scope is not null)
+        {
+            masterOnly = scope.Count == 1 && scope.Contains(ProjectBomHeaderKind.Master);
+            bool Other(U9ItemReference item) => item.U9CategoryCode == "0201"
+                && (masterOnly || CollectionKind(item) is { } kind && !scope.Contains(kind));
+            foreach (var item in items.Where(Other))
+                if (item.U9ItemCode is { } code) ignored.Add(code);
+            items = items.Where(i => !Other(i)).ToArray();
+            if (items.Any(i => i.U9ItemCode is { } code && ignored.Contains(code)))
+                return result.Block("同一料号对应多个分类，请核对 U9C");
+            state = state with { Current = state.Current.Where(p => scope.Contains(p.Key)).ToDictionary() };
+        }
         if (items.Any(i => !string.Equals(i.U9Specification, state.Code, StringComparison.OrdinalIgnoreCase)
             || string.IsNullOrWhiteSpace(i.U9ItemCode) || !ValidKey(i.U9ItemCode))
             || items.DistinctBy(i => i.U9ItemCode, StringComparer.OrdinalIgnoreCase).Count() != items.Length)
@@ -61,7 +88,9 @@ public sealed partial class HistoricalBomService
         if (master is null) return result.Block(state.Current.ContainsKey(ProjectBomHeaderKind.Master)
             ? "已有主料号与 U9C 不同，不覆盖" : "主料号不唯一，请选择后重新核对");
         if (master.U9CategoryCode != state.Category) return result.Block("主料号分类与项目不符");
-        if (masterOnly) return EffectiveHeader(master) ? result : result.Block($"{master.U9ItemCode} 已停用或料品资料不完整");
+        if (masterOnly || scope is not null && children.Length == 0 && !edges.Contains(master.U9ItemCode!)
+            && state.Current.Keys.All(k => k == ProjectBomHeaderKind.Master))
+            return EffectiveHeader(master) ? result : result.Block($"{master.U9ItemCode} 已停用或料品资料不完整");
         result.Contents = edges[master.U9ItemCode!].ToArray();
         if (result.Contents.Any(e => string.IsNullOrWhiteSpace(e.Component) || string.IsNullOrWhiteSpace(e.BomId)))
             return result.Block("主 BOM 关系不完整，请核对 U9C");
@@ -73,7 +102,7 @@ public sealed partial class HistoricalBomService
         {
             var unresolved = false;
             var attached = result.Contents.Select(e => e.Component).ToHashSet(StringComparer.Ordinal);
-            foreach (var group in children.GroupBy(i => Classify(i.U9ItemName)))
+            foreach (var group in children.GroupBy(i => scope is null ? Classify(i.U9ItemName) : CollectionKind(i)))
             {
                 if (group.Key is not { } kind) return result.Block($"请核对合集 {group.First().U9ItemCode} 的用途或追加关系");
                 var selected = Pick(kind, group.ToArray());
@@ -83,7 +112,8 @@ public sealed partial class HistoricalBomService
             }
             if (unresolved) return result.Block("同类合集存在多个料号或与已有绑定不同，请核对主 BOM 后选择");
             var selectedCodes = result.Mapped.Values.Select(i => i.U9ItemCode).ToHashSet();
-            if (attached.Any(c => c.StartsWith("0201", StringComparison.Ordinal) && !selectedCodes.Contains(c)))
+            if (attached.Any(c => c.StartsWith("0201", StringComparison.Ordinal) && !selectedCodes.Contains(c)
+                && !ignored.Contains(c) && managedCodes?.Contains(c) != true))
                 return result.Block("主 BOM 存在其他合集或同类多条有效关系，请先核对 U9C");
         }
 

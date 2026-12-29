@@ -1,6 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ProjectProducts from '../src/components/ProjectProducts.vue'
+import { productError, productFilterOptions } from '../src/projectProducts'
 import ProjectApplications from '../src/components/ProjectApplications.vue'
 import * as api from '../src/api'
 import { copyPresalesItems, presalesFileDragType, type ProjectApplication, type ProjectApplicationDetail, type ProjectApplicationView } from '../src/projectApplications'
@@ -12,7 +14,7 @@ import QuantityInputNumber from '../src/components/QuantityInputNumber.vue'
 
 vi.mock('../src/api', () => ({
   PdmApiError: class extends Error {}, readProjectApplications: vi.fn(), readProjectApplication: vi.fn(),
-  saveProjectApplication: vi.fn(), actProjectApplication: vi.fn(), approveProjectApplication: vi.fn(), supplementProjectApplicationContract: vi.fn(),
+  saveProductCategories: vi.fn(), saveProjectApplication: vi.fn(), actProjectApplication: vi.fn(), approveProjectApplication: vi.fn(), supplementProjectApplicationContract: vi.fn(),
   uploadProjectApplicationPresalesFile: vi.fn(), cancelProjectApplicationPresalesUpload: vi.fn(),
   saveProjectApplicationPresales: vi.fn(), supplementProjectApplicationPresales: vi.fn(), downloadProjectApplicationPresalesFile: vi.fn(),
 }))
@@ -32,6 +34,8 @@ function render(currentUsername = 'planner') { const wrapper = mount(ProjectAppl
 
 async function reviewPresales(wrapper: ReturnType<typeof render>) {
   await wrapper.get('#tab-presales').trigger('click')
+  wrapper.findAllComponents(ProjectProducts).find(component => component.props('editable'))!.vm.$emit('update:modelValue',
+    [{ id:'product1', name:'阀体', categoryId:'valve', model:'', tags:['气密检测'] }])
   const editor = wrapper.findAllComponents(ProjectPresalesChecklist).find(component => component.props('editable'))!
   editor.vm.$emit('update:modelValue', copyPresalesItems().map(item => ({ ...item, status: 'notApplicable', note: '测试不需要此项' })))
   await flushPromises()
@@ -48,6 +52,60 @@ beforeEach(() => {
 afterEach(() => { wrappers.forEach(x => x.unmount()); wrappers.length = 0; document.body.innerHTML = '' })
 
 describe('立项申请', () => {
+  it('提交时逐行核对名称分类和标签，草稿允许暂缺，型号选填', () => {
+    const item = { id:'prod', name:'水泵', model:'', categoryId:'pump', categoryName:'泵', tags:['新能源'] }
+    expect(productError([], true)).toContain('至少')
+    expect(productError([item], true)).toBe('')
+    for (const partial of [{ name:' ' }, { categoryId:null }, { tags:[' '] }, { tags:[] }]) {
+      expect(productError([item, { ...item, ...partial }], true)).toContain('第 2 行')
+      expect(productError([{ ...item, ...partial }], false)).toBe('')
+    }
+  })
+
+  it('分类上下移动后取消不保存，保存以当前顺序传递原标识和状态，筛选采用相同顺序', async () => {
+    const categories = [{ id:'a', name:'A', enabled:true }, { id:'z', name:'Z', enabled:false }]
+    vi.mocked(api.readProjectApplications).mockResolvedValue({ ...view, canManageProductCategories:true, productCatalog:{ revision:5, tags:[], categories } })
+    vi.mocked(api.saveProductCategories).mockResolvedValue({ revision:6, tags:[], categories:[categories[1]!,categories[0]!] })
+    const wrapper = render()
+    await flushPromises()
+    const click = async (text: string) => wrapper.findAll('button').find(x => x.text() === text)!.trigger('click')
+    await click('产品分类')
+    expect(wrapper.get('[aria-label="上移分类 1"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[aria-label="下移分类 2"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[aria-label="上移分类 2"]').trigger('click')
+    expect((wrapper.get('[aria-label="分类名称 1"]').element as HTMLInputElement).value).toBe('Z')
+    await wrapper.get('.category-actions').findAll('button').find(x => x.text() === '取消')!.trigger('click')
+    expect(api.saveProductCategories).not.toHaveBeenCalled()
+    await click('产品分类')
+    expect((wrapper.get('[aria-label="分类名称 1"]').element as HTMLInputElement).value).toBe('A')
+    await wrapper.get('[aria-label="下移分类 1"]').trigger('click')
+    await click('保存分类')
+    await flushPromises()
+    expect(api.saveProductCategories).toHaveBeenCalledWith({ revision:5, categories:[categories[1],categories[0]] }, 'token')
+    const rows = categories.map((c, i) => ({ categoryId:c.id, categoryName:c.name, categoryOrder:1-i, tags:[] }))
+    expect(productFilterOptions([{ productFilters:rows } as unknown as import('../src/types').ProjectSummary]).categories).toEqual([['z','Z'],['a','A']])
+  })
+
+  it('产品列表位于附件前，默认保留一行并可添加多行，未授权时隐藏分类管理', async () => {
+    const wrapper = render('assistant')
+    await flushPromises()
+    const click = async (text: string) => wrapper.findAll('button').find(x => x.text() === text)!.trigger('click')
+    await click('新建申请')
+    await wrapper.get('#tab-presales').trigger('click')
+    expect(wrapper.find('.application-tab-files > :first-child').text()).toContain('产品信息')
+    expect(wrapper.text()).not.toContain('分类管理')
+    expect(wrapper.get('.application-products header').text()).toMatch(/已核对售前资料\s*添加产品/)
+    expect(wrapper.findAll('.application-tab-files > .el-checkbox')).toHaveLength(0)
+    expect(wrapper.findAll('.product-list tbody tr')).toHaveLength(1)
+    expect(wrapper.get('[aria-label="删除产品 1"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[aria-label="产品名称 1"]').setValue('水泵')
+    await click('添加产品')
+    await wrapper.get('[aria-label="产品名称 2"]').setValue('电磁阀')
+    await click('保存草稿')
+    await flushPromises()
+    expect(vi.mocked(api.saveProjectApplication).mock.calls[0]![1].data.products?.map(row => row.name)).toEqual(['水泵', '电磁阀'])
+  })
+
   it('指定协同人员可在售前资料页补技术协议，保存进入项目归档', async () => {
     const records = copyPresalesItems().map(item => item.key === 'technical-agreement' ? {
       ...item, status: 'pending' as const, responsibleName: '售前甲', note: '等客户签回', dueDate: '2027-01-15',
@@ -160,8 +218,18 @@ describe('立项申请', () => {
     await wrapper.get('[aria-label="项目名称"]').setValue('无需预算即可提交')
     await wrapper.get('[aria-label="交货日期"]').setValue('2027-01-20')
     expect(wrapper.findComponent(ProjectApplicationBudget).exists()).toBe(false)
+    const product = wrapper.findAllComponents(ProjectProducts).find(component => component.props('editable'))!
+    const submit = () => wrapper.findAll('button').find(button => button.text() === '提交申请')!.trigger('click')
+    const output = { id:'test', name:'泵体', model:'', categoryName:'', categoryId:'pump', tags:['测试'] }
+    for (const row of [{ ...output, name:'' }, { ...output, categoryId:null }, { ...output, tags:[] }]) {
+      product.vm.$emit('update:modelValue', [output,row])
+      await submit()
+      await flushPromises()
+      expect(wrapper.get('#tab-presales').attributes('aria-selected')).toBe('true')
+      expect(api.saveProjectApplication).not.toHaveBeenCalled()
+    }
     await reviewPresales(wrapper)
-    await wrapper.findAll('button').find(button => button.text() === '提交申请')!.trigger('click')
+    await submit()
     await flushPromises()
     expect(api.saveProjectApplication).toHaveBeenCalledWith(undefined,
       expect.objectContaining({ submit: true, data: expect.objectContaining({ presalesUsernames: [] }) }), 'token')

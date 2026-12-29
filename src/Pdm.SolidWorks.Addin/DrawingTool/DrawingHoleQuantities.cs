@@ -188,6 +188,11 @@ internal sealed partial class DrawingDimensioner
         if (ProtectedDesignDimension(dimension) || dimension.GetOverride() || !dimension.ShowDimensionValue || dimension.IsHoleCallout()) return false;
         var tolerance = dimension.GetDimension2(0)?.Tolerance;
         if (tolerance?.Type != (int)swTolType_e.swTolNONE) return false;
+        return PlainDiameterText(dimension);
+    }
+
+    private static bool PlainDiameterText(IDisplayDimension dimension)
+    {
         var prefix = dimension.GetText(TextPrefix);
         if (!string.IsNullOrEmpty(prefix) && prefix != "<MOD-DIAM>") return false;
         return new[] { swDimensionTextParts_e.swDimensionTextSuffix, swDimensionTextParts_e.swDimensionTextCalloutAbove,
@@ -301,7 +306,7 @@ internal sealed partial class DrawingDimensioner
         if (geometry.Circles.Count == 0) return;
         try
         {
-            var groups = geometry.Circles.Select(hole =>
+            var groups = geometry.Circles.Where(h=>!FaceTableCovers(geometry,h)).Select(hole =>
                 {
                     var (face,wall) = geometry.OpeningFor(hole);
                     var source = geometry.Owner(wall);
@@ -327,6 +332,7 @@ internal sealed partial class DrawingDimensioner
             if(groups.Length>1 && taps.Length>1)
             foreach(var (members,definition,end) in RelatedTapSets(geometry))
             {
+                if(members.Any(h=>FaceTableCovers(geometry,h))) continue;
                 geometry.TapCenterRows.Add(members);
             if(HasWrittenHoleQuantity(geometry,members) || HasQualifiedHoleDimension(geometry,members)) continue;
                 var route=HoleExit(geometry,members,row,routingLabels??=ThreadObstacles(geometry));
@@ -469,16 +475,11 @@ internal sealed partial class DrawingDimensioner
         g.AxisStation[horizontal ? 0 : 1] is double axis &&
         DrawingAnnotationRules.OnDatumAxis(Coordinate(h,horizontal),axis,g.Scale,CommonStation(g.View,horizontal));
 
-    private bool TableContains(ViewGeometry geometry,Anchor h) =>
-        tableParent==geometry.View && tableHoles!=null && tableHoles.Any(pair=>
-            Math.Abs(pair.X-(h.X-geometry.Bounds.Left-geometry.Border)/geometry.Scale)<=DrawingAnnotationRules.StationTolerance &&
-            Math.Abs(pair.Y-(h.Y-geometry.Bounds.Bottom-geometry.Border)/geometry.Scale)<=DrawingAnnotationRules.StationTolerance);
-
     private void AddMissingThreadLocations(ViewGeometry geometry,Anchor[] holes,List<string> findings,string kind="螺纹孔")
     {
         if (geometry.Scale <= 0) return;
         holes=holes.Where(h=>!geometry.Indexed.Any(c=>SameCenter(h,c)) &&
-            !TableContains(geometry,h)).ToArray();
+            !SkipAutomaticHoleLocation(geometry,h)).ToArray();
         if(holes.Length==0) return;
         try
         {

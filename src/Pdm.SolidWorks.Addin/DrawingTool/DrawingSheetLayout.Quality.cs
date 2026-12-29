@@ -12,7 +12,7 @@ internal static partial class DrawingSheetLayout
 {
     // 格式图框不一定带有标题栏特征。仅采信有效的分区边距，缺项仍用企业模板安全区。
     internal static DrawingBounds Frame(ISheet sheet,INote[] notes,double width,double height,
-        IView sheetView,out DrawingBounds[] reserved,List<string> findings)
+        IView sheetView,out DrawingBounds[] reserved,List<string> findings,IView verifiedTableView=null)
     {
         var occupied=new List<DrawingBounds>();
         double l=width*.095,r=width*.965,b=height*.08,t=height*.91;
@@ -44,6 +44,9 @@ internal static partial class DrawingSheetLayout
             if(sheetView?.GetTableAnnotations() is object[] tables)
             foreach(var table in tables.OfType<ITableAnnotation>())
             {
+                // 个别版本同时从图页和所属视图返回同一张孔表。逐栏复核时只排除该表本身。
+                if(verifiedTableView!=null && table is IHoleTableAnnotation piece &&
+                    Equals(piece.HoleTable,verifiedTableView.GetFirstDatumOrigin()?.Table)) continue;
                 var a=table.GetAnnotation();
                 if(a==null || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
                 if(a.GetPosition() is not double[] pos || pos.Length<2)
@@ -51,9 +54,9 @@ internal static partial class DrawingSheetLayout
                     findings.Add("BL43 未能核实图页表格位置，请复核修订栏及说明区。");
                     continue;
                 }
-                var w=Enumerable.Range(0,table.ColumnCount).Where(i=>!table.get_ColumnHidden(i)).Sum(i=>table.GetColumnWidth(i));
-                var h=Enumerable.Range(0,table.RowCount).Where(i=>!table.get_RowHidden(i)).Sum(i=>table.GetRowHeight(i));
-                if(w>0 && h>0) occupied.Add(new DrawingBounds(pos[0],pos[1]-h,pos[0]+w,pos[1]));
+                var (w,h)=DrawingAssemblyAudit.VisibleTableSize(table);
+                if(w>0 && h>0) occupied.Add(table is IHoleTableAnnotation?
+                    DrawingAssemblyAudit.BalloonTableBounds(table,a,w,h):new DrawingBounds(pos[0],pos[1]-h,pos[0]+w,pos[1]));
             }
         }
         catch(COMException e)

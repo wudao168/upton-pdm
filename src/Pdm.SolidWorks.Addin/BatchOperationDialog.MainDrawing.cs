@@ -1,3 +1,4 @@
+using System;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -11,59 +12,77 @@ internal sealed partial class BatchOperationDialog
     {
         Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true
     };
-    private readonly TextBox mainDrawingProject = MainDrawingValue("目标项目");
+    private readonly TextBox mainDrawingProject = MainDrawingValue("项目名称");
     private readonly TextBox mainDrawingSerial = MainDrawingValue("项目序列号");
-    private readonly TextBox mainDrawingName = MainDrawingValue("主图当前名称");
+    private readonly TextBox mainDrawingIdentity = MainDrawingValue("主图当前名称");
+    private readonly TextBox mainDrawingMaterialName = MainDrawingValue("主图物料名称");
+    private readonly TextBox mainDrawingNumber = MainDrawingValue("主图图号");
     private readonly TextBox mainDrawingModel = MainDrawingValue("主图型号");
-    private readonly TextBox mainDrawingReason = new TextBox
+    private readonly Label materialNameCheck = MainDrawingBadge();
+    private readonly Label drawingNumberCheck = MainDrawingBadge();
+    private readonly Label modelCheck = MainDrawingBadge();
+    private readonly Button confirmMainDrawing = new Button
     {
-        Dock = DockStyle.Fill, AccessibleName = "继续提交原因", MaxLength = 300
+        Text = "确认", AccessibleName = "确认主图对照结果", Dock = DockStyle.Fill,
+        Margin = new Padding(8, 3, 3, 3)
     };
     private TableLayoutPanel mainDrawingPanel;
-    private Label mainDrawingReasonLabel;
 
     internal ArchiveMainDrawingReview ConfirmedMainDrawing { get; private set; }
-    internal string MainDrawingConfirmationReason => mainDrawingReason.Text.Trim();
-    internal string ConfirmedChangeNote => ConfirmedMainDrawing?.RequiresReason == true
-        ? ArchiveMainDrawingReview.AppendOverrideReason(ChangeNote, MainDrawingConfirmationReason)
-        : ChangeNote;
-    private bool RequiresMainDrawingReview => checkIn.Checked && !ArchiveToStandardLibrary && mainDrawing != null;
+    private bool RequiresMainDrawingReview => checkIn.Checked && !ArchiveToStandardLibrary;
+    private bool MainDrawingConfirmed => ConfirmedMainDrawing != null && ConfirmedMainDrawing.SameAs(mainDrawingReview);
 
     private void AddMainDrawingPanel(TableLayoutPanel layout)
     {
         mainDrawingPanel = new TableLayoutPanel
         {
             Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 4, RowCount = 4, Padding = new Padding(4), Margin = new Padding(0, 2, 0, 4),
+            ColumnCount = 6, RowCount = 5, Padding = new Padding(4), Margin = new Padding(0, 2, 0, 4),
             AccessibleName = "主图与项目确认"
         };
         mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
         mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
+        mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        mainDrawingPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 114));
         for (var row = 0; row < mainDrawingPanel.RowCount; row++)
             mainDrawingPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        mainDrawingStatus.MinimumSize = new Size(0, 29);
+
+        mainDrawingStatus.MinimumSize = new Size(0, 27);
         mainDrawingPanel.Controls.Add(mainDrawingStatus, 0, 0);
-        mainDrawingPanel.SetColumnSpan(mainDrawingStatus, 4);
-        AddValue("目标项目", mainDrawingProject, 0, 1);
-        AddValue("项目序列号", mainDrawingSerial, 2, 1);
-        AddValue("主图当前名称", mainDrawingName, 0, 2);
-        AddValue("主图型号", mainDrawingModel, 2, 2);
-        mainDrawingReasonLabel = AddValue("继续提交原因", mainDrawingReason, 0, 3);
-        mainDrawingPanel.SetColumnSpan(mainDrawingReason, 3);
+        mainDrawingPanel.SetColumnSpan(mainDrawingStatus, 6);
+        AddValue("主图当前名称", mainDrawingIdentity, 0, 1);
+        mainDrawingPanel.SetColumnSpan(mainDrawingIdentity, 5);
+        AddValue("项目名称", mainDrawingProject, 0, 2);
+        AddValue("主图物料名称", mainDrawingMaterialName, 2, 2);
+        mainDrawingPanel.Controls.Add(materialNameCheck, 4, 2);
+        AddValue("项目序列号", mainDrawingSerial, 0, 3);
+        AddValue("主图图号", mainDrawingNumber, 2, 3);
+        mainDrawingPanel.Controls.Add(drawingNumberCheck, 4, 3);
+        AddValue("主图型号", mainDrawingModel, 2, 4);
+        mainDrawingPanel.Controls.Add(modelCheck, 4, 4);
+
+        ArchiveCommandAppearance.Apply(confirmMainDrawing, PdmTaskPaneControl.AuthenticatedUserDeepAccentColor);
+        mainDrawingPanel.Controls.Add(confirmMainDrawing, 5, 2);
+        mainDrawingPanel.SetRowSpan(confirmMainDrawing, 3);
+        confirmMainDrawing.Click += (_, _) =>
+        {
+            if (!CanConfirmMainDrawing()) return;
+            ConfirmedMainDrawing = mainDrawingReview;
+            SetSelectionHint("主图对照已确认，可以提交存档。");
+            RefreshMainDrawingConfirmation();
+            UpdateWorkflowButtons();
+        };
         mainDrawingPanel.Visible = false;
         layout.Controls.Add(mainDrawingPanel, 0, 1);
-        mainDrawingReason.TextChanged += (_, _) => UpdateWorkflowButtons();
         checkIn.CheckedChanged += (_, _) => RefreshMainDrawingReview();
         standardLibrary.CheckedChanged += (_, _) => RefreshMainDrawingReview();
 
-        Label AddValue(string caption, Control input, int column, int row)
+        void AddValue(string caption, TextBox input, int column, int row)
         {
-            var label = new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left };
-            mainDrawingPanel.Controls.Add(label, column, row);
+            mainDrawingPanel.Controls.Add(new Label { Text = caption, AutoSize = true, Anchor = AnchorStyles.Left }, column, row);
             mainDrawingPanel.Controls.Add(input, column + 1, row);
-            return label;
         }
     }
 
@@ -75,50 +94,83 @@ internal sealed partial class BatchOperationDialog
 
     private void RefreshMainDrawingReview()
     {
-        var prior = mainDrawingReview;
         var project = projectSelector.SelectedProject;
         mainDrawingReview = RequiresMainDrawingReview && project != null
-            ? new ArchiveMainDrawingReview
-            {
-                ProjectId = project.Id, Serial = ArchiveMainDrawingReview.ProjectSerial(project.SerialNumbers),
-                Name = mainDrawing.Name, Model = mainDrawing.Model,
-                Path = mainDrawing.Path, Configuration = mainDrawing.Configuration,
-                DocumentLoaded = mainDrawing.DocumentLoaded
-            }
-            : null;
-
-        if (mainDrawingReview?.SameAs(prior) != true) mainDrawingReason.Clear();
-        ConfirmedMainDrawing = null;
+            ? mainDrawing?.ForProject(project.Id, project.Name, project.SerialNumbers) : null;
+        if (!MainDrawingConfirmed) ConfirmedMainDrawing = null;
         mainDrawingPanel.Visible = RequiresMainDrawingReview;
         AcceptButton = RequiresMainDrawingReview ? null : execute;
-        var warning = mainDrawingReview?.RequiresReason == true;
+
+        var review = mainDrawingReview;
+        SetMainDrawingValue(mainDrawingProject, project?.Name, "未填写");
+        SetMainDrawingValue(mainDrawingSerial, review?.Serial, "未能确认唯一序列号");
+        SetMainDrawingValue(mainDrawingIdentity, mainDrawing?.Name, "无法读取");
+        UpdateMainDrawingField(mainDrawingMaterialName, materialNameCheck, mainDrawing?.MaterialName, review?.MaterialNameCheck);
+        UpdateMainDrawingField(mainDrawingNumber, drawingNumberCheck, mainDrawing?.DrawingNumber,
+            review?.DrawingNumberCheck, review?.UsesModelForNumber == true);
+        UpdateMainDrawingField(mainDrawingModel, modelCheck, mainDrawing?.Model, review?.ModelCheck,
+            review?.UsesModelForNumber == false && review.ModelCheck == ArchiveMainDrawingFieldCheck.Empty);
+        RefreshMainDrawingConfirmation();
+        UpdateWorkflowButtons();
+    }
+
+    private bool CanConfirmMainDrawing() =>
+        RequiresMainDrawingReview && mainDrawingReview?.DocumentLoaded == true
+        && projectSelector.SelectedProject?.CanSubmitArchive == true
+        && !workflowDisplayOnly && !workflowFinished && !MainDrawingConfirmed;
+
+    private void RefreshMainDrawingConfirmation()
+    {
+        var review = mainDrawingReview;
+        var warning = review?.HasWarning == true;
         mainDrawingPanel.BackColor = warning ? Color.FromArgb(255, 236, 215) : Color.FromArgb(224, 239, 252);
         mainDrawingStatus.ForeColor = warning ? Color.FromArgb(137, 52, 16) : Color.FromArgb(25, 65, 100);
-        mainDrawingStatus.Text = project == null
-            ? "请选择目标项目，再人工确认本次提交的主图。"
-            : warning ? "重点核对主图 · 序列号未匹配或信息不足"
-                : "序列号匹配 · 请人工确认这是本次提交的主图";
-        mainDrawingProject.Text = project?.ToString() ?? "未选择";
-        mainDrawingSerial.Text = mainDrawingReview?.Serial ?? "未能确认唯一序列号";
-        mainDrawingName.Text = mainDrawing?.Name ?? "未能读取";
-        mainDrawingModel.Text = mainDrawing?.Model ?? "未能读取";
-        SetMainDrawingFieldDisplay(mainDrawingSerial, warning && mainDrawingReview.Serial == null);
-        SetMainDrawingFieldDisplay(mainDrawingName, warning && !mainDrawingReview.NameMatches);
-        SetMainDrawingFieldDisplay(mainDrawingModel, warning && !mainDrawingReview.ModelMatches);
-        mainDrawingReason.Visible = mainDrawingReasonLabel.Visible = warning;
-        operationCancel.Text = warning ? "返回核对" : "取消存档";
-        if (warning && Visible && prior?.SameAs(mainDrawingReview) != true) operationCancel.Focus();
-        UpdateWorkflowButtons();
+        var prompt = review == null ? "请选择目标项目，再核对本次主图。"
+            : !review.DocumentLoaded ? "无法读取当前主图，请回到 SOLIDWORKS 核对图档。"
+            : warning ? "重点核对主图 · 请检查标记的字段"
+            : "主图信息匹配 · 请人工确认";
+        if (MainDrawingConfirmed) prompt = warning ? "已确认主图 · 请注意标记的字段" : "已确认主图 · 可以提交";
+        if (review?.UsesModelForNumber == true) prompt += " · 使用型号核对序列号";
+        mainDrawingStatus.Text = prompt;
+        standardLibraryTip.SetToolTip(mainDrawingStatus, prompt);
+        confirmMainDrawing.Text = MainDrawingConfirmed ? "已确认" : "确认";
+        confirmMainDrawing.Enabled = CanConfirmMainDrawing();
+        if (!workflowDisplayOnly) operationCancel.Text = warning ? "返回核对" : "取消存档";
     }
 
     private static TextBox MainDrawingValue(string label) =>
         new TextBox { Dock = DockStyle.Fill, AccessibleName = label, ReadOnly = true, TabStop = false };
 
-    private static void SetMainDrawingFieldDisplay(TextBox field, bool warning)
+    private static Label MainDrawingBadge() => new Label
     {
-        field.ForeColor = warning ? Color.FromArgb(137, 52, 16) : SystemColors.WindowText;
+        AutoSize = true, Anchor = AnchorStyles.Left, Padding = new Padding(4, 2, 4, 2)
+    };
+
+    private void SetMainDrawingValue(TextBox field, string value, string placeholder)
+    {
+        field.Text = string.IsNullOrWhiteSpace(value) ? placeholder : value;
+        standardLibraryTip.SetToolTip(field, field.Text);
+    }
+
+    private void UpdateMainDrawingField(TextBox field, Label badge, string value, ArchiveMainDrawingFieldCheck? check, bool displayOnly = false)
+    {
+        SetMainDrawingValue(field, value, value == null ? "无法读取" : "未填写");
+        badge.Text = check switch
+        {
+            ArchiveMainDrawingFieldCheck.Match => "✓ 匹配",
+            ArchiveMainDrawingFieldCheck.Mismatch => "⚠ 不符",
+            ArchiveMainDrawingFieldCheck.Empty => displayOnly ? "未填写" : "⚠ 未填写",
+            ArchiveMainDrawingFieldCheck.Unreadable => "⚠ 无法读取",
+            ArchiveMainDrawingFieldCheck.ProjectValueMissing => "⚠ 项目待核对",
+            _ => "待核对"
+        };
+        var warning = !displayOnly && check.HasValue && check != ArchiveMainDrawingFieldCheck.Match;
+        var matched = check == ArchiveMainDrawingFieldCheck.Match;
         field.BackColor = warning ? Color.FromArgb(255, 247, 238) : SystemColors.Window;
-        if (string.IsNullOrWhiteSpace(field.Text)) field.Text = "未填写";
+        badge.ForeColor = warning ? Color.FromArgb(137, 52, 16) :
+            matched ? PdmTaskPaneControl.AuthenticatedUserDeepAccentColor : SystemColors.GrayText;
+        badge.BackColor = warning ? Color.FromArgb(255, 216, 172) : Color.Transparent;
+        standardLibraryTip.SetToolTip(badge, badge.Text);
     }
 
     protected override bool ProcessDialogKey(Keys keyData)

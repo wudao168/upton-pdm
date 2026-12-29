@@ -463,10 +463,13 @@ internal sealed partial class DrawingDimensionLabel
         ICollection<string> createdNotes, IReadOnlyDictionary<IDisplayDimension,DrawingDimensioner.LinearSpan> ranges,
         IReadOnlyDictionary<IView,DrawingBounds> projections,DrawingAnnotationRules.LinearPitch pitch,
         Action<IReadOnlyList<DrawingDimensionLabel>> checkCircles=null,ISet<IDisplayDimension> controls=null,
-        Dictionary<(IView,IDisplayDimension,DrawingBounds),int> attempts=null)
+        Dictionary<(IView,IDisplayDimension,DrawingBounds),int> attempts=null,DrawingBounds[] tableSpace=null)
     {
-        var bodies = views.Select(view => (View: view, Bounds: projections.TryGetValue(view,out var exact) ?
+        var modelBodies = views.Select(view => (View: view, Bounds: projections.TryGetValue(view,out var exact) ?
             exact : DrawingBounds.Read(view).Inset(viewBorder))).ToArray();
+        // 孔表参与净空判定，不作为引用或尺寸分组所属视图。
+        var bodies=tableSpace==null || tableSpace.Length==0?modelBodies:
+            modelBodies.Concat(tableSpace.Select(b=>(View:(IView)null,Bounds:b))).ToArray();
         var entries = views.SelectMany(view => DrawingDimensioner.Dimensions(view)
             .Select(dimension => (Dimension: dimension, Label: Read(view, dimension, dimension.GetAnnotation() as IAnnotation))))
             .Where(item => item.Label != null).ToArray();
@@ -525,10 +528,10 @@ internal sealed partial class DrawingDimensionLabel
         if(missing.Length>0) PluginDiagnosticLog.Record("尺寸分层","无法核实跨度或引用 · "+string.Join("、",missing));
         long writes=0,reads=0;
         var outlines=bodies.Select(b=>b.Bounds).ToArray();
-        foreach(var body in bodies.Where(b=>b.Bounds.Valid))
+        foreach(var body in modelBodies.Where(b=>b.Bounds.Valid))
             ReviewRailSides(body.View,body.Bounds,entries.Where(e=>e.Label.View==body.View && ranges.ContainsKey(e.Dimension))
                 .Select(e=>ranges[e.Dimension]),labels,outlines,page,title,pitch);
-        foreach(var body in bodies.Where(b=>b.Bounds.Valid))
+        foreach(var body in modelBodies.Where(b=>b.Bounds.Valid))
         foreach(var group in entries.Where(e=>ReferenceEquals(e.Label.View,body.View) && e.Label.movable &&
             ranges.TryGetValue(e.Dimension,out var s) && s.ChainAnchor==null && s.Outside(body.Bounds) &&
             (e.Label.LinearAxis==(s.Horizontal?0:1) || e.Label.type==swDimensionType_e.swDiameterDimension &&
@@ -804,7 +807,7 @@ internal sealed partial class DrawingDimensionLabel
         }
 
         // 共线只调整垂直于尺寸线的偏移。已成行的尺寸不拆开，跨段的尺寸不换层。
-        foreach (var body in bodies)
+        foreach (var body in modelBodies)
         {
             var local=entries.Where(i=>!locked.Contains(i.Label) && ReferenceEquals(i.Label.View,body.View)).ToArray();
             foreach (var group in local.Where(i=>ranges.ContainsKey(i.Dimension)).GroupBy(i=>ranges[i.Dimension].Horizontal))

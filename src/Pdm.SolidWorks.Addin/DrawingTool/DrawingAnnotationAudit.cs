@@ -82,7 +82,8 @@ internal sealed partial class DrawingDimensioner
                     var sections=sectionIndex[view].ToArray();
                     if (sections.Length>0) audit.PendingSections.Add(list=>AuditRecessSection(geometry,sections,list,checkExisting));
                     profiles.Add(geometry);
-                    if (sections.Length==0) CheckExistingCounterbores(geometry,sections,sheet,findings);
+                    // 沉孔孔表与普通孔、螺纹孔共用同一份逐行核对结果。
+                    if (sections.Length==0 && view.GetDatumOriginCount()==0) CheckExistingCounterbores(geometry,sections,sheet,findings);
                     else audit.PendingSections.Add(list=>CheckExistingCounterbores(geometry,sections,sheet,list));
                     CheckChamferGroups(geometry,sheet+" · "+view.GetName2(),findings);
                     patterns.Add(geometry);

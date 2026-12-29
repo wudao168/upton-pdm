@@ -89,6 +89,44 @@ function mountProjectManager(directory = emptyDirectory, sourceProjects = [paren
 }
 
 describe('ProjectManager', () => {
+  it('产品分类和标签只匹配同一产品，子项目从主项目读取', async () => {
+    const project = { ...parent, productFilters: [
+      { name: '冷却水泵 AX', categoryId: 'pump', categoryName: '泵', tags: ['新能源'] },
+      { name: '电磁阀 BY', categoryId: 'valve', categoryName: '阀', tags: ['出口'] },
+    ] }
+    const wrapper = mountProjectManager(emptyDirectory, [project, child])
+    try {
+      const change = async (label: string, value: string) => {
+        userFilter(wrapper, label).vm.$emit('update:modelValue', value)
+        await flushPromises()
+      }
+      const search = async (text: string) => {
+        const input = wrapper.get('[aria-label="搜索项目"]')
+        await input.setValue(text)
+        await input.trigger('keyup.enter')
+        await flushPromises()
+      }
+      await search('  水泵 ax ')
+      expect(wrapper.text()).toContain(parent.code)
+      await change('产品分类筛选', 'pump')
+      await search('电磁')
+      expect(wrapper.text()).toContain('未找到匹配项目')
+      await search('冷却')
+      expect(wrapper.text()).toContain(parent.code)
+      await change('产品标签筛选', '出口')
+      expect(wrapper.text()).toContain('未找到匹配项目')
+      await change('产品标签筛选', '新能源')
+      expect(wrapper.text()).toContain(parent.code)
+      await wrapper.get('[aria-label="展开P700001的子项目"]').trigger('click')
+      expect(wrapper.text()).toContain(child.code)
+      await change('产品分类筛选', '')
+      await change('产品标签筛选', '出口')
+      expect(wrapper.text()).toContain('未找到匹配项目')
+      await search(parent.code)
+      expect(wrapper.text()).toContain(parent.code)
+    } finally { wrapper.unmount() }
+  })
+
   it('仅按历史导入权限显示入口，撤销权限后关闭已打开的导入窗口', async () => {
     const wrapper = mountProjectManager()
     const action = () => wrapper.findAll('button').find(button => button.text() === '导入历史项目')
@@ -363,7 +401,7 @@ describe('ProjectManager', () => {
     expect(toolbar.element.children[2].classList.contains('pdm-project-filters')).toBe(true)
     expect(createButton.text()).toContain('创建主项目')
     expect(toolbar.find('[aria-label="搜索项目"]').exists()).toBe(true)
-    expect(toolbar.findAll('.pdm-project-filters > *')).toHaveLength(5)
+    expect(toolbar.findAll('.pdm-project-filters > *')).toHaveLength(7)
     expect(list.find('.pdm-project-number-scroll').exists()).toBe(true)
   })
 

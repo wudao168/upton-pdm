@@ -32,7 +32,10 @@ public sealed record BomHeaderGenerationResult(
     int AutoApprovedCount = 0,
     int QueuedSyncCount = 0,
     Guid? AutomaticBatchId = null,
-    int QueuedApprovalCount = 0);
+    int QueuedApprovalCount = 0)
+{
+    internal MaterialCodeApplication[] PendingHeaders { get; init; } = [];
+}
 
 public sealed partial class BomHeaderService(
     IPdmRepository repository,
@@ -234,8 +237,7 @@ public sealed partial class BomHeaderService(
         try
         {
             if (historyProtection is not null)
-                await historyProtection.CheckGenerationAsync(hierarchy, [ProjectBomHeaderKind.Master, approvedKind],
-                    cancellationToken, projectId);
+                await historyProtection.CheckReleaseHeadersAsync(hierarchy, projectId, [approvedKind], cancellationToken, actor);
             var generatedCount = 0;
             var existingCount = 0;
             var expectedCount = 0;
@@ -286,7 +288,7 @@ public sealed partial class BomHeaderService(
             var queued = await QueueAutomaticAsync(applicationsToApprove, actor, cancellationToken);
             return new BomHeaderGenerationResult(
                 rootProjectId, expectedCount, generatedCount, existingCount, [],
-                QueuedApprovalCount: queued);
+                QueuedApprovalCount: queued) { PendingHeaders = applicationsToApprove.ToArray() };
         }
         finally
         {
@@ -305,18 +307,18 @@ public sealed partial class BomHeaderService(
         var categoryCode = RequiredCategoryCode(project, kind);
         var material = await materialService.CreateAuthorizedBomHeaderDraftAsync(new SaveMaterialCommand(
             null,
-            $"{project.Code} {KindLabel(kind)}",
+            kind == ProjectBomHeaderKind.Master ? project.Name : KindLabel(kind),
             MaterialKind.Product,
             MaterialSupplyMode.Manufacture,
             "001",
-            null,
+            project.Code,
             null,
             $"{project.Name} · {KindLabel(kind)}",
             null,
             null,
             null,
             null,
-            CategoryCode: categoryCode), actor, cancellationToken);
+            CategoryCode: categoryCode), kind, actor, cancellationToken);
         await repository.SaveProjectBomHeaderBindingAsync(project.Id, kind, material.Id, expectedRowVersion, actor, cancellationToken);
         var application = await CreateHeaderApplicationAsync(project, kind, material, actor, cancellationToken);
         await repository.AppendAuditAsync(new AuditEntry(
@@ -544,8 +546,13 @@ public sealed partial class BomHeaderService(
         await QueueFailedAutomaticAsync(cancellationToken);
         var queued = (await materials.ListMaterialCodeApplicationsAsync(null, null, cancellationToken))
             .Where(application => application.BomHeaderKind is not null && IsQueued(application)).ToArray();
+        return await ProcessQueuedHeadersAsync(queued, cancellationToken);
+    }
+
+    internal async Task<bool> ProcessQueuedHeadersAsync(IEnumerable<MaterialCodeApplication> queued, CancellationToken cancellationToken)
+    {
         var processed = false;
-        foreach (var application in queued)
+        foreach (var application in queued.DistinctBy(a => a.Id))
         {
             var project = await repository.FindProjectAsync(application.ProjectId, cancellationToken);
             if (project is null) continue;

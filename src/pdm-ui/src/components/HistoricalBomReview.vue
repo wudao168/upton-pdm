@@ -42,14 +42,43 @@ async function reviewChoices() {
   } finally { busy.value = false }
 }
 
+function canLink(item: HistoryBomProtection) {
+  return item.state === 'existing' && !!item.sourceCode && !item.currentCode && !!item.stamp
+}
+
+function showLinked(rows: HistoryBomProtection[], item: HistoryBomProtection) {
+  if (!rows.some(r => r.kind === item.kind && r.state === 'linked' && r.currentCode === item.sourceCode))
+    throw new Error('未能确认关联结果，请重新核对现有绑定。')
+  const current: Record<string, string> = {}
+  const codes: Record<string, string> = {}
+  for (const r of rows) {
+    if (r.currentCode) current[r.kind] = r.currentCode
+    if (r.sourceCode) codes[r.kind] = r.sourceCode
+  }
+  const state = rows.every(r => r.state === 'linked') ? 'same'
+    : rows.some(r => r.state === 'conflict') ? 'conflict' : 'partial'
+  result.value = {
+    projectId: props.entry.projectId, projectCode: props.entry.projectCode, name: props.entry.name,
+    state, current, codes, count: 0, stamp: null,
+    message: kindLabels[item.kind] + '已关联 ' + item.sourceCode + '，其他绑定未变。' +
+      (state === 'same' ? '' : '继续操作前请重新核对。'),
+  }
+  emit('reviewed', result.value, undefined)
+}
+
 async function inspect(item?: HistoryBomProtection) {
-  if (busy.value || (item && (item.state !== 'missing' || !item.stamp))) return
+  const linking = !!item && canLink(item)
+  if (busy.value || (item && (!item.stamp || (!linking && item.state !== 'missing')))) return
   busy.value = true
   error.value = ''
   try {
     if (item) {
       try {
-        await ElMessageBox.confirm('请核实 U9C 中确无 ' + props.entry.projectCode + ' 的' + kindLabels[item.kind] +
+        if (linking) await ElMessageBox.confirm('将项目 ' + props.entry.projectCode + ' 的' + kindLabels[item.kind] +
+          '关联到已有料号 ' + item.sourceCode + '。仅补充此项 PLM 绑定，保留其他绑定和历史记录，不修改 U9C。', '关联已有料号', {
+          type: 'warning', confirmButtonText: '确认关联', cancelButtonText: '取消',
+        })
+        else await ElMessageBox.confirm('请核实 U9C 中确无 ' + props.entry.projectCode + ' 的' + kindLabels[item.kind] +
           '历史料号。确认后，该类型首次正式发布时才可生成新料号。本次仅记录确认，不创建料号。', '确认无旧料号', {
           type: 'warning', confirmButtonText: '确认允许新建', cancelButtonText: '取消',
         })
@@ -57,14 +86,15 @@ async function inspect(item?: HistoryBomProtection) {
       if (signal.signal.aborted) return
     }
     const rows = await checkHistoryBomProtection(props.companyId, props.entry.projectId, props.token,
-      signal.signal, item ? { kind: item.kind, stamp: item.stamp! } : undefined)
+      signal.signal, item ? { kind: item.kind, stamp: item.stamp!, ...(linking && { linkCode: item.sourceCode! }) } : undefined)
     if (signal.signal.aborted) return
+    if (linking && item) showLinked(rows, item)
     protection.value = rows
     if (item) emit('updated')
   } catch (cause) {
     if (signal.signal.aborted) return
     protection.value = []
-    error.value = cause instanceof Error ? userErrorMessage(cause.message) : '新建条件核对失败，请重试。'
+    error.value = cause instanceof Error ? userErrorMessage(cause.message) : '历史料号核对失败，请重新核对。'
   } finally { busy.value = false }
 }
 onMounted(() => { if (!choiceKinds.value.length) void inspect() })
@@ -86,7 +116,7 @@ onBeforeUnmount(() => signal.abort())
         </label>
       </template>
       <template v-else>
-        <p>有旧料号请先同步。确认无旧料号仅放行对应类型的首次发布，不修改 U9C。</p>
+        <p>关联已有料号只补充所选类型的 PLM 绑定。确认无旧料号仅放行对应类型的首次发布。两项操作均不修改 U9C。</p>
         <div v-if="busy" role="status">正在复核 U9C 料号…</div>
         <table v-else-if="protection.length" data-pdm-column-layout="custom" data-pdm-min-width="665">
           <thead><tr><th>类型</th><th>U9C 料号</th><th>现有绑定</th><th>结果</th><th>复核说明</th><th>操作</th></tr></thead>
@@ -95,7 +125,9 @@ onBeforeUnmount(() => signal.abort())
               <td>{{ kindLabels[row.kind] }}</td><td>{{ row.sourceCode || '—' }}</td><td>{{ row.currentCode || '—' }}</td>
               <td>{{ protectionLabels[row.state] }}</td><td>{{ row.message ? userErrorMessage(row.message) : '—' }}</td>
               <td>
-                <el-button v-if="row.state === 'missing' && row.stamp" link type="primary" :disabled="busy"
+                <el-button v-if="canLink(row)" link type="primary" :disabled="busy"
+                  :aria-label="kindLabels[row.kind] + '关联已有料号'" @click="inspect(row)">关联已有料号</el-button>
+                <el-button v-else-if="row.state === 'missing' && row.stamp" link type="primary" :disabled="busy"
                   :aria-label="kindLabels[row.kind] + '确认无旧料号'" @click="inspect(row)">确认无旧料号</el-button>
                 <template v-else>—</template>
               </td>
@@ -108,7 +140,8 @@ onBeforeUnmount(() => signal.abort())
     <template #footer>
       <el-button type="danger" :disabled="busy" @click="open = false">关闭</el-button>
       <el-button v-if="choiceKinds.length" type="primary" data-pdm-primary :disabled="!canPreview || busy" :loading="busy" @click="reviewChoices">核对候选</el-button>
-      <el-button v-else-if="error" :disabled="busy" @click="inspect()">重新核对</el-button>
+      <el-button v-else-if="error || protection.some(r => r.state === 'existing' && !r.stamp || r.state === 'missing' && !r.stamp)"
+        :disabled="busy" @click="inspect()">重新核对</el-button>
     </template>
   </el-dialog>
 </template>

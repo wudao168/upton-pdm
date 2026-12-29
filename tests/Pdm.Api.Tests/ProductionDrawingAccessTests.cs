@@ -100,7 +100,16 @@ public sealed class ProductionDrawingAccessTests(PdmApiFactory factory) : IClass
             var copyPath = $"2D图纸/{copy.DrawingNumber}_{f.Drawing.DrawingNumber}_B.pdf";
             Assert.Equal(content, await ReadEntryAsync(wearArchive, primaryPath));
             Assert.Equal("副本PDF", await ReadEntryAsync(wearArchive, copyPath));
-            using var excel = new ZipArchive(wearArchive.Entries.Single(entry => entry.Name.EndsWith(".xlsx")).Open());
+            using var workbook = new MemoryStream();
+            await using (var entry = wearArchive.Entries.Single(entry => entry.Name.EndsWith(".xlsx")).Open())
+                await entry.CopyToAsync(workbook);
+            workbook.Position = 0;
+            var summary = BomWorkbook.Read(workbook);
+            Assert.Equal(2, summary.Count);
+            Assert.Equal(main.Quantity * (copiesOnly ? 1 : 2), Assert.Single(summary, row => row.DrawingNumber == main.DrawingNumber).Quantity);
+            Assert.Equal(copy.Quantity, Assert.Single(summary, row => row.DrawingNumber == copy.DrawingNumber).Quantity);
+            workbook.Position = 0;
+            using var excel = new ZipArchive(workbook);
             var manifest = await ReadEntryAsync(excel, "xl/worksheets/sheet2.xml");
             Assert.Contains(primaryPath, manifest);
             Assert.Contains(copyPath, manifest);

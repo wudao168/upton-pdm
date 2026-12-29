@@ -89,12 +89,21 @@ public sealed partial class MySqlPdmRepository : IProjectApplicationRepository
         return json is null ? null : JsonSerializer.Deserialize<ProjectApplication>(json, jsonOptions);
     }
     public async Task<ProjectApplication> SaveApplicationAsync(ProjectApplication value, ProjectApplicationEvent entry, long expectedRowVersion, CancellationToken ct,
-        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false)
+        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false, bool updateProducts = false)
     {
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
+        // Lock the shared dictionary before looking up a new application's key. Concurrent
+        // creators must not hold each other's insert gaps while waiting on the dictionary.
+        var catalog = updateProducts && value.Data.Input.Products is { Count: > 0 }
+            ? await ProductCatalogAsync(connection, transaction, value.CompanyId, ct) : null;
         var current = await ReadApplication(connection, transaction, value.Id, value.CompanyId, true, ct);
         if ((current?.RowVersion ?? 0) != expectedRowVersion) throw new PdmConflictException("立项申请已被修改或审批，请刷新后重试。");
+        if (catalog is not null)
+        {
+            var updated = catalog.Prepare(ref value, ref entry, current);
+            if (!ReferenceEquals(updated, catalog)) await SaveProductCatalogAsync(connection, transaction, value.CompanyId, updated, ct);
+        }
         var uploads = presalesFileIds is null ? null : await LockPresalesUploadsAsync(connection, transaction, value, presalesFileIds, ct);
         if (archivePresalesSupplement)
         {

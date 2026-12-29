@@ -83,7 +83,8 @@ internal sealed partial class DrawingDimensioner
         if(axes.Length==0) return;
         var holes=InteriorCircles(view,null);
         // 表内孔只允许在 D131 核实后撤原标。这里仅合并已由原生链独立覆盖的定位。
-        if(view.View==tableParent) holes=holes.Where(h=>!TableContains(view,h)).ToArray();
+        if(faceTables.ContainsKey(view.View) || manualTableLocations.ContainsKey(view.View))
+            holes=holes.Where(h=>!SkipAutomaticHoleLocation(view,h)).ToArray();
         var tolerance=Rules.StationTolerance*view.Scale;
         var spans=ReadLinearSpans(view.View,Dimensions(view.View).Where(d=>!IsOrdinate(d)).ToArray());
         foreach(var span in spans)
@@ -119,9 +120,7 @@ internal sealed partial class DrawingDimensioner
             .OrderByDescending(h=>h.Y).ThenBy(h=>h.X).ToArray();
         var bounds=view.Bounds.Inset(view.Border);
         var tolerance=Rules.StationTolerance*view.Scale;
-        var name=view.View.GetName2();
-        var plan=audit.MainPlan.Where(p=>p.View==name).ToArray();
-        if(actual.Length==0 && slots.Length==0 && plan.Length==0) return;
+        if(actual.Length==0 && slots.Length==0) return;
         var frame=Frame(view.View).Set;
         List<HoleProfile> exits=null;
         if(frame!=null && view.CheckedTableHoles.Length>0)
@@ -136,6 +135,13 @@ internal sealed partial class DrawingDimensioner
         }
         else if(frame!=null) tableExits.TryGetValue(frame,out exits);
         var spans=ReadLinearSpans(view.View,dimensions);
+        if(view.CheckedTableHoles.Length!=0)
+        {
+            var zero=TableZero(view);
+            var duplicates=RedundantTableDimensions(view,view.CheckedTableHoles,holes,spans,dimensions,zero.X,zero.Y)
+                .Distinct().Count();
+            if(duplicates!=0) findings.Add(label+" · D131 有 "+duplicates+" 项普通孔标注与已核实孔表重复，请复核。");
+        }
         // D132 仅核对不同孔心的同侧界线，共线孔及节圆不参与。
         var ordinary=actual.Where(p=>!view.InCheckedTable(p) && !view.Indexed.Any(q=>SameCenter(p,q))).ToArray();
         // 两孔间距只传递本排纵向位置，必须先有首站依据，横向由下方两轴核对独立确认。
@@ -247,10 +253,10 @@ internal sealed partial class DrawingDimensioner
                 }
                 if(missingPair) findings.Add(label+" · "+(h?"X":"Y")+" · "+Rules.CenterDatumFinding);
             }
-            if(ReverseHoleLocations(view,actual,spans,h).Any())
+            if(ReverseHoleLocations(view,ordinary,spans,h).Any())
                 findings.Add(label+" · "+(h?"X":"Y")+" · "+Rules.OppositeDatumFinding);
             if(Rules.LinkPerimeter(0,railSize) && Rules.MixedPerimeter(railSize,
-                spans.Any(s=>DatumHoleSpan(view,actual,s,h,origin))))
+                spans.Any(s=>DatumHoleSpan(view,ordinary,s,h,origin))))
                 findings.Add(label+" · "+(h?"X":"Y")+" · "+Rules.MixedPerimeterFinding);
             var main=ConfirmedStations(view,points,h,origin,dimensions,spans);
             known.AddRange(main);
@@ -275,14 +281,6 @@ internal sealed partial class DrawingDimensioner
                     " · 孔 "+string.Join("/",actual.Select(p=>Coordinate(p,h)))+
                     " · 线性 "+string.Join("/",spans.Where(s=>s.Horizontal==h).Select(s=>s.Start+"~"+s.End))+
                     " · 已核实 "+string.Join("/",known));
-            var targets=plan.Where(p=>p.Horizontal==h).Select(p=>p.Offset).Distinct().ToArray();
-            var expected=targets.Select(n=>origin+n*view.Scale).ToArray();
-            var missing=Rules.PendingLocations(expected,main,view.Scale);
-            if(expected.Length>0)
-                PluginDiagnosticLog.Record("工程图复开主图定位",label+" · "+(h?"X":"Y")+" 已核实 "+
-                    (expected.Length-missing.Length)+"/"+expected.Length+" · 孔表已核实 "+table);
-            if(missing.Length>0)
-                findings.Add(label+" · "+Rules.MainPlanFinding+" "+(h?"X":"Y")+" "+string.Join("、",missing.Select(n=>Millimetres(targets[n]))));
         }
         bool Found(Anchor p,int i)=>confirmed[i].Any(v=>Math.Abs(v-Coordinate(p,i==0))<=tolerance);
         // LA13～15 每排只从确有定位的首站传播。重复扫描限于纯数值，不把两条均无原点的跨度相互当成定位。
@@ -437,62 +435,18 @@ internal sealed partial class DrawingDimensioner
         if(missingItems.Count>0) findings.Add(label+" · "+Rules.HoleCoverageFinding+" "+string.Join("；",missingItems));
     }
 
-    private void CheckHoleRows(ViewGeometry view,Anchor[] holes,IDisplayDimension[] dimensions,string label,List<string> findings,bool table)
+    private void CheckHoleRows(ViewGeometry view,Anchor[] holes,IDisplayDimension[] dimensions,string label,List<string> findings)
     {
-        if(!table && view.CheckedTableHoles.Length>0) holes=holes.Where(p=>!view.InCheckedTable(p)).ToArray();
-        if(table)
-        {
-            // 仅在整表、孔号和两轴坐标已经读回，且无链式主图计划时允许坐标页独立定位。
-            if(!audit.MainPlan.Any(p=>p.View==view.View.GetName2()) && Rules.TightHoleTable(holes.Select(h=>(h.X,h.Y)).ToArray(),view.Scale)) return;
-            var bounds=view.Bounds.Inset(view.Border);
-            var missing=false;
-            var singleSide=false;
-            var linearOverview=Rules.LinearOverviewAllowed(audit.MainPlan.Any(p=>p.View==view.View.GetName2()),
-                dimensions.Any(IsOrdinate)) ? ReadLinearSpans(view.View,dimensions) : null;
-            foreach(var h in new[]{true,false})
-            {
-                var origin=h?bounds.Left:bounds.Bottom;
-                var tolerance=Rules.StationTolerance*view.Scale;
-                var kind=h?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension;
-                var sides=new HashSet<int>();
-                void ReadSide(double[] p)
-                {
-                    if(p==null || p.Length<2) return;
-                    var value=p[h?1:0];
-                    if(value<(h?bounds.Bottom:bounds.Left)) sides.Add(-1);
-                    if(value>(h?bounds.Top:bounds.Right)) sides.Add(1);
-                }
-                var zeros=dimensions.Where(d=>audit.Kind(d)==swDimensionType_e.swOrdinateDimension &&
-                    !audit.Overridden(d) && Math.Abs(audit.Value(d))<=Rules.StationTolerance &&
-                    audit.Witnesses.TryGetValue(d,out var zero) && Rules.RailWitness(zero.Lines,h,origin,view.Scale))
-                    .Select(d=>audit.Position(d)[h?1:0]).ToArray();
-                foreach(var d in dimensions.Where(d=>audit.Kind(d)==kind && !audit.Overridden(d)))
-                {
-                    var pos=audit.Position(d);
-                    if(pos?.Length<2 || pos==null || !zeros.Any(z=>Math.Abs(z-pos[h?1:0])<=Rules.ContactTolerance)) continue;
-                    var measured=audit.Value(d);
-                    if(holes.Any(p=>Rules.StationMatches(Coordinate(p,h),origin,measured,view.Scale) &&
-                        (HasHoleReference(d,p,view) || audit.Witnesses.TryGetValue(d,out var w) &&
-                        Rules.RailWitness(w.Lines,h,Coordinate(p,h),view.Scale) && audit.Annotation(d).GetAttachedEntityCount3()==2)))
-                        ReadSide(pos);
-                }
-
-                if(sides.Count==0 && linearOverview!=null &&
-                    ConfirmedStations(view,holes,h,origin,dimensions,linearOverview).Length>0) continue;
-                missing|=sides.Count==0;
-                singleSide|=sides.Count==1 && holes.Select(p=>StationKey(p,h)).Distinct().Count()>=2*Rules.ChainPair;
-            }
-            if(missing) findings.Add(label+" · "+Rules.MissingMainStations);
-            else if(singleSide) findings.Add(label+" · "+Rules.MissingPerimeter);
-        }
-
+        // 不再要求孔表额外保留主图代表坐标。局部孔表只豁免已逐行核实的孔。
+        if(view.CheckedTableHoles.Length>0) holes=holes.Where(p=>!view.InCheckedTable(p)).ToArray();
+        if(holes.Length==0) return;
         if (holes.Length>=4 && dimensions.Any(IsOrdinate))
         {
             foreach(var horizontal in new[]{true,false})
             {
                 var stations=holes.Select(h=>Math.Round(Coordinate(h,horizontal)/(Rules.StationTolerance*view.Scale))*
                     Rules.StationTolerance*view.Scale).Distinct().ToArray();
-                if (table || !Rules.OverfullStations(stations)) continue;
+                if (!Rules.OverfullStations(stations)) continue;
                 var kind=horizontal ? swDimensionType_e.swHorOrdinateDimension : swDimensionType_e.swVertOrdinateDimension;
                 var count=dimensions.Count(d=>audit.Kind(d)==kind);
                 if (count>0 && count<stations.Length)

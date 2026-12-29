@@ -345,9 +345,15 @@ internal static partial class DrawingAnnotationRules
         "D127 只有核实同一站位才共用一个方向的定位尺寸。",
         "D128 两近邻 X 站优先上下分排，Y 站优先左右分排。靠近各自孔口且沿用同一实体基准，换侧不可改变真实值。",
         "D129 同一方向至少三个不同站位连续相邻且各间距均小于 1.5 mm 时，优先用正式模板的原生关联孔表。保留可见孔号、成对 X、Y 坐标和孔规格。",
-        "D130 仅对密集区域选孔，独立于普通尺寸链数量门槛。其他孔继续用原有定位方式，其他视图、节圆及独立加工要求不得一并抵扣。",
+        $"D130 同一加工面、方向、实体零点满 {FaceHoleTableThreshold} 个独立孔位时先用原生整面孔表，阵列按实际孔位、同轴多级孔按一个入口计。未达门槛沿用局部密集选孔，独立于尺寸链门槛。",
+        "D130a 整面和局部孔表同页优先分栏，孔号、坐标对、规格和有效终止逐孔核实。表内已核实项不再重复定位和标规格，表外孔、独立公差、节圆、剖视、轮廓及专门加工控制仍独立核对。",
+        "D130b 在创建普通孔注和坐标链前核实孔表。表内孔不另建代表坐标。只有表外孔、轮廓、槽和独立控制站参与剩余定位。",
+        "D130c 先按实测整表、重复表头、多行规格同页试排，再按计划分栏。新表按文字收紧空白和行列，必要时只缩小本表文字，纸面字高至少 2.5 mm。保留坐标精度、螺纹、深度和公差。保护模板、人工视图和手选比例。",
+        "D130d 新图按标准方向联动投影与标注，自动比例只在可读时试标准档。孔表与必要加工视图优先，自动参考轴测最后排，空间不足省略。保存、自检和复开核实分栏与实际净空。字形测量失败保留原生尺寸试排。",
+        "D130e 模型优先并补标先预读投影、孔位与设计控制，区分整面孔表、局部孔表、坐标链和普通标注。可确认的表内普通项不预标，混合标记只做一次必要的整体导入，核实关联后去重。独立公差、配合、基准和工艺要求保留。仅导入模型标记仍按原方案。",
+        "D130f 同页实测仍放不下时，可在同一新工程图末尾追加一张同幅孔表页。原生孔表、原点、正向、孔号及同向孔位视图在同一页，双向标注页码。数据或关联错误不触发加页。",
         "D131 逐孔核实母图模型、配置、方向、实体零点、编号、精度和坐标对后才撤对应普通定位。保留共享站、配合、公差及独立控制要求。",
-        "D132 复开重查孔号、坐标对及未入表孔的两向定位。孔表不能可靠关联或未通过核对时回到原基准定位并提示，历史图只读。",
+        "D132 复开重查孔号、坐标对及表外孔两向定位。整面孔表未通过时按孔记录人工补标项，不自动恢复整面孔位链。局部孔表失败仍按原基准定位，历史图只读。",
         "D133 同一实体的同一尺寸在全图只需表达一次。",
         "D134 按模型、配置、实体端点和测量轴判重，数值相同不能单独判重。",
         "D135 统一检查跨投影重复的总长、总宽、总高和板厚。",
@@ -452,11 +458,11 @@ internal static partial class DrawingAnnotationRules
         "C41 非45°倒角及斜面优先在同一真形视图表达角度和相应轴向高度。优先原生组合，无法安全组合时保留原生分项及独立公差，缺项或分散时提示。",
         "C42 新图仅在完整的原生倒角尺寸、实体归属、加工范围与数值核实后，撤同一倒角的普通重复退距及角度。保留台阶、槽宽、独立控制与公差，历史图只读核对。",
         "D194 同一视图、同方向、同一原生坐标组（含已核实方向的零点）且共用读数线时，用实际箭头及模板间隙核对共线段。碰到文字、跨组或折线进入读数侧仍按净空冲突处理。",
-        "D195 按 PG03、PG09 在孔位视图所在页放置正式孔表，逐孔核实孔号、精度、成对坐标和基准。容量、空间或核验不足时恢复同基准定位并提示，禁止自动加页。",
+        "D195 按 PG03、PG09 在孔位视图所在页放置正式孔表，逐孔核实孔号、精度、成对坐标和基准。同页容量不足时按 D130f 试排附页，仍不足或核验失败按 D132 执行。",
         "D196 复开原生坐标不得通过草图名称读取模型参数。仅在非覆盖、可见、未失联且读数可唯一核实时采信，仍须核对方向及同组零点。",
         "D197 密集孔位的主图补站不得再次进入交互坐标编辑，沿原零点独立分排。无法放下时保留原关联尺寸并提示。复开按视图内原生名称与所属草图核对。",
         "D198 已有坐标附页每个方向至少一组有据可查的零点，非零站位和孔口坐标须双向覆盖。读数不全、显示精度不足、配置或投影变化时不抵扣主图定位。",
-        "D199 已有坐标附页完整覆盖全部孔位时，核对主图各侧可辨代表站。密集坐标补站直接另排，与主图使用同一实体基准。",
+        "D199 同页孔表或已有坐标附页逐孔核实两轴后，主图不另补表内代表孔位。只核对表外缺站与独立控制。",
         "D200 主图外形补站另排时先筛图框、邻图、标题栏和层距，再按文字干涉、引线交叉、总引出距离比较两侧，不换实体和零点。复开仍按实际线段核对。",
         "D201 已有密集坐标附页按相对两侧累计同排文字占用，核对连续近站是否向同一侧挤压。保留全部真实读数、原生折线和模板样式。",
         "D202 水平站上下分排，垂直站左右分列。分别检查两侧模板层位、图框、图签及相邻视图。先就近安排，再按净空、界线长度和交叉情况分流，不按数量强制对半。",
@@ -582,7 +588,7 @@ internal static partial class DrawingAnnotationRules
         "H86 斜孔优先使用真形辅助视图或过孔轴剖面。逐孔检查真实孔径、倾角、入口定位和轴向有效深度，不接受缩短投影值。",
         "H87 圆柱面周向孔组按同一外圆柱段、轴向站位、孔壁规格和加工要求核实。核对数量、首孔方向和整周角间隔。完整均布只随孔组说明一次，非均布逐孔核对方向角，不按平面节圆处理。",
         "Q11 多实例按本次进程和 STA 核实活动工程图、源模型、配置、投影视图及已完成加载状态。不可借用另一会话，也不自动关闭其他实例。",
-        "Q12 区分模型本身无可导入项与有证据但导入为空。空结果仅在状态变化后定向重试，若可导入公差或尺寸仍未恢复，记录内部诊断，保留原稿并继续其他可安全处理项。",
+        "Q12 区分无可导入项与有证据但导入为空。自动补标仅作一次必要的模型尺寸导入，仅导入模型标记模式仍可在空结果且状态变化后定向重试。缺失的设计控制记入内部诊断，保留原稿并继续安全操作。",
         "Q13 同一轮复用几何、文字范围、孔向导和引用证据，重建、配置变化或复开即失效。首图分开计量新建、显示和图框，原生尺寸导入前保留投影创建、刷新和比例重建顺序。仅在复开后合并同一状态下的视图枚举。对同一对象不重复试排同一位置。新增分项计时，区分创建、撤除、重试、位移、读回、自检。",
         "Q14 相同输入、相同步骤和均衡顺序重复三轮，分别比较冷启动和连续出图中位数。公差、孔位、原生关联和可见尺寸核对通过后再计入可比耗时。",
         "Q15 逐实体、配置和加工特征建立必标清单，逐项核对，保留覆盖证据。",
@@ -627,7 +633,7 @@ internal static partial class DrawingAnnotationRules
     // H23 复开按视图、实体孔边和实际显示的规格重新核对，不按相似字样认定原生关联。
     // H24 同一组的孔数、直径和终止条件必须同时成立。文字来自关联孔口，不跨投影视图拼接。
     // H25 普通通孔只有核实两端实体且两组一一对应，才能复用另一视图的完整规格。
-    // H27 主图代表坐标须关联实际孔口与同一实测基准。已有坐标组时不得用线性尺寸冒充缺站。
+    // H27 表外孔定位须关联实际孔口与同一实测基准。已有坐标组时不得用线性尺寸冒充缺站。
     // Q07 同侧尺寸共线重叠时，按实测跨度分层，保持测量端点、坐标组和公差。
     // BL41 新建投影组按实体、尺寸界线和文字的合并范围试排，保持父子对齐、方向及比例。
     // H26 未核实的范围、深度、特征状态、基准均须提示。位置逐孔分轴检查，不随规格合并。
@@ -942,7 +948,7 @@ internal static partial class DrawingAnnotationRules
         "SW30 按原生类别逐项核对文字、图层、单位和直径箭头，保留设计或用户局部设置并提示差异",
         "SW31 中心标记、连接线和引线随文档设置。箭头数量完全随模板，UPLM 只分侧避让。圆销孔及腰型孔的销孔符号完全随模板自动插入设置",
         "SW32 孔和螺纹保留原生变量，不能完整表达时保留原标注并提示，不用固定文字代替",
-        "SW33 按实际选用的正式模板及获准目录匹配配套表格，来源唯一才采用。孔表精度、容量或逐孔对应不足时保留主图定位并提示",
+        "SW33 按实际选用的正式模板及获准目录匹配配套表格，来源唯一才采用。新孔表坐标精度按 NU09 处理，未通过时保留已有有效定位，按 D132 分别处理。",
         "SW34 配合代号、偏差数字各自按标注类别读取文档字号，独立核对显示片段，保留设计配合及局部设置",
         "SW36 正式模板的等边 45° 倒角使用 C 格式，新图核实原生尺寸实际显示，既有图只读报错。倒角角度、退距或引用缺失单列。"
     };
@@ -1026,7 +1032,7 @@ internal static partial class DrawingAnnotationRules
         "T01 新建后锁定模板原始图框，保留图幅及投影法",
         "T02 自动和指定比例共用图框保护，比例不变时不重设图页",
         "T03 自定义图框禁止退回软件内置格式",
-        "T04 已有孔位坐标等附页核对同系列正式图框及各页比例，生成时不自动增加图页",
+        "T04 孔表附页沿用首页图框、图幅及投影法，核对各页比例、页码与总页数，保护模板原页",
         "T05 保存前及复开后核对图框草图、图签、标识和属性链接",
         "T06 仅在新生成的草稿中恢复异常图框，再次核对",
         "T07 无法核实或恢复时明确报告图框异常，不判为自检通过。只读检查列为待复核，保留原图",
@@ -1517,13 +1523,13 @@ internal static partial class DrawingAnnotationRules
     {
         "PG01 同一零件一个工程图文件，优先在首页完整表达，保护正式模板已有图页。",
         "PG02 优先重排标注、投影组和参考轴测图，仅在自动模式内调整比例，保留必标项、模板样式及净空。",
-        "PG03 UPLM 不自动增加图页，包括孔位坐标页。空间不足时提示人工处理，保存前、复开后核对模板图页名称、数量与顺序。",
+        "PG03 保护模板图页名称、数量与顺序。仅 D130f 允许追加一张已登记并逐孔核实的孔表页，保存前、复开后核对，无依据不增页。",
         "PG04 新图从模板首页布置主体视图及主要加工标注，核对可在首页表达但仅在续页出现的总体尺寸。",
         "PG05 已有续页优先承载复杂局部、放大图和补充剖视，保留原有依赖与独有表达，无法确认用途时提示。",
         "PG06 同一实体特征的尺寸优先集中在一页，跨页共有曲边时提示核对，保护独立控制和公差。",
         "PG07 同基准同方向的原生尺寸组不拆页，按实体引用核对疑似跨页分散的站位和零点。",
         "PG08 孔组说明与实际孔位优先同页，核对同一孔口的规格、数量和定位分散情况，不按孔径推断孔组。",
-        "PG09 正式孔表只在孔位视图所在页安排，核对空位、孔号、成对坐标、精度与适用范围。未调用原生建表时在当前草稿按同基准补实际缺站。调用后核对失败仅允许一次干净草稿回退。",
+        "PG09 同页及附页建表按 D130c、D130d、D130f 和 NU09 核对字高、精度、分栏、孔号、实体、成对坐标和规格。未通过只清理本次生成的孔表和孔号，无法安全清理则换干净草稿一次。原稿与重做稿均按 D132 执行。",
         "PG10 按原位剖视和局部剖视规则优先与剖切母图同页，保留必要外形及原生剖切关联。",
         "PG11 优先在母图所在页放大，已有跨页放大图分别核实母图、局部范围、倍率和索引。",
         "PG12 剖视、放大及辅助视图跨页时核实原生关系、双方索引和来源及目标页码，证据不足时提示。",
@@ -1565,7 +1571,7 @@ internal static partial class DrawingAnnotationRules
         "NU06 已核实的非零设计值在图面显示为零时回退有误的自动标注，区分坐标原点及合法的零偏差。",
         "NU07 同一视图、同量纲及单位中，原生值不同而显示相同，保留独立尺寸并提示精度风险。",
         "NU08 沿用 D215～D222 逐站核实模型基准、方向、比例、站位和显示，禁止以可见读数代替实体证据。",
-        "NU09 沿用 SW33 逐孔核对同基准坐标、标识与所需精度。孔表不足时保留原生定位并提示。",
+        $"NU09 新建整面及局部孔表的 X、Y 坐标按实际孔位采用至少 {HoleTableDigits} 位小数，需 {CoordinateDigits} 位时仅提高本表精度，已有更高精度保留。核对实显坐标，不改模板、文档或其他尺寸。",
         "NU10 角度遵循模板，区分十进制度、度分秒和弧度，核对角度符号、进位及补角。",
         "NU11 以原生角度核对显示精度，非零变零或明确错值阻止提交，补角关系和加工含义不确定时提示复核。",
         "NU12 保留设计公差及独立精度，基本尺寸与公差分别核对，禁止用基本尺寸显示位数截短偏差。",
@@ -2747,6 +2753,9 @@ internal static partial class DrawingAnnotationRules
         created && rectangle && independent && thicknessShown && widthShown && !carriesDesignInfo;
     internal static int ModelDimensionMask(int marked,int toleranced,bool automatic) =>
         automatic ? marked | toleranced : marked;
+    // 只有确定无需普通标记时才省去该掩码，独立公差及其他设计控制始终保留。
+    internal static int PlannedModelMask(int marked,int toleranced,bool automatic,bool? needMarked) =>
+        automatic && needMarked==false?toleranced:ModelDimensionMask(marked,toleranced,automatic);
     // M03 孔向导的配合信息可在原生孔标注中，独立的尺寸公差类型为零。新孔口视图按首轮同样的掩码定向读取。
     internal static int OpeningDimensionMask(int marked,int toleranced,bool selected) =>
         selected ? ModelDimensionMask(marked,toleranced,true) : 0;
@@ -2795,11 +2804,11 @@ internal static partial class DrawingAnnotationRules
         verifiedPitch && locatedStart && transverse;
     internal static string MissingHole(string kind,int number,bool x,bool y) =>
         x && y ? "" : kind+" "+number+" 缺"+(x?" Y":y?" X":" X、Y")+" 定位";
-    // H04 孔表给出全量坐标，主图代表位置必须按原计划独立验收。
+    // H04 逐孔确认表内定位，只有表外站位需要独立的主图定位。
     // H05 回读失败只补缺项，同零点分侧、分层，不能以首末孔成功替代整组成功。
     internal static int[] PendingLocations(double[] expected,double[] confirmed,double scale) =>
         Enumerable.Range(0,expected.Length).Where(i=>!LocationCovered(expected[i],confirmed,scale)).ToArray();
-    // H05 原生整排失败而子排已核实，按站位差集在同侧另一排补齐。不得因孔表已有坐标就放弃主图未完成项。
+    // H05 原生整排失败而子排已核实，按站位差集在同侧另一排补齐。主图计划保留表外孔和独立控制。
     internal static int[] MissingRow(double[] planned,int[] written,double scale) =>
         PendingLocations(planned,written.Select(i=>planned[i]).ToArray(),scale);
     // 局部放大必须同时容纳原零点与当前孔，不能换用图框、裁剪边界或相邻孔作为新基准。
@@ -2811,7 +2820,6 @@ internal static partial class DrawingAnnotationRules
     }
     // H06 重开后逐孔报告缺项，保留原图及其他零件的独立处理。
     internal const string HoleCoverageFinding="未核实同基准的尺寸或阵列引用，请核对孔心并补标。";
-    internal const string MainPlanFinding="主图仍缺计划定位，请核对同基准尺寸链。";
 
     // 最少充分视图。只精简空模板新建的重复正投影。轮廓、加工标注、尺寸、依赖任一未核实均保留。
     internal static bool RedundantProjection(bool generated,bool rotational,bool sameProfile,bool covered,
@@ -3234,7 +3242,7 @@ internal static partial class DrawingAnnotationRules
         NoteText(after).TrimEnd().Substring(0,NoteText(after).TrimEnd().Length-PitchCircleSuffix.Length).TrimEnd()==NoteText(before).TrimEnd();
 
     internal const double StationTolerance = 0.000001;
-    private static bool Positive(double x) => x > 0 && !double.IsInfinity(x);
+    internal static bool Positive(double x) => x > 0 && !double.IsInfinity(x);
     internal static bool EqualStations(double[] stations, out double pitch)
     {
         pitch = 0;
@@ -3764,8 +3772,8 @@ internal static partial class DrawingAnnotationRules
         return (cols,perColumn,s.Numerator,s.Denominator);
     }
     // L03 孔表原生轴正向应与主投影一致。同页孔表复开后逐孔核对，孔号、行数或有符号坐标
-    // 不符时放弃该临时稿，仅重试一次同基准尺寸链。再次自检并保留待人工确认的提示。
-    internal const string TableFallback="PG03/09 同页孔表空间或原生孔位未通过核对，已改用同基准定位，未自动加页。请核对密集区域，必要时人工调整图幅。";
+    // 不符时仅重做一次，重新区分整面孔表的待补孔位和其余实体定位。
+    internal const string TableFallback="PG03/09 孔表未通过核对，重做稿不再建表。整面孔表的缺项请人工补标，局部孔表及表外孔沿用原基准。";
     internal static bool PageReference(string text,string letter,int page) =>
         page>0 && !string.IsNullOrWhiteSpace(letter) &&
         Regex.IsMatch(text??"", @"(?<![A-Za-z0-9])"+Regex.Escape(letter)+@"(?![A-Za-z0-9])",RegexOptions.IgnoreCase) &&
@@ -3788,6 +3796,12 @@ internal static partial class DrawingAnnotationRules
     internal const int HoleTableDigits=2;
     internal static int RequiredTableDigits((double X,double Y)[] points) =>
         points.All(p=>FitsTablePrecision(p.X) && FitsTablePrecision(p.Y)) ? HoleTableDigits : CoordinateDigits;
+    // 仅对本次新建的孔表请求提高精度。复核时还要检查实际显示，不能只信设置返回值。
+    internal static int NewTableDigits(int current,(double X,double Y)[] points) =>
+        Math.Max(current,RequiredTableDigits(points));
+
+    internal static bool TableCoordinateMatches(double model,double shown,int digits) =>
+        digits>=HoleTableDigits && Math.Abs(model-shown)*1000 <= .5*Math.Pow(10,-digits)+1e-7;
     internal const double CompanyColumnPitch=.120;
     internal static bool FitsTablePrecision(double metres) =>
         Math.Abs(Math.Round(metres*1000,HoleTableDigits)-metres*1000)<1e-7;
@@ -3895,7 +3909,25 @@ internal static partial class DrawingAnnotationRules
         ProjectLinearStations(source,target,horizontal?0:1,start,end,out var axis,out var low,out var high) &&
         axis==(otherHorizontal?0:1) && SameLinearExtent(low,high,otherStart,otherEnd,tolerance);
 
-    // D129 局部密集组优先。D29 的分散冲突仅在没有紧邻组时启用，也只选冲突站。
+    internal const int FaceHoleTableThreshold=20;
+
+    // D131 只有真实孔口及其原点一致的普通定位可抵扣。表外孔、槽和轮廓使用的共站继续保留。
+    internal static bool TableReplacesStation(double start,double end,double zero,double target,double scale,
+        bool attached,bool shared,bool controlled) =>
+        attached && !shared && !controlled && Positive(scale) &&
+        !DatumStation(target,zero,scale) && SameLinearExtent(start,end,zero,target,StationTolerance*scale);
+
+
+    // 输入为同一视图、同一设计基准下已按实体入口去重的孔。未核实加工面的孔不参与整面计数。
+    internal static int[] WholeFaceRows<T>(IReadOnlyList<T> faces) where T:class
+    {
+        if(faces.Count<FaceHoleTableThreshold) return Array.Empty<int>();
+        return Enumerable.Range(0,faces.Count).Where(i=>faces[i]!=null)
+            .GroupBy(i=>faces[i]).Where(group=>group.Count()>=FaceHoleTableThreshold)
+            .SelectMany(group=>group).OrderBy(i=>i).ToArray();
+    }
+
+    // D129 仅供未入整面表的局部密集站使用。裸坐标无法证明加工面相同。
     internal static int[] TableHoleIndices((double X,double Y)[] holes,double scale)
     {
         if(holes.Length<3 || !Positive(scale)) return Array.Empty<int>();
@@ -3918,6 +3950,20 @@ internal static partial class DrawingAnnotationRules
 
     internal static bool NeedsHoleTable((double X,double Y)[] holes,double scale=1) =>
         TableHoleIndices(holes,scale).Length>0;
+
+    // 选择当前空白区域能容纳的最长连续行段。首行是每栏重复的表头，行高取正式模板的实测值。
+    internal static int LastTableRow(double[] cumulative,int first,double available)
+    {
+        if(first<1 || first+1>=cumulative.Length || !Positive(available) || !Positive(cumulative[1])) return 0;
+        var limit=available-cumulative[1]+cumulative[first]+1e-9;
+        int end=first-1;
+        for(int i=first;i+1<cumulative.Length && cumulative[i+1]<=limit;i++)
+        {
+            if(!Positive(cumulative[i+1]-cumulative[i])) return 0;
+            end=i;
+        }
+        return end;
+    }
 
     // 坐标对必须唯一对应同一孔口。不可将两个方向分别命中的不同孔当作一孔。
     internal static int[] MatchTableRows((double X,double Y)[] available,(double X,double Y)[] rows)
@@ -4046,7 +4092,7 @@ internal static partial class DrawingAnnotationRules
     // 可共用零点的定位和外形不在对侧另补普通线性尺寸，独立设计控制项保留。
     internal static bool LinkPerimeter(int singleSide,int existingStations) =>
         StartsViewChain(singleSide,0) || existingStations>=ChainPair;
-    // 同页孔表逐孔核对失败时整张临时稿作废，改用同基准定位。不得仅凭数值相等消除尺寸。
+    // 坐标链只有核实基准和真实孔口才可替代普通定位，不得仅凭数值相等消除尺寸。
     internal static bool RailCoversSpan(bool atDatum,bool firstHole,bool lastHole) =>
         lastHole && (atDatum || firstHole);
     internal static bool MixedPerimeter(int existingStations,bool plainDatumLocation) =>
@@ -4155,7 +4201,7 @@ internal static partial class DrawingAnnotationRules
     }
 
     internal const string MissingLinkedAxis="同一视图应统一使用同基准坐标尺寸链，请核对未成链方向的孔位。";
-    // 孔表附页承担全部孔位时，主图仍保留两轴四侧。密集排优先保留至少四分之三容量，避开反复横穿孔说明的界线。
+    // 普通密集站的可读容量估算，不对已核实的表内孔另建坐标。
     internal static int MainRailTarget(int capacity) => Math.Max(ChainPair,
         capacity>=2*ChainPair ? (int)Math.Ceiling(capacity*.75) : capacity-1);
 
@@ -4163,7 +4209,7 @@ internal static partial class DrawingAnnotationRules
     internal static bool NeedsTextMove(bool ordinate,int conflicts,bool crossesText) =>
         !ordinate || conflicts>0 || crossesText;
 
-    // 有附页时，优先使用主图上能安全排下的全部站位。仅将放不下的坐标留给孔表。
+    // 按空位和避让代价计算候选站，不用于生成孔表代表位置。
     internal static int[] MainStations(double[] offsets, Func<int,double> penalty,bool fillRail=false,bool separateOrdinates=false)
     {
         // 先按两侧真实容量求上限。孔表覆盖余项时，避免为最后一站引入多条穿字、跨图引线。
@@ -4229,8 +4275,6 @@ internal static partial class DrawingAnnotationRules
             }
         return result;
     }
-    internal const string MissingPerimeter = "密集孔位未在相对两侧形成同基准定位，请核对可用空间和孔表。";
-    internal const string MissingMainStations = "主视图孔位缺少同基准的代表坐标，请结合孔表核对水平和垂直定位。";
 
     // 标注前按可见边估计主视图复杂度。只试更大的既有标准档，底部投影须留在标题栏左侧。
     // 主视图和辅助视图优先同比例。冲突时先移动、再缩小、最后省略本次自动创建的无标注轴测图。

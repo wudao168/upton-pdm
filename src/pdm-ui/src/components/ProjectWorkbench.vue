@@ -387,7 +387,7 @@ onBeforeUnmount(() => { generation++; logGeneration++; clearInterval(timer); win
               <i aria-hidden="true" /><small>{{ phase.name }}</small>
             </span>
           </div>
-          <div v-else>{{ isEffective(selected) ? stageName(selected) : '计划待审批／未排程' }}</div>
+          <div v-else>{{ isEffective(selected) ? stageName(selected) : selected.plan ? '待提交基线' : '未排程' }}</div>
         </div>
         <div class="wr-metrics">
           <article class="pdm-stat-card pdm-stat-card--compact wr-metric-card">

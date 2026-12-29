@@ -24,9 +24,10 @@ internal sealed partial class DrawingDimensioner
         var byView=bodies.ToDictionary(b=>b.Item1,b=>b.Item2);
         ClearNativeChamfers(byView,labels,findings);
         DrawingDimensionLabel.ClearWitnesses(labels,byView,frame.Valid?frame:page,title,pitch,stop);
-        DrawingDimensionLabel.ArrangeLeaders(labels.ToArray(),bodies,frame.Valid?frame:page,title,pitch.Step,
+        var obstacles=HasFaceTables?bodies.Concat(TableClearance.Select(r=>((IView)null,r))).ToArray():bodies;
+        DrawingDimensionLabel.ArrangeLeaders(labels.ToArray(),obstacles,frame.Valid?frame:page,title,pitch.Step,
             NoteAllowed,findings,stop);
-        if(freshMain!=null && frame.Valid)
+        if(freshMain!=null && frame.Valid && !HasFaceTables)
             DrawingDimensionLabel.ReserveNearLeader(document,freshMain,labels,bodies,viewBorder,frame,title,pitch.Step,NoteAllowed,findings,stop);
         // 孔说明及同侧文字列移动后重新核对外法线，避免将左上角的倒角带回右侧。
         if(labels.Any(l=>l.NativeChamfer!=null)) ClearNativeChamfers(byView,labels,findings);
@@ -126,7 +127,7 @@ internal sealed partial class DrawingDimensionLabel
                 TryMove(new Member{Label=single,Site=site},null,0,b);
             return;
         }
-        foreach(var body in bodies.Where(b=>b.Bounds.Valid))
+        foreach(var body in bodies.Where(b=>b.View!=null && b.Bounds.Valid))
         foreach(var group in LeaderGroups(labels,body.View,body.Bounds,step,across:m=>
         {
             if(m.Label.sourceDimension!=null && m.Label.type==swDimensionType_e.swDiameterDimension)
@@ -173,7 +174,7 @@ internal sealed partial class DrawingDimensionLabel
             }
         }
         // 同侧只有一条引线时不会进入合列处理。仅重排确有净空冲突的独立原生圆形标注。
-        foreach(var body in bodies.Where(b=>b.Bounds.Valid))
+        foreach(var body in bodies.Where(b=>b.View!=null && b.Bounds.Valid))
         foreach(var label in labels.Where(l=>l.View==body.View && l.LeaderCandidate &&
             l.type==swDimensionType_e.swDiameterDimension && l.sourceDimension!=null))
         {

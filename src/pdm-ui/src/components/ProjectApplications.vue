@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { newProjectProduct, productError } from '../projectProducts'
+import ProjectProducts from './ProjectProducts.vue'
+import ProductCategoriesDialog from './ProductCategoriesDialog.vue'
 import CompanyName from './CompanyName.vue'
 import CustomerSelect from './CustomerSelect.vue'
 import PersonName from './PersonName.vue'
@@ -25,6 +28,7 @@ const view = ref<ProjectApplicationView | null>(null)
 const detail = ref<ProjectApplicationDetail | null>(null)
 const loading = ref(false), pending = ref(false), error = ref('')
 const query = ref(''), status = ref(''), kind = ref('')
+const categoriesOpen = ref(false)
 const formOpen = ref(false), detailOpen = ref(false), approvalOpen = ref(false)
 const formTab = ref('info')
 const detailTab = ref('detail-info')
@@ -60,7 +64,7 @@ const approvalBudgetAccess = computed(() => detail.value?.application.data)
 const canViewApprovalBudget = computed(() => approvalBudgetAccess.value?.canViewBudget === true)
 const canEditApprovalBudget = computed(() => canViewApprovalBudget.value && approvalBudgetAccess.value?.canEditBudget === true)
 const customerChoice = ref('')
-const blank = (): ProjectApplicationInput & { contract: ProjectApplicationContractDraft } => ({ customerId: null, customerName: '', projectName: '', orderDate: null, deliveryDate: null, salesUsername: '', presalesUsernames: [], remarks: '', isSpecial: false, budgetAmounts: copyApplicationBudget(), settlementLines: [], contract: copyContractDraft() })
+const blank = (): ProjectApplicationInput & { contract: ProjectApplicationContractDraft } => ({ customerId: null, customerName: '', projectName: '', orderDate: null, deliveryDate: null, salesUsername: '', presalesUsernames: [], remarks: '', isSpecial: false, budgetAmounts: copyApplicationBudget(), products: [], settlementLines: [], contract: copyContractDraft() })
 const form = reactive(blank())
 const approvalData = reactive(blank())
 const approvalReserve = computed(() => canEditApprovalBudget.value
@@ -123,7 +127,7 @@ async function show(id: string) {
 }
 function copyApplicationDraft({ data }: ProjectApplication) {
   const input = data.input
-  return { ...input, presalesUsernames: [...(input.presalesUsernames ?? [])],
+  return { ...input, products: (input.products ?? []).map(row => ({ ...row, tags: [...row.tags] })), presalesUsernames: [...(input.presalesUsernames ?? [])],
     budgetAmounts: copyApplicationBudget(data.canViewBudget ? input.budgetAmounts : null),
     settlementLines: copyApplicationSettlement(input.settlementLines), contract: copyContractDraft(input.contract) }
 }
@@ -156,6 +160,7 @@ function edit(value?: ProjectApplication) {
   presalesReviewed.value = false
   presalesChanged.value = false
   Object.assign(form, value ? copyApplicationDraft(value) : blank())
+  if (!form.products?.length) form.products = [newProjectProduct()]
   if (!value) form.settlementLines = [newApplicationSettlementLine()]
   customerChoice.value = value?.data.input.customerId || value?.data.input.customerName || ''
   formOpen.value = true
@@ -311,6 +316,8 @@ async function save(submit: boolean) {
   if (!canEditFormBudget.value) delete data.budgetAmounts
   if (submit && canEditFormBudget.value && formBudgetAccess.value?.requiresBudget === true && !completeApplicationBudget(form.budgetAmounts))
     return warnOnFormTab('budget', '请补齐物料成本和人工成本预算；无费用的项目请填写0，也可先保存草稿。')
+  const invalidProduct = productError(data.products, submit)
+  if (invalidProduct) return warnOnFormTab('presales', invalidProduct)
   if (!checkPresales(submit)) return
   pending.value = true
   try {
@@ -404,7 +411,10 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
 
 <template>
   <section class="pdm-panel project-applications" aria-label="立项申请" :aria-busy="loading">
+    <ProductCategoriesDialog v-if="view?.canManageProductCategories && view.productCatalog" v-model="categoriesOpen"
+      :catalog="view.productCatalog" :token="token" @saved="view.productCatalog = $event; emit('changed')" />
     <div class="application-toolbar">
+      <button v-if="view?.canManageProductCategories" type="button" class="pdm-secondary-action" @click="categoriesOpen = true">产品分类</button>
       <button v-if="view?.canApply" class="pdm-primary-action" :disabled="pending" @click="edit()"><Plus :size="15" />新建申请</button>
       <label class="application-search"><SearchField><input v-model="query" aria-label="搜索立项申请" placeholder="申请单号、客户、项目或人员"></SearchField></label>
       <select v-model="status" aria-label="筛选申请状态"><option value="">全部状态</option><option v-for="item in ['草稿','待审批','已退回','已撤回',pendingApplicationContract,'已批准']" :key="item">{{ item }}</option></select>
@@ -457,6 +467,12 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           </el-tab-pane>
           <el-tab-pane label="售前资料" name="presales">
             <section class="application-tab-scroll application-tab-files" aria-label="售前资料">
+              <ProjectProducts v-if="presalesMode === 'application'" v-model="form.products" editable :disabled="formBusy"
+                :catalog="view?.productCatalog" :manage="view?.canManageProductCategories" @manage="categoriesOpen = true">
+                <template #before-actions>
+                  <el-checkbox v-model="presalesReviewed" class="presales-review" :disabled="formBusy">已核对售前资料</el-checkbox>
+                </template>
+              </ProjectProducts>
               <header v-if="presalesMode === 'supplement'" class="pdm-folder-toolbar">
                 <p v-if="newSupplementName !== null">保存后归入主项目的售前资料目录。</p>
                 <p v-else-if="supplementItem">{{ supplementItem.name }} · 保存后归入主项目的售前资料目录。</p>
@@ -492,7 +508,6 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
                 </table>
               </div>
               <p v-else class="application-hint">暂无已上传文件</p>
-              <el-checkbox v-if="presalesMode === 'application'" v-model="presalesReviewed" :disabled="formBusy">已核对售前资料</el-checkbox>
             </section>
           </el-tab-pane>
         </el-tabs>
@@ -588,6 +603,7 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           </el-tab-pane>
           <el-tab-pane label="售前资料" name="detail-presales">
             <section class="application-tab-scroll application-tab-files" aria-label="售前资料">
+              <ProjectProducts v-if="!detail.application.presalesOnly" :model-value="detail.application.data.input.products" />
               <div class="pdm-folder-toolbar">
                 <p v-if="detail.application.presalesOnly">{{ detail.application.data.input.projectName || '未命名草稿' }}</p>
                 <p v-else-if="detail.application.presalesReviewedAt" class="application-hint">
@@ -665,6 +681,7 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
 .application-detail-tabs .application-tab-scroll > h3:first-child { margin-top: 0; }
 .application-detail-tabs .application-tab-budget > section { display: grid; gap: 8px; }
 .application-tab-budget { display: grid; gap: 8px; padding: 1px 2px 8px; }
+.presales-review { height: 28px; margin: 0; }
 .application-tab-files .pdm-folder-toolbar { align-items: center; flex-wrap: wrap; padding: 8px 12px; }
 .application-tab-files .pdm-folder-toolbar p { flex: 1 1 210px; }
 .application-tab-files .pdm-file-name > span { overflow: hidden; text-overflow: ellipsis; }

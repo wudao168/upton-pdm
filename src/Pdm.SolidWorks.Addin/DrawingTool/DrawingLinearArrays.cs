@@ -166,7 +166,7 @@ internal sealed partial class DrawingDimensioner
             Math.Abs(Coordinate(r.Row.Last(),h)-zero))).ThenByDescending(r=>r.Row.Length))
         {
             var row=run.Row;
-            if(row.Any(a=>g.Indexed.Any(k=>SameCenter(a,k)) || TableContains(g,a))) continue;
+            if(row.Any(a=>g.Indexed.Any(k=>SameCenter(a,k)) || SkipAutomaticHoleLocation(g,a))) continue;
             if(zero>Coordinate(row.Last(),h)+tol) Array.Reverse(row);
             else if(zero>=Coordinate(row[0],h)-tol) continue;
             var first=row[0];
@@ -262,7 +262,7 @@ internal sealed partial class DrawingDimensioner
     private bool TryInclinedRow(ViewGeometry g,Anchor[] holes,Anchor? datum,List<string> findings)
     {
         if(IndividualStations || g.LinkedLocations || holes.Length<Rules.MinimumChainHoleCount ||
-            g.OriginalDimensions.Any(IsOrdinate) || holes.Any(p=>TableContains(g,p)) ||
+            g.OriginalDimensions.Any(IsOrdinate) || holes.Any(p=>SkipAutomaticHoleLocation(g,p)) ||
             HasDesignLocation(g,holes,true) || HasDesignLocation(g,holes,false)) return false;
         var row=holes.OrderBy(p=>p.X).ToArray();
         if(!SlopingRow(g,row,out var step)) return false;

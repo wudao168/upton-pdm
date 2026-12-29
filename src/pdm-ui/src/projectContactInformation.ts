@@ -12,6 +12,7 @@ export interface ProjectContactInformation {
   entries?: ProjectContactEntry[]
 }
 export interface ProjectContactInformationView {
+  products?: import('./projectProducts').ProjectProduct[]
   information: ProjectContactInformation
   customerName: string
   canEdit: boolean

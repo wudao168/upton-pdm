@@ -315,6 +315,45 @@ describe('MaterialManagement', () => {
     wrapper.unmount()
   })
 
+  it('点击料号和规格复制原值，点击名称查看同一料品详情', async () => {
+    const specification = '00102 / Φ5'
+    const material = { ...(await api.listMaterials())[0], materialCode: '01010005002', name: '插座', specification }
+    api.listMaterials.mockResolvedValue([material])
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const wrapper = mount(MaterialManagement, {
+      props: { token: 'token', canEdit: false, canApprove: false, canManageIntegration: false },
+      global: { plugins: [ElementPlus] },
+    })
+    try {
+      await flushPromises()
+      const inspector = wrapper.getComponent({ name: 'ObjectInspector' })
+      await wrapper.get('button[aria-label="复制料号 01010005002"]').trigger('click')
+      await flushPromises()
+      expect(writeText).toHaveBeenCalledExactlyOnceWith('01010005002')
+      expect(globalStatus.value?.message).toBe('已复制料号')
+      expect(inspector.props('modelValue')).toBe(false)
+
+      await wrapper.get(`button[aria-label="复制规格 ${specification}"]`).trigger('click')
+      await flushPromises()
+      expect(writeText).toHaveBeenLastCalledWith(specification)
+      expect(globalStatus.value?.message).toBe('已复制规格')
+      expect(inspector.props('modelValue')).toBe(false)
+
+      const name = wrapper.get('button[aria-label="查看料品 01010005002 详情"]')
+      expect(name.text()).toBe('插座')
+      await name.trigger('click')
+      expect(inspector.props('title')).toBe('插座')
+      expect(inspector.props('modelValue')).toBe(true)
+      expect(writeText).toHaveBeenCalledTimes(2)
+    } finally {
+      wrapper.unmount()
+      if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+      else Reflect.deleteProperty(navigator, 'clipboard')
+    }
+  })
+
   it('keeps the newest search result when an older search responds later', async () => {
     const wrapper = mount(MaterialManagement, {
       props: { token: 'token', canEdit: true, canApprove: false, canManageIntegration: false },
@@ -1044,9 +1083,12 @@ describe('MaterialManagement', () => {
     expect(layout.element.children).toHaveLength(2)
     expect(nav.attributes('aria-label')).toBe('料品分类')
     expect(wrapper.get('.material-master-content').attributes('aria-label')).toBe('料品列表')
-    expect(layout.classes()).toContain('is-category-collapsed')
-    expect(wrapper.find('.material-category-all').exists()).toBe(false)
-    expect(wrapper.find('.material-category-nav .el-tree').exists()).toBe(false)
+    expect(layout.classes()).not.toContain('is-category-collapsed')
+    expect(nav.find('.el-tree').exists()).toBe(true)
+    const collapse = wrapper.get('button[aria-label="收起料品分类"]')
+    expect(collapse.attributes('aria-expanded')).toBe('true')
+    await collapse.trigger('click')
+    expect(nav.find('.el-tree').exists()).toBe(false)
     const expand = wrapper.get('button[aria-label="展开料品分类"]')
     expect(expand.attributes('aria-expanded')).toBe('false')
     await expand.trigger('click')
@@ -1079,7 +1121,6 @@ describe('MaterialManagement', () => {
       global: { plugins: [ElementPlus] },
     })
     await flushPromises()
-    await wrapper.get('button[aria-label="展开料品分类"]').trigger('click')
     const nav = wrapper.get('.material-category-nav')
     expect(nav.text()).toContain('0101 仅同步')
     expect(nav.text()).toContain('0102 可创建')

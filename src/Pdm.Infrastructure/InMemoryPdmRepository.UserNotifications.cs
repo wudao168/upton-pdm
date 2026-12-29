@@ -194,6 +194,11 @@ public sealed partial class InMemoryPdmRepository : IInboxWorkStore
     public async Task CreateUserNotificationsAsync(IReadOnlyList<UserNotification> notifications, CancellationToken cancellationToken)
     {
         notifications = await NotificationRecipientPolicy.FilterAsync(this, notifications, cancellationToken);
+        InsertFilteredUserNotifications(notifications);
+    }
+
+    internal void InsertFilteredUserNotifications(IReadOnlyList<UserNotification> notifications)
+    {
         lock (gate) InsertUserNotifications(notifications);
     }
 

@@ -52,6 +52,7 @@ public static class PermissionCodes
     public const string ProjectApplicationSubmit = "project.application.submit";
     public const string ProjectApplicationPresalesConfirm = "project.application.presales.confirm";
     public const string ProjectApplicationPresalesMaintain = "project.application.presales.maintain";
+    public const string ProductCategoryManage = "project.application.product-category.manage";
     public const string ProjectApplicationApprove = "project.application.approve";
     public const string ProjectApplicationBudgetView = "project.application.budget.view";
     public const string ProjectApplicationBudgetAdd = "project.application.budget.add";
@@ -185,6 +186,11 @@ public static class RolePermissionCatalog
             "在本人被指定协同的立项申请中逐项确认、上传资料，并在建项后补件。仅可访问对应清单和附件。", Sensitive: true) { Scope = "company" },
         new(PermissionCodes.ProjectApplicationPresalesMaintain, "维护售前资料", "立项申请",
             "在授权公司内查看、确认可维护的立项申请售前清单和附件，建项后可补件。待审批期间由申请人修改并重新提交。", Sensitive: true) { Scope = "company" },
+        new(PermissionCodes.ProductCategoryManage, "维护产品分类", "立项申请",
+            "在授权公司内新增、改名、停用或启用产品分类。该权限不授予立项资料的访问权。", Sensitive: true)
+        {
+            Scope = "company", Routes = [new("PUT", "/api/project-applications/product-categories")]
+        },
         new(PermissionCodes.ProjectApplicationBudgetView, "查看立项预算", "立项申请", "在有权访问的立项申请及历史记录中查看预算。", Sensitive: true),
         new(PermissionCodes.ProjectApplicationBudgetAdd, "追加立项预算", "立项申请", "在有权查看预算的已建项申请中追加或冲销预算，保留原始快照。", Sensitive: true),
         new(PermissionCodes.ProjectBudgetAdjustmentReceive, "接收立项预算调整待办", "项目预算", "接收授权项目的预算调整待办，需能查看立项金额并维护执行预算。", Sensitive: true),

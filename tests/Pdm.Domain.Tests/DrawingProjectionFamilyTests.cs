@@ -4,6 +4,171 @@ namespace Upton.Pdm.Domain.Tests;
 
 public class DrawingProjectionFamilyTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SplitHoleTableUsesEveryPhysicalDataRowOnce(bool bottom)
+    {
+        var physical=bottom ? new[]{(0,13),(14,49),(50,69)} : new[]{(0,14),(15,50),(51,69)};
+        var ranges=physical.Select(p=>Rules.HoleDataRange(70,bottom,p.Item1,p.Item2)).ToArray();
+        Assert.Equal(new[]{(1,14),(15,50),(51,69)},ranges);
+        Assert.True(Rules.CoversRows(69,ranges));
+        Assert.Equal(bottom?69:0,Rules.PhysicalHoleRow(70,bottom,0));
+        var data=Enumerable.Range(1,69).Select(i=>Rules.PhysicalHoleRow(70,bottom,i)).ToArray();
+        Assert.Equal(Enumerable.Range(bottom?0:1,69).ToArray(),data);
+        Assert.Equal((-1,-1),Rules.HoleDataRange(70,bottom,0,70));
+        Assert.False(Rules.CoversRows(69,[(1,14),(16,50),(51,69)]));
+        Assert.False(Rules.CoversRows(69,[(1,14),(14,50),(51,69)]));
+    }
+
+    [Fact]
+    public void PrintedHoleNumbersRequireUniqueCorrespondenceNotJustMatchingCounts()
+    {
+        var tags=Enumerable.Range(1,69).Select(i=>i.ToString()).ToArray();
+        var printed=tags.ToHashSet();
+        var notes=tags.Select(t=>Rules.HoleTagKey(" \u200B"+t+"\uFEFF ")).ToArray();
+        Assert.True(Rules.CompleteCoordinateInventory(69,70,70,printed,notes));
+        Assert.False(Rules.CompleteCoordinateInventory(69,70,70,printed,notes[..68]));
+        notes[68]=notes[0];
+        Assert.False(Rules.CompleteCoordinateInventory(69,70,70,printed,notes));
+        Assert.NotEqual(Rules.HoleTagKey("01"),Rules.HoleTagKey("1"));
+    }
+
+    [Fact]
+    public void OnlyConfirmedOverflowCanAppendOneLastSheetWithoutAlteringAnyTemplateSheet()
+    {
+        string[] original=["首页","加工详图"];
+        string[] withTable=["首页","加工详图","孔表"];
+        Assert.True(Rules.CanAppendHoleSheet(original,true,false));
+        Assert.False(Rules.CanAppendHoleSheet(original,false,false));
+        Assert.False(Rules.CanAppendHoleSheet(original,true,true));
+        Assert.False(Rules.CanAppendHoleSheet(withTable,true,false));
+        Assert.True(Rules.OutputSheetsMatch(original,original,false));
+        Assert.True(Rules.OutputSheetsMatch(original,withTable,true));
+        Assert.False(Rules.OutputSheetsMatch(original,withTable,false));
+        Assert.False(Rules.OutputSheetsMatch(original,["首页","孔表","加工详图"],true));
+        Assert.False(Rules.OutputSheetsMatch(original,["首页","加工详图","孔表","孔表2"],true));
+        Assert.False(Rules.OutputSheetsMatch(original,original,true));
+        Assert.True(Rules.OutputSheetsMatch(withTable,withTable,false));
+        Assert.Equal("孔位及规格见第 3 页孔表",Rules.HolePageIndex(withTable.Length));
+    }
+
+    [Fact]
+    public void CoordinatePairsAndOpeningGeometryMustMatchBeforeCreditingTheSourceView()
+    {
+        double[] first=[.02,.03,0,0,0,1,.004];
+        double[] second=[.06,.04,0,0,0,1,.004];
+        double[] sameCenterReverseFace=[.02,.03,.01,0,0,-1,.004];
+        double[] anotherDiameter=[.02,.03,0,0,0,1,.006];
+        var map=Rules.MatchTableRows([(.06,.04),(.02,.03),(.03,.02)],[(.02,.03),(.06,.04)]);
+        Assert.Equal(new[]{1,0},map);
+        var other=new[]{second,first,anotherDiameter};
+        Assert.True(Rules.CorrespondingOpenings([first,second],map.Select(i=>other[i]).ToArray()));
+        Assert.False(Rules.CorrespondingOpenings([first],[sameCenterReverseFace]));
+        Assert.False(Rules.CorrespondingOpenings([first],[anotherDiameter]));
+        Assert.False(Rules.CorrespondingOpenings([first,second],[first]));
+        Assert.False(Rules.CorrespondingOpenings([],[]));
+    }
+
+    [Fact]
+    public void WholeTableFitsBelowTheHeaderOnlyWhenEveryWrappedRowIsIncluded()
+    {
+        var sum=new double[71];
+        sum[1]=.006;
+        for(int r=1;r<=69;r++) sum[r+1]=sum[r]+(r%10==0?.010:.005);
+        var empty=Array.Empty<(double,double,double,double)>();
+        var plan=Rules.PlanTableColumns((0,0,.145,.20),empty,.070,sum);
+        Assert.Equal(2,plan.Length);
+        Assert.True(Rules.CoversRows(69,plan.Select(c=>(c.First,c.Last)).ToArray()));
+        Assert.Equal(sum[70]+sum[1],plan.Sum(c=>c.Height),8);
+        Assert.All(plan,c=>Assert.True(c.Height<=.20+1e-9));
+        Assert.Empty(Rules.PlanTableColumns((0,0,.145,.19),empty,.070,sum));
+        Assert.Empty(Rules.PlanTableColumns((0,0,.145,.20),empty,.070,sum,new[]{45,69}));
+        Assert.Equal(2,Rules.PlanTableColumns((0,0,.145,.20),empty,.070,sum,new[]{35,69}).Length);
+    }
+
+    [Fact]
+    public void SamePagePlannerCombinesShortSideColumnsAndProtectsReservedAreas()
+    {
+        var blocks=new[]{(0d,0d,.05,.054),(.108,0d,.16,.054)};
+        var sum=Enumerable.Range(0,40).Select(i=>i*.006).ToArray();
+        var plan=Rules.PlanTableColumns((0,0,.16,.12),blocks,.05,sum);
+        Assert.Equal(3,plan.Length);
+        Assert.True(Rules.CoversRows(38,plan.Select(c=>(c.First,c.Last)).ToArray()));
+        Assert.True(plan[0].Top-plan[0].Height>=.054-1e-9);
+        Assert.True(plan[2].Top-plan[2].Height>=.054-1e-9);
+        Assert.True(plan[1].Left>=plan[0].Left+.05+Rules.CoordinateGap-1e-9);
+        Assert.Empty(Rules.PlanTableColumns((0,0,.16,.12),blocks,.053,sum));
+    }
+
+    [Fact]
+    public void OnlyProvenOrdinaryMarksCanBeOmittedFromTheAutomaticPass()
+    {
+        Assert.Equal(.0025,Rules.HoleTableMinimumText);
+        Assert.Equal(4,Rules.PlannedModelMask(1,4,true,false));
+        Assert.Equal(5,Rules.PlannedModelMask(1,4,true,null));
+        Assert.Equal(5,Rules.PlannedModelMask(1,4,true,true));
+        Assert.Equal(1,Rules.PlannedModelMask(1,4,false,false));
+        Assert.Equal(1,Rules.PlannedModelMask(1,4,false,null));
+    }
+
+    [Fact]
+    public void NewHoleTableRaisesOnlyInsufficientCoordinatePrecision()
+    {
+        var simple=new[]{(.02448,.04011)};
+        Assert.Equal(2,Rules.NewTableDigits(2,simple));
+        Assert.Equal(3,Rules.NewTableDigits(2,simple.Append((.024477,.04011)).ToArray()));
+        Assert.Equal(3,Rules.NewTableDigits(2,simple.Append((.02448,.040407)).ToArray()));
+        Assert.Equal(4,Rules.NewTableDigits(4,simple));
+        Assert.Equal(5,Rules.NewTableDigits(5,new[]{(.024477,.040407)}));
+    }
+
+    [Fact]
+    public void HoleTableMustDisplayTheRequiredValueEvenWhenNativePrecisionWasSet()
+    {
+        Assert.True(Rules.TableCoordinateMatches(.04040690,.040407,3));
+        Assert.True(Rules.TableCoordinateMatches(-.04040690,-.040407,3));
+        Assert.True(Rules.TableCoordinateMatches(.02448,.02448,2));
+        Assert.False(Rules.TableCoordinateMatches(.0404091,.04041,3));
+        Assert.False(Rules.TableCoordinateMatches(-.040407,.040407,3));
+        Assert.False(Rules.TableCoordinateMatches(.040407,.040407,1));
+    }
+
+    [Fact]
+    public void VerifiedTableReplacesOnlyAnUnsharedOrdinaryStationOnItsOwnDatum()
+    {
+        Assert.True(Rules.TableReplacesStation(.042,.01,.01,.042,1,true,false,false));
+        Assert.False(Rules.TableReplacesStation(.042,.01,.02,.042,1,true,false,false));
+        Assert.False(Rules.TableReplacesStation(.042,.01,.01,.042,1,false,false,false));
+        Assert.False(Rules.TableReplacesStation(.042,.01,.01,.042,1,true,true,false));
+        Assert.False(Rules.TableReplacesStation(.042,.01,.01,.042,1,true,false,true));
+        Assert.False(Rules.TableReplacesStation(.01,.01,.01,.01,1,true,false,false));
+    }
+
+    [Fact]
+    public void TwentyDistinctStationsRequireTheSameVerifiedMachiningFace()
+    {
+        var front=new object();
+        var back=new object();
+        Assert.Empty(Rules.WholeFaceRows(Enumerable.Repeat(front,19).Append(back).ToArray()));
+        var mixed=Enumerable.Repeat(front,19).Append(back).Append(front).ToArray();
+        Assert.Equal(Enumerable.Range(0,19).Append(20),Rules.WholeFaceRows(mixed));
+        Assert.Equal(40,Rules.WholeFaceRows(Enumerable.Repeat(front,20).Concat(Enumerable.Repeat(back,20)).ToArray()).Length);
+        Assert.Empty(Rules.WholeFaceRows(new object[30]));
+    }
+
+    [Fact]
+    public void SameSheetHoleTableAccountsForTheRepeatedHeaderAndWrappedSpecifications()
+    {
+        var heights=new[]{0d,.005,.009,.017,.021,.025};
+        Assert.Equal(2,Rules.LastTableRow(heights,1,.017));
+        Assert.Equal(4,Rules.LastTableRow(heights,3,.013));
+        Assert.True(Rules.LastTableRow(heights,2,.012)<2);
+        Assert.True(Rules.CoversRows(4,new[]{(0,2),(3,4)}));
+        Assert.False(Rules.CoversRows(4,new[]{(0,2),(2,4)}));
+        Assert.False(Rules.CoversRows(4,new[]{(0,2),(4,4)}));
+    }
+
     [Fact]
     public void DatumRequiresRealScaledRimAndMirrorsModelStation()
     {

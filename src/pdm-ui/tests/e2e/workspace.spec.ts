@@ -4352,6 +4352,150 @@ test('standard materials no longer expose a standard structure tab', async ({ pa
   await expect(tabs.getByRole('tab', { name: '标准结构', exact: true })).toHaveCount(0)
 })
 
+test('presales products group tags and locate the same product in both project searches', async ({page}, info) => {
+  await page.setViewportSize({ width:1787, height:982 })
+  page.setDefaultTimeout(9000)
+  const errors: string[] = []
+  page.on('pageerror', e => errors.push(e.message))
+  page.on('console', m => { if (['error','warning'].includes(m.type())) { errors.push(m.type()+': '+m.text()); console.log(m.text()) } })
+  await page.route('**/api/auth/login', route => route.fulfill({ json: {
+    accessToken:'fixture-presales-products', expiresAt:'2099-01-01T00:00:00Z', username:'admin', displayName:'系统管理员', role:'Administrator',
+    permissions:['project.view','project.content.view','project.application.submit','project.application.product-category.manage'],
+    primaryCompanyId:'org-ks',activeCompanyId:'org-ks',activeCompanyName:'测试公司',accessibleCompanies:[{id:'org-ks',name:'测试公司',code:'7'}]
+  }}))
+  const categories = [{id:'pump', name:'泵', enabled:true},{id:'valve', name:'阀门',enabled:true}]
+  const products = [
+    {id:'a',name:'水泵',model:'AP-1',categoryId:'pump',categoryName:'泵',tags:['新能源','气密检测']},
+    {id:'b',name:'电磁阀',model:'NV-3',categoryId:'valve',categoryName:'阀门',tags:['出口']}
+  ]
+  const project = {id:projectId,code:'P700001',name:'水泵检测线',vaultLocation:'D:/PDM/P700001',releaseLocation:'D:/Release/P700001',rootProjectId:projectId,organizationId:'org-ks',projectTypeCode:'P',canReadContent:true,
+    isActive:true,quantity:1,serialNumbers:[],collaborativeProjectManagers:[],designers:[],owner:'admin',effectiveProjectPermissions:['project.content.view'],productFilters:products}
+  await page.route('**/api/projects', r=>r.fulfill({json:[project]}))
+  await page.route('**/api/projects/'+projectId,r=>r.fulfill({json:project}))
+  await page.route('**/api/projects/*/contact-information',r=>r.fulfill({json:{information:{projectId,entries:[],rowVersion:0},customerName:'测试客户',canEdit:false,products}}))
+  await page.route('**/api/project-applications', r => r.fulfill({ json: { applications:[], canApply:true,canApprove:false,people:[],customers:[],
+    numberingOptions:{organizations:[],projectTypes:[],equipmentTypes:[]}, productCatalog:{revision:1,categories,tags:['新能源','出口']},canManageProductCategories:true } }))
+  await page.route('**/api/project-applications/product-categories', r => {
+    const data = r.request().postDataJSON()
+    return r.fulfill({json:{ ...data, categories:data.categories.map((c:typeof categories[number],i:number) =>
+      ({ ...c, id:c.id.startsWith('00000000-') ? 'added-'+i : c.id })), revision:2,tags:['新能源','出口'] }})
+  })
+  await page.goto('/')
+  const login=page.getByLabel('登录PLM')
+  await login.getByRole('textbox',{name:'账号'}).fill('admin')
+  await login.getByLabel('密码',{exact:true}).fill('correct-password')
+  await login.getByRole('button',{name:'登录',exact:true}).click()
+  await page.locator('.pdm-sidebar').getByRole('button',{name:'项目总览',exact:true}).click()
+  await page.getByRole('tab',{name:'立项申请',exact:true}).click()
+  await page.getByRole('button',{name:'新建申请',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'新建立项申请',exact:true})
+  await dialog.getByRole('tab',{name:'售前资料'}).click()
+  const productHeader = dialog.locator('.application-products header')
+  const review = productHeader.getByText('已核对售前资料', {exact:true})
+  const manage = productHeader.getByRole('button', {name:'分类管理', exact:true})
+  async function checkReviewPosition() {
+    await expect(dialog.getByRole('checkbox', {name:'已核对售前资料'})).toHaveCount(1)
+    await expect(review).toBeInViewport()
+    await expect(manage).toBeInViewport()
+    const checkBox = (await review.boundingBox())!
+    const button = (await manage.boundingBox())!
+    expect(checkBox.x + checkBox.width).toBeLessThanOrEqual(button.x)
+    expect(Math.abs(checkBox.y + checkBox.height / 2 - button.y - button.height / 2)).toBeLessThanOrEqual(3)
+  }
+  await checkReviewPosition()
+  await manage.click()
+  await expect(page.getByRole('textbox',{name:'分类名称 1',exact:true})).toHaveValue('泵')
+  const categoryDialog = page.getByRole('dialog',{name:'产品分类管理'})
+  const categoryName = (index:number) => categoryDialog.getByRole('textbox',{name:'分类名称 '+index,exact:true})
+  for (const [i, name] of ['汽车热管理系统零部件','压铸件','塑料件','其他产品'].entries()) {
+    await categoryDialog.getByRole('button',{name:'新增分类',exact:true}).click()
+    await categoryName(i+3).fill(name)
+  }
+  await categoryDialog.locator('.category-grip').nth(3).dragTo(categoryName(1))
+  await expect(categoryName(1)).toHaveValue('压铸件')
+  await categoryDialog.getByRole('button',{name:'下移分类 2'}).click()
+  await expect(categoryName(2)).toHaveValue('阀门')
+  await expect(categoryName(3)).toHaveValue('泵')
+  const offsets = await categoryDialog.locator('.category-order').evaluateAll(items => items.map(item => item.getBoundingClientRect().left))
+  expect(new Set(offsets).size).toBe(1)
+  await page.screenshot({path:info.outputPath('category-order.png'), animations:'disabled'})
+  await page.setViewportSize({width:412,height:850})
+  await expect(categoryName(4)).toBeInViewport()
+  await page.screenshot({path:info.outputPath('category-narrow.png'),animations:'disabled'})
+  await page.setViewportSize({width:1787,height:982})
+  await categoryDialog.getByRole('button',{name:'保存分类',exact:true}).click()
+  await expect(categoryDialog).toBeHidden()
+  await manage.click()
+  await expect(categoryName(1)).toHaveValue('压铸件')
+  await expect(categoryName(4)).toHaveValue('汽车热管理系统零部件')
+  await categoryDialog.getByRole('button',{name:'取消',exact:true}).click()
+  await expect(categoryDialog).toBeHidden()
+  await expect(dialog.locator('.product-list tbody tr')).toHaveCount(1)
+  await expect(dialog.getByRole('button',{name:'删除产品 1'})).toBeDisabled()
+  await dialog.getByLabel('产品名称 1').fill('水泵')
+  await dialog.getByLabel('产品型号 1').fill('AP-1')
+  async function pick(scope: Locator, label:string, value:string) {
+    await scope.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:label,exact:true})}).click()
+    await page.getByRole('option',{name:value,exact:true}).click()
+  }
+  await dialog.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'产品分类 1', exact:true})}).click()
+  await expect(page.getByRole('listbox',{name:'产品分类 1'}).getByRole('option')).toHaveText(['压铸件','阀门','泵','汽车热管理系统零部件','塑料件','其他产品'])
+  await page.getByRole('option',{name:'泵',exact:true}).click()
+  await pick(dialog,'产品标签 1','新能源')
+  const tags = dialog.getByRole('combobox',{name:'产品标签 1'})
+  await tags.fill('气密检测')
+  await expect(page.getByRole('option',{name:'气密检测',exact:true})).toBeVisible()
+  await tags.press('Enter')
+  await expect(dialog.locator('.product-list')).toContainText('气密检测')
+  await dialog.getByRole('heading',{name:'产品信息'}).click()
+  await expect(dialog.locator('.product-list')).toContainText('新能源')
+  await expect(page.getByRole('option',{name:'气密检测',exact:true})).toBeHidden()
+  await page.screenshot({path:info.outputPath('products.png')})
+  await page.setViewportSize({width:412,height:850})
+  await expect(dialog.getByLabel('产品名称 1')).toBeVisible()
+  await expect(dialog.locator('.product-tag-picker .el-tag')).toHaveCount(2)
+  await checkReviewPosition()
+  await page.screenshot({path:info.outputPath('narrow.png')})
+  await page.setViewportSize({width:1787,height:982})
+  await dialog.getByRole('button',{name:'取消',exact:true}).click()
+  await expect(dialog).toBeHidden()
+  await page.locator('#tab-projects').click()
+  const filters = page.locator('.pdm-project-filters:visible')
+  const projectQuery = filters.getByRole('searchbox',{name:'搜索项目'})
+  await projectQuery.fill('电磁')
+  await filters.getByRole('button',{name:'搜索',exact:true}).click()
+  await expect(page.getByRole('button',{name:'进入项目 P700001'})).toBeVisible()
+  await pick(filters,'产品分类筛选','泵')
+  await expect(page.getByText('未找到匹配项目',{exact:true})).toBeVisible()
+  await projectQuery.fill(' 水泵 ')
+  await projectQuery.press('Enter')
+  await expect(page.getByRole('button',{name:'进入项目 P700001'})).toBeVisible()
+  await page.screenshot({path:info.outputPath('product-name.png'),animations:'disabled'})
+  await pick(filters,'产品标签筛选','出口')
+  await expect(page.getByText('未找到匹配项目',{exact:true})).toBeVisible()
+  await pick(filters,'产品标签筛选','新能源')
+  await page.getByRole('button',{name:'进入项目 P700001'}).click()
+  await page.getByRole('navigation', {name:'项目功能'}).getByRole('button',{name:'信息',exact:true}).click()
+  await expect(page.locator('.application-products:visible')).toContainText('AP-1')
+  await page.screenshot({path:info.outputPath('information.png')})
+  await page.getByRole('button',{name:'浏览项目',exact:true}).click()
+  const browser = page.locator('.pdm-project-browser-filters:visible')
+  const browseQuery = page.locator('.pdm-project-browser-dialog:visible').getByRole('searchbox',{name:'搜索项目'})
+  await browseQuery.fill('电磁')
+  await expect(page.getByLabel('选择浏览项目 P700001')).toBeVisible()
+  await pick(browser,'产品分类筛选','泵')
+  await expect(page.getByText('没有符合搜索条件的项目。')).toBeVisible()
+  await browseQuery.fill('水泵')
+  await pick(browser,'产品标签筛选','出口')
+  await expect(page.getByText('没有符合搜索条件的项目。')).toBeVisible()
+  await pick(browser,'产品标签筛选','新能源')
+  await expect(page.getByLabel('选择浏览项目 P700001')).toBeVisible()
+  await expect(page.getByRole('option',{name:'新能源',exact:true})).toBeHidden()
+  await page.screenshot({path:info.outputPath('filters.png'), animations:'disabled'})
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  expectNoRuntimeErrors(errors)
+})
+
 test('special project application keeps null order date and complete submission approval history over HTTP', async ({ page }, testInfo) => {
   test.setTimeout(120_000)
   page.setDefaultTimeout(15_000)
@@ -7232,7 +7376,7 @@ test.beforeEach(async ({ page }, testInfo) => {
     ...(/project budget|budget viewers|assessment labor rates|approved settlement details/.test(testInfo.title) ? ['project.budget.view'] : []),
     ...(/release/.test(testInfo.title) ? ['release.manage', 'release.mechanical'] : []),
     ...(/drawing review/.test(testInfo.title) ? ['drawing-review.decide'] : []),
-    ...(/^wear-part BOM/.test(testInfo.title) ? ['project.content.export', 'bom.mechanical.row.export'] : []),
+    ...(/^wear-part BOM/.test(testInfo.title) ? ['project.content.export', 'bom.mechanical.row.export', 'bom.electrical.row.export'] : []),
   ]
   let currentUsername = 'engineer'
   const tablePreferences = new Map<string, Record<string, string>>()
@@ -8503,13 +8647,23 @@ test('wear-part BOM aggregates categories and stays outside release', async ({ p
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   await page.route(`**/api/projects/${projectId}/bom-release-locks`, route => route.fulfill({ json: [] }))
+  await page.route(`**/api/projects/${projectId}/boms/planned-outside`, route => route.fulfill({ json: [] }))
+  await page.route(`**/api/bom-entry-options/${projectId}`, route => route.fulfill({
+    json: { options: { revision: 1, material: [], surfaceTreatment: [], heatTreatment: [] }, canManage: false },
+  }))
+  await page.route(new RegExp('/api/projects/' + projectId + '/boms/(Standard|NonStandard|Electrical)/set-quantities$'), route => route.fulfill({ json: [] }))
   const exports: string[] = []
+  await page.route(new RegExp(`/api/projects/${projectId}/boms/(Standard|NonStandard|Electrical)/export$`), route => {
+    const kind = new URL(route.request().url()).pathname.split('/').at(-2)
+    return route.fulfill({ headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${kind}.xlsx"` }, body: 'download-response' })
+  })
   await page.route(`**/api/projects/${projectId}/boms/wear-parts/export?*`, route => {
     const query = new URL(route.request().url()).searchParams
     const includeDrawings = query.get('includeDrawings') === 'true'
-    const mode = query.get('mode')
-    exports.push(`${mode}/${includeDrawings}`)
-    const zip = includeDrawings && mode === 'Summary'
+    expect(query.has('mode')).toBe(false)
+    exports.push(String(includeDrawings))
+    const zip = includeDrawings && exports.length === 1
     const name = zip ? '易损件BOM_含图纸.zip' : '易损件BOM.xlsx'
     return route.fulfill({ headers: { 'Content-Type': zip ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` }, body: 'download-response' })
@@ -8523,6 +8677,16 @@ test('wear-part BOM aggregates categories and stays outside release', async ({ p
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await enterProject(page)
   await page.getByRole('button', { name: 'BOM', exact: true }).click()
+  for (const [label, kind] of [['标准件', 'Standard'], ['非标件', 'NonStandard'], ['电气件', 'Electrical']]) {
+    await page.getByRole('tab', { name: new RegExp(`^${label}`) }).click()
+    const exportAction = page.getByTitle('汇总导出 Excel', { exact: true })
+    await expect(exportAction).toBeAttached()
+    if (!await exportAction.isVisible())
+      await page.locator('.pdm-bom-operation-menu').getByText('更多操作', { exact: true }).click()
+    const [download] = await Promise.all([page.waitForEvent('download'), exportAction.click()])
+    expect(download.suggestedFilename()).toBe(`${kind}.xlsx`)
+    await expect(page.getByRole('dialog', { name: /导出.*BOM/ })).toHaveCount(0)
+  }
   await page.getByRole('tab', { name: /易损件/ }).click()
 
   await expect(page.getByRole('tab', { name: '易损件 2' })).toHaveAttribute('aria-selected', 'true')
@@ -8535,7 +8699,7 @@ test('wear-part BOM aggregates categories and stays outside release', async ({ p
   await expect(page.getByRole('button', { name: '保存BOM' })).toHaveCount(0)
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   const open = summary.getByRole('button', { name: '导出', exact: true })
-  const dialog = page.getByRole('dialog', { name: '导出BOM' })
+  const dialog = page.getByRole('dialog', { name: '导出易损件BOM' })
   const include = dialog.getByRole('checkbox', { name: '附带 2D PDF 图纸' })
   const confirm = dialog.getByRole('button', { name: '确认导出' })
   async function exportFile() {
@@ -8546,10 +8710,11 @@ test('wear-part BOM aggregates categories and stays outside release', async ({ p
 
   await open.click()
   await expect(include).toBeChecked()
+  await expect(dialog.getByRole('radio')).toHaveCount(0)
+  expect((await dialog.boundingBox())!.height).toBeLessThan(250)
   await page.screenshot({ path: testInfo.outputPath('wear-part-bom-export.png'), animations: 'disabled' })
   expect(await exportFile()).toBe('易损件BOM_含图纸.zip')
   await open.click()
-  await dialog.getByRole('radio', { name: /结构导出/ }).check()
   await include.uncheck()
   expect(await exportFile()).toBe('易损件BOM.xlsx')
 
@@ -8557,10 +8722,9 @@ test('wear-part BOM aggregates categories and stays outside release', async ({ p
   await open.click()
   await expect(include).toBeChecked()
   await expect(confirm).toBeInViewport()
-  await dialog.getByRole('radio', { name: /结构导出/ }).check()
   expect(await exportFile()).toBe('易损件BOM.xlsx')
   await expect(page.getByText('没有可打包的 2D PDF，已导出 Excel。具体原因见「图纸清单」。')).toBeVisible()
-  expect(exports).toEqual(['Summary/true', 'Structure/false', 'Structure/true'])
+  expect(exports).toEqual(['true', 'false', 'true'])
   expectNoRuntimeErrors(errors)
 })
 
@@ -9658,7 +9822,7 @@ test('project overview filters cards and opens project logs without switching pr
   expectNoRuntimeErrors(errors)
 })
 
-test('project plan toolbar filters keep table and gantt rows aligned over LAN HTTP', async ({ page }) => {
+test('project plan toolbar filters keep table and gantt rows aligned over LAN HTTP', async ({ page }, testInfo) => {
   await mockPlanCompanionPanels(page)
   const project = { id: projectId, code: 'PLAN-FILTER', name: '甘特图筛选验收', owner: 'admin', primaryProjectManager: 'admin',
     collaborativeProjectManagers: [], designers: ['engineer'], designLeads: [], quantity: 1, serialNumbers: [], isActive: true,
@@ -9697,7 +9861,31 @@ test('project plan toolbar filters keep table and gantt rows aligned over LAN HT
   await expect(taskNames()).toHaveText(['机械设计', '电气设计', '机械装配', '装配验收'])
   await expect(page.getByRole('button', { name: '批量调整', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '重新生成', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: '提交审批', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '提交基线', exact: true })).toHaveCount(0)
+  const deleteTask = page.getByRole('button', { name: '删除任务机械设计', exact: true })
+  await expect(deleteTask).toBeEnabled()
+  for (const width of [1916, 1100]) {
+    await page.setViewportSize({ width, height: 1080 })
+    await deleteTask.hover()
+    await deleteTask.focus()
+    const icon = await deleteTask.evaluate(button => {
+      const style = getComputedStyle(button, '::after')
+      return {
+        centered: style.backgroundPosition === '50% 50%',
+        size: parseFloat(style.backgroundSize),
+        drawingWidth: parseFloat(style.width),
+        drawingHeight: parseFloat(style.height),
+        visible: style.opacity === '1',
+        buttonWidth: button.getBoundingClientRect().width,
+      }
+    })
+    expect(icon.visible && icon.centered).toBe(true)
+    expect(icon.size).toBe(12)
+    expect(Math.min(icon.drawingWidth, icon.drawingHeight)).toBeGreaterThan(icon.size)
+    expect(icon.buttonWidth).toBe(20)
+    await page.screenshot({ path: testInfo.outputPath(`plan-delete-icon-${width}.png`) })
+  }
+  await page.setViewportSize({ width: 1916, height: 1080 })
   const ticks = (await page.locator('.pdm-gantt-timeline-head').textContent())!
   const choose = async (label: string, option: string) => {
     await filters.locator('.el-select').filter({ has: page.getByRole('combobox', { name: label, exact: true }) }).locator('.el-select__wrapper').click()
@@ -12062,6 +12250,15 @@ test('BOM duplicate candidates require confirmation and summary quantity is edit
 })
 
 test('project numbers remain fully visible at the compact adaptive width', async ({ page }, testInfo) => {
+  const parent = { id: projectId, code: 'PRJ-REAL-001', name: '真实装配项目', owner: 'admin', isActive: true,
+    primaryProjectManager: 'engineer', designers: ['engineer'], serialNumbers: [], canReadContent: true,
+    vaultLocation: 'D:/PDM/PRJ-REAL-001', releaseLocation: 'D:/Release/PRJ-REAL-001' }
+  const childCode = 'PRJ-REAL-001-27'
+  const longCode = 'IMPORT-2026-' + '1234567890'.repeat(6) + '-02'
+  await page.route('**/api/projects', route => route.fulfill({ json: [
+    parent, { ...parent, id: 'project-child', code: childCode, parentProjectId: projectId, rootProjectId: projectId, childSequence: 27 },
+    { ...parent, id: 'project-historical', code: longCode, name: '历史导入项目' },
+  ] }))
   await page.setViewportSize({ width: 982, height: 994 })
   await page.goto('/')
   const loginForm = page.getByLabel('登录PLM')
@@ -12069,13 +12266,28 @@ test('project numbers remain fully visible at the compact adaptive width', async
   await loginForm.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await loginForm.getByRole('button', { name: '登录', exact: true }).click()
 
-  await enterProject(page)
-  await expect(page.locator('.pdm-project-sidebar__summary').getByText('PRJ-REAL-001 · 真实装配项目', { exact: true })).toBeVisible()
   await page.locator('.pdm-sidebar').getByRole('button', { name: '项目总览', exact: true }).click()
   await page.locator('.pdm-navigation-tabs').getByRole('tab', { name: '立项信息', exact: true }).click()
   await page.getByRole('tab', { name: '全部项目', exact: true }).click()
-  const projectCode = page.getByRole('button', { name: '进入项目 PRJ-REAL-001' })
+  const projectCode = page.getByRole('button', { name: '进入项目 PRJ-REAL-001', exact: true })
   await expect(projectCode).toBeVisible()
+  const expand = page.getByRole('button', { name: '展开PRJ-REAL-001的子项目', exact: true })
+  if (await expand.isVisible()) await expand.click()
+  const codeLinks = [projectCode, page.getByRole('button', { name: `进入项目 ${childCode}` }),
+    page.getByRole('button', { name: `进入项目 ${longCode}` })]
+  const checkCodes = async () => {
+    for (const link of codeLinks) {
+      await expect(link).toBeVisible()
+      expect(await link.evaluate(element => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const bounds = element.closest('td')!.getBoundingClientRect()
+        return [...range.getClientRects()].every(box => box.left >= bounds.left - 1 && box.right <= bounds.right + 1
+          && box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1)
+      })).toBe(true)
+    }
+  }
+  await checkCodes()
   const layout = await projectCode.evaluate(element => {
     const table = element.closest('table')
     const container = table?.closest('.pdm-project-number-scroll')
@@ -12094,9 +12306,10 @@ test('project numbers remain fully visible at the compact adaptive width', async
     await expect(projectCode).toHaveText('PRJ-REAL-001')
     expect(await projectCode.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
     await expect(projectCode).toHaveCSS('text-overflow', 'clip')
+    await checkCodes()
     await page.screenshot({ path: testInfo.outputPath(`project-number-${width}.png`) })
   }
-  const firstHeader = page.locator('.pdm-project-number-table thead th').first()
+  const firstHeader = page.locator('.pdm-project-number-table').getByRole('columnheader', { name: '项目号', exact: true })
   const before = (await firstHeader.boundingBox())!
   await page.mouse.move(before.x + before.width - 2, before.y + before.height / 2)
   await page.mouse.down()
@@ -12104,6 +12317,7 @@ test('project numbers remain fully visible at the compact adaptive width', async
   await page.mouse.up()
   await expect(page.locator('.pdm-project-number-table')).toHaveClass(/pdm-columns-resized/)
   expect(await projectCode.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  await checkCodes()
 })
 
 test('operator columns display the user name instead of the account name', async ({ page }, testInfo) => {
@@ -13549,6 +13763,11 @@ test('relations and kits share standard categories and relation codes expand con
   await login.getByRole('button', { name: '登录', exact: true }).click()
   await expect(page.locator('.pdm-sidebar').getByRole('button', { name: '料品管理', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '料品管理', exact: true }).click()
+  const collapseCategories = page.getByRole('button', { name: '收起料品分类', exact: true })
+  await expect(collapseCategories).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('.material-category-nav .el-tree-node__content').first()).toBeVisible()
+  await collapseCategories.click()
+  await expect(page.locator('.material-category-nav .el-tree')).toHaveCount(0)
   await page.getByRole('button', { name: '展开料品分类', exact: true }).click()
   const classificationMetrics = async (selector: string) => page.locator(selector).evaluate(element => {
     const style = getComputedStyle(element), row = element.querySelector('.el-tree-node__content')!, all = element.querySelector('.standard-library__all')!, icon = element.querySelector('.standard-library__category-label svg')!

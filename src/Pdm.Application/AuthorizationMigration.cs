@@ -103,6 +103,13 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectApplicationPresalesMaintain)
         };
 
+    public static AuthorizationSettings EnableProductCategoryDefaults(AuthorizationSettings settings) =>
+        settings.ProductCategoryDefaultsApplied ? settings : settings with
+        {
+            ProductCategoryDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProductCategoryManage)
+        };
+
     public static AuthorizationSettings EnableBomMasterApplyDefaults(AuthorizationSettings settings) =>
         settings.BomMasterApplyDefaultsApplied ? settings : settings with
         {

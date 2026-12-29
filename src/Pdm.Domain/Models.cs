@@ -8,6 +8,8 @@ public sealed record DirectProjectStaffing(string? PrimaryManager, IReadOnlyList
     public static DirectProjectStaffing Empty { get; } = new(null, [], []);
 }
 
+public sealed record ProjectProductFilterRow(Guid? CategoryId, string CategoryName, IReadOnlyList<string> Tags, int? CategoryOrder = null, string? Name = null);
+
 public sealed record Project(
     Guid Id,
     string Code,
@@ -38,6 +40,8 @@ public sealed record Project(
     public DateOnly? SignedDate { get; init; }
 
     public bool IsSpecialInitiation { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ProjectProductFilterRow>? ProductFilters { get; init; }
     public Guid? SourceApplicationId { get; init; }
     public string? SourceApplicationNumber { get; init; }
     public DateOnly? DeliveryDate { get; init; }

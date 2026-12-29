@@ -319,6 +319,63 @@ public sealed class HistoricalBomJobTests(ITestOutputHelper output) : IDisposabl
         output.WriteLine($"隔离 MySQL 2871 项，模拟 U9 及料品主档，48 批，结果 {JsonSerializer.SerializeToUtf8Bytes(final).Length} B。" +
             $"原分批 {baseline:F1} ms，入队 {enqueue:F1}、处理 {processed:F1}、48 次增量读取 {polls:F1}、" +
             $"失败 60 项重试含暂停恢复 {retryMs:F1}、全量读取 {load:F1} ms。");
+        await VerifySingleLinkSqlAsync(opts, store, projects.Single(p => p.Code == "P702245").Id, user, config);
+    }
+
+    private async Task VerifySingleLinkSqlAsync(IOptions<PdmDatabaseOptions> opts, MySqlPdmRepository store,
+        Guid project, UserAccount actor, U9MaterialIntegrationConfiguration config)
+    {
+        // 仅在上方强制校验过的隔离库运行。用真实存储、模拟的只读 U9 数据核验事务。
+        TenantContext.Set(await Resolve(actor, Company, default));
+        var mat = new MySqlMaterialRepository(opts);
+        await mat.SaveIntegrationConfigurationAsync(config, default);
+        var protector = new BomHeaderServiceTests.TestProtector();
+        var historyService = new HistoricalBomService(store, mat, source, protector, TimeProvider.System);
+        var review = new HistoricalBomProtectionService(store, mat, historyService, source, protector, TimeProvider.System);
+        const string master = "03020006658", standard = "02010010366", electrical = "02010010361", nonStandard = "02010010370";
+        static U9ItemReference Header(string code, string title) => new(code, code, title, "P702245", code[..4], U9UnitCode: "001")
+            { CreationAttributes = new Dictionary<string, string?> { ["Effective.IsEffective"] = "true" } };
+        var baseline = new HistoricalBomSnapshot([Header(master, "设备"), Header(standard, "标准件BOM"), Header(electrical, "电气件BOM")],
+            [new(master, "A1", standard, true), new(master, "A1", electrical, true)]);
+        source.History = baseline;
+        var row = Assert.Single(await historyService.RunAsync(new(Company, [new(project)]), false, actor.Username, actor.Role, default));
+        Assert.Equal(3, row.Count);
+        await historyService.RunAsync(new(Company, [new(project, row.Stamp)]), true, actor.Username, actor.Role, default);
+        var initial = await store.ListProjectBomHeaderBindingsAsync(project, default);
+        Assert.Equal(3, initial.Count);
+        var package = new ReleasePackage(Guid.NewGuid(), project, "RP-P702245-TEST", ReleasePackageState.Published, null,
+            "", "", [], DateTimeOffset.UtcNow, null, null) { Scope = ReleaseScope.StandardFormal, PublishedAt = DateTimeOffset.UtcNow, PublishedPath = "qa" };
+        await store.CreateReleasePackageAsync(package, default);
+        source.History = new([.. baseline.Items, Header(nonStandard, "非标机加件合集")], [.. baseline.Edges, new(master, "A1", nonStandard, true)]);
+        Task<HistoricalBomReviewRow[]> Inspect() => review.ReviewAsync(new(Company, project), false, actor.Username, actor.Role, default);
+        var watch = Stopwatch.StartNew();
+        var candidate = Assert.Single(await Inspect(), r => r.Stamp != null);
+        var preview = watch.Elapsed.TotalMilliseconds;
+        Assert.Equal(("NonStandard", nonStandard), (candidate.Kind, candidate.SourceCode));
+        var request = new HistoricalBomReview(Company, project, candidate.Kind, candidate.Stamp, true) { LinkCode = nonStandard };
+        async Task<bool> Commit()
+        {
+            try
+            {
+                await review.ReviewAsync(request, true, actor.Username, actor.Role, default);
+                return true;
+            }
+            catch (PdmConflictException) { return false; }
+        }
+        watch.Restart();
+        var committed = await Task.WhenAll(Commit(), Commit());
+        var commit = watch.Elapsed.TotalMilliseconds;
+        Assert.Single(committed, ok => ok);
+        watch.Restart();
+        var final = await store.ListProjectBomHeaderBindingsAsync(project, default);
+        Assert.Equal(4, final.Count);
+        Assert.All(initial, b => Assert.Contains(b, final));
+        Assert.All(await Inspect(), r => Assert.Equal("linked", r.State));
+        Assert.False(await Commit());
+        Assert.Single(await store.ListProjectAuditAsync(project, 100, default), a =>
+            a.Action == "bom.header.history.sync" && a.Detail.Contains(nonStandard, StringComparison.Ordinal));
+        Assert.Empty(await mat.ListSyncTasksAsync(default));
+        output.WriteLine($"隔离 MySQL 单项复核 {preview:F1} ms，双提交 {commit:F1} ms，回读和重放 {watch.Elapsed.TotalMilliseconds:F1} ms。");
     }
 }
 

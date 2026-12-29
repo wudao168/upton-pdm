@@ -131,7 +131,7 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
         var paused = await Adjust(ProjectPlanStage.Paused, 0);
         Assert.Equal(ProjectPlanStage.Paused, paused.EffectiveStage);
         Assert.Null(await planning.FindPlanAsync(root.Id, default));
-        Assert.Equal(ProjectPlanApprovalStatus.Pending, (await planning.FindPlanAsync(child.Id, default))!.ApprovalStatus);
+        Assert.Equal(ProjectPlanApprovalStatus.Draft, (await planning.FindPlanAsync(child.Id, default))!.ApprovalStatus);
         Assert.DoesNotContain((await client.GetFromJsonAsync<UserNotification[]>("/api/notifications/mine?take=200"))!, item => item.Id == record.Id);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url,
             new SetProjectPlanStageCommand(null, "过期提交", 0))).StatusCode);
@@ -141,7 +141,7 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
         var cancelled = await Adjust(ProjectPlanStage.Cancelled, restored.Impact.RowVersion);
         Assert.Equal(ProjectPlanStage.Cancelled, cancelled.Stage);
         Assert.Null(await planning.FindPlanAsync(root.Id, default));
-        Assert.Equal(ProjectPlanApprovalStatus.Rejected, (await planning.FindPlanAsync(child.Id, default))!.ApprovalStatus);
+        Assert.Equal(ProjectPlanApprovalStatus.Draft, (await planning.FindPlanAsync(child.Id, default))!.ApprovalStatus);
         Assert.Equal(ProjectPlanApprovalStatus.Draft, (await planning.FindPlanAsync(draftChild.Id, default))!.ApprovalStatus);
         Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url,
             new SetProjectPlanStageCommand(null, "尝试恢复已取消的项目", cancelled.Impact.RowVersion))).StatusCode);
@@ -405,7 +405,7 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
         Assert.NotEmpty(Assert.Single(portfolio.Projects, item => item.ProjectId == first.ProjectId).ScheduleDifferences!);
         Assert.Empty(Assert.Single(portfolio.Projects, item => item.ProjectId == same.ProjectId).ScheduleDifferences!);
         Assert.Null(Assert.Single(portfolio.Projects, item => item.ProjectId == follower.ProjectId).ScheduleDifferences);
-        Assert.Contains("正在审批", Assert.Single(portfolio.Projects, item => item.ProjectId == pending.ProjectId).BatchEditBlockedReason);
+        Assert.Null(Assert.Single(portfolio.Projects, item => item.ProjectId == pending.ProjectId).BatchEditBlockedReason);
         Assert.Contains("已生效", Assert.Single(portfolio.Projects, item => item.ProjectId == approved.ProjectId).BatchEditBlockedReason);
 
         using var response = await client.PostAsJsonAsync(url + "/preview", command);
@@ -421,8 +421,8 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
                 Projects = [editFirst, new(rejected.ProjectId, rejected.RowVersion, baseDay.AddDays(18))]
             })).StatusCode);
         }
-        foreach (var locked in new[] { pending, approved })
         {
+            var locked = approved;
             Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(url, command with
             {
                 Projects = [editFirst, new(locked.ProjectId, locked.RowVersion, baseDay.AddDays(18))]
@@ -549,7 +549,7 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
         (await client.PutAsJsonAsync(url, new { tasks, changeReason = "保存草稿", expectedRowVersion = editable.RowVersion })).EnsureSuccessStatusCode();
         var savedDraft = (await planning.FindPlanAsync(project.Id, default))!;
         Assert.Equal(plan.Tasks[0].PlannedStart, savedDraft.ChangeDraftSource!.Tasks[0].PlannedStart);
-        (await client.PostAsJsonAsync($"{url}/change-complete", new { expectedRowVersion = savedDraft.RowVersion })).EnsureSuccessStatusCode();
+        (await client.PostAsJsonAsync($"{url}/submit-baseline", new { expectedRowVersion = savedDraft.RowVersion })).EnsureSuccessStatusCode();
         var activated = (await planning.FindPlanAsync(project.Id, default))!;
         Assert.Null(activated.ChangeDraftSource);
         Assert.Equal(new DateOnly(2026, 9, 12), activated.Tasks[0].PlannedStart);

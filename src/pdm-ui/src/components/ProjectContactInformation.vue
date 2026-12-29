@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProjectProducts from './ProjectProducts.vue'
 import CompanyName from './CompanyName.vue'
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -102,6 +103,7 @@ watch(() => [props.projectId, props.token], () => { void load() }, { immediate: 
     </tbody></table></div>
     <div v-if="error" class="project-contacts__error" role="alert">{{ error }}<button type="button" class="pdm-text-action" :disabled="saving" @click="load">重新读取</button></div>
   </form>
+  <ProjectProducts v-if="view?.products?.length" class="pdm-panel" :model-value="view.products" />
   <slot :staff="staff" :can-edit="canEdit" :save="save" />
 </template>
 

@@ -927,7 +927,7 @@ public sealed class MaterialService(
             if (headerMaterial.ApprovalStatus == MaterialApprovalStatus.Draft)
                 (headerMaterial, syncTask) = await ApproveCoreAsync(
                     headerMaterial.Id, headerMaterial.RowVersion, actor, cancellationToken,
-                    reserveCodeAtApproval: true, automaticApproval: automaticBomHeaderApproval);
+                    reserveCodeAtApproval: true, automaticApproval: automaticBomHeaderApproval, headerKind: application.BomHeaderKind);
             else if (!headerMaterial.U9SyncConfirmed)
                 syncTask = (await materials.ListSyncTasksAsync(cancellationToken))
                     .FirstOrDefault(task => task.MaterialId == headerMaterial.Id && task.Status == MaterialSyncStatus.PreviewReady);
@@ -1116,23 +1116,46 @@ public sealed class MaterialService(
     // 仅由 BOM 表头服务在按项目核验申请权限或发布获批后调用。
     internal Task<PdmMaterial> CreateAuthorizedBomHeaderDraftAsync(
         SaveMaterialCommand command,
+        ProjectBomHeaderKind kind,
         string actor,
         CancellationToken cancellationToken) =>
-        CreateApplicationDraftCoreAsync(command, actor, cancellationToken);
+        CreateApplicationDraftCoreAsync(command, actor, cancellationToken, kind);
+
+    // 项目号写入规格。名称可能相同，项目更名也不能使同一类型的表头再次取号。
+    private async Task CheckBomHeaderDuplicateAsync(PdmMaterial material, ProjectBomHeaderKind kind, CancellationToken ct)
+    {
+        var code = Required(material.Specification, "BOM 所属项目号");
+        var candidates = await materials.FindMaterialsByDuplicateFieldsAsync(null, code, null, ["Specification"], ct);
+        var duplicate = candidates.FirstOrDefault(candidate => candidate.Id != material.Id &&
+            ((candidate.CategoryCode ?? candidate.U9CategoryCode) switch
+            {
+                "0301" or "0302" => kind == ProjectBomHeaderKind.Master,
+                "0201" => HistoricalBomService.CollectionKind(candidate.Name, code) == kind,
+                _ => false
+            }));
+        if (duplicate is not null)
+            throw new PdmConflictException($"{code} 的{BomHeaderService.KindLabel(kind)}已有料品或在途申请，请核对原料号和绑定。");
+    }
 
     private async Task<PdmMaterial> CreateApplicationDraftCoreAsync(
         SaveMaterialCommand command,
         string actor,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ProjectBomHeaderKind? headerKind = null)
     {
         var category = await RequireCreatableCategoryAsync(command.CategoryCode, command.Kind, cancellationToken);
         var now = timeProvider.GetUtcNow();
         var materialId = Guid.NewGuid();
         var normalized = Normalize(materialId, command, null, actor, now, category.Code);
-        var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
-        ValidateDuplicateRuleValues(duplicateRule, normalized.Name, normalized.Specification, normalized.Brand);
-        var duplicates = await FindDuplicateMaterialsAsync(normalized.Name, normalized.Specification, normalized.Brand, duplicateRule, null, cancellationToken);
-        if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
+        if (headerKind is { } kind)
+            await CheckBomHeaderDuplicateAsync(normalized, kind, cancellationToken);
+        else
+        {
+            var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
+            ValidateDuplicateRuleValues(duplicateRule, normalized.Name, normalized.Specification, normalized.Brand);
+            var duplicates = await FindDuplicateMaterialsAsync(normalized.Name, normalized.Specification, normalized.Brand, duplicateRule, null, cancellationToken);
+            if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
+        }
         var material = normalized with { MaterialCode = $"{PendingApplicationCodePrefix}{materialId:N}" };
         var saved = await materials.CreateMaterialAsync(material, category, cancellationToken);
         await AuditAsync(actor, "material.application-draft.create", saved.Id,
@@ -1521,10 +1544,11 @@ public sealed class MaterialService(
     }
 
     private async Task<string> CreateMaterialPayloadAsync(PdmMaterial material, MaterialCategoryRule rule,
-        string organizationCode, string correlationId, string u9UnitCode, CancellationToken cancellationToken)
+        string organizationCode, string correlationId, string u9UnitCode, CancellationToken cancellationToken,
+        ProjectBomHeaderKind? headerKind = null)
     {
-        var headerKind = material.Kind == MaterialKind.Product
-            ? await U9MaterialCreationRules.FindHeaderKindAsync(materials, material.Id, cancellationToken) : null;
+        if (headerKind is null && material.Kind == MaterialKind.Product)
+            headerKind = await U9MaterialCreationRules.FindHeaderKindAsync(materials, material.Id, cancellationToken);
         return U9MaterialPayloadFactory.CreatePayload(material, rule, organizationCode, correlationId, u9UnitCode, headerKind);
     }
 
@@ -1536,7 +1560,8 @@ public sealed class MaterialService(
         bool reserveCodeAtApproval = false,
         bool automaticApproval = false,
         Guid? releasePackageId = null,
-        BomItem? approvedCopy = null)
+        BomItem? approvedCopy = null,
+        ProjectBomHeaderKind? headerKind = null)
     {
         var material = await materials.FindMaterialAsync(materialId, cancellationToken) ?? throw new PdmNotFoundException("物料主档不存在。");
         if (material.IsArchived) throw new PdmRuleException("已归档料品不能批准。");
@@ -1549,16 +1574,22 @@ public sealed class MaterialService(
             var reservation = await ReserveAvailableMaterialCodeAsync(category, material.UnitCode, cancellationToken);
             materialForApproval = material with { MaterialCode = reservation.Code };
         }
-        var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
-        ValidateDuplicateRuleValues(duplicateRule, materialForApproval.Name, materialForApproval.Specification, materialForApproval.Brand);
-        if (approvedCopy is not null && releasePackageId.HasValue && IsMaterialCopy(approvedCopy))
-            RequireCopyMaterial(approvedCopy, materialForApproval);
+        // 旧申请可能没有规格，保留原校验和快照，不在重试时改写旧料品。
+        if (headerKind is { } kind && !string.IsNullOrWhiteSpace(materialForApproval.Specification))
+            await CheckBomHeaderDuplicateAsync(materialForApproval, kind, cancellationToken);
         else
         {
-            if (material.SourceBomItemId is Guid source && material.Id == CopyMaterialId(source))
-                throw new PdmRuleException("非标件副本必须通过对应的发布包终审批准。");
-            var duplicates = await FindDuplicateMaterialsAsync(materialForApproval.Name, materialForApproval.Specification, materialForApproval.Brand, duplicateRule, materialId, cancellationToken);
-            if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
+            var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
+            ValidateDuplicateRuleValues(duplicateRule, materialForApproval.Name, materialForApproval.Specification, materialForApproval.Brand);
+            if (approvedCopy is not null && releasePackageId.HasValue && IsMaterialCopy(approvedCopy))
+                RequireCopyMaterial(approvedCopy, materialForApproval);
+            else
+            {
+                if (material.SourceBomItemId is Guid source && material.Id == CopyMaterialId(source))
+                    throw new PdmRuleException("非标件副本必须通过对应的发布包终审批准。");
+                var duplicates = await FindDuplicateMaterialsAsync(materialForApproval.Name, materialForApproval.Specification, materialForApproval.Brand, duplicateRule, materialId, cancellationToken);
+                if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
+            }
         }
         ValidateForApproval(materialForApproval);
         var rule = new MaterialCategoryRule(material.Kind, category.Code, category.Name, category.DefaultSupplyMode, category.AllowCreate, category.UpdatedBy, category.UpdatedAt);
@@ -1569,7 +1600,7 @@ public sealed class MaterialService(
         var correlationId = $"pdm-material-{material.Id:N}-v{expectedRowVersion}";
         var configuration = await materials.GetIntegrationConfigurationAsync(cancellationToken);
         var u9UnitCode = U9MaterialPayloadFactory.ResolveUnitCode(material.UnitCode);
-        var payloadJson = await CreateMaterialPayloadAsync(materialForApproval, rule, configuration.OrganizationCode, correlationId, u9UnitCode, cancellationToken);
+        var payloadJson = await CreateMaterialPayloadAsync(materialForApproval, rule, configuration.OrganizationCode, correlationId, u9UnitCode, cancellationToken, headerKind);
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson)));
         var task = new MaterialSyncTask(
             taskId,

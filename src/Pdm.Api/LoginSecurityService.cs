@@ -47,6 +47,10 @@ public sealed record LoginSecurityResult(string? SessionId, string? Error);
 
 public sealed class LoginSecurityService(LoginSecurityStore store, TimeProvider clock)
 {
+    private static readonly object ClientTypeKey = new();
+    internal static string? ClientType(HttpContext context)
+        => context.Items.TryGetValue(ClientTypeKey, out var clientType) ? clientType as string : null;
+
     public static readonly TimeSpan Lease = TimeSpan.FromMinutes(5);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     public Task<LoginSecurityPolicy> PolicyAsync(CancellationToken ct) => store.ReadAsync<LoginSecurityPolicy>("policy", ct);
@@ -209,6 +213,7 @@ public sealed class LoginSecurityService(LoginSecurityStore store, TimeProvider 
             if (policy.SingleSessionEnabled && state.Sessions.Any(s => s.Type == session.Type && s.Id != session.Id && !s.Revoked
                     && s.Version == policy.Version && s.LastSeenAt > now - Lease))
                 return "该账号已在其他位置登录，请重新登录。";
+            request.HttpContext.Items[ClientTypeKey] = session.Type;
             // 合并高频业务请求的心跳写入；独立心跳每分钟调用一次。
             if (heartbeat && session.LastSeenAt < now.AddSeconds(-30))
             {

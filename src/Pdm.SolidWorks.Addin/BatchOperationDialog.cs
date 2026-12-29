@@ -493,7 +493,7 @@ internal sealed partial class BatchOperationDialog : Form
         FormClosed += (_, _) => standardLibraryTip.Dispose();
         Shown += async (_, _) =>
         {
-            if (mainDrawingReview?.RequiresReason == true) operationCancel.Focus();
+            if (mainDrawingReview?.HasWarning == true) operationCancel.Focus();
             if (checkIn.Checked && !ArchiveToStandardLibrary) await AnalyzeArchiveSelectionAsync(false);
         };
         projectSelector.SelectedProjectChanged += async (_, _) =>
@@ -792,23 +792,11 @@ internal sealed partial class BatchOperationDialog : Form
             return;
         }
 
-        if (RequiresMainDrawingReview)
+        if (RequiresMainDrawingReview && (!MainDrawingConfirmed || ConfirmedMainDrawing.ProjectId != SelectedProjectId))
         {
-            if (mainDrawingReview?.ProjectId != SelectedProjectId
-                || mainDrawingReview.RequiresReason && string.IsNullOrWhiteSpace(MainDrawingConfirmationReason))
-            {
-                SetSelectionHint("请核对主图及目标项目。存在异常时须填写继续提交原因。");
-                eventArgs.Cancel = true;
-                return;
-            }
-            if (mainDrawingReview.RequiresReason && ArchiveMainDrawingReview.AppendOverrideReason(ChangeNote, MainDrawingConfirmationReason)
-                    .Length > ArchiveMainDrawingReview.ChangeNoteLimit)
-            {
-                SetSelectionHint("变更说明与继续提交原因合计超过存档记录长度，请缩短后再确认。");
-                eventArgs.Cancel = true;
-                return;
-            }
-            ConfirmedMainDrawing = mainDrawingReview;
+            SetSelectionHint("请先在主图对照区点击「确认」，再提交存档。");
+            eventArgs.Cancel = true;
+            return;
         }
 
         var confirmationPaths = GetNewDocumentConfirmationPaths();

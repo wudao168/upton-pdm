@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ProjectProductFilters from './ProjectProductFilters.vue'
+import { matchesProduct } from '../projectProducts'
 import { compareProjectChildren, compareProjectsDescending } from '../projectOrder'
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import DepartmentName from './DepartmentName.vue'
@@ -148,6 +150,7 @@ function projectDesignLeads(project: ProjectSummary) {
   return project.designLeads?.length ? project.designLeads : project.designLead ? [project.designLead] : []
 }
 
+const productFilter = ref({ categoryId: '', tag: '' })
 const rootProjects = computed(() => props.projects.filter(item => !item.parentProjectId).sort(compareProjectsDescending))
 const standardProjectTypeCode = 'P'
 const selectedProjectType = ref<string>()
@@ -187,6 +190,7 @@ const childrenByParent = computed(() => {
   return result
 })
 const normalizedProjectQuery = computed(() => projectQuery.value.trim().toLocaleLowerCase())
+const productRows = computed(() => new Map(rootProjects.value.map(p => [p.id, p.productFilters])))
 function matchesProject(project: ProjectSummary) {
   if (organizationFilter.value && project.organizationId !== organizationFilter.value) return false
   if (selectedDivisionId.value === unassignedDivisionId) {
@@ -200,8 +204,7 @@ function matchesProject(project: ProjectSummary) {
   if (projectManagerFilter.value && ![project.primaryProjectManager, ...project.collaborativeProjectManagers].includes(projectManagerFilter.value)) return false
   if (designOwnerFilter.value && ![...projectDesignLeads(project), ...project.designers].includes(designOwnerFilter.value)) return false
   const query = normalizedProjectQuery.value
-  if (!query) return true
-  return [
+  const matchesFields = !query || [
     project.code,
     project.name,
     project.projectAlias,
@@ -216,6 +219,8 @@ function matchesProject(project: ProjectSummary) {
     ...project.collaborativeProjectManagers,
     ...project.designers,
   ].some(value => String(value ?? '').toLocaleLowerCase().includes(query))
+  const products = productRows.value.get(project.rootProjectId || project.parentProjectId || project.id)
+  return matchesProduct(products, productFilter.value, matchesFields ? '' : query)
 }
 const filteredChildrenByParent = computed(() => {
   const result = new Map<string, ProjectSummary[]>()
@@ -242,6 +247,12 @@ function canExportDetails(project: ProjectSummary) {
   return !!props.token && project.canReadContent && project.effectiveProjectPermissions?.includes('project.content.export') === true
 }
 const showProjectExport = computed(() => rootProjects.value.some(canExportDetails))
+const projectNumberMinimumWidth = 180
+const projectColumnWeights = [2, 2, 2, 2, 2, 2, 1.75, 1, 1, 1, 1, 1, 1]
+const projectColumnMinimums = computed(() => [
+  ...(showProjectExport.value ? [32] : []),
+  ...projectColumnWeights.map((_, index) => index === 0 ? projectNumberMinimumWidth : 0),
+].join(','))
 const exportablePage = computed(() => pagedRootProjects.value.filter(canExportDetails))
 const selectedOnPage = computed(() => exportablePage.value.filter(project => selectedExportIds.value.has(project.id)).length)
 const allPageSelected = computed(() => selectedOnPage.value > 0 && selectedOnPage.value === exportablePage.value.length)
@@ -285,7 +296,7 @@ const expandableProjectIds = computed(() => {
   visibleRootProjects.value.forEach(append)
   return result
 })
-watch([projectTypeFilter, organizationFilter, selectedDivisionId, projectQuery, responsibleFilter, executionUnitFilter, projectManagerFilter, designOwnerFilter], () => { expanded.value = new Set(); projectPage.value = 1 })
+watch([productFilter, projectTypeFilter, organizationFilter, selectedDivisionId, projectQuery, responsibleFilter, executionUnitFilter, projectManagerFilter, designOwnerFilter], () => { expanded.value = new Set(); projectPage.value = 1 })
 function isEffectivelyExpanded(parentId: string) {
   return filteredChildrenByParent.value.has(parentId)
     && expanded.value.has(parentId)
@@ -494,8 +505,9 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
             @click="exportProjectDetails">{{ exportingDetails ? '正在导出…' : '导出 Excel' }}</button>
           <button type="button" class="pdm-secondary-action pdm-project-collapse-action" :aria-label="`${allProjectDetailsExpanded ? '折叠' : '展开'}全部项目明细`" :disabled="expandableProjectIds.length === 0" @click="toggleAllProjectDetails"><ChevronDown v-if="allProjectDetailsExpanded" :size="15" /><ChevronRight v-else :size="15" />{{ allProjectDetailsExpanded ? '折叠明细' : '展开明细' }}</button>
           <div class="pdm-project-filters">
-            <label class="pdm-inline-search"><SearchField><input v-model="projectSearchDraft" @keyup.enter="projectQuery = projectSearchDraft" type="search" aria-label="搜索项目" placeholder="搜索项目号、名称、客户或项目人员"><template #action><button type="button" class="pdm-secondary-action" @click="projectQuery = projectSearchDraft">搜索</button></template></SearchField></label>
+            <label class="pdm-inline-search"><SearchField><input v-model="projectSearchDraft" @keyup.enter="projectQuery = projectSearchDraft" type="search" aria-label="搜索项目" placeholder="项目号、名称、产品名称、客户或人员"><template #action><button type="button" class="pdm-secondary-action" @click="projectQuery = projectSearchDraft">搜索</button></template></SearchField></label>
 
+            <ProjectProductFilters v-model="productFilter" :projects="rootProjects" />
             <UserSelect v-model="responsibleFilter" aria-label="项目人员筛选"><option value="">全部项目人员</option><option v-for="username in responsibleOptions" :key="username" :value="username">{{ userDisplayName(username) }}</option></UserSelect>
             <DepartmentSelectField :name="executionUnitFilter"><select v-model="executionUnitFilter" aria-label="事业部筛选"><option value="">全部事业部</option><option v-for="unit in executionUnitOptions" :key="unit" :value="unit">{{ unit }}</option></select></DepartmentSelectField>
             <UserSelect v-model="projectManagerFilter" aria-label="项目经理筛选"><option value="">全部项目经理</option><option v-for="username in projectManagerOptions" :key="username" :value="username">{{ userDisplayName(username) }}</option></UserSelect>
@@ -503,8 +515,9 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
           </div>
         </div>
         <div v-if="visibleRootProjects.length" ref="projectTableScroll" class="pdm-table-scroll pdm-project-number-scroll">
-        <table class="pdm-project-table pdm-project-number-table" data-pdm-min-width="1040">
-          <colgroup><col v-if="showProjectExport" style="width: 32px"><col v-for="(weight, index) in [2, 2, 2, 2, 2, 2, 1.75, 1, 1, 1, 1, 1, 1]" :key="index" :style="{ width: `${weight / 19.75 * 100}%` }"></colgroup>
+        <table class="pdm-project-table pdm-project-number-table" data-pdm-min-width="1040"
+          :data-pdm-column-minimums="projectColumnMinimums" :style="{ '--pdm-project-number-min-width': `${projectNumberMinimumWidth}px` }">
+          <colgroup><col v-if="showProjectExport" style="width: 32px"><col v-for="(weight, index) in projectColumnWeights" :key="index" :style="{ width: `${weight / 19.75 * 100}%` }"></colgroup>
           <thead><tr>
             <th v-if="showProjectExport" class="pdm-project-selection-cell">
               <input type="checkbox" aria-label="全选本页可导出主项目" :checked="allPageSelected"
@@ -520,7 +533,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
                   :checked="selectedExportIds.has(row.project.id)" :disabled="!canExportDetails(row.project) || exportingDetails"
                   @change="selectExportProjects([row.project.id], ($event.target as HTMLInputElement).checked)">
               </td>
-              <td><div class="pdm-project-code-cell" :class="{ 'is-child-code': row.depth > 0 }" :style="{ transform: `translateX(${row.depth * 2}ch)` }"><button v-if="filteredChildrenByParent.has(row.project.id)" type="button" class="pdm-tree-toggle" :aria-label="`${isEffectivelyExpanded(row.project.id) ? '折叠' : '展开'}${row.project.code}的子项目`" @click="toggle(row.project.id)"><ChevronDown v-if="isEffectivelyExpanded(row.project.id)" :size="15" /><ChevronRight v-else :size="15" /></button><span v-else class="pdm-project-code-spacer"></span><button type="button" class="pdm-project-code-link" :aria-label="`进入项目 ${row.project.code}`" @click="emit('open', row.project.id)">{{ row.project.code }}</button><button v-if="canAppendChildProject(row.project)" type="button" class="pdm-project-add-child" :aria-label="`为${row.project.code}创建子项目`" title="创建子项目" @click.stop="openChildDialog(row.project)"><FolderPlus :size="14" /></button><span v-else class="pdm-project-code-spacer"></span></div></td>
+              <td><div class="pdm-project-code-cell" :class="{ 'is-child-code': row.depth > 0 }" :style="{ paddingInlineStart: `min(${row.depth * 2}ch, 25%)` }"><button v-if="filteredChildrenByParent.has(row.project.id)" type="button" class="pdm-tree-toggle" :aria-label="`${isEffectivelyExpanded(row.project.id) ? '折叠' : '展开'}${row.project.code}的子项目`" @click="toggle(row.project.id)"><ChevronDown v-if="isEffectivelyExpanded(row.project.id)" :size="15" /><ChevronRight v-else :size="15" /></button><span v-else class="pdm-project-code-spacer"></span><button type="button" class="pdm-project-code-link" :aria-label="`进入项目 ${row.project.code}`" @click="emit('open', row.project.id)">{{ row.project.code }}</button><button v-if="canAppendChildProject(row.project)" type="button" class="pdm-project-add-child" :aria-label="`为${row.project.code}创建子项目`" title="创建子项目" @click.stop="openChildDialog(row.project)"><FolderPlus :size="14" /></button><span v-else class="pdm-project-code-spacer"></span></div></td>
               <td><span v-if="row.project.isSpecialInitiation" class="pdm-status is-remind" style="margin-right:4px">特殊立项</span>{{ row.project.name }}</td>
               <td>{{ row.project.projectAlias || '—' }}</td>
               <td>{{ row.project.deviceModel || '旧项目未编号' }}</td>
@@ -548,7 +561,7 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
           </tbody>
         </table>
       </div>
-        <div v-else-if="projects.length" class="pdm-project-empty"><Search :size="42" /><h2>未找到匹配项目</h2><p>请切换项目类型或调整搜索、筛选条件。</p><button type="button" class="pdm-secondary-action" @click="projectTypeFilter=''; projectQuery=''; projectSearchDraft=''; responsibleFilter=''; selectProjectOrganization()">清除筛选</button></div>
+        <div v-else-if="projects.length" class="pdm-project-empty"><Search :size="42" /><h2>未找到匹配项目</h2><p>请切换项目类型或调整搜索、筛选条件。</p><button type="button" class="pdm-secondary-action" @click="projectTypeFilter=''; projectQuery=''; projectSearchDraft=''; responsibleFilter=''; productFilter={ categoryId:'', tag:'' }; selectProjectOrganization()">清除筛选</button></div>
         <div v-else class="pdm-project-empty"><FolderKanban :size="42" /><h2>当前公司还没有项目</h2><p v-if="canCreate">创建主项目后，可继续分配事业部和配置项目岗位。</p><p v-else>请联系有创建权限的人员新建项目。</p></div>
         <el-pagination v-model:current-page="projectPage" v-model:page-size="projectPageSize" class="pdm-project-pagination" aria-label="项目列表分页" :page-sizes="[50, 100, 200]" :total="visibleRootProjects.length" layout="total, sizes, prev, pager, next" />
       </section>
@@ -689,8 +702,8 @@ function handleProjectAction(project: ProjectSummary, action: ProjectAction) {
     display: flex !important;
     flex-wrap: wrap !important;
     align-items: center;
-    flex: 0 1 835px !important;
-    width: 835px !important;
+    flex: 0 1 1087px !important;
+    width: 1087px !important;
     min-width: 0 !important;
     max-width: 100% !important;
     gap: var(--pdm-control-gap) !important;

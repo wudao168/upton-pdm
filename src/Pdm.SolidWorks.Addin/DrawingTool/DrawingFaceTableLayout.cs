@@ -1,0 +1,271 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
+using Rules = Upton.Pdm.SolidWorks.Drawing.DrawingAnnotationRules;
+
+namespace Upton.Pdm.SolidWorks.Drawing;
+
+internal sealed partial class DrawingDimensioner
+{
+    private DrawingBounds sheetTableFrame;
+    private DrawingBounds[] sheetTableReserved;
+    private readonly List<DrawingBounds> placedColumns=new();
+    internal IEnumerable<DrawingBounds> TableFootprints => placedColumns;
+    internal DrawingBounds[] TableClearance => placedColumns.Select(b=>b.Inset(-Rules.CoordinateGap)).ToArray();
+    private DrawingBounds[] fixedTableObstacles;
+    // 只有确认空间不足才允许转孔表附页。关联、精度、数据不一致均不触发。
+    private bool insufficientTableSpace;
+    private bool NoTableSpace(string detail)
+    {
+        insufficientTableSpace=true;
+        return RejectTable(detail);
+    }
+
+    // 固定图页表格已经由 Frame 预留。投影附带的表格在视图移位后按实际锚点重新取范围。
+    private IEnumerable<DrawingBounds> OtherTableFootprints(IView[] views)
+    {
+        foreach(var view in views)
+        {
+            stop.ThrowIfCancellationRequested();
+            if(view.GetTableAnnotations() is not object[] items) continue;
+            foreach(var t in items.OfType<ITableAnnotation>())
+            {
+                if(t is IHoleTableAnnotation && faceTables.ContainsKey(view)) continue;
+                if(t.GetAnnotation() is not IAnnotation a || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+                var size=DrawingAssemblyAudit.VisibleTableSize(t);
+                yield return DrawingAssemblyAudit.BalloonTableBounds(t,a,size.Width,size.Height);
+            }
+        }
+    }
+
+    private void SetTableSpace(IView[] views,DrawingBounds frame,DrawingBounds[] reserved,
+        IReadOnlyList<DrawingDimensionLabel> labels,IView initialSource=null)
+    {
+        var gap=Rules.CoordinateGap;
+        tableFrame=new DrawingBounds(Math.Max(frame.Left,page.Left),Math.Max(frame.Bottom,page.Bottom),
+            Math.Min(frame.Right,page.Right),Math.Min(frame.Top,page.Top)).Inset(gap);
+        var bodies=views.Select(v=>(View:v,Box:DrawingBounds.Projection(v,viewBorder))).ToArray();
+        var pinned=reserved.Concat(OtherTableFootprints(views)).Concat(labels.Select(l=>l.Envelope))
+            .Append(title).Where(r=>r.Valid).Select(r=>r.Inset(-gap)).ToArray();
+        DrawingBounds[] WithBodies(Func<IView,bool> include)=>pinned.Concat(bodies
+            .Where(p=>p.Box.Valid && include(p.View)).Select(p=>p.Box.Inset(-gap))).ToArray();
+        tableObstacles=WithBodies(_=>true);
+        fixedTableObstacles=null;
+        // 只有本次空模板自动创建且可沿标准投影方向移动的子图允许参与联合试排。
+        // 母图、剖切依赖、原图及其他固定内容始终占位。定排和复开必须核实全部实际外框。
+        if(initialSource!=null && AllowSectionSubstitution && views.Length<=3 &&
+            views.All(v=>v==initialSource || v.GetBaseView() as IView==initialSource &&
+                DrawingSheetLayout.ParentAligned(v) && DrawingSheetLayout.HasLinkedScale(v) &&
+                v.GetSection()==null && v.GetDetail()==null && !v.IsBroken() && !v.IsCropped() &&
+                !DrawingSheetLayout.Isometric(v) && v.GetDatumOriginCount()==0))
+            fixedTableObstacles=WithBodies(v=>v==initialSource);
+        placedColumns.Clear();
+    }
+
+    private Rules.TableColumn[] PlanColumns(double width,double[] heights,int[] ends=null,DrawingBounds[] blocks=null)
+    {
+        var a=tableFrame;
+        return Rules.PlanTableColumns((a.Left,a.Bottom,a.Right,a.Top),
+            (blocks??tableObstacles).Concat(TableClearance).Select(b=>(b.Left,b.Bottom,b.Right,b.Top)).ToArray(),
+            width,heights,ends,stop);
+    }
+
+    // 下界试排允许移动所有符合既有条件的子投影。即使这样也放不下，才确认首页容量不足。
+    private bool FitsOptimisticColumns(double width,double[] heights) =>
+        PlanColumns(width,heights,blocks:fixedTableObstacles??tableObstacles).Length!=0;
+
+    private bool HomeCapacityShort(int count)
+    {
+        if(!CanUseHoleSheet(true) || count<1) return false;
+        var heights=new double[count+2];
+        for(int i=1;i<heights.Length;i++) heights[i]=heights[i-1]+Rules.CoordinateMinHeight;
+        return !FitsOptimisticColumns(Rules.MinimumHoleTableWidth,heights);
+    }
+
+    // 已取得整表实显文字时，用最低允许字高、多行规格及原生锁定值再做一次内存试排。
+    // 不以历史表宽、固定孔数或屏幕占位决定加页，也不改写任何行列。
+    private bool PrintedCapacityShort(ITableAnnotation table,TablePrint print)
+    {
+        if(!CanUseHoleSheet(true) || !Rules.Positive(print.Smallest)) return false;
+        var layout=new HoleRows(new[]{table});
+        double Lower(double current,double requested,bool locked) =>
+            locked?current:Math.Min(current,requested);
+        double width=0;
+        for(int c=0;c<print.Widths.Length;c++)
+        {
+            if(table.get_ColumnHidden(c)) continue;
+            var current=table.GetColumnWidth(c);
+            width+=print.Widths[c]<=0?current:Lower(current,print.MinWidths[c],table.GetLockColumnWidth(c));
+        }
+        if(!Rules.Positive(width)) return false;
+        var heights=new double[layout.Count+1];
+        for(int logical=0;logical<layout.Count;logical++)
+        {
+            stop.ThrowIfCancellationRequested();
+            var row=layout.Physical(logical);
+            var current=table.GetRowHeight(row);
+            var target=print.MinHeights[row];
+            var h=target<=0?current:Lower(current,target,table.GetLockRowHeight(row));
+            if(!Rules.Positive(h)) return false;
+            heights[logical+1]=heights[logical]+Math.Max(h,Math.Min(current,Rules.CoordinateMinHeight));
+        }
+        bool fits=FitsOptimisticColumns(width,heights);
+        TraceTable($"D130c 首页收紧前容量核对 · 最小试排宽高 {width*1000:F2}×{heights[layout.Count]*1000:F2} 毫米 · 可排 {fits}");
+        return !fits;
+    }
+
+    // 仅用于 InsertHoleTable3 的初始锚点；正式表的行高和列宽插入后才可读取。
+    private DrawingBounds InitialTableSpace()
+    {
+        var h=Rules.CoordinateMinHeight;
+        var rows=new[]{0d,h,h*2};
+        var plan=PlanColumns(Rules.CoordinateColumnPitch,rows);
+        // 模板实际宽度可收紧，不能仅因初始占位宽度不足而拒绝试排。
+        var anchorWidth=Rules.MinimumHoleTableWidth;
+        if(plan.Length==0) plan=PlanColumns(anchorWidth,rows);
+        if(plan.Length==0 && fixedTableObstacles!=null)
+            plan=PlanColumns(anchorWidth,rows,blocks:fixedTableObstacles);
+        if(plan.Length==0) return default;
+        var c=plan[0];
+        return new DrawingBounds(c.Left,c.Top-c.Height,c.Left+c.Width,c.Top);
+    }
+
+    private static (int Start,int End) PieceRange(ITableAnnotation t,int pieces,int rows)
+    {
+        if(pieces==1) return (0,rows-1);
+        int index=0,count=0,start=0,end=0;
+        var split=t.GetSplitInformation(ref index,ref count,ref start,ref end);
+        return split==(int)swTableSplitDirection_e.swTableSplit_Horizontal ? (start,end) : (-1,-1);
+    }
+
+    private static DrawingBounds ColumnBounds(ITableAnnotation table,IAnnotation annotation,double width,double height) =>
+        DrawingAssemblyAudit.BalloonTableBounds(table,annotation,width,height);
+
+    // 先读完整逻辑表并在内存中确定所有分割点。已有分栏放得下时只定位，不合并重拆。
+    private bool PlaceColumns(IHoleTable native,IView view)
+    {
+        insufficientTableSpace=false;
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        var name=view.GetName2();
+        var pieces=Pieces(native);
+        if(pieces.Length==0) return RejectTable("原生孔表没有可用分栏");
+        var rows=pieces[0].RowCount;
+        if(rows<2 || rows!=pieces[0].TotalRowCount || pieces.Any(t=>t.Anchored))
+            return RejectTable("孔表行数、可见性或锚点不可用");
+        // 正式孔表首行占表头高度。以完整行段及逐孔实显回读为准，兼容未返回表头样式的原生表。
+        var originalDigits=native.GetHoleLocationPrecision();
+        var layout=new HoleRows(pieces);
+        var ends=pieces.Select(t=>layout.Range(t,pieces.Length)).OrderBy(r=>r.Start).ToArray();
+        if(!Rules.CoversRows(rows-1,ends)) return RejectTable("原始分栏缺行或重叠");
+        int[] cuts=ends.Select(e=>e.End).ToArray();
+        bool Merge()
+        {
+            if(pieces.Length==1) return true;
+            stop.ThrowIfCancellationRequested();
+            if(!pieces[0].Merge((int)swTableMergeLocations_e.swTableMerge_All)) return false;
+            pieces=Pieces(native);
+            if(pieces.Length==1) layout=new HoleRows(pieces);
+            cuts=new[]{rows-1};
+            return pieces.Length==1 && pieces[0].RowCount==rows && !pieces[0].Anchored;
+        }
+        var plan=Array.Empty<Rules.TableColumn>();
+        bool provisional=false;
+        bool nativeSizeOnly=false;
+        for(int pass=0;pass<3;pass++)
+        {
+            stop.ThrowIfCancellationRequested();
+            if(pass!=0)
+            {
+                if(!Merge()) return RejectTable("未能合并本次新建的孔表分栏");
+                try
+                {
+                    if(!CompactTable(native,pieces[0],name,smaller:pass==2)) return false;
+                }
+                catch(FontMeasureFailure)
+                {
+                    // 首次测量在所有写操作之前。变更后的内容若无法复核，不能误判为单纯布局问题。
+                    if(pass!=1 || resizedTables.ContainsKey(name)) return RejectTable("调整过的孔表无法复核文字");
+                    nativeSizeOnly=true;
+                }
+                pieces=Pieces(native);
+                if(pieces.Length!=1) return RejectTable("收紧行列后原生表自动拆分，需核对行号");
+            }
+            var root=pieces[0];
+            if(root.RowCount!=rows || root.TotalRowCount!=rows || native.GetHoleLocationPrecision()<originalDigits)
+                return RejectTable("孔表排版后行数或精度变化");
+            double width=pieces.Max(TableWidth);
+            var heights=new double[rows+1];
+            for(int row=0;row<rows;row++)
+            {
+                var h=root.GetRowHeight(layout.Physical(row));
+                if(!Rules.Positive(h)) return RejectTable("孔表行高无效");
+                heights[row+1]=heights[row]+h;
+            }
+            var font=root.GetTextFormat();
+            if(font==null || !Rules.Positive(font.CharHeight)) return RejectTable("无法核实孔表字高");
+            TraceTable($"D130c {name} · 试排 {pass+1} · 数据 {rows-1} 行 · 原生宽高 {width*1000:F2}×{heights[rows]*1000:F2} · 表头 {heights[1]*1000:F2} · 字高 {font.CharHeight*1000:F3} 毫米");
+            if(font.CharHeight<Rules.HoleTableMinimumText-Rules.HoleTableSizeTolerance)
+            {
+                if(pass>0) return RejectTable("原生孔表字高不足 2.5 毫米");
+                continue;
+            }
+            if(cuts.Length>1) plan=PlanColumns(width,heights,cuts);
+            if(plan.Length==0) plan=PlanColumns(width,heights);
+            if(plan.Length!=0) break;
+            if(pass>=1 && fixedTableObstacles!=null)
+            {
+                plan=PlanColumns(width,heights,blocks:fixedTableObstacles);
+                if(plan.Length!=0) { provisional=true; break; }
+            }
+            if(nativeSizeOnly || pass==1 && font.CharHeight<=Rules.HoleTableMinimumText+Rules.HoleTableSizeTolerance) break;
+        }
+        if(plan.Length==0) return NoTableSpace(nativeSizeOnly?"按原生行列实测尺寸，同页无完整分栏方案":"按实显内容收紧行列和字高后，同页无完整分栏方案");
+        if(!cuts.SequenceEqual(plan.Select(c=>c.Last)) && !Merge()) return RejectTable("原生孔表无法重新分配行段");
+        if(pieces.Length==1)
+        {
+            for(int i=0;i<plan.Length-1;i++)
+            {
+                stop.ThrowIfCancellationRequested();
+                var tail=pieces.SingleOrDefault(t=>layout.Range(t,pieces.Length).End==rows-1);
+                if(tail==null || tail.Split((int)swTableSplitLocations_e.swTableSplit_AfterRow,layout.Physical(plan[i].Last))==null)
+                    return RejectTable($"第 {i+1} 栏原生按行拆分未成功");
+                pieces=Pieces(native);
+                if(pieces.Length!=i+2) return RejectTable("原生分栏数量不符");
+            }
+        }
+        var parts=pieces.Select(t=>(Table:t,Range:layout.Range(t,pieces.Length))).OrderBy(p=>p.Range.Start).ToArray();
+        if(!Rules.CoversRows(rows-1,parts.Select(p=>p.Range).ToArray()) ||
+            !parts.Select(p=>p.Range.End).SequenceEqual(plan.Select(c=>c.Last)))
+            return RejectTable("实际分割点与整表试排不一致");
+        for(int i=0;i<parts.Length;i++)
+        {
+            stop.ThrowIfCancellationRequested();
+            var column=parts[i].Table;
+            var slot=plan[i];
+            if(column.Anchored || column.GetAnnotation() is not IAnnotation a ||
+                a.GetPosition() is not double[] pos || pos.Length<2) return RejectTable("无法读取分栏锚点");
+            var width=TableWidth(column);
+            var height=column.GetRowHeight(layout.Physical(0));
+            for(int r=slot.First;r<=slot.Last;r++) height+=column.GetRowHeight(layout.Physical(r));
+            var actual=ColumnBounds(column,a,width,height);
+            const double eps=Rules.HoleTableSizeTolerance;
+            if(!actual.Valid || width>slot.Width+eps || height>slot.Height+eps)
+                return RejectTable($"第 {i+1} 栏尺寸变化，实显 {width*1000:F3}×{height*1000:F3} 毫米");
+            var dx=slot.Left-actual.Left;
+            var dy=slot.Top-actual.Top;
+            if(Math.Abs(dx)>eps || Math.Abs(dy)>eps)
+            {
+                if(!a.SetPosition2(pos[0]+dx,pos[1]+dy,0)) return RejectTable("无法定位孔表分栏");
+                actual=ColumnBounds(column,a,width,height);
+            }
+            if(!actual.Valid || Math.Abs(slot.Left-actual.Left)>eps || Math.Abs(slot.Top-actual.Top)>eps ||
+                TableClearance.Any(r=>r.Intersects(actual,eps))) return RejectTable("孔表分栏位置或净空回读不符");
+            placedColumns.Add(actual);
+        }
+        if(provisional) tableObstacles=fixedTableObstacles;
+        TraceTable($"D130c {name} · 分栏末行 {string.Join(",",plan.Select(c=>c.Last))} · 联动调整投影 {provisional} · 排版 {clock.ElapsedMilliseconds} 毫秒");
+        return true;
+    }
+}

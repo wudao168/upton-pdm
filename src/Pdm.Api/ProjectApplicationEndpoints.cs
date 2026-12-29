@@ -49,6 +49,8 @@ public static class ProjectApplicationEndpoints
             var file = await service.DownloadBudgetAdditionAsync(id, entryId, Actor(context), Role(context), ct);
             return Results.File(file.Content, "application/octet-stream", file.FileName);
         });
+        api.MapPut("/product-categories", async (SaveProductCategories input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
+            Results.Ok(await service.SaveProductCategoriesAsync(input, Actor(context), Role(context), ct)));
         api.MapPost("", async (SaveProjectApplicationInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.SaveAsync(null, input, Actor(context), Role(context), ct)));
         api.MapPut("/{id:guid}", async (Guid id, SaveProjectApplicationInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>

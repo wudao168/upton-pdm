@@ -37,13 +37,15 @@ public sealed partial class InMemoryPdmRepository : IProjectApplicationRepositor
         lock (gate) return Task.FromResult<IReadOnlyList<ProjectApplicationEvent>>(applicationHistory.GetValueOrDefault(id)?.ToArray() ?? []);
     }
     public Task<ProjectApplication> SaveApplicationAsync(ProjectApplication value, ProjectApplicationEvent entry, long expectedRowVersion, CancellationToken ct,
-        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false)
+        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false, bool updateProducts = false)
     {
         lock (gate)
         {
             var current = projectApplications.GetValueOrDefault(value.Id);
             if ((current?.RowVersion ?? 0) != expectedRowVersion)
                 throw new PdmConflictException("立项申请已被修改或审批，请刷新后重试。");
+            var catalog = productCatalogs.GetValueOrDefault(value.CompanyId) ?? ProductCatalog.Empty;
+            var updated = updateProducts ? catalog.Prepare(ref value, ref entry, current) : catalog;
             if (presalesFileIds is not null)
             {
                 var uploads = ProjectApplicationPresales.Resolve(value, presalesFileIds, PresalesUploads(presalesFileIds));
@@ -65,6 +67,7 @@ public sealed partial class InMemoryPdmRepository : IProjectApplicationRepositor
                     presalesUploads[upload.File.VersionId] = upload with { ApplicationId = value.Id };
             }
             else value = value with { PresalesFiles = current?.PresalesFiles ?? [] };
+            if (!ReferenceEquals(updated, catalog)) productCatalogs[value.CompanyId] = updated;
             projectApplications[value.Id] = value;
             if (!applicationHistory.ContainsKey(value.Id)) applicationHistory[value.Id] = [];
             applicationHistory[value.Id].Add(entry);

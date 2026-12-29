@@ -107,13 +107,16 @@ public sealed partial class ProjectPlanningService
     }
 
     private static bool IsFollowingPlan(ProjectPlan child, ProjectPlan master)
-        => child.FollowsParentPlan && child.ParentPlanId == master.Id && child.ApprovalStatus != ProjectPlanApprovalStatus.Approved;
+        => IsFollowingPlan(EffectivePlan(child), master.Id);
+
+    private static bool IsFollowingPlan(ProjectPlan child, Guid? parentPlanId)
+        => child.FollowsParentPlan && child.ParentPlanId == parentPlanId && parentPlanId is not null
+            && (child.ApprovalStatus != ProjectPlanApprovalStatus.Approved || child.ParentBaselineVersion is not null);
 
     private static string? ChildPlanEditBlock(ProjectPlan plan, string actor, string? stop, bool canWrite)
     {
         if (!canWrite) return "没有计划编辑权限。";
         if (ProjectWorkGate.IsStopped(stop)) return "项目已暂停、取消或终止。";
-        if (plan.ApprovalStatus == ProjectPlanApprovalStatus.Pending) return "计划正在审批，请先处理审批。";
         if (plan.ApprovalStatus == ProjectPlanApprovalStatus.Approved && !(plan.ChangeDraftSource is not null
             && plan.ChangeRequest is { Status: ProjectPlanApprovalStatus.Approved } request
             && string.Equals(request.SubmittedBy, actor, StringComparison.OrdinalIgnoreCase)))

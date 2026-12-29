@@ -194,7 +194,8 @@ else
     builder.Services.AddSingleton<IWorkshopStore, InMemoryWorkshopStore>();
     builder.Services.AddSingleton<IQualityInspectionRepository, InMemoryQualityInspectionRepository>();
     builder.Services.AddSingleton<IProjectWorkbenchRiskRepository, InMemoryProjectWorkbenchRiskRepository>();
-    builder.Services.AddSingleton<IProjectPlanningRepository, InMemoryProjectPlanningRepository>();
+    builder.Services.AddSingleton<IProjectPlanningRepository>(provider =>
+        new InMemoryProjectPlanningRepository((InMemoryPdmRepository)provider.GetRequiredService<IPdmRepository>()));
     builder.Services.AddSingleton<IProjectContentResetStore, InMemoryProjectContentResetStore>();
 }
 

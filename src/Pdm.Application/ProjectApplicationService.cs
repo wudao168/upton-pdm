@@ -9,6 +9,7 @@ public sealed record ProjectApplicationInput(Guid? CustomerId, string CustomerNa
     public IReadOnlyDictionary<string, decimal?>? BudgetAmounts { get; init; }
     public IReadOnlyList<ProjectSettlementLine>? SettlementLines { get; init; }
     public ProjectApplicationContract? Contract { get; init; }
+    public IReadOnlyList<ProjectProduct>? Products { get; init; }
     public decimal? SettlementAmount => ProjectApplicationSettlements.Total(SettlementLines);
 }
 public sealed record ProjectApplicationPerson(string Username, string DisplayName);
@@ -77,10 +78,17 @@ public sealed record ProjectApplicationDetail(ProjectApplication Application, IR
 }
 public sealed record ProjectApplicationView(IReadOnlyList<ProjectApplication> Applications, bool CanApply, bool CanApprove,
     IReadOnlyList<ProjectApplicationPerson> People, IReadOnlyList<PdmCustomer> Customers, ProjectNumberingOptions NumberingOptions,
-    bool CanViewBudget = false, bool CanEditBudget = false, bool RequiresBudget = false);
+    bool CanViewBudget = false, bool CanEditBudget = false, bool RequiresBudget = false)
+{
+    public bool CanManageProductCategories { get; init; }
+    public ProductCatalog? ProductCatalog { get; init; }
+}
 
 public interface IProjectApplicationRepository
 {
+    Task<ProductCatalog> ReadProductCatalogAsync(Guid companyId, CancellationToken ct);
+    Task<ProductCatalog> SaveCategoriesAsync(Guid companyId, SaveProductCategories change, CancellationToken ct);
+    Task<IReadOnlyDictionary<Guid, IReadOnlyList<ProjectProduct>>> ReadProjectProductsAsync(IReadOnlyCollection<Project> roots, CancellationToken ct);
     Task<IReadOnlyList<ProjectApplication>> ListApplicationsAsync(Guid companyId, string? applicant, CancellationToken ct,
         bool includeAssignedPresales = false, bool assignedPresalesOnly = false);
     Task<ProjectApplication?> FindApplicationAsync(Guid id, Guid companyId, CancellationToken ct);
@@ -100,7 +108,7 @@ public interface IProjectApplicationRepository
         return result;
     }
     Task<ProjectApplication> SaveApplicationAsync(ProjectApplication value, ProjectApplicationEvent entry, long expectedRowVersion, CancellationToken ct,
-        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false);
+        IReadOnlyList<Guid>? presalesFileIds = null, bool archivePresalesSupplement = false, bool updateProducts = false);
     Task<ProjectApplicationPresalesUpload?> FindPresalesUploadAsync(Guid id, Guid companyId, string applicant, CancellationToken ct);
     Task SavePresalesUploadAsync(ProjectApplicationPresalesUpload upload, CancellationToken ct);
     Task<bool> RemoveUnboundPresalesUploadAsync(Guid id, Guid companyId, string applicant, CancellationToken ct);
@@ -178,11 +186,16 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         var approve = await CanApprove(actor, role, ct);
         var collaborate = await CanCollaboratePresales(actor, role, ct);
         var maintain = await CanMaintainPresales(actor, role, ct);
-        if (!apply && !approve && !collaborate && !maintain) throw new UnauthorizedAccessException("当前账号没有立项申请权限。");
+        var manageCategories = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductCategoryManage, ct);
+        var applicationAccess = apply || approve || collaborate || maintain;
+        if (!applicationAccess && !manageCategories) throw new UnauthorizedAccessException("当前账号没有立项申请权限。");
         var companyId = await Company(ct);
         var context = await CreateContextAsync(companyId, actor, ct);
         var directory = context.Financial.Directory;
         var options = await repository.GetProjectNumberingOptionsAsync(ct);
+        if (!applicationAccess)
+            return new([], false, false, [], [], options with { Organizations = options.Organizations.Where(x => x.Id == companyId).ToArray() })
+            { CanManageProductCategories = true, ProductCatalog = (await applications.ReadProductCatalogAsync(companyId, ct)) with { Tags = [] } };
         var visible = new List<ProjectApplication>();
         var companyWide = approve || maintain;
         foreach (var application in await applications.ListApplicationsAsync(companyId, companyWide ? null : actor, ct,
@@ -198,7 +211,11 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
                 .Select(x => new ProjectApplicationPerson(x.Username, DisplayName(x.DisplayName))).ToArray() : [],
             apply || approve ? (await repository.ListCustomersAsync(true, ct)).Where(x => x.IsActive && x.SourceSystem.Equals("u9c", StringComparison.OrdinalIgnoreCase)).ToArray() : [],
             options with { Organizations = options.Organizations.Where(x => x.Id == companyId).ToArray() },
-            context.Budget.View, context.Budget.Edit, context.Budget.Required);
+            context.Budget.View, context.Budget.Edit, context.Budget.Required)
+        {
+            CanManageProductCategories = manageCategories,
+            ProductCatalog = apply || manageCategories ? (await applications.ReadProductCatalogAsync(companyId, ct)).ForEditor(apply) : null
+        };
     }
 
     private async Task<bool> RequireReadAccess(string actor, UserRole role, CancellationToken ct)
@@ -283,7 +300,7 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         var companyId = current?.CompanyId ?? await Company(ct);
         var context = await CreateContextAsync(companyId, actor, ct);
         var input = PreserveBudget(command.Data ?? throw new PdmRuleException("申请资料不完整，请重新填写。"), current, context.Budget.Edit);
-        var data = await Normalize(input with { Contract = ProjectApplicationContract.PreserveStructure(input.Contract, current?.Data.Input.Contract) },
+        var data = await Normalize(input with { Products = input.Products ?? current?.Data.Input.Products, Contract = ProjectApplicationContract.PreserveStructure(input.Contract, current?.Data.Input.Contract) },
             submit, companyId, context, ct);
         var now = timeProvider.GetUtcNow();
         var actorName = DisplayName(context.Financial.User?.DisplayName);
@@ -292,6 +309,7 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         var checklist = ProjectApplicationPresalesChecklist.Verify(command.PresalesItems, current?.PresalesItems, fileIds, people, actor, actorName, now, submit);
         if (submit && !command.PresalesReviewed)
             throw new PdmRuleException("请在售前资料页勾选「已核对售前资料」，再提交立项申请。");
+        if (submit) ProjectProducts.RequireComplete(data.Input.Products);
         var applicationId = id ?? Guid.NewGuid();
         var revision = (current?.Revision ?? 0) + (submit ? 1 : 0);
         var number = current?.Number ?? await repository.ReserveBusinessNumberAsync($"LX{now.ToOffset(TimeSpan.FromHours(8)):yyyyMMdd}-", ct);
@@ -305,7 +323,7 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         var action = current?.Status == Pending ? "修改并重新提交" : submit ? "提交申请" : "保存草稿";
         var saved = await applications.SaveApplicationAsync(value, new ProjectApplicationEvent(Guid.NewGuid(), revision, action, actor, actorName, now, data)
             { PresalesItems = checklist, PresalesReviewerName = value.PresalesReviewerName, PresalesReviewedAt = value.PresalesReviewedAt },
-            command.ExpectedRowVersion, ct, command.PresalesFileIds);
+            command.ExpectedRowVersion, ct, command.PresalesFileIds, updateProducts: true);
         if (submit) await NotifyApprovers(saved, context.Financial.Directory, ct);
         else await NotifyPresalesAssignments(saved, current, ct);
         return await Visible(saved, actor, ct, context);
@@ -399,7 +417,7 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         var customer = await repository.FindCustomerAsync(command.CustomerId, ct) ?? throw new PdmRuleException("所选客户不存在，请关联正式客户档案。");
         var context = await CreateContextAsync(value.CompanyId, actor, ct);
         var approvalInput = command.ProjectData is null ? value.Data.Input : PreserveBudget(command.ProjectData, value, context.Budget.Edit);
-        var approvedData = await Normalize(approvalInput with { CustomerId = command.CustomerId,
+        var approvedData = await Normalize(approvalInput with { CustomerId = command.CustomerId, Products = value.Data.Input.Products,
             Contract = ProjectApplicationContract.PreserveStructure(approvalInput.Contract, value.Data.Input.Contract) }, true, value.CompanyId, context, ct);
         if (context.Budget.Edit)
             approvedData = approvedData with { Input = approvedData.Input with

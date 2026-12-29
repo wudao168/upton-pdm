@@ -124,6 +124,15 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
                         decisions[notice.Id] = new(notice, true, "本轮首版计划审批已结束");
                     else if (!string.Equals(plan.ApprovalAssignee, notice.Recipient, StringComparison.OrdinalIgnoreCase)) decisions[notice.Id] = new(notice, false, "不是当前计划审批人");
                 }
+                else if (key[0] == "project-plan-baseline")
+                {
+                    var effective = plan.ChangeDraftSource ?? plan;
+                    if (plan.IsDeleted || !TryId(key, 1, out var baselinePlanId) || plan.Id != baselinePlanId
+                        || key.Length < 4 || !int.TryParse(key[2], out var version) || effective.BaselineVersion != version)
+                        decisions[notice.Id] = new(notice, true, "该计划基线已结束或被新基线替代");
+                    else if (!effective.Tasks.Any(task => string.Equals(task.Assignee, notice.Recipient, StringComparison.OrdinalIgnoreCase)))
+                        decisions[notice.Id] = new(notice, false, "已不再负责该计划的任务");
+                }
                 else if (key[0] == "project-plan-change-approval")
                 {
                     if (plan.IsDeleted || plan.ChangeRequest?.Status != ProjectPlanApprovalStatus.Pending || !TryId(key, 1, out var requestId) || plan.ChangeRequest.Id != requestId)

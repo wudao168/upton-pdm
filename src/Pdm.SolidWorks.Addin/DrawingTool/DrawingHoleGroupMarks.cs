@@ -36,7 +36,10 @@ internal sealed partial class DrawingDimensioner
         var placed=new List<DrawingBounds>();
         foreach(var view in views)
         {
-            if(!markGroups.TryGetValue(view,out var all) || all.Count<2 || view==tableParent) continue;
+            if(!markGroups.TryGetValue(view,out var all) || all.Count<2) continue;
+            if(faceTables.TryGetValue(view,out var plan))
+                all=all.Where(group=>!group.Holes.Any(h=>plan.Rims.Any(r=>R.SameOpening(r,h.Axis)))).ToList();
+            if(all.Count<2) continue;
             var viewLabels=labels.Where(l=>l.View==view).ToArray();
             var name=view.GetName2();
             string problem=name+" · H36 同径孔的组号或孔口关联未核实，请按加工面核对孔组。";

@@ -169,6 +169,35 @@ it('只允许缺号且有标识的类型明示放行，保留已关联项和冲�
     expect(api.startHistoryBomJob).not.toHaveBeenCalled()
   } finally { wrapper.unmount() }
 })
+it('按类型单独关联，取消不写入，确认只发本项目的非标件及原始料号', async () => {
+  const projectCode = 'P702245'
+  const selection = { ...row(1, 'ready'), projectCode, hasChildren: false }
+  api.historyBomTargets.mockResolvedValue({ batchSize: 60, projects: [selection] })
+  api.readHistoryBomJob.mockResolvedValue(job([selection]))
+  const view = Object.entries({ Master: '03020006658', Standard: '02010010366', NonStandard: '02010010370', Electrical: '02010010361' })
+    .map(([kind, sourceCode]) => kind === 'NonStandard'
+      ? { kind, sourceCode, currentCode: null, state: 'existing', stamp: 'single' }
+      : { kind, sourceCode, currentCode: sourceCode, state: 'linked', stamp: null })
+  api.checkHistoryBomProtection.mockResolvedValueOnce(view)
+    .mockResolvedValueOnce(view.map(r => ({ ...r, currentCode: r.sourceCode, state: 'linked', stamp: null })))
+  const confirmation = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValueOnce(accepted)
+  const wrapper = create()
+  try {
+    await click(wrapper, '同步历史料号')
+    await wrapper.get('[aria-label="复核 P702245"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('button').filter(b => b.text() === '关联已有料号')).toHaveLength(1)
+    await click(wrapper, '关联已有料号')
+    expect(api.checkHistoryBomProtection).toHaveBeenCalledTimes(1)
+    expect(confirmation.mock.calls[0][0]).toMatch(/P702245.*非标件.*02010010370.*不修改 U9C/)
+    await click(wrapper, '关联已有料号')
+    expect(api.checkHistoryBomProtection).toHaveBeenLastCalledWith('company', 'id1', 'test', expect.anything(),
+      { kind: 'NonStandard', stamp: 'single', linkCode: '02010010370' })
+    expect(wrapper.text()).toContain('非标件已关联 02010010370')
+    expect(wrapper.find('[aria-label="非标件关联已有料号"]').exists()).toBe(false)
+    expect(api.startHistoryBomJob).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
 it('关闭不停止后台，重开恢复进度，增量核对、暂停继续、失败重试均保留已完成项', async () => {
   vi.useFakeTimers()
   const ids = ['id1', 'id2']

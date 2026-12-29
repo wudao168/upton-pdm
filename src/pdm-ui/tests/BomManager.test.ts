@@ -2362,13 +2362,13 @@ describe('BomManager', () => {
     await wrapper.get('[aria-label="易损件BOM统计说明"] button').trigger('click')
     const exportDialog = '[aria-labelledby="pdm-export-dialog-title"]'
     const drawingCheckbox = `${exportDialog} input[type="checkbox"]`
+    expect(wrapper.find(`${exportDialog} input[type="radio"]`).exists()).toBe(false)
     expect((wrapper.get(drawingCheckbox).element as HTMLInputElement).checked).toBe(true)
     await wrapper.get(`${exportDialog} .pdm-primary-action`).trigger('click')
     await wrapper.get('[aria-label="易损件BOM统计说明"] button').trigger('click')
-    await wrapper.get(`${exportDialog} input[value="Structure"]`).setValue(true)
     await wrapper.get(drawingCheckbox).setValue(false)
     await wrapper.get(`${exportDialog} .pdm-primary-action`).trigger('click')
-    expect(wrapper.emitted('exportWearParts')).toEqual([['Summary', true], ['Structure', false]])
+    expect(wrapper.emitted('exportWearParts')).toEqual([[true], [false]])
   })
 
   it('uses an explicit yes-or-no selector for wear parts and saves the selected value', async () => {
@@ -3145,24 +3145,17 @@ describe('BomManager', () => {
     wrapper.unmount()
   })
 
-  it('defaults Excel export to summary and allows structure export', async () => {
+  it('直接导出标准件、非标件和电气件的汇总清单', async () => {
     const wrapper = mount(BomManager, {
       props: { standard: [], nonStandard: [], electrical: [], declarations: [], pending: false },
     })
 
-    await wrapper.findAll('button[role="tab"]')[1].trigger('click')
-    await wrapper.findAll('button').find(button => button.text() === '导出')!.trigger('click')
-
-    expect(wrapper.get('[role="dialog"]').text()).toContain('汇总导出')
-    expect((wrapper.get('input[value="Summary"]').element as HTMLInputElement).checked).toBe(true)
-    await wrapper.get('input[value="Structure"]').setValue(true)
-    await wrapper.findAll('button').find(button => button.text() === '确认导出')!.trigger('click')
-    expect(wrapper.emitted('export')).toEqual([['Standard', 'Structure']])
-
-    await wrapper.findAll('button').find(button => button.text() === '导出')!.trigger('click')
-    expect((wrapper.get('input[value="Summary"]').element as HTMLInputElement).checked).toBe(true)
-    await wrapper.findAll('button').find(button => button.text() === '确认导出')!.trigger('click')
-    expect(wrapper.emitted('export')).toEqual([['Standard', 'Structure'], ['Standard', 'Summary']])
+    for (const label of ['标准件', '非标件', '电气件']) {
+      await wrapper.findAll('button[role="tab"]').find(tab => tab.text().startsWith(label))!.trigger('click')
+      await wrapper.get('button[title="汇总导出 Excel"]').trigger('click')
+      expect(wrapper.find('[aria-labelledby="pdm-export-dialog-title"]').exists()).toBe(false)
+    }
+    expect(wrapper.emitted('export')).toEqual([['Standard'], ['NonStandard'], ['Electrical']])
   })
 
   it('长交期发布后新建默认正式发布，首次正式发布后仅允许增补/变更', async () => {

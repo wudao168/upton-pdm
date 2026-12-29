@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ProjectProductFilters from './ProjectProductFilters.vue'
+import { matchesProduct, type ProductFilter } from '../projectProducts'
 import { compareProjectChildren, compareProjectsDescending } from '../projectOrder'
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import DepartmentName from './DepartmentName.vue'
@@ -27,7 +29,6 @@ export type ProjectTab = 'overview' | 'information' | 'budget' | 'project-plan' 
 
 const props = withDefaults(defineProps<{
   active?: boolean
-  unreleasedCount?: number
   readingActiveTab?: boolean
   project: ProjectSummary
   projects: ProjectSummary[]
@@ -99,6 +100,7 @@ const rootProject = computed(() => {
   if (!props.project.parentProjectId) return props.project
   return props.projects.find(item => item.id === props.project.parentProjectId) ?? props.project
 })
+const productFilter = ref({ categoryId: '', tag: '' })
 const rootProjects = computed(() => props.projects.filter(item => !item.parentProjectId).sort(compareProjectsDescending))
 const listAttention = useProjectAttention(() => props.token, () => [rootProject.value.id], () => props.active)
 const tabWarnings = computed(() => [
@@ -178,8 +180,10 @@ const projectExecutionUnitOptions = computed(() => (props.organizationUnits ?? [
 const selectedCustomer = computed(() => projectCustomerOptions.value.find(customer => customer.code === projectCustomerFilter.value))
 const selectedExecutionUnit = computed(() => projectExecutionUnitOptions.value.find(unit => unit.id === projectExecutionUnitFilter.value))
 const projectPersonOptions = computed(() => [...new Set(rootProjects.value.flatMap(item => [item.primaryProjectManager, ...item.collaborativeProjectManagers, ...projectDesignLeads(item), ...item.designers]).filter((item): item is string => Boolean(item)))].sort((left, right) => displayUserName(left).localeCompare(displayUserName(right), 'zh-CN')))
-function matchesProjectSearch(item: ProjectSummary, query: string) {
-  return !query || [item.code, item.name, item.projectAlias, item.customerName, item.deviceModel, ...item.serialNumbers].some(value => value?.toLocaleLowerCase().includes(query))
+function matchesProjectSearch(item: ProjectSummary, query: string, filter?: ProductFilter) {
+  const matchesFields = !query || [item.code, item.name, item.projectAlias, item.customerName, item.deviceModel, ...item.serialNumbers]
+    .some(value => value?.toLocaleLowerCase().includes(query))
+  return matchesProduct(item.productFilters, filter, matchesFields ? '' : query)
 }
 function quickProjectSuggestions(query: string, callback: (items: Array<{ id: string; code: string; name: string; value: string }>) => void) {
   const normalized = query.trim().toLocaleLowerCase()
@@ -197,7 +201,7 @@ const filteredRootProjects = computed(() => {
   return rootProjects.value.filter(item => {
     const projectType = item.projectTypeCode?.trim().toUpperCase() || projectCodePrefix(item.code)
     if (projectTypeFilter.value.length && !projectTypeFilter.value.includes(projectType)) return false
-    if (!matchesProjectSearch(item, query)) return false
+    if (!matchesProjectSearch(item, query, productFilter.value)) return false
     if (customer && (item.customerCode ? item.customerCode !== customer.code : item.customerName !== customer.name)) return false
     if (executionUnit && (item.executionUnitId ? item.executionUnitId !== executionUnit.id : item.executionUnitName !== executionUnit.name)) return false
     if (projectPersonFilter.value && ![item.primaryProjectManager, ...item.collaborativeProjectManagers, ...projectDesignLeads(item), ...item.designers].includes(projectPersonFilter.value)) return false
@@ -210,7 +214,7 @@ const pagedRootProjects = computed(() => {
   return filteredRootProjects.value.slice(start, start + projectPageSize.value)
 })
 
-watch([projectSearchQuery, projectTypeFilter, projectCustomerFilter, projectExecutionUnitFilter, projectPersonFilter, projectPageSize], () => { projectPage.value = 1 })
+watch([productFilter, projectSearchQuery, projectTypeFilter, projectCustomerFilter, projectExecutionUnitFilter, projectPersonFilter, projectPageSize], () => { projectPage.value = 1 })
 watch(() => projectBrowserContentReady.value ? projectPageCount.value : 1, pageCount => { if (projectPage.value > pageCount) projectPage.value = pageCount })
 watch(() => props.project.id, () => { projectSettingsOpen.value = false })
 watch(() => rootProject.value.id, () => { quickProjectQuery.value = '' })
@@ -250,6 +254,7 @@ function closeProjectBrowser() {
   projectCustomerFilter.value = ''
   projectExecutionUnitFilter.value = ''
   projectPersonFilter.value = ''
+  productFilter.value = { categoryId: '', tag: '' }
   projectPage.value = 1
   projectPageSize.value = 20
 }
@@ -361,7 +366,7 @@ function drawingDocumentCount(project: ProjectSummary) {
     <section class="pdm-project-detail">
       <header class="pdm-project-detail__header">
         <nav class="pdm-project-tabs pdm-tabs" aria-label="项目功能">
-          <button v-for="tab in visibleTabs" :key="tab.key" type="button" :class="{ 'is-active': activeTab === tab.key, 'is-release-attention': Boolean(tabAttentionTone(tab.key)) }" :data-release-attention="tabAttentionTone(tab.key) || undefined" :title="updateTitle(tab.key, tab.label)" @click="emit('tab', tab.key, Boolean(tabUpdates[tab.key]))"><ReleaseAttentionBorder v-if="tabAttentionTone(tab.key)" :tone="tabAttentionTone(tab.key) as 'error' | 'new'" /><span>{{ tab.label }}<small v-if="unreleasedCount && (tab.key === 'bom' || tab.key === 'release')" class="watch-count" aria-hidden="true" :title="'未发布物料 ' + unreleasedCount + ' 项'"> {{ unreleasedCount }}</small></span><i v-if="tabUpdates[tab.key] && !tabAttentionTone(tab.key)" class="pdm-tab-update-dot" aria-hidden="true" /></button>
+          <button v-for="tab in visibleTabs" :key="tab.key" type="button" :class="{ 'is-active': activeTab === tab.key, 'is-release-attention': Boolean(tabAttentionTone(tab.key)) }" :data-release-attention="tabAttentionTone(tab.key) || undefined" :title="updateTitle(tab.key, tab.label)" @click="emit('tab', tab.key, Boolean(tabUpdates[tab.key]))"><ReleaseAttentionBorder v-if="tabAttentionTone(tab.key)" :tone="tabAttentionTone(tab.key) as 'error' | 'new'" /><span>{{ tab.label }}</span><i v-if="tabUpdates[tab.key] && !tabAttentionTone(tab.key)" class="pdm-tab-update-dot" aria-hidden="true" /></button>
           <button type="button" v-if="projectAccess.write.value && projectAccess.canViewTab('information')" class="pdm-project-tabs__settings" aria-label="项目设置" @click="projectSettingsOpen = true"><span>设置</span></button>
         </nav>
       </header>
@@ -377,13 +382,14 @@ function drawingDocumentCount(project: ProjectSummary) {
         <p v-if="!projectBrowserContentReady" role="status">正在准备项目列表…</p>
         <template v-else>
         <div class="pdm-project-browser-search">
-          <SearchField><input v-model="projectSearchQuery" type="search" aria-label="搜索项目" placeholder="搜索项目号、名称、客户、型号或序列号" autofocus></SearchField>
+          <SearchField><input v-model="projectSearchQuery" type="search" aria-label="搜索项目" placeholder="项目号、名称、产品名称、客户、型号或序列号" autofocus></SearchField>
           <span>找到 {{ filteredRootProjects.length }} 个项目</span>
         </div>
         <div class="pdm-project-browser-filters" aria-label="项目筛选">
           <ElSelect v-model="projectTypeFilter" class="pdm-project-prefix-filter" aria-label="项目分类筛选" multiple clearable collapse-tags collapse-tags-tooltip placeholder="全部项目分类">
             <ElOption v-for="type in projectTypeOptions" :key="type.code" :value="type.code" :label="`${type.name} ${type.code}`" />
           </ElSelect>
+          <ProjectProductFilters v-model="productFilter" :projects="rootProjects" />
           <CompanyNameField :name="selectedCustomer?.name"><select v-model="projectCustomerFilter" aria-label="客户筛选"><option value="">全部客户</option><option v-for="customer in projectCustomerOptions" :key="customer.id" :value="customer.code">{{ customer.name }}</option></select></CompanyNameField>
           <DepartmentSelectField :name="selectedExecutionUnit?.name"><select v-model="projectExecutionUnitFilter" aria-label="事业部筛选"><option value="">全部事业部</option><option v-for="unit in projectExecutionUnitOptions" :key="unit.id" :value="unit.id">{{ unit.name }}</option></select></DepartmentSelectField>
           <UserSelect v-model="projectPersonFilter" aria-label="人员筛选"><option value="">全部人员</option><option v-for="person in projectPersonOptions" :key="person" :value="person">{{ displayUserName(person) }}</option></UserSelect>
@@ -438,7 +444,7 @@ function drawingDocumentCount(project: ProjectSummary) {
 </template>
 
 <style scoped>
-.pdm-project-browser-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pdm-project-browser-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .pdm-project-prefix-filter { min-width: 0; width: 100%; }
 .pdm-project-browser-list > button, .pdm-project-browser-table-head { text-align: center; align-items: center; }
 .pdm-project-browser-list .pdm-empty-info { text-align: center; }
@@ -480,5 +486,4 @@ function drawingDocumentCount(project: ProjectSummary) {
 </style>
 
 <style scoped>
-.watch-count { color:var(--el-color-warning); font:inherit; font-weight:600; margin-left:2px }
 </style>

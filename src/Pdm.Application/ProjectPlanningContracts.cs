@@ -66,8 +66,31 @@ public sealed record ChildPlanDatePreview(Guid ProjectId, string ProjectCode,
     IReadOnlyList<ChildPlanTaskDateDifference> Tasks);
 public sealed record ChildPlanTaskDateDifference(Guid TaskId, string Name,
     DateOnly OriginalStart, DateOnly OriginalFinish, DateOnly PlannedStart, DateOnly PlannedFinish);
-public sealed record ProjectPlanWrite(ProjectPlan Plan, long? ExpectedRowVersion, ProjectPlanVersion? Version, string? ProjectCode = null);
+public sealed record ProjectPlanWrite(ProjectPlan Plan, long? ExpectedRowVersion, ProjectPlanVersion? Version,
+    string? ProjectCode = null, IReadOnlyList<UserNotification>? Notifications = null);
 public sealed record ProjectPlanReadGuard(Guid ProjectId, Guid PlanId, long RowVersion);
+
+public static class ProjectPlanBaseline
+{
+    public static ProjectPlan RestorePendingDraft(ProjectPlan plan)
+    {
+        if (plan.IsDeleted) return plan;
+        if (plan.ApprovalStatus == ProjectPlanApprovalStatus.Pending)
+            return plan with { ApprovalStatus = ProjectPlanApprovalStatus.Draft };
+        if (plan is not { ApprovalStatus: ProjectPlanApprovalStatus.Approved, ChangeDraftSource: null,
+            ChangeRequest: { Status: ProjectPlanApprovalStatus.Pending } request }) return plan;
+
+        return plan with
+        {
+            ChangeDraftSource = plan,
+            ChangeRequest = request with
+            {
+                Status = ProjectPlanApprovalStatus.Approved,
+                Comment = "原待审批申请已转为变更草稿，请核对申请明细并保存排期后提交基线。"
+            }
+        };
+    }
+}
 
 // 只缓存随计划版本变化的未完成任务。日期、人员、项目状态及访问范围由每次请求实时判断。
 public sealed record PlanTodoSource(Guid ProjectId, DateTimeOffset UpdatedAt, IReadOnlyList<ProjectPlanTask> Tasks)

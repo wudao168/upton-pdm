@@ -3611,7 +3611,15 @@ public sealed partial class Phase1ReleaseWorkflowTests : IDisposable
     public async Task BomWorkflow_FixedTargetsAreResolvedAndFrozen(BomKind kind, ApprovalAssigneeSource source)
     {
         var repository = global::Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        // 终审部门切换主负责人后，新负责人也必须属于本公司。
+        if (kind == BomKind.Electrical && source == ApprovalAssigneeSource.FixedUnitManager)
+            await PermissionTestUsers.Ensure(repository, ("mechanical-supervisor", UserRole.Approver));
         await ConfigureApprovalWorkflowsAsync(repository);
+        if (kind == BomKind.Electrical && source == ApprovalAssigneeSource.FixedUnitManager)
+        {
+            await SetElectricalProjectCompanyAsync(repository);
+            await PermissionTestUsers.Grant(repository, "Approver", ElectricalApprovalPermissions.Final);
+        }
         var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
         foreach (var document in await repository.ListCheckedOutDocumentsAsync(default))
             await repository.ForceReleaseCheckoutAsync(document.Id, "admin", "测试准备", default);

@@ -17,9 +17,27 @@ internal static partial class DrawingAssemblyAudit
             string.Equals(configurations[0],expected,StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static (double Width,double Height) VisibleTableSize(ITableAnnotation table)=>(
-        Enumerable.Range(0,table.ColumnCount).Where(i=>!table.get_ColumnHidden(i)).Sum(i=>table.GetColumnWidth(i)),
-        Enumerable.Range(0,table.RowCount).Where(i=>!table.get_RowHidden(i)).Sum(i=>table.GetRowHeight(i)));
+    internal static (double Width,double Height) VisibleTableSize(ITableAnnotation table)
+    {
+        int first=0,last=table.RowCount-1,headers=0;
+        if(table is IHoleTableAnnotation)
+        {
+            int index=0,count=0,start=0,end=0;
+            if(table.GetSplitInformation(ref index,ref count,ref start,ref end)==
+                (int)swTableSplitDirection_e.swTableSplit_Horizontal && count>1 && start>=0 && end>=start && end<=last)
+            {
+                first=start;
+                last=end;
+                headers=Math.Max(1,table.GetHeaderCount());
+            }
+        }
+        var width=Enumerable.Range(0,table.ColumnCount).Where(i=>!table.get_ColumnHidden(i)).Sum(i=>table.GetColumnWidth(i));
+        bool bottom=headers>0 && table.GetHeaderStyle()==(int)swTableHeaderPosition_e.swTableHeader_Bottom;
+        var rowCount=table.RowCount;
+        var height=Enumerable.Range(0,rowCount).Where(i=>(i>=first && i<=last ||
+            (bottom?i>=rowCount-headers:i<headers)) && !table.get_RowHidden(i)).Sum(i=>table.GetRowHeight(i));
+        return (width,height);
+    }
 
     internal static DrawingBounds BalloonTableBounds(ITableAnnotation table,IAnnotation a,double w,double h)
     {

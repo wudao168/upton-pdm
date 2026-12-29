@@ -16,17 +16,20 @@ public sealed class ProjectApplicationServiceTests
         };
 
     private static readonly Guid Customer = Guid.Parse("c0046500-0000-0000-0000-000000000001");
-    private static ProjectApplicationInput Input(bool special = true) => new(null, "未签合同客户", "提前立项设备", null,
+    private Guid categoryId;
+    private ProjectApplicationInput Input(bool special = true) => new(null, "未签合同客户", "提前立项设备", null,
         new(2026, 12, 30), "sales", ["pre1", "pre2"], "合同未签，先启动设计", special)
-        { BudgetAmounts = null, Contract = special ? null : new("HT-2026-01", "交付设备及技术文件") };
+        { Products = [new("水泵", "", categoryId, ["测试"])], BudgetAmounts = null, Contract = special ? null : new("HT-2026-01", "交付设备及技术文件") };
     private static ProjectApplicationApprovalInput Approval(ProjectApplication value) => new(value.RowVersion, Customer, "P", 2, 1, "0301", "审批补充别名", "同意提前启动");
 
-    private static async Task<(InMemoryPdmRepository Repository, ProjectApplicationService Service, InMemoryProjectContactInformationRepository Contacts)> Setup(TimeProvider? clock = null, IProjectBudgetRepository? budgets = null, bool budgetLeaders = false)
+    private async Task<(InMemoryPdmRepository Repository, ProjectApplicationService Service, InMemoryProjectContactInformationRepository Contacts)> Setup(TimeProvider? clock = null, IProjectBudgetRepository? budgets = null, bool budgetLeaders = false)
     {
         clock ??= TimeProvider.System;
         var contacts = new InMemoryProjectContactInformationRepository();
         var repository = new InMemoryPdmRepository(clock, contacts, projectBudgets: budgets);
         var companyId = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.First().Id;
+        var catalog = await repository.SaveCategoriesAsync(companyId, new(0, [new(Guid.Empty, "设备", true)]), default);
+        categoryId = catalog.Categories.Single().Id;
         foreach (var (username, role, name) in new[] { ("assistant", "SalesAssistant", "销售助理甲"), ("assistant2", "SalesAssistant", "销售助理乙"),
             ("planner", "PlanningManager", "计划管理甲"), ("sales", "SalesManager", "销售甲"), ("sales2", "SalesManager", "销售乙"),
             ("pre1", "PresalesEngineer", "售前甲"), ("pre2", "PresalesEngineer", "售前乙"), ("pre3", "PresalesEngineer", "售前丙") })

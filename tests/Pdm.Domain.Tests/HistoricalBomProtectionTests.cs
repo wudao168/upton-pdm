@@ -4,7 +4,7 @@ using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Domain.Tests;
 
-public sealed class HistoricalBomProtectionTests : IDisposable
+public sealed partial class HistoricalBomProtectionTests : IDisposable
 {
     private static readonly Guid Company = Guid.Parse("70000000-0000-0000-0000-000000000001");
     private const UserRole Admin = UserRole.Administrator;
@@ -31,7 +31,7 @@ public sealed class HistoricalBomProtectionTests : IDisposable
         var time = TimeProvider.System;
         materials = new(time, repo);
         sync = new(repo, materials, source, protector, time);
-        guard = new(repo, materials, sync, source, remote, protector, time);
+        guard = new(repo, materials, sync, source, protector, time);
         headers = new(repo, materials, new(materials, repo, protector, source, time, historyProtection: guard),
             new(materials, repo, time), time, historyProtection: guard);
         writer = new(materials, repo, remote, remote, protector, time, guard);
@@ -40,10 +40,10 @@ public sealed class HistoricalBomProtectionTests : IDisposable
 
     public void Dispose() => TenantContext.Clear();
 
-    private async Task<Project[]> Seed(int children = 0)
+    private async Task<Project[]> Seed(int children = 0, string code = "P701791")
     {
         var org = (await ((IPdmRepository)repo).ListActiveProjectOrganizationsAsync(default)).Single(o => o.Id == Company);
-        var project = new Project(id, "P701791", "气检机", "admin", "V", "R", true)
+        var project = new Project(id, code, "气检机", "admin", "V", "R", true)
             { OrganizationId = Company, RootProjectId = id, BomItemCategoryCode = "0302", ResponsibleUsers = ["admin"] };
         var family = new[] { project }.Concat(Enumerable.Range(1, children).Select(n => project with
         {
@@ -174,21 +174,142 @@ public sealed class HistoricalBomProtectionTests : IDisposable
     }
 
     [Fact]
+    public async Task ElectricalLongLeadDoesNotRequireLinkingTheNonStandardBom()
+    {
+        await Seed(code: "P702245");
+        U9ItemReference Old(string code, string name) => Item(code, name) with { U9Specification = "P702245" };
+        source.History = new([Old("03020004716", "设备"), Old("02010007489", "非标机加件合集")],
+            [new("03020004716", "1", "02010007489", true)]);
+        await headers.ApplyMasterAsync(id, false, "admin", Admin, default);
+        var package = Package() with { Scope = ReleaseScope.ElectricalLongLead };
+        await guard.CheckReleaseAsync(package, default);
+        Assert.Single(await repo.ListProjectBomHeaderBindingsAsync(id, default));
+        Assert.Empty(await materials.ListMaterialCodeApplicationsAsync(id, null, default));
+        var result = await headers.EnsureApplicationsAfterBomApprovalAsync(id, ProjectBomHeaderKind.Electrical, "admin", default);
+        Assert.Equal(1, result.GeneratedCount);
+        Assert.Equal(ProjectBomHeaderKind.Electrical,
+            Assert.Single(await materials.ListMaterialCodeApplicationsAsync(id, null, default)).BomHeaderKind);
+        Assert.DoesNotContain(await repo.ListProjectBomHeaderBindingsAsync(id, default), l => l.Kind == ProjectBomHeaderKind.NonStandard);
+        Assert.Equal(0, remote.BomWriteCount);
+    }
+
+    [Theory]
+    [InlineData(ReleaseScope.StandardFormal, ProjectBomHeaderKind.Standard)]
+    [InlineData(ReleaseScope.StandardLongLead, ProjectBomHeaderKind.Standard)]
+    [InlineData(ReleaseScope.StandardSupplement, ProjectBomHeaderKind.Standard)]
+    [InlineData(ReleaseScope.NonStandardWithDrawing, ProjectBomHeaderKind.NonStandard)]
+    [InlineData(ReleaseScope.NonStandardLongLead, ProjectBomHeaderKind.NonStandard)]
+    [InlineData(ReleaseScope.NonStandardSupplement, ProjectBomHeaderKind.NonStandard)]
+    [InlineData(ReleaseScope.ElectricalFormal, ProjectBomHeaderKind.Electrical)]
+    [InlineData(ReleaseScope.ElectricalLongLead, ProjectBomHeaderKind.Electrical)]
+    [InlineData(ReleaseScope.ElectricalSupplement, ProjectBomHeaderKind.Electrical)]
+    public async Task OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(ReleaseScope scope, ProjectBomHeaderKind kind)
+    {
+        await Seed();
+        var other = kind == ProjectBomHeaderKind.Standard ? "非标件BOM" : "标准件BOM";
+        source.History = new([Item("03020004716", "设备"), Item("02010007092", kind switch
+            {
+                ProjectBomHeaderKind.Standard => "标准件BOM", ProjectBomHeaderKind.NonStandard => "非标件BOM", _ => "电气件BOM"
+            }),
+            Item("02010007489", other), Item("02010007490", other) with { U9UnitCode = null }],
+            [new("03020004716", "1", "02010007092", true), new("03020004716", "1", "02010007489", true)]);
+        await PermissionTestUsers.Revoke(repo, "Administrator", PermissionCodes.HistoricalBomSync);
+        var package = Package() with { Scope = scope };
+        await guard.CheckReleaseAsync(package, default);
+        await guard.CheckReleaseAsync(package, default);
+        Assert.Empty(await repo.ListProjectBomHeaderBindingsAsync(id, default));
+        Assert.Empty(await materials.ListMaterialCodeApplicationsAsync(id, null, default));
+        Assert.DoesNotContain(await repo.ListProjectAuditAsync(id, 100, default), a => a.Action.StartsWith("bom.header.history."));
+        var result = await headers.EnsureApplicationsAfterBomApprovalAsync(id, kind, "admin", default);
+        Assert.Equal(0, result.GeneratedCount);
+        Assert.Equal(2, result.ExistingCount);
+        var links = await repo.ListProjectBomHeaderBindingsAsync(id, default);
+        Assert.Equal(new[] { ProjectBomHeaderKind.Master, kind }.Order(), links.Select(l => l.Kind).Order());
+        await guard.CheckReleaseAsync(package, default);
+        var integration = new U9MaterialIntegrationService(materials, repo, protector, remote, TimeProvider.System, guard);
+        var automation = new ApprovalU9AutomationService(materials, repo, integration, bom, TimeProvider.System);
+        var outcome = await automation.ContinueAfterReleaseAsync(id, "admin", [kind], default);
+        Assert.Equal(2, outcome.Boms.Count);
+        Assert.All(outcome.Boms, item => Assert.Equal(ProjectBomU9AutomaticState.HistoricalReadOnly, item.State));
+        Assert.Empty(await materials.ListSyncTasksAsync(default));
+        Assert.Equal(0, remote.BomWriteCount);
+    }
+
+    [Theory]
+    [InlineData("master")]
+    [InlineData("collection")]
+    [InlineData("disabled")]
+    [InlineData("unattached")]
+    [InlineData("offline")]
+    [InlineData("unknown")]
+    public async Task RelevantConflictsOrIncompleteLookupCannotCreateOrLinkAnything(string scenario)
+    {
+        await Seed();
+        await guard.CheckReleaseAsync(Package(), default);
+        var master = Item("03020004716", "设备");
+        var current = Item("02010007092", "标准件BOM");
+        source.BeforeHistoryRead = _ => scenario switch
+        {
+            "offline" => throw new TimeoutException(),
+            "master" => new([master, Item("03020004717", "另一个设备")], []),
+            "collection" => new([master, current, Item("02010007489", "机械外购件合集")],
+                [new("03020004716", "1", "02010007092", true), new("03020004716", "1", "02010007489", true)]),
+            "unattached" => new([master, current], [new("03020004716", "1", "01000000000", true)]),
+            "unknown" => new([master, Item("02010007092", "用途待查")], [new("03020004716", "1", "02010007092", true)]),
+            _ => new([master, current with { CreationAttributes = new Dictionary<string,string?> { ["Effective.IsEffective"] = "false" } }],
+                [new("03020004716", "1", "02010007092", true)])
+        };
+        await Assert.ThrowsAsync<PdmRuleException>(() => guard.CheckReleaseAsync(Package(), default));
+        await Assert.ThrowsAsync<PdmRuleException>(Generate);
+        Assert.Empty(await repo.ListProjectBomHeaderBindingsAsync(id, default));
+        Assert.Empty(await materials.ListMaterialCodeApplicationsAsync(id, null, default));
+        Assert.DoesNotContain(await repo.ListProjectAuditAsync(id, 100, default), a => a.Action.StartsWith("bom.header.history."));
+        Assert.Equal(0, remote.BomWriteCount);
+    }
+
+    [Fact]
+    public async Task ChildUsesOnlyParentMasterAndActualOutsidePurchaseKinds()
+    {
+        var child = (await Seed(1))[1];
+        source.History = new([Item("03020004716", "总装"), Item("02010007092", "用途待查"),
+            Item("02010007489", "非标件BOM") with { U9Specification = child.Code },
+            Item("02010007490", "非标机加件合集") with { U9Specification = child.Code }], []);
+        BomItem Line(BomKind kind) => new(Guid.NewGuid(), child.Id, kind, 1, "01000000001", "测试", 1, "个", null, null, "1", true);
+        var package = Package() with { ProjectId = child.Id, Scope = ReleaseScope.PlannedOutsidePurchase,
+            StandardBomSnapshot = [Line(BomKind.Standard)], ElectricalBomSnapshot = [Line(BomKind.Electrical)] };
+        await guard.CheckReleaseAsync(package with { Scope = ReleaseScope.ElectricalDrawing }, default);
+        Assert.Equal(0, source.HistoryReadCount);
+        await guard.CheckReleaseAsync(package, default);
+        Assert.Equal(1, source.HistoryReadCount);
+        await Assert.ThrowsAsync<PdmRuleException>(() => guard.CheckReleaseAsync(package with { Scope = ReleaseScope.LegacyCombined }, default));
+        await Assert.ThrowsAsync<PdmRuleException>(() => guard.CheckReleaseAsync(Package(), default));
+        Assert.Empty(await repo.ListProjectBomHeaderBindingsAsync(id, default));
+        await repo.CreateReleasePackageAsync(package with { State = ReleasePackageState.Published, PublishedAt = DateTimeOffset.UtcNow, PublishedPath = "qa" }, default);
+        await headers.RecoverPublishedApplicationsAsync(default);
+        Assert.Equal(ProjectBomHeaderKind.Master, Assert.Single(await repo.ListProjectBomHeaderBindingsAsync(id, default)).Kind);
+        Assert.Equal(3, (await repo.ListProjectBomHeaderBindingsAsync(child.Id, default)).Count);
+        Assert.DoesNotContain(await materials.ListMaterialCodeApplicationsAsync(child.Id, null, default),
+            a => a.BomHeaderKind == ProjectBomHeaderKind.NonStandard);
+        Assert.Equal(0, remote.BomWriteCount);
+    }
+
+    [Fact]
     public async Task OldHeadersCannotBeTakenOverOrRegeneratedEvenFromRetries()
     {
         await Seed();
         source.History = new([Item("03020004716", "气检机"), Item("02010007092", "机械外购件合集")],
             [new("03020004716", "1", "02010007092", true)]);
-        await Assert.ThrowsAsync<PdmRuleException>(Generate);
         await Assert.ThrowsAsync<PdmRuleException>(() => headers.GenerateHierarchyMaterialsAsync(id, "admin", Admin, default));
-        await Assert.ThrowsAsync<PdmRuleException>(() => guard.CheckReleaseAsync(Package(), default));
-        var match = Assert.Single(await sync.RunAsync(new(Company, [new(id)]), false, "admin", Admin, default));
-        await sync.RunAsync(new(Company, [new(id, match.Stamp)]), true, "admin", Admin, default);
+        await guard.CheckReleaseAsync(Package(), default);
+        Assert.Empty(await repo.ListProjectBomHeaderBindingsAsync(id, default));
+        await repo.CreateReleasePackageAsync(Package() with { State = ReleasePackageState.Published, PublishedAt = DateTimeOffset.UtcNow, PublishedPath = "qa" }, default);
+        await Task.WhenAll(Generate(), Generate());
+        Assert.Equal(2, (await repo.ListProjectBomHeaderBindingsAsync(id, default)).Count);
+        Assert.Equal(2, (await repo.ListProjectAuditAsync(id, 100, default)).Count(a => a.Action == "bom.header.history.sync"));
         var existing = await headers.ApplyMasterAsync(id, false, "admin", Admin, default);
         Assert.Equal("Existing", Assert.Single(existing.Items).Status);
-        var diff = await Assert.ThrowsAsync<PdmRuleException>(() => guard.CheckReleaseAsync(Package(), default));
-        Assert.Contains("差异 1 项", diff.Message);
-        Assert.Contains("01010000123", diff.Message);
+        await guard.CheckReleaseAsync(Package(), default);
+        await headers.RecoverPublishedApplicationsAsync(default);
         var missing = (await Review()).Single(r => r.Kind == "Electrical");
         await Confirm(missing);
         foreach (var kind in new[] { ProjectBomHeaderKind.Master, ProjectBomHeaderKind.Standard })
@@ -239,7 +360,8 @@ public sealed class HistoricalBomProtectionTests : IDisposable
             }).ToArray()
         }, grants.Revision, default);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Confirm(row));
-        await Assert.ThrowsAsync<PdmRuleException>(Generate);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(Review);
+        await guard.CheckReleaseAsync(Package(), default);
         Assert.Empty(await repo.ListProjectBomHeaderBindingsAsync(id, default));
         Assert.DoesNotContain(await repo.ListProjectAuditAsync(id, 100, default), a => a.Action == "bom.header.history.absent");
     }
@@ -255,9 +377,8 @@ public sealed class HistoricalBomProtectionTests : IDisposable
         await sync.RunAsync(new(Company, [new(id, match.Stamp)]), true, "admin", Admin, default);
         var missing = Assert.Single(await Review(), r => r.State == "missing");
         Assert.Equal("Electrical", missing.Kind);
-        await Assert.ThrowsAsync<PdmRuleException>(() =>
-            headers.EnsureApplicationsAfterBomApprovalAsync(id, ProjectBomHeaderKind.Electrical, "admin", default));
-        await Confirm(missing);
+        await guard.CheckReleaseAsync(Package() with { Scope = ReleaseScope.ElectricalSupplement }, default);
+        Assert.DoesNotContain(await repo.ListProjectAuditAsync(id, 100, default), a => a.Action == "bom.header.history.absent");
         var result = await headers.EnsureApplicationsAfterBomApprovalAsync(id, ProjectBomHeaderKind.Electrical, "admin", default);
         Assert.Equal(1, result.GeneratedCount);
         Assert.Equal(ProjectBomHeaderKind.Electrical,
@@ -273,11 +394,11 @@ public sealed class HistoricalBomProtectionTests : IDisposable
         await Seed();
         var rows = await Review();
         await Confirm(rows.Single(r => r.Kind == "Master"));
-        await Assert.ThrowsAsync<PdmRuleException>(Generate);
+        await Assert.ThrowsAsync<PdmRuleException>(() => headers.GenerateHierarchyMaterialsAsync(id, "admin", Admin, default));
         Assert.Empty(await repo.ListProjectBomHeaderBindingsAsync(id, default));
-        await Confirm(rows.Single(r => r.Kind == "Standard"));
         await guard.CheckReleaseAsync(Package(), default);
         await Generate();
+        Assert.Equal(2, (await repo.ListProjectAuditAsync(id, 100, default)).Count(a => a.Action == "bom.header.history.absent"));
         Assert.True(await headers.ProcessAutomaticQueueAsync(default));
         var approved = await materials.ListMaterialCodeApplicationsAsync(id, MaterialCodeApplicationStatus.Approved, default);
         Assert.Equal(2, approved.Count);

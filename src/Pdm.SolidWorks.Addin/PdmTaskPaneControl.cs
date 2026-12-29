@@ -39,6 +39,7 @@ internal sealed class PdmTaskPaneControl : UserControl
     private static readonly Color CheckoutAvailableColor = Color.FromArgb(36, 170, 168);
     private static readonly Color DiscardCheckoutAvailableColor = Color.FromArgb(230, 126, 34);
     internal static readonly Color AuthenticatedUserAccentColor = Color.FromArgb(16, 185, 129);
+    internal static readonly Color AuthenticatedUserDeepAccentColor = Color.FromArgb(4, 120, 87);
     private static readonly Color SubmitAvailableColor = Color.FromArgb(21, 126, 77);
     private static readonly Color SecondaryActionAvailableColor = Color.FromArgb(72, 84, 99);
     private static readonly Color DisabledActionBackgroundColor = Color.FromArgb(224, 228, 233);

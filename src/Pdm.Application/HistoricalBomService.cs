@@ -24,9 +24,23 @@ public sealed record HistoricalBomRow(Guid ProjectId, string ProjectCode, string
     public string[] MissingKinds { get; init; } = [];
 }
 public sealed record HistoricalBomState(Guid ProjectId, string Code, string? Category, bool Parent, bool Blocked,
-    Dictionary<ProjectBomHeaderKind,string> Current);
+    Dictionary<ProjectBomHeaderKind,string> Current)
+{
+    // 已有表头申请、母件或 U9C 核实基准时，缺失绑定不能当作新号处理。
+    public ProjectBomHeaderKind[] ReservedKinds { get; init; } = [];
+    // 手工补关联不能改写同类既有流程。没有分项依据的旧快照仍按原保护处理。
+    public SortedDictionary<ProjectBomHeaderKind, string>? LinkConflicts { get; init; }
+
+    public string? LinkConflict(ProjectBomHeaderKind kind) =>
+        LinkConflicts is null && Blocked ? "项目已有历史记录，请重新核对各类占用。" :
+        LinkConflicts?.GetValueOrDefault(kind) is { } reason ? $"{BomHeaderService.KindLabel(kind)}{reason}，请先核对。" : null;
+}
 public sealed record HistoricalBomLink(ProjectBomHeaderKind Kind, PdmMaterial Material, bool Insert);
-public sealed record HistoricalBomChange(HistoricalBomState Before, IReadOnlyList<HistoricalBomLink> Links, AuditEntry Audit);
+public sealed record HistoricalBomChange(HistoricalBomState Before, IReadOnlyList<HistoricalBomLink> Links, AuditEntry Audit)
+{
+    public ProjectBomHeaderKind[]? ApprovedScope { get; init; }
+    public AuditEntry[] AdditionalAudits { get; init; } = [];
+}
 public interface IHistoricalBomStore
 {
     Task<Guid[]> HistoricalProjectIdsAsync(Guid company, CancellationToken ct);
@@ -144,7 +158,7 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
         }
         var byProject = source.Items.ToLookup(i => i.U9Specification ?? "", StringComparer.OrdinalIgnoreCase);
         var edges = source.Edges.ToLookup(e => e.Master);
-        var codes = source.Items.Select(i => i.U9ItemCode!).Distinct().ToArray();
+        var codes = source.Items.Select(i => i.U9ItemCode).OfType<string>().Where(ValidKey).Distinct().ToArray();
         var local = (await materials.FindMaterialsByCodesAsync(codes, ct)).ToDictionary(m => m.MaterialCode, StringComparer.OrdinalIgnoreCase);
         var used = (await materials.FindBomHeaderMaterialLinksAsync(local.Values.Select(m => m.Id).ToArray(), ct)).ToLookup(l => l.MaterialId);
         var categories = (await materials.ListCategoriesAsync(true, ct)).Where(c => c.IsActive && c.PdmKind == MaterialKind.Product)
@@ -167,7 +181,7 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
             HistoricalBomRow Match()
             {
                 if (match.Conflict is { } conflict) return Result("conflict", conflict);
-                if (match.MissingMaster) return Result(state.Blocked ? "conflict" : "missing", "未找到规格等于项目号的 U9C 主料号");
+                if (match.MissingMaster) return Result(state.LinkConflict(ProjectBomHeaderKind.Master) is not null ? "conflict" : "missing", "未找到规格等于项目号的 U9C 主料号");
                 var links = new List<HistoricalBomLink>();
                 foreach (var (kind, item) in match.Mapped)
                 {
@@ -182,7 +196,9 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
                         links.Add(new(kind, material ?? U9MaterialFullSyncService.FromU9(item, category, actor, now), !found));
                 }
                 if (links.Count == 0) return Result("same", "已关联，无需重复同步");
-                if (state.Blocked) return Result("conflict", "已有发布、料号申请、版本或 U9C 同步记录，请先核对");
+                foreach (var link in links)
+                    if (state.LinkConflict(link.Kind) is { } reason)
+                        return Result("conflict", reason + "其他类型可在「复核」中单独关联。");
                 var stamp = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     company, actor, config.EnterpriseCode, config.OrganizationCode, config.BaseUrl, state, candidates,

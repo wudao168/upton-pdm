@@ -286,6 +286,8 @@ internal sealed partial class DrawingDimensioner
         ViewGeometry projected = null;
         var dimensions = view.OriginalDimensions.Where(d => audit.Annotation(d) is IAnnotation a &&
             a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && !audit.Dangling(a)).ToArray();
+        var table=VerifiedTableFor(view,holes,findings);
+        AuditFaceTable(view,holes,label,findings);
         ReviewCombinedControls(view,holes.ToArray(),dimensions,label,findings);
         var notes = audit.Notes(view.View)
             .Where(n => n.GetAnnotation() is IAnnotation a && !a.IsDangling() &&
@@ -351,7 +353,7 @@ internal sealed partial class DrawingDimensioner
                 return false;
             }
             bool Single(string text,Anchor h)=>DrawingAnnotationRules.HoleCountMatches(text,1) && Complete(text,h);
-            bool Covered(Anchor h)=>SingleCosmetic(h) || dimensions.Any(d=>RefersToHole(d,new[]{h}) && Single(CheckedText(d),h)) ||
+            bool Covered(Anchor h)=>view.InCheckedTable(h) || SingleCosmetic(h) || dimensions.Any(d=>RefersToHole(d,new[]{h}) && Single(CheckedText(d),h)) ||
                 notes.Any(n=>n.Attached.Contains(h.Entity) && Single(n.Text,h));
             var specification=mouths.All(Covered) || dimensions.Any(d=>RefersToHole(d,mouths) &&
                 DrawingAnnotationRules.CoversThreadGroup(CheckedText(d),spec.FastenerSize,mouths.Length) &&
@@ -360,7 +362,7 @@ internal sealed partial class DrawingDimensioner
                 mouths.All(h=>Complete(n.Text,h)));
             var threadKey=label+" · DC03 "+owner.Name+" "+mouths.Length+" 孔 "+spec.FastenerSize;
             var cosmetic=mouths.Length==1 && SingleCosmetic(mouths[0]);
-            var sizeLinked=cosmetic || dimensions.Any(d=>RefersToHole(d,mouths) && Qualified(view.View,d) &&
+            var sizeLinked=cosmetic || mouths.All(view.InCheckedTable) || dimensions.Any(d=>RefersToHole(d,mouths) && Qualified(view.View,d) &&
                 DrawingAnnotationRules.HasThreadSize(CheckedText(d),spec.FastenerSize));
             var referenceOnly=specification && !sizeLinked;
             var exactGroup=dimensions.Any(d=>Qualified(view.View,d) && RefersToHole(d,mouths) &&
@@ -369,7 +371,7 @@ internal sealed partial class DrawingDimensioner
             foreach(var member in group)
             {
                 var h=member.Rim;
-                if(cosmetic || exactGroup || dimensions.Any(d=>Qualified(view.View,d) &&
+                if(view.InCheckedTable(h) || cosmetic || exactGroup || dimensions.Any(d=>Qualified(view.View,d) &&
                     RefersToHole(d,new[]{h}) && Single(CheckedText(d),h)))
                     audit.RecordBore(view.View,member.Opening.Wall,true);
                 else if(sizeLinked || referenceOnly) audit.RecordBore(view.View,member.Opening.Wall,false);
@@ -397,10 +399,9 @@ internal sealed partial class DrawingDimensioner
             audit.RevisionOpenings[view.View]=holes.Select(h=>string.Join(",",
                 new[]{h.Axis[0],h.Axis[1],h.Axis[2],h.Diameter}.Select(value=>
                     Math.Round(value/DrawingAnnotationRules.StationTolerance).ToString(System.Globalization.CultureInfo.InvariantCulture)))).ToArray();
-        var table=VerifiedTableFor(view,holes,findings);
         var confirmedRows=new List<(Anchor[] Row,bool Horizontal)>();
         ReviewTapPilots(view,dimensions,findings);
-        CheckHoleRows(view,holes,dimensions,label,findings,table);
+        CheckHoleRows(view,holes,dimensions,label,findings);
         if (!view.View.IsFlatPatternView())
         {
             SlotMeasures(view,label,findings,inspect:true);
@@ -519,14 +520,14 @@ internal sealed partial class DrawingDimensioner
             {
                 bool Valid(string text,int count) => DrawingAnnotationRules.PlainHoleEvidence(text,count,
                     profile.Rim.Diameter,profile.End,profile.Depth,profile.Extent);
-                var confirmed=linked.Any(t=>Valid(t,group.Length));
+                var confirmed=matchedByTable(group) || linked.Any(t=>Valid(t,group.Length));
                 // 分孔标注必须对每一处孔口分别给出完整规格，不能用第一处的单孔标注覆盖整组。
                 if(!confirmed && group.Length>1 && linked.Any(t=>Valid(t,1)))
                     confirmed=rims.All(r=>notes.Any(n=>n.Attached.Contains(r.Entity) && Valid(n.Text,1)) ||
                         sizes.Any(d=>Valid(CheckedText(d),1) && RefersToHole(d,new[]{r})));
                 var verified=sizes.Where(d=>RefersToHole(d,rims) && Qualified(view.View,d)).ToArray();
                 foreach(var d in verified) CheckGroupLeaders(view,rims,d,label,findings);
-                var nativeProof=verified.Any(d=>Valid(CheckedText(d),group.Length)) ||
+                var nativeProof=matchedByTable(group) || verified.Any(d=>Valid(CheckedText(d),group.Length)) ||
                     rims.All(r=>verified.Any(d=>Valid(CheckedText(d),1) && RefersToHole(d,new[]{r})));
                 if(!nativeProof && group.Length==1 && verified.Any(d=>
                     DrawingAnnotationRules.MentionsDiameter(CheckedText(d),profile.Rim.Diameter)) &&
@@ -535,7 +536,7 @@ internal sealed partial class DrawingDimensioner
                         .Any(v=>SplitFitDepth(view,profile,ReadGeometry(v,true,partCoordinates:true),false)))
                     nativeProof=confirmed=true;
                 var fit=verified.Where(d=>DrawingAnnotationRules.FitEvidence(CheckedText(d))).ToArray();
-                if(DrawingAnnotationRules.FitRequired(profile.Scope) || fit.Length>0)
+                if(!matchedByTable(group) && (DrawingAnnotationRules.FitRequired(profile.Scope) || fit.Length>0))
                 {
                     bool Integrated(IDisplayDimension d,int count)=>audit.Callout(d) && Valid(CheckedText(d),count) &&
                         DrawingAnnotationRules.PreservesFit(profile.Scope,CheckedText(d));
@@ -612,7 +613,7 @@ internal sealed partial class DrawingDimensioner
                 var absent=!confirmed && !matchedByTable(group) && linked.Length==0 && verified.Length==0 &&
                     !OtherEvidence(view.View,null,group.SelectMany(p=>new object[]{p.Rim.Entity,p.Wall,p.Exit}).ToArray());
                 bool matchedByTable(HoleProfile[] items)=>items.All(p=>view.InCheckedTable(p.Rim));
-                audit.Coverage.Set(groupId,nativeProof?true:missingDepth || absent?false:null);
+                audit.Coverage.Set(groupId,nativeProof || matchedByTable(group)?true:missingDepth || absent?false:null);
                 if(!confirmed && linked.Length!=0)
                     findings.Add(label+" · H24 请核对同一加工面的 "+group.Length+" 个孔，孔数、孔径和通盲说明必须对应实际孔口。");
                 if (!confirmed) findings.Add(label + (profile.End is DrawingAnnotationRules.HoleEnd.Flat or DrawingAnnotationRules.HoleEnd.DrillPoint ? " · H52/CL04 请核对盲孔有效深度及 ⌀" : " · CL04 请核对 ⌀") + Millimetres(profile.Rim.Diameter) + " " +
@@ -634,7 +635,7 @@ internal sealed partial class DrawingDimensioner
         }
         if(auxiliary)
         {
-            var anchors=holes.Where(h=>view.InternalCircle(h) && !view.Indexed.Any(r=>SameCenter(h,r))).ToArray();
+            var anchors=holes.Where(h=>view.InternalCircle(h) && !view.InCheckedTable(h) && !view.Indexed.Any(r=>SameCenter(h,r))).ToArray();
             if(anchors.Length>0 && !AuxiliaryHoleLocated(view,anchors,dimensions))
                 findings.Add(label+" · CL12 辅助视图可正对孔口，请核对真形孔位及定位基准。");
         }

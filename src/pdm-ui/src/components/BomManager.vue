@@ -58,7 +58,7 @@ import type { ComputedRef } from 'vue'
 import { applyForBomMaterialCodes, applyMaterialRelations, downloadDocumentPreviewFile, expandEngineeringKit, getMaterialRelationCompleteness, linkBomMaterial, linkBomMaterials, listCadPropertyWritebackVersions, listDocumentVersions, listDrawingReviewCandidates, listEngineeringKits, listMaterialPage, previewBomSourceReclassification, reclassifyBomItemsFromSource, resolveBomMaterialCodes, validateBomMaterialCodes, withdrawMaterialCodeApplication } from '../api'
 import type { CadPropertyWritebackVersion, DocumentVersionSummary } from '../types'
 import type { EngineeringKitExpansion } from '../types'
-import type { BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomItem, BomKind, BomSourceReclassificationPreview, BomValidationField, BomValidationRules, BomVersion, CreateReleasePackageInput, DocumentModelDrawingRelation, DocumentNode, DrawingReviewCandidate, DrawingReviewPackage, EngineeringKit, FormalSupplementPolicies, ManagedDocument, ManufacturingBomBaseline, MaterialCodeResolution, MaterialRelationCompleteness, MaterialRelationGroupCheck, PdmMaterial, ProjectSummary, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
+import type { BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomGenerationResult, BomItem, BomKind, BomSourceReclassificationPreview, BomValidationField, BomValidationRules, BomVersion, CreateReleasePackageInput, DocumentModelDrawingRelation, DocumentNode, DrawingReviewCandidate, DrawingReviewPackage, EngineeringKit, FormalSupplementPolicies, ManagedDocument, ManufacturingBomBaseline, MaterialCodeResolution, MaterialRelationCompleteness, MaterialRelationGroupCheck, PdmMaterial, ProjectSummary, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
 import { u9UnitName, u9UnitOptions, requiresWholeQuantity } from '../u9Units'
 import BomImportPreview from './BomImportPreview.vue'
 import BomHierarchyOverview from './BomHierarchyOverview.vue'
@@ -197,8 +197,8 @@ const emit = defineEmits<{
   save: [kind: BomKind, items: BomItem[]]
   saveMultiplier: [kind: BomKind, multiplier: number, expectedMultiplier: number]
   import: [kind: BomKind, file: File, confirmation: import('../api').BomImportConfirmation]
-  export: [kind: BomKind, mode: BomExportMode]
-  exportWearParts: [mode: BomExportMode, includeDrawings: boolean]
+  export: [kind: BomKind]
+  exportWearParts: [includeDrawings: boolean]
   generate: [discardUnsavedChanges: boolean]
   resolve: [itemId: string, action: 'classify' | 'retain' | 'remove' | 'merge-source', targetKind?: BomKind]
   batchRetain: [itemIds: string[]]
@@ -388,8 +388,6 @@ watch(kind, value => {
 }, { flush: 'sync' })
 const displayMode = ref<BomDisplayMode>('Summary')
 const exportDialogOpen = ref(false)
-const exportMode = ref<BomExportMode>('Summary')
-const exportKind = ref<BomKind | 'WearPart'>('Standard')
 const includeWearPartDrawings = ref(true)
 const expandedStructurePaths = ref(new Set<string>())
 const selectedVersionId = ref('current')
@@ -863,19 +861,20 @@ function createBatchDraft() {
 }
 const batchDraft = ref(createBatchDraft())
 
-function openExportDialog(targetKind: BomKind | 'WearPart') {
-  if (!canExportKind(targetKind)) return
-  exportKind.value = targetKind
-  exportMode.value = 'Summary'
+function exportBom(view: BomView) {
+  if (props.pending || !canExportKind(view)) return
+  if (view !== 'WearPart') {
+    if (view === 'Standard' || view === 'NonStandard' || view === 'Electrical') emit('export', view)
+    return
+  }
   includeWearPartDrawings.value = true
   exportDialogOpen.value = true
 }
 
-function confirmExport() {
+function confirmWearPartExport() {
+  if (props.pending) return
   exportDialogOpen.value = false
-  if (!canExportKind(exportKind.value)) return
-  if (exportKind.value === 'WearPart') emit('exportWearParts', exportMode.value, includeWearPartDrawings.value)
-  else emit('export', exportKind.value, exportMode.value)
+  if (canExportKind('WearPart')) emit('exportWearParts', includeWearPartDrawings.value)
 }
 function refreshCurrentBom() { window.dispatchEvent(new Event('pdm-refresh-current-bom')) }
 
@@ -6826,7 +6825,7 @@ async function submitBatchUpdate() {
       <div class="pdm-bom-release-strip-actions">
         <span class="pdm-wear-part-notice">自动汇总 · 不参与审批、版本、发布包及 U9C</span>
 
-      <button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="openExportDialog('WearPart')" title="导出易损件清单与图纸">导出</button></div>
+      <button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="exportBom('WearPart')" :disabled="pending" title="导出易损件清单与图纸">导出</button></div>
     </section>
     <p v-if="canShowPlannedOutsideStatus && plannedOutsideStatusUnavailable" class="pdm-inline-warning" role="status">暂未读取到计划外发布记录，请刷新BOM后重试。</p>
     <section v-if="!isSourceView && !isWearPartView" class="pdm-bom-summary-actions" aria-label="BOM统计与操作">
@@ -6929,7 +6928,7 @@ async function submitBatchUpdate() {
           <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="withUnlockedSelection(() => setSelectedReleaseExclusion(!selectedPublishConfirmed))">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="withUnlockedSelection(restoreLegacyExclusion)">恢复旧的不发布设置</button>
           <button v-if="hasSelectedKitRows" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="removeSelectedKitReferences">移除套件</button>
-          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="withUnlockedSelection(restoreSelectedFromSource)" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" title="已保存的零件无需发布即可加入备件" @click="addSelectedSpareParts">加入备件</button><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="openExportDialog(kind as BomKind)" title="导出XLSX">导出</button>
+          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="withUnlockedSelection(restoreSelectedFromSource)" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" title="已保存的零件无需发布即可加入备件" @click="addSelectedSpareParts">加入备件</button><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="exportBom(kind)" :disabled="pending" title="汇总导出 Excel">导出</button>
 <button v-if="canEditCurrentView && supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-inventory-action" :disabled="pending || !token || !projectId || !rows.length" title="扫描当前子项目完整BOM的库存相似型号，不受筛选和分页影响" @click="openInventoryRecommendations()">库存推荐</button>
 <button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="withUnlockedSelection(previewU9BomDifferences)">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button></MoreActions></div>
         <button v-if="kind === 'NonStandard' && canManageEntryOptions" type="button" class="pdm-secondary-action" :disabled="pending" @click="openEntryOptions">属性候选项</button>
@@ -7504,16 +7503,12 @@ async function submitBatchUpdate() {
 
     <Transition name="pdm-drawer" appear><div v-if="exportDialogOpen" class="pdm-dialog-backdrop pdm-export-dialog-backdrop" @click.self="exportDialogOpen = false">
       <RawDrawerPanel class="pdm-bom-batch-dialog pdm-export-dialog" role="dialog" aria-modal="true" aria-labelledby="pdm-export-dialog-title">
-        <template #header="{ setActionTarget }"><header><div class="pdm-panel-topbar"><div class="pdm-panel-topbar-title"><div><h3 id="pdm-export-dialog-title">导出BOM</h3><p>请选择 Excel 中的明细组织方式。</p></div></div><div class="pdm-panel-header-actions" :ref="setActionTarget"></div></div><button type="button" class="pdm-icon-button" aria-label="关闭导出BOM" @click="exportDialogOpen = false">×</button></header></template>
-        <div class="pdm-export-options" role="radiogroup" aria-label="BOM导出方式">
-          <label :class="{ 'is-selected': exportMode === 'Summary' }"><input v-model="exportMode" type="radio" value="Summary"><span><strong>汇总导出</strong><small>相同物料编码及单位合并，并累计数量。</small></span></label>
-          <label :class="{ 'is-selected': exportMode === 'Structure' }"><input v-model="exportMode" type="radio" value="Structure"><span><strong>结构导出</strong><small>保留当前 BOM 的结构明细和原序号。</small></span></label>
-        </div>
-        <div v-if="exportKind === 'WearPart'" class="pdm-wear-part-export-option">
+        <template #header="{ setActionTarget }"><header><div class="pdm-panel-topbar"><div class="pdm-panel-topbar-title"><h3 id="pdm-export-dialog-title">导出易损件BOM</h3></div><div class="pdm-panel-header-actions" :ref="setActionTarget"></div></div><button type="button" class="pdm-icon-button" aria-label="关闭导出易损件BOM" @click="exportDialogOpen = false">×</button></header></template>
+        <div class="pdm-wear-part-export-option">
           <label><input v-model="includeWearPartDrawings" type="checkbox">附带 2D PDF 图纸</label>
           <small>有已发布图纸时下载 ZIP，缺图原因见 Excel 的「图纸清单」。</small>
         </div>
-        <PanelActions><footer><span>默认使用汇总导出。</span><button type="button" class="pdm-secondary-action" @click="exportDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending" @click="confirmExport">确认导出</button></footer></PanelActions>
+        <PanelActions><footer><button type="button" class="pdm-secondary-action" @click="exportDialogOpen = false">取消</button><button type="button" class="pdm-primary-action" :disabled="pending" @click="confirmWearPartExport">确认导出</button></footer></PanelActions>
       </RawDrawerPanel>
     </div></Transition>
 
@@ -7908,8 +7903,11 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel .pdm-bom-kind[data-kind="Electrical"]{color:var(--pdm-orange)}
 .pdm-bom-manager-panel .pdm-bom-kind[data-kind="Virtual"]{color:var(--pdm-text-soft)}
 .pdm-bom-manager-panel{font-size:12px}.pdm-bom-manager-panel :deep(button),.pdm-bom-manager-panel :deep(input),.pdm-bom-manager-panel :deep(select),.pdm-bom-manager-panel :deep(textarea),.pdm-bom-manager-panel :deep(table),.pdm-bom-manager-panel :deep(label),.pdm-bom-manager-panel :deep(small),.pdm-bom-manager-panel :deep(strong){font-size:12px}
-.pdm-export-dialog-backdrop{align-items:center;justify-content:center;padding:12px}.pdm-export-dialog{width:min(440px,calc(100vw - 24px));height:auto;max-height:calc(100vh - 24px);border-radius:8px;animation:none}.pdm-export-options{display:grid;gap:10px;padding:18px}.pdm-export-options>label{display:flex;align-items:flex-start;gap:10px;padding:12px;border:1px solid var(--pdm-border);border-radius:7px;cursor:pointer}.pdm-export-options>label.is-selected{border-color:var(--pdm-theme-accent);background:var(--pdm-theme-accent-soft);box-shadow:0 0 0 1px var(--pdm-theme-accent)}.pdm-export-options input{margin-top:2px}.pdm-export-options span{display:grid;gap:3px}.pdm-export-options small{color:var(--pdm-muted);font-weight:400}
-.pdm-wear-part-export-option{display:grid;gap:4px;padding:0 18px 14px}.pdm-wear-part-export-option label{display:flex;align-items:center;gap:6px}.pdm-wear-part-export-option small{color:var(--pdm-muted);font-size:var(--pdm-font-size-caption)}
+.pdm-export-dialog-backdrop{align-items:center;justify-content:center;padding:12px}.pdm-export-dialog{width:min(440px,calc(100vw - 24px));height:auto;max-height:calc(100vh - 24px);border-radius:8px;animation:none}
+@layer pdm-button-sizing {
+  :global(:root body .pdm-export-dialog-backdrop > .pdm-custom-drawer.pdm-export-dialog) { height: auto !important; }
+}
+.pdm-wear-part-export-option{display:grid;gap:4px;padding:14px 18px}.pdm-wear-part-export-option label{display:flex;align-items:center;gap:6px}.pdm-wear-part-export-option small{color:var(--pdm-muted);font-size:var(--pdm-font-size-caption)}
 .pdm-bom-manager-panel :deep(.pdm-bom-reconciliation){font-size:12px}
 .pdm-bom-manager-panel .pdm-bom-planned-outside {
   display: flex;

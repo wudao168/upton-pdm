@@ -265,7 +265,7 @@ public sealed partial class MySqlPdmRepository : IInboxWorkStore
         return audit.OccurredAt;
     }
 
-    private static Task InsertUserNotificationsAsync(DbConnection connection, DbTransaction? transaction,
+    internal static Task InsertUserNotificationsAsync(DbConnection connection, DbTransaction? transaction,
         IReadOnlyList<UserNotification> notifications, CancellationToken ct) =>
         connection.ExecuteAsync(new CommandDefinition(
             """

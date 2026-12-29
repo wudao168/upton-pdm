@@ -157,11 +157,11 @@ public sealed record ProjectPlan(
     public IReadOnlyList<ProjectPlanHoliday> HolidayOverrides { get; init; } = [];
     public bool FollowsParentPlan { get; init; }
     public ProjectPlanChangeRequest? ChangeRequest { get; init; }
-    // Present only while an approved change permission is being used. The nested
-    // snapshot remains the effective plan until the draft is explicitly completed.
+    // 原基线仍为执行计划，直到变更草稿提交为新基线。
     public ProjectPlan? ChangeDraftSource { get; init; }
     public Guid? ParentPlanId { get; init; }
     public long? ParentPlanRowVersion { get; init; }
+    public int? ParentBaselineVersion { get; init; }
     public IReadOnlyList<ProjectPlanSyncResult> ChildSyncResults { get; init; } = [];
     public IReadOnlyList<ProjectPlanStageSchedule> StageSchedules { get; init; } = [];
     public IReadOnlyList<ProjectPlanStageDefinition> Stages { get; init; } = ProjectPlanStage.Defaults;

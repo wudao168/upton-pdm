@@ -180,7 +180,7 @@ export async function readOplAttachment(projectId: string, issueId: string, atta
   if (!response.ok) throw new Error(response.status === 401 ? '登录已过期，请重新登录后查看附件。' : '附件读取失败，请刷新清单或联系管理员检查文件。')
   return response.blob()
 }
-import type { OutsidePurchaseInput, AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomExportMode, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
+import type { OutsidePurchaseInput, AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
 import type { CadPropertyWritebackVersion } from './types'
 import type { DrawingDeliveryOverride, ProductionDrawingItem } from './types'
 import type { MaterialSyncBatch } from './types'
@@ -199,6 +199,9 @@ import type { ProjectNameplate, ProjectNameplateView } from './projectNameplate'
 import type { ProjectContactInformation, ProjectContactInformationView } from './projectContactInformation'
 import type { ProjectApplication, ProjectApplicationInput, ProjectApplicationDetail, ProjectApplicationView, ProjectApplicationApprovalInput, ProjectApplicationContract, ProjectApplicationPresalesFile, ProjectApplicationPresalesItem } from './projectApplications'
 
+import type { ProductCatalog } from './projectProducts'
+export const saveProductCategories = (input: Pick<ProductCatalog, 'categories' | 'revision'>, token: string) =>
+  requestJson<ProductCatalog>('/api/project-applications/product-categories', { method: 'PUT', body: JSON.stringify(input) }, token)
 export const readProjectApplications = (token: string) => requestJson<ProjectApplicationView>('/api/project-applications', {}, token)
 export const saveApplicationProjectOrderDate = (id: string, input: { orderDate: string | null; expectedOrderDate: string | null }, token: string) => requestJson<{ id: string; signedDate: string | null }>(`/api/project-applications/projects/${id}/order-date`, { method: 'PUT', body: JSON.stringify(input) }, token)
 export const readProjectApplication = (id: string, token: string) => requestJson<ProjectApplicationDetail>(`/api/project-applications/${id}`, {}, token)
@@ -435,6 +438,7 @@ export interface ProjectDocumentWorkspaceData {
 }
 
 interface ApiProject {
+  productFilters?: ProjectSummary['productFilters']
   permissionSchemaVersion?: number
   id: string
   code: string
@@ -1037,7 +1041,7 @@ export function controlHistoryBomJob(scope: HistoryBomScope, id: string, action:
   return historyBomRequest<{ job: HistoryBomJob }>('jobs/' + encodeURIComponent(id) + '/' + action, scope, token, signal)
 }
 export function checkHistoryBomProtection(companyId: string, projectId: string, token: string, signal: AbortSignal,
-  confirmation?: { kind: HistoryBomKind; stamp: string }) {
+  confirmation?: { kind: HistoryBomKind; stamp: string; linkCode?: string }) {
   return historyBomRequest<HistoryBomProtection[]>(confirmation ? 'protection/confirm' : 'protection/preview',
     { companyId, projectId, ...(confirmation && { ...confirmation, confirmed: true }) }, token, signal)
 }
@@ -2442,8 +2446,8 @@ export async function importBom(projectId: string, kind: BomKind, file: File, to
   return imported.map(mapBomItem)
 }
 
-export async function exportBom(projectId: string, kind: BomKind, mode: BomExportMode, token: string): Promise<{ blob: Blob; fileName: string }> {
-  const response = await fetch(`${apiBase}/api/projects/${projectId}/boms/${kind}/export?mode=${mode}`, { headers: authenticatedHeaders(token), cache: 'no-store' })
+export async function exportBom(projectId: string, kind: BomKind, token: string): Promise<{ blob: Blob; fileName: string }> {
+  const response = await fetch(`${apiBase}/api/projects/${projectId}/boms/${kind}/export`, { headers: authenticatedHeaders(token), cache: 'no-store' })
   if (!response.ok) throw new PdmApiError(`BOM导出失败（${response.status}）`, response.status)
   const disposition = response.headers.get('content-disposition') ?? ''
   const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
@@ -2457,8 +2461,8 @@ export async function exportBom(projectId: string, kind: BomKind, mode: BomExpor
   return { blob: await response.blob(), fileName }
 }
 
-export async function exportWearPartBom(projectId: string, mode: BomExportMode, includeDrawings: boolean, token: string): Promise<{ blob: Blob; fileName: string; hasDrawings: boolean }> {
-  const query = new URLSearchParams({ mode, includeDrawings: String(includeDrawings) })
+export async function exportWearPartBom(projectId: string, includeDrawings: boolean, token: string): Promise<{ blob: Blob; fileName: string; hasDrawings: boolean }> {
+  const query = new URLSearchParams({ includeDrawings: String(includeDrawings) })
   const response = await fetch(`${apiBase}/api/projects/${projectId}/boms/wear-parts/export?${query}`, { headers: authenticatedHeaders(token), cache: 'no-store' })
     .catch(() => { throw new PdmApiError('无法连接 PLM 服务，请检查网络后重新导出。', 0) })
   if (!response.ok) {
@@ -3048,28 +3052,16 @@ export function supplementProjectPlanStageSchedule(projectId: string, input: { s
   return requestJson(`/api/projects/${projectId}/plan/stage-schedule`, { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
-export function setProjectPlanBaseline(projectId: string, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/baseline`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
-}
-
-export function submitProjectPlan(projectId: string, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/submit`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
+export function submitProjectPlanBaseline(projectId: string, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
+  return requestJson(`/api/projects/${projectId}/plan/submit-baseline`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
 }
 
 export function submitProjectPlanChange(projectId: string, input: { tasks: NonNullable<import('./types').ProjectPlan['changeRequest']>['tasks']; reason: string; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
   return requestJson(`/api/projects/${projectId}/plan/change-request`, { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
-export function completeProjectPlanChange(projectId: string, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/change-complete`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
-}
-
 export function abandonProjectPlanChange(projectId: string, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
   return requestJson(`/api/projects/${projectId}/plan/change-abandon`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
-}
-
-export function decideProjectPlan(projectId: string, input: { expectedRowVersion: number; approve: boolean; comment?: string }, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/decision`, { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
 export function updateProjectPlanTaskProgress(projectId: string, taskId: string, input: { completionPercent: number; actualStart?: string; actualFinish?: string; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
@@ -3609,6 +3601,7 @@ function mapProject(project: ApiProject): ProjectSummary {
     deviceModel: project.deviceModel ?? undefined,
     signedDate: project.signedDate ?? undefined,
     isSpecialInitiation: project.isSpecialInitiation ?? false,
+    ...(project.productFilters ? { productFilters: project.productFilters } : {}),
     sourceApplicationId: project.sourceApplicationId ?? undefined,
     sourceApplicationNumber: project.sourceApplicationNumber ?? undefined,
     deliveryDate: project.deliveryDate ?? undefined,

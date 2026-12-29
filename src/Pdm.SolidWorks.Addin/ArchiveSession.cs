@@ -40,6 +40,7 @@ internal sealed class ArchiveSession : IDisposable
     public bool IsFinished => Volatile.Read(ref finished) != 0;
     public bool WorkflowStarted { get; set; }
     internal Guid? ArchiveProjectId { get; set; }
+    internal IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> MainDrawingPropertyCards { get; set; }
     internal ArchiveMainDrawingReview ConfirmedMainDrawing { get; set; }
     internal string[] ConfirmedSourcePaths { get; set; }
     internal bool ArchiveContextPrepared { get; set; }
@@ -467,9 +468,9 @@ internal sealed class ArchiveSessionWindow : CadResidentForm
     private void SetResultState(bool? failed)
     {
         resultPanel.BackColor = !failed.HasValue ? Color.FromArgb(255, 243, 205)
-            : failed.Value ? Color.FromArgb(251, 231, 231) : Color.FromArgb(228, 244, 232);
+            : failed.Value ? Color.FromArgb(251, 231, 231) : PdmTaskPaneControl.AuthenticatedUserDeepAccentColor;
         resultPanel.ForeColor = !failed.HasValue ? Color.FromArgb(128, 94, 19)
-            : failed.Value ? Color.FromArgb(163, 47, 47) : Color.FromArgb(35, 107, 55);
+            : failed.Value ? Color.FromArgb(163, 47, 47) : Color.White;
         resultState.Text = !failed.HasValue ? "● 运行中" : failed.Value ? "× 失败" : "✓ 成功";
     }
 
@@ -740,7 +741,7 @@ internal sealed class ArchiveSelection
     {
         Result = result, Operation = dialog.Operation, SelectedItems = dialog.SelectedItems,
         SelectedProjectId = dialog.SelectedProjectId, SelectedProjectDisplay = dialog.SelectedProjectDisplay,
-        ChangeNote = dialog.ConfirmedChangeNote, KeepEditing = dialog.KeepEditing, HandoffTo = dialog.HandoffTo,
+        ChangeNote = dialog.ChangeNote, KeepEditing = dialog.KeepEditing, HandoffTo = dialog.HandoffTo,
         ConfirmedMainDrawing = dialog.ConfirmedMainDrawing,
         ArchiveToStandardLibrary = dialog.ArchiveToStandardLibrary, StandardLibraryDrawingType = dialog.StandardLibraryDrawingType
     };

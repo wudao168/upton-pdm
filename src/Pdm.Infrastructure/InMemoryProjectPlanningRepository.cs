@@ -3,7 +3,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed class InMemoryProjectPlanningRepository : IProjectPlanningRepository
+public sealed class InMemoryProjectPlanningRepository(InMemoryPdmRepository? notificationsRepository = null) : IProjectPlanningRepository
 {
     private readonly object gate = new();
     private readonly Dictionary<Guid, ProjectPlanTemplate> templates = [];
@@ -36,7 +36,11 @@ public sealed class InMemoryProjectPlanningRepository : IProjectPlanningReposito
 
     public Task<ProjectPlan?> FindPlanAsync(Guid projectId, CancellationToken cancellationToken, bool includeDeleted = false)
     {
-        lock (gate) return Task.FromResult(plans.Values.FirstOrDefault(item => item.ProjectId == projectId && (includeDeleted || !item.IsDeleted)));
+        lock (gate)
+        {
+            var plan = plans.Values.FirstOrDefault(item => item.ProjectId == projectId && (includeDeleted || !item.IsDeleted));
+            return Task.FromResult(plan is null ? null : ProjectPlanBaseline.RestorePendingDraft(plan));
+        }
     }
 
     public Task<IReadOnlyList<ProjectPlan>> ListPlansAsync(IReadOnlyCollection<Guid>? projectIds, CancellationToken cancellationToken)
@@ -44,7 +48,8 @@ public sealed class InMemoryProjectPlanningRepository : IProjectPlanningReposito
         lock (gate)
         {
             var filter = projectIds?.ToHashSet();
-            return Task.FromResult<IReadOnlyList<ProjectPlan>>(plans.Values.Where(item => !item.IsDeleted && (filter is null || filter.Contains(item.ProjectId))).ToArray());
+            return Task.FromResult<IReadOnlyList<ProjectPlan>>(plans.Values.Where(item => !item.IsDeleted && (filter is null || filter.Contains(item.ProjectId)))
+                .Select(ProjectPlanBaseline.RestorePendingDraft).ToArray());
         }
     }
 
@@ -151,14 +156,19 @@ public sealed class InMemoryProjectPlanningRepository : IProjectPlanningReposito
             var originalVersionCount = versions.Count;
             try
             {
-                return Task.FromResult<IReadOnlyList<ProjectPlan>>(writes.Select(write =>
+                var saved = writes.Select(write =>
                 {
                     try { return SavePlanAsync(write.Plan, write.ExpectedRowVersion, write.Version, cancellationToken).GetAwaiter().GetResult(); }
                     catch (PdmConflictException) when (readGuard is not null)
                     {
                         throw new PdmConflictException($"子项目 {write.ProjectCode} 的计划在保存时已更新，本批未保存，请刷新后重试。");
                     }
-                }).ToArray());
+                }).ToArray();
+                cancellationToken.ThrowIfCancellationRequested();
+                var notifications = writes.SelectMany(write => write.Notifications ?? []).ToArray();
+                if (notifications.Length > 0)
+                    (notificationsRepository ?? throw new InvalidOperationException("未配置计划通知存储。")).InsertFilteredUserNotifications(notifications);
+                return Task.FromResult<IReadOnlyList<ProjectPlan>>(saved);
             }
             catch
             {

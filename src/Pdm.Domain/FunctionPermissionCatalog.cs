@@ -24,7 +24,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.ProductionTrackingManage or PermissionCodes.ProductionPackageCancel or PermissionCodes.ProductionTrackingSettings
         or PermissionCodes.ProjectApplicationBudgetAdd or PermissionCodes.ProjectBudgetAdjustmentReceive
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or PermissionCodes.ProjectApplicationPresalesConfirm or AuthorizationActions.ProjectReporting
-        or PermissionCodes.ProjectApplicationPresalesMaintain
+        or PermissionCodes.ProjectApplicationPresalesMaintain or PermissionCodes.ProductCategoryManage
         or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
         or PermissionCodes.HistoricalBomSync or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
         or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit or PermissionCodes.BomMasterApply
@@ -211,7 +211,7 @@ public static class FunctionPermissionCatalog
             Action = "delete", Dependencies = [PermissionCodes.StandardLibraryView, PermissionCodes.StandardLibraryManage],
             Routes = [Route("DELETE", "/engineering-kits/{kitId}")]
         });
-        foreach (var item in new[] { ("create", "创建项目计划", "POST", "/generate"), ("update", "编辑项目计划", "PUT", ""), ("delete", "清空项目计划", "DELETE", ""), ("baseline", "建立计划基线", "POST", "/baseline"), ("submit", "提交计划审批", "POST", "/submit"), ("progress", "维护任务进度", "PUT", "/tasks/{taskId}/progress"), ("stage", "维护项目阶段", "PUT", "/stage"), ("reuse", "复用项目计划", "POST", "/reuse"), ("schedule", "补充阶段计划", "POST", "/stage-schedule"), ("change", "提交计划变更", "POST", "/change-request"), ("change-complete", "完成计划变更", "POST", "/change-complete"), ("change-abandon", "放弃计划变更", "POST", "/change-abandon") })
+        foreach (var item in new[] { ("create", "创建项目计划", "POST", "/generate"), ("update", "编辑项目计划", "PUT", ""), ("delete", "清空项目计划", "DELETE", ""), ("baseline", "单独建立计划基线（旧版）", "POST", "/baseline"), ("submit", "提交首版计划基线", "POST", "/submit-baseline"), ("progress", "维护任务进度", "PUT", "/tasks/{taskId}/progress"), ("stage", "维护项目阶段", "PUT", "/stage"), ("reuse", "复用项目计划", "POST", "/reuse"), ("schedule", "补充阶段计划", "POST", "/stage-schedule"), ("change", "提交计划变更", "POST", "/change-request"), ("change-complete", "提交变更计划基线", "POST", "/submit-baseline"), ("change-abandon", "放弃计划变更", "POST", "/change-abandon") })
         {
             var route = Route(item.Item3, "/projects/{projectId}/plan" + item.Item4);
             Add("project.plan." + item.Item1, item.Item2, "项目计划", PermissionCodes.ProjectPlanEdit, false,
@@ -360,7 +360,7 @@ public static class FunctionPermissionCatalog
                 Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectApplicationBudgetView],
                 Routes = [new("POST", "/api/project-applications/{id}/budget-additions")]
             };
-        if (item.Code is PermissionCodes.ProjectApplicationPresalesConfirm or PermissionCodes.ProjectApplicationPresalesMaintain)
+        if (item.Code is PermissionCodes.ProjectApplicationPresalesConfirm or PermissionCodes.ProjectApplicationPresalesMaintain or PermissionCodes.ProductCategoryManage)
             return item with { Action = Action(item.Code, item.Name) };
         if (item.Code is PermissionCodes.ProjectApplicationSubmit or PermissionCodes.ProjectApplicationApprove)
             return item with { Dependencies = [PermissionCodes.ProjectView], Action = Action(item.Code, item.Name) };

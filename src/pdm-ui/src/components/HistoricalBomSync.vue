@@ -118,7 +118,8 @@ function updateReview(row: HistoryBomRow, choices: HistoryBomSelection['choices'
   const entry = review.value
   if (!entry || entry.projectId !== row.projectId) return
   results.value = new Map(results.value).set(row.projectId, row)
-  manualChoices.set(row.projectId, choices)
+  if (choices && Object.keys(choices).length) manualChoices.set(row.projectId, choices)
+  else manualChoices.delete(row.projectId)
   selection.set(row.projectId, false)
   if (row.state !== 'conflict' && filters.state === 'conflict') filters.state = ''
 }

@@ -3475,8 +3475,8 @@ public sealed partial class PdmWorkflowService(
 
         var generated = await bomHeaderService.EnsureApplicationsAfterBomApprovalAsync(
             package.ProjectId, BomHeaderService.HeaderKind(package.Scope), actor, cancellationToken);
-        var automation = await approvalU9Automation.ContinueAfterMaterialSyncAsync(
-            package.ProjectId, actor, cancellationToken);
+        var automation = await approvalU9Automation.ContinueAfterReleaseAsync(
+            package.ProjectId, actor, BomHeaderService.ReleasedHeaderKinds(package), cancellationToken);
         await AuditAsync(actor, "release-package.long-lead-u9.retry", nameof(ReleasePackage), package.Id.ToString(),
             $"{package.Number}；BOM料号自动生成{generated.GeneratedCount}项、后台审批排队{generated.QueuedApprovalCount}项、已存在{generated.ExistingCount}项；{automation.Stage}；{automation.Message}", cancellationToken);
         return new(package.Id, package.Number, generated, automation);
@@ -6214,16 +6214,19 @@ public sealed partial class PdmWorkflowService(
                     $"BOM已正式发布，计划进度同步失败，将在后台重试：{exception.Message}", cancellationToken);
             }
         }
-        if (bomHeaderService is not null)
+        var releasedKinds = BomHeaderService.ReleasedHeaderKinds(package);
+        if (bomHeaderService is not null && releasedKinds.Length > 0)
         {
+            var pendingHeaders = new List<MaterialCodeApplication>();
             var bomSubmitter = package.ApprovalTasks.OrderBy(task => task.StepOrder)
                 .FirstOrDefault(task => task.Decision == ApprovalDecision.Approved && !string.IsNullOrWhiteSpace(task.DecisionBy))?.DecisionBy
                 ?? actor;
-            foreach (var approvedKind in BomHeaderService.ReleasedHeaderKinds(package))
+            foreach (var approvedKind in releasedKinds)
             {
                 try
                 {
                     var generated = await bomHeaderService.EnsureApplicationsAfterBomApprovalAsync(project.Id, approvedKind, bomSubmitter, cancellationToken);
+                    pendingHeaders.AddRange(generated.PendingHeaders);
                     await AuditAsync(actor, "bom.header.application.auto-trigger", nameof(ReleasePackage), package.Id.ToString(),
                         $"{approvedKind}BOM批准后自动生成料号：申请人{bomSubmitter}；新增{generated.GeneratedCount}项，后台审批排队{generated.QueuedApprovalCount}项，已存在{generated.ExistingCount}项。", cancellationToken);
                 }
@@ -6237,13 +6240,13 @@ public sealed partial class PdmWorkflowService(
                         $"{approvedKind}BOM已批准发布，但自动生成或排队同步BOM料号失败：{exception.Message}", cancellationToken);
                 }
             }
-            await bomHeaderService.ProcessAutomaticQueueAsync(cancellationToken);
+            await bomHeaderService.ProcessQueuedHeadersAsync(pendingHeaders, cancellationToken);
         }
-        if (approvalU9Automation is not null)
+        if (approvalU9Automation is not null && releasedKinds.Length > 0)
         {
             try
             {
-                var automation = await approvalU9Automation.ContinueAfterMaterialSyncAsync(project.Id, actor, cancellationToken);
+                var automation = await approvalU9Automation.ContinueAfterReleaseAsync(project.Id, actor, releasedKinds, cancellationToken);
                 await AuditAsync(actor, "u9.bom-approval-automation", nameof(ReleasePackage), package.Id.ToString(),
                     $"BOM审核发布后自动同步：{automation.Stage}；{automation.Message}", cancellationToken);
             }

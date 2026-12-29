@@ -4,11 +4,12 @@ import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import ProjectPlanManager from '../src/components/ProjectPlanManager.vue'
 import type { ProjectPlan, ProjectPlanTemplate, ProjectSummary } from '../src/types'
 import { userDisplayNameKey } from '../src/userDisplay'
+import { ElMessage } from '../src/statusMessage'
 
 const api = vi.hoisted(() => ({
-  requestJson: vi.fn(), generateProjectPlan: vi.fn(), deleteProjectPlan: vi.fn(), supplementProjectPlanStageSchedule: vi.fn(), submitProjectPlan: vi.fn(), submitProjectPlanChange: vi.fn(), completeProjectPlanChange: vi.fn(), abandonProjectPlanChange: vi.fn(), decideProjectPlan: vi.fn(),
-  listProjectPlanTemplates: vi.fn(), getProjectPositionMembers: vi.fn().mockResolvedValue({ positions: [], members: {} }), listProjectPlanVersions: vi.fn(), readProjectPlan: vi.fn(), readProjectPlanPortfolio: vi.fn(),
-  reuseProjectPlan: vi.fn(), saveProjectPlan: vi.fn(), saveProjectPlanHolidays: vi.fn(), saveProjectPlanTemplate: vi.fn(), setProjectPlanBaseline: vi.fn(),
+  requestJson: vi.fn(), generateProjectPlan: vi.fn(), deleteProjectPlan: vi.fn(), supplementProjectPlanStageSchedule: vi.fn(), submitProjectPlanBaseline: vi.fn(), submitProjectPlanChange: vi.fn(), abandonProjectPlanChange: vi.fn(),
+  listProjectPlanTemplates: vi.fn(), getProjectPositionMembers: vi.fn().mockResolvedValue({ positions: [], members: {} }), listProjectPlanVersions: vi.fn(), readProjectPlan: vi.fn(), readProjectPlanAssignees: vi.fn().mockResolvedValue([]), readProjectPlanPortfolio: vi.fn(),
+  reuseProjectPlan: vi.fn(), saveProjectPlan: vi.fn(), saveProjectPlanHolidays: vi.fn(), saveProjectPlanTemplate: vi.fn(),
   updateProjectPlanTaskProgress: vi.fn(), getProjectExportMetadata: vi.fn(),
 }))
 vi.mock('../src/api', () => api)
@@ -87,7 +88,7 @@ beforeEach(() => {
 })
 afterEach(() => { wrappers.splice(0).forEach(item => item.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks() })
 
-describe('项目计划审批和配置', () => {
+describe('项目计划基线和配置', () => {
   function authorized(project: ProjectSummary, ...actions: string[]) {
     return { ...project, permissionSchemaVersion: 2, effectiveProjectPermissions: [
       'project.view', 'project.plan.edit', 'project.content.write', 'project.tab.project-plan.view', 'project.plan.view',
@@ -99,18 +100,32 @@ describe('项目计划审批和配置', () => {
     await flushPromises()
     expect(wrapper.text()).not.toContain('重新生成')
     expect(wrapper.text()).not.toContain('批量调整')
-    expect(wrapper.text()).not.toContain('提交审批')
+    const submitButton = () => wrapper.findAll('button').find(button => button.text() === '提交基线')
+    expect(submitButton()).toBeUndefined()
     await wrapper.setProps({ project: authorized(child, 'update', 'submit') })
-    expect(wrapper.text()).toContain('提交审批')
+    expect(submitButton()?.exists()).toBe(true)
     expect(wrapper.text()).toContain('批量调整')
     expect(wrapper.text()).not.toContain('重新生成')
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeDefined()
     await wrapper.setProps({ project: authorized(child, 'update', 'create') })
     expect(wrapper.text()).toContain('重新生成')
-    expect(wrapper.text()).not.toContain('提交审批')
+    expect(submitButton()).toBeUndefined()
     await wrapper.setProps({ project: authorized(child, 'delete') })
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeUndefined()
     expect(wrapper.text()).not.toContain('批量调整')
+  })
+  it('提交首版基线后立即展示 V1 生效状态，取消确认时不发请求', async () => {
+    const dialog = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel').mockResolvedValue('confirm' as never)
+    api.submitProjectPlanBaseline.mockResolvedValue({ ...draft, approvalStatus: 'Approved', baselineVersion: 1, rowVersion: 2 })
+    const wrapper = render(authorized(child, 'submit'))
+    await flushPromises()
+    await clickText('提交基线')
+    expect(api.submitProjectPlanBaseline).not.toHaveBeenCalled()
+    await clickText('提交基线')
+    expect(dialog).toHaveBeenLastCalledWith(expect.stringContaining('基线V1并立即生效'), '提交基线', expect.any(Object))
+    expect(api.submitProjectPlanBaseline).toHaveBeenCalledWith(child.id, draft.rowVersion, 'test')
+    expect(wrapper.text()).toContain('V1')
+    expect(wrapper.findAll('button').some(button => button.text() === '提交基线')).toBe(false)
   })
   it('进度、阶段和变更分别授权，撤销进度后任务弹窗同步只读', async () => {
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), approvalStatus: 'Approved' })
@@ -685,7 +700,7 @@ describe('项目计划审批和配置', () => {
     api.readProjectPlan.mockResolvedValue(follower)
     await wrapper.setProps({ project: child })
     await flushPromises()
-    expect(wrapper.get('.pdm-plan-edit-hint').text()).toContain('跟随主项目计划')
+    expect(wrapper.get('.pdm-plan-edit-hint').text()).toContain('跟随主项目基线')
     expect(wrapper.get('.pdm-gantt-info-row.is-task').text()).toContain('方案检查')
     api.readProjectPlan.mockResolvedValue(master)
     await wrapper.setProps({ project: root })
@@ -951,7 +966,7 @@ describe('项目计划审批和配置', () => {
     await wrapper.setProps({ canEdit: true })
     await clickText('刷新')
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeDefined()
-    expect(deleteMenuItem(wrapper).attributes('title')).toContain('已审批生效')
+    expect(deleteMenuItem(wrapper).attributes('title')).toContain('已生效')
   })
 
   it('默认只列出与主计划不同的子项目，统一平移后先预览再批量保存', async () => {
@@ -1045,7 +1060,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.text()).toContain('请返回主项目建立计划')
     expect(wrapper.text()).not.toContain('生成初始计划')
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeDefined()
-    expect(deleteMenuItem(wrapper).attributes('title')).toBe('当前项目及其子项目没有可删除的未审批计划')
+    expect(deleteMenuItem(wrapper).attributes('title')).toBe('当前项目及其子项目没有可删除的未生效计划')
     expect(api.generateProjectPlan).not.toHaveBeenCalled()
   })
 
@@ -1061,7 +1076,7 @@ describe('项目计划审批和配置', () => {
     await flushPromises()
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeUndefined()
     await clickText('删除计划')
-    expect(document.body.textContent).toContain('确认删除 P1-1 · 设备一 的整份未批准计划')
+    expect(document.body.textContent).toContain('确认删除 P1-1 · 设备一 的整份未生效计划')
     expect(api.deleteProjectPlan).not.toHaveBeenCalled()
     await clickText('取消')
   })
@@ -1089,7 +1104,7 @@ describe('项目计划审批和配置', () => {
     }), 'test')
   })
 
-  it('删除整份未批准计划前读取最新版本，取消不调用接口，确认后删除并刷新', async () => {
+  it('删除整份未生效计划前读取最新版本，取消不调用接口，确认后删除并刷新', async () => {
     api.deleteProjectPlan.mockResolvedValue(undefined)
     const wrapper = render()
     await flushPromises()
@@ -1103,7 +1118,7 @@ describe('项目计划审批和配置', () => {
     await clickText('确认删除计划')
     expect(api.deleteProjectPlan).toHaveBeenCalledWith('child', 2, false, 'test')
     expect(deleteMenuItem(wrapper).attributes('disabled')).toBeDefined()
-    expect(deleteMenuItem(wrapper).attributes('title')).toBe('当前项目及其子项目没有可删除的未审批计划')
+    expect(deleteMenuItem(wrapper).attributes('title')).toBe('当前项目及其子项目没有可删除的未生效计划')
     expect(document.body.textContent).toContain('主项目尚未建立计划')
     expect(document.body.textContent).not.toContain('生成初始计划')
   })
@@ -1145,7 +1160,7 @@ describe('项目计划审批和配置', () => {
     expect(document.querySelectorAll('.pdm-plan-management-list article')[0]!.textContent).not.toContain('删除计划')
   })
 
-  it('开发者保留跨项目维护和删除未审批计划的权限', async () => {
+  it('开发者保留跨项目维护和删除未生效计划的权限', async () => {
     const wrapper = render(root)
     await wrapper.setProps({
       canEdit: true,
@@ -1312,6 +1327,7 @@ describe('项目计划审批和配置', () => {
 
   it('草稿任务使用自定义阶段，保存不弹变更原因也不提交实际进度', async () => {
     const prompt = vi.spyOn(ElMessageBox, 'prompt')
+    const success = vi.spyOn(ElMessage, 'success')
     const wrapper = render()
     await flushPromises()
     expect(document.body.textContent).toContain('待计划生效')
@@ -1320,13 +1336,14 @@ describe('项目计划审批和配置', () => {
     expect(row.querySelector('.pdm-gantt-stage-cell')?.textContent).toBe('方案确认')
     row.click()
     await flushPromises()
-    expect(document.body.textContent).toContain('批准生效后才可填报实际进度')
+    expect(document.body.textContent).toContain('基线生效后才可填报实际进度')
     for (const label of ['任务名称', '阶段', '进度权重']) expect(document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!.readOnly).toBe(true)
     expect(document.querySelector<HTMLInputElement>('input[aria-label="阶段"]')!.value).toBe('方案确认')
     await clickText('保存')
     expect(prompt).not.toHaveBeenCalled()
     expect(api.saveProjectPlan).toHaveBeenCalledWith('child', expect.objectContaining({ changeReason: '', tasks: expect.arrayContaining([expect.objectContaining({ name: '方案检查', stage: 'custom-review', weight: 1 })]) }), 'test')
     expect(api.updateProjectPlanTaskProgress).not.toHaveBeenCalled()
+    expect(success).toHaveBeenCalledWith('草稿已保存，提交基线后生效', { scope: 'page' })
   })
 
   it('项目页面提供计划模板入口并保留生成时模板选择', async () => {
@@ -1364,7 +1381,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.find('.pdm-gantt-info-row.is-task').exists()).toBe(true)
   })
 
-  it('阶段可折叠且日期轴不变，提交审批紧邻刷新左侧', async () => {
+  it('阶段可折叠且日期轴不变，提交基线紧邻刷新左侧', async () => {
     api.readProjectPlan.mockResolvedValue({ ...structuredClone(draft), tasks: [{ ...structuredClone(draft.tasks[0]!), status: 'Completed', completionPercent: 100, actualFinish: '2026-09-16' }] })
     const wrapper = render()
     await flushPromises()
@@ -1381,7 +1398,7 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.find('.pdm-gantt-timeline-head').text()).toBe(ticks)
     await wrapper.find('[aria-label="展开全部阶段"]').trigger('click')
     expect(wrapper.findAll('.pdm-gantt-info-row')).toHaveLength(wrapper.findAll('.pdm-gantt-timeline-row').length)
-    expect(wrapper.findAll('.pdm-plan-toolbar__actions > button').slice(0, 2).map(item => item.text())).toEqual(['提交审批', '刷新'])
+    expect(wrapper.findAll('.pdm-plan-toolbar__actions > button').slice(0, 2).map(item => item.text())).toEqual(['提交基线', '刷新'])
     expect(wrapper.find('.pdm-plan-summary').text()).toContain('项目发货日期2026-09-15')
   })
 
@@ -1551,7 +1568,7 @@ describe('项目计划审批和配置', () => {
     expect(api.submitProjectPlanChange).toHaveBeenCalledWith('child', { tasks: [], reason: '客户调整交期', expectedRowVersion: 1 }, 'test')
     expect(wrapper.find('.pdm-gantt-info-row.is-task').text()).toContain('2026-09-10 ~ 2026-09-15')
     await clickText('变更申请记录')
-    expect(document.body.textContent).toContain('已取得变更权限，草稿编辑中')
+    expect(document.body.textContent).toContain('变更草稿编辑中')
     expect(document.body.textContent).toContain('未预先提交任务排期修改')
     expect([...document.querySelectorAll('button')].some(item => item.textContent === '批准权限')).toBe(false)
     await wrapper.setProps({ currentUsername: 'approver' })
@@ -1568,7 +1585,7 @@ describe('项目计划审批和配置', () => {
     }
     api.readProjectPlan.mockResolvedValue(editable)
     api.listProjectPlanVersions.mockResolvedValue([])
-    api.completeProjectPlanChange.mockResolvedValue({ ...editable, changeDraftSource: null, baselineVersion: 2, rowVersion: 6 })
+    api.submitProjectPlanBaseline.mockResolvedValue({ ...editable, changeDraftSource: null, baselineVersion: 2, rowVersion: 6 })
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const wrapper = render()
     await flushPromises()
@@ -1578,8 +1595,8 @@ describe('项目计划审批和配置', () => {
     expect(document.body.textContent).toContain('本次变更前的现行计划')
     expect(document.body.textContent).toContain('2026-09-10 ～ 2026-09-15')
     expect(document.body.textContent).toContain('2026-09-12 ～ 2026-09-18')
-    await clickText('完成变更并生效')
-    expect(api.completeProjectPlanChange).toHaveBeenCalledWith('child', 5, 'test')
+    await clickText('提交基线')
+    expect(api.submitProjectPlanBaseline).toHaveBeenCalledWith('child', 5, 'test')
   })
 
   it('获批后的变更申请人可删除现行计划和草稿并重新生成', async () => {

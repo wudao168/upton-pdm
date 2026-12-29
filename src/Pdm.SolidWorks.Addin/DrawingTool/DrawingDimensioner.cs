@@ -16,6 +16,9 @@ internal sealed partial class DrawingDimensioner
     internal void FinishDraftPlacement()
     {
         layoutFront=layoutSide=layoutTop=sleeveMain=null;
+        plannedSource=null;
+        plannedSpecs=null;
+        plannedDiameters.Clear();
         machiningViews=chamferViews=Array.Empty<ViewGeometry>();
         layoutGeometry.Clear();
         witnessGeometry.Clear();
@@ -647,7 +650,7 @@ internal sealed partial class DrawingDimensioner
         if (interior.Length == 0) return;
         var hasDatum=LocateAndAnnotateHoles(geometry,interior,axis,findings);
         var byBody=SeparateBodies(geometry.View);
-        var groups = interior.Where(circle => Profile(geometry,circle) == null &&
+        var groups = interior.Where(circle => !FaceTableCovers(geometry,circle) && Profile(geometry,circle) == null &&
                 !CounterboreCircle(geometry,circle) && CanAddBareDiameter(circle))
             .GroupBy(circle => (Math.Round(circle.Diameter / EntityTolerance),Owner:byBody?(object)SolidOwner(circle.Entity)??circle.Entity:null)).ToArray();
         var index = 0;
@@ -671,7 +674,7 @@ internal sealed partial class DrawingDimensioner
 
     private void CompleteViewLocations(ViewGeometry geometry,Anchor[] interior,Anchor? axis,List<string> findings)
     {
-        interior = interior.Where(h => !geometry.Indexed.Any(r=>SameCenter(h,r)) && !PinCenterHole(geometry,h)).ToArray();
+        interior = interior.Where(h => !SkipAutomaticHoleLocation(geometry,h) && !geometry.Indexed.Any(r=>SameCenter(h,r)) && !PinCenterHole(geometry,h)).ToArray();
         if (interior.Length == 0) return;
 
         var datum = axis ?? CornerDatum(geometry);
@@ -699,11 +702,6 @@ internal sealed partial class DrawingDimensioner
         }
         // 预先核对两个方向，先处理 X 或先处理 Y 均应得到相同的联动条件。
         geometry.LinkedLocations |= DenseLocationSide(geometry,interior,datum);
-        if(PlanCoordinates(geometry,interior,datum,findings))
-        {
-            interior=interior.Where(h=>!TableContains(geometry,h)).ToArray();
-            if(interior.Length==0) return;
-        }
         if(TryInclinedRow(geometry,interior,datum,findings)) return;
         var xDone = Locate(true);
         var yDone = Locate(false);
@@ -731,7 +729,7 @@ internal sealed partial class DrawingDimensioner
             catch(System.Runtime.InteropServices.COMException ex) { RecordNativeAnnotation("跨视图尺寸核对",layoutFront.View,ex); }
             overallReview=null;
         }
-        return DrawingDimensionLabel.Arrange(views,page,title,viewBorder,verifiedHoleNotes,ranges,projectionBodies,pitch,faceDiameters.Count==0 && pitchRays.Count==0 ? null : VerifyFaceLeaders,toleranceLabels,visualAttempts);
+        return DrawingDimensionLabel.Arrange(views,page,title,viewBorder,verifiedHoleNotes,ranges,projectionBodies,pitch,faceDiameters.Count==0 && pitchRays.Count==0 ? null : VerifyFaceLeaders,toleranceLabels,visualAttempts,TableClearance);
     }
 
     private static Anchor? CornerDatum(ViewGeometry geometry)
@@ -769,9 +767,15 @@ internal sealed partial class DrawingDimensioner
         return null;
     }
 
-    private bool AddLocations(ViewGeometry geometry, Anchor[] circles, Anchor datum, bool horizontal,bool tableOverview=false,
-        List<string> findings=null,bool uninsertedTable=false)
+    private bool AddLocations(ViewGeometry geometry, Anchor[] circles, Anchor datum, bool horizontal,
+        List<string> findings=null)
     {
+        // 孔、槽和轮廓共用这一入口。仅按已核实的真实孔口排除，不能按相同的 X 或 Y 值排除。
+        if (faceTables.ContainsKey(geometry.View) || manualTableLocations.ContainsKey(geometry.View))
+        {
+            circles=circles.Where(c=>!SkipAutomaticHoleLocation(geometry,c)).ToArray();
+            if (circles.Length==0) return true;
+        }
         // H49/H50 未形成节圆与方向的整组关联时，正、负坐标是两个独立站位。
         var explicitStations=geometry.ShoulderRims.Any(s=>circles.Any(c=>SameCenter(c,s.Pilot)) &&
             !geometry.Indexed.Any(h=>SameCenter(h,s.Pilot)));
@@ -785,11 +789,6 @@ internal sealed partial class DrawingDimensioner
         var offsets=DrawingAnnotationRules.StationRuns(targets.Select(p=>p.Delta).ToArray(),geometry.Scale)
             .Select(row=>targets[row.OrderBy(i=>horizontal?-targets[i].Circle.Y:targets[i].Circle.X).First()])
             .OrderBy(item=>Math.Abs(item.Delta)).ToArray();
-        var previousAxes=verifiedOrdinateAxes.Count;
-        var deltas=offsets.Select(o=>o.Delta).ToArray();
-        var sides=tableOverview && offsets.Length>=2*DrawingAnnotationRules.ChainPair
-            ? DrawingAnnotationRules.PerimeterSides(offsets.Select(item=>(item.Delta,Coordinate(item.Circle,!horizontal))).ToArray(),
-                horizontal ? geometry.Bounds.Y : geometry.Bounds.X) : null;
         DrawingDimensionLabel[] obstacles=null;
         var estimates=new Dictionary<(int Index,int Side),(double Cost,Anchor Point)>();
         double Estimate(int index,int side,out Anchor h)
@@ -820,51 +819,11 @@ internal sealed partial class DrawingDimensioner
             var interference=obstacles.Sum(o=>o.RouteInterference(point.X,point.Y,x,y,box))+Math.Abs(x-h.X)+Math.Abs(y-h.Y);
             return crossings+interference/(1+interference);
         }
-        double Penalty(int index)
-        {
-            var cost=Estimate(index,sides?[index]??1,out var near);
-            offsets[index]=(near,Coordinate(near,horizontal)-Coordinate(datum,horizontal));
-            return cost;
-        }
-        if(tableOverview)
-        {
-            if(sides!=null)
-            {
-                var order=Enumerable.Range(0,sides.Length).ToArray();
-                sides=DrawingAnnotationRules.RouteSides(sides,order.Select(i=>Estimate(i,-1,out _)).ToArray(),
-                    order.Select(i=>Estimate(i,1,out _)).ToArray());
-            }
-            var results=true;
-            var viewName=geometry.View.GetName2();
-            foreach(var side in sides==null ? new[]{1} : new[]{-1,1})
-            {
-                var main=DrawingAnnotationRules.MainStations(deltas,i=>sides==null || sides[i]==side ? Penalty(i) : double.PositiveInfinity,fillRail:true,separateOrdinates:false);
-                PluginDiagnosticLog.Record("工程图主图代表坐标",geometry.View.GetName2()+" · "+(horizontal?"水平":"垂直")+
-                    " · 侧 "+side+" · "+main.Length+"/"+deltas.Length);
-                if(main.Length==0) { results=false; continue; }
-                var stations=main.Select(i=>offsets[i].Circle).ToArray();
-                var expected=stations.Select(h=>Coordinate(h,horizontal)).ToArray();
-                foreach(var value in expected)
-                    plannedMain.Add((viewName,horizontal,(value-Coordinate(datum,horizontal))/geometry.Scale));
-                if(datum.Entity is IVertex &&
-                    AddOrdinateAxis(geometry,datum,stations,horizontal,perimeter:side)) continue;
-                var partial=verifiedOrdinateAxes.Skip(previousAxes).Where(a=>a.View==viewName)
-                    .SelectMany(a=>a.Stations).ToArray();
-                var remainingMain=DrawingAnnotationRules.PendingLocations(expected,partial,geometry.Scale);
-                if(remainingMain.Length==0) continue;
-                // CL13 有孔表时不把部分失败转换为普通线性尺寸。保留计划供 H05 复开逐站核对。
-                results=false;
-                findings?.Add(viewName+" · "+(horizontal?"X":"Y")+" · "+DrawingAnnotationRules.MissingLinkedAxis);
-                PluginDiagnosticLog.Record("工程图主图缺站",viewName+" · "+(horizontal?"X":"Y")+" · "+
-                    string.Join("/",remainingMain.Select(i=>Millimetres((expected[i]-Coordinate(datum,horizontal))/geometry.Scale))));
-            }
-            return results;
-        }
         if(geometry.LinkedLocations && offsets.Length>0)
         {
             var viewName=geometry.View.GetName2();
             var direction=(int)(horizontal?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension);
-            if(!attemptedDenseLocationAxes.Add((geometry.View,horizontal)) && !uninsertedTable) return false;
+            if(!attemptedDenseLocationAxes.Add((geometry.View,horizontal))) return false;
             // CL13 无孔表时全部站位参与分排，不能只取可读子集后再把余项逐个改成普通线性。
             var stations=offsets.Select(item=>item.Circle).ToArray();
             int[] planned=null;
@@ -968,7 +927,7 @@ internal sealed partial class DrawingDimensioner
                     placed=Measure(edge.Entity);
             }
             if(placed) { if(flip) opposite++; else row++; }
-            if(!placed && !TableContains(geometry,station))
+            if(!placed && !SkipAutomaticHoleLocation(geometry,station))
             {
                 // D86 优先保留同一基准，试另一侧的独立定位，禁止拆链。
                 var room=flip?primary:opposite<=max && Free(mid,-Rail(opposite));

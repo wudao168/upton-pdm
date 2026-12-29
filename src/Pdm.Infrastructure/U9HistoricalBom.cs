@@ -65,7 +65,9 @@ public sealed partial class U9OpenApiClient
             var category = EntityText(row, "MainItemCategory.Code");
             if (category is not ("0301" or "0302" or "0201")) continue;
             var code = EntityText(row, "Code")?.Trim();
-            if (code is null || !HistoricalBomService.ValidKey(code)) throw new PdmRuleException("U9C 料号格式异常。");
+            // 合集按发布范围筛选后由 MatchSource 校验，主料号参与下一次查询，必须先校验。
+            if (category != "0201" && (code is null || !HistoricalBomService.ValidKey(code)))
+                throw new PdmRuleException("U9C 主料号格式异常。");
             items.Add(new(EntityText(row, "ID"), code, EntityText(row, "Name")?.Trim(), spec, category,
                 U9UnitCode: EntityText(row, "InventoryUOM.Code"), U9Description: EntityText(row, "Description"))
             {

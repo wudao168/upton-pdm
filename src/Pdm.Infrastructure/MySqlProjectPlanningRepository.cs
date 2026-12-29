@@ -77,7 +77,7 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
         var row = await connection.QuerySingleOrDefaultAsync<PayloadRow>(new CommandDefinition(
             "SELECT payload_json,row_version FROM project_plan WHERE project_id=@ProjectId",
             new { ProjectId = projectId }, cancellationToken: cancellationToken));
-        var plan = row is null ? null : Deserialize<ProjectPlan>(row) with { RowVersion = row.RowVersion };
+        var plan = row is null ? null : ReadCurrentPlan(row);
         return includeDeleted || plan is { IsDeleted: false } ? plan : null;
     }
 
@@ -89,8 +89,11 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
             : projectIds.Count == 0
                 ? []
                 : await connection.QueryAsync<PayloadRow>(new CommandDefinition("SELECT payload_json,row_version FROM project_plan WHERE project_id IN @ProjectIds", new { ProjectIds = projectIds.ToArray() }, cancellationToken: cancellationToken));
-        return rows.Select(row => Deserialize<ProjectPlan>(row) with { RowVersion = row.RowVersion }).Where(plan => !plan.IsDeleted).ToArray();
+        return rows.Select(ReadCurrentPlan).Where(plan => !plan.IsDeleted).ToArray();
     }
+
+    private static ProjectPlan ReadCurrentPlan(PayloadRow row) =>
+        ProjectPlanBaseline.RestorePendingDraft(Deserialize<ProjectPlan>(row) with { RowVersion = row.RowVersion });
 
     public async Task<IReadOnlyList<PlanTodoSource>> ListPlanTodoSourcesAsync(CancellationToken ct)
     {
@@ -234,6 +237,9 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
                 throw new PdmConflictException($"子项目 {write.ProjectCode} 的计划在保存时已更新，本批未保存，请刷新后重试。");
             }
         }
+        var notifications = writes.SelectMany(write => write.Notifications ?? []).ToArray();
+        if (notifications.Length > 0)
+            await MySqlPdmRepository.InsertUserNotificationsAsync(connection, transaction, notifications, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return writes.Select(write => saved[write.Plan.ProjectId]).ToArray();
     }

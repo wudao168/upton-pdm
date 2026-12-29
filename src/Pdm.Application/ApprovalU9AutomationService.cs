@@ -103,12 +103,20 @@ public sealed class ApprovalU9AutomationService(
         return await RecordAsync(application, actor, result, cancellationToken);
     }
 
-    public async Task<ApprovalU9AutomationResult> ContinueAfterMaterialSyncAsync(
+    public Task<ApprovalU9AutomationResult> ContinueAfterMaterialSyncAsync(
         Guid projectId,
         string actor,
         CancellationToken cancellationToken,
         ProjectBomHeaderKind? retryKind = null,
-        int attempt = 0)
+        int attempt = 0) =>
+        ContinueAsync(projectId, actor, cancellationToken, retryKind, attempt, null);
+
+    public Task<ApprovalU9AutomationResult> ContinueAfterReleaseAsync(Guid projectId, string actor,
+        ProjectBomHeaderKind[] releasedKinds, CancellationToken ct) =>
+        ContinueAsync(projectId, actor, ct, null, 0, releasedKinds);
+
+    private async Task<ApprovalU9AutomationResult> ContinueAsync(Guid projectId, string actor, CancellationToken cancellationToken,
+        ProjectBomHeaderKind? retryKind, int attempt, ProjectBomHeaderKind[]? releasedKinds)
     {
         if (u9Policy?.ReadOnly == true)
             return new(ApprovalU9AutomationStage.NotRequested, U9RuntimePolicy.PausedMessage, null, []);
@@ -128,12 +136,15 @@ public sealed class ApprovalU9AutomationService(
         var hasPendingHeaders = false;
         foreach (var (project, masterOnly) in targets)
         {
+            bool InScope(ProjectBomHeaderKind kind) => (!masterOnly || kind == ProjectBomHeaderKind.Master)
+                && (!retryKind.HasValue || retryKind == kind)
+                && (releasedKinds is null || kind == ProjectBomHeaderKind.Master || releasedKinds.Contains(kind));
             hasPendingHeaders |= (await materials.ListMaterialCodeApplicationsAsync(
-                project.Id, MaterialCodeApplicationStatus.Pending, cancellationToken)).Any(application => application.BomHeaderKind is not null);
+                project.Id, MaterialCodeApplicationStatus.Pending, cancellationToken))
+                .Any(application => application.BomHeaderKind is { } kind && InScope(kind));
             var bindings = await repository.ListProjectBomHeaderBindingsAsync(project.Id, cancellationToken);
 
-            foreach (var kind in SyncOrder.Where(kind => (!masterOnly || kind == ProjectBomHeaderKind.Master)
-                && (!retryKind.HasValue || retryKind == kind)))
+            foreach (var kind in SyncOrder.Where(InScope))
             {
                 var checkedAt = timeProvider.GetUtcNow();
                 var binding = bindings.SingleOrDefault(item => item.Kind == kind);

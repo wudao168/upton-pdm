@@ -5,7 +5,10 @@ namespace Upton.Pdm.Application;
 public sealed record ProjectContactEntry(string Contact, string Phone, string Address, bool IsShippingAddress = false, string Position = "", string Remarks = "");
 public sealed record ProjectContactInformation(Guid ProjectId, string CustomerContact = "", string CustomerPhone = "", string ShippingAddress = "", string ShippingContact = "", string ShippingPhone = "", long RowVersion = 0, string? UpdatedBy = null, DateTimeOffset? UpdatedAt = null, IReadOnlyList<ProjectContactEntry>? Entries = null, string SalesPeople = "", string PresalesPeople = "");
 public sealed record SaveProjectContactInformationCommand(string CustomerContact, string CustomerPhone, string ShippingAddress, string ShippingContact, string ShippingPhone, long ExpectedRowVersion, IReadOnlyList<ProjectContactEntry>? Entries = null, string SalesPeople = "", string PresalesPeople = "");
-public sealed record ProjectContactInformationView(ProjectContactInformation Information, string CustomerName, bool CanEdit);
+public sealed record ProjectContactInformationView(ProjectContactInformation Information, string CustomerName, bool CanEdit)
+{
+    public IReadOnlyList<ProjectProduct> Products { get; init; } = [];
+}
 public interface IProjectContactInformationRepository
 {
     Task<ProjectContactInformation?> FindAsync(Guid projectId, CancellationToken ct);
@@ -40,7 +43,8 @@ public sealed class ProjectContactInformationService(IPdmRepository repository, 
     {
         var (root, canEdit) = await ReadAccessAsync(projectId, actor, ct);
         var information = await contacts.FindAsync(root.Id, ct) ?? new(root.Id);
-        return new(information with { Entries = information.Entries ?? LegacyEntries(information.CustomerContact, information.CustomerPhone, information.ShippingAddress, information.ShippingContact, information.ShippingPhone) }, root.CustomerName ?? "", canEdit);
+        return new(information with { Entries = information.Entries ?? LegacyEntries(information.CustomerContact, information.CustomerPhone, information.ShippingAddress, information.ShippingContact, information.ShippingPhone) }, root.CustomerName ?? "", canEdit)
+        { Products = await ProductsAsync(root, ct) };
     }
 
     public async Task<ProjectContactInformationView> SaveAsync(Guid projectId, SaveProjectContactInformationCommand command, string actor, UserRole role, CancellationToken ct)
@@ -61,8 +65,13 @@ public sealed class ProjectContactInformationService(IPdmRepository repository, 
         if (entries.Any(entry => entry.Contact.Length == 0 && entry.Phone.Length == 0 && entry.Address.Length == 0)) throw new PdmRuleException("请填写联系人信息或地址。");
         var saved = await contacts.SaveAsync(new(root.Id, command.CustomerContact.Trim(), command.CustomerPhone.Trim(), command.ShippingAddress.Trim(), command.ShippingContact.Trim(), command.ShippingPhone.Trim(), UpdatedBy: actor, UpdatedAt: timeProvider.GetUtcNow(), Entries: entries, SalesPeople: command.SalesPeople.Trim(), PresalesPeople: command.PresalesPeople.Trim()), command.ExpectedRowVersion, ct);
         await repository.AppendAuditAsync(new(Guid.NewGuid(), timeProvider.GetUtcNow(), actor, "project.contact-information.update", nameof(Project), root.Id.ToString(), $"客户及发货信息 · 版本 {saved.RowVersion}"), ct);
-        return new(saved, root.CustomerName ?? "", true);
+        return new(saved, root.CustomerName ?? "", true) { Products = await ProductsAsync(root, ct) };
     }
+
+    private async Task<IReadOnlyList<ProjectProduct>> ProductsAsync(Project root, CancellationToken ct) =>
+        root.SourceApplicationId is not null && repository is IProjectApplicationRepository applications
+            ? (await applications.ReadProjectProductsAsync([root], ct)).GetValueOrDefault(root.Id) ?? []
+            : [];
 
     private static IReadOnlyList<ProjectContactEntry> LegacyEntries(string contact, string phone, string address, string shippingContact, string shippingPhone)
     {

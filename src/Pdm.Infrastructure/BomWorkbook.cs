@@ -27,12 +27,6 @@ public sealed record BomWorkbookApprovalEntry(string StepName, string People);
 public sealed record BomWorkbookDrawingEntry(string MaterialCode, string MaterialName, string? DrawingNumber,
     string? Revision, string? PdfPath, string Status);
 
-public enum BomWorkbookExportMode
-{
-    Summary,
-    Structure
-}
-
 public static class BomWorkbook
 {
     // 保留旧发布模板的前 15 列和末尾各类需求数量列的位置约定。
@@ -152,10 +146,9 @@ public static class BomWorkbook
     public static byte[] WriteExport(
         IReadOnlyList<BomItem> items,
         BomWorkbookExportContext context,
-        BomWorkbookExportMode mode = BomWorkbookExportMode.Summary,
         IReadOnlyList<BomWorkbookDrawingEntry>? drawings = null)
     {
-        var exportItems = PrepareExportItems(items, mode);
+        var exportItems = SummarizeExportItems(items);
         using var output = new MemoryStream();
         using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true))
         {
@@ -330,12 +323,9 @@ public static class BomWorkbook
         }
     }
 
-    private static IReadOnlyList<BomItem> PrepareExportItems(IReadOnlyList<BomItem> items, BomWorkbookExportMode mode)
+    private static IReadOnlyList<BomItem> SummarizeExportItems(IReadOnlyList<BomItem> items)
     {
-        var ordered = items.OrderBy(item => item.Sequence).ToArray();
-        if (mode == BomWorkbookExportMode.Structure) return ordered;
-
-        return ordered
+        return items.OrderBy(item => item.Sequence)
             .GroupBy(item => string.IsNullOrWhiteSpace(item.DrawingNumber)
                 ? $"row:{item.Id:N}"
                 : $"material:{item.DrawingNumber.Trim()}|{U9UnitCatalog.NormalizeBomUnit(item.Unit)}|{item.Revision.Trim()}", StringComparer.OrdinalIgnoreCase)

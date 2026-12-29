@@ -7,15 +7,59 @@ namespace Upton.Pdm.Infrastructure;
 
 internal static class HistoricalBomCheck
 {
+    // 预览和提交时使用相同的保护范围。无法辨认的历史类型按可能影响的全部表头保护。
+    internal sealed class HistoryUsage
+    {
+        private static readonly ProjectBomHeaderKind[] Kinds = Enum.GetValues<ProjectBomHeaderKind>();
+        private readonly HashSet<ProjectBomHeaderKind> reserved = [];
+        public SortedDictionary<ProjectBomHeaderKind, string> Conflicts { get; } = [];
+        public ProjectBomHeaderKind[] Reserved => reserved.Order().ToArray();
+
+        public void Release(string? value, bool standard, bool nonStandard, bool electrical)
+        {
+            var known = Enum.TryParse<ReleaseScope>(value, out var scope) && Enum.IsDefined(scope);
+            foreach (var kind in Kinds)
+            {
+                // 计划外购买按冻结的各类明细判定。旧单缺少分项快照时保留原有保护。
+                if (known && scope == ReleaseScope.PlannedOutsidePurchase && (standard || nonStandard || electrical)
+                    && (kind == ProjectBomHeaderKind.Standard && !standard || kind == ProjectBomHeaderKind.NonStandard && !nonStandard
+                        || kind == ProjectBomHeaderKind.Electrical && !electrical)) continue;
+                if (!known || BomHeaderRemovalChecks.UsesHeader(scope, kind)) Conflicts.TryAdd(kind, "已有发布包");
+            }
+        }
+
+        public void Use(string? value, string reason, bool reserve)
+        {
+            if (Enum.TryParse<ProjectBomHeaderKind>(value, out var kind) && Enum.IsDefined(kind))
+            {
+                Conflicts.TryAdd(kind, reason);
+                if (reserve) reserved.Add(kind);
+                return;
+            }
+            foreach (var k in Kinds)
+            {
+                if (value == nameof(BomKind.Mechanical) && k is ProjectBomHeaderKind.Electrical or ProjectBomHeaderKind.Master) continue;
+                Conflicts.TryAdd(k, reason);
+                if (reserve) reserved.Add(k);
+            }
+        }
+    }
+
     public static void Unchanged(HistoricalBomChange[] batch, HistoricalBomState[] current)
     {
         var index = current.ToDictionary(r => r.ProjectId);
         foreach (var change in batch)
         {
             var old = change.Before;
-            if (!index.TryGetValue(old.ProjectId, out var row) || row.Blocked || row.Code != old.Code || row.Category != old.Category
-                || row.Parent != old.Parent || row.Current.Count != old.Current.Count
-                || row.Current.Any(pair => old.Current.GetValueOrDefault(pair.Key) != pair.Value))
+            var scope = change.ApprovedScope;
+            if (!index.TryGetValue(old.ProjectId, out var row) || row.Code != old.Code || row.Category != old.Category
+                || row.Parent != old.Parent || (scope is null
+                    ? change.Links.Any(l => row.Current.ContainsKey(l.Kind) || row.LinkConflict(l.Kind) is not null)
+                        || row.Current.Count != old.Current.Count
+                        || row.Current.Any(pair => old.Current.GetValueOrDefault(pair.Key) != pair.Value)
+                    : scope.Any(k => row.Current.GetValueOrDefault(k) != old.Current.GetValueOrDefault(k)
+                            || !row.Current.ContainsKey(k) && row.ReservedKinds.Contains(k))
+                        || change.Links.Any(l => !scope.Contains(l.Kind) || row.Current.ContainsKey(l.Kind))))
                 throw new PdmConflictException("历史项目状态已变化，本批未写入，请重新核对。");
         }
         var codes = batch.SelectMany(x => x.Links).Select(l => l.Material.MaterialCode).ToArray();
@@ -52,19 +96,30 @@ public sealed partial class MySqlPdmRepository : IHistoricalBomStore
         var sql = "SELECT p.id,p.code,p.bom_item_category_code " + ImportedProject + " AND p.id IN @Ids ORDER BY p.id" + suffix + ";"
             + "SELECT parent_project_id FROM project WHERE parent_project_id IN @Ids" + suffix + ";"
             + "SELECT h.project_id,h.bom_kind,m.material_code FROM project_bom_header h JOIN material_master m ON m.id=h.material_id WHERE h.project_id IN @Ids ORDER BY h.bom_kind" + suffix + ";"
-            + "SELECT project_id FROM release_package WHERE project_id IN @Ids" + suffix + ";"
-            + "SELECT project_id FROM material_code_application WHERE project_id IN @Ids AND bom_header_kind IS NOT NULL" + suffix + ";"
-            + "SELECT project_id FROM bom_version WHERE project_id IN @Ids AND (state<>'Draft' OR mother_material_id IS NOT NULL)" + suffix + ";"
-            + "SELECT project_id FROM u9_bom_verified_baseline WHERE project_id IN @Ids" + suffix + ";"
-            + "SELECT project_id FROM u9_bom_automation_retry WHERE project_id IN @Ids" + suffix;
+            + "SELECT project_id,release_scope,"
+            + "IF(release_scope='PlannedOutsidePurchase',COALESCE(JSON_LENGTH(standard_bom_snapshot_json),0),0)>0,"
+            + "IF(release_scope='PlannedOutsidePurchase',COALESCE(JSON_LENGTH(non_standard_bom_snapshot_json),0),0)>0,"
+            + "IF(release_scope='PlannedOutsidePurchase',COALESCE(JSON_LENGTH(electrical_bom_snapshot_json),0),0)>0"
+            + " FROM release_package WHERE project_id IN @Ids" + suffix + ";"
+            + "SELECT project_id,bom_header_kind FROM material_code_application WHERE project_id IN @Ids AND bom_header_kind IS NOT NULL" + suffix + ";"
+            + "SELECT project_id,bom_kind,mother_material_id IS NOT NULL FROM bom_version WHERE project_id IN @Ids AND (state<>'Draft' OR mother_material_id IS NOT NULL)" + suffix + ";"
+            + "SELECT project_id,bom_kind FROM u9_bom_verified_baseline WHERE project_id IN @Ids" + suffix + ";"
+            + "SELECT project_id,bom_kind FROM u9_bom_automation_retry WHERE project_id IN @Ids" + suffix;
         using var result = await db.QueryMultipleAsync(new CommandDefinition(sql, new { Company = company, Ids = ids }, tx, cancellationToken: ct));
         var projects = (await result.ReadAsync<(Guid Id,string Code,string? Category)>()).ToArray();
         var parents = (await result.ReadAsync<Guid>()).ToHashSet();
         var links = (await result.ReadAsync<(Guid Id,string Kind,string Code)>()).ToLookup(x => x.Id);
-        var blocked = new HashSet<Guid>();
-        while (!result.IsConsumed) blocked.UnionWith(await result.ReadAsync<Guid>());
-        return projects.Select(p => new HistoricalBomState(p.Id, p.Code, p.Category, parents.Contains(p.Id), blocked.Contains(p.Id),
-            links[p.Id].ToDictionary(x => Enum.Parse<ProjectBomHeaderKind>(x.Kind), x => x.Code))).ToArray();
+        var usage = ids.Distinct().ToDictionary(id => id, _ => new HistoricalBomCheck.HistoryUsage());
+        foreach (var (id, scope, standard, nonStandard, electrical) in await result.ReadAsync<(Guid, string?, bool, bool, bool)>())
+            usage[id].Release(scope, standard, nonStandard, electrical);
+        foreach (var (id, kind) in await result.ReadAsync<(Guid, string?)>()) usage[id].Use(kind, "已有表头料号申请", true);
+        foreach (var (id, kind, hasMother) in await result.ReadAsync<(Guid, string?, bool)>())
+            usage[id].Use(kind, "已有受控版本或母件", hasMother);
+        foreach (var (id, kind) in await result.ReadAsync<(Guid, string?)>()) usage[id].Use(kind, "已有 U9C 同步基准", true);
+        foreach (var (id, kind) in await result.ReadAsync<(Guid, string?)>()) usage[id].Use(kind, "存在 U9C 同步重试记录", false);
+        return projects.Select(p => new HistoricalBomState(p.Id, p.Code, p.Category, parents.Contains(p.Id), usage[p.Id].Conflicts.Count > 0,
+            links[p.Id].ToDictionary(x => Enum.Parse<ProjectBomHeaderKind>(x.Kind), x => x.Code))
+            { ReservedKinds = usage[p.Id].Reserved, LinkConflicts = usage[p.Id].Conflicts }).ToArray();
     }
 
     public async Task SaveHistoricalBomAsync(Guid company, HistoricalBomChange[] batch, IMaterialRepository materials, CancellationToken ct)
@@ -74,6 +129,26 @@ public sealed partial class MySqlPdmRepository : IHistoricalBomStore
         var ids = batch.Select(c => c.Before.ProjectId).ToArray();
         HistoricalBomCheck.Unchanged(batch, await ReadHistoryAsync(db, tx, company, ids, ct));
         var links = batch.SelectMany(c => c.Links).OrderBy(l => l.Material.MaterialCode).ToArray();
+        if (links.Length > 0) await SaveHistoricalMaterialsAsync(db, tx, links, ct);
+        foreach (var change in batch)
+        {
+            foreach (var link in change.Links)
+                await db.ExecuteAsync(new CommandDefinition("""
+                    INSERT INTO project_bom_header(project_id,bom_kind,parent_bom_kind,material_id,updated_by,updated_at,row_version)
+                    VALUES(@ProjectId,@Kind,@Parent,@Id,@Actor,@Now,1)
+                    """, new { change.Before.ProjectId, Kind = link.Kind.ToString(),
+                        Parent = link.Kind == ProjectBomHeaderKind.Master ? null : "Master", link.Material.Id,
+                        change.Audit.Actor, Now = change.Audit.OccurredAt.UtcDateTime }, tx, cancellationToken: ct));
+            await InsertAuditAsync(db, tx, AuditParameters(change.Audit), ct);
+            foreach (var audit in change.AdditionalAudits)
+                await InsertAuditAsync(db, tx, AuditParameters(audit), ct);
+        }
+        await tx.CommitAsync(ct);
+    }
+
+    private static async Task SaveHistoricalMaterialsAsync(MySqlConnection db, MySqlTransaction tx,
+        HistoricalBomLink[] links, CancellationToken ct)
+    {
         var present = (await db.QueryAsync<(Guid Id,string Code,long Version)>(new CommandDefinition(
             "SELECT id,material_code,row_version FROM material_master WHERE material_code IN @Codes ORDER BY material_code FOR UPDATE",
             new { Codes = links.Select(l => l.Material.MaterialCode).ToArray() }, tx, cancellationToken: ct))).ToDictionary(x => x.Code);
@@ -99,18 +174,6 @@ public sealed partial class MySqlPdmRepository : IHistoricalBomStore
                 throw new PdmConflictException("本地料品已变化，请重新核对。");
             if (link.Insert) await MySqlMaterialRepository.InsertMaterialAsync(db, tx, m, ct);
         }
-        foreach (var change in batch)
-        {
-            foreach (var link in change.Links)
-                await db.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO project_bom_header(project_id,bom_kind,parent_bom_kind,material_id,updated_by,updated_at,row_version)
-                    VALUES(@ProjectId,@Kind,@Parent,@Id,@Actor,@Now,1)
-                    """, new { change.Before.ProjectId, Kind = link.Kind.ToString(),
-                        Parent = link.Kind == ProjectBomHeaderKind.Master ? null : "Master", link.Material.Id,
-                        change.Audit.Actor, Now = change.Audit.OccurredAt.UtcDateTime }, tx, cancellationToken: ct));
-            await InsertAuditAsync(db, tx, AuditParameters(change.Audit), ct);
-        }
-        await tx.CommitAsync(ct);
     }
 }
 
@@ -133,12 +196,25 @@ public sealed partial class InMemoryPdmRepository : IHistoricalBomStore
     {
         var imported = HistoricalProjectIdsAsync(company, ct).Result.ToHashSet();
         var parents = projects.Values.Select(p => p.ParentProjectId).ToHashSet();
-        return ids.Where(imported.Contains).Select(id => new HistoricalBomState(id, projects[id].Code,
-            projects[id].BomItemCategoryCode, parents.Contains(id), packages.Values.Any(p => p.ProjectId == id)
-            || bomVersions.Values.Any(v => v.ProjectId == id && (v.State != BomVersionState.Draft || v.MotherMaterialId is not null))
-            || bomLedgers.Keys.Any(k => k.ProjectId == id) || MaterialApplications?.HasHistoryRequest(id) == true,
-            projectBomHeaders.Values.Where(h => h.ProjectId == id).OrderBy(h => h.Kind.ToString())
-                .ToDictionary(h => h.Kind, h => MaterialApplications?.HistoryCode(h.MaterialId) ?? ""))).ToArray();
+        var releases = packages.Values.ToLookup(p => p.ProjectId);
+        var versions = bomVersions.Values.ToLookup(v => v.ProjectId);
+        var ledgers = bomLedgers.Keys.ToLookup(k => k.ProjectId);
+        var headers = projectBomHeaders.Values.ToLookup(h => h.ProjectId);
+        return ids.Where(imported.Contains).Select(id =>
+        {
+            var usage = new HistoricalBomCheck.HistoryUsage();
+            foreach (var release in releases[id]) usage.Release(release.Scope.ToString(), release.StandardBomSnapshot.Count != 0,
+                release.NonStandardBomSnapshot.Count != 0, release.ElectricalBomSnapshot.Count != 0);
+            foreach (var kind in Enum.GetValues<ProjectBomHeaderKind>())
+                if (MaterialApplications?.HasHistoryRequest(id, kind) == true) usage.Use(kind.ToString(), "已有表头料号申请", true);
+            foreach (var version in versions[id].Where(v => v.State != BomVersionState.Draft || v.MotherMaterialId.HasValue))
+                usage.Use(version.Kind.ToString(), "已有受控版本或母件", version.MotherMaterialId.HasValue);
+            foreach (var key in ledgers[id]) usage.Use(key.Kind.ToString(), "已有 U9C 同步基准", true);
+            return new HistoricalBomState(id, projects[id].Code, projects[id].BomItemCategoryCode, parents.Contains(id),
+                usage.Conflicts.Count > 0, headers[id].OrderBy(h => h.Kind.ToString())
+                    .ToDictionary(h => h.Kind, h => MaterialApplications?.HistoryCode(h.MaterialId) ?? ""))
+                { ReservedKinds = usage.Reserved, LinkConflicts = usage.Conflicts };
+        }).ToArray();
     }
 
     public Task SaveHistoricalBomAsync(Guid company, HistoricalBomChange[] batch, IMaterialRepository materials, CancellationToken ct)
@@ -160,6 +236,7 @@ public sealed partial class InMemoryPdmRepository : IHistoricalBomStore
                         l.Kind == ProjectBomHeaderKind.Master ? null : ProjectBomHeaderKind.Master, l.Material.Id,
                         change.Audit.Actor, change.Audit.OccurredAt, 1));
                 audits.Enqueue(change.Audit);
+                foreach (var audit in change.AdditionalAudits) audits.Enqueue(audit);
             }
         }
         return Task.CompletedTask;
@@ -179,7 +256,8 @@ public sealed partial class MySqlMaterialRepository
 
 public sealed partial class InMemoryMaterialRepository
 {
-    internal bool HasHistoryRequest(Guid id) => applications.Values.Any(a => a.ProjectId == id && a.BomHeaderKind.HasValue);
+    internal bool HasHistoryRequest(Guid id, ProjectBomHeaderKind? kind = null) =>
+        applications.Values.Any(a => a.ProjectId == id && a.BomHeaderKind.HasValue && (kind is null || a.BomHeaderKind == kind));
     internal string? HistoryCode(Guid id) => materials.GetValueOrDefault(id)?.MaterialCode;
     internal void CommitHistory(HistoricalBomLink[] links)
     {

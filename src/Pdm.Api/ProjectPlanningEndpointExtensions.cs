@@ -37,7 +37,8 @@ public static class ProjectPlanningEndpointExtensions
         api.MapGet("/projects/{projectId:guid}/plan", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Json(await service.GetPlanAsync(projectId, actor, role, cancellationToken));
+            return Results.Json(await service.GetPlanAsync(projectId, actor, role, cancellationToken,
+                LoginSecurityService.ClientType(context) == "solidworks"));
         });
 
         api.MapGet("/projects/{projectId:guid}/plan/portfolio", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
@@ -91,17 +92,13 @@ public static class ProjectPlanningEndpointExtensions
             return Results.Ok(await service.SaveHolidaysAsync(projectId, request.Holidays, request.ExpectedRowVersion, actor, role, ct));
         });
 
-        api.MapPost("/projects/{projectId:guid}/plan/baseline", async (Guid projectId, SetProjectPlanBaselineRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
-        {
-            var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await service.SetBaselineAsync(projectId, request.ExpectedRowVersion, actor, role, cancellationToken));
-        });
+        api.MapPost("/projects/{projectId:guid}/plan/submit-baseline", async (Guid projectId, SetProjectPlanBaselineRequest request,
+            HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.SubmitBaselineAsync(projectId, request.ExpectedRowVersion, CurrentUser(context.User).Actor, ct)));
 
-        api.MapPost("/projects/{projectId:guid}/plan/submit", async (Guid projectId, SetProjectPlanBaselineRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
-        {
-            var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await service.SubmitApprovalAsync(projectId, request.ExpectedRowVersion, actor, role, cancellationToken));
-        });
+        foreach (var action in new[] { "baseline", "submit", "decision" })
+            api.MapPost($"/projects/{{projectId:guid}}/plan/{action}", (HttpContext _) =>
+                Results.Conflict(new { message = "请刷新项目计划，使用「提交基线」使计划生效。" }));
 
         api.MapPost("/projects/{projectId:guid}/plan/change-request", async (Guid projectId, SubmitProjectPlanChangeCommand request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
@@ -119,12 +116,6 @@ public static class ProjectPlanningEndpointExtensions
         {
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.AbandonChangeAsync(projectId, request.ExpectedRowVersion, actor, role, cancellationToken));
-        });
-
-        api.MapPost("/projects/{projectId:guid}/plan/decision", async (Guid projectId, DecideProjectPlanRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
-        {
-            var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await service.DecideApprovalAsync(projectId, request.ExpectedRowVersion, request.Approve, request.Comment, actor, role, cancellationToken));
         });
 
         api.MapPut("/projects/{projectId:guid}/plan/tasks/{taskId:guid}/progress", async (Guid projectId, Guid taskId, UpdateProjectPlanTaskProgressRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
@@ -233,8 +224,6 @@ public sealed record SaveProjectPlanRequest(IReadOnlyList<ProjectPlanTask> Tasks
 {
     public SaveProjectPlanCommand ToCommand() => new(Tasks, ChangeReason, ExpectedRowVersion, Stages, CreateMissingFollowers);
 }
-
-public sealed record DecideProjectPlanRequest(long ExpectedRowVersion, bool Approve, string? Comment);
 
 public sealed record SetProjectPlanBaselineRequest(long ExpectedRowVersion);
 

@@ -74,7 +74,7 @@ internal sealed partial class DrawingDimensioner
     private bool QueueLocations(ViewGeometry g,Anchor[] holes,Anchor zero,bool h,List<string> findings)
     {
         // 局部孔表只接管已选孔，其余站位必须和槽、台阶、外缘一起分排。
-        if(!g.LinkedLocations || tableParent==g.View && !localTablePlan) return false;
+        if(!g.LinkedLocations) return false;
         var key=(g.View,h);
         if(!locationPlans.TryGetValue(key,out var plan))
             locationPlans[key]=plan=(zero,new List<Anchor>());
@@ -88,13 +88,13 @@ internal sealed partial class DrawingDimensioner
             }
             PluginDiagnosticLog.Record("工程图共同零点",g.View.GetName2()+" · "+(h?"X":"Y")+" · 后续站位沿用已核实基准");
         }
-        plan.Holes.AddRange(holes);
+        plan.Holes.AddRange(holes.Where(a=>!SkipAutomaticHoleLocation(g,a)));
         return true;
     }
 
     private void FlushLocationPlan(ViewGeometry g,List<string> findings)
     {
-        if(!g.LinkedLocations || tableParent==g.View && !localTablePlan) return;
+        if(!g.LinkedLocations) return;
         var body=g.Bounds.Inset(g.Border);
         var spans=ReadLinearSpans(g.View);
         var eligible=ViewChainSpans(g.View,body,spans,0);
@@ -113,9 +113,9 @@ internal sealed partial class DrawingDimensioner
             var origin=Coordinate(plan.Zero,h);
             var low=h?body.Left:body.Bottom;
             var high=h?body.Right:body.Top;
-            var circles=openings.Where(a=>!g.Indexed.Any(i=>SameCenter(i,a)) && !TableContains(g,a)).ToArray();
+            var circles=openings.Where(a=>!g.Indexed.Any(i=>SameCenter(i,a)) && !SkipAutomaticHoleLocation(g,a)).ToArray();
             var points=plan.Holes.Concat(PendingStations(g,circles,h,plan.Zero)).Where(a=>
-                !g.Indexed.Any(i=>SameCenter(i,a)) && !TableContains(g,a)).ToList();
+                !g.Indexed.Any(i=>SameCenter(i,a)) && !SkipAutomaticHoleLocation(g,a)).ToList();
             var targets=eligible.Where(s=>s.Horizontal==h).SelectMany(s=>new[]{s.Start,s.End})
                 .Concat(required.Where(s=>s.Horizontal==h).SelectMany(s=>new[]{s.Low,s.High})).Concat(new[]{low,high});
             foreach(var at in targets.Distinct())
@@ -123,7 +123,7 @@ internal sealed partial class DrawingDimensioner
                 if(Rules.DatumStation(at,origin,g.Scale) ||
                     points.Any(a=>Rules.DatumStation(Coordinate(a,h),at,g.Scale))) continue;
                 foreach(var side in new[]{false,true})
-                    if(ProfileStation(g,h,at,side) is Anchor point && point.Entity!=null &&
+                    if(ProfileStation(g,h,at,side) is Anchor point && point.Entity!=null && !SkipAutomaticHoleLocation(g,point) &&
                         Rules.DatumStation(Coordinate(point,h),at,g.Scale)) points.Add(point);
             }
             if(points.Count==0) continue;
@@ -192,6 +192,10 @@ internal sealed partial class DrawingDimensioner
         if(SeparateBodies(view)) return Array.Empty<LinearSpan>(); // 不将异体同站合并入同一坐标组
         if(spans.Length==0) return Array.Empty<LinearSpan>();
         var linked=witnessGeometry.TryGetValue(view,out var g) && g.LinkedLocations;
+        // 不把已有的待补孔定位转换为坐标链，其他实体即使同站仍参与轮廓分排。
+        if(audit==null && manualTableLocations.TryGetValue(view,out var deferred))
+            spans=spans.Where(s=>s.Annotation.GetAttachedEntities3() is not object[] refs ||
+                !refs.Any(deferred.Contains)).ToArray();
         var scale=audit?.Scale(view) ?? view.ScaleDecimal;
         if(!(scale>0)) return Array.Empty<LinearSpan>();
         // 仅视图外的有效普通定位参与触发。启动后同图两轴的普通外形及局部定位一并核对。
@@ -313,6 +317,7 @@ internal sealed partial class DrawingDimensioner
                     if(target.Entity==null)
                         target=g.Circles.FirstOrDefault(p=>Math.Abs(Coordinate(p,h)-at)<=tolerance &&
                             HasHoleReference(span.Dimension,p,g));
+                    if(SkipAutomaticHoleLocation(g,target)) continue;
                     if(target.Entity!=null && Math.Abs(Coordinate(target,h)-at)<=tolerance) pending.Add((target,side));
                     else PluginDiagnosticLog.Record("工程图边界查证",name+" · "+(h?"X":"Y")+" · "+
                         Millimetres((at-origin)/g.Scale)+" · "+span.Dimension.GetNameForSelection()+

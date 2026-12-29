@@ -698,6 +698,13 @@ internal sealed partial class DrawingDimensioner
             var boreId=sheet+" · "+geometry.View.GetName2()+" · DC03 孔 "+(Array.IndexOf(holes,hole)+1)+
                 " Ø"+Millimetres(hole.Mouth.Diameter)+" 深 "+Millimetres(hole.Depth)+
                 " / Ø"+Millimetres(hole.Bore.Diameter)+" "+hole.PilotEnd;
+            if(!hole.SteppedBlind && geometry.InCheckedTable(hole.Bore) && SharedPilotWall(hole)==null &&
+                geometry.View.ReferencedDocument is IModelDoc2 tableModel)
+            {
+                RecordVerifiedBore(geometry,hole,tableModel.GetPathName(),geometry.View.ReferencedConfiguration);
+                audit.Coverage.Set(boreId+" 关联孔表规格",true);
+                continue;
+            }
             if(hole.SteppedBlind)
             {
                 var matched=GroupSection(geometry,holes,hole,views) || VerifiedLocalShoulder(geometry,hole);
@@ -941,7 +948,7 @@ internal sealed partial class DrawingDimensioner
         var pairedWalls=new HashSet<IFace2>();
         foreach (var geometry in SectionMothers(views,g=>g.View))
         {
-            var holes = VerifiedCounterbores(geometry).Concat(geometry.ReverseCuts)
+            var holes = VerifiedCounterbores(geometry).Where(c=>!FaceTableCovers(geometry,c.Mouth)).Concat(geometry.ReverseCuts)
                 .GroupBy(h=>h.Mouth.Entity).Select(g=>g.First()).Where(hole => !handled.Any(previous => SameCounterbore(hole, previous)))
                 .OrderByDescending(hole => hole.Mouth.X).ThenByDescending(hole => hole.Mouth.Y).ToArray();
             try { ProcessShoulders(geometry,findings); }
@@ -1170,7 +1177,7 @@ internal sealed partial class DrawingDimensioner
         var x = geometry.Bounds.Right + Offset;
         var mouths=group.Select(h=>h.Mouth).ToArray();
         var y=hole.Mouth.Y+Offset-row*Offset;
-        if(canGroup && group.Length>1 && geometry.View!=tableParent)
+        if(canGroup && group.Length>1)
         {
             var shown=mouths.Where(h=>geometry.Circles.Any(c=>ReferenceEquals(c.Entity,h.Entity))).ToArray();
             var route=HoleExit(geometry,shown,row,ThreadObstacles(geometry));
@@ -1180,12 +1187,6 @@ internal sealed partial class DrawingDimensioner
                 x=route.X;
                 y=route.Y;
             }
-        }
-        if(geometry.View==tableParent && group.Length>1)
-        {
-            hole=group.OrderBy(h=>h.Mouth.Y).ThenBy(h=>h.Mouth.X).First();
-            x=geometry.Bounds.Left+Offset;
-            y=geometry.Bounds.Bottom-3*Offset;
         }
         if (!CanPlace(x, y)) x = geometry.Bounds.Left - Offset;
         var uniform=group.Length>=3 && BoltPattern(geometry,group.Select(h=>h.Mouth).ToArray(),out _,out _);

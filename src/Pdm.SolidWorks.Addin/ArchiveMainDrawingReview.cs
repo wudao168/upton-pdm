@@ -4,60 +4,72 @@ using System.Linq;
 
 namespace Upton.Pdm.SolidWorks;
 
+internal enum ArchiveMainDrawingFieldCheck { Match, Mismatch, Empty, Unreadable, ProjectValueMissing }
+
 internal sealed class ArchiveMainDrawingReview
 {
     // Stored with the immutable archive request so recovery can detect a changed confirmation.
     public Guid ProjectId { get; set; }
+    public string ProjectName { get; set; }
     public string Serial { get; set; }
     public string Path { get; set; }
     public string Configuration { get; set; }
     public string Name { get; set; }
+    public string MaterialName { get; set; }
+    public string DrawingNumber { get; set; }
     public string Model { get; set; }
     public bool DocumentLoaded { get; set; }
+    public bool HasComparisonFields { get; set; }
 
-    internal bool NameMatches => Matches(Name, prefix: false);
-    internal bool ModelMatches => Matches(Model, prefix: true);
-    internal bool RequiresReason => !NameMatches || !ModelMatches;
-    internal const int ChangeNoteLimit = 1000; // document_version.comment
+    internal ArchiveMainDrawingFieldCheck MaterialNameCheck => Compare(MaterialName, ProjectName,
+        (actual, expected) => string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase));
+    internal ArchiveMainDrawingFieldCheck DrawingNumberCheck => Compare(DrawingNumber, Serial, MatchesSerialPrefix);
+    internal ArchiveMainDrawingFieldCheck ModelCheck => Compare(Model, Serial, MatchesSerialPrefix);
+    internal bool UsesModelForNumber => DrawingNumberCheck == ArchiveMainDrawingFieldCheck.Empty;
+    internal bool NumberMatches => (UsesModelForNumber ? ModelCheck : DrawingNumberCheck) == ArchiveMainDrawingFieldCheck.Match;
+    internal bool HasWarning => MaterialNameCheck != ArchiveMainDrawingFieldCheck.Match || !NumberMatches
+        || (!UsesModelForNumber && ModelCheck != ArchiveMainDrawingFieldCheck.Empty && ModelCheck != ArchiveMainDrawingFieldCheck.Match);
 
-    internal static string AppendOverrideReason(string changeNote, string reason)
+    internal ArchiveMainDrawingReview ForProject(Guid projectId, string projectName, IEnumerable<string> serialNumbers)
     {
-        var confirmation = "主图序列号核对异常，人工确认继续提交。原因 " + reason.Trim();
-        return string.IsNullOrWhiteSpace(changeNote) ? confirmation
-            : changeNote.Trim() + Environment.NewLine + confirmation;
+        var scoped = (ArchiveMainDrawingReview)MemberwiseClone();
+        scoped.ProjectId = projectId;
+        scoped.ProjectName = projectName?.Trim();
+        scoped.Serial = ProjectSerial(serialNumbers);
+        return scoped;
     }
 
-    internal static string ProjectSerial(IEnumerable<string> values)
+    private static string ProjectSerial(IEnumerable<string> values)
     {
         var serials = (values ?? Array.Empty<string>()).Where(value => !string.IsNullOrWhiteSpace(value))
             .Select(value => value.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
         return serials.Length == 1 ? serials[0] : null;
     }
 
-    private bool Matches(string value, bool prefix)
+    private static ArchiveMainDrawingFieldCheck Compare(string actual, string expected, Func<string, string, bool> matches)
     {
-        if (string.IsNullOrEmpty(Serial) || string.IsNullOrWhiteSpace(value)) return false;
-        for (var start = 0; start <= value.Length - Serial.Length;)
-        {
-            var index = value.IndexOf(Serial, start, StringComparison.OrdinalIgnoreCase);
-            if (index < 0 || prefix && index != 0) return false;
-            var end = index + Serial.Length;
-            if ((index == 0 || !IsIdentifierCharacter(value[index - 1]))
-                && (end == value.Length || !IsIdentifierCharacter(value[end]))) return true;
-            if (prefix) return false;
-            start = index + 1;
-        }
-        return false;
+        if (actual == null) return ArchiveMainDrawingFieldCheck.Unreadable;
+        if (string.IsNullOrWhiteSpace(actual)) return ArchiveMainDrawingFieldCheck.Empty;
+        if (string.IsNullOrWhiteSpace(expected)) return ArchiveMainDrawingFieldCheck.ProjectValueMissing;
+        return matches(actual.Trim(), expected.Trim()) ? ArchiveMainDrawingFieldCheck.Match : ArchiveMainDrawingFieldCheck.Mismatch;
     }
+
+    private static bool MatchesSerialPrefix(string number, string serial) =>
+        number.StartsWith(serial, StringComparison.OrdinalIgnoreCase)
+        && (number.Length == serial.Length || !IsIdentifierCharacter(number[serial.Length]));
 
     private static bool IsIdentifierCharacter(char value) =>
         char.IsDigit(value) || value is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
 
     internal bool SameAs(ArchiveMainDrawingReview other) =>
-        other != null && DocumentLoaded && other.DocumentLoaded && ProjectId == other.ProjectId
+        other != null && HasComparisonFields && other.HasComparisonFields && DocumentLoaded && other.DocumentLoaded
+        && ProjectId == other.ProjectId
+        && string.Equals(ProjectName, other.ProjectName, StringComparison.Ordinal)
         && string.Equals(Serial, other.Serial, StringComparison.Ordinal)
         && string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase)
         && string.Equals(Configuration, other.Configuration, StringComparison.Ordinal)
         && string.Equals(Name, other.Name, StringComparison.Ordinal)
+        && string.Equals(MaterialName, other.MaterialName, StringComparison.Ordinal)
+        && string.Equals(DrawingNumber, other.DrawingNumber, StringComparison.Ordinal)
         && string.Equals(Model, other.Model, StringComparison.Ordinal);
 }

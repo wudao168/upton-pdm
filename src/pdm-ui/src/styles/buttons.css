@@ -98,6 +98,12 @@
   display: none;
 }
 
+:root body button[data-pdm-button-kind][data-pdm-button-icon-only="true"]::after {
+  inset: 0;
+  border: 0;
+  background-size: var(--pdm-button-icon-only-size, var(--pdm-button-icon-size));
+}
+
 :root body button[data-pdm-button-kind]:not([data-pdm-button-kind="outline"]):active:not(:disabled):not(.is-disabled)::after {
   opacity: .85;
 }

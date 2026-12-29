@@ -318,6 +318,35 @@ describe('ProjectWorkspaceHeader', () => {
     expect(wrapper.emitted('switch')).toBeUndefined()
   })
 
+  it('切换项目时分类和标签不能跨产品匹配', async () => {
+    const root = { ...rootProject, productFilters: [
+      { name: '冷却水泵 AX', categoryId: 'pump', categoryName: '泵', tags: ['新能源'] },
+      { name: '电磁阀 BY', categoryId: 'valve', categoryName: '阀', tags: ['出口'] },
+    ] }
+    const wrapper = mount(ProjectWorkspaceHeader, { props: { project: root, projects: [root, otherRootProject], activeTab: 'overview' } })
+    try {
+      await wrapper.get('button[aria-label="浏览项目"]').trigger('click')
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+      const filters = wrapper.getComponent({ name: 'ProjectProductFilters' })
+      filters.vm.$emit('update:modelValue', { categoryId: 'pump', tag: '出口' })
+      await flushPromises()
+      expect(wrapper.findAll('[role="option"]')).toHaveLength(0)
+      filters.vm.$emit('update:modelValue', { categoryId: 'pump', tag: '新能源' })
+      await flushPromises()
+      expect(wrapper.findAll('[role="option"]')).toHaveLength(1)
+      expect(wrapper.get('[role="option"]').text()).toContain(root.code)
+      const search = wrapper.get('[aria-label="搜索项目"]')
+      await search.setValue('电磁阀')
+      expect(wrapper.findAll('[role="option"]')).toHaveLength(0)
+      await search.setValue('  水泵 ax ')
+      expect(wrapper.get('[role="option"]').text()).toContain(root.code)
+      await search.setValue(root.code)
+      expect(wrapper.get('[role="option"]').text()).toContain(root.code)
+      const suggest = wrapper.getComponent({ name: 'ElAutocomplete' }).props('fetchSuggestions') as (query: string, callback: (items: Array<{ id: string }>) => void) => void
+      suggest('电磁', items => expect(items.map(item => item.id)).toEqual([root.id]))
+    } finally { wrapper.unmount() }
+  })
+
   it('浏览项目搜索后直接切换，不再二次确认', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const wrapper = mount(ProjectWorkspaceHeader, {

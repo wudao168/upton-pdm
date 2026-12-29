@@ -262,7 +262,7 @@ public sealed class BomWorkbookTests
     }
 
     [Fact]
-    public void WriteExport_DefaultsToSummaryAndCanPreserveStructureRows()
+    public void WriteExport_SumsMatchingCodeUnitAndRevisionAndKeepsUncodedRowsSeparate()
     {
         var projectId = Guid.NewGuid();
         var items = new[]
@@ -270,21 +270,17 @@ public sealed class BomWorkbookTests
             new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 3, "MAT-001", "汇总件", 1.5m, "001", null, "M8", "W1", true),
             new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 7, "mat-001", "汇总件", 2.5m, "个", null, "M8", "W1", true),
             new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 8, "", "无编码一", 1, "001", null, null, "W1", false),
-            new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 9, "", "无编码二", 1, "001", null, null, "W1", false)
+            new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 9, "", "无编码二", 1, "001", null, null, "W1", false),
+            new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 10, "MAT-001", "汇总件", 3, "套", null, "M8", "W1", true),
+            new BomItem(Guid.NewGuid(), projectId, BomKind.Standard, 11, "MAT-001", "汇总件", 5, "001", null, "M8", "W2", true)
         };
         var context = new BomWorkbookExportContext(
             "标准件BOM", "P700005", "钢珠检测设备", "P700005-3", "3号工位", "W2", "机械设计部",
             "刘鹏", "王工", [], null, DateTimeOffset.Now, [1, 2, 3, 4]);
 
         var summaryRows = ExportDataRows(BomWorkbook.WriteExport(items, context));
-        Assert.Equal(3, summaryRows.Length);
-        Assert.Equal("1", CellValue(summaryRows[0], "A"));
-        Assert.Equal(4m, decimal.Parse(CellValue(summaryRows[0], "P"), CultureInfo.InvariantCulture));
-
-        var structureRows = ExportDataRows(BomWorkbook.WriteExport(items, context, BomWorkbookExportMode.Structure));
-        Assert.Equal(4, structureRows.Length);
-        Assert.Equal(new[] { "3", "7", "8", "9" }, structureRows.Select(row => CellValue(row, "A")));
-        Assert.Equal(new[] { 1.5m, 2.5m, 1m, 1m }, structureRows.Select(row => decimal.Parse(CellValue(row, "P"), CultureInfo.InvariantCulture)));
+        Assert.Equal(new[] { "1", "2", "3", "4", "5" }, summaryRows.Select(row => CellValue(row, "A")));
+        Assert.Equal(new[] { 4m, 1m, 1m, 3m, 5m }, summaryRows.Select(row => decimal.Parse(CellValue(row, "P"), CultureInfo.InvariantCulture)));
     }
 
     [Fact]
