@@ -2615,7 +2615,7 @@ public static class PdmEndpointExtensions
                     ? await InboxWork.ProjectAsync(repository, inbox, workGate, services.GetRequiredService<IProjectApplicationRepository>(),
                         services.GetRequiredService<IProjectPlanningRepository>(), services.GetRequiredService<IMaterialRepository>(),
                         services.GetRequiredService<IReleaseDeliveryStore>(), services.GetRequiredService<StockedMaterialService>(),
-                        actor, role, currentCompany, cancellationToken)
+                        actor, role, currentCompany, cancellationToken, services.GetRequiredService<IProjectBudgetRepository>())
                     : TenantContext.CompanyId is Guid applicationCompany
                         ? await InboxWork.ApplicationsAsync(repository, services.GetRequiredService<IProjectApplicationRepository>(),
                             actor, role, applicationCompany, cancellationToken) : [];

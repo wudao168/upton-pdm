@@ -5527,6 +5527,121 @@ test('project budget compares costs and saves manual amounts', async ({ page }, 
   expectNoRuntimeErrors(errors)
 })
 
+test('project budget additions keep the original visible and open the execution budget from the single task', async ({ page }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
+  const amounts: Record<string, number> = { Standard: 5000, Nonstandard: 25000, Logistics: 1327, MechanicalDesign: 3200, ElectricalDesign: 1600, SiteElectrical: 10000, SiteCommissioning: 8400 }
+  const at = '2026-12-29T04:00:00Z'
+  const data = { input: { customerName: '测试客户', projectName: '预算追加验收', settlementLines: [{ content: '设备', quantity: 1, unitPrice: 119468 }],
+    budgetAmounts: amounts, presalesUsernames: [], contract: { groups: [] } }, canViewBudget: true, salesName: '销售经理', presalesPeople: [] }
+  const app = { id: 'app-budget', number: 'LX20261228-0001', projectId, projectCode: 'P709882', status: '已批准', applicant: 'admin',
+    applicantName: '销售助理', data, rowVersion: 3, revision: 1, createdAt: at, updatedAt: at }
+  const entry = { id: 'adjust-1', category: 'Standard', amount: 2000, reason: '按客户要求增加安全开关', actorName: '销售助理', at }
+  let added = false, completed = false
+  const changes = () => ({ rowVersion: added ? 2 : 1, entries: added ? [{ ...entry, handledAt: completed ? at : null }] : [], canAdd: true })
+  await page.route('**/api/project-applications**', async route => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataBuffer()!.toString()
+      expect(body).toContain(entry.reason)
+      expect(body).toContain('2000')
+      expect(body).toContain('Standard')
+      added = true
+      return route.fulfill({ json: changes() })
+    }
+    if (new URL(route.request().url()).pathname === '/api/project-applications') return route.fulfill({ json: {
+      applications: [app], canViewBudget: true, canApply: true, people: [], customers: [], numberingOptions: { organizations: [], projectTypes: [], equipmentTypes: [] }
+    } })
+    return route.fulfill({ json: { application: app, history: [], canViewBudget: true, budgetChanges: changes() } })
+  })
+  await page.route('**/api/notifications/mine**', route => route.fulfill({ json: { notifications: added && !completed ? [{
+    id: 'adjust-task', projectId, category: 'BudgetAdjustmentPending', title: '立项预算追加 · 待调整', recipient: 'admin',
+    content: 'P709882 · 1 笔待调整', createdAt: at, workKind: 'todo', sourceKey: 'budget-adjustment:test'
+  }] : [], popupNotificationIds: [] } }))
+  await page.route('**/api/projects/*/budget/assessments', route => route.fulfill({ json: { sheets: [], amounts: {} } }))
+  await page.route('**/api/projects/*/budget', route => {
+    if (route.request().method() === 'PUT') {
+      const input = route.request().postDataJSON()
+      expect(input.adjustThroughId).toBe(entry.id)
+      expect(input.expectedRowVersion).toBe(2)
+      expect(input.lines[0].budgetAmount).toBe(7000)
+      completed = true
+    }
+    const rows = budgetCategories.map(({ key }) => ({
+      ...calculateBudgetRow({ category: key, budgetAmount: completed && key === 'Standard' ? 7000 : amounts[key] ?? null,
+        actualAmount: null, remainingAmount: null, plannedHours: null, hourlyRate: null, actualHours: null, actualHourlyRate: null, remainingHours: null, note: null }, null),
+      originalBudgetAmount: amounts[key] ?? null
+    }))
+    return route.fulfill({ json: { projectId, rows, rowVersion: completed ? 3 : 2, orders: [], canEdit: true, canViewReserve: true,
+      canViewBudget: true, canViewOriginalBudget: true, balanceReserve: true, canCompleteAdjustment: !completed, additions: changes().entries } })
+  })
+  await page.setViewportSize({ width: 1787, height: 982 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('admin')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  const sidebar = page.locator('.pdm-sidebar')
+  await sidebar.getByRole('button', { name: '项目总览', exact: true }).click()
+  await page.getByRole('tab', { name: '立项申请', exact: true }).click()
+  const start = Date.now()
+  await page.getByRole('button', { name: app.number }).click()
+  const detail = page.getByRole('dialog', { name: '立项申请详情', exact: true })
+  await detail.getByRole('tab', { name: '结算预算' }).click()
+  const header = detail.locator('.application-budget-changes')
+  await expect(header).toContainText('54,527.00')
+  const opened = Date.now() - start
+  await header.getByRole('button', { name: '追加预算' }).click()
+  const form = page.locator('.addition-form:not([data-pdm-genie-layer] *)')
+  await form.locator('.el-select').click()
+  await page.getByRole('option', { name: '标准件', exact: true }).click()
+  await form.getByRole('spinbutton').fill('2000')
+  await form.locator('textarea').fill(entry.reason)
+  const saveStart = Date.now()
+  await page.getByRole('button', { name: '确认追加' }).click()
+  await expect(header).toContainText('56,527.00')
+  const addMs = Date.now() - saveStart
+  await expect(form).toHaveCount(0)
+  await header.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('application.png') })
+  await header.getByRole('button', { name: '标准件追加记录' }).click()
+  await expect(page.getByRole('dialog', { name: '标准件 · 追加记录' }).getByText(entry.reason, { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await detail.getByRole('button', { name: '关闭', exact: true }).click()
+  await sidebar.getByRole('button', { name: /我的待办/ }).click()
+  const task = page.getByText('去调整预算', { exact: false }).first()
+  await expect(task).toBeVisible()
+  const begin = Date.now()
+  await task.click()
+  const budget = page.locator('.pdm-budget')
+  await expect(budget.locator('.budget-changes-summary')).toContainText('56,527.00')
+  const openMs = Date.now() - begin
+  const amount = budget.getByLabel('预算金额', { exact: true }).first()
+  await expect(amount).toHaveValue('5000.00')
+  await expect(budget.locator('tbody tr').filter({ hasText: /^标准件/ }).first()).toContainText('2,000.00')
+  await expect(budget.locator('.el-loading-mask, .pdm-square-loader.is-overlay')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('planning.png') })
+  await page.setViewportSize({ width: 920, height: 820 })
+  const save = budget.getByRole('button', { name: '保存并完成调整' })
+  await amount.fill('8000')
+  await amount.blur()
+  await expect(save).toBeDisabled()
+  await amount.fill('7000')
+  await amount.blur()
+  await expect(save).toBeEnabled()
+  await page.screenshot({ path: testInfo.outputPath('narrow.png') })
+  const completeStart = Date.now()
+  await save.click()
+  await expect(save).toHaveCount(0)
+  expect(completed).toBe(true)
+  const completeMs = Date.now() - completeStart
+  await expect(budget.locator('.budget-changes-summary')).not.toContainText('笔待调整')
+  await expect(budget.locator('.budget-changes-summary')).toContainText('56,527.00')
+  await expect(sidebar.getByRole('button', { name: /我的待办\s*1/ })).toHaveCount(0)
+  console.log({ opened, addMs, openMs, completeMs, errors })
+  expect(errors).toEqual([])
+})
+
 test('project budget retains the committed version when the assessment refresh fails', async ({ page }, testInfo) => {
   const versions: number[] = []
   let version = 1, savedAmount = 10000
@@ -7099,6 +7214,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   if (testInfo.title === 'engineer logs in and reads the API-backed PLM workspace') engineerPermissions.push('drawing-review.annotate')
   if (/^unreleased materials:/.test(testInfo.title)) engineerPermissions.push('reporting.project.view')
   const scenarioPermissions = [
+    ...(/^project budget additions/.test(testInfo.title) ? ['project.application.submit', 'project.application.budget.view', 'project.application.budget.add'] : []),
     ...(/^BOM task opens/.test(testInfo.title) ? ['release.node.approve', 'release.view', 'project.tab.release.view', 'project.content.write'] : []),
     ...(/standard library root selection/.test(testInfo.title) ? ['stock.view'] : []),
     ...(/^nameplate split entry/.test(testInfo.title) ? ['production.status.view'] : []),

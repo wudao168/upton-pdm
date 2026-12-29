@@ -27,7 +27,15 @@ export interface BudgetOrder {
 }
 export interface SettlementLine { content: string; unit: string | null; quantity: number | null; unitPrice: number | null; note: string | null }
 export interface BudgetNote { id: string; category: string; content: string; createdBy: string | null; createdAt: string | null }
+export interface BudgetAddition {
+  id: string; category: string; amount: number; reason: string; actorName: string; at: string
+  reversesId: string | null; fileName: string | null; handledAt: string | null; handledByName: string | null
+}
+export interface BudgetAdditionView {
+  rowVersion: number; canAdd: boolean; entries: BudgetAddition[]
+}
 export interface ProjectBudget {
+  additions?: BudgetAddition[]; canCompleteAdjustment?: boolean; balanceReserve?: boolean
   canViewBudget?: boolean; canViewActual?: boolean; isDepartmentScoped?: boolean
   canViewOriginalBudget?: boolean; originalBudgetAmount?: number | null; originalBudgetSourceProjectCode?: string | null
   departments?: Array<{ id: string; name: string }>

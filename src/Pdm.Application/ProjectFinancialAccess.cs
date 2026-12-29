@@ -63,9 +63,12 @@ public sealed record ProjectFinancialAccess(bool Budget, bool Actual, IReadOnlyS
             };
         }).ToArray();
         var actualCategories = rows.Where(row => ActualFor(row.Input.DepartmentId)).Select(row => row.Input.Category).ToHashSet();
+        var originalCategories = value.Rows.Where(row => value.CanViewOriginalBudget && OriginalBudgetFor(row.Input.DepartmentId))
+            .Select(row => row.Input.Category).ToHashSet();
         var originalAmounts = rows.Select(row => row.OriginalBudgetAmount).OfType<decimal>().ToArray();
         return value with {
             Rows = rows,
+            Additions = value.Additions.Where(e => originalCategories.Contains(e.Category)).ToArray(),
             BudgetAmount = Sum(rows.Select(row => row.BudgetAmount)),
             OriginalBudgetAmount = originalAmounts.Length > 0 ? originalAmounts.Sum() : null,
             ActualAmount = Sum(rows.Select(row => row.ActualAmount)),

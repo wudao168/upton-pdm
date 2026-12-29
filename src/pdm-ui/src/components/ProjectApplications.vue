@@ -9,6 +9,7 @@ import { File, Plus, RefreshCw, Trash2, Upload, X } from '@lucide/vue'
 import { ElMessage } from '../statusMessage'
 import ProjectApplicationSnapshot from './ProjectApplicationSnapshot.vue'
 import ProjectApplicationBudget from './ProjectApplicationBudget.vue'
+import ApplicationBudgetChanges from './ApplicationBudgetChanges.vue'
 import ProjectApplicationSettlement from './ProjectApplicationSettlement.vue'
 import ProjectApplicationContractFields from './ProjectApplicationContractFields.vue'
 import ProjectPresalesChecklist from './ProjectPresalesChecklist.vue'
@@ -562,11 +563,15 @@ watch(() => [props.active, props.requestedId, props.token] as const, ([active, i
           </el-tab-pane>
           <el-tab-pane v-if="!detail.application.presalesOnly" label="结算预算" name="detail-budget">
             <div class="application-tab-scroll application-tab-budget">
-              <p v-if="canOpenSupplement" class="application-hint">下方为立项快照。进入项目预算后，可按权限补录结算、填写预算或调整奖金比例。</p>
+              <p v-if="canOpenSupplement" class="application-hint">原申请和建项快照保留不变。最新执行预算请进入项目预算查看。</p>
               <section aria-label="原申请结算预算">
                 <h3 v-if="approvedData || approvalOpen">原申请资料</h3>
                 <ProjectApplicationSettlement :model-value="detail.application.data.input.settlementLines" readonly />
-                <ProjectApplicationBudget v-if="detail.application.data.canViewBudget === true" :model-value="detail.application.data.input.budgetAmounts" readonly />
+                <ApplicationBudgetChanges v-if="detail.application.data.canViewBudget && detail.budgetChanges"
+                  :key="detail.application.id" :application-id="detail.application.id" :token="token"
+                  :original="detail.application.data.input.budgetAmounts" :changes="detail.budgetChanges"
+                  @updated="detail.budgetChanges = $event; emit('changed')" />
+                <ProjectApplicationBudget v-else-if="detail.application.data.canViewBudget === true" :model-value="detail.application.data.input.budgetAmounts" readonly />
               </section>
               <section v-if="approvedData" aria-label="最终建项结算预算">
                 <h3>最终建项资料</h3>

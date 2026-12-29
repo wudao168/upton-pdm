@@ -37,6 +37,7 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(unified);
             unified = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(unified);
             unified = AuthorizationMigration.EnableProjectApplicationPresalesMaintenanceDefaults(unified);
+            unified = AuthorizationMigration.EnableBudgetAdditionDefaults(unified);
             unified = AuthorizationMigration.EnablePurchaseCostDefaults(unified);
             unified = AuthorizationMigration.EnableHistoricalBomSyncDefaults(unified);
             unified = AuthorizationMigration.EnableBomMasterApplyDefaults(unified);
@@ -104,6 +105,7 @@ public sealed partial class InMemoryPdmRepository
                 StockPurchaseCycleViewDefaultsApplied = authorizationSettings.StockPurchaseCycleViewDefaultsApplied,
                 ProjectApplicationPresalesDefaultsApplied = authorizationSettings.ProjectApplicationPresalesDefaultsApplied,
                 ProjectApplicationPresalesMaintenanceDefaultsApplied = authorizationSettings.ProjectApplicationPresalesMaintenanceDefaultsApplied,
+                BudgetAdditionDefaultsApplied = authorizationSettings.BudgetAdditionDefaultsApplied,
                 HistoricalBomSyncDefaultsApplied = authorizationSettings.HistoricalBomSyncDefaultsApplied,
                 BomMasterApplyDefaultsApplied = authorizationSettings.BomMasterApplyDefaultsApplied,
                 PurchaseCostDefaultsApplied = authorizationSettings.PurchaseCostDefaultsApplied,

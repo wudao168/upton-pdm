@@ -190,6 +190,7 @@ function notificationActionLabel(notification: UserNotification) {
   if (notification.category === 'MaterialSyncBlocked') return '查看料品'
   if (notification.category === oplResponseCategory) return notification.resolvedAt ? '查看问题' : '回填问题'
   if (notification.category.startsWith('ProjectBonus')) return '查看项目奖金'
+  if (notification.category === 'BudgetAdjustmentPending') return '去调整预算'
   if (notification.category === 'ProjectStaffingPending') return notification.resolvedAt ? '查看项目' : '指定项目经理'
   if (notification.category === 'ProjectAssigned') return '查看项目'
   if (notification.category.startsWith('ExpenseApproval')) return '查看费用申请'
@@ -377,7 +378,7 @@ function cardInfo(row: TaskCenterRow) {
     }
   } else if (notification && !notification.isSenderReceipt && !notification.resolvedAt) {
     if (row.kind === 'todo') {
-      action = '去处理'
+      action = notification.category === 'BudgetAdjustmentPending' ? notificationActionLabel(notification) : '去处理'
       if (due) {
         const today = new Date()
         const days = (Date.parse(due) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000

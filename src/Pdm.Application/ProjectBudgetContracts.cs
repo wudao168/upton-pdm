@@ -19,7 +19,10 @@ public sealed record ProjectBudgetLine(string Category, decimal? BudgetAmount = 
 
 public sealed record ProjectBudget(Guid ProjectId, IReadOnlyList<ProjectBudgetLine> Lines,
     long RowVersion = 0, string? UpdatedBy = null, DateTimeOffset? UpdatedAt = null,
-    IReadOnlyDictionary<string, string>? OrderCategories = null, bool ManualActualAmounts = false, IReadOnlyList<BudgetAssessmentGroup>? AssessmentGroups = null, string? AssessmentUpdatedBy = null, DateTimeOffset? AssessmentUpdatedAt = null, IReadOnlyDictionary<string, decimal?>? AssessmentLaborRates = null, IReadOnlyList<ProjectBudgetNote>? Notes = null, IReadOnlyList<ProjectSettlementLine>? SettlementLines = null, decimal BonusRate = .005m);
+    IReadOnlyDictionary<string, string>? OrderCategories = null, bool ManualActualAmounts = false, IReadOnlyList<BudgetAssessmentGroup>? AssessmentGroups = null, string? AssessmentUpdatedBy = null, DateTimeOffset? AssessmentUpdatedAt = null, IReadOnlyDictionary<string, decimal?>? AssessmentLaborRates = null, IReadOnlyList<ProjectBudgetNote>? Notes = null, IReadOnlyList<ProjectSettlementLine>? SettlementLines = null, decimal BonusRate = .005m)
+{
+    public IReadOnlyList<BudgetAddition> Additions { get; init; } = [];
+}
 public sealed record ProjectSettlementLine(string Content, string? Unit = null, decimal? Quantity = null, decimal? UnitPrice = null, string? Note = null);
 public sealed record SaveProjectSettlementCommand(IReadOnlyList<ProjectSettlementLine> Lines, long ExpectedRowVersion);
 public sealed record SaveProjectBonusRateCommand(decimal Rate, long ExpectedRowVersion);
@@ -27,7 +30,7 @@ public sealed record ProjectBudgetNote(Guid Id, string Category, string Content,
 public sealed record AddProjectBudgetNoteCommand(string Category, string Content, long ExpectedRowVersion);
 public sealed record SaveProjectBudgetCommand(
     [property: JsonConverter(typeof(ProjectBudgetSaveLinesConverter))] IReadOnlyList<ProjectBudgetLine> Lines, long ExpectedRowVersion,
-    IReadOnlyDictionary<string, string>? OrderCategories = null);
+    IReadOnlyDictionary<string, string>? OrderCategories = null, Guid? AdjustThroughId = null);
 
 internal sealed class ProjectBudgetSaveLinesConverter : JsonConverter<IReadOnlyList<ProjectBudgetLine>>
 {
@@ -72,6 +75,9 @@ public sealed record ProjectBudgetView(Guid ProjectId, IReadOnlyList<ProjectBudg
     IReadOnlyList<ProjectBudgetOrder> Orders, bool CanEditBudget = false, bool CanEditActual = false, IReadOnlyList<ProjectBudgetNote>? Notes = null, IReadOnlyList<ProjectSettlementLine>? SettlementLines = null, decimal? SettlementAmount = null, decimal? BonusRate = null, decimal? BonusAmount = null, bool CanEditSettlement = false, bool CanEditBonus = false, bool CanViewSettlement = false,
     bool CanViewBudget = false, bool CanViewActual = false, bool IsDepartmentScoped = false, IReadOnlyList<ProjectBudgetDepartment>? Departments = null)
 {
+    public IReadOnlyList<BudgetAddition> Additions { get; init; } = [];
+    public bool CanCompleteAdjustment { get; init; }
+    public bool BalanceReserve { get; init; }
     public bool CanAddNote { get; init; }
     public bool CanEditMaterialBudgetAmount { get; init; }
     public bool CanEditMaterialActualAmount { get; init; }
@@ -90,7 +96,10 @@ public interface IProjectBudgetRepository
     Task<AssessmentLaborRateSettings?> FindLaborRatesAsync(CancellationToken cancellationToken);
     Task<AssessmentLaborRateSettings> SaveLaborRatesAsync(AssessmentLaborRateSettings settings, long expectedRowVersion, CancellationToken cancellationToken);
     Task<ProjectBudget?> FindAsync(Guid projectId, CancellationToken cancellationToken);
-    Task<ProjectBudget> SaveAsync(ProjectBudget budget, long expectedRowVersion, CancellationToken cancellationToken);
+    Task<ProjectBudget> SaveAsync(ProjectBudget budget, long expectedRowVersion, CancellationToken cancellationToken,
+        BudgetWorkChange? work = null);
+    Task<IReadOnlyList<BudgetAdjustmentWork>> PendingAdjustmentsAsync(Guid companyId, CancellationToken ct);
+    Task<byte[]?> AdditionAttachmentAsync(Guid projectId, Guid entryId, CancellationToken ct);
 }
 
 public static class ProjectBudgetCategories

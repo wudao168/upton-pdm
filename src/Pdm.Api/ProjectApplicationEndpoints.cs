@@ -18,6 +18,37 @@ public static class ProjectApplicationEndpoints
             Results.Ok(await service.GetAsync(Actor(context), Role(context), ct)));
         api.MapGet("/{id:guid}", async (Guid id, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.DetailAsync(id, Actor(context), Role(context), ct)));
+        api.MapPost("/{id:guid}/budget-additions", async (Guid id, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
+        {
+            if (!context.Request.HasFormContentType) throw new PdmRuleException("请填写追加预算资料。");
+            var form = await context.Request.ReadFormAsync(ct);
+            if (!long.TryParse(form["expectedRowVersion"], out var version) || version < 0 ||
+                !decimal.TryParse(form["amount"], System.Globalization.NumberStyles.AllowDecimalPoint,
+                    System.Globalization.CultureInfo.InvariantCulture, out var amount))
+                throw new PdmRuleException("请核对预算版本和追加金额。");
+            Guid? reversesId = null;
+            if (form.ContainsKey("reversesId"))
+                reversesId = Guid.TryParse(form["reversesId"], out var key) ? key : throw new PdmRuleException("请选择要冲销的追加记录。");
+            var file = form.Files.FirstOrDefault();
+            if (form.Files.Count > 1 || file is { Length: 0 or > BudgetAdditions.AttachmentLimit })
+                throw new PdmRuleException("每次可上传一个不超过10 MB的非空附件。");
+            byte[]? content = null;
+            if (file is not null)
+            {
+                content = new byte[file.Length];
+                await using var stream = file.OpenReadStream();
+                await stream.ReadExactlyAsync(content, ct);
+            }
+            return Results.Ok(await service.AddBudgetAsync(id,
+                new(version, form["category"].ToString(), amount, form["reason"].ToString(), reversesId),
+                file?.FileName, content, Actor(context), Role(context), ct));
+        }).WithMetadata(new Microsoft.AspNetCore.Mvc.RequestSizeLimitAttribute(BudgetAdditions.AttachmentLimit + 65536));
+        api.MapGet("/{id:guid}/budget-additions/{entryId:guid}/file", async (Guid id, Guid entryId, HttpContext context,
+            ProjectApplicationService service, CancellationToken ct) =>
+        {
+            var file = await service.DownloadBudgetAdditionAsync(id, entryId, Actor(context), Role(context), ct);
+            return Results.File(file.Content, "application/octet-stream", file.FileName);
+        });
         api.MapPost("", async (SaveProjectApplicationInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>
             Results.Ok(await service.SaveAsync(null, input, Actor(context), Role(context), ct)));
         api.MapPut("/{id:guid}", async (Guid id, SaveProjectApplicationInput input, HttpContext context, ProjectApplicationService service, CancellationToken ct) =>

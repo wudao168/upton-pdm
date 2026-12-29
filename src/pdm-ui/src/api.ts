@@ -4129,7 +4129,17 @@ export function addProjectBudgetNote(projectId: string, input: { category: strin
 export function getProjectBudget(projectId: string, token: string): Promise<ProjectBudget> {
   return requestJson<ProjectBudget>(`/api/projects/${projectId}/budget`, {}, token)
 }
-export function saveProjectBudget(projectId: string, input: { lines: BudgetLine[]; expectedRowVersion: number; orderCategories: Record<string, string> }, token: string): Promise<ProjectBudget> {
+export function submitBudgetAddition(id: string, body: FormData, token: string) {
+  return requestJson<import('./projectBudget').BudgetAdditionView>(`/api/project-applications/${id}/budget-additions`, { method: 'POST', body }, token)
+}
+export async function downloadBudgetAddition(source: { applicationId: string } | { projectId: string }, id: string, fileName: string, token: string) {
+  const target = await chooseDownloadFile(fileName)
+  const path = 'applicationId' in source ? `project-applications/${source.applicationId}/budget-additions` : `projects/${source.projectId}/budget/additions`
+  const response = await fetch(`${apiBase}/api/${path}/${id}/file`, { headers: authenticatedHeaders(token), cache: 'no-store' })
+  if (!response.ok) throw new PdmApiError('追加预算附件下载失败，请核对权限或文件状态。', response.status)
+  await saveDownload(await response.blob(), fileName, target)
+}
+export function saveProjectBudget(projectId: string, input: { lines: BudgetLine[]; expectedRowVersion: number; orderCategories: Record<string, string>; adjustThroughId?: string }, token: string): Promise<ProjectBudget> {
   return requestJson<ProjectBudget>(`/api/projects/${projectId}/budget`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 

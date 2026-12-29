@@ -1,4 +1,4 @@
-import { budgetCategories } from './projectBudget'
+import { budgetCategories, type BudgetAddition } from './projectBudget'
 
 export type ApplicationBudgetAmounts = Record<string, number | null>
 export const copyApplicationBudget = (amounts?: ApplicationBudgetAmounts | null): ApplicationBudgetAmounts =>
@@ -16,4 +16,20 @@ export function applicationApprovalReserve(submitted: ApplicationBudgetAmounts |
   if (baseline == null) return null
   const allocated = applicationBudgetTotal({ ...adjusted, RiskReserve: null }) ?? 0
   return (Math.round(baseline * 100) - Math.round(allocated * 100)) / 100
+}
+
+export const budgetMoney = (value?: number | null) => value == null ? '—' : '¥ ' + value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+export const budgetDelta = (value?: number | null) => !value ? '—' : (value > 0 ? '+' : '−') + budgetMoney(Math.abs(value))
+export const budgetDifference = (left?: number | null, right?: number | null) =>
+  (Math.round((left ?? 0) * 100) - Math.round((right ?? 0) * 100)) / 100
+
+export function budgetComparison(original: ApplicationBudgetAmounts, entries: BudgetAddition[]) {
+  const added: ApplicationBudgetAmounts = {}
+  const latest = { ...original }
+  for (const entry of entries) {
+    const key = entry.category
+    added[key] = budgetDifference(added[key], -entry.amount)
+    latest[key] = budgetDifference(original[key], -added[key])
+  }
+  return { original, added, latest }
 }

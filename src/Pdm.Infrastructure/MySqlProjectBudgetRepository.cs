@@ -45,7 +45,22 @@ public sealed class MySqlProjectBudgetRepository(IOptions<PdmDatabaseOptions> op
             "SELECT payload_json FROM project_budget WHERE project_id=@ProjectId", new { ProjectId = projectId }, cancellationToken: cancellationToken));
         return payload is null ? null : JsonSerializer.Deserialize<ProjectBudget>(payload, JsonOptions);
     }
-    public async Task<ProjectBudget> SaveAsync(ProjectBudget budget, long expectedRowVersion, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<BudgetAdjustmentWork>> PendingAdjustmentsAsync(Guid companyId, CancellationToken ct)
+    {
+        await using var connection = new MySqlConnection(options.Value.ConnectionString);
+        var rows = await connection.QueryAsync<string>(new CommandDefinition(
+            "SELECT payload_json FROM project_budget_adjustment_work WHERE company_id=@companyId", new { companyId }, cancellationToken: ct));
+        return rows.Select(row => JsonSerializer.Deserialize<BudgetAdjustmentWork>(row, JsonOptions)!).ToArray();
+    }
+    public async Task<byte[]?> AdditionAttachmentAsync(Guid projectId, Guid entryId, CancellationToken ct)
+    {
+        await using var connection = new MySqlConnection(options.Value.ConnectionString);
+        return await connection.QuerySingleOrDefaultAsync<byte[]>(new CommandDefinition(
+            "SELECT content FROM project_budget_addition_file WHERE project_id=@projectId AND entry_id=@entryId",
+            new { projectId, entryId }, cancellationToken: ct));
+    }
+    public async Task<ProjectBudget> SaveAsync(ProjectBudget budget, long expectedRowVersion, CancellationToken cancellationToken,
+        BudgetWorkChange? work = null)
     {
         await using var connection = new MySqlConnection(options.Value.ConnectionString);
         await connection.OpenAsync(cancellationToken);
@@ -68,6 +83,21 @@ public sealed class MySqlProjectBudgetRepository(IOptions<PdmDatabaseOptions> op
             INSERT INTO project_budget_version(project_id,row_version,payload_json,updated_by,updated_at)
             VALUES(@ProjectId,@RowVersion,@Payload,@UpdatedBy,@UpdatedAt)
             """, parameters, transaction, cancellationToken: cancellationToken));
+        if (work?.Pending is { } item)
+        {
+            await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO project_budget_adjustment_work(project_id,company_id,payload_json)
+                VALUES (@ProjectId,@CompanyId,@Payload) ON DUPLICATE KEY UPDATE payload_json=@Payload
+                """, new { saved.ProjectId, item.CompanyId, Payload = JsonSerializer.Serialize(item, JsonOptions) },
+                transaction, cancellationToken: cancellationToken));
+            if (work.Attachment is { } bytes)
+                await connection.ExecuteAsync(new CommandDefinition(
+                    "INSERT INTO project_budget_addition_file(project_id,entry_id,content) VALUES (@ProjectId,@LatestId,@bytes)",
+                    new { saved.ProjectId, item.LatestId, bytes }, transaction, cancellationToken: cancellationToken));
+        }
+        else if (work is not null)
+            await connection.ExecuteAsync(new CommandDefinition("DELETE FROM project_budget_adjustment_work WHERE project_id=@ProjectId",
+                new { saved.ProjectId }, transaction, cancellationToken: cancellationToken));
         await transaction.CommitAsync(cancellationToken);
         return saved;
     }

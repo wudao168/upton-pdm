@@ -70,6 +70,7 @@ public sealed record ProjectOrderDateInput(DateOnly? OrderDate, DateOnly? Expect
 public sealed record ProjectApplicationDetail(ProjectApplication Application, IReadOnlyList<ProjectApplicationEvent> History,
     bool CanEdit, bool CanWithdraw, bool CanApprove, bool CanSupplementContract = false)
 {
+    public BudgetAdditionView? BudgetChanges { get; init; }
     public bool CanConfirmPresales { get; init; }
     public bool CanSupplementPresales { get; init; }
     public IReadOnlyList<ProjectApplicationPerson> PresalesPeople { get; init; } = [];
@@ -107,7 +108,7 @@ public interface IProjectApplicationRepository
 }
 
 public sealed partial class ProjectApplicationService(IPdmRepository repository, IProjectApplicationRepository applications,
-    PdmWorkflowService workflow, TimeProvider timeProvider)
+    PdmWorkflowService workflow, TimeProvider timeProvider, IProjectBudgetRepository? budgets = null, ProjectWorkGate? workGate = null)
 {
     public const string Draft = "草稿", Pending = "待审批", Returned = "已退回", Withdrawn = "已撤回", Approved = "已批准", PendingContract = "待补合同";
 
@@ -264,7 +265,11 @@ public sealed partial class ProjectApplicationService(IPdmRepository repository,
         return new(value with { Data = Visible(value.Data, budget), CanApprove = canApprove }, history,
             own && value.Status is Draft or Pending or Returned or Withdrawn,
             own && value.Status == Pending, canApprove, own && value.Status == PendingContract)
-        { CanConfirmPresales = canConfirm, CanSupplementPresales = canSupplement, PresalesPeople = people };
+        {
+            CanConfirmPresales = canConfirm, CanSupplementPresales = canSupplement, PresalesPeople = people,
+            BudgetChanges = budget.View && value.HasApprovedProject() && budgets is not null
+                ? await ReadBudgetChangesAsync(value, actor, role, ct) : null
+        };
     }
 
     public async Task<ProjectApplication> SaveAsync(Guid? id, SaveProjectApplicationInput command, string actor, UserRole role, CancellationToken ct)

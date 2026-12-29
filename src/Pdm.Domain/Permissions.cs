@@ -54,6 +54,8 @@ public static class PermissionCodes
     public const string ProjectApplicationPresalesMaintain = "project.application.presales.maintain";
     public const string ProjectApplicationApprove = "project.application.approve";
     public const string ProjectApplicationBudgetView = "project.application.budget.view";
+    public const string ProjectApplicationBudgetAdd = "project.application.budget.add";
+    public const string ProjectBudgetAdjustmentReceive = "project.budget.adjustment.receive";
     public const string ProjectApplicationBudgetEdit = "project.application.budget.edit";
 
     public static bool IsProjectApplicationBudget(string permission) =>
@@ -184,6 +186,8 @@ public static class RolePermissionCatalog
         new(PermissionCodes.ProjectApplicationPresalesMaintain, "维护售前资料", "立项申请",
             "在授权公司内查看、确认可维护的立项申请售前清单和附件，建项后可补件。待审批期间由申请人修改并重新提交。", Sensitive: true) { Scope = "company" },
         new(PermissionCodes.ProjectApplicationBudgetView, "查看立项预算", "立项申请", "在有权访问的立项申请及历史记录中查看预算。", Sensitive: true),
+        new(PermissionCodes.ProjectApplicationBudgetAdd, "追加立项预算", "立项申请", "在有权查看预算的已建项申请中追加或冲销预算，保留原始快照。", Sensitive: true),
+        new(PermissionCodes.ProjectBudgetAdjustmentReceive, "接收立项预算调整待办", "项目预算", "接收授权项目的预算调整待办，需能查看立项金额并维护执行预算。", Sensitive: true),
         new(PermissionCodes.ProjectApplicationBudgetEdit, "维护立项预算", "立项申请", "在申请可填写或可审批时维护预算金额。", Sensitive: true),
         new(PermissionCodes.ProjectEdit, "编辑项目基本信息", "项目管理", "可修改创建项目时填写的业务信息；涉及编号字段时由系统校验并重新生成。"),
         new(PermissionCodes.ProjectChildCreate, "创建子项目", "项目管理"),

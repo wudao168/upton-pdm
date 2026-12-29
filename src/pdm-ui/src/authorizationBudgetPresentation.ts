@@ -15,7 +15,7 @@ const budgetPresentation = new Map<string, BudgetPermissionPresentation>([
   }],
   ['project.budget.original.view', {
     name: '查看初始预算与初始工时费用',
-    description: '查看立项申请时填写的原始金额。初始工时费用按金额显示，单位为元。',
+    description: '按授权范围查看原立项金额、追加明细及最新立项预算。初始工时费用按金额显示，单位为元。',
   }],
   ['project.budget.summary.material.budget.edit', {
     name: '编辑物料执行预算',

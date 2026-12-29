@@ -69,6 +69,7 @@ public sealed partial class MySqlPdmRepository
                 && stored.ProcurementReturnDefaultsApplied
                 && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied && stored.HistoricalBomSyncDefaultsApplied
                 && stored.ProjectApplicationPresalesMaintenanceDefaultsApplied
+                && stored.BudgetAdditionDefaultsApplied
                 && stored.BomMasterApplyDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
             var upgraded = AuthorizationMigration.EnableHistoricalProjectImportDefaults(
@@ -93,6 +94,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableStockPurchaseCycleViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectApplicationPresalesMaintenanceDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableBudgetAdditionDefaults(upgraded);
             upgraded = AuthorizationMigration.EnablePurchaseCostDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableHistoricalBomSyncDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomMasterApplyDefaults(upgraded);
@@ -181,6 +183,7 @@ public sealed partial class MySqlPdmRepository
             StockPurchaseCycleViewDefaultsApplied = previous.StockPurchaseCycleViewDefaultsApplied || settings.StockPurchaseCycleViewDefaultsApplied,
             ProjectApplicationPresalesDefaultsApplied = previous.ProjectApplicationPresalesDefaultsApplied || settings.ProjectApplicationPresalesDefaultsApplied,
             ProjectApplicationPresalesMaintenanceDefaultsApplied = previous.ProjectApplicationPresalesMaintenanceDefaultsApplied || settings.ProjectApplicationPresalesMaintenanceDefaultsApplied,
+            BudgetAdditionDefaultsApplied = previous.BudgetAdditionDefaultsApplied || settings.BudgetAdditionDefaultsApplied,
             HistoricalBomSyncDefaultsApplied = previous.HistoricalBomSyncDefaultsApplied || settings.HistoricalBomSyncDefaultsApplied,
             BomMasterApplyDefaultsApplied = previous.BomMasterApplyDefaultsApplied || settings.BomMasterApplyDefaultsApplied,
             PurchaseCostDefaultsApplied = previous.PurchaseCostDefaultsApplied || settings.PurchaseCostDefaultsApplied,

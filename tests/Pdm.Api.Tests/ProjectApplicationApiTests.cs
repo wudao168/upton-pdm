@@ -15,6 +15,139 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class ProjectApplicationApiTests
 {
+    [Fact]
+    public async Task BudgetAdditionsPreserveSnapshotsAndRequireOneVersionedAdjustment()
+    {
+        using var factory = new PdmApiFactory();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var companies = (await repository.GetProjectNumberingOptionsAsync(default)).Organizations.Where(o => o.IsActive).ToArray();
+        var company = companies.First().Id;
+        const string add = PermissionCodes.ProjectApplicationBudgetAdd, receive = PermissionCodes.ProjectBudgetAdjustmentReceive;
+        var addDefinition = Assert.Single(RolePermissionCatalog.Permissions, item => item.Code == add);
+        Assert.Equal("company", addDefinition.Scope);
+        Assert.Contains(PermissionCodes.ProjectApplicationBudgetView, addDefinition.Dependencies);
+        Assert.Contains(addDefinition.Routes, route => route.Method == "POST" && route.Path == "/api/project-applications/{id}/budget-additions");
+        Assert.Equal("project", Assert.Single(RolePermissionCatalog.Permissions, item => item.Code == receive).Scope);
+        var settings = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.True(settings.BudgetAdditionDefaultsApplied);
+        foreach (var template in settings.Templates)
+        {
+            Assert.Equal(template.RoleCode is "Administrator" or "SalesAssistant", template.Grants.Any(g => g.Permission == add));
+            Assert.Equal(template.RoleCode is "Administrator" or "PlanningManager", template.Grants.Any(g => g.Permission == receive));
+        }
+        HttpClient Client(string name, UserRole role, Guid organization)
+        {
+            var client = factory.CreateClient();
+            Authenticate(client, name, role.ToString());
+            client.DefaultRequestHeaders.Add("X-Company-Id", organization.ToString());
+            return client;
+        }
+        await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "budget-author", "销售助理甲", "unused",
+            UserRole.ProductionViewer, true, RoleCode: "SalesAssistant", CompanyId: company), default);
+        await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "budget-planner", "计划管理甲", "unused",
+            UserRole.PlanningManager, true, CompanyId: company), default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "SalesAssistant", PermissionCodes.ProjectApplicationBudgetEdit);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "PlanningManager", PermissionCodes.ProjectBudgetEdit, PermissionCodes.ProjectBudgetReserve,
+            AuthorizationActions.FinancialBudgetRead, PermissionCodes.ProjectOriginalBudgetView, AuthorizationActions.BusinessNotifications);
+        using var admin = Client("admin", UserRole.Administrator, company);
+        using var sales = Client("budget-author", UserRole.ProductionViewer, company);
+        using var planner = Client("budget-planner", UserRole.PlanningManager, company);
+        using var other = Client("admin", UserRole.Administrator, companies[1].Id);
+        const string path = "/api/project-applications";
+        var customer = (await sales.GetFromJsonAsync<ProjectApplicationView>(path))!.Customers.First();
+        var input = new ProjectApplicationInput(customer.Id, customer.Name, "预算追加验收", null, new(2027, 3, 10),
+            "budget-author", [], "", false)
+        {
+            Contract = new("HT-001", "交付设备"),
+            SettlementLines = [new("设备", "套", 1, 119468)],
+            BudgetAmounts = new Dictionary<string, decimal?> { ["Standard"] = 5000, ["Nonstandard"] = 25000,
+                ["Logistics"] = 1327, ["MechanicalDesign"] = 23200 }
+        };
+        var created = await sales.PostAsJsonAsync(path, ApplicationRequest(input, 0, true));
+        Assert.True(created.IsSuccessStatusCode, await created.Content.ReadAsStringAsync());
+        var application = (await created.Content.ReadFromJsonAsync<ProjectApplication>())!;
+        var route = $"{path}/{application.Id}";
+        var actions = route + "/budget-additions";
+        async Task<HttpResponseMessage> Add(HttpClient client, long version, string category, string amount, Guid? reverse = null)
+        {
+            using var form = new MultipartFormDataContent
+            {
+                { new StringContent(version.ToString()), "expectedRowVersion" }, { new StringContent(category), "category" },
+                { new StringContent(amount), "amount" }, { new StringContent("客户增加配置"), "reason" },
+                { new ByteArrayContent([1, 2, 3]), "file", "说明.pdf" }
+            };
+            if (reverse.HasValue) form.Add(new StringContent(reverse.Value.ToString()), "reversesId");
+            return await client.PostAsync(actions, form);
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await Add(sales, 0, "Standard", "50")).StatusCode);
+        var approve = await admin.PostAsJsonAsync(route + "/approve", new ProjectApplicationApprovalInput(application.RowVersion,
+            customer.Id, "P", 2, 1, "0301", null, "", input));
+        Assert.True(approve.IsSuccessStatusCode, await approve.Content.ReadAsStringAsync());
+        var project = (await approve.Content.ReadFromJsonAsync<ProjectApplication>())!.ProjectId!.Value;
+        var budgetUrl = $"/api/projects/{project}/budget";
+        async Task<ProjectBudgetView> View() => (await planner.GetFromJsonAsync<ProjectBudgetView>(budgetUrl))!;
+        async Task<UserNotification[]> Tasks() => (await planner.GetFromJsonAsync<NotificationInboxWithPopups>(
+            "/api/notifications/mine?includeWorkItems=true&includePopups=true"))!.Notifications
+            .Where(n => n.Category == "BudgetAdjustmentPending" && n.ProjectId == project).ToArray();
+        var before = await View();
+        Assert.Empty(await Tasks());
+        Assert.True((await sales.GetFromJsonAsync<ProjectApplicationDetail>(route))!.BudgetChanges!.CanAdd);
+        Assert.False((await Add(other, before.RowVersion, "Standard", "100")).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Add(planner, before.RowVersion, "Standard", "100")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Add(sales, before.RowVersion, "Standard", "0.001")).StatusCode);
+        var concurrent = await Task.WhenAll(Add(sales, before.RowVersion, "Standard", "2000"), Add(sales, before.RowVersion, "Standard", "2000"));
+        Assert.Single(concurrent, r => r.IsSuccessStatusCode);
+        Assert.Single(concurrent, r => r.StatusCode == HttpStatusCode.Conflict);
+        var first = await View();
+        var second = await Add(sales, first.RowVersion, "Nonstandard", "3000");
+        Assert.True(second.IsSuccessStatusCode, await second.Content.ReadAsStringAsync());
+        var current = await View();
+        Assert.True(current.CanCompleteAdjustment);
+        Assert.Equal(54527, current.OriginalBudgetAmount);
+        Assert.Equal(5000, current.Rows.Single(r => r.Input.Category == "Standard").BudgetAmount);
+        Assert.Equal(5000, current.Additions.Sum(e => e.Amount));
+        var notice = Assert.Single(await Tasks());
+        Assert.Equal("todo", notice.WorkKind);
+        Assert.Contains("59,527", notice.Content);
+        var id = current.Additions.First().Id;
+        Assert.Equal(new byte[] { 1, 2, 3 }, await sales.GetByteArrayAsync($"{actions}/{id}/file"));
+        Assert.Equal(new byte[] { 1, 2, 3 }, await planner.GetByteArrayAsync($"{budgetUrl}/additions/{id}/file"));
+        Assert.False((await other.GetAsync($"{actions}/{id}/file")).IsSuccessStatusCode);
+        var lines = current.Rows.Select(r => r.Input).ToArray();
+        Task<HttpResponseMessage> Handle(decimal standard, Guid through) => planner.PutAsJsonAsync(budgetUrl,
+            new SaveProjectBudgetCommand(lines.Select(l => l.Category == "Standard" ? l with { BudgetAmount = standard } : l).ToArray(),
+                current.RowVersion, AdjustThroughId: through));
+        Assert.Equal(HttpStatusCode.Conflict, (await Handle(7000, id)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Handle(10001, current.Additions.Last().Id)).StatusCode);
+        Assert.Single(await Tasks());
+        var save = await Handle(7000, current.Additions.Last().Id);
+        Assert.True(save.IsSuccessStatusCode, await save.Content.ReadAsStringAsync());
+        var adjusted = await View();
+        Assert.Equal(3000, adjusted.Rows.Single(r => r.Input.Category == "RiskReserve").BudgetAmount);
+        Assert.All(adjusted.Additions, e => Assert.Equal("计划管理甲", e.HandledByName));
+        Assert.Empty(await Tasks());
+        Assert.Equal(HttpStatusCode.OK, (await Add(sales, adjusted.RowVersion, "", "0", id)).StatusCode);
+        var reversed = await View();
+        Assert.Single(await Tasks());
+        Assert.Equal(3000, reversed.Additions.Sum(e => e.Amount));
+        Assert.Equal(HttpStatusCode.Conflict, (await Add(sales, reversed.RowVersion, "", "0", id)).StatusCode);
+        var detail = (await sales.GetFromJsonAsync<ProjectApplicationDetail>(route))!;
+        Assert.Equal(5000, detail.Application.Data.Input.BudgetAmounts!["Standard"]);
+        Assert.Equal(119468, detail.Application.Data.Input.SettlementAmount);
+        Assert.Equal(3, detail.BudgetChanges!.Entries.Count);
+        var authorized = await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(authorized with
+        {
+            Templates = authorized.Templates.Select(t => t with { Grants = t.Grants.Where(g =>
+                g.Permission != add && g.Permission != receive).ToArray() }).ToArray()
+        }, authorized.Revision, default);
+        Assert.Empty(await Tasks());
+        Assert.False((await View()).CanCompleteAdjustment);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Add(sales, reversed.RowVersion, "Standard", "10")).StatusCode);
+        var upgraded = AuthorizationMigration.EnableBudgetAdditionDefaults(await repository.GetAuthorizationSettingsAsync(default));
+        Assert.DoesNotContain(upgraded.Templates.SelectMany(t => t.Grants), g => g.Permission is add or receive);
+    }
+
     private static SaveProjectApplicationInput ApplicationRequest(ProjectApplicationInput input, long version, bool submit = false) =>
         new(input, version, submit)
         {

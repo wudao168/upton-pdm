@@ -126,7 +126,7 @@ public static class InboxWork
     public static async Task<IReadOnlyList<UserNotification>> ProjectAsync(IPdmRepository repository, NotificationInboxService inbox,
         ProjectWorkGate gate, IProjectApplicationRepository applications, IProjectPlanningRepository planning,
         IMaterialRepository materials, IReleaseDeliveryStore releases, StockedMaterialService stock,
-        string actor, UserRole role, Guid company, CancellationToken ct)
+        string actor, UserRole role, Guid company, CancellationToken ct, IProjectBudgetRepository? budgets = null)
     {
         var work = (await ApplicationsAsync(repository, applications, actor, role, company, ct)).ToList();
         var shortage = await stock.ShortageWorkAsync(actor, role, company, ct);
@@ -153,7 +153,9 @@ public static class InboxWork
                     key, s.PublishedAt, null) { WorkKind = "exception" });
             }
         }
-        var projects = (await repository.FindProjectsAsync(raw.Concat(candidates).Select(n => n.ProjectId).OfType<Guid>().Distinct().ToArray(), ct))
+        var adjustments = budgets is null ? [] : await budgets.PendingAdjustmentsAsync(company, ct);
+        var projects = (await repository.FindProjectsAsync(raw.Concat(candidates).Select(n => n.ProjectId).OfType<Guid>()
+            .Concat(adjustments.Select(item => item.ProjectId)).Distinct().ToArray(), ct))
             .Where(p => p.IsActive && p.OrganizationId == company).ToDictionary(p => p.Id);
         var stopped = await gate.ReadAsync(projects.Values, ct);
         var missing = projects.Values.Select(ProjectWorkGate.RootId).Distinct().Except(projects.Keys).ToArray();
@@ -165,6 +167,17 @@ public static class InboxWork
             && grants.TryGetValue(id, out var grant) && grant.Allows(PermissionCodes.ProjectView) && codes.All(c => grant.Allows(c));
         candidates.RemoveAll(n => !Allowed(n.ProjectId!.Value, PermissionCodes.ProjectContentView,
             ProjectCenterPermissions.Tab("release"), PermissionCodes.ReleaseManage, "release.view"));
+        foreach (var item in adjustments)
+        {
+            if (item.CompanyId != company || !Allowed(item.ProjectId) || projects[item.ProjectId].SourceApplicationId != item.ApplicationId
+                || !BudgetAdditions.CanAdjust(grants[item.ProjectId], item.IncludesReserve)) continue;
+            var project = projects[item.ProjectId];
+            var source = $"budget-adjustment:{project.Id:N}:{item.LatestId:N}";
+            var latest = grants[item.ProjectId].Allows(PermissionCodes.ProjectBudgetReserve) ? $"，最新立项 ¥{item.Total:N2}" : "";
+            candidates.Add(new UserNotification(WorkId(source), actor, "BudgetAdjustmentPending", "立项预算追加 · 待调整",
+                $"{project.Code} · {project.Name} · {item.Count} 笔净变动 ¥{item.Delta:N2}{latest} · {item.Reason}",
+                project.Id, null, source, item.At, null) { WorkKind = "todo" });
+        }
         var tasks = raw.Where(n => n.ProjectId is Guid pid ? Allowed(pid)
             : OwnManual(n, actor, company) || n.Category is "MaterialMasterRejected" or "QualityReviewPending").ToArray();
         var stale = (await inbox.ReviewAsync(tasks.Where(n => n.Category.StartsWith("DrawingReview") || n.Category.StartsWith("EditLock")

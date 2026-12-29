@@ -100,6 +100,7 @@ export interface ProjectApplicationEvent {
   presalesReviewedAt?: string | null
 }
 export interface ProjectApplicationDetail {
+  budgetChanges?: import('./projectBudget').BudgetAdditionView | null
   application: ProjectApplication; history: ProjectApplicationEvent[]; canEdit: boolean; canWithdraw: boolean; canApprove: boolean
   canSupplementContract?: boolean; canConfirmPresales?: boolean; canSupplementPresales?: boolean; presalesPeople?: ProjectApplicationPerson[]
 }

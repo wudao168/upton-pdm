@@ -83,6 +83,19 @@ public static class AuthorizationMigration
                 : role).ToArray()
         };
 
+    public static AuthorizationSettings EnableBudgetAdditionDefaults(AuthorizationSettings settings) =>
+        settings.BudgetAdditionDefaultsApplied ? settings : settings with
+        {
+            BudgetAdditionDefaultsApplied = true,
+            Templates = settings.Templates.Select(role => role.RoleCode switch
+            {
+                nameof(UserRole.Administrator) => AddCompanyDefaults(role, PermissionCodes.ProjectApplicationBudgetAdd, PermissionCodes.ProjectBudgetAdjustmentReceive),
+                "SalesAssistant" => AddCompanyDefaults(role, PermissionCodes.ProjectApplicationBudgetAdd),
+                nameof(UserRole.PlanningManager) => AddCompanyDefaults(role, PermissionCodes.ProjectBudgetAdjustmentReceive),
+                _ => role
+            }).ToArray()
+        };
+
     public static AuthorizationSettings EnableProjectApplicationPresalesMaintenanceDefaults(AuthorizationSettings settings) =>
         settings.ProjectApplicationPresalesMaintenanceDefaultsApplied ? settings : settings with
         {

@@ -3,7 +3,7 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudgetRepository budgets,
-    IU9ProcurementRepository procurement, TimeProvider timeProvider, IMaterialRepository materials)
+    IU9ProcurementRepository procurement, TimeProvider timeProvider, IMaterialRepository materials, ProjectWorkGate? workGate = null)
 {
     public async Task<ProjectBudgetView> GetAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
@@ -92,6 +92,7 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
                 OriginalBudgetAmount = originalBudget?.Amounts?.GetValueOrDefault(line.Category)
             };
         }).ToArray();
+        var additions = originalBudget?.Amounts is null ? [] : originalBudget.RootAdditions ?? budget.Additions;
         var canViewSettlement = grants.Allows(PermissionCodes.ProjectBudgetSettlementView);
         IReadOnlyList<ProjectSettlementLine> settlementLines = [];
         if (canViewSettlement)
@@ -113,7 +114,13 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
                 && approvedSettlements?.GetValueOrDefault(projectId)?.Count == 0
                 && await CanSupplementSettlementAsync(grants, ct),
             CanViewOriginalBudget = originalBudget is not null,
-            OriginalBudgetSourceProjectCode = originalBudget?.SourceProjectCode
+            OriginalBudgetSourceProjectCode = originalBudget?.SourceProjectCode,
+            Additions = additions,
+            BalanceReserve = originalBudget is { SourceProjectCode: null, Amounts: not null } && reserve && access.Budget
+                && (originalBudget.Amounts.Values.Any(v => v.HasValue) || additions.Count != 0),
+            CanCompleteAdjustment = project.IsActive && project.ParentProjectId is null && additions.Any(e => e.HandledAt is null)
+                && BudgetAdditions.CanAdjust(grants, additions.Any(e => e.HandledAt is null && e.Category == ProjectBudgetCategories.Reserve))
+                && (workGate is null || !(await workGate.ReadAsync([project], ct)).ContainsKey(projectId))
         };
         if (access.CanMaintainBudget && canEdit)
             result = result with { Departments = grants.Resource.Directory.Units
@@ -122,7 +129,8 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
         return access.Filter(result, amountAccess);
     }
 
-    private sealed record OriginalBudget(IReadOnlyDictionary<string, decimal?>? Amounts, string? SourceProjectCode = null);
+    private sealed record OriginalBudget(IReadOnlyDictionary<string, decimal?>? Amounts, string? SourceProjectCode = null,
+        IReadOnlyList<BudgetAddition>? RootAdditions = null);
 
     private async Task<OriginalBudget?> ReadOriginalBudgetAsync(AuthorizationPolicy.ProjectGrantSnapshot grants,
         AuthorizationPolicy.ProjectGrantSnapshot? rootGrants, CancellationToken ct)
@@ -139,17 +147,17 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
         if (rootGrants is null || !rootGrants.Allows(PermissionCodes.ProjectOriginalBudgetView)) return null;
 
         var application = await applications.FindApplicationAsync(applicationId, companyId, ct);
-        if (application is null || application.ProjectId != root.Id || !application.HasApprovedProject()
-            || application.Data.Input.BudgetAmounts is not { } submitted)
+        if (application is null || application.ProjectId != root.Id || !application.HasApprovedProject())
             return new OriginalBudget(null);
+        var submitted = application.Data.Input.BudgetAmounts ?? new Dictionary<string, decimal?>();
 
         if (root.Id == project.Id) return new OriginalBudget(submitted);
 
         var rootAccess = ProjectFinancialAccessPolicy.Read(rootGrants);
+        var rootBudget = await budgets.FindAsync(root.Id, ct);
         HashSet<string>? departmentCategories = null;
         if (rootAccess.IsOriginalBudgetDepartmentScoped)
         {
-            var rootBudget = rootAccess.Departments.Count == 0 ? null : await budgets.FindAsync(root.Id, ct);
             departmentCategories = (rootBudget?.Lines ?? [])
                 .Where(line => rootAccess.OriginalBudgetFor(line.DepartmentId))
                 .Select(line => line.Category).ToHashSet(StringComparer.Ordinal);
@@ -159,7 +167,18 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
         var visible = submitted.Where(pair => (rootReserve || pair.Key != ProjectBudgetCategories.Reserve)
                 && (departmentCategories is null || departmentCategories.Contains(pair.Key)))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-        return new OriginalBudget(visible, root.Code);
+        return new OriginalBudget(visible, root.Code, (rootBudget?.Additions ?? [])
+            .Where(e => (rootReserve || e.Category != ProjectBudgetCategories.Reserve)
+                && (departmentCategories is null || departmentCategories.Contains(e.Category))).ToArray());
+    }
+
+    public async Task<(string FileName, byte[] Content)> DownloadBudgetAdditionAsync(Guid projectId, Guid entryId,
+        string actor, UserRole role, CancellationToken ct)
+    {
+        var view = await GetAsync(projectId, actor, role, ct);
+        var rootId = view.OriginalBudgetSourceProjectCode is null ? projectId
+            : ProjectWorkGate.RootId(await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。"));
+        return await BudgetAdditions.DownloadAsync(budgets, rootId, view.Additions, entryId, ct);
     }
 
     public async Task<ProjectBudgetView> SaveAsync(Guid projectId, SaveProjectBudgetCommand command, string actor, UserRole role, CancellationToken ct)
@@ -223,9 +242,48 @@ public sealed class ProjectBudgetService(IPdmRepository repository, IProjectBudg
                 return line with { BudgetAmount = previous.BudgetAmount, PlannedHours = previous.PlannedHours, HourlyRate = previous.HourlyRate };
             return ProjectBudgetCategories.Labor.Contains(line.Category) ? line with { PlannedHours = null } : line;
         }).ToArray();
-        await budgets.SaveAsync(new(projectId, updatedLines, UpdatedBy: actor, UpdatedAt: timeProvider.GetUtcNow(),
-            OrderCategories: canEditDetails ? command.OrderCategories : current?.OrderCategories, ManualActualAmounts: true,
-            AssessmentGroups: current?.AssessmentGroups, AssessmentUpdatedBy: current?.AssessmentUpdatedBy, AssessmentUpdatedAt: current?.AssessmentUpdatedAt, AssessmentLaborRates: current?.AssessmentLaborRates, Notes: current?.Notes, SettlementLines: current?.SettlementLines, BonusRate: current?.BonusRate ?? .005m), command.ExpectedRowVersion, ct);
+        var now = timeProvider.GetUtcNow();
+        var next = (current ?? new ProjectBudget(projectId, [])) with
+        {
+            Lines = updatedLines, UpdatedBy = actor, UpdatedAt = now, ManualActualAmounts = true,
+            OrderCategories = canEditDetails ? command.OrderCategories : current?.OrderCategories
+        };
+        var completing = command.AdjustThroughId.HasValue;
+        if (completing)
+        {
+            var pending = next.Additions.Where(e => e.HandledAt is null).ToArray();
+            if (!BudgetAdditions.CanAdjust(grants, pending.Any(e => e.Category == ProjectBudgetCategories.Reserve)))
+                throw new UnauthorizedAccessException("没有办理本项目预算调整待办的权限。");
+            if (!project.IsActive || project.ParentProjectId is not null || pending.Length == 0
+                || pending[^1].Id != command.AdjustThroughId || current?.RowVersion != command.ExpectedRowVersion)
+                throw new PdmConflictException("待调整预算已变更，请刷新核对。");
+            if (workGate is not null) await workGate.RequireRunningAsync(projectId, ct);
+            var name = grants.Resource.User.DisplayName;
+            next = next with { Additions = next.Additions.Select(e => e.HandledAt is null
+                ? e with { HandledAt = now, HandledByName = string.IsNullOrWhiteSpace(name) ? "姓名待补充" : name } : e).ToArray() };
+        }
+        var updatingAmounts = updatedLines.Any(line => line.BudgetAmount !=
+            NormalizeLegacyBudget(stored.GetValueOrDefault(line.Category) ?? new(line.Category)).BudgetAmount);
+        if ((updatingAmounts || completing) && project.ParentProjectId is null && project.SourceApplicationId is Guid applicationId
+            && project.OrganizationId is Guid company && repository is IProjectApplicationRepository applications)
+        {
+            var source = await applications.FindApplicationAsync(applicationId, company, ct);
+            if (source?.ProjectId != project.Id || !source.HasApprovedProject())
+                throw new PdmConflictException("无法核对主项目的立项预算，请检查立项关联后重试。");
+            var baseline = source.Data.Input.BudgetAmounts;
+            if (baseline?.Values.Any(v => v.HasValue) == true || next.Additions.Count != 0)
+            {
+                var remaining = BudgetAdditions.Total(baseline, next.Additions)
+                    - updatedLines.Where(l => l.Category != ProjectBudgetCategories.Reserve).Sum(l => l.BudgetAmount ?? 0m);
+                if (remaining < 0) throw new PdmRuleException("分配的执行预算超过最新立项总额，请调减金额后保存。");
+                if (remaining > 1_000_000_000m) throw new PdmRuleException("风险预留超过10亿元，请调整费用分配。");
+                next = next with { Lines = updatedLines.Select(l => l.Category == ProjectBudgetCategories.Reserve
+                    ? l with { BudgetAmount = remaining } : l).ToArray() };
+            }
+        }
+        else if (completing || updatingAmounts && next.Additions.Count > 0)
+            throw new PdmConflictException("请核对主项目的立项关联后重试。");
+        await budgets.SaveAsync(next, command.ExpectedRowVersion, ct, completing ? new(Pending: null) : null);
         return await GetAsync(projectId, actor, role, ct);
     }
 

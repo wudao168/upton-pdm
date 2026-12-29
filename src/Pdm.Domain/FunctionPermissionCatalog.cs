@@ -22,6 +22,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
         or PermissionCodes.ProductionTrackingManage or PermissionCodes.ProductionPackageCancel or PermissionCodes.ProductionTrackingSettings
+        or PermissionCodes.ProjectApplicationBudgetAdd or PermissionCodes.ProjectBudgetAdjustmentReceive
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or PermissionCodes.ProjectApplicationPresalesConfirm or AuthorizationActions.ProjectReporting
         or PermissionCodes.ProjectApplicationPresalesMaintain
         or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
@@ -352,6 +353,13 @@ public static class FunctionPermissionCatalog
     private static PermissionDefinition Describe(PermissionDefinition item)
     {
         // 立项申请先于项目存在，按当前公司授权。项目清单仍是入口前置，立项预算单独授权。
+        if (item.Code == PermissionCodes.ProjectApplicationBudgetAdd)
+            return item with
+            {
+                Scope = "company", Action = "edit",
+                Dependencies = [PermissionCodes.ProjectView, PermissionCodes.ProjectApplicationBudgetView],
+                Routes = [new("POST", "/api/project-applications/{id}/budget-additions")]
+            };
         if (item.Code is PermissionCodes.ProjectApplicationPresalesConfirm or PermissionCodes.ProjectApplicationPresalesMaintain)
             return item with { Action = Action(item.Code, item.Name) };
         if (item.Code is PermissionCodes.ProjectApplicationSubmit or PermissionCodes.ProjectApplicationApprove)
@@ -378,6 +386,8 @@ public static class FunctionPermissionCatalog
             dependencies.Add(AuthorizationActions.FinancialActualMaintain);
         if (item.Code is PermissionCodes.ProjectBudgetAssessmentEdit or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit)
             dependencies.AddRange([AuthorizationActions.FinancialBudgetRead, ProjectCenterPermissions.Tab("budget"), ProjectCenterPermissions.Write]);
+        if (item.Code == PermissionCodes.ProjectBudgetAdjustmentReceive)
+            dependencies.AddRange([PermissionCodes.ProjectOriginalBudgetView, PermissionCodes.ProjectBudgetExecutionEdit]);
         if (item.Code == PermissionCodes.ProjectOriginalBudgetView)
             dependencies.Add(ProjectCenterPermissions.Tab("budget"));
         if (item.Code == PermissionCodes.ValidationPlanExport)

@@ -1176,6 +1176,10 @@ async function openNotification(notification: UserNotification, showMessageFallb
     await locateMaterial(notification.projectId)
     return
   }
+  if (notification.category === 'BudgetAdjustmentPending' && notification.projectId) {
+    if (await openManagedProject(notification.projectId, 'budget')) messageDrawerOpen.value = false
+    return
+  }
   if (notification.category === 'StockShortage') {
     shortageRequest.value++
     await handleNavigation('stocked-materials')
@@ -2210,7 +2214,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
               @release="openProjectTab('release')"
             />
             <ProjectFileLibrary :company-id="workspace.activeCompanyId.value" :requested-archive="requestedFormArchive" @archive-located="requestedFormArchive = undefined" :requested-folder="requestedProjectFolder" @folder-located="requestedProjectFolder = undefined" :form-permissions="bonusProjectPermissions ?? []" v-if="projectTab === 'files' && !workspace.moduleErrors.value.some(error => error.tab === 'files' || error.module === '图档工作区')" :project-id="workspace.project.value.id" :project-permissions="workspace.project.value.permissionSchemaVersion === 2 ? workspace.project.value.effectiveProjectPermissions ?? [] : undefined" :token="workspace.getAccessToken()" :folders="workspace.projectFolders.value" :documents="workspace.managedDocuments.value" :users="workspace.users.value" :roles="workspace.rolePermissionDirectory.value.roles" :administrator="workspace.hasPermission('settings.folder.manage')" :can-recycle-documents="workspace.hasPermission('document.recycle')" :pending="workspace.operationPending.value" :on-update-permissions="workspace.updateProjectFolderPermissions" :on-reload="() => workspace.reload(workspace.project.value.id)" />
-            <ProjectBudgetManager v-else-if="projectTab === 'budget'" :project="workspace.project.value" :bonus-permissions="bonusProjectPermissions" :token="workspace.getAccessToken()" />
+            <ProjectBudgetManager v-else-if="projectTab === 'budget'" @adjusted="workspace.refreshApprovalInbox()" :project="workspace.project.value" :bonus-permissions="bonusProjectPermissions" :token="workspace.getAccessToken()" />
             <ProjectRetrospective v-else-if="projectTab === 'summary' && retrospectiveProject" :key="retrospectiveProject.id" :project-id="retrospectiveProject.id" :project-code="retrospectiveProject.code" :token="workspace.getAccessToken()" @updated="workspace.refreshApprovalInbox()" />
             <ProjectOplManager :current-username="workspace.currentUsername.value" :company-id="workspace.activeCompanyId.value" :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" v-else-if="projectTab === 'opl'" :key="workspace.project.value.id" :project="workspace.project.value" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :requested-issue-id="requestedOplIssueId" @issue-request-handled="requestedOplIssueId = undefined" @saved="workspace.refreshApprovalInbox()" @open-release="openReleasePackage" />
             <ProjectInformation ref="informationPanel" v-if="mountedInformationProjectId === workspace.project.value.id" v-show="projectTab === 'information'"
