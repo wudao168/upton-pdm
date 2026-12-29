@@ -9321,6 +9321,13 @@ test('hierarchy category links open the owning project BOM', async ({ page }, te
 
 test('three BOM categories highlight state and differences behind text', async ({ page }, testInfo) => {
   test.setTimeout(90_000)
+  await page.route('**/api/projects/*/boms/*/set-quantities', route => {
+    const kind = new URL(route.request().url()).pathname.split('/').at(-2)
+    return route.fulfill({ json: [
+      { sourceBomItemIds: [kind + '-unchanged'], targetQuantity: 1, publishedQuantity: 1, quantity: 0 },
+      { sourceBomItemIds: [kind + '-part'], targetQuantity: 3, publishedQuantity: 2, quantity: 1 },
+    ] })
+  })
   await page.route('**/assets/melon-jelly*.html*', route => new URL(route.request().url()).searchParams.has('import') ? route.fallback() : route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>登录背景占位</title>' }))
   await mockPlanCompanionPanels(page)
   await page.route('**/api/projects/*/bom-release-locks', route => route.fulfill({ json: [] }))
@@ -9384,6 +9391,7 @@ test('three BOM categories highlight state and differences behind text', async (
     await expectTextHighlight(marker)
     await marker.hover()
     await expectTextHighlight(marker)
+    await expectTextHighlight(changedRow.locator('.pdm-bom-quantity-reference-line > .has-pending-release'))
     await expectTextHighlight(currentRows.locator('tr.is-release-unchanged .pdm-bom-quantity-reference-line > .is-published'))
     await expect(currentRows.locator('tr.is-release-excluded')).toContainText('EXCLUDED')
     if (kind === 'Standard') await currentRows.screenshot({ path: testInfo.outputPath('bom-state-text.png') })

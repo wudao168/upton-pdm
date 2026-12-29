@@ -34,6 +34,13 @@ export function hasReviewQuantity(row: BomQuantities) {
   return (row.inReviewQuantity ?? 0) > 0
 }
 
+// 进度使用服务端按料号和单位计算的数量，审批占满剩余需求时仍不能判为已发布。
+export function bomReleaseProgress(row?: BomQuantities): 'pending' | 'complete' | undefined {
+  if (!row || row.targetQuantity <= 0) return
+  if (row.quantity > 0) return 'pending'
+  if (row.quantity === 0 && !hasReviewQuantity(row) && row.publishedQuantity >= row.targetQuantity) return 'complete'
+}
+
 type BomQuantitySource = Pick<BomItem, 'id' | 'summaryItemIds'> & {
   _sourceItemIds?: string[]
   _quantityMembers?: { mainBomItemId: string }[]

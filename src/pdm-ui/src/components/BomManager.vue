@@ -6,7 +6,7 @@ import { drawingsForMaterial, indexReleaseDrawingReviews, releaseDrawingApproval
 import { bomMaterialKey, readBomEntryOptions, saveBomEntryOptions } from '../bomEntryOptions'
 import type { BomEntryOptions, BomTreatmentField } from '../bomEntryOptions'
 import BomEntryOptionsEditor from './BomEntryOptionsEditor.vue'
-import { previousReleaseBaseline } from '../frozenBomChanges'
+import { previousReleaseBaseline, releaseQuantity } from '../frozenBomChanges'
 import ColumnSettingsList from './ColumnSettingsList.vue'
 import { orderColumns, useColumnSettings } from '../columnSettings'
 import { buildBomConfigurationGroups, type ConfigurationRow } from '../bomConfigurationGroups'
@@ -14,7 +14,7 @@ import { releaseLockHint, useBomReleaseLocks } from '../composables/useBomReleas
 import { recoverRelationAllocations } from '../materialRelationDrafts'
 import BomSetConfigurations from './BomSetConfigurations.vue'
 import type { BomSetConfigurationSheet, BomSetConfigurationInput, BomSetRequest, BomSetPreview, BomSetPreviewRow } from '../bomSetConfigurations'
-import { bomQuantityColumns, bomQuantityText, hasReviewQuantity, indexBomQuantities, type BomQuantities } from '../bomQuantities'
+import { bomQuantityColumns, bomQuantityText, bomReleaseProgress, hasReviewQuantity, indexBomQuantities, type BomQuantities } from '../bomQuantities'
 import BomQuantitySummary from './BomQuantitySummary.vue'
 import BomQuantityReferenceCell from './BomQuantityReferenceCell.vue'
 import { previewBomConfigurationQuantity, requestJson } from '../api'
@@ -103,11 +103,12 @@ const quantityColumns: BomColumnDefinition[] = bomQuantityColumns.map(({ key, la
   key: key === 'quantity' ? 'pendingQuantity' : key, quantityField: key, label,
 }))
 
+const quantityReferenceLabel = '累计已发  单套总/源'
 const bomColumnDefinitions: BomColumnDefinition[] = [
   { key: 'kind', label: '物料分类' }, { key: 'wearPart', label: '易损件' }, { key: 'impact', label: '关键' }, { key: 'unit', label: '单位' },
   { key: 'drawingNumber', label: '物料编码' }, { key: 'name', label: '物料名称' }, { key: 'parentDrawingNumber', label: '上级物料编码' }, { key: 'specification', label: '型号' }, { key: 'revision', label: '发布版本' },
   { key: 'remark', label: '备注信息' }, { key: 'brand', label: '品牌' }, { key: 'material', label: '材质' }, { key: 'surfaceTreatment', label: '表面处理' }, { key: 'heatTreatment', label: '热处理' },
-  { key: 'weight', label: '重量' }, { key: 'quantity', label: '数量' }, { key: 'quantityReference', label: '发布  总/源' }, ...quantityColumns, { key: 'attachments', label: '图纸附件' }, { key: 'drawing', label: '图纸' },
+  { key: 'weight', label: '重量' }, { key: 'quantity', label: '数量' }, { key: 'quantityReference', label: quantityReferenceLabel }, ...quantityColumns, { key: 'attachments', label: '图纸附件' }, { key: 'drawing', label: '图纸' },
   { key: 'issue', label: '状态' }, { key: 'dataStatus', label: '资料状态' },
 ]
 
@@ -3286,9 +3287,9 @@ function quantityValue(row: EditableBomRow, key: keyof BomQuantities) {
   const line = rowQuantities(row)
   return line ? line[key] ?? 0 : '—'
 }
-function quantityTitleForRow(row: EditableBomRow) {
-  const line = rowQuantities(row)
-  return line ? '同料号、同单位合计 · ' + bomQuantityText(line) : '当前行未计入已保存的物料需求。'
+const unmatchedQuantityHint = '当前行未计入已保存的物料需求。'
+function quantityDetailsTitle(line: BomQuantities | undefined) {
+  return line ? '同料号、同单位合计 · ' + bomQuantityText(line) : unmatchedQuantityHint
 }
 // 套件父行的数量和移除会联动整个实例。子料上的常规操作仍只检查子料自身。
 const lockedKitReferences = computed(() => {
@@ -3853,19 +3854,28 @@ function sourceQuantityMissingReason(row: BomItem) {
 
 function quantityReference(row: EditableBomRow) {
   if (row._quickEntry || isWearPartView.value) return
-  const published = publishedQuantityTotal(row)
+  // 累计已发与悬停明细复用同一行。历史视图或未匹配到当前需求时仅展示原发布基线。
+  const detail = hasCurrentQuantities.value ? rowQuantities(row) : undefined
+  const published = detail?.publishedQuantity ?? publishedQuantityTotal(row) ?? 0
+  const progress = row.releaseExcluded || row.manuallyExcluded || row.pendingClassification ? undefined : bomReleaseProgress(detail)
   const total = bomQuantityTotal(row)
   const source = sourceQuantityTotal(row)
   const sourceSummary = source === undefined ? `—（${sourceQuantityMissingReason(row)}）` : quantityReferenceDisplay(source)
-  const baseline = `已发布基线总量（含冻结倍率）：${quantityReferenceDisplay(published ?? 0)}；当前BOM单套合计：${quantityReferenceDisplay(total)}；源数据合计：${sourceSummary}`
+  const sourceMismatch = total !== undefined && source !== undefined && releaseQuantity(total) !== releaseQuantity(source)
+  const summary = '当前BOM单套合计：' + quantityReferenceDisplay(total) + '；源数据合计：' + sourceSummary
+  const status = progress === 'complete' ? '已全部发布' : progress === 'pending' ? '仍有待发布数量' : ''
+  const title = [
+    detail ? quantityDetailsTitle(detail) + '\n' + summary : '已发布基线总量（含冻结倍率）：' + quantityReferenceDisplay(published) + '；' + summary,
+    !detail && hasCurrentQuantities.value ? unmatchedQuantityHint : '',
+    [status, sourceMismatch ? '单套总量与源数据不一致' : ''].filter(Boolean).join(' · '),
+  ].filter(Boolean).join('\n')
   return {
-    title: hasCurrentQuantities.value ? baseline + '\n' + quantityTitleForRow(row) : baseline,
-    published: quantityReferenceDisplay(published ?? 0),
+    title,
+    published: quantityReferenceDisplay(published),
     total: quantityReferenceDisplay(total),
     source: quantityReferenceDisplay(source),
-    hasPublished: published !== undefined,
-    belowTotal: total !== undefined && (published ?? 0) < total,
-    sourceMismatch: total !== undefined && source !== undefined && total !== source,
+    progress,
+    sourceMismatch,
     manual: source === undefined && isManualBomEntry(row),
   }
 }
@@ -5305,7 +5315,11 @@ function availableBomColumns(view = configurableBomView()) {
     && (column.key !== 'impact' || view !== 'WearPart')
     && (column.key !== 'attachments' || view === 'Standard')
     && (column.key !== 'drawing' || (view !== 'Standard' && view !== 'Electrical')))
-    .map(column => column.key === 'issue' && view === 'WearPart' ? { ...column, label: '数据来源' } : column)
+    .map(column => {
+      if (view === 'WearPart' && column.key === 'issue') return { ...column, label: '数据来源' }
+      if (view === 'WearPart' && column.key === 'quantityReference') return { ...column, label: '发布状态' }
+      return column
+    })
 }
 
 function bomColumnStorageKey(view: ConfigurableBomView) {
@@ -5369,6 +5383,7 @@ watch(bomViewport, (host, _, cleanup) => {
 const bomColumnLayout = computed(() => {
   const columns = displayedBomColumns.value.map(({ key }) => {
     let width = bomColumnMinimums[key]
+    if (key === 'quantityReference' && usesMergedBomStatus()) width = 118
     if (key === 'issue' && hasPlannedOutsideStatusColumn.value) width = 164
     if (key === 'revision' && (kind.value === 'Standard' || kind.value === 'Electrical')) width = 145
     if (key === 'drawingNumber' && hasGroupedBomRows.value) width = 160
@@ -5387,8 +5402,8 @@ const bomColumnLayout = computed(() => {
   }
   // 已有手动列宽保留比例，只限制会截断表头的过窄列。
   const minimums = [...Object.values(bomLeadingColumns), ...columns.map(({ key, width }) =>
-    key === 'drawingNumber' ? width : key === 'revision' ? Math.min(128, width)
-      : key === 'parentDrawingNumber' || key === 'quantityReference' ? 88 : Math.min(68, width))]
+    key === 'drawingNumber' || key === 'quantityReference' ? width : key === 'revision' ? Math.min(128, width)
+      : key === 'parentDrawingNumber' ? 88 : Math.min(68, width))]
   return { minimum, widths, minimums: minimums.join(','), schema: kind.value + ':' + columns.map(c => c.key).join(',') }
 })
 function bomColumnWidth(key: BomColumnKey | keyof typeof bomLeadingColumns) {
@@ -7038,7 +7053,7 @@ async function submitBatchUpdate() {
         <colgroup>
           <col class="is-select" :style="bomColumnWidth('select')"><col class="is-row-actions" data-pdm-fixed-width="80" :style="bomColumnWidth('actions')"><col class="is-sequence" :style="bomColumnWidth('sequence')"><col v-for="column in displayedBomColumns" :key="column.key" :class="bomColumnClasses[column.key]" :style="bomColumnWidth(column.key)">
         </colgroup>
-          <thead><tr><th><input type="checkbox" :aria-label="isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料'" :checked="allRowsSelected" :disabled="!canSelectCurrentView || selectableIds.length === 0" @change="toggleAllRows"></th><th aria-label="行排序与插入操作"></th><th>序号</th><template v-for="column in displayedBomColumns" :key="column.key"><th v-if="column.key === 'kind'">物料分类</th><th v-else-if="column.key === 'wearPart'" aria-label="易损件" title="易损件，在正式BOM中明确选择是或否；图档来源行保存后会生成属性写回任务">易损</th><th v-else-if="column.key === 'impact'">关键</th><th v-else-if="column.key === 'unit'">单位</th><th v-else-if="column.key === 'drawingNumber'">物料编码</th><th v-else-if="column.key === 'name'">物料名称</th><th v-else-if="column.key === 'parentDrawingNumber'">上级物料编码</th><th v-else-if="column.key === 'specification'">型号</th><th v-else-if="column.key === 'revision'">发布版本</th><th v-else-if="column.key === 'remark'">备注信息</th><th v-else-if="column.key === 'brand'">品牌</th><th v-else-if="column.key === 'material'">材质</th><th v-else-if="column.key === 'surfaceTreatment'">表面处理</th><th v-else-if="column.key === 'heatTreatment'">热处理</th><th v-else-if="column.key === 'weight'">重量</th><th v-else-if="column.key === 'quantity'">{{ isSourceView ? '源数量' : column.label }}</th><th v-else-if="column.quantityField" title="按当前分类内相同料号及单位汇总，未取号物料按实例统计">{{ column.label }}</th><th v-else-if="column.key === 'quantityReference'" :title="isWearPartView ? '易损件统计视图不参与发布' : '已发布冻结基线总量、当前 BOM 单套合计和源数据合计。悬停在数值上可查看详情。'">{{ isWearPartView ? '发布状态' : column.label }}</th><th v-else-if="column.key === 'attachments'">图纸附件</th><th v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-header" :title="shouldShowDrawingApprovalStatus ? '非标件 BOM 首次正式或增补发布前显示图纸审批状态，发布后显示 2D/3D 图纸。' : undefined">{{ shouldShowDrawingApprovalStatus ? '图纸审批' : '图纸' }}</th><th v-else-if="column.key === 'issue'" class="pdm-bom-reconciliation-header">{{ isWearPartView ? '数据来源' : usesMergedBomStatus() ? '状态' : '信息' }}</th><th v-else-if="column.key === 'dataStatus'">资料状态</th></template></tr></thead>
+          <thead><tr><th><input type="checkbox" :aria-label="isSourceView ? '选择全部源数据物料' : '选择当前分类全部物料'" :checked="allRowsSelected" :disabled="!canSelectCurrentView || selectableIds.length === 0" @change="toggleAllRows"></th><th aria-label="行排序与插入操作"></th><th>序号</th><template v-for="column in displayedBomColumns" :key="column.key"><th v-if="column.key === 'kind'">物料分类</th><th v-else-if="column.key === 'wearPart'" aria-label="易损件" title="易损件，在正式BOM中明确选择是或否；图档来源行保存后会生成属性写回任务">易损</th><th v-else-if="column.key === 'impact'">关键</th><th v-else-if="column.key === 'unit'">单位</th><th v-else-if="column.key === 'drawingNumber'">物料编码</th><th v-else-if="column.key === 'name'">物料名称</th><th v-else-if="column.key === 'parentDrawingNumber'">上级物料编码</th><th v-else-if="column.key === 'specification'">型号</th><th v-else-if="column.key === 'revision'">发布版本</th><th v-else-if="column.key === 'remark'">备注信息</th><th v-else-if="column.key === 'brand'">品牌</th><th v-else-if="column.key === 'material'">材质</th><th v-else-if="column.key === 'surfaceTreatment'">表面处理</th><th v-else-if="column.key === 'heatTreatment'">热处理</th><th v-else-if="column.key === 'weight'">重量</th><th v-else-if="column.key === 'quantity'">{{ isSourceView ? '源数量' : column.label }}</th><th v-else-if="column.quantityField" title="按当前分类内相同料号及单位汇总，未取号物料按实例统计">{{ column.label }}</th><th v-else-if="column.key === 'quantityReference'" :title="isWearPartView ? '易损件统计视图不参与发布' : isSourceView ? '已发布冻结基线总量、当前 BOM 单套合计和源数据合计。悬停在数值上可查看详情。' : '绿色表示已全部发布，黄色表示仍有待发布数量，红色表示单套总量与源数据不一致。悬停在数值上可查看明细。'">{{ isWearPartView ? '发布状态' : isSourceView ? '发布  总/源' : column.label }}</th><th v-else-if="column.key === 'attachments'">图纸附件</th><th v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-header" :title="shouldShowDrawingApprovalStatus ? '非标件 BOM 首次正式或增补发布前显示图纸审批状态，发布后显示 2D/3D 图纸。' : undefined">{{ shouldShowDrawingApprovalStatus ? '图纸审批' : '图纸' }}</th><th v-else-if="column.key === 'issue'" class="pdm-bom-reconciliation-header">{{ isWearPartView ? '数据来源' : usesMergedBomStatus() ? '状态' : '信息' }}</th><th v-else-if="column.key === 'dataStatus'">资料状态</th></template></tr></thead>
         <tbody @keydown.esc="hideFieldTooltip">
           <template v-for="({ row, index, depth, hasChildren, expanded, structureKey, kitGroup, relationGroup, childCount }, pageIndex) in pagedRows" :key="kitGroup || relationGroup || row._configurationChild ? structureKey : (row.id && flatPageKeys.keys.get(row.id)) || row.id || row._clientKey">
           <tr v-if="windowSummaryPage && componentBomHighlight !== structureKey && (kitGroup || relationGroup || windowFlatPage && row.id) && !rowWindow.visible(pageIndex, kitGroup || relationGroup ? structureKey : index)"
@@ -7076,7 +7091,7 @@ async function submitBatchUpdate() {
                 </span>
                 <span v-stocked-material.highlight="row.drawingNumber" class="pdm-bom-cell-value">{{ row.drawingNumber }}</span>
               </div>
-              <span v-else-if="column.quantityField" class="pdm-bom-quantity" :title="kitGroup ? '套件按展开的实际物料统计' : quantityTitleForRow(row)">
+              <span v-else-if="column.quantityField" class="pdm-bom-quantity" :title="kitGroup ? '套件按展开的实际物料统计' : quantityDetailsTitle(rowQuantities(row))">
                 {{ kitGroup ? '—' : quantityValue(row, column.quantityField) }}
               </span>
               <input v-else-if="column.key === 'quantity' && configurationQuantityEditing?.key === structureKey" v-quantity="kitGroup || requiresWholeQuantity(row.unit)" v-model="configurationQuantityEditing.value" type="number" min="0" step="any" aria-label="配置汇总数量" @click.stop @blur="commitConfigurationQuantity" @keydown.enter.prevent="commitConfigurationQuantity" @keydown.esc.prevent="configurationQuantityEditing=null">
@@ -7239,7 +7254,7 @@ async function submitBatchUpdate() {
 
 
 
-            <td v-else-if="column.quantityField" class="pdm-bom-quantity" :title="row._quickEntry ? undefined : quantityTitleForRow(row)">
+            <td v-else-if="column.quantityField" class="pdm-bom-quantity" :title="row._quickEntry ? undefined : quantityDetailsTitle(rowQuantities(row))">
               {{ row._quickEntry ? '' : quantityValue(row, column.quantityField) }}
             </td>
             <BomQuantityReferenceCell v-else-if="column.key === 'quantityReference'" :reference="quantityReference(row)" :wear-part="isWearPartView" />
@@ -7358,7 +7373,7 @@ async function submitBatchUpdate() {
       </template>
     </el-dialog>
     <el-dialog v-model="bomColumnSettingsOpen" title="BOM列设置" width="520px" append-to-body>
-      <p class="pdm-bom-column-settings-note">可按账号和BOM类型选择显示列并调整顺序，保存后在不同客户端自动恢复。非标件、易损件默认显示热处理，标准件、电气件默认隐藏。<template v-if="usesMergedBomStatus()">数量明细默认隐藏，可单独勾选。悬停在「发布 总/源」数值上也可查看。</template></p>
+      <p class="pdm-bom-column-settings-note">可按账号和BOM类型选择显示列并调整顺序，保存后在不同客户端自动恢复。非标件、易损件默认显示热处理，标准件、电气件默认隐藏。<template v-if="usesMergedBomStatus()">数量明细默认隐藏，可单独勾选。悬停在「{{ quantityReferenceLabel }}」数值上也可查看。</template></p>
       <ColumnSettingsList v-model:visible="draftVisible" v-model:order="draftOrder" :columns="availableBomColumns()" />
       <template #footer>
         <el-button @click="resetBomColumns">恢复默认</el-button>
@@ -7984,7 +7999,7 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel :deep(.pdm-bom-table){width:100%;max-width:100%;table-layout:fixed}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-select){width:28px}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-row-actions){width:72px}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-sequence),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-unit),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-weight),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-revision){width:2.43902439%}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-kind),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-brand),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-material),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-surface),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-heat),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-quantity),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-drawing-audit),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-data-status){width:4.87804878%}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-code),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-name),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-parent-code){width:7.31707317%}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-model){width:14.63414634%}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-remark),.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-source){width:9.75609756%}
 .pdm-bom-manager-panel :deep(.pdm-bom-table col:is(.is-sequence,.is-unit,.is-weight,.is-revision)){width:2.27272727%}.pdm-bom-manager-panel :deep(.pdm-bom-table col:is(.is-kind,.is-brand,.is-material,.is-surface,.is-heat,.is-quantity,.is-drawing-audit,.is-data-status)){width:4.54545455%}.pdm-bom-manager-panel :deep(.pdm-bom-table col:is(.is-name,.is-parent-code,.is-quantity-reference)){width:6.81818182%}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-code){width:120px}.pdm-bom-manager-panel :deep(.pdm-bom-table col.is-model){width:13.63636364%}.pdm-bom-manager-panel :deep(.pdm-bom-table col:is(.is-remark,.is-source)){width:9.09090909%}
 .pdm-bom-wear-part-cell,.pdm-bom-impact-cell{text-align:center}.pdm-bom-wear-part-cell select,.pdm-bom-impact-cell select{box-sizing:border-box;width:100%;min-width:0;height:24px;padding:1px 2px;overflow:hidden;border:1px solid var(--pdm-border);border-radius:4px;appearance:none;background:var(--pdm-surface);background-image:none;color:var(--pdm-text);text-align:center;text-align-last:center;text-overflow:ellipsis;cursor:pointer}.pdm-wear-part-state{display:inline-flex;min-width:28px;justify-content:center;padding:2px 6px;border-radius:999px;background:var(--pdm-surface-muted);color:var(--pdm-muted)}.pdm-wear-part-state.is-active{background:var(--pdm-theme-accent-soft); color:var(--pdm-text);font-weight:600}
-.pdm-bom-manager-panel :deep(.pdm-bom-quantity-audit),.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference){text-align:center;vertical-align:middle;white-space:nowrap}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference){overflow:hidden;text-overflow:ellipsis}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference-line){display:inline-flex;max-width:100%;align-items:center;justify-content:center;gap:8px}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference span){display:inline}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference .is-published){color:var(--pdm-green);font-weight:600}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference .is-total-source-mismatch){color:var(--pdm-orange);font-weight:600}.pdm-bom-discard-action{border-color:var(--pdm-orange);background:var(--pdm-orange-soft);color:var(--pdm-orange)}
+.pdm-bom-manager-panel :deep(.pdm-bom-quantity-audit),.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference){text-align:center;vertical-align:middle;white-space:nowrap}.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference){overflow:hidden;text-overflow:ellipsis}.pdm-bom-discard-action{border-color:var(--pdm-orange);background:var(--pdm-orange-soft);color:var(--pdm-orange)}
 .pdm-bom-display-control{display:flex;align-items:center;gap:3px;margin-left:auto;padding:2px 3px;border:1px solid var(--pdm-border);border-radius:6px;background:var(--pdm-surface);white-space:nowrap}.pdm-bom-display-control>span{padding:0 4px;color:var(--pdm-muted);font-size:11px}.pdm-bom-display-control button{min-width:42px;height:var(--pdm-tab-secondary);padding:0 8px;border:0;border-radius:4px;background:transparent;color:var(--pdm-muted);cursor:pointer}.pdm-bom-display-control button.is-active{background:var(--pdm-theme-accent-soft); color:var(--pdm-text);font-weight:600}.pdm-bom-display-control small{padding:0 5px;color:var(--pdm-muted);font-size:11px}.pdm-bom-structure-code-cell{white-space:nowrap}.pdm-bom-structure-indent{display:inline-flex;align-items:center;margin-left:calc(var(--pdm-bom-depth) * 15px);margin-right:3px;vertical-align:middle}.pdm-bom-structure-toggle,.pdm-bom-structure-spacer{display:inline-grid;width:var(--pdm-symbol-small);height:var(--pdm-symbol-small);place-items:center}.pdm-bom-structure-toggle{padding:0;border:0!important;background:transparent!important; color:var(--pdm-theme-accent) !important;width:var(--pdm-button-default);height:var(--pdm-button-default);font-size:1.05em;font-weight:700;line-height:1;box-shadow:none!important;border-radius:0;cursor:pointer}.pdm-bom-structure-toggle:hover{background:var(--pdm-theme-accent-soft)!important}.pdm-configuration-quantity-dialog{max-height:85vh;overflow:auto}.pdm-configuration-quantity-dialog header{display:block!important;padding:12px}.pdm-configuration-quantity-dialog header p{margin:6px 0;line-height:1.6}.pdm-configuration-quantity-dialog h3{margin:0 0 8px}.pdm-configuration-quantity-dialog footer{display:flex;justify-content:flex-end;gap:8px;padding:12px}.pdm-bom-structure-spacer::before{content:'·';color:var(--pdm-muted)}.pdm-bom-structure-instance{ color:var(--pdm-text);font-weight:600}.pdm-bom-structure-summary{padding:8px 10px;border-top:1px solid var(--pdm-border);color:var(--pdm-muted);font-size:11px;text-align:right}
 .pdm-bom-model-value{display:flex;min-width:0;align-items:center;gap:3px}.pdm-bom-model-value>:not(.pdm-bom-drawing-name-warning){min-width:0;flex:1}.pdm-bom-drawing-name-warning{display:inline-flex;flex:0 0 auto;align-items:center;justify-content:center;color:var(--pdm-orange);font-size:12px;line-height:1;cursor:default}.pdm-bom-pagination{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:8px 10px;color:var(--pdm-muted);font-size:11px}.pdm-bom-pagination select{height:28px;padding:0 24px 0 8px;border:1px solid var(--pdm-border);border-radius:5px;background:var(--pdm-surface);color:var(--pdm-text)}.pdm-bom-pagination .pdm-secondary-action{width:var(--pdm-symbol-compact);min-width:var(--pdm-symbol-compact);height:var(--pdm-symbol-compact);min-height:var(--pdm-symbol-compact);padding:0}
 .pdm-bom-manager-panel :deep(.pdm-bom-table:not(.is-category-bom-table) tbody tr.is-release-excluded>td){background:var(--pdm-surface-muted);color:var(--pdm-muted)}.pdm-bom-manager-panel :deep(.pdm-bom-table:not(.is-category-bom-table) tbody tr.is-release-excluded:hover>td){background:var(--pdm-border-soft)}.pdm-bom-manager-panel :deep(.pdm-bom-data-status.is-release-excluded){background:var(--pdm-border-soft);color:var(--pdm-text-soft)}.pdm-bom-no-publish-action{border-color:var(--pdm-text-soft);color:var(--pdm-text-soft)}
@@ -8057,22 +8072,11 @@ async function submitBatchUpdate() {
 .pdm-bom-selection-toolbar .pdm-bom-code-check-action:hover:not(:disabled){background:var(--pdm-theme-accent);border-color:var(--pdm-theme-accent)}
 /* 三类 BOM 的状态底色贴合文字。 */
 .pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table :is(
-  tr.is-release-unchanged .pdm-bom-quantity-reference-line > .is-published,
   tr.is-release-excluded .pdm-bom-data-status,
   tr.is-group-child .pdm-bom-code-text
 )) {
   padding-inline: 4px;
   border-radius: 3px;
-}
-.pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table tr.is-release-unchanged .pdm-bom-quantity-reference-line > .is-published) {
-  background: var(--pdm-green-soft);
-}
-.pdm-bom-manager-panel :deep(.pdm-bom-quantity-reference .is-published-quantity-lower) {
-  padding-inline: 4px;
-  border-radius: 3px;
-  background: var(--pdm-change-highlight);
-  color: var(--pdm-text);
-  font-weight: 600;
 }
 .pdm-bom-manager-panel :deep(.pdm-bom-table.is-category-bom-table tr.is-release-excluded .pdm-bom-data-status) {
   background: var(--pdm-border-soft);

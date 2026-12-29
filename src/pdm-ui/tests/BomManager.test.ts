@@ -971,7 +971,7 @@ it.each(['Standard', 'NonStandard', 'Electrical'] as const)('%s 保留列顺序�
     global: { plugins: [ElementPlus] },
   })
   const headers = () => wrapper.findAll('.pdm-bom-table th').map(th => th.text()).filter(text => text && text !== '序号')
-  const expected = ['物料名称', '物料编码', '数量', '发布  总/源']
+  const expected = ['物料名称', '物料编码', '数量', '累计已发  单套总/源']
   window.localStorage.setItem(key, JSON.stringify({ visible: base, order: base, standardFiles: true }))
   let wrapper = open()
   try {
@@ -1009,9 +1009,43 @@ it.each(['Standard', 'NonStandard', 'Electrical'] as const)('%s 保留列顺序�
     await dialogButton('保存').trigger('click')
     await flushPromises()
     expect(headers().filter(label => quantityDetailLabels.includes(label))).toEqual([])
-    expect(headers()).toContain('发布  总/源')
+    expect(headers()).toContain('累计已发  单套总/源')
     expect(wrapper.get('.bom-quantity-summary').findAll('strong')).toHaveLength(4)
   } finally { wrapper.unmount(); window.localStorage.removeItem(key) }
+})
+
+it.each(['Standard', 'NonStandard', 'Electrical'] as const)('%s 按套分批发布和单套用量差异分别着色', async kind => {
+  const item: BomItem = { id: 'cylinder', kind, sequence: 1, drawingNumber: 'A-001', name: '气缸',
+    quantity: 4, unit: '001', revision: 'A', complete: true, sourceDocumentId: 'model-1' }
+  const line = { sourceBomItemIds: [item.id], targetQuantity: 20, publishedQuantity: 8, inReviewQuantity: 0, quantity: 12 }
+  materialApi.requestJson.mockImplementation(async (path: string) => path.endsWith('/set-quantities') ? [{ ...line }] : [])
+  const wrapper = mount(BomManager, { props: {
+    standard: kind === 'Standard' ? [item] : [], nonStandard: kind === 'NonStandard' ? [item] : [],
+    electrical: kind === 'Electrical' ? [item] : [], sourceData: [{ ...item, quantity: 3 }],
+    declarations: [], pending: false, token: 'first', projectId: 'project', requestedBomKind: kind,
+  } })
+  const cell = () => wrapper.get('.pdm-bom-table .pdm-bom-quantity-reference-line')
+  try {
+    await flushPromises()
+    expect(cell().get('.has-pending-release').text()).toBe('8')
+    expect(cell().get('.is-total-source-mismatch').text()).toBe('4/3')
+    expect(cell().find('.is-published').exists()).toBe(false)
+    Object.assign(line, { inReviewQuantity: 12, quantity: 0 })
+    await wrapper.setProps({ token: 'reviewing' })
+    await flushPromises()
+    expect(cell().find('.is-published, .has-pending-release').exists()).toBe(false)
+    expect(cell().get('.is-total-source-mismatch').text()).toBe('4/3')
+    Object.assign(line, { publishedQuantity: 20, inReviewQuantity: 0 })
+    await wrapper.setProps({ token: 'approved' })
+    await flushPromises()
+    expect(cell().get('.is-published').text()).toBe('20')
+    expect(cell().get('.is-total-source-mismatch').text()).toBe('4/3')
+    expect(wrapper.get('.pdm-bom-quantity-reference').attributes('title')).toContain('已全部发布 · 单套总量与源数据不一致')
+    await wrapper.setProps({ sourceData: [item] })
+    await flushPromises()
+    expect(cell().find('.is-total-source-mismatch').exists()).toBe(false)
+    expect(cell().get('.is-published').text()).toBe('20')
+  } finally { wrapper.unmount() }
 })
 
 it('分类默认展示发布总量与单套和源用量，悬停及顶部保留四项数量，切换类别后丢弃旧响应', async () => {
@@ -1035,12 +1069,12 @@ it('分类默认展示发布总量与单套和源用量，悬停及顶部保留�
     expect(requests).toBe(1)
     const table = wrapper.get('.pdm-bom-table')
     const headers = table.findAll('th').map(th => th.text())
-    expect(headers.slice(headers.indexOf('数量'), headers.indexOf('数量') + 2)).toEqual(['数量', '发布  总/源'])
+    expect(headers.slice(headers.indexOf('数量'), headers.indexOf('数量') + 2)).toEqual(['数量', '累计已发  单套总/源'])
     expect(headers).not.toContain('单套/源')
     expect(table.findAll('tbody td.pdm-bom-quantity')).toHaveLength(0)
     const reference = table.get('.pdm-bom-quantity-reference')
-    expect(reference.text()).toBe('031/—')
-    expect(reference.get('.is-published-quantity-lower').text()).toBe('31')
+    expect(reference.text()).toBe('5831/—')
+    expect(reference.get('.has-pending-release').text()).toBe('58')
     expect(reference.attributes('title')).toContain('需求数量 62 · 已发布数量 58 · 审批中数量 2 · 待发布数量 2')
     expect(reference.attributes('aria-label')).toBe(reference.attributes('title'))
     expect(wrapper.get('.bom-quantity-summary').text()).toContain('审批中数量 2')
@@ -1048,6 +1082,7 @@ it('分类默认展示发布总量与单套和源用量，悬停及顶部保留�
     await flushPromises()
     expect(requests).toBe(2)
     expect(table.get('.pdm-bom-quantity-reference').attributes('title')).not.toContain('已发布数量 58')
+    expect(table.find('.has-pending-release, .is-published').exists()).toBe(false)
     await wrapper.findAll('[role=tab]').find(tab => tab.text().startsWith('非标件'))!.trigger('click')
     await flushPromises()
     resolveOld([line])
@@ -2532,7 +2567,7 @@ describe('BomManager', () => {
     expect(wrapper.get('.pdm-bom-quantity-reference').text()).toBe('010/10')
     expect(wrapper.find('.pdm-bom-quantity-reference [role="img"][aria-label="手工新增"]').exists()).toBe(false)
     expect(wrapper.get('.pdm-bom-quantity-reference-line span').text()).toBe('0')
-    expect(wrapper.get('.pdm-bom-quantity-reference .is-published-quantity-lower').text()).toBe('10')
+    expect(wrapper.find('.pdm-bom-quantity-reference .has-pending-release').exists()).toBe(false)
     expect(wrapper.find('.pdm-bom-quantity-reference .is-published').exists()).toBe(false)
     expect(wrapper.find('.pdm-bom-quantity-reference .is-total-source-mismatch').exists()).toBe(false)
 
@@ -2547,7 +2582,7 @@ describe('BomManager', () => {
     expect(sourceData.map(item => item.quantity)).toEqual([4, 6, 20, 30])
   })
 
-  it('highlights only the current total when publication is short and explains a manual row without CAD source', async () => {
+  it('没有当前需求时仅显示历史数值，手工行缺少图档源数据不标红', async () => {
     const item: BomItem = { id: 'manual', source: 'Manual', sequence: 1, drawingNumber: 'S-001', name: '手工物料', quantity: 3, unit: '个', revision: 'W1', complete: true }
     const version = { id: 'published', projectId: 'project', kind: 'Standard' as const, versionNumber: 1, label: 'S-V01', state: 'Released' as const,
       createdBy: 'admin', createdAt: '2026-09-07', updatedBy: 'admin', updatedAt: '2026-09-07', releasedAt: '2026-09-07' }
@@ -2560,10 +2595,10 @@ describe('BomManager', () => {
       const quantity = wrapper.get('.pdm-bom-quantity-reference')
       expect(quantity.text()).toBe('23/')
       expect(quantity.get('[role="img"][aria-label="手工新增"]').classes()).toContain('pdm-bom-manual-source-icon')
-      expect(quantity.get('.is-published-quantity-lower').text()).toBe('3')
+      expect(quantity.find('.has-pending-release, .is-published, .is-total-source-mismatch').exists()).toBe(false)
       expect(quantity.attributes('title')).toContain('手工新增，未关联图档源数据')
       await wrapper.setProps({ versions: [{ ...version, items: [{ ...item, quantity: 3 }] }] })
-      expect(quantity.find('.is-published-quantity-lower').exists()).toBe(false)
+      expect(quantity.find('.has-pending-release, .is-published').exists()).toBe(false)
       const source = { ...item, sourceDocumentId: 'cad-document', sourceInstancePath: 'root/1', quantity: 5 }
       await wrapper.setProps({ standard: [{ ...source, quantity: 3 }], sourceData: [source] })
       expect(quantity.text()).toBe('33/5')
@@ -3263,7 +3298,7 @@ describe('BomManager', () => {
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
 
     expect(wrapper.findAll('thead th').map(header => header.text())).toEqual([
-      '', '', '序号', '物料分类', '易损', '关键', '单位', '物料编码', '物料名称', '上级物料编码', '型号', '发布版本', '备注信息', '品牌', '材质', '表面处理', '重量', '数量', '发布  总/源', '图纸附件', '状态',
+      '', '', '序号', '物料分类', '易损', '关键', '单位', '物料编码', '物料名称', '上级物料编码', '型号', '发布版本', '备注信息', '品牌', '材质', '表面处理', '重量', '数量', '累计已发  单套总/源', '图纸附件', '状态',
     ])
   })
 
@@ -6409,7 +6444,7 @@ describe('BomManager', () => {
     } })
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
     await wrapper.get('select[aria-label="选择BOM版本"]').setValue('v2')
-    expect(wrapper.get('.pdm-bom-quantity-reference').attributes('title')).toBe('已发布基线总量（含冻结倍率）：8；当前BOM单套合计：8；源数据合计：12')
+    expect(wrapper.get('.pdm-bom-quantity-reference').attributes('title')).toBe('已发布基线总量（含冻结倍率）：8；当前BOM单套合计：8；源数据合计：12\n单套总量与源数据不一致')
     await wrapper.findAll('.pdm-bom-version-picker button').at(-1)!.trigger('click')
     expect(wrapper.get('.pdm-bom-comparison-summary').text()).toContain('修改 1')
     expect(wrapper.get('tr.is-release-modified').attributes('title')).toContain('数量 12 → 8')
@@ -6546,7 +6581,7 @@ describe('BomManager', () => {
     expect(modifiedRow.get('.pdm-bom-quantity-audit').text()).toBe('6')
     expect(modifiedRow.get('.pdm-bom-quantity-reference').text()).toBe('46/')
     expect(modifiedRow.get('.pdm-bom-quantity-reference [role="img"]').attributes('aria-label')).toBe('手工新增')
-    expect(modifiedRow.get('.pdm-bom-quantity-reference .is-published').text()).toBe('4')
+    expect(modifiedRow.find('.pdm-bom-quantity-reference .is-published').exists()).toBe(false)
     expect(modifiedRow.attributes('title')).toContain('数量 4 → 6')
     expect(addedRow.classes()).toContain('is-release-added')
     expect(releasedRow.classes()).toContain('is-release-unchanged')
