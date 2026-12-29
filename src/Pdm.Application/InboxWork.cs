@@ -20,7 +20,7 @@ public static class InboxWork
     ];
 
     public static bool AllowPopup(UserNotification n) => n.Category is
-        "EditLockHandoff" or "ReleaseApprovalRejected" or "DrawingReviewChangesRequested"
+        UnreleasedMaterials.Category or "EditLockHandoff" or "ReleaseApprovalRejected" or "DrawingReviewChangesRequested"
         or "ReleaseDrawingChangesRequested" or "System" or "PreviewHostAlert" || n.Category == "project-plan" && !n.IsPlanDeadlineReminder;
 
     public static string? Kind(UserNotification n)

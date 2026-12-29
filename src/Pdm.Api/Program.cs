@@ -290,6 +290,9 @@ builder.Services.AddKeyedScoped<ValidationPlanService>("quality", (provider, _) 
     new ValidationPlanFileArchive(provider.GetRequiredService<IPdmRepository>(), provider.GetRequiredService<IProjectFileRepository>(), true),
     provider.GetRequiredService<TimeProvider>(), true));
 builder.Services.AddScoped<ProjectPlanningService>();
+builder.Services.AddSingleton<MaterialWatchIndex>();
+builder.Services.AddScoped<MaterialWatchService>();
+builder.Services.AddHostedService<MaterialWatchWorker>();
 builder.Services.AddScoped<ProjectWorkGate>();
 builder.Services.AddHostedService<ProjectWorkClosureHostedService>();
 builder.Services.AddScoped<ProjectWorkbenchService>(provider => new ProjectWorkbenchService(
@@ -604,6 +607,7 @@ app.UseRateLimiter();
 app.MapClientLogs();
 app.MapUserTablePreferences();
 app.MapNotificationReminderSettings();
+app.MapMaterialWatch();
 app.MapLoginSecurity();
 app.MapDocumentOperationRules();
 app.MapArchiveWarningPolicy();

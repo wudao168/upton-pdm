@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { checkMaterials } from '../unreleasedMaterials'
 import DepartmentSelectField from './DepartmentSelectField.vue'
 import PersonName from './PersonName.vue'
 import '../styles/project-calendar-cards.css'
@@ -213,6 +214,7 @@ async function complete(event: CalendarEvent) {
   completing.value = true
   completionError.value = null
   try {
+    if (task.stage === 'FinalAcceptance' && (!await checkMaterials(plan.projectId, props.token) || !sameContext())) return
     const saved = await updateProjectPlanTaskProgress(plan.projectId, task.id, {
       completionPercent: 100, actualStart: task.actualStart || date, actualFinish: date, expectedRowVersion: plan.rowVersion,
     }, props.token)

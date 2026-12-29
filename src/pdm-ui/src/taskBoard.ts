@@ -1,4 +1,4 @@
-import { taskSection, type TaskGroup } from './taskInbox'
+import { isMaterialWatch, taskSection, type TaskGroup } from './taskInbox'
 import type { EditLockSummary, MaterialCodeApplication, MyApprovalTask, PasswordResetTask, ProgramTemplateTask, UserNotification } from './types'
 import type { PlanTodoGroup } from './taskNotifications'
 import type { StockAlertGroup } from './stockAlertNotifications'
@@ -23,7 +23,7 @@ export type TaskCenterRow = {
 }
 
 const summaryThreshold = 6
-export const sectionOf = (r: TaskCenterRow) => taskSection(r.kind, !!r.planTodo,
+export const sectionOf = (r: TaskCenterRow) => isMaterialWatch(r.notification) ? 'unreleased' : taskSection(r.kind, !!r.planTodo,
   r.approval?.canDecide === false || r.material?.canDecide === false)
 const deadline = (r: TaskCenterRow) => r.planTodo?.dueDate || r.notification?.dueDate?.slice(0, 10) || ''
 function priority(r: TaskCenterRow) {

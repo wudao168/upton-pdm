@@ -103,7 +103,8 @@ export type TaskInbox = ReturnType<typeof projectTaskInbox>
 
 export const taskTabs = { all: '全部待办', approval: '待审批', action: '待处理', plan: '计划任务' } as const
 export type TaskTab = keyof typeof taskTabs
-export type TaskSection = Exclude<TaskTab, 'all'> | 'notification' | 'lock' | 'substitute'
+export const isMaterialWatch = (n?: UserNotification) => n?.category === 'BomUnreleased' || n?.category === 'BomUnreleasedTodo'
+export type TaskSection = 'unreleased' | Exclude<TaskTab, 'all'> | 'notification' | 'lock' | 'substitute'
 
 export function taskSection(kind: TaskGroup | 'password', plan = false, substitute = false): TaskSection {
   if (substitute) return 'substitute'

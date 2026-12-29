@@ -27,6 +27,7 @@ export type ProjectTab = 'overview' | 'information' | 'budget' | 'project-plan' 
 
 const props = withDefaults(defineProps<{
   active?: boolean
+  unreleasedCount?: number
   readingActiveTab?: boolean
   project: ProjectSummary
   projects: ProjectSummary[]
@@ -360,7 +361,7 @@ function drawingDocumentCount(project: ProjectSummary) {
     <section class="pdm-project-detail">
       <header class="pdm-project-detail__header">
         <nav class="pdm-project-tabs pdm-tabs" aria-label="项目功能">
-          <button v-for="tab in visibleTabs" :key="tab.key" type="button" :class="{ 'is-active': activeTab === tab.key, 'is-release-attention': Boolean(tabAttentionTone(tab.key)) }" :data-release-attention="tabAttentionTone(tab.key) || undefined" :title="updateTitle(tab.key, tab.label)" @click="emit('tab', tab.key, Boolean(tabUpdates[tab.key]))"><ReleaseAttentionBorder v-if="tabAttentionTone(tab.key)" :tone="tabAttentionTone(tab.key) as 'error' | 'new'" /><span>{{ tab.label }}</span><i v-if="tabUpdates[tab.key] && !tabAttentionTone(tab.key)" class="pdm-tab-update-dot" aria-hidden="true" /></button>
+          <button v-for="tab in visibleTabs" :key="tab.key" type="button" :class="{ 'is-active': activeTab === tab.key, 'is-release-attention': Boolean(tabAttentionTone(tab.key)) }" :data-release-attention="tabAttentionTone(tab.key) || undefined" :title="updateTitle(tab.key, tab.label)" @click="emit('tab', tab.key, Boolean(tabUpdates[tab.key]))"><ReleaseAttentionBorder v-if="tabAttentionTone(tab.key)" :tone="tabAttentionTone(tab.key) as 'error' | 'new'" /><span>{{ tab.label }}<small v-if="unreleasedCount && (tab.key === 'bom' || tab.key === 'release')" class="watch-count" aria-hidden="true" :title="'未发布物料 ' + unreleasedCount + ' 项'"> {{ unreleasedCount }}</small></span><i v-if="tabUpdates[tab.key] && !tabAttentionTone(tab.key)" class="pdm-tab-update-dot" aria-hidden="true" /></button>
           <button type="button" v-if="projectAccess.write.value && projectAccess.canViewTab('information')" class="pdm-project-tabs__settings" aria-label="项目设置" @click="projectSettingsOpen = true"><span>设置</span></button>
         </nav>
       </header>
@@ -476,4 +477,8 @@ function drawingDocumentCount(project: ProjectSummary) {
   .pdm-project-switcher__search-icon:hover:not(:disabled) .arrow { animation: none; }
   .pdm-project-switcher__search-icon:active:not(:disabled) { transform: none; }
 }
+</style>
+
+<style scoped>
+.watch-count { color:var(--el-color-warning); font:inherit; font-weight:600; margin-left:2px }
 </style>

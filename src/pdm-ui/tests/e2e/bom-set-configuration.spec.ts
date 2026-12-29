@@ -23,6 +23,7 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
     workflowVersion: 1, publishedAt: '2026-11-01T01:00:00Z', selectedBomItemIds: items.map(item => item.id),
     standardBomSnapshot: items.map((item, i) => ({ ...item, quantity: i ? 6 : 1 })), wholeSetMultiplier: 1,
     nonStandardBomSnapshot: [], electricalBomSnapshot: [], approvalTasks: [] }
+  let watchRevision = -1
   let saved: BomSetConfigurationInput = { revision: 0, demandSets: 3, bomFingerprint: 'bom-1',
     configurations: [{ id: 'standard', name: '标准配置', sets: 3, publishedSets: 0,
       items: items.map(item => ({ bomItemId: item.id, quantity: item.quantity })) }] }
@@ -60,6 +61,10 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
     if (path.endsWith('/budget/assessments')) return send({ sheets: [], amounts: {} })
     if (path.endsWith('/bom-headers/overview')) return send([{ projectId, headers: [], categories: [] }])
     if (path.endsWith('/boms/Standard')) return send(items)
+    if (path.endsWith('/unreleased-materials')) {
+      watchRevision = saved.revision
+      return send({ projectId, projectCode: project.code, version: watchRevision, department: '', rows: [] })
+    }
     if (path.endsWith('/boms/Standard/set-configurations')) {
       if (request.method() === 'PUT') saved = { ...request.postDataJSON(), revision: saved.revision + 1 }
       return send({ ...saved, availableItems: items })
@@ -109,6 +114,7 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
   await drawer.getByRole('button', { name: '保存', exact: true }).click()
   await expect(drawer).toHaveCount(0)
   const configured = Date.now()
+  await expect.poll(() => watchRevision, { message: '单套配置保存后应刷新项目催办' }).toBe(1)
   expect(saved.configurations).toMatchObject([
     { name: '标准配置', sets: 2, items: [{ bomItemId: 'part-0', quantity: 2 }, { bomItemId: 'part-1', quantity: 3 }] },
     { name: '特殊配置', sets: 1, items: [{ bomItemId: 'part-0', quantity: 1 }] },

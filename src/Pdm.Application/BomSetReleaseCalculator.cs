@@ -15,17 +15,29 @@ public static class BomSetReleaseCalculator
     // 供项目级待发布核对使用。仅未发布的套数使用当前配置，已发布部分仍按各自冻结版本计量。
     public static IReadOnlyList<BomSetReleaseLine> ProjectDemand(
         Guid projectId, BomKind kind, IReadOnlyList<BomItem> currentItems, BomSetConfigurations settings,
-        IReadOnlyList<ReleasePackage> history)
+        IReadOnlyList<ReleasePackage> history, BomVersion? historicalVersion = null)
     {
         if (settings.BomChanged) throw new PdmConflictException("单套配置与当前 BOM 不一致，请更新配置后再核对需求。");
         var current = currentItems.Where(item => item.ProjectId == projectId && item.Kind == kind).ToDictionary(item => item.Id);
         var prior = ReadHistory(projectId, kind, currentItems, history);
+        // 旧项目可能只有已发布版本。版本已覆盖的料号不能再次抵扣长交期提前量。
+        if (prior.Baselines.Count == 0 && historicalVersion is { State: BomVersionState.Released }
+            && historicalVersion.ProjectId == projectId && historicalVersion.Kind == kind)
+        {
+            var totals = BomReleaseAggregation.PriorQuantities(historicalVersion.Items.Select(item =>
+                item with { Quantity = item.Quantity * Math.Max(1, historicalVersion.WholeSetMultiplier) }), currentItems);
+            prior = prior with
+            {
+                BaselineTotals = totals,
+                EarlyTotals = prior.EarlyTotals.Where(pair => totals.GetValueOrDefault(pair.Key) <= 0).ToDictionary()
+            };
+        }
         var counts = PdmWorkflowService.PublishedBomSetCounts(prior.Baselines, projectId, kind);
         var remaining = new Dictionary<Guid, decimal>();
         foreach (var configuration in settings.Configurations)
         {
-            var sets = configuration.Sets - counts.GetValueOrDefault(configuration.Id);
-            if (sets < 0) throw new PdmConflictException("配置套数小于已发布套数，请重新核对。");
+            // 项目下调需求套数后，已经发布的批次仍用冻结单耗。催办只追加未发布套数，不能出现负需求。
+            var sets = Math.Max(0, configuration.Sets - counts.GetValueOrDefault(configuration.Id));
             foreach (var row in configuration.Items)
             {
                 if (!current.ContainsKey(row.BomItemId))

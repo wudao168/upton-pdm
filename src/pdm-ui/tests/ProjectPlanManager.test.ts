@@ -6,7 +6,7 @@ import type { ProjectPlan, ProjectPlanTemplate, ProjectSummary } from '../src/ty
 import { userDisplayNameKey } from '../src/userDisplay'
 
 const api = vi.hoisted(() => ({
-  generateProjectPlan: vi.fn(), deleteProjectPlan: vi.fn(), supplementProjectPlanStageSchedule: vi.fn(), submitProjectPlan: vi.fn(), submitProjectPlanChange: vi.fn(), completeProjectPlanChange: vi.fn(), abandonProjectPlanChange: vi.fn(), decideProjectPlan: vi.fn(),
+  requestJson: vi.fn(), generateProjectPlan: vi.fn(), deleteProjectPlan: vi.fn(), supplementProjectPlanStageSchedule: vi.fn(), submitProjectPlan: vi.fn(), submitProjectPlanChange: vi.fn(), completeProjectPlanChange: vi.fn(), abandonProjectPlanChange: vi.fn(), decideProjectPlan: vi.fn(),
   listProjectPlanTemplates: vi.fn(), getProjectPositionMembers: vi.fn().mockResolvedValue({ positions: [], members: {} }), listProjectPlanVersions: vi.fn(), readProjectPlan: vi.fn(), readProjectPlanPortfolio: vi.fn(),
   reuseProjectPlan: vi.fn(), saveProjectPlan: vi.fn(), saveProjectPlanHolidays: vi.fn(), saveProjectPlanTemplate: vi.fn(), setProjectPlanBaseline: vi.fn(),
   updateProjectPlanTaskProgress: vi.fn(), getProjectExportMetadata: vi.fn(),
@@ -850,6 +850,34 @@ describe('项目计划审批和配置', () => {
     expect(wrapper.find('[aria-label="编辑方案检查完成日期"]').exists()).toBe(true)
     expect(wrapper.find('[aria-label="完成方案检查"]').exists()).toBe(false)
     expect(api.updateProjectPlanTaskProgress).not.toHaveBeenCalled()
+  })
+
+  it('终验收有未发布物料时可以返回核对，也可以继续一次完成', async () => {
+    const approved = { ...structuredClone(draft), projectId: 'root', approvalStatus: 'Approved' as const, approvedBy: 'approver',
+      currentStage: 'FinalAcceptance', stages: [{ code: 'FinalAcceptance', name: '终验收' }],
+      tasks: draft.tasks.map(task => ({ ...task, stage: 'FinalAcceptance', name: '验收签字' })) }
+    api.readProjectPlan.mockResolvedValue(approved)
+    api.requestJson.mockResolvedValue({ projectId: 'root', rows: [{ kind: 'Standard', code: 'P320', name: '传感器', days: 7, reason: '新增未发布' }] })
+    api.updateProjectPlanTaskProgress.mockResolvedValue({ ...approved, rowVersion: 2, tasks: approved.tasks.map(task =>
+      ({ ...task, status: 'Completed', completionPercent: 100 })) })
+    const dialog = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel')
+    vi.mocked(dialog, { partial: true }).mockResolvedValueOnce('confirm')
+    try {
+      const wrapper = render(root)
+      await wrapper.setProps({ projects: [root] })
+      await flushPromises()
+      await wrapper.get('[aria-label="展开信息列"]').trigger('click')
+      const button = wrapper.get('[aria-label="完成验收签字"]')
+      await button.trigger('click')
+      await flushPromises()
+      expect(api.requestJson).toHaveBeenCalledWith('/api/projects/root/unreleased-materials', {}, 'test')
+      expect(dialog).toHaveBeenCalledWith(expect.anything(), '终验收物料核对', expect.objectContaining({ confirmButtonText: '继续完成', cancelButtonText: '返回核对' }))
+      expect(api.updateProjectPlanTaskProgress).not.toHaveBeenCalled()
+      await button.trigger('click')
+      await flushPromises()
+      expect(api.updateProjectPlanTaskProgress).toHaveBeenCalledTimes(1)
+      expect(api.updateProjectPlanTaskProgress).toHaveBeenCalledWith('root', 'task', expect.objectContaining({completionPercent: 100,expectedRowVersion: 1}), 'test')
+    } finally { dialog.mockRestore() }
   })
 
   it('完成日期未填写时点“完成”按当天记录并标记100%完成', async () => {

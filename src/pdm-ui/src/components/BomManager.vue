@@ -143,6 +143,9 @@ const props = withDefaults(defineProps<{
   canEmergencyDecide?: boolean
   requestedReleasePackageId?: string
   approvalTasks?: import('../types').MyApprovalTask[]
+  pendingMaterials?: import('../unreleasedMaterials').ProjectMaterials
+  pendingFilterRequest?: { projectId: string; kind: string; key?: string }
+  onPendingDetails?: () => void
   requestedBomKind?: BomView
   requestedComponentBom?: { projectId: string; matches: ComponentBomMatch[] }
   previewReconciliation?: () => Promise<BomGenerationResult>
@@ -179,6 +182,7 @@ const props = withDefaults(defineProps<{
   formalSupplementPolicies: () => ({ standard: { maximumCount: 2, validDays: null }, electrical: { maximumCount: 2, validDays: null } }),
 })
 const emit = defineEmits<{
+  setConfigurationsSaved: []
   componentBomHandled: []
   releaseReviewDocuments: [releasePackageId: string, documentId?: string]
   electricalTaskDone: [message?: string]
@@ -282,6 +286,7 @@ function openSetSheet(mode: 'edit' | 'release') {
 function saveSetSheet(input: BomSetConfigurationInput) {
   return runSetAction<BomSetConfigurationSheet>('set-configurations', input, () => {
     closeSetSheet()
+    emit('setConfigurationsSaved')
     ElMessage.success('单套配置已保存')
   })
 }
@@ -541,6 +546,15 @@ const showPendingOnly = ref(false)
 const exceptionFilter = ref('')
 const showExceptionsOnly = computed(() => !!exceptionFilter.value)
 const bomPage = ref(1)
+const pendingFilter = ref('')
+const currentPending = computed(() => props.pendingMaterials?.rows.filter(row => row.kind === kind.value) ?? [])
+const pendingIds = computed(() => new Set(currentPending.value.filter(row => pendingFilter.value === '*' || row.key === pendingFilter.value).flatMap(row => row.itemIds)))
+function togglePending() {
+  const enabled = !!pendingFilter.value
+  clearFilters()
+  if (!enabled) pendingFilter.value = '*'
+  bomPage.value = 1
+}
 const bomPageSize = ref(50)
 const pendingInventoryReferences = new Map<string, { itemIds: string[]; sequence: number; material: PdmMaterial }>()
 let inventoryReferenceLinking = false
@@ -1242,6 +1256,7 @@ const exceptionOptions = computed(() => {
 })
 
 function rowMatchesFilters(row: EditableBomRow) {
+  if (pendingFilter.value && !operationItemIds(row).some(id => pendingIds.value.has(id))) return false
   if (!showExceptionsOnly.value) return matchesBomScope(row)
   const types = exceptionIndex.value.byRow.get(row)
   return !!types && (exceptionFilter.value === '*' || types.has(exceptionFilter.value))
@@ -1327,7 +1342,7 @@ const summaryTreeRows = computed<BomRowEntry[]>(() => {
   const childrenByRoot = new Map<BomRowEntry, BomRowEntry[]>()
   const entries: BomRowEntry[] = []
   for (const group of groups) {
-    const visibleChildren = showExceptionsOnly.value ? group.children.filter(rowMatchesFilters) : group.children
+    const visibleChildren = showExceptionsOnly.value || pendingFilter.value ? group.children.filter(rowMatchesFilters) : group.children
     const matchesParent = rowMatchesFilters(group.row)
     if (!matchesParent && (showExceptionsOnly.value ? !visibleChildren.length : !group.children.some(rowMatchesFilters))) continue
     const key = 'configuration:' + group.key
@@ -1858,7 +1873,7 @@ const canConfirmDeleteSelected = computed(() => selectedRows.value.length > 0 &&
 const canRestoreSourceSelected = computed(() => selectedRows.value.length > 0
   && (kind.value === 'Standard' || kind.value === 'NonStandard')
   && selectedRows.value.every(row => row.sourceDocumentId && !isMaterialCopy(row)))
-const filtersActive = computed(() => !!searchQuery.value.trim() || kindFilter.value !== 'All' || !!brandFilter.value || !!materialFilter.value || showPendingOnly.value || showExceptionsOnly.value || comparisonFilter.value !== 'All')
+const filtersActive = computed(() => !!pendingFilter.value || !!searchQuery.value.trim() || kindFilter.value !== 'All' || !!brandFilter.value || !!materialFilter.value || showPendingOnly.value || showExceptionsOnly.value || comparisonFilter.value !== 'All')
 const allowedReleaseScopes = computed<Array<Exclude<ReleaseScope, 'LegacyCombined'>>>(() => releaseKind.value === 'Standard'
   ? ['StandardLongLead', 'StandardFormal', 'StandardSupplement']
   : releaseKind.value === 'NonStandard' ? ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement']
@@ -5158,6 +5173,7 @@ async function submitReleaseWithRelationReminder(releasePackageId: string) {
 }
 
 function clearFilters() {
+  pendingFilter.value = ''
   searchQuery.value = ''
   kindFilter.value = 'All'
   brandFilter.value = ''
@@ -5633,6 +5649,19 @@ watch([mechanicalVisible, electricalVisible], () => {
   kind.value = electricalVisible.value ? 'Electrical' : mechanicalVisible.value ? 'Source' : 'Overview'
   emit('kindChange', kind.value)
 }, { immediate: true })
+watch(() => props.pendingFilterRequest, async target => {
+  if (!target || target.projectId !== props.projectId) return
+  await nextTick()
+  if (target !== props.pendingFilterRequest || target.projectId !== props.projectId) return
+  await requestKind(target.kind as BomView)
+  await nextTick()
+  if (target !== props.pendingFilterRequest || target.projectId !== props.projectId || target.kind !== kind.value) return
+  selectedVersionId.value = 'current'
+  await nextTick()
+  clearFilters()
+  pendingFilter.value = target.key || '*'
+  bomPage.value = 1
+}, { immediate: true, flush: 'post' })
 watch(() => props.requestedBomKind, targetKind => {
   if (!targetKind) return
   void requestKind(targetKind).then(() => emit('bomRequestHandled'))
@@ -6672,6 +6701,9 @@ async function submitBatchUpdate() {
       <div v-if="!isOverviewView && !isReleaseView" class="pdm-bom-display-control pdm-tabs" role="group" aria-label="BOM显示方式">
         <small v-if="isSourceView && sourceDataLoaded">实例 {{ rawSourceRows.length }} · 汇总 {{ summaryRowCount }}</small><small v-else-if="!isSourceView">物料种类 {{ summaryRowCount }}</small>
       </div>
+      <button v-if="(pendingMaterials?.rows.length || pendingFilter) && !isWearPartView" class="pdm-secondary-action" type="button" @click="onPendingDetails?.()">待发布 {{ pendingMaterials?.rows.length ?? 0 }}</button>
+      <button v-if="(currentPending.length || pendingFilter) && !selectedVersion && !isReleaseView" type="button" class="pdm-secondary-action"
+        :aria-pressed="!!pendingFilter" @click="togglePending">{{ pendingFilter ? '显示全部' : '只看待发布' }}</button>
       <div v-if="isSourceView" class="pdm-bom-detail-actions">
         <div class="pdm-manager-actions">
           <span v-if="editable && reconciliationReminderCount" class="pdm-bom-reconcile-hint" role="status" aria-live="polite">机械BOM待对账 {{ reconciliationReminderCount }} 类（{{ reconciliationReminderInstanceCount }} 个实例）</span>

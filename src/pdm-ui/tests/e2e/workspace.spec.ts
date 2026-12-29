@@ -7081,6 +7081,7 @@ test.beforeEach(async ({ page }, testInfo) => {
   const engineerPermissions = ['project.view', 'project.create', 'project.child.create', 'project.content.view', 'document.edit', 'bom.edit', 'bom.mechanical.edit', 'bom.electrical.edit', 'material.view', 'release.manage']
   if (/project gallery/.test(testInfo.title)) engineerPermissions.push('project.tab.gallery.view', 'project.tab.files.view', 'project.file.view')
   if (testInfo.title === 'engineer logs in and reads the API-backed PLM workspace') engineerPermissions.push('drawing-review.annotate')
+  if (/^unreleased materials:/.test(testInfo.title)) engineerPermissions.push('reporting.project.view')
   const scenarioPermissions = [
     ...(/^BOM task opens/.test(testInfo.title) ? ['release.node.approve', 'release.view', 'project.tab.release.view', 'project.content.write'] : []),
     ...(/standard library root selection/.test(testInfo.title) ? ['stock.view'] : []),
@@ -16613,5 +16614,97 @@ test('electrical drawing release creates a draft and submits selected frozen PDF
   await expect(table.getByText('其他批次.pdf', { exact: true })).toBeVisible()
   await expect(page).toHaveTitle(/UPTON|UPLM/)
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  expectNoRuntimeErrors(errors)
+})
+
+test('unreleased materials: open task, find pending BOM, postpone and inspect project report on LAN', async ({page}, info) => {
+  test.setTimeout(110_000)
+  await mockPlanCompanionPanels(page)
+  await mockBomHierarchySummary(page)
+  const errors: string[] = []
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('console',m=>{if (['error','warning'].includes(m.type())) errors.push(m.text())})
+  const project = {id:projectId,code:'P709882',name:'装配工站验证',owner:'engineer',isActive:true,quantity:1,serialNumbers:[],
+    vaultLocation:'D:/qa',releaseLocation:'D:/qa',designers:['engineer'],canReadContent:true,
+    effectiveProjectPermissions:['project.edit','bom.mechanical.edit','bom.mechanical.row.update','bom.mechanical.row.view','release.manage','release.mechanical']}
+  const bom = ['接近传感器','直线导轨','电磁阀'].map((name,index) => ({id:'material-'+index,projectId,kind:'Standard',sequence:index+1,drawingNumber:'0102000328'+index,name,
+    quantity:index+1,unit:'001',revision:'W1',isComplete:true,source:'Manual',summaryItemIds:['material-'+index]}))
+  const lines = bom.slice(0,2).map((r,i) => ({key:'Standard/'+i,kind:'Standard',code:r.drawingNumber,name:r.name,itemIds:[r.id],remaining:i+1,
+    reason:i?'变更未发布':'新增未发布',days:i?5:9,engineers:['李明'],engineerIds:[i?'second':'first'],level:i?2:3,status:i?'需提醒':'逾期风险',canDefer:true,delayReason:'',deferredUntil:''}))
+  let version = 1
+  const view = () => ({projectId,projectCode:project.code,department:'设备事业部',version,rows:lines})
+  await page.route('**/api/projects',r=>r.fulfill({json:[project]}))
+  await page.route('**/api/projects/'+projectId,r=>r.fulfill({json:project}))
+  await page.route('**/api/projects/*/boms/Standard**',r=>r.fulfill({json:bom}))
+  await page.route('**/api/projects/*/bom-versions**',r=>r.fulfill({json:[]}))
+  await page.route('**/api/material-code/resolve',r=>r.fulfill({json:[]}))
+  await page.route('**/api/material-code/validate',r=>r.fulfill({json:[]}))
+  await page.route('**/api/bom-entry-options/*', r=>r.fulfill({json:{options:{revision:1,material:[],heatTreatment:[],surfaceTreatment:[]},canManage:false}}))
+  await page.route('**/api/projects/*/unreleased-materials', r=>r.fulfill({json:view()}))
+  const week = Array(7).fill(null), zero = Array(6).fill(0)
+  await page.route('**/api/project-report/boards?period=current', r=>r.fulfill({json:{
+    period:'current', generatedAt:null, snapshotRefreshing:false, snapshotRefreshFailed:false, canViewCompany:false, weekStart:'2026-12-28',asOf:'2026-12-29',
+    project:{hasPlans:false,hasDelivery:false,hasRisks:false,stages:zero,warned:zero,other:zero,late:null,blocked:null,due:null,dueWarned:null,
+      primary:[0,0,0],riskAge:[0,0,0,0],ageUnknown:0,deliveryTrend:week,designTrend:week,opened:week,closed:week},design:null
+  }}))
+  await page.route('**/api/project-reports/unreleased-materials', r=>r.fulfill({json:[view()]}))
+  await page.route('**/api/projects/*/unreleased-materials/defer', async r=>{
+    const input=r.request().postDataJSON()
+    expect(input).toMatchObject({version:1,keys:[lines[0].key],reason:'等待选型',until:'2030-12-18'})
+    lines[0]={...lines[0],delayReason:input.reason,deferredUntil:input.until,status:'已延期',level:0}
+    version++
+    await r.fulfill({status:204})
+  })
+  await page.route('**/api/notifications/mine**',r=>r.fulfill({json:{notifications:[{id:'qa-material',recipient:'engineer',projectId,
+    category:'BomUnreleased',title:'P709882 · 未发布物料 2 项',content:'标准件 2 项，最长 9 个工作日',sourceKey:'unreleased:test',workKind:'exception',createdAt:'2026-12-29T00:00:00Z'}],popupNotificationIds:[]}}))
+  await page.setViewportSize({width:1787,height:982})
+  await page.goto('/')
+  const login=page.getByLabel('登录PLM')
+  await login.getByRole('textbox',{name:'账号'}).fill('engineer')
+  await login.getByRole('textbox',{name:'密码'}).fill('correct-password')
+  await login.getByRole('button',{name:'登录',exact:true}).click()
+  await page.locator('.pdm-sidebar').getByRole('button',{name:/我的待办/}).click()
+  await page.getByRole('tab',{name:/^未发布物料/}).click()
+  const start=Date.now()
+  await page.getByText('P709882 · 未发布物料 2 项',{exact:false}).first().click()
+  const panel = page.getByRole('region',{name:'BOM维护'})
+  await expect(panel.getByRole('button',{name:'显示全部',exact:true})).toBeVisible({timeout:13000})
+  await expect(panel.getByText('电磁阀',{exact:true})).toHaveCount(0)
+  console.log('taskBOMms',Date.now()-start)
+  await panel.getByRole('button',{name:'待发布 2',exact:true}).click()
+  const dialog = page.getByRole('dialog',{name:'未发布物料'})
+  await expect(dialog.getByText('接近传感器')).toBeVisible()
+  await dialog.getByRole('checkbox',{name:'选择 01020003280'}).check()
+  await expect(dialog.getByRole('button',{name:'延期提醒'})).toBeEnabled()
+  await dialog.getByRole('button',{name:'延期提醒'}).click({trial:true})
+  await page.screenshot({path:info.outputPath('list.png')})
+  await dialog.getByRole('button',{name:'延期提醒'}).click()
+  const delay=page.getByRole('dialog',{name:'延期提醒'})
+  await delay.getByRole('combobox',{name:'延期原因'}).selectOption('等待选型')
+  const when=delay.getByPlaceholder('选择预计发布日期')
+  await when.fill('2030-12-18');await when.press('Enter');await when.blur()
+  await delay.getByRole('button',{name:'确认延期'}).click()
+  await expect(dialog.getByText('已延期')).toBeVisible()
+  await dialog.getByRole('button',{name:/7 个工作日/}).first().click()
+  await expect(dialog.getByText('直线导轨')).toHaveCount(0)
+  await page.setViewportSize({width:930,height:760})
+  await page.screenshot({path:info.outputPath('narrow.png')})
+  await dialog.getByText('立即处理').first().click()
+  await expect(dialog).not.toBeVisible()
+  await page.setViewportSize({width:1787,height:982})
+  const reports=page.locator('.pdm-sidebar').getByRole('button',{name:/项目报表/})
+  await reports.click()
+  await page.getByRole('navigation',{name:'项目报表视图'}).getByRole('button',{name:'未发布物料'}).click()
+  const report = page.getByRole('region',{name:'未发布物料清单'})
+  await expect(report.getByText('已延期')).toBeVisible()
+  await report.getByLabel('部门').selectOption('设备事业部')
+  await report.getByLabel('责任工程师').selectOption('first')
+  await expect(report.getByText('直线导轨')).toHaveCount(0)
+  await expect(report.getByText('接近传感器')).toBeVisible()
+  await report.getByLabel('搜索未发布物料').fill('接近')
+  await expect(report.getByText('直线导轨')).toHaveCount(0)
+  await page.screenshot({path:info.outputPath('report.png')})
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  console.log('identity',await page.title(),page.url(),errors)
   expectNoRuntimeErrors(errors)
 })

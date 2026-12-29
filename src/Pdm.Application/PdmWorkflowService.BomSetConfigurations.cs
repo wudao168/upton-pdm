@@ -48,11 +48,17 @@ public sealed partial class PdmWorkflowService
         var stored = await repository.FindBomSetConfigurationsAsync(projectId, kind, ct);
         var demand = await CurrentBomMultiplierAsync(projectId, kind, ct);
         var source = items ?? await ReadCurrentBomAsync(projectId, kind, ct);
-        var available = source.Where(item => item.ProjectId == projectId && item.Kind == kind && IsPublishableBomItem(item)).ToArray();
-        var fingerprint = BomSummaryProjection.Fingerprint(available);
         var published = history is null
             ? await repository.ReadPublishedBomSetCountsAsync(projectId, kind, ct)
             : PublishedBomSetCounts(history, projectId, kind);
+        return PrepareBomSetConfigurations(projectId, kind, source, demand, stored, published);
+    }
+
+    internal static BomSetConfigurations PrepareBomSetConfigurations(Guid projectId, BomKind kind, IReadOnlyList<BomItem> source,
+        int demand, BomSetConfigurations? stored, IReadOnlyDictionary<Guid, int>? published = null)
+    {
+        var available = source.Where(item => item.ProjectId == projectId && item.Kind == kind && IsPublishableBomItem(item)).ToArray();
+        var fingerprint = BomSummaryProjection.Fingerprint(available);
         IReadOnlyList<BomSetConfiguration> configurations;
         if (stored is null)
         {
@@ -64,7 +70,7 @@ public sealed partial class PdmWorkflowService
         }
         else configurations = stored.Configurations;
         return new BomSetConfigurations(stored?.Revision ?? 0, demand,
-            configurations.Select(config => config with { PublishedSets = published.GetValueOrDefault(config.Id) }).ToArray(),
+            published is null ? configurations : configurations.Select(config => config with { PublishedSets = published.GetValueOrDefault(config.Id) }).ToArray(),
             fingerprint)
         {
             AvailableItems = available,

@@ -264,8 +264,20 @@ async function finishTodo(n: UserNotification) {
   await completeUserTodo(n, current)
   if (token.value === current) await refresh()
 }
+const mobilePending = ref<{code: string; lines: string[]}>()
+watch(token, () => { mobilePending.value = undefined })
 async function openNotification(notification: UserNotification) {
   if (!canLeave()) return
+  if (notification.category.startsWith('BomUnreleased') && notification.projectId) {
+    const current = token.value
+    try {
+      const { getPending, materialLabels } = await import('../unreleasedMaterials')
+      const view = await getPending(notification.projectId, current)
+      if (current !== token.value) return
+      mobilePending.value = { code: view.projectCode, lines: view.rows.map(r => [materialLabels[r.kind], r.code, r.name, r.status, r.days + ' 个工作日'].filter(Boolean).join(' · ')) }
+    } catch { error.value = '未能读取待发布清单，请刷新后重试。' }
+    return
+  }
   const assigned = assignedTaskForNotification(notification, tasks.value)
   if (assigned) return openTask(assigned)
   try {
@@ -408,6 +420,10 @@ onBeforeUnmount(() => { disposed = true; generation++; projectGeneration++; docu
             </template>
             <StockAlertDetails v-if="selectedStockAlert" :group="selectedStockAlert" :load="readStockAlertDay" :mark-read="markStockAlertDay" @close="stockAlertDay = ''" />
           </template>
+          <el-dialog v-if="mobilePending" :model-value="true" :title="mobilePending.code + ' 未发布物料'" width="94vw" append-to-body @close="mobilePending = undefined">
+            <p v-for="(line, i) in mobilePending.lines" :key="i">{{ line }}</p>
+            <p>{{ mobilePending.lines.length ? '请在电脑端 BOM 中处理。' : '当前没有待发布物料。' }}</p>
+          </el-dialog>
           <MyTasks v-show="!selectedTask && taskFilter === 'pending'" compact :inbox="mobileInbox" :plan-todos="planTodos" :tasks="tasks"
               :notifications="notifications" :locks="[]" :material-code-tasks="[]" :password-reset-tasks="[]" :pending="refreshing"
               :on-complete-todo="finishTodo" @open-approval="openTask" @open-plan-task="openPlanTodo"

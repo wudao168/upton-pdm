@@ -94,7 +94,7 @@ public static class ApprovalCopyRecipients
         return candidates.Select(user => user.Username).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static IEnumerable<string> ProjectRoleMembers(Project project,string role) => role switch {
+    internal static IEnumerable<string> ProjectRoleMembers(Project project,string role) => role switch {
         "ProjectManager" => string.IsNullOrWhiteSpace(project.PrimaryProjectManager) ? [] : [project.PrimaryProjectManager],
         "CollaborativeProjectManager" => project.CollaborativeProjectManagers,
         "DesignLead" => project.DesignLeads.Concat(string.IsNullOrWhiteSpace(project.DesignLead) ? [] : [project.DesignLead]),

@@ -23,6 +23,7 @@ public sealed record NotificationPopupDetails(Guid NotificationId, string Title,
         var type = NotificationReminderRules.MessageType(notice.Category);
         return notice.Category switch
         {
+            UnreleasedMaterials.Category => CreateDetails(notice, "立即处理", notice.WorkKind == "exception", null, content, []),
             "EditLockHandoff" => Handoff(notice, content, projectCode),
             "ReleaseApprovalPending" => ReleaseApproval(notice, content),
             ReleaseDrawingReworkNotifications.ResubmittedCategory => DrawingRelease(notice, content, returnComment, resubmitted: true),

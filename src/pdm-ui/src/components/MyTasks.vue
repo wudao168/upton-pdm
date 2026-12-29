@@ -17,7 +17,7 @@ import { useUserDisplayName } from '../userDisplay'
 import type { StockAlertGroup } from '../stockAlertNotifications'
 import { oplResponseCategory, releaseDrawingResubmittedCategory, releaseDrawingReworkCategory } from '../taskNotifications'
 import { userErrorMessage } from '../userErrorMessage'
-import { isManualTodo, inboxCounts, taskTabs, isPendingBusinessNotification, isPendingInboxNotification,
+import { isMaterialWatch, isManualTodo, inboxCounts, taskTabs, isPendingBusinessNotification, isPendingInboxNotification,
   projectTaskInbox, type TaskSection, type TaskInbox, type TaskViewMode } from '../taskInbox'
 
 const displayUserName = useUserDisplayName()
@@ -79,6 +79,7 @@ const categoryLabels = { todo: '待处理', rework: '退回整改', handoff: '�
   password: '账号管理', program: '程序审批', material: '料号审批', approval: '待审批', lock: '编辑权限',
   management: '管理待办', notification: '消息' } as const
 function categoryLabel(row: TaskCenterRow) {
+  if (isMaterialWatch(row.notification)) return '未发布物料'
   if (row.planTodo) return '计划任务'
   if (row.approval?.assignedKind === 'material') return '料号审批'
   return categoryLabels[row.kind]
@@ -132,7 +133,7 @@ const materialTaskRows = computed<TaskCenterRow[]>(() => {
   return [...groupedRows, ...individualRows]
 })
 
-const compactTabs = { all: '全部', approval: '待审批', action: '待处理', plan: '计划' } as const
+const compactTabs = { all: '全部', approval: '待审批', action: '待处理', plan: '计划', unreleased: '未发布' } as const
 const selectedFilter = ref<TaskFilter>('all')
 const taskFilter = computed(() => props.messagesFirst ? 'notification' : selectedFilter.value)
 const selectedViewMode = defineModel<TaskViewMode>('viewMode', { default: 'type' })
@@ -410,8 +411,12 @@ function cardInfo(row: TaskCenterRow) {
 
 const isPendingRow = (row: TaskCenterRow) => row.stockAlert ? row.stockAlert.unreadCount > 0
   : row.approval || !row.notification || isPendingInboxNotification(row.notification)
+const materialCount = computed(() => inbox.value.notificationRows.filter(row => isMaterialWatch(row.notification)).length)
+const tabsWithMaterials = computed(() => materialCount.value || selectedFilter.value === 'unreleased'
+  ? { ...taskTabs, unreleased: '未发布物料' } : taskTabs)
+const counts = computed(() => inboxCounts(inbox.value, props.passwordResetTasks.length, props.planTodos.length))
 const filterCounts = computed(() => ({
-  ...inboxCounts(inbox.value, props.passwordResetTasks.length, props.planTodos.length),
+  ...counts.value, action: counts.value.action - materialCount.value, unreleased: materialCount.value,
   notification: messageRows.value.filter(row => row.kind === 'notification' && isPendingRow(row)).length,
   lock: lockGroups.value.length,
   substitute: messageRows.value.filter(row => sectionOf(row) === 'substitute').length,
@@ -589,7 +594,7 @@ async function resetPassword(task: PasswordResetTask) {
       </table>
     </el-dialog>
     <nav v-if="!messagesFirst" class="pdm-task-filters pdm-tabs" role="tablist" aria-label="待办类型">
-      <button v-for="(label, key) in taskTabs" :key="key" type="button" role="tab"
+      <button v-for="(label, key) in tabsWithMaterials" :key="key" type="button" role="tab"
         :aria-label="compact ? label + '（' + filterCounts[key] + '）' : undefined"
         :aria-selected="taskFilter === key" @click="setTaskFilter(key)">{{ compact ? compactTabs[key] + ' ' + filterCounts[key] : label + '（' + filterCounts[key] + '）' }}</button>
     </nav>

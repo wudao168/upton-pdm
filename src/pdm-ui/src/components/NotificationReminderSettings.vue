@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MaterialReminderSettings from './MaterialReminderSettings.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { getNotificationReminderSettings, saveNotificationReminderSettings } from '../api'
 import type { NotificationReminderRule, NotificationReminderSettings } from '../notificationReminders'
@@ -9,7 +10,7 @@ const props = defineProps<{ token: string; companyId: string; scope: 'company' |
 const emit = defineEmits<{ changed: [] }>()
 const current = ref<NotificationReminderSettings>()
 const popupTypes = computed(() => current.value?.messageTypes
-  .filter(t => ['drawing-rework', 'edit-handoff', 'system', 'project-todo'].includes(t.code))
+  .filter(t => ['drawing-rework', 'edit-handoff', 'system', 'project-todo', 'bom-unreleased'].includes(t.code))
   .map(t => t.code === 'project-todo' ? { ...t, name: '计划变更' } : t) ?? [])
 const loading = ref(false)
 const saving = ref(false)
@@ -120,6 +121,7 @@ onUnmounted(() => { requestId++ })
       </fieldset>
       <button type="submit" data-pdm-primary :disabled="saving">{{ saving ? '保存中' : '保存' }}</button>
     </form>
+    <MaterialReminderSettings v-if="scope === 'company' && token && companyId" :token="token" :company-id="companyId" />
   </section>
 </template>
 

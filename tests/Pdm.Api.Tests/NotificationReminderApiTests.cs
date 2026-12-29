@@ -128,7 +128,9 @@ public sealed class NotificationReminderApiTests
         var allowed = await Popups();
         var own = Assert.Single(allowed, item => item.NotificationId == handoff.Id);
         Assert.Contains(new NotificationPopupField("项目", project.Code), own.Fields);
-        Assert.Equal(approval.Id, allowed.Last().NotificationId);
+        // 常规审批自统一待办后在待审批中办理，交接提醒仍需弹出。
+        Assert.DoesNotContain(allowed, popup => popup.NotificationId == approval.Id);
+        Assert.All(allowed, popup => Assert.True(popup.Important));
         Assert.DoesNotContain(allowed.SelectMany(item => item.Fields), field => field.Value == external.Code);
 
         var settings = await repository.GetAuthorizationSettingsAsync(default);

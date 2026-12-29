@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { checkMaterials } from '../unreleasedMaterials'
 import PersonName from './PersonName.vue'
 import UserSelect from './UserSelect'
 import ProjectChildPlanBatchEditor from './ProjectChildPlanBatchEditor.vue'
@@ -590,7 +591,8 @@ async function completeTaskToday(row: TimelineRow) {
   const today = todayDate.value
   saving.value = true
   try {
-    await updateProjectPlanTaskProgress(owner.projectId, task.id, {
+    if (task.stage === 'FinalAcceptance' && task.completionPercent < 100 && !await checkMaterials(owner.projectId, props.token)) return
+      await updateProjectPlanTaskProgress(owner.projectId, task.id, {
       completionPercent: 100, actualStart: task.actualStart || today, actualFinish: today, expectedRowVersion: owner.rowVersion,
     }, props.token)
     inlineEdit.value = null
@@ -611,6 +613,7 @@ async function saveInlineEdit() {
     if (!edit.actualFinish || (edit.actualStart && edit.actualFinish < edit.actualStart)) return ElMessage.warning('实际完成日期不能早于实际开始日期')
     saving.value = true
     try {
+      if (task.stage === 'FinalAcceptance' && task.completionPercent < 100 && !await checkMaterials(owner.projectId, props.token)) return
       await updateProjectPlanTaskProgress(owner.projectId, task.id, {
         completionPercent: 100, actualStart: edit.actualStart || edit.actualFinish,
         actualFinish: edit.actualFinish, expectedRowVersion: owner.rowVersion,
@@ -1471,6 +1474,7 @@ async function saveTask() {
       } : item)
       await saveProjectPlan(ownerPlan.projectId, { tasks, changeReason: isEffective(ownerPlan) ? '保存计划安排' : '', expectedRowVersion: ownerPlan.rowVersion }, props.token)
     } else {
+      if (taskForm.completionPercent === 100 && task.stage === 'FinalAcceptance' && task.completionPercent < 100 && !await checkMaterials(ownerPlan.projectId, props.token)) return
       await updateProjectPlanTaskProgress(ownerPlan.projectId, task.id, {
         completionPercent: taskForm.completionPercent,
         actualStart: taskForm.actualStart || undefined,

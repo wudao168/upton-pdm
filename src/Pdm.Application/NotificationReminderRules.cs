@@ -24,6 +24,7 @@ public static class NotificationReminderRules
         new("drawing-rework", "退回整改"),
         new("edit-handoff", "图档交接"),
         new("project-todo", "项目待办"),
+        new("bom-unreleased", "未发布物料"),
         new("opl-response", "OPL待回填"),
         new("edit-request", "其他编辑权限提醒"),
         new("workflow-copy", "流程抄送"),
@@ -31,7 +32,7 @@ public static class NotificationReminderRules
         new("other", "其他业务消息")
     ];
 
-    public static NotificationReminderRule DefaultPopup { get; } = new(true, ["release-approval", "drawing-rework", "edit-handoff"]);
+    public static NotificationReminderRule DefaultPopup { get; } = new(true, ["release-approval", "drawing-rework", "edit-handoff", "bom-unreleased"]);
 
     public static NotificationReminderRule Validate(NotificationReminderRule rule)
     {
@@ -63,6 +64,7 @@ public static class NotificationReminderRules
         "ReleaseApprovalPending" or ReleaseDrawingReworkNotifications.ResubmittedCategory => "release-approval",
         "ReleaseApprovalRejected" or "DrawingReviewChangesRequested" or ReleaseDrawingReworkNotifications.Category => "drawing-rework",
         "EditLockHandoff" => "edit-handoff",
+        UnreleasedMaterials.Category => "bom-unreleased",
         "ProjectTodo" or "project-plan" or "project-plan-approval" => "project-todo",
         ProjectOplService.AssignmentCategory => "opl-response",
         "ApprovalNodeCopy" or "ExpenseApprovalCopy" => "workflow-copy",

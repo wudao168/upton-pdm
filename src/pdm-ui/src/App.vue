@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getPending, checkMaterials, type MaterialPendingLine, type ProjectMaterials } from './unreleasedMaterials'
 import { compareProjectsDescending } from './projectOrder'
 import { readPlmStorage } from './plmStorage'
 import { documentVersionSummary } from './drawingRevision'
@@ -301,6 +302,59 @@ watch([activeView, workspace.ready, workspace.authenticated, navigationContextKe
 }, { immediate: true, flush: 'sync' })
 // 记录BOM面板当前视图，用于让顶部“BOM / 发布”页签与实际内容保持一致。
 const activeBomKind = ref<string>()
+const UnreleasedMaterials = defineAsyncComponent(() => import('./components/UnreleasedMaterials.vue'))
+const pendingMaterials = shallowRef<ProjectMaterials>()
+const pendingDetails = ref(false)
+const pendingFilterRequest = shallowRef<{ projectId: string; kind: string; key?: string }>()
+let pendingLoad = 0
+async function refreshMaterials(explicit = false) {
+  const request = ++pendingLoad
+  const project = workspace.project.value
+  const token = workspace.getAccessToken()
+  if (!token || !project.id || !canViewTab('bom') || !project.canReadContent) {
+    pendingMaterials.value = undefined
+    return
+  }
+  try {
+    const view = await getPending(project.id, token)
+    if (request === pendingLoad && project.id === workspace.project.value.id && token === workspace.getAccessToken()) {
+      pendingMaterials.value = view
+      if (explicit) void workspace.refreshPlanTodos()
+      return view
+    }
+  } catch {
+    if (request === pendingLoad) {
+      pendingMaterials.value = undefined
+      if (explicit) ElMessage.warning('待发布物料读取失败，请核对项目权限后重试。')
+    }
+  }
+}
+watch([navigationContextKey, () => workspace.project.value.id, () => canViewTab('bom')], () => {
+  ++pendingLoad
+  pendingMaterials.value = pendingFilterRequest.value = undefined
+  pendingDetails.value = false
+}, { flush: 'sync' })
+watch([activeView, navigationContextKey, workspace.ready, () => workspace.project.value.id, () => canViewTab('bom'),
+  workspace.standardBom, workspace.nonStandardBom, workspace.electricalBom, workspace.releasePackages, workspace.bomVersions],
+(_, __, invalidate) => {
+  if (activeView.value !== 'workspace' || !workspace.ready.value || !canViewTab('bom')) return
+  const timer = window.setTimeout(() => { void refreshMaterials() }, 220)
+  invalidate(() => window.clearTimeout(timer))
+}, { immediate: true })
+async function locateMaterial(projectId: string, line?: MaterialPendingLine) {
+  pendingDetails.value = false
+  if (!(await openManagedProject(projectId, 'bom'))) return
+  const token = workspace.getAccessToken()
+  const context = navigationContextKey.value
+  const current = await getPending(projectId, token).catch(() => undefined)
+  if (context !== navigationContextKey.value || projectId !== workspace.project.value.id || projectTab.value !== 'bom') return
+  if (!current) { ElMessage.warning('读取待发布清单失败，请刷新后重试。'); return }
+  pendingMaterials.value = current
+  const target = line ? current.rows.find(r => r.key === line.key) : current.rows[0]
+  if (!target) { ElMessage.info('待发布物料已处理或状态已变化。'); return }
+  pendingFilterRequest.value = { projectId, kind: target.kind, key: line?.key }
+  if (!line && new Set(current.rows.map(r => r.kind)).size > 1) pendingDetails.value = true
+}
 // 三类BOM明细编辑权限按专业拆分（标准件/非标件→机械权限，电气→电气权限），可在角色权限设置中配置。
 const bomEditable = computed(() => activeBomKind.value === 'Electrical'
   ? workspace.project.value.effectiveProjectPermissions?.includes('bom.electrical.edit') === true
@@ -542,6 +596,11 @@ watch(releaseBlockerDrawerOpen, open => {
 })
 
 async function submitReleasePackage(releasePackageId: string) {
+  const draft = workspace.releasePackages.value.find(p => p.id === releasePackageId)
+  const projectId = workspace.project.value.id
+  if (draft && /^(Standard|NonStandard|Electrical(?!Drawing)|LegacyCombined)/.test(draft.scope)
+      && !await checkMaterials(projectId, workspace.getAccessToken(), draft)) return
+  if (projectId !== workspace.project.value.id) return
   let blockers: U9SyncBlocker[]
   try { blockers = await workspace.listU9SyncBlockers(releasePackageId) }
   catch {
@@ -1112,6 +1171,11 @@ async function handleDesktopNotificationOpen(event: MessageEvent) {
 }
 
 async function openNotification(notification: UserNotification, showMessageFallback = false) {
+  if (notification.category.startsWith('BomUnreleased') && notification.projectId) {
+    messageDrawerOpen.value = false
+    await locateMaterial(notification.projectId)
+    return
+  }
   if (notification.category === 'StockShortage') {
     shortageRequest.value++
     await handleNavigation('stocked-materials')
@@ -1911,7 +1975,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         />
         </div>
         <div v-if="visitedViews.has('project-reports')" v-show="activeView === 'project-reports'" class="pdm-navigation-page" data-navigation-page="project-reports">
-          <ProjectReportPage
+          <ProjectReportPage @locate="locateMaterial"
             :company-name="companyName"
             :active="activeView === 'project-reports'"
             :token="workspace.getAccessToken()"
@@ -2091,7 +2155,10 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
             @back="handleNavigation('tasks')" @done="finishAssignedBomRelease(false, $event)" @invalid="finishAssignedBomRelease(true)" />
         </section>
         <section v-else-if="visitedViews.has('workspace')" v-show="activeView === 'workspace'" data-navigation-page="workspace" class="pdm-project-workspace">
-          <ProjectWorkspaceHeader :active="activeView === 'workspace'" :reading-active-tab="workspace.loading.value || projectTabPending" :key="projectTabRefreshVersion" :project="workspace.project.value" :projects="workspace.projects.value" :active-tab="projectTab" :can-view-summary="canViewTab('summary')"
+          <el-dialog v-if="pendingMaterials" v-model="pendingDetails" title="未发布物料" width="min(1360px,96vw)" append-to-body destroy-on-close>
+            <UnreleasedMaterials :project="pendingMaterials" :token="workspace.getAccessToken()" @locate="locateMaterial" @refresh="refreshMaterials(true)" />
+          </el-dialog>
+          <ProjectWorkspaceHeader :unreleased-count="pendingMaterials?.rows.length" :active="activeView === 'workspace'" :reading-active-tab="workspace.loading.value || projectTabPending" :key="projectTabRefreshVersion" :project="workspace.project.value" :projects="workspace.projects.value" :active-tab="projectTab" :can-view-summary="canViewTab('summary')"
             :project-types="workspace.projectNumberingOptions.value.projectTypes" :customers="workspace.customers.value"
             :organization-units="workspace.organizationDirectory.value.units" :company-id="workspace.activeCompanyId.value"
             :release-packages="workspace.releasePackages.value" :release-preview-issues="releasePreviewIssues" :active-project-document-status="activeProjectDocumentStatus" :active-document-counts="workspace.isProjectTabLoaded('documents') ? workspace.documentFilterCounts.value : undefined" :current-username="workspace.currentUsername.value" :switching-project-id="switchingProjectId" :token="workspace.getAccessToken()" :can-copy-content="workspace.hasPermission('project.create')" :can-reset-content="canResetProjectContent" :pending="workspace.operationPending.value" :on-preview-project-copy="workspace.previewProjectCopy" :on-copy-project-content="workspace.copyProjectContent" :on-content-reset-complete="() => workspace.reload(workspace.project.value!.id)" @back="openProjectList" @switch="switchProject" @tab="openProjectTabFromHeader">
@@ -2105,7 +2172,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
             </section>
             <div v-if="canViewTab(projectTab)" class="pdm-project-tab-content">
             <SquareLoader v-if="projectTabPending" overlay show-label label="正在读取页面资料…" />
-            <BomManager :can-use-material-master="['material.view', 'bom.edit', 'standard-library.view'].some(code => workspace.hasPermission(code))"
+            <BomManager @set-configurations-saved="refreshMaterials(true)" :pending-materials="pendingMaterials" :pending-filter-request="pendingFilterRequest" :on-pending-details="() => pendingDetails = true" :can-use-material-master="['material.view', 'bom.edit', 'standard-library.view'].some(code => workspace.hasPermission(code))"
               :approval-tasks="workspace.myApprovalTasks.value" @electrical-task-done="finishElectricalApproval(false, $event)"
               @outside-saved="release => workspace.releasePackages.value = [release, ...workspace.releasePackages.value.filter(item => item.id !== release.id)]"
               :requested-component-bom="requestedComponentBom" @component-bom-handled="requestedComponentBom = undefined" @view-published-drawings="openPublishedDrawings" @release-review-documents="openDocumentReleaseReview" :can-add-spare-parts="workspace.hasPermission('spare-parts.maintain')" :active="activeView === 'workspace' && (projectTab === 'bom' || projectTab === 'release')" @release-preview-attention="(projectId, hasIssue) => { releasePreviewIssues[projectId] = hasIssue }" @release-confirmation="workspace.confirmBomRelease" :drawing-reviews="workspace.drawingReviews.value" :drawing-review-candidates="workspace.drawingReviewCandidates.value" :requested-bom-kind="requestedBomKind" @open-bom="openHierarchyBom" @kind-change="handleBomKindChange" @bom-request-handled="requestedBomKind = undefined" v-if="mountedBomProjectId === workspace.project.value.id && !workspace.moduleErrors.value.some(error => error.tab === 'bom' || ((projectTab === 'release' || projectTab === 'bom') && error.tab === 'release'))" v-show="projectTab === 'bom' || (projectTab === 'release' && assignedBomRelease?.projectId !== workspace.project.value.id)" :source-data="workspace.bomSourceData.value" :source-data-error="workspace.bomSourceDataError.value" :source-data-loaded="workspace.bomSourceDataLoaded.value" :standard="workspace.standardBom.value" :non-standard="workspace.nonStandardBom.value" :unclassified="workspace.unclassifiedBom.value" :electrical="workspace.electricalBom.value" :reference-root="workspace.root.value" :documents="workspace.managedDocuments.value" :document-relations="workspace.documentRelations.value" :validation-rules="workspace.systemSettings.value.validationRules" :release-change-reason-types="workspace.systemSettings.value.releaseChangeReasonTypes" :change-reason-labels="workspace.systemSettings.value.releaseChangeReasonLabels" :formal-supplement-policies="workspace.systemSettings.value.formalSupplementPolicies" :declarations="workspace.bomEmptyDeclarations.value" :versions="workspace.bomVersions.value" :baselines="workspace.bomBaselines.value" :release-packages="workspace.releasePackages.value" :username="workspace.currentUsername.value" :upload-progress="workspace.uploadProgress.value" :operation-error="workspace.operationError.value" :can-manage-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true" :can-manage-mechanical-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true && workspace.project.value.effectiveProjectPermissions?.includes('release.mechanical') === true" :can-decide-approval="canApproveReleaseNode(currentProjectCenterPermissions)" :can-emergency-decide="workspace.hasPermission('approval.emergency-substitute')" :requested-release-package-id="requestedReleasePackageId" :pending="workspace.operationPending.value" :editable="bomEditable" :token="workspace.getAccessToken()" :project-id="workspace.project.value.id" :project="workspace.project.value" :projects="workspace.projects.value" :preview-reconciliation="workspace.previewBomFromDrawings" @dirty-change="bomHasUnsavedChanges = $event" @save-multiplier="(kind, multiplier, expected) => runOperation(() => workspace.updateBomMultiplier(kind, multiplier, expected), 'BOM需求数量已保存')" @save="(kind, items) => runOperation(() => workspace.saveBomItems(kind, items), items.some(item => item.copiedFromBomItemId) ? 'BOM已保存。复制件独立维护，不回写原图。' : 'BOM已保存；CAD来源物料的变更已进入SolidWorks待写回队列')" @import="(kind, file, confirmation) => runOperation(() => workspace.importBomFile(kind, file, confirmation), 'BOM已导入并保存')" @export="(kind, mode) => runOperation(() => workspace.exportBomFile(kind, mode), 'BOM已导出')" @export-wear-parts="exportWearPartBom" @resolve="(itemId, action, targetKind) => runOperation(() => workspace.resolveBomItem(itemId, action, targetKind), '待处理项已更新，保存BOM后再写回SolidWorks')" @batch-retain="itemIds => runOperation(() => workspace.retainBomItems(itemIds), '所选待处理BOM项已确认保留')" @batch-update="(input) => runOperation(() => workspace.batchUpdateBomItems(input), 'BOM属性已更新，保存BOM后再写回SolidWorks')" @batch-delete="(itemIds, reason) => runOperation(() => workspace.batchDeleteBomItems(itemIds, reason), '所选BOM物料已移入回收站')" @batch-restore="(itemIds, mode) => runOperation(() => workspace.batchRestoreBomItems(itemIds, mode), mode === 'AsManual' ? '所选物料已转为人工物料并恢复' : '所选BOM物料已恢复')" @batch-permanently-delete-manual="itemIds => runOperation(() => workspace.permanentlyDeleteManualBomItems(itemIds), '所选人工来源BOM物料已彻底删除')" @release-exclusion="(itemIds, excluded, reason) => runOperation(() => workspace.setBomReleaseExclusion(itemIds, excluded, reason), excluded ? '所选物料已设为不发布' : '所选物料已恢复发布')" @restore-source="(itemIds) => runOperation(() => workspace.restoreBomItemsFromSource(itemIds), '所选BOM属性已恢复为最新图档源数据；分类与排序保持不变')" @release-create="(input) => runOperation(() => workspace.createPackage(input), '发布草稿已创建，范围与审批模板已固化')" @release-update-draft="(releasePackageId, input) => runOperation(() => workspace.updatePackageDraft(releasePackageId, input), '发布草稿已更新')" @release-delete-draft="releasePackageId => runOperation(() => workspace.deletePackageDraft(releasePackageId), '发布草稿已删除')" @release-upload="(releasePackageId, file) => runOperation(() => workspace.uploadPackageFile(releasePackageId, file), '发包文件已上传并通过SHA-256校验')" @release-submit="releasePackageId => submitReleasePackage(releasePackageId)" @release-withdraw="withdrawCurrentPackage" @release-retry-u9="releasePackageId => runOperation(() => workspace.retryLongLeadU9(releasePackageId), 'BOM料号申请已补建，正式料号齐全后将自动续传U9C')" @release-retry-preview="releasePackageId => runOperation(() => workspace.retryReleasePreview(releasePackageId), '已重新排队，后台将从发布单当前环节继续处理')" @release-decide="(taskId, decision, comment, note) => runOperation(() => workspace.decideApprovalTask(taskId, decision, comment, note), decision === 'Approved' ? '审批已流转' : '发布包已退回')" @release-transfer="(taskId, targetUsername, comment) => runOperation(() => workspace.transferApprovalTask(taskId, targetUsername, comment), '审批已转交')" @release-emergency-decide="(taskId, decision, reason) => runOperation(() => workspace.emergencyDecideApprovalTask(taskId, decision, reason), decision === 'Approved' ? '当前节点已紧急代批并继续流转' : '当前节点已紧急代退回')" @release-request-handled="requestedReleasePackageId = ''" @material-code-changed="workspace.reload(workspace.project.value.id)" />

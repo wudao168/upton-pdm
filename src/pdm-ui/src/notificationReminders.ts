@@ -53,7 +53,7 @@ export function useNotificationPopups() {
     const visible = new Map<string, NotificationPopupItem>()
     for (const message of notifications) {
       if (!eligible.has(message.id) || isPlanDeadlineReminder(message)
-        || (message.workKind && !['EditLockHandoff', 'ReleaseApprovalRejected', 'DrawingReviewChangesRequested', 'ReleaseDrawingChangesRequested'].includes(message.category))) continue
+        || (message.workKind && !['BomUnreleased', 'EditLockHandoff', 'ReleaseApprovalRejected', 'DrawingReviewChangesRequested', 'ReleaseDrawingChangesRequested'].includes(message.category))) continue
       const popup = details.get(message.id)
       visible.set(message.id, popup ? { ...message, popup } : message)
     }
@@ -63,15 +63,24 @@ export function useNotificationPopups() {
       if (current) next.push(current)
     }
 
-    if (initialized) {
+    // 待发布清单按项目和工作日生成。首次登录也展示当天未看过的提醒。
+    if (initialized || visible.size) {
       // Use the server's order in this batch and keep the old arrival order for messages without details.
       const orderedIds = new Set([...details.keys(), ...[...visible.keys()].reverse()])
       for (const id of orderedIds) {
         const message = visible.get(id)
-        if (message && !seen.has(id)) next.push(message)
+        if (!message || seen.has(id)) continue
+        if (message.category === 'BomUnreleased') {
+          try {
+            const key = 'uplm.bom-reminder.' + message.projectId + '.' + message.recipient
+            if (localStorage.getItem(key) === id) continue
+            localStorage.setItem(key, id)
+          } catch { /* 浏览器不支持存储时，在当前会话内去重。 */ }
+        } else if (!initialized) continue
+        next.push(message)
       }
     }
-    for (const message of notifications) seen.add(message.id)
+    for (const message of notifications) if (!message.category.startsWith('BomUnreleased') || visible.has(message.id)) seen.add(message.id)
 
     initialized = true
     displayed.value = next.sort((a, b) => Number(b.popup?.important === true) - Number(a.popup?.important === true))

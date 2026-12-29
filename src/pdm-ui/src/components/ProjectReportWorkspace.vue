@@ -6,19 +6,21 @@ import { useProjectBoards, type ReportAccess } from '../useProjectBoards'
 import { projectPortfolio, designPortfolio } from '../projectBoards'
 import { periodText, type Period } from '../portfolio'
 import type { WorkbenchTab } from '../projectWorkbench'
+import UnreleasedMaterials from './UnreleasedMaterials.vue'
+import type { MaterialPendingLine } from '../unreleasedMaterials'
 import PortfolioBoard from './PortfolioBoard.vue'
 import '../styles/project-boards.css'
 
 const props = defineProps<ReportAccess>()
-const emit = defineEmits<{ open: [projectId: string, tab: WorkbenchTab] }>()
+const emit = defineEmits<{ locate: [id: string, line: MaterialPendingLine]; open: [projectId: string, tab: WorkbenchTab] }>()
 const BusinessReport = defineAsyncComponent(() => import('./ProjectReportPage.vue'))
-type Mode = 'project' | 'design' | 'report'
+type Mode = 'project' | 'design' | 'report' | 'unreleased'
 const mode = ref<Mode>('project')
 const period = ref<Period>('current')
 const filter = ref(0)
 const panel = ref<HTMLElement>()
 const dark = ref<boolean>()
-const enabled = () => props.active !== false && mode.value !== 'report'
+const enabled = () => props.active !== false && mode.value !== 'report' && mode.value !== 'unreleased'
 const { snapshot, error, loading, refresh } = useProjectBoards(props, enabled, () => period.value)
 const { fullscreen, fullscreenError, toggleFullscreen } = useBoardPresentation(enabled, () => panel.value)
 const darkMode = computed(() => dark.value ?? document.documentElement.dataset.pdmColorScheme === 'dark')
@@ -46,8 +48,10 @@ watch([() => props.companyId, () => props.currentUsername], () => { mode.value =
       <button type="button" :aria-pressed="mode === 'project'" @click="mode = 'project'">项目看板</button>
       <button type="button" :aria-pressed="mode === 'design'" @click="mode = 'design'">设计看板</button>
       <button type="button" :aria-pressed="mode === 'report'" @click="mode = 'report'">经营报表</button>
+      <button type="button" :aria-pressed="mode === 'unreleased'" @click="mode = 'unreleased'">未发布物料</button>
     </nav>
-    <BusinessReport v-if="mode === 'report'" v-bind="props" @open="(id, tab) => emit('open', id, tab)" />
+    <UnreleasedMaterials v-if="mode === 'unreleased'" report :token="token" :company-id="companyId" :active="active" @locate="(id, row) => emit('locate', id, row)" />
+    <BusinessReport v-else-if="mode === 'report'" v-bind="props" @open="(id, tab) => emit('open', id, tab)" />
     <section v-else ref="panel" :class="['focus-board', { 'is-night': darkMode }]" :aria-label="title" :aria-busy="loading">
       <div class="board-body report-segment">
         <header class="board-head">
