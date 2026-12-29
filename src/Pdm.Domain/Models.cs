@@ -999,6 +999,9 @@ public sealed record ReleaseSetSelection(int DemandSets, int PublishedSets, int 
     public int TargetSets => PublishedSets + ReleaseSets;
     public BomSetReleaseSnapshot? Configuration { get; init; }
     public IReadOnlyDictionary<Guid, decimal>? DemandQuantities { get; init; }
+    // 按物料变更锁定已发套采用的配置版本。没有该标记的历史包仍按原值读取。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? AdjustedSetRevision { get; init; }
 }
 
 public sealed record ReleasePackage(

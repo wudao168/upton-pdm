@@ -22,6 +22,11 @@ public sealed record ReleaseDrawingReview(int Revision, IReadOnlyList<ReleaseDra
 
     public static bool Supports(ReleaseScope scope) => scope is ReleaseScope.NonStandardWithDrawing
         or ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardSupplement;
+    // 仅删除的增补包仍携带未变更的正式基线，但没有本次送审、转图或下发的新图纸。
+    public static bool IsRemovalOnly(ReleasePackage package) =>
+        package.Scope == ReleaseScope.NonStandardSupplement
+        && package.SelectedBomItemIds.Count == 0 && package.ConfirmedRemovedBomItemIds.Count > 0;
+
     public static ApprovalTask? ReviewTask(ReleasePackage package) => package.ApprovalTasks.OrderBy(t => t.StepOrder)
         .FirstOrDefault(t => t.Stage == ApprovalStage.MainDesigner)
         ?? package.ApprovalTasks.OrderBy(t => t.StepOrder).FirstOrDefault(t => t.Stage != ApprovalStage.MechanicalEngineer)

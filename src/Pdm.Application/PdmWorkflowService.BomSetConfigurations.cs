@@ -51,7 +51,9 @@ public sealed partial class PdmWorkflowService
             throw new PdmConflictException("BOM、需求套数或单套配置已变化，请刷新后重新核对。");
         var configurations = NormalizeSetConfigurations(request, current);
         var settings = current with { Configurations = configurations, BomChanged = false };
-        await repository.SaveBomSetConfigurationsAsync(projectId, kind, settings, BomSummaryProjection.Fingerprint(source), actor, ct);
+        // 持久化的是配置关联的 BOM 内容。客户端版本、提交复核及写入时的并发检查仍用完整指纹。
+        var persisted = settings with { BomFingerprint = ConfigurationSourceFingerprint(settings.AvailableItems) };
+        await repository.SaveBomSetConfigurationsAsync(projectId, kind, persisted, BomSummaryProjection.Fingerprint(source), actor, ct);
         return settings with { Revision = settings.Revision + 1 };
     }
 
@@ -79,6 +81,19 @@ public sealed partial class PdmWorkflowService
         return PrepareBomSetConfigurations(projectId, kind, source, demand, stored, published);
     }
 
+    // CAD 料号提前发布后会刷新对账及属性回写记录。它们不改变单套用量和物料，
+    // 实例、源版本、工艺、冲突标记、排除状态等仍由原 BOM 指纹逐项核对。
+    private static string ConfigurationSourceFingerprint(IEnumerable<BomItem> items) =>
+        BomSummaryProjection.Fingerprint(items.Select(item => item with
+        {
+            PropertyWritebackStatus = null,
+            ReconciliationStatus = item.ReconciliationStatus is ReconcileAutoAdded or "SourceMatched"
+                ? null : item.ReconciliationStatus,
+            ReconciliationNote = null,
+            ReconciliationUpdatedBy = null,
+            ReconciliationUpdatedAt = null
+        }));
+
     internal static BomSetConfigurations PrepareBomSetConfigurations(Guid projectId, BomKind kind, IReadOnlyList<BomItem> source,
         int demand, BomSetConfigurations? stored, IReadOnlyDictionary<Guid, int>? published = null)
     {
@@ -99,7 +114,9 @@ public sealed partial class PdmWorkflowService
             fingerprint)
         {
             AvailableItems = available,
-            BomChanged = stored is not null && (stored.BomFingerprint != fingerprint || stored.DemandSets != demand)
+            // 旧配置保存了完整指纹，内容一致时继续兼容。
+            BomChanged = stored is not null && (stored.DemandSets != demand ||
+                (stored.BomFingerprint != fingerprint && stored.BomFingerprint != ConfigurationSourceFingerprint(available)))
         };
     }
 

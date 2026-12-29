@@ -6,6 +6,41 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed partial class Phase1ReleaseWorkflowTests
 {
     [Fact]
+    public async Task BomSetConfigurationSurvivesReconciliationButStillRejectsStaleEditsAndChangedQuantities()
+    {
+        var repository = BusinessTestRepository.Create(TimeProvider.System);
+        var workflow = new PdmWorkflowService(repository, new UnusedFileStorage(), new RecordingPublisher(), TimeProvider.System);
+        var item = (await repository.GetBomAsync(ProjectId, BomKind.Standard, default)).First() with
+        {
+            Quantity = 2, ReconciliationStatus = "AutoAdded", ReconciliationNote = "图档新增"
+        };
+        Task<BomSetConfigurations> Read() => workflow.ReadBomSetConfigurationsAsync(ProjectId, BomKind.Standard,
+            "admin", UserRole.Administrator, default);
+        Task<BomSetConfigurations> Save(BomSetConfigurations request) => workflow.SaveBomSetConfigurationsAsync(
+            ProjectId, BomKind.Standard, request, "admin", UserRole.Administrator, default);
+        await repository.ReplaceBomAsync(ProjectId, BomKind.Standard, [item], default);
+        var saved = await Save(await Read());
+        var matched = item with
+        {
+            ReconciliationStatus = "SourceMatched", ReconciliationNote = "已核对",
+            ReconciliationUpdatedBy = "admin", ReconciliationUpdatedAt = DateTimeOffset.UtcNow,
+            PropertyWritebackStatus = CadPropertyWritebackStatus.Pending
+        };
+        await repository.ReplaceBomAsync(ProjectId, BomKind.Standard, [matched], default);
+        var checkedSheet = await Read();
+        Assert.False(checkedSheet.BomChanged);
+        Assert.Equal(saved.Revision, checkedSheet.Revision);
+        Assert.NotEqual(saved.BomFingerprint, checkedSheet.BomFingerprint);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Save(saved));
+        foreach (var changed in new[] { matched with { Quantity = 3 }, matched with { Material = "新材料" },
+                     matched with { ReconciliationStatus = "ManualOverrideMismatch" } })
+        {
+            await repository.ReplaceBomAsync(ProjectId, BomKind.Standard, [changed], default);
+            Assert.True((await Read()).BomChanged);
+        }
+    }
+
+    [Fact]
     public async Task BomSetConfigurationPersistsPerCategoryAndRejectsConcurrentOrInvalidEdits()
     {
         var repository = BusinessTestRepository.Create(TimeProvider.System);

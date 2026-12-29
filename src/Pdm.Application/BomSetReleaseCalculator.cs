@@ -13,7 +13,7 @@ public static class BomSetReleaseCalculator
         return CalculateRows(kind, configuredItems, sets, prior, ReviewQuantities(projectId, kind, configuredItems, history, prior));
     }
 
-    // 供项目级待发布核对使用。仅未发布的套数使用当前配置，已发布部分仍按各自冻结版本计量。
+    // 按套分批期间保留原批次用量。已发满后按当前配置展示增减需求，已发布量始终取实际快照。
     public static IReadOnlyList<BomSetReleaseLine> ProjectDemand(
         Guid projectId, BomKind kind, IReadOnlyList<BomItem> currentItems, BomSetConfigurations settings,
         IReadOnlyList<ReleasePackage> history, BomVersion? historicalVersion = null)
@@ -23,10 +23,12 @@ public static class BomSetReleaseCalculator
         var prior = ReadHistory(projectId, kind, currentItems, history, historicalVersion);
         var counts = PdmWorkflowService.PublishedBomSetCounts(prior.Baselines, projectId, kind);
         var remaining = new Dictionary<Guid, decimal>();
+        var fullyIssued = settings.Configurations.Count > 0 && settings.Configurations.All(c =>
+            c.Sets > 0 && counts.GetValueOrDefault(c.Id) == c.Sets);
         foreach (var configuration in settings.Configurations)
         {
             // 项目下调需求套数后，已经发布的批次仍用冻结单耗。催办只追加未发布套数，不能出现负需求。
-            var sets = Math.Max(0, configuration.Sets - counts.GetValueOrDefault(configuration.Id));
+            var sets = fullyIssued ? configuration.Sets : Math.Max(0, configuration.Sets - counts.GetValueOrDefault(configuration.Id));
             foreach (var row in configuration.Items)
             {
                 if (!current.ContainsKey(row.BomItemId))
@@ -35,17 +37,15 @@ public static class BomSetReleaseCalculator
             }
         }
         return CalculateRows(kind, remaining.Select(pair => current[pair.Key] with { Quantity = pair.Value }).ToArray(), 1, prior,
-            ReviewQuantities(projectId, kind, currentItems, history, prior));
+            ReviewQuantities(projectId, kind, currentItems, history, prior), fullyIssued);
     }
 
     private static IReadOnlyList<BomSetReleaseLine> CalculateRows(BomKind kind, IReadOnlyList<BomItem> configuredItems,
-        int sets, ReleaseQuantityComparison.History prior, IReadOnlyDictionary<string, decimal> reviewing)
+        int sets, ReleaseQuantityComparison.History prior, IReadOnlyDictionary<string, decimal> reviewing, bool fullTarget = false)
     {
         // 同一料号可被多种配置共用。换版后逐包累计原批次冻结用量，不把旧批次套数乘以新单耗。
-        var batches = prior.Baselines.Where(package => package.SetSelection?.Configuration is not null)
-            .SelectMany(package => FrozenRows(package, ReleaseQuantityComparison.FrozenItems(package, kind)))
-            .Select(entry => entry.Item with { Quantity = entry.Row.BatchQuantity });
-        var targets = BomReleaseAggregation.PriorQuantities(batches, configuredItems);
+        var targets = fullTarget ? new Dictionary<string, decimal>() :
+            BomReleaseAggregation.PriorQuantities(IssuedBatches(kind, prior.Baselines), configuredItems);
         return configuredItems.GroupBy(BomReleaseAggregation.MaterialKey)
             .Select(group =>
             {
@@ -61,6 +61,31 @@ public static class BomSetReleaseCalculator
                     target, credit, pending, batch, published, group.Select(row => row.Id).Order().ToArray())
                     { InReviewQuantity = inReview };
             }).ToArray();
+    }
+
+    // 从最近的基线往前读。按物料调整后的累计值取代该组更早的批次，其他组继续按各自原始用量累计。
+    private static IEnumerable<BomItem> IssuedBatches(BomKind kind, IReadOnlyList<ReleasePackage> baselines)
+    {
+        var replaced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var package in baselines)
+        {
+            if (package.SetSelection?.Configuration is not null)
+            {
+                foreach (var (row, item) in FrozenRows(package, ReleaseQuantityComparison.FrozenItems(package, kind)))
+                    if (!replaced.Contains(BomReleaseAggregation.MaterialKey(item)))
+                        yield return item with { Quantity = row.BatchQuantity };
+            }
+            else if (package.SetSelection?.AdjustedSetRevision is not null)
+            {
+                var selected = package.SelectedBomItemIds.ToHashSet();
+                foreach (var group in ReleaseQuantityComparison.FrozenItems(package, kind)
+                             .GroupBy(BomReleaseAggregation.MaterialKey, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (!group.Any(item => selected.Contains(item.Id)) || !replaced.Add(group.Key)) continue;
+                    foreach (var item in group) yield return item with { Quantity = package.DemandQuantity(item) };
+                }
+            }
+        }
     }
 
     public static IReadOnlyDictionary<string, decimal> PublishedQuantities(

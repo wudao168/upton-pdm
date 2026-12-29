@@ -3,7 +3,8 @@ namespace Upton.Pdm.Domain;
 public static class ReleasePreviewPolicy
 {
     public static bool RequiresConversion(ReleasePackage package) =>
-        ReleaseDrawingReview.Supports(package.Scope) || package.Scope == ReleaseScope.LegacyCombined && package.LocksDocuments;
+        ReleaseDrawingReview.Supports(package.Scope) && !ReleaseDrawingReview.IsRemovalOnly(package)
+        || package.Scope == ReleaseScope.LegacyCombined && package.LocksDocuments;
 
     /// <summary>只有具备完整审批记录和冻结转图来源的失败包可以恢复发布。</summary>
     public static bool CanResumeFailedPackage(ReleasePackage package) =>

@@ -12,6 +12,16 @@ it.each(['StandardFormal', 'StandardSupplement', 'StandardLongLead', 'Electrical
   expect(releasePreviewStateTag(old)).toBe('')
 })
 
+it('非标件仅删除仍审核变更，但没有待转图提醒或转图重试入口', () => {
+  const deletion = { ...release(), state: '已发布', selectedBomItemIds: [], confirmedRemovedBomItemIds: ['C'] }
+  expect(requiresReleasePreview(deletion)).toBe(false)
+  expect(releasePreviewUnfinished(deletion)).toBe(false)
+  expect(canRetryReleasePreview(deletion)).toBe(false)
+  expect(releasePreviewStateTag(deletion)).toBe('')
+  expect(requiresReleasePreview({ ...deletion, selectedBomItemIds: ['A'] })).toBe(true)
+  expect(requiresReleasePreview({ ...deletion, confirmedRemovedBomItemIds: [] })).toBe(true)
+})
+
 it('非标件长交期不锁图档也显示转图状态', () => {
   const longLead = { ...release('NonStandardLongLead'), locksDocuments: false, state: '已发布' }
   expect(requiresReleasePreview(longLead)).toBe(true)

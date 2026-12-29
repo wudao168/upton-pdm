@@ -4,6 +4,7 @@ import { ElDatePicker } from 'element-plus'
 import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import { describe, expect, it, vi } from 'vitest'
 import ReleaseCenter from '../src/components/ReleaseCenter.vue'
+import MobileApproval from '../src/components/MobileApproval.vue'
 import * as api from '../src/api'
 import { progress } from './reviewProgressFixture'
 import type { BomItem, CreateReleasePackageInput, DrawingReviewCandidate, ReleasePackageSummary } from '../src/types'
@@ -309,6 +310,129 @@ describe('ReleaseCenter', () => {
     electricalBomSnapshot: scope === 'ElectricalSupplement' ? items : [],
   })
   const frozenProps = { username: 'reviewer', pending: false, progress: 0, error: '', canManage: true, canDecide: false }
+  const configurationItem: BomItem = { ...frozenItem('cfg-1'), quantity: 2 }
+  const configurationOther: BomItem = { ...frozenItem('cfg-2'), quantity: 3 }
+  const configItems = [configurationItem, configurationOther]
+  const configuredBase: ReleasePackageSummary = {
+    ...frozenPackage([]), id: 'formal-base', scope: 'StandardFormal', number: 'RP-BASE', state: '已发布',
+    wholeSetMultiplier: 3, standardBomSnapshot: configItems,
+    setSelection: { demandSets: 3, publishedSets: 2, releaseSets: 1, demandQuantities: { 'cfg-1': 5, 'cfg-2': 8 } },
+  }
+  const configProps = {
+    ...frozenProps, projectId: 'qa-config', token: 'test', releasePackage: null,
+    preferredScope: 'StandardSupplement' as const, allowedScopes: ['StandardSupplement' as const],
+    releasePackages: [configuredBase], releaseItems: configItems, previousVersionItems: configItems,
+    previousVersionMultiplier: 3, previousPublishedSets: 3,
+  }
+  const sheet = (qty: number, sets = 2) => ({
+    revision: 2, demandSets: 3, bomFingerprint: 'test', availableItems: configItems,
+    configurations: [
+      { id: 'standard', name: '标准配置', sets: 2, publishedSets: sets,
+        items: [{bomItemId:'cfg-1',quantity:qty},{bomItemId:'cfg-2',quantity:3}] },
+      { id: 'special', name: '特殊配置', sets: 1, publishedSets: 1,
+        items: [{bomItemId:'cfg-1',quantity:1},{bomItemId:'cfg-2',quantity:1}] },
+    ],
+  })
+
+  it('标准配置已发两套，特殊配置已发一套，增补只提交勾选的 5 → 7，不将另一行 8 → 7 同时下发', async () => {
+    const request = vi.spyOn(api, 'requestJson').mockResolvedValue(sheet(3))
+    const wrapper = mount(ReleaseCenter, {props: configProps})
+    try {
+      await flushPromises()
+      expect(request.mock.calls.some(([path]) => path === '/api/projects/qa-config/boms/Standard/set-configurations')).toBe(true)
+      const rows = wrapper.findAll('.release-detail-picker tbody tr')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]!.findAll('td')[7]!.text()).toBe('7')
+      expect(rows[0]!.get('.release-change-details').text()).toContain('5 → 7（+2）')
+      expect(rows[1]!.get('.release-change-details').text()).toContain('8 → 7（-1）')
+      await rows[1]!.get('input[type=checkbox]').setValue(false)
+      expect(rows[1]!.findAll('td')[7]!.text()).toBe('—')
+      await wrapper.get('input[aria-label="变更原因 设计问题 / 设计变更"]').setValue(true)
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemIds: ['cfg-1'], confirmedRemovedBomItemIds: [] })
+    } finally { wrapper.unmount(); request.mockRestore() }
+  })
+
+  it('部分已发时依据已发布的配置套数减量，不把未发套数纳入目标，删除须另行确认', async () => {
+    const request = vi.spyOn(api, 'requestJson').mockResolvedValue(sheet(3, 1))
+    const wrapper = mount(ReleaseCenter, {props: { ...configProps, previousPublishedSets: 2, releaseItems: [configurationItem] }})
+    try {
+      await flushPromises()
+      const rows = wrapper.findAll('.release-detail-picker tbody tr')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]!.findAll('td')[7]!.text()).toBe('4')
+      expect(rows[0]!.get('.release-change-details').text()).toContain('5 → 4（-1）')
+      expect(rows[1]!.findAll('td')[7]!.text()).toBe('—')
+      await rows[1]!.get('input[type=checkbox]').setValue(true)
+      expect(rows[1]!.findAll('td')[7]!.text()).toBe('0')
+      expect(rows[1]!.get('.release-change-details').text()).toContain('8 → 0（-8）')
+    } finally { wrapper.unmount(); request.mockRestore() }
+  })
+
+  it.each([true, false])('同料号移除第三个实例后按整组从 8 减至 6，其他单位保留冻结值（汇总显示 %s）', async summarized => {
+    const ids = ['B1', 'B2', 'B3']
+    const instances = ids.map(id => ({ ...configurationOther, id, quantity: 1 }))
+    const otherUnit = { ...configurationOther, id: 'B4', unit: '台', quantity: 1 }
+    const raw = [...instances, otherUnit]
+    const items = summarized ? [{ ...instances[0]!, quantity: 3, summaryItemIds: ids }, otherUnit] : raw
+    const data = sheet(2)
+    const request = vi.spyOn(api, 'requestJson').mockResolvedValue({ ...data, availableItems: raw,
+      configurations: data.configurations.map(c => ({ ...c, items: ids.slice(0, 2).map(bomItemId => ({ bomItemId, quantity: 1 })) })) })
+    const base = { ...configuredBase, standardBomSnapshot: raw,
+      setSelection: { ...configuredBase.setSelection!, demandQuantities: { B1: 3, B2: 3, B3: 2, B4: 1 } } }
+    const wrapper = mount(ReleaseCenter, {props: { ...configProps, releasePackages: [base], releaseItems: items,
+      previousSummaryItems: items, previousVersionItems: raw }})
+    try {
+      await flushPromises()
+      const rows = wrapper.findAll('.release-detail-picker tbody tr')
+      expect(rows).toHaveLength(1)
+      expect(rows[0]!.get('.release-change-details').text()).toContain(summarized ? '8 → 6（-2）' : '2 → 0（-2）')
+      await rows[0]!.get('input[type=checkbox]').setValue(false)
+      await rows[0]!.get('input[type=checkbox]').setValue(true)
+      await wrapper.get('input[aria-label="变更原因 设计问题 / 设计变更"]').setValue(true)
+      await wrapper.get('form').trigger('submit')
+      const submitted = wrapper.emitted('create')?.[0]?.[0] as {selectedBomItemIds: string[]}
+      expect([...submitted.selectedBomItemIds].sort()).toEqual(ids)
+    } finally { wrapper.unmount(); request.mockRestore() }
+  })
+
+  it('增补单冻结后仅查看冻结前后数量，不再依赖现行配置和单套数量', async () => {
+    const request = vi.spyOn(api, 'requestJson').mockResolvedValue(sheet(42))
+    const release = { ...frozenPackage(configItems), wholeSetMultiplier: 3, selectedBomItemIds: ['cfg-1'],
+      setSelection: {demandSets:3,publishedSets:3,releaseSets:0,demandQuantities:{'cfg-1':7,'cfg-2':8}} }
+    const wrapper = mount(ReleaseCenter, {props: {...configProps, releasePackage: release}})
+    try {
+      await flushPromises()
+      expect(request.mock.calls.some(([path]) => path.endsWith('/set-configurations'))).toBe(false)
+      const table = wrapper.get('.pdm-release-frozen-table')
+      const labels = table.findAll('th').map(h => h.text())
+      expect(table.findAll('tbody tr')).toHaveLength(1)
+      const cells = table.get('tbody tr').findAll('td')
+      expect(['原数量','增减','现数量'].map(label => cells[labels.indexOf(label)]!.text())).toEqual(['5','+2','7'])
+      await wrapper.findAll('button').find(b=>b.text().startsWith('完整 BOM'))!.trigger('click')
+      const totalIndex = table.findAll('th').findIndex(c=>c.text()==='BOM总量')
+      expect(table.findAll('tbody tr').map(tr=>tr.findAll('td')[totalIndex]!.text())).toEqual(['7','8'])
+    } finally { wrapper.unmount(); request.mockRestore() }
+  })
+
+  it('已发配置读取失败时禁止提交，重试后恢复正确的配置变更', async () => {
+    const request = vi.spyOn(api, 'requestJson').mockImplementation(async path => {
+      if (path.endsWith('/set-configurations')) throw new Error('断网')
+      return {}
+    })
+    const wrapper = mount(ReleaseCenter, {props: configProps})
+    try {
+      await flushPromises()
+      const alert = wrapper.get('.release-detail-picker [role=alert]')
+      expect(alert.text()).toContain('未能核对已发布套数')
+      await wrapper.get('form').trigger('submit')
+      expect(wrapper.emitted('create')).toBeUndefined()
+      request.mockResolvedValue(sheet(3))
+      await alert.get('button').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.release-change-details').text()).toContain('5 → 7（+2）')
+    } finally { wrapper.unmount(); request.mockRestore() }
+  })
   const quantityItem: BomItem = { id: 'cylinder', kind: 'Standard', sequence: 1, drawingNumber: 'C-1', name: '气缸',
     quantity: 62, unit: '001', revision: 'W1', complete: true }
   const quantityLine = { materialKey: 'C-1|001', materialCode: 'C-1', unit: '001', name: '气缸',
@@ -449,6 +573,36 @@ describe('ReleaseCenter', () => {
     await wrapper.findAll('button').find(b=>b.text()==='图档审核')!.trigger('click')
     expect(wrapper.emitted('reviewDocuments')?.[0]).toEqual([release.id])
     wrapper.unmount()
+  })
+  it.each([true, false])('非标仅删除保留空审核轮次，网页和移动端按原任务权限直接审核 BOM，允许审批 %s', async canDecide => {
+    const release: ReleasePackageSummary = {
+      ...frozenPackage([], 'NonStandardSupplement'), state: '工艺审核', confirmedRemovedBomItemIds: ['C'],
+      steps: [{id:'main',stage:'主设审核',assignee:'reviewer',status:'current',detail:''}],
+      drawingReview: { revision: 1, items: [] },
+    }
+    const list = vi.spyOn(api, 'listReleasePackages').mockResolvedValue([release])
+    const review = vi.spyOn(api, 'requestJson').mockResolvedValue(progress())
+    const emergency = vi.spyOn(api, 'getApprovalEmergencyCapability').mockResolvedValue({ canDecide: false })
+    const desktop = mount(ReleaseCenter, { props: { ...frozenProps, token: 'test', canDecide, releasePackage: release } })
+    const mobile = mount(MobileApproval, { props: { token:'test', username:'reviewer', permissions:[],
+      task: { id:'main', projectId:'qa', projectCode:'QA', projectName:'验收', kind:'release', canDecide,
+        stage:'主设审核', packageState:'工艺审核', createdAt:'2026-12-29', releasePackageId: release.id } } })
+    try {
+      await flushPromises()
+      const buttons = desktop.findAll('button')
+      expect(buttons.some(button => button.text() === '图档审核')).toBe(false)
+      expect(buttons.some(button => button.text() === '通过')).toBe(canDecide)
+      expect(mobile.find('.mobile-approval-actions').exists()).toBe(canDecide)
+      expect(mobile.find('.release-drawing-review').exists()).toBe(false)
+      if (canDecide) {
+        await buttons.find(button => button.text() === '通过')!.trigger('click')
+        expect(desktop.emitted('decide')).toEqual([['main', 'Approved', '同意']])
+        expect(mobile.get('.mobile-approval-actions button[type=submit]').attributes('disabled')).toBeUndefined()
+      }
+    } finally {
+      desktop.unmount(); mobile.unmount()
+      list.mockRestore(); review.mockRestore(); emergency.mockRestore()
+    }
   })
   it('提前4首次纳入目标6只新增2，后续增加与删除恢复不重复抵扣，并按单位分开合计', async () => {
     const a = {...frozenItem('first'),drawingNumber:'FIRST',quantity:1}

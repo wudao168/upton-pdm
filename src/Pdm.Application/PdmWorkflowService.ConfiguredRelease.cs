@@ -60,6 +60,12 @@ public sealed partial class PdmWorkflowService
 
     private async Task RequireSetPreviewAsync(ReleasePackage package, CancellationToken ct)
     {
+        if (package.SetSelection?.AdjustedSetRevision is long revision)
+        {
+            var currentSheet = await repository.FindBomSetConfigurationsAsync(package.ProjectId, ReleaseScopeBomKind(package.Scope), ct);
+            if ((currentSheet?.Revision ?? 0) != revision)
+                throw new PdmConflictException("单套配置已变更，请重新核对所选物料的增减数量后再提交。");
+        }
         if (package.SetSelection?.Configuration is not { } frozen) return;
         var request = new BomSetReleaseRequest(frozen.ConfigurationId, frozen.Revision,
             package.SetSelection.ReleaseSets, frozen.BomFingerprint);
@@ -69,16 +75,34 @@ public sealed partial class PdmWorkflowService
     }
 
     // 工程 BOM 保留原单套用量，另行冻结每个实例的累计需求。未选行延续上期数量。
-    private static ReleaseSetSelection? FreezeDemandQuantities(ReleaseSetSelection? selection, ReleasePackage? previous,
-        BomKind kind, IReadOnlyList<BomItem> snapshot, IReadOnlyList<BomItem> selected, int multiplier)
+    private async Task<ReleaseSetSelection?> FreezeDemandQuantitiesAsync(ReleaseSetSelection? selection, ReleasePackage? previous,
+        BomKind kind, IReadOnlyList<BomItem> snapshot, IReadOnlyList<BomItem> selected, int multiplier, CancellationToken ct)
     {
         if (selection?.Configuration is null && previous?.SetSelection?.DemandQuantities is null) return selection;
         var old = BaselineItems(previous, kind).ToDictionary(item => item.Id);
         var selectedIds = selected.Select(item => item.Id).ToHashSet();
         var totals = new Dictionary<Guid, decimal>();
+        var issued = new Dictionary<Guid, decimal>();
+        var configuredGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (selection?.Configuration is null && previous is not null && selected.Count > 0)
+        {
+            var sheet = await LoadBomSetConfigurationsAsync(previous.ProjectId, kind, ct);
+            foreach (var issuedConfig in sheet.Configurations.Where(c => c.PublishedSets > 0))
+                foreach (var row in issuedConfig.Items)
+                    issued[row.BomItemId] = issued.GetValueOrDefault(row.BomItemId) + issuedConfig.PublishedSets * row.Quantity;
+            foreach (var row in sheet.AvailableItems.Where(row => issued.ContainsKey(row.Id)))
+                configuredGroups.Add(BomReleaseAggregation.MaterialKey(row));
+            if (selected.Any(item => configuredGroups.Contains(BomReleaseAggregation.MaterialKey(item))))
+            {
+                selection ??= new ReleaseSetSelection(sheet.DemandSets, multiplier, 0, previous.Id);
+                selection = selection with { AdjustedSetRevision = sheet.Revision };
+            }
+        }
         foreach (var item in snapshot)
         {
-            if (old.TryGetValue(item.Id, out var prior)
+            if (selectedIds.Contains(item.Id) && configuredGroups.Contains(BomReleaseAggregation.MaterialKey(item)))
+                totals[item.Id] = issued.GetValueOrDefault(item.Id);
+            else if (old.TryGetValue(item.Id, out var prior)
                 && (!selectedIds.Contains(item.Id) || item.Quantity == prior.Quantity
                     && BomReleaseAggregation.MaterialKey(item) == BomReleaseAggregation.MaterialKey(prior)))
                 totals[item.Id] = previous!.DemandQuantity(prior);

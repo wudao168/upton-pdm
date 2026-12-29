@@ -8,8 +8,15 @@ public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeP
 {
     public static async Task<ReleaseDrawingReview> CaptureAsync(IPdmRepository repository, ReleasePackage package, CancellationToken ct)
     {
+        if (ReleaseDrawingReview.IsRemovalOnly(package))
+        {
+            if (package.DrawingDocumentCount > 0 || package.VersionBindings?.Any(binding => binding.Publish) == true)
+                throw new PdmConflictException("仅删除物料的发布包仍包含待发布图纸，请重新保存草稿后再提交。");
+            return NewRound(package, []);
+        }
+        var selected = package.SelectedBomItemIds.ToHashSet();
         var items = package.NonStandardBomSnapshot.Where(i => !i.IsPendingRemoval && !i.IsManuallyExcluded && !i.IsReleaseExcluded
-            && (package.SelectedBomItemIds.Count == 0 || package.SelectedBomItemIds.Contains(i.Id))).ToArray();
+            && (selected.Count == 0 || selected.Contains(i.Id))).ToArray();
         var drawings = new List<ReleaseDrawingReviewItem>();
         foreach (var binding in package.VersionBindings ?? [])
         {
@@ -52,13 +59,16 @@ public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeP
             || drawings.Any(d => frozen.TryGetValue(d.DocumentId, out var model)
                 && model != required.GetValueOrDefault(d.DocumentId)))
             throw new PdmConflictException("关联工程图已变化，请重新保存草稿并核对全部图纸后再提交。");
-        return new((package.DrawingReview?.Revision ?? 0)+1,drawings) {
+        return NewRound(package, drawings);
+    }
+
+    private static ReleaseDrawingReview NewRound(ReleasePackage package, IReadOnlyList<ReleaseDrawingReviewItem> drawings) =>
+        new((package.DrawingReview?.Revision ?? 0)+1,drawings) {
             RoundId = Guid.NewGuid(), NodeDriven = true,
             ArchivedItems = (package.DrawingReview?.ArchivedItems ?? []).Concat(package.DrawingReview?.Items ?? [])
                 .Where(i=>drawings.All(d=>d.DocumentId!=i.DocumentId)).GroupBy(i=>i.DocumentId)
                 .Select(g=>g.Last()).ToArray()
         };
-    }
 
     public async Task<ReleasePackage> DecideAsync(Guid packageId, ReleaseDrawingReviewDecision input, string actor, UserRole role, CancellationToken ct, bool emergencySubstitute = false)
     {

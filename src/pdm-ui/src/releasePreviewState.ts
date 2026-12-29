@@ -11,7 +11,20 @@ export function projectReleaseAttention(project: Pick<ProjectSummary, 'hasReleas
   return now >= latest && now - latest < 24 * 60 * 60 * 1000 ? 'new' : ''
 }
 
-export function requiresReleasePreview(release: Pick<ReleasePackageSummary, 'locksDocuments' | 'scope'>) {
+type PreviewScope = Pick<ReleasePackageSummary, 'locksDocuments' | 'scope' | 'confirmedRemovedBomItemIds'>
+  & Partial<Pick<ReleasePackageSummary, 'selectedBomItemIds'>>
+
+function isRemovalOnly(release: PreviewScope) {
+  return release.scope === 'NonStandardSupplement' && !!release.confirmedRemovedBomItemIds?.length && !release.selectedBomItemIds?.length
+}
+
+// 纯删除也要保留审核轮次，但没有图纸可审。其他包保留原有图档审核入口及权限判断。
+export function usesDrawingReview(release?: ReleasePackageSummary | null) {
+  return !!release?.drawingReview && !(isRemovalOnly(release) && release.drawingReview.items.length === 0)
+}
+
+export function requiresReleasePreview(release: PreviewScope) {
+  if (isRemovalOnly(release)) return false
   return ['NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement'].includes(release.scope)
     || release.scope === 'LegacyCombined' && release.locksDocuments !== false
 }

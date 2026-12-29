@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { releaseDecisionMessage } from '../releaseApprovalFeedback'
+import { usesDrawingReview } from '../releasePreviewState'
 import { sharedDrawingLabel } from '../materialCopy'
 import { incompleteOutsidePurchase } from '../outsidePurchase'
 import OutsidePurchaseDetails from './OutsidePurchaseDetails.vue'
@@ -22,6 +23,7 @@ const props = defineProps<{ task: MyApprovalTask; token: string; username: strin
 const emit = defineEmits<{ done: [message?: string]; back: [] }>()
 const release = ref<ReleasePackageSummary>(), plan = ref<ProjectValidationPlan>(), loading = ref(true), pending = ref(false)
 const history = ref<ReleasePackageSummary[]>([])
+const drawingReviewRequired = computed(() => usesDrawingReview(release.value))
 const error = ref(''), comment = ref(''), preview = ref(''), previewName = ref('')
 const scope = props.task.qualityAcceptance ? '/quality' : ''
 const { write: projectWritable } = useProjectCenterAccess()
@@ -92,11 +94,11 @@ onBeforeUnmount(closePreview)
     <p v-if="loading" role="status">正在读取审批资料…</p>
     <p v-if="error" role="alert" class="mobile-error">{{ error }} <button :disabled="pending" @click="load">刷新</button></p>
     <template v-if="release">
-      <ReleaseApprovalProgress v-if="!release.drawingReview" :steps="release.steps" :state="release.state" :username="username" />
+      <ReleaseApprovalProgress v-if="!drawingReviewRequired" :steps="release.steps" :state="release.state" :username="username" />
       <details><summary>审批流程与记录</summary><ol><li v-for="step in release.steps" :key="step.id">{{ step.stage }} · <PersonName :name="displayUserName(step.decisionBy || step.assignee)" /> · {{ step.detail }}<p v-if="step.comment">处理意见：{{ step.comment }}</p></li></ol></details>
       <OutsidePurchaseDetails v-if="release.scope === 'PlannedOutsidePurchase'" :release="release" />
       <p v-else-if="release.changeReason">变更原因：{{ release.changeReason }}</p>
-      <ReleaseDrawingReviewPanel v-if="release.drawingReview" :release="release" :history="history" :token="token" :username="username" :editable="!!active" @updated="release = $event" />
+      <ReleaseDrawingReviewPanel v-if="drawingReviewRequired" :release="release" :history="history" :token="token" :username="username" :editable="!!active" @updated="release = $event" />
       <h3>本次审批的图档版本</h3><p v-if="!bindings.length">本次审批未绑定图档。</p>
       <article v-for="binding in bindings" :key="binding.documentId" class="mobile-record"><strong>{{ binding.fileName || binding.documentId }}</strong><p>版本 {{ binding.revision }}</p><button v-if="/\.slddrw$|\.pdf$/i.test(binding.fileName || '')" :disabled="pending" @click="showDrawing(binding)">查看此版本图纸</button></article>
       <template v-if="release.scope !== 'PlannedOutsidePurchase'">
@@ -110,15 +112,15 @@ onBeforeUnmount(closePreview)
       <h3>审批附件</h3><button v-for="file in plan.attachments" :key="file.id" :disabled="pending" @click="attachment(file.id, file.originalFileName)">{{ file.originalFileName }} · 第{{ file.fileVersion }}版</button>
       <ol><li v-for="step in plan.approvalTasks" :key="step.id">{{ step.stepName }} · <PersonName :name="displayUserName(step.assignee)" /><p v-if="step.decisionComment">{{ step.decisionComment }}</p></li></ol>
     </template>
-    <ApprovalNoteEditor v-if="!release?.drawingReview" v-model="note" :identity="task.id" :label="plan ? '计划备注' : '发布备注'" :nodes="nodes.map(node => node.participants)" :editable="!!active && editNote" />
-    <ReleaseReviewProgress v-if="active && release && !release.drawingReview" ref="progress" :task-id="task.id" :token="token" />
-    <form v-if="active && !release?.drawingReview" class="mobile-approval-actions" @submit.prevent="decide('Approved')">
+    <ApprovalNoteEditor v-if="!drawingReviewRequired" v-model="note" :identity="task.id" :label="plan ? '计划备注' : '发布备注'" :nodes="nodes.map(node => node.participants)" :editable="!!active && editNote" />
+    <ReleaseReviewProgress v-if="active && release && !drawingReviewRequired" ref="progress" :task-id="task.id" :token="token" />
+    <form v-if="active && !drawingReviewRequired" class="mobile-approval-actions" @submit.prevent="decide('Approved')">
       <label>处理意见<textarea v-model="comment" aria-label="审批处理意见" rows="3" maxlength="500" :disabled="pending" /></label>
       <button type="submit" class="pdm-primary-action" :disabled="pending || (!!release && !progress?.complete)">{{ pending ? '正在处理…' : '通过审批' }}</button>
       <button type="button" :disabled="pending" @click="decide('Rejected')">退回修改</button>
       <button v-if="comment" type="button" :disabled="pending" @click="comment = ''">清空意见</button>
     </form>
-    <p v-else-if="!loading && !error && !release?.drawingReview">当前事项已处理、尚未轮到当前账号，或当前账号没有审批权限，请返回待办刷新。</p>
+    <p v-else-if="!loading && !error && !drawingReviewRequired">当前事项已处理、尚未轮到当前账号，或当前账号没有审批权限，请返回待办刷新。</p>
     <el-dialog :model-value="!!preview" :title="previewName" width="100%" fullscreen destroy-on-close @close="closePreview"><PdfDrawingViewer v-if="preview" :url="preview" :fill-height="true" /></el-dialog>
   </section>
 </template>

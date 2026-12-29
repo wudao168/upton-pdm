@@ -3163,7 +3163,7 @@ public sealed partial class PdmWorkflowService(
         BomVersion? nonStandardVersion = null;
         BomVersion? electricalVersion = null;
         var snapshotItems = await SupplementSnapshotItemsAsync(projectId, scope, targetKind, targetItems, previousRelease, cancellationToken, confirmedRemovedBomItemIds);
-        setSelection = FreezeDemandQuantities(setSelection, previousRelease, targetKind, snapshotItems, targetItems, wholeSetMultiplier);
+        setSelection = await FreezeDemandQuantitiesAsync(setSelection, previousRelease, targetKind, snapshotItems, targetItems, wholeSetMultiplier, cancellationToken);
         await ValidateRemovedBomBaselineAsync(scope, confirmedRemovedBomItemIds, projectId, cancellationToken);
 
         // 正式发布会把本次选中的明细写入工作版本。先校验交付信息和审批人，失败时保留完整工作稿。
@@ -3182,13 +3182,13 @@ public sealed partial class PdmWorkflowService(
             var allVersions = await repository.ListBomVersionsAsync(projectId, null, cancellationToken);
             BomVersion? LatestReleased(BomKind kind) => allVersions.FirstOrDefault(version => version.Kind == kind && version.State == BomVersionState.Released);
             standardVersion = targetKind == BomKind.Standard
-                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Standard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null)
+                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Standard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null || setSelection?.AdjustedSetRevision is not null)
                 : LatestReleased(BomKind.Standard);
             nonStandardVersion = targetKind == BomKind.NonStandard
-                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.NonStandard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null)
+                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.NonStandard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null || setSelection?.AdjustedSetRevision is not null)
                 : LatestReleased(BomKind.NonStandard);
             electricalVersion = targetKind == BomKind.Electrical
-                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Electrical, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null)
+                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Electrical, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null || setSelection?.AdjustedSetRevision is not null)
                 : LatestReleased(BomKind.Electrical);
         }
 
@@ -3389,14 +3389,15 @@ public sealed partial class PdmWorkflowService(
                 targetKind == BomKind.Standard ? package.StandardBomVersionId : package.NonStandardBomVersionId);
             var selectedIds = selectedItems.Select(item => item.Id).ToArray();
             var itemOverrides = NormalizeBomItemDeliveryOverrides(bomItemDeliveryOverrides ?? package.BomItemDeliveryOverrides, selectedIds);
+            var frozenSelection = await FreezeDemandQuantitiesAsync(updated.SetSelection, previousRelease, targetKind, snapshotItems, selectedItems, wholeSetMultiplier, cancellationToken);
             var targetVersion = await ResolveBomVersionForReleaseAsync(
                 package.ProjectId, targetKind, snapshotItems, actor,
                 package.ChangeNumber ?? package.Number, normalizedReason,
                 package.EffectiveSerialFrom ?? project.SerialNumbers.FirstOrDefault() ?? "未指定",
-                package.EffectiveSerialTo, settings.ValidationRules, cancellationToken, updated.SetSelection?.Configuration is not null);
+                package.EffectiveSerialTo, settings.ValidationRules, cancellationToken, frozenSelection?.Configuration is not null || frozenSelection?.AdjustedSetRevision is not null);
             var scoped = updated with
             {
-                SetSelection = FreezeDemandQuantities(updated.SetSelection, previousRelease, targetKind, snapshotItems, selectedItems, wholeSetMultiplier),
+                SetSelection = frozenSelection,
                 ReferenceSnapshotId = snapshot?.SnapshotId,
                 ChangeReason = normalizedReason,
                 SelectedBomItemIds = selectedIds,
@@ -5946,7 +5947,7 @@ public sealed partial class PdmWorkflowService(
             ? RequiredComment(comment, "退回原因")
             : string.IsNullOrWhiteSpace(comment) ? "同意" : comment.Trim();
         var activeNode = pendingPackage.ApprovalTasks.First(task => task.Id == taskId);
-        if (decision == ApprovalDecision.Approved && pendingPackage.DrawingReview is null
+        if (decision == ApprovalDecision.Approved && pendingPackage.DrawingReview is not { Items.Count: > 0 }
             && activeNode.Participants?.Policy?.RequireOpinion == true && string.IsNullOrWhiteSpace(originalComment))
             throw new PdmRuleException("该审批节点要求填写同意意见。");
         if (decision == ApprovalDecision.Approved)

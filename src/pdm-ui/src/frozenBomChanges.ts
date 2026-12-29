@@ -1,4 +1,5 @@
 import type { BomItem, ReleasePackageSummary } from './types'
+import type { BomSetConfigurationSheet } from './bomSetConfigurations'
 import { releaseMaterialKey } from './releaseEarlyCredits'
 import { copyDescription, copyKey, isMaterialCopy, sameBomInstance } from './materialCopy'
 
@@ -6,6 +7,42 @@ export const releaseQuantity = (value: number) => Number(value.toFixed(8))
 export const releaseInstanceIds = (item: BomItem): string[] => item.summaryItemIds?.length
   ? item.summaryItemIds : item.id ? [item.id] : []
 
+type DemandMap = Readonly<Record<string, number>>
+export function releaseItemTotal(item: BomItem, multiplier: number, totals?: DemandMap | null) {
+  const ids = releaseInstanceIds(item)
+  if (totals && ids.length && ids.every(id => totals[id] != null))
+    return releaseQuantity(ids.reduce((sum, id) => sum + totals[id]!, 0))
+  return releaseQuantity(Number(item.quantity) * multiplier)
+}
+
+/** 只重算已经发布的套数。配置内按同一料号和单位核算，整组在配置外时保留原按物料逻辑。 */
+export function configuredSupplementTotals(sheet: BomSetConfigurationSheet, baseline: BomItem[],
+  frozen: DemandMap | null | undefined, multiplier: number) {
+  const totals: Record<string, number> = {}
+  let published = false
+  for (const config of sheet.configurations) {
+    const sets = config.publishedSets ?? 0
+    if (!sets) continue
+    published = true
+    for (const { bomItemId, quantity } of config.items)
+      totals[bomItemId] = releaseQuantity((totals[bomItemId] ?? 0) + quantity * sets)
+  }
+  if (!published) return
+  const materials = new Set(sheet.availableItems.filter(item => item.id && totals[item.id] != null).map(frozenMaterialKey))
+  const previous = new Map(baseline.map(item => [item.id, item]))
+  for (const item of sheet.availableItems) {
+    const id = item.id
+    if (!id || totals[id] != null) continue
+    if (materials.has(frozenMaterialKey(item))) {
+      totals[id] = 0
+      continue
+    }
+    const old = previous.get(id)
+    totals[id] = old && frozen?.[id] != null && old.quantity === item.quantity && frozenMaterialKey(old) === frozenMaterialKey(item)
+      ? frozen[id] : releaseItemTotal(item, multiplier)
+  }
+  return { totals, materials }
+}
 export const itemKey = (item: BomItem) => `${(item.drawingNumber || `${item.name}|${item.specification}`).trim().toLocaleLowerCase()}|${item.unit?.trim().toLocaleLowerCase() ?? ''}`
 const comparedFields: Array<{ key: keyof BomItem; label: string }> = [
   { key: 'kind', label: '分类' }, { key: 'unit', label: '单位' }, { key: 'drawingNumber', label: '物料编码' },
@@ -19,7 +56,8 @@ function isFormalRevisionPromotion(previous: string, current: string) {
   const work = /^(?:([A-Z]+)-)?W1$/i.exec(previous)
   return Boolean(work && current.toUpperCase() === (work[1]?.toUpperCase() ?? 'A'))
 }
-export function changedRows(current: BomItem[], previous: BomItem[], multiplier = 1, previousMultiplier = 1) {
+export function changedRows(current: BomItem[], previous: BomItem[], multiplier = 1, previousMultiplier = 1,
+  targets?: DemandMap, baseline?: DemandMap | null) {
   const remaining = new Set(previous)
   const matches = new Map<BomItem, BomItem>()
   const sameContext = (item: BomItem, old: BomItem) => (item.engineeringKitReferenceId ?? '') === (old.engineeringKitReferenceId ?? '')
@@ -59,11 +97,13 @@ export function changedRows(current: BomItem[], previous: BomItem[], multiplier 
   for (const item of current) {
     const old = matches.get(item)
     if (!old) { rows.push({ item, change: '新增', details: [isMaterialCopy(item) ? copyDescription(item) : '上一发布版不存在此项'] }); continue }
-    const value = (row: BomItem, key: keyof BomItem, factor: number) => key === 'quantity' ? String(releaseQuantity(Number(row.quantity) * factor)) : fieldValue(row, key)
-    const details = comparedFields.filter(field => value(old, field.key, previousMultiplier) !== value(item, field.key, multiplier)
+    const before = releaseItemTotal(old, previousMultiplier, baseline)
+    const after = releaseItemTotal(item, multiplier, targets)
+    const value = (row: BomItem, key: keyof BomItem, total: number) => key === 'quantity' ? String(total) : fieldValue(row, key)
+    const details = comparedFields.filter(field => value(old, field.key, before) !== value(item, field.key, after)
       && !(field.key === 'revision' && isFormalRevisionPromotion(fieldValue(old, field.key), fieldValue(item, field.key))))
-      .map(field => `${field.label}：${value(old, field.key, previousMultiplier) || '—'} → ${value(item, field.key, multiplier) || '—'}`)
-    if (multiplier !== previousMultiplier) details.unshift(`整套倍率：×${previousMultiplier} → ×${multiplier}`)
+      .map(field => `${field.label}：${value(old, field.key, before) || '—'} → ${value(item, field.key, after) || '—'}`)
+    if (!targets && multiplier !== previousMultiplier) details.unshift(`整套倍率：×${previousMultiplier} → ×${multiplier}`)
     if (details.length) rows.push({ item, previousItem: old, change: '修改', details })
   }
   rows.push(...[...remaining].map(item => ({ item, previousItem: item, change: '删除', details: ['当前发布范围已移除此项'] })))
@@ -117,7 +157,7 @@ export function frozenBomChanges(release: ReleasePackageSummary, current: BomIte
   const quantities = release.setSelection?.demandQuantities
   if (quantities || previousQuantities) {
     const apply = (rows: BomItem[], totals: typeof quantities, factor: number) => rows.map(item => ({
-      ...item, quantity: totals?.[item.id ?? ''] ?? releaseQuantity(item.quantity * factor),
+      ...item, quantity: releaseItemTotal(item, factor, totals),
     }))
     current = apply(current, quantities, multiplier)
     baseline = apply(baseline, previousQuantities, previousMultiplier)
