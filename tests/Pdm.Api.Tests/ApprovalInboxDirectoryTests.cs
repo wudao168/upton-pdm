@@ -37,6 +37,9 @@ public sealed class ApprovalInboxDirectoryTests
             {
                 services.RemoveAll<IPdmRepository>();
                 services.AddSingleton(proxy);
+                // 项目工作状态由同一套内存数据提供，不能将统计调用的代理强转为实体仓库。
+                services.RemoveAll<IProjectPlanningRepository>();
+                services.AddSingleton<IProjectPlanningRepository>(new InMemoryProjectPlanningRepository(repository));
                 services.AddSingleton(repository.ProjectFiles);
                 services.AddDataProtection().UseEphemeralDataProtectionProvider();
                 services.RemoveAll<IPersistentSessionTokenService>();
@@ -148,7 +151,7 @@ public sealed class ApprovalInboxDirectoryTests
         .GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, null, [typeof(MySqlErrorCode), typeof(string)], null)!
         .Invoke([code, "raw-diagnostic"]);
 
-    public interface IInboxRepository : IPdmRepository, IReleaseReviewStore { }
+    public interface IInboxRepository : IPdmRepository, IReleaseReviewStore, IProjectApplicationRepository { }
 
     public class DirectoryRepositoryProxy : DispatchProxy
     {

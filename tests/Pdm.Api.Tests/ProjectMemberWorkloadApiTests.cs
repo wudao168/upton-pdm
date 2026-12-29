@@ -64,6 +64,9 @@ public sealed class ProjectMemberWorkloadApiTests
         var administrator = (await client.GetFromJsonAsync<ProjectMemberWorkloadRow[]>(Route(root)))!;
         Assert.Contains(administrator.Single(member => member.MemberId == other).Todos, todo => todo.Title == "核对工装反馈");
 
+        var adminTodos = administrator.Single(member => member.MemberId == other).Todos;
+        Assert.Contains(adminTodos, todo => todo.Title == "已读事项" && todo.ProjectId == root.Id);
+        Assert.DoesNotContain(adminTodos, todo => todo.Title == "已结束事项");
         var initial = await repository.GetAuthorizationSettingsAsync(default);
         const string contentRole = "qa-workload-project-scope";
         const string detailRole = "qa-workload-detail-scope";
@@ -89,7 +92,9 @@ public sealed class ProjectMemberWorkloadApiTests
         var assigned = members.First();
         Assert.Equal(other, assigned.MemberId);
         Assert.Equal("任务负责甲", assigned.Name);
-        Assert.Equal(4, assigned.Count);
+        // 已读的项目待办在办结前仍计入工作量，详情授权只覆盖子项目。
+        Assert.Equal(5, assigned.Count);
+        Assert.DoesNotContain(assigned.Todos, todo => todo.Title == "已读事项");
         Assert.Equal(new[] { "OPL", "发布审批", "项目计划", "项目记录" }.Order(), assigned.Todos.Select(todo => todo.Source).Order());
         Assert.All(assigned.Todos, todo => Assert.Equal(child.Id, todo.ProjectId));
         Assert.Single(members.Single(member => member.MemberId == viewer).Todos);
@@ -101,7 +106,7 @@ public sealed class ProjectMemberWorkloadApiTests
 
         await repository.SaveAuthorizationSettingsAsync(settings with { Assignments = contentAssignments }, settings.Revision, default);
         var redacted = (await client.GetFromJsonAsync<ProjectMemberWorkloadRow[]>(Route(root)))!.Single(member => member.MemberId == other);
-        Assert.Equal(4, redacted.Count);
+        Assert.Equal(5, redacted.Count);
         Assert.False(redacted.CanViewDetails);
         Assert.Empty(redacted.Todos);
     }

@@ -2824,6 +2824,14 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
 
 public class PdmApiFactory : WebApplicationFactory<Program>
 {
+    // 测试宿主启动时也会预热密钥环。每个宿主独立保存在内存，避免访问当前用户的真实目录。
+    private sealed class IsolatedKeys : Microsoft.AspNetCore.DataProtection.Repositories.IXmlRepository
+    {
+        private readonly System.Collections.Concurrent.ConcurrentBag<System.Xml.Linq.XElement> entries = new();
+        public IReadOnlyCollection<System.Xml.Linq.XElement> GetAllElements() => entries.ToArray();
+        public void StoreElement(System.Xml.Linq.XElement element, string friendlyName) => entries.Add(element);
+    }
+
     private readonly string storageRoot = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N"));
     internal string VaultRoot => Path.Combine(storageRoot, "vault");
 
@@ -2869,6 +2877,8 @@ public class PdmApiFactory : WebApplicationFactory<Program>
                 && service.ImplementationType != typeof(Upton.Pdm.Api.PdmBootstrapHostedService)).ToArray())
                 services.Remove(registration);
             services.AddDataProtection().UseEphemeralDataProtectionProvider();
+            services.Configure<Microsoft.AspNetCore.DataProtection.KeyManagement.KeyManagementOptions>(options =>
+                options.XmlRepository = new IsolatedKeys());
             // Existing endpoint fixtures use these registered brands, as historical data does after migration.
             services.RemoveAll<IMaterialBrandRepository>();
             var brandCatalog = new Upton.Pdm.Infrastructure.InMemoryMaterialBrandRepository();

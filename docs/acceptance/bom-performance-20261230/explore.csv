@@ -1,0 +1,328 @@
+﻿测试组,初始场景,组件,模板行,按钮,点击后仍在原组件内
+tests/ReleaseCenter.test.ts,renders rejected and skipped approval steps with their real decision details,ReleaseApprovalProgress.vue,112,收起,False
+tests/ReleaseCenter.test.ts,paginates long-lead items at 50 rows per page,ReleaseCenter.vue,1760,发布明细上一页,True
+tests/ReleaseCenter.test.ts,paginates every formal release list at 50 summarized rows per page,ReleaseCenter.vue,1760,发布明细上一页,True
+tests/U9IntegrationManagement.test.ts,料品同步显示动态分类的定时全量同步状态，不再提供样本导入,U9IntegrationManagement.vue,723,立即全量同步,True
+tests/U9IntegrationManagement.test.ts,料品同步显示动态分类的定时全量同步状态，不再提供样本导入,U9IntegrationManagement.vue,831,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步显示动态分类的定时全量同步状态，不再提供样本导入,U9IntegrationManagement.vue,831,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步显示动态分类的定时全量同步状态，不再提供样本导入,U9IntegrationManagement.vue,838,保存库存同步设置,True
+tests/U9IntegrationManagement.test.ts,料品同步显示动态分类的定时全量同步状态，不再提供样本导入,U9IntegrationManagement.vue,855,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步显示动态分类的定时全量同步状态，不再提供样本导入,U9IntegrationManagement.vue,855,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步显示动态分类的定时全量同步状态，不再提供样本导入,U9IntegrationManagement.vue,862,保存采购跟踪同步设置,True
+tests/U9IntegrationManagement.test.ts,保存基础设置时保留料品接口参数,U9IntegrationManagement.vue,655,测试已保存连接,True
+tests/U9IntegrationManagement.test.ts,料品同步内的BOM维护可查询U9C并展示请求预览和子项,U9IntegrationManagement.vue,723,立即全量同步,True
+tests/U9IntegrationManagement.test.ts,料品同步内的BOM维护可查询U9C并展示请求预览和子项,U9IntegrationManagement.vue,831,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步内的BOM维护可查询U9C并展示请求预览和子项,U9IntegrationManagement.vue,831,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步内的BOM维护可查询U9C并展示请求预览和子项,U9IntegrationManagement.vue,838,保存库存同步设置,True
+tests/U9IntegrationManagement.test.ts,料品同步内的BOM维护可查询U9C并展示请求预览和子项,U9IntegrationManagement.vue,855,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步内的BOM维护可查询U9C并展示请求预览和子项,U9IntegrationManagement.vue,855,刷新,True
+tests/U9IntegrationManagement.test.ts,料品同步内的BOM维护可查询U9C并展示请求预览和子项,U9IntegrationManagement.vue,862,保存采购跟踪同步设置,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9IntegrationManagement.vue,723,立即全量同步,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9IntegrationManagement.vue,831,刷新,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9IntegrationManagement.vue,831,刷新,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9IntegrationManagement.vue,838,保存库存同步设置,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9IntegrationManagement.vue,855,刷新,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9IntegrationManagement.vue,855,刷新,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9IntegrationManagement.vue,862,保存采购跟踪同步设置,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9BomQuery.vue,211,添加子件,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9BomQuery.vue,219,移除,True
+tests/U9IntegrationManagement.test.ts,BOM真实写入必须先预览并输入完全一致的确认文字,U9BomQuery.vue,222,取消,True
+tests/StandardLibrary.test.ts,still opens single-material maintenance when the attachment list cannot be loaded,MaterialEditorDialog.vue,195,＋添加图片,True
+tests/StandardLibrary.test.ts,still opens single-material maintenance when the attachment list cannot be loaded,MaterialEditorDialog.vue,232,上传附件,True
+tests/EngineeringKitLibrary.test.ts,uses one fixed detail group with a 200px name field and no add-group control,EngineeringKitLibrary.vue,373,返回,False
+tests/EngineeringKitLibrary.test.ts,publishes the current draft from the full-page editor,EngineeringKitLibrary.vue,369,移除,True
+tests/EngineeringKitLibrary.test.ts,publishes the current draft from the full-page editor,EngineeringKitLibrary.vue,373,返回,False
+tests/ApprovalWorkflowSettings.test.ts,shows fixed specific reasons and saves formal supplement limits by BOM type,ApprovalFlowSequence.vue,21,提交 · 机械工程师自检当前提交人,True
+tests/ApprovalWorkflowSettings.test.ts,shows fixed specific reasons and saves formal supplement limits by BOM type,ApprovalFlowInsertion.vue,11,在主设计审核之前添加节点,True
+tests/ApprovalWorkflowSettings.test.ts,"edits BOM chains independently, reorders and removes nodes, and preserves settings after reload",ApprovalFlowSequence.vue,21,提交 · 机械自检当前提交人,True
+tests/ApprovalWorkflowSettings.test.ts,"edits BOM chains independently, reorders and removes nodes, and preserves settings after reload",ApprovalFlowInsertion.vue,11,在标准采购审核之前添加节点,True
+tests/ApprovalWorkflowSettings.test.ts,"selects fixed people and department managers, validates required targets, and clears stale targets",ApprovalFlowSequence.vue,21,提交 · 机械工程师自检当前提交人,True
+tests/ApprovalWorkflowSettings.test.ts,"selects fixed people and department managers, validates required targets, and clears stale targets",ApprovalFlowInsertion.vue,11,在主设计审核之前添加节点,True
+tests/ApprovalWorkflowSettings.test.ts,configures validation-plan nodes like BOM approvals and preserves its independent settings,ApprovalFlowSequence.vue,21,提交 · 机械工程师自检当前提交人,True
+tests/ApprovalWorkflowSettings.test.ts,configures validation-plan nodes like BOM approvals and preserves its independent settings,ApprovalFlowInsertion.vue,11,在主设计审核之前添加节点,True
+tests/ApprovalWorkflowSettings.test.ts,saves independent emergency roles and a material role-pool workflow,ApprovalFlowSequence.vue,21,提交 · 机械工程师自检当前提交人,True
+tests/ApprovalWorkflowSettings.test.ts,saves independent emergency roles and a material role-pool workflow,ApprovalFlowInsertion.vue,11,在主设计审核之前添加节点,True
+tests/BomManager.test.ts,keeps Standard actions beside the difference filters and available when filters close,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps Standard actions beside the difference filters and available when filters close,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps NonStandard actions beside the difference filters and available when filters close,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps NonStandard actions beside the difference filters and available when filters close,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps NonStandard actions beside the difference filters and available when filters close,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,keeps NonStandard actions beside the difference filters and available when filters close,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,keeps Electrical actions beside the difference filters and available when filters close,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps Electrical actions beside the difference filters and available when filters close,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,places the orange source-data view before categorized BOM tabs and treats empty BOMs automatically,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows heat treatment as a read-only column in source data,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,shows heat treatment as a read-only column in source data,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,aggregates duplicate source instances into one material row and keeps categorized BOM counts,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,collects automatic and manual wear parts without exposing release actions,BomManager.vue,7096,列设置,True
+tests/BomManager.test.ts,collects automatic and manual wear parts without exposing release actions,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,collects automatic and manual wear parts without exposing release actions,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,uses an explicit yes-or-no selector for wear parts and saves the selected value,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,uses an explicit yes-or-no selector for wear parts and saves the selected value,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,allows a source-backed formal BOM row to select whether it is a wear part,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,allows a source-backed formal BOM row to select whether it is a wear part,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,compares standard summary quantities with source totals while preserving per-instance differences,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,compares nonStandard summary quantities with source totals while preserving per-instance differences,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,compares electrical summary quantities with source totals while preserving per-instance differences,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,preserves unedited instance attributes when saving Standard summary rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,preserves unedited instance attributes when saving Standard summary rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,preserves unedited instance attributes when saving NonStandard summary rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,preserves unedited instance attributes when saving NonStandard summary rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,preserves unedited instance attributes when saving NonStandard summary rows,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,preserves unedited instance attributes when saving NonStandard summary rows,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,edits a summarized material without confirmation and preserves each instance quantity when saving,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,edits a summarized material without confirmation and preserves each instance quantity when saving,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,requires a second confirmation before staging zero as a structure-position deletion,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,requires a second confirmation before staging zero as a structure-position deletion,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps the original quantity when zero-deletion confirmation is cancelled,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps the original quantity when zero-deletion confirmation is cancelled,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,offers a safe reconciliation for legacy multiplied quantities and clears it after repair,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,offers a safe reconciliation for legacy multiplied quantities and clears it after repair,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,previews mechanical BOM differences as a read-only reminder,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,previews mechanical BOM differences as a read-only reminder,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,safely aggregates uncoded rows only when they come from the same 3D document and configuration,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,classifies every source instance represented by an aggregated material row,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,classifies every source instance represented by an aggregated material row,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,previews and confirms source-backed reclassification before writing,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,previews and confirms source-backed reclassification before writing,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,limits standard and non-standard BOM publishing without restricting electrical publishing,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows the complete material property columns in the required order,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,defaults heat treatment by BOM type and saves personal column visibility,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,defaults heat treatment by BOM type and saves personal column visibility,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,defaults heat treatment by BOM type and saves personal column visibility,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,defaults heat treatment by BOM type and saves personal column visibility,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,keeps the three-category BOM toolbar labels compact,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps the three-category BOM toolbar labels compact,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps one quick-entry row at the top and excludes an untouched row from save,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps one quick-entry row at the top and excludes an untouched row from save,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,warns beside the model when it differs from the linked design-tree drawing name,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows drawing approval status instead of 2D and 3D before the first non-standard BOM release,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows drawing approval status instead of 2D and 3D before the first non-standard BOM release,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows drawing approval status instead of 2D and 3D before the first non-standard BOM release,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,shows drawing approval status instead of 2D and 3D before the first non-standard BOM release,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,keeps 2D and 3D in the drawing column after the non-standard BOM is formally released,BomManager.vue,6963,已发布 0,True
+tests/BomManager.test.ts,opens the full issue comparison from the problem column while keeping the model warning passive,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,attributes issue fields to the data source that actually differs,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,attributes issue fields to the data source that actually differs,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps the source-data basis when the drawing source really differs,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps the source-data basis when the drawing source really differs,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,marks stocked material codes and keeps only issue details in status cells,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,"paginates source and categorized BOM rows at 50 by default with 30, 100 and 200 choices",BomManager.vue,7211,查看第51行物料详情,True
+tests/BomManager.test.ts,selects and clears only the current source-data page from the header checkbox,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,selects and clears only the current source-data page from the header checkbox,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps the full material name as a tooltip while the column is visually truncated,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps the full material name as a tooltip while the column is visually truncated,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows downloadable 2D and 3D drawings for released non-standard BOM rows,BomManager.vue,6963,已发布 0,True
+tests/BomManager.test.ts,shows downloadable 2D and 3D drawings for released non-standard BOM rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,allows an empty reason when deleting selected categorized rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,allows an empty reason when deleting selected categorized rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,allows an empty reason when deleting selected categorized rows,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,allows an empty reason when deleting selected categorized rows,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,keeps drawing items in source data while classification is edited in the batch editor,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,keeps drawing items in source data while classification is edited in the batch editor,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,recognizes and filters component drawings without adding them to purchase BOMs,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,recognizes and filters component drawings without adding them to purchase BOMs,BomManager.vue,7211,查看第2行物料详情,True
+tests/BomManager.test.ts,filters source data to pending items only,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,filters source data to pending items only,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,routes quantity changes to quantity repair without reporting excluded reconciliation fields,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,routes quantity changes to quantity repair without reporting excluded reconciliation fields,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps no-publish items visible and exposes only the matching publish action,BomManager.vue,6963,已发布 0,True
+tests/BomManager.test.ts,keeps no-publish items visible and exposes only the matching publish action,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps unsaved edits when a read-only BOM refresh returns newer data,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps unsaved edits when a read-only BOM refresh returns newer data,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,asks before discarding unsaved edits when switching BOM categories,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,asks before discarding unsaved edits when switching BOM categories,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,asks before discarding unsaved edits when switching BOM categories,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,asks before discarding unsaved edits when switching BOM categories,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,does not request reconciliation for a legacy standard-item name-only mismatch,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,does not request reconciliation for a legacy standard-item name-only mismatch,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows raw drawing values and reconciliation columns in the read-only source view,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows raw drawing values and reconciliation columns in the read-only source view,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows the persisted reconciliation status and concrete explanation,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows the persisted reconciliation status and concrete explanation,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,confirms manual unmatched rows directly from the reconciliation cell,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,confirms manual unmatched rows directly from the reconciliation cell,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,offers merge or retain for a manual row matching a source material code,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,offers merge or retain for a manual row matching a source material code,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,offers merge or retain for a manual row matching a source material code,BomManager.vue,7392,保留人工维护BOM项 S-DUPLICATE,True
+tests/BomManager.test.ts,batch confirms retainable rows while rejecting a mixed ordinary selection,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,batch confirms retainable rows while rejecting a mixed ordinary selection,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,treats a restored classification-only difference as reconciled,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,treats a restored classification-only difference as reconciled,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,restores selected maintained properties from source while keeping classification and order server-side,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,restores selected maintained properties from source while keeping classification and order server-side,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows source differences only in the reconciliation status,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows source differences only in the reconciliation status,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps source rows read-only and exposes maintained and virtual classifications,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,keeps source rows read-only and exposes maintained and virtual classifications,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,"preserves virtual source classifications in summary, structure and filters without saving",BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,marks Standard text consistently for category colors in source and editable BOMs,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,marks Standard text consistently for category colors in source and editable BOMs,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,marks NonStandard text consistently for category colors in source and editable BOMs,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,marks NonStandard text consistently for category colors in source and editable BOMs,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,marks NonStandard text consistently for category colors in source and editable BOMs,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,marks NonStandard text consistently for category colors in source and editable BOMs,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,marks Electrical text consistently for category colors in source and editable BOMs,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,marks Electrical text consistently for category colors in source and editable BOMs,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps a consistently classified source group classified before it is synchronized to a maintained BOM,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,keeps a consistently classified source group classified before it is synchronized to a maintained BOM,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,does not hide pending or mixed classifications when virtual source rows are summarized,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,uses maintained BOM classification for source-row status,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,uses maintained BOM classification for source-row status,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps excluded drawing rows in source data but hides them from categorized BOM counts,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps excluded drawing rows in source data but hides them from categorized BOM counts,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,lists deleted source and manual rows in the recycle bin and restores both by their original source,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,permanently deletes only selected manual recycle-bin rows after explicit confirmation,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,drags whole rows from the left handle and removes arrow ordering controls,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,drags whole rows from the left handle and removes arrow ordering controls,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,drags whole rows from the left handle and removes arrow ordering controls,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,drags whole rows from the left handle and removes arrow ordering controls,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,inserts a new material directly below the clicked row from the plus column,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,inserts a new material directly below the clicked row from the plus column,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,inserts a new material directly below the clicked row from the plus column,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,inserts a new material directly below the clicked row from the plus column,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,keeps duplicate material codes as separate relationship rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps duplicate material codes as separate relationship rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps duplicate material codes as separate relationship rows,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,keeps duplicate material codes as separate relationship rows,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,keeps an inserted material while its fields are edited and parent BOM data refreshes,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps an inserted material while its fields are edited and parent BOM data refreshes,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,edits clicked cells inline and reserves the dialog for checkbox-driven editing,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,edits clicked cells inline and reserves the dialog for checkbox-driven editing,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,edits clicked cells inline and reserves the dialog for checkbox-driven editing,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,edits clicked cells inline and reserves the dialog for checkbox-driven editing,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,does not rematch or stage an unchanged inline material-code edit,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,does not rematch or stage an unchanged inline material-code edit,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,allows an unclassified drawing item to select non-standard on the first attempt,BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,allows an unclassified drawing item to select non-standard on the first attempt,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,"filters materials by searchable fields, classification, brand and material",BomManager.vue,7097,本页资料缺项,True
+tests/BomManager.test.ts,"filters materials by searchable fields, classification, brand and material",BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows fixed material-code actions in order and rechecks the standard BOM on demand,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows fixed material-code actions in order and rechecks the standard BOM on demand,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,references a released UKIT and expands every fixed component into real materials,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,references a released UKIT and expands every fixed component into real materials,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,searches approved material masters by code and links the selected BOM row,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,searches approved material masters by code and links the selected BOM row,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,selects a newly inserted row and links its material after the save assigns a BOM id,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,selects a newly inserted row and links its material after the save assigns a BOM id,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,opens material references without a selected row and appends the chosen material at the bottom,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,opens material references without a selected row and appends the chosen material at the bottom,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,opens an ambiguous material review with the current row filters and only its candidates,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,opens an ambiguous material review with the current row filters and only its candidates,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,opens an ambiguous material review with the current row filters and only its candidates,BomManager.vue,7581,普通料品,True
+tests/BomManager.test.ts,places brand first and only applies its filter after querying,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,places brand first and only applies its filter after querying,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,places brand first and only applies its filter after querying,BomManager.vue,7581,普通料品,True
+tests/BomManager.test.ts,paginates material references by 20 items by default and supports 50 or 100 items per page,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,paginates material references by 20 items by default and supports 50 or 100 items per page,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,paginates material references by 20 items by default and supports 50 or 100 items per page,BomManager.vue,7581,普通料品,True
+tests/BomManager.test.ts,autofills material-master properties after an exact material-code edit,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,autofills material-master properties after an exact material-code edit,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,autofills by model only when the approved material-master match is unique,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,autofills by model only when the approved material-master match is unique,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,requires an explicit choice when an inline model edit matches duplicate material masters,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,requires an explicit choice when an inline model edit matches duplicate material masters,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,requires the same duplicate choice before a batch model edit is applied,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,requires the same duplicate choice before a batch model edit is applied,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,reuses an existing uncoded BOM row when a new row has the same model and brand,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,reuses an existing uncoded BOM row when a new row has the same model and brand,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,autofills a new unsaved standard row when its model uniquely matches,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,autofills a new unsaved standard row when its model uniquely matches,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,requires repeat confirmation for PH602 even when brand narrows the preferred duplicate,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,requires repeat confirmation for PH602 even when brand narrows the preferred duplicate,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,uses the same duplicate confirmation for new standard BOM rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,uses the same duplicate confirmation for new standard BOM rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,uses the same duplicate confirmation for new nonStandard BOM rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,uses the same duplicate confirmation for new nonStandard BOM rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,uses the same duplicate confirmation for new electrical BOM rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,uses the same duplicate confirmation for new electrical BOM rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps the manual code when the material master has no exact match,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps the manual code when the material master has no exact match,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,derives data status automatically and does not require material for electrical items,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,derives data status automatically and does not require material for electrical items,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,requires non-standard material when saving instead of deferring the error to release,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,requires non-standard material when saving instead of deferring the error to release,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,requires non-standard material when saving instead of deferring the error to release,BomManager.vue,7302,编辑材质,False
+tests/BomManager.test.ts,requires non-standard material when saving instead of deferring the error to release,BomManager.vue,7309,编辑表面处理,False
+tests/BomManager.test.ts,reports material code verification results without automatically selecting rows,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,reports material code verification results without automatically selecting rows,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,validates drawing material codes against model and brand without rewriting the code,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,validates drawing material codes against model and brand without rewriting the code,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,hides material-code application when any summarized instance is already pending approval,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,hides material-code application when any summarized instance is already pending approval,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,lets the original requester withdraw a pending BOM material-code application from its row,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,lets the original requester withdraw a pending BOM material-code application from its row,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,"blocks standard material-code applications until name, model, and brand are complete",BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,"blocks standard material-code applications until name, model, and brand are complete",BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,uses configured rules for the working BOM and the stored rule snapshot for history,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows the selected released quantity independently of its previous comparison baseline,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows independent BOM history as read-only and displays the three-version manufacturing baseline,BomManager.vue,6963,已发布 0,True
+tests/BomManager.test.ts,defaults the workspace to the latest released comparison and identifies quantity changes,BomManager.vue,6963,已发布 1,True
+tests/BomManager.test.ts,defaults the workspace to the latest released comparison and identifies quantity changes,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,defaults the workspace to the latest released comparison and identifies quantity changes,BomManager.vue,7211,查看第3行物料详情,True
+tests/BomManager.test.ts,classifies revision-only differences as version updates instead of modifications,BomManager.vue,6963,已发布 0,True
+tests/BomManager.test.ts,classifies revision-only differences as version updates instead of modifications,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,classifies property-writeback versions as property updates instead of modifications,BomManager.vue,6963,已发布 0,True
+tests/BomManager.test.ts,classifies property-writeback versions as property updates instead of modifications,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,uses the latest published package snapshot when a long-lead release has no released BOM version,BomManager.vue,6963,已发布 1,True
+tests/BomManager.test.ts,uses the latest published package snapshot when a long-lead release has no released BOM version,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,uses the latest published package snapshot when a long-lead release has no released BOM version,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,shows the cumulative published quantity across repeated long-lead releases,BomManager.vue,6963,已发布 1,True
+tests/BomManager.test.ts,shows the cumulative published quantity across repeated long-lead releases,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows the cumulative published quantity across repeated long-lead releases,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,keeps related material unselected and records an explicit no-accessory review (required=true),BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps related material unselected and records an explicit no-accessory review (required=true),BomManager.vue,7195,编辑配置主物料 MOTOR-1,True
+tests/BomManager.test.ts,keeps related material unselected and records an explicit no-accessory review (required=true),BomManager.vue,7530,已完成选配,True
+tests/BomManager.test.ts,keeps related material unselected and records an explicit no-accessory review (required=false),BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,keeps related material unselected and records an explicit no-accessory review (required=false),BomManager.vue,7195,编辑配置主物料 MOTOR-1,True
+tests/BomManager.test.ts,keeps related material unselected and records an explicit no-accessory review (required=false),BomManager.vue,7530,已完成选配,True
+tests/BomManager.test.ts,opens the related-material drawer for electrical BOM and scopes the lists and save payload to the current BOM,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,opens the related-material drawer for electrical BOM and scopes the lists and save payload to the current BOM,BomManager.vue,7195,编辑配置主物料 ELE-1,True
+tests/BomManager.test.ts,opens the related-material drawer for electrical BOM and scopes the lists and save payload to the current BOM,BomManager.vue,7211,查看第2行物料详情,True
+tests/BomManager.test.ts,opens the related-material drawer for electrical BOM and scopes the lists and save payload to the current BOM,BomManager.vue,7512,保存并下一项,True
+tests/BomManager.test.ts,opens the related-material drawer for electrical BOM and scopes the lists and save payload to the current BOM,BomManager.vue,7530,待核对,True
+tests/BomManager.test.ts,refreshes related-material reminders after a BOM save completes,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,refreshes related-material reminders after a BOM save completes,BomManager.vue,7211,查看第1行物料详情,True
+tests/BomManager.test.ts,does not publish a stale related-material warning when a newer refresh supersedes the save check,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,does not publish a stale related-material warning when a newer refresh supersedes the save check,BomManager.vue,7195,编辑配置主物料 MOTOR-1,True
+tests/BomManager.test.ts,invalidates the green relation button when BOM props change and ignores stale requests,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,invalidates the green relation button when BOM props change and ignores stale requests,BomManager.vue,7195,编辑配置主物料 MOTOR-1,True
+tests/BomManager.test.ts,shows orange immediately for unsaved BOM edits,BomManager.vue,7049,导入XLSX,True
+tests/BomManager.test.ts,shows orange immediately for unsaved BOM edits,BomManager.vue,7211,查看第1行物料详情,True
+tests/MaterialManagement.test.ts,queries inventory in place and displays the sum of 2.5 and 3 as integer 6,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,queries inventory in place and displays the sum of 2.4 and 3 as integer 5,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,queries inventory in place and displays the sum of 0 and 0 as integer 0,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,"queries inventory in place and displays the sum of 1000 and 234 as integer 1,234",MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,料号审批页签汇总待审批和待同步数量,MaterialManagement.vue,1988,查看请求,True
+tests/MaterialManagement.test.ts,U9C重量为零时按未填写显示且不拼接重量单位代码,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,U9C重量为零时按未填写显示且不拼接重量单位代码,MaterialEditorDialog.vue,195,＋添加图片,True
+tests/MaterialManagement.test.ts,U9C重量为零时按未填写显示且不拼接重量单位代码,MaterialEditorDialog.vue,232,上传附件,True
+tests/MaterialManagement.test.ts,可按品牌筛选料品列表,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,料品列表默认每页50条并可切换为100或200条,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,料品主档左侧显示启用分类并可快速筛选,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,U9C接口设置已迁移到系统管理，不再出现在料品管理,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,将审批与同步合并为单表，批准后可在同一行同步,MaterialManagement.vue,1988,查看请求,True
+tests/MaterialManagement.test.ts,新增料品时必须主动选择分类后才生成料号,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,编辑已保存料品时加载附件并允许下载,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,编辑已保存料品时加载附件并允许下载,MaterialEditorDialog.vue,195,＋添加图片,True
+tests/MaterialManagement.test.ts,编辑已保存料品时加载附件并允许下载,MaterialEditorDialog.vue,232,上传附件,True
+tests/MaterialManagement.test.ts,料品操作移到列表上方并通过复选框选择,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,已停用但未确认写入U9C的料品仍可删除,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,选择单个已停用料品后可保留原料号直接启用,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,安全删除会把所选料品逐条交给后端校验,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,安全删除失败后保留失败料品的选择状态以便重试,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,历史已同步但实时U9可能缺失的料品允许提交安全删除校验,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,supports on-demand read-only U9C lookup from the material list,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,U9C存在且同步删除合同已启用时显示可同步删除,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,多选料品后逐条查询U9C并分别显示校验结果,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,查询U9C时显示历史来源限制并保留原系统关联,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,查询U9C时同时显示PLM引用数量,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,删除预检接口不可用时保留U9查询结果并关闭删除判定,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,查询U9C时对同编码料品校验规格并显示冲突,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,已批准但未同步成功的料品可编辑并生成新的创建预览,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,勾选多行后可批量修改指定字段,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,没有BOM和料品编辑权限时不显示编辑操作,MaterialManagement.vue,1873,刷新,True
+tests/MaterialManagement.test.ts,批量同步只提交后端允许的任务状态并在结束后清除勾选,MaterialManagement.vue,1988,查看请求,True
+tests/MaterialManagement.test.ts,重复料号失败任务保持原料号并提示不覆盖U9,MaterialManagement.vue,1988,查看请求,True
+tests/MaterialRelationEditor.test.ts,maintains association data directly for the selected material without template wording,MaterialRelationEditor.vue,273,移除主料 M-001,False
+tests/MaterialRelationEditor.test.ts,maintains association data directly for the selected material without template wording,MaterialRelationEditor.vue,300,删除组,False

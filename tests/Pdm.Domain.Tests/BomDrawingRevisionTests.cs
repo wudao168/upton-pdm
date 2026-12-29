@@ -5,6 +5,44 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class BomDrawingRevisionTests
 {
+    [Theory]
+    [InlineData(BomKind.Standard)]
+    [InlineData(BomKind.NonStandard)]
+    [InlineData(BomKind.Electrical)]
+    public async Task PublishedHistoryRespectsLatestEligibleSourceAcrossTrackingAndSummaryIds(BomKind kind)
+    {
+        var repository = new InMemoryPdmRepository(TimeProvider.System);
+        var row = Item(Guid.NewGuid(), "W1") with { Kind = kind, SourceDocumentId = null };
+        var tracking = Guid.NewGuid();
+        var shared = Guid.NewGuid();
+        var current = row with { ReleaseTrackingId = tracking, SummaryItemIds = [shared, row.Id] };
+        var fromTracking = row with { Id = tracking, ReleaseTrackingId = Guid.NewGuid() };
+        var fromSummary = row with { Id = Guid.NewGuid(), SummaryItemIds = [shared], ReleaseTrackingId = Guid.NewGuid(), Unit = "001" };
+        // 同一标识只出现在一侧的追踪号、另一侧的汇总成员里时，不能认作同一来源。
+        var unrelated = row with { Id = Guid.NewGuid(), ReleaseTrackingId = Guid.NewGuid(), SummaryItemIds = [tracking] };
+        ReleasePackage Release(int number, params BomItem[] frozen) => Package(row) with
+        {
+            Number = $"RP-{number}", PublishedAt = DateTimeOffset.UnixEpoch.AddDays(number),
+            StandardBomRevision = $"S-B{number}", NonStandardBomRevision = $"N-B{number}", ElectricalBomRevision = $"E-B{number}",
+            StandardBomSnapshot = kind == BomKind.Standard ? frozen : [],
+            NonStandardBomSnapshot = kind == BomKind.NonStandard ? frozen : [],
+            ElectricalBomSnapshot = kind == BomKind.Electrical ? frozen : []
+        };
+        var old = Release(1, row);
+        var middle = Release(2, fromTracking);
+        var latest = Release(3, fromSummary);
+        var rejected = Release(4, unrelated, row with { IsManuallyExcluded = true }, row with { IsReleaseExcluded = true },
+            row with { IsPendingClassification = true }, row with { Unit = "004" }, row with { DrawingNumber = "其他" });
+        var history = new[] { old, rejected, middle, latest, Release(5, row) with { State = ReleasePackageState.Approval } };
+        var result = await BomDrawingRevision.CurrentAsync(repository,
+            [current, current with { SummaryItemIds = null }, row], default, (row.ProjectId, history));
+        Assert.EndsWith("-V3", result[0].BomPublishedVersion);
+        Assert.EndsWith("-V2", result[1].BomPublishedVersion);
+        Assert.EndsWith("-V1", result[2].BomPublishedVersion);
+        var reread = await BomDrawingRevision.CurrentAsync(repository, [current], default, (row.ProjectId, [old]));
+        Assert.EndsWith("-V1", Assert.Single(reread).BomPublishedVersion);
+    }
+
     [Fact]
     public async Task SameMaterialRevisionStillKeepsDifferentBomPublicationVersionsSeparate()
     {

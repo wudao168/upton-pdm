@@ -17,6 +17,62 @@ public class BomImportPlanTests
         return BomImportPlan.Create(project, BomKind.Electrical, current, inputs, columns, replace);
     }
 
+    [Theory]
+    [InlineData("未知单位", false)]
+    [InlineData("001", true)]
+    public void ReplaceDoesNotRecycleRowsWhoseWorkbookMatchConflicts(string unit, bool duplicate)
+    {
+        var row = Item(1, "EL-X", 3);
+        var other = Item(2, "EL-Y", 5);
+        var input = BomSummaryProjection.Input(row) with { Unit = unit };
+        var preview = BomImportPlan.Create(project, row.Kind, [row, other],
+            duplicate ? [input, input with { Sequence = 2 }] : [input], new HashSet<string>(), true);
+        Assert.True(preview.HasConflicts);
+        Assert.All(preview.Rows.Where(difference => difference.Code == "EL-X"),
+            difference => Assert.Equal("冲突", difference.Action));
+        Assert.Equal(3, preview.Items.Single(item => item.Id == row.Id).Quantity);
+        Assert.Equal(0, preview.Items.Single(item => item.Id == other.Id).Quantity);
+        Assert.Equal("EL-Y", Assert.Single(preview.Rows, difference => difference.Action == "删除").Code);
+    }
+
+    [Theory]
+    [InlineData("件", true)]
+    [InlineData("001", true)]
+    [InlineData("PCS", true)]
+    [InlineData("004", false)]
+    public void FractionalQuantityIsCheckedInExcelPreviewForNewAndChangedRows(string unit, bool conflict)
+    {
+        var row = Item(1, "EL-X", 1) with { Unit = unit };
+        foreach (var existing in new[] { Array.Empty<BomItem>(), new[] { row } })
+        {
+            var preview = Plan(existing, [row with { Quantity = 1.5m }]);
+            Assert.Equal(conflict, preview.HasConflicts);
+            if (conflict)
+                Assert.Contains(preview.Rows, difference => difference.Code == "EL-X" && difference.Action == "冲突"
+                    && difference.Detail.Contains("整数"));
+            else
+                Assert.Equal(1.5m, Assert.Single(preview.Items).Quantity);
+        }
+    }
+
+    [Fact]
+    public async Task ChangingSourceUnitToPiecesMustRecheckAnUnchangedFraction()
+    {
+        var repository = Upton.Pdm.Domain.Tests.BusinessTestRepository.Create(TimeProvider.System);
+        var projectId = Assert.Single(await repository.ListProjectsAsync(default)).Id;
+        var row = Item(1, "EL-X", 1) with { ProjectId = projectId, Source = "Auto",
+            SourceDocumentId = Guid.NewGuid(), Unit = "004", Quantity = 1.5m };
+        await repository.ReplaceBomAsync(projectId, row.Kind, [row], default);
+        var service = new PdmWorkflowService(repository, null!, null!, TimeProvider.System);
+        Task Save(string unit, decimal quantity) => service.ReplaceBomAsync(projectId, row.Kind,
+            [BomSummaryProjection.Input(row) with { Unit = unit, Quantity = quantity }], "admin", UserRole.Administrator, default);
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => Save("件", 1.5m));
+        Assert.Contains("整数", error.Message);
+        Assert.Equal("004", Assert.Single(await repository.GetBomAsync(projectId, row.Kind, default)).Unit);
+        await Save("001", 2m);
+        Assert.Equal(2m, Assert.Single(await repository.GetBomAsync(projectId, row.Kind, default)).Quantity);
+    }
+
     [Fact]
     public void PartialImportKeepsBothIdentitiesAndReplacementRecyclesMissingRow()
     {

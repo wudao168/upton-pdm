@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ReleaseWorkspace from './ReleaseWorkspace.vue'
+import { userErrorMessage } from '../userErrorMessage'
 import ReleaseReasonPicker from './ReleaseReasonPicker.vue'
 import { ElDatePicker } from 'element-plus'
 import { listProductionBomImpact, type ProductionBomImpact } from '../api'
@@ -942,6 +943,28 @@ const electricalInboxApproval = computed(() => !!props.releasePackage?.steps.som
 const canHandleCurrentTask = computed(() => props.assignedApprovalTaskId
   ? props.assignedApprovalTaskId === currentTask.value?.id
   : !electricalInboxApproval.value && projectWritable.value && props.canDecide && isCurrentTaskAssignee.value)
+const canTransferCurrent = computed(() => canHandleCurrentTask.value && !props.assignedApprovalTaskId
+  && !!currentTask.value && !currentTask.value.participants?.policy?.disableTransfer
+  && (currentTask.value.participants?.members.length ?? 1) === 1)
+let transferRequest = 0
+watch(transferOpen, open => {
+  if (open) return
+  ++transferRequest
+  transferQuery.value = ''
+  transferTarget.value = ''
+  transferComment.value = ''
+  transferError.value = ''
+  transferCandidates.value = []
+  transferCandidatesLoading.value = false
+}, { flush: 'sync' })
+watch([() => props.projectId, () => props.releasePackage?.id, () => currentTask.value?.id,
+  () => props.token, () => props.username, () => props.assignedApprovalTaskId, canHandleCurrentTask], () => {
+  transferOpen.value = false
+  comment.value = ''
+  approvalCommentError.value = ''
+  emergencyReason.value = ''
+}, { flush: 'sync' })
+watch(canTransferCurrent, allowed => { if (!allowed) transferOpen.value = false }, { flush: 'sync' })
 const filteredTransferCandidates = computed(() => {
   const query = transferQuery.value.trim().toLocaleLowerCase()
   if (!query) return transferCandidates.value
@@ -1107,8 +1130,10 @@ const pagedFrozenRows = computed(() => {
 const canEmergencyCurrent = ref(false)
 const reviewProgress = ref<InstanceType<typeof ReleaseReviewProgress>>()
 let emergencyCheck = 0
-watch([() => currentTask.value?.id, () => props.token, () => props.canEmergencyDecide, electricalInboxApproval], async ([taskId]) => {
+watch([() => currentTask.value?.id, () => props.token, () => props.canEmergencyDecide, electricalInboxApproval,
+  () => props.assignedApprovalTaskId, () => props.username, () => props.releasePackage?.id], async ([taskId]) => {
   const check = ++emergencyCheck
+  emergencyReason.value = ''
   canEmergencyCurrent.value = false
   if (electricalInboxApproval.value) return
   if (!taskId || !props.token || props.assignedApprovalTaskId) { canEmergencyCurrent.value = !props.assignedApprovalTaskId && props.canEmergencyDecide; return }
@@ -1144,8 +1169,6 @@ watch(() => props.releasePackage?.id, () => {
   frozenExportError.value = ''
   editingDraft.value = false
   itemCommentOpen.value = false
-  comment.value = ''
-  approvalCommentError.value = ''
 })
 watch(showFrozenChanges, () => { frozenPage.value = 1 })
 watch([() => props.releasePackage?.id, () => props.token, generalReleases], () => { void loadReleaseItemComments() }, { immediate: true })
@@ -1431,25 +1454,25 @@ function submitDecision(decision: 'Approved' | 'Rejected') {
 }
 
 async function openTransfer() {
-  if (!currentTask.value || transferCandidatesLoading.value) return
+  if (!canTransferCurrent.value || !currentTask.value || props.pending || transferOpen.value) return
+  const request = ++transferRequest
   transferOpen.value = true
-  transferQuery.value = ''
-  transferTarget.value = ''
-  transferComment.value = ''
-  transferError.value = ''
   transferCandidatesLoading.value = true
   try {
-    transferCandidates.value = await listApprovalTransferCandidates(currentTask.value.id, props.token || '')
+    const candidates = await listApprovalTransferCandidates(currentTask.value.id, props.token || '')
+    if (request === transferRequest) transferCandidates.value = candidates
   } catch (error) {
-    transferCandidates.value = []
-    transferError.value = error instanceof Error ? error.message : '加载可转交人员失败。'
+    if (request !== transferRequest) return
+    transferError.value = userErrorMessage(error instanceof Error ? error.message : '未能加载可转交人员，请关闭后重试。')
   } finally {
-    transferCandidatesLoading.value = false
+    if (request === transferRequest) transferCandidatesLoading.value = false
   }
 }
 
 function confirmTransfer() {
-  if (!currentTask.value || !transferTarget.value) return
+  if (!canTransferCurrent.value || !currentTask.value || !transferOpen.value || props.pending
+    || transferCandidatesLoading.value || !transferTarget.value
+    || !transferCandidates.value.some(candidate => candidate.username === transferTarget.value)) return
   emit('transfer', currentTask.value.id, transferTarget.value, transferComment.value.trim())
   transferOpen.value = false
 }
@@ -1536,7 +1559,7 @@ async function saveItemComment() {
           <template v-if="!missingPurchase && canHandleCurrentTask && currentTask && !drawingReviewRequired">
             <textarea v-model="comment" aria-label="审批意见" rows="1" maxlength="1000" placeholder="审批意见（退回必填）" @input="approvalCommentError = ''" />
               <button type="button" class="pdm-danger-action" :disabled="pending" @click="submitDecision('Rejected')">退回</button>
-              <button v-if="!assignedApprovalTaskId && !currentTask.participants?.policy?.disableTransfer && (currentTask.participants?.members.length ?? 1) === 1" type="button" class="pdm-secondary-action" :disabled="pending" @click="openTransfer">转交</button>
+              <button v-if="canTransferCurrent" type="button" class="pdm-secondary-action" :disabled="pending" @click="openTransfer">转交</button>
               <button type="button" class="pdm-primary-action" :disabled="pending || !reviewProgress?.complete" @click="submitDecision('Approved')">通过</button>
           </template>
           <template v-if="!missingPurchase && canEmergencyCurrent && currentTask && !canHandleCurrentTask && !drawingReviewRequired">
@@ -1548,7 +1571,7 @@ async function saveItemComment() {
               <button type="button" class="pdm-secondary-action" :disabled="pending" @click="emit('retryU9', releasePackage.id)">{{ pending ? '处理中…' : '重试U9C' }}</button>
           </template>
           <template v-if="drawingReviewRequired && !assignedApprovalTaskId">
-        <button v-if="canHandleCurrentTask && currentTask && !currentTask.participants?.policy?.disableTransfer && (currentTask.participants?.members.length ?? 1) === 1" class="pdm-secondary-action" type="button" :disabled="pending" @click="openTransfer">转交</button>
+        <button v-if="canTransferCurrent" class="pdm-secondary-action" type="button" :disabled="pending" @click="openTransfer">转交</button>
           </template>
           <template v-if="(outside || !canHandleCurrentTask || drawingReviewRequired) && canManageReleaseAction('withdraw') && ['审批中', '工艺审核', '待批准', '已退回', '发布失败'].includes(releasePackage.state)">
               <button type="button" class="pdm-danger-action" :disabled="pending" @click="emit('withdraw', releasePackage.id)">{{ releasePackage.state === '发布失败' ? '退回草稿' : releasePackage.state === '已退回' ? '撤回为草稿' : '撤回审批' }}</button>

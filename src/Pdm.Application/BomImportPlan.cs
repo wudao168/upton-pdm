@@ -28,7 +28,6 @@ public sealed record BomImportPlan(string Version, string SourceVersion, IReadOn
         var lookup = active.Select((item,index) => (item,index)).ToLookup(x => x.item.DrawingNumber.Trim(), StringComparer.OrdinalIgnoreCase);
         var removed = existing.Where(x => x.IsManuallyExcluded).Select(x => x.DrawingNumber.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var incoming = workbook.ToLookup(x => x.DrawingNumber.Trim(), StringComparer.OrdinalIgnoreCase);
-        var matched = new HashSet<Guid>();
         var protectedIds = active.Where(x => x.Source != "Manual" || x.SourceDocumentId.HasValue || x.CopiedFromBomItemId.HasValue
             || x.IsPendingRemoval || x.EngineeringKitReferenceId.HasValue || x.RelationMainBomItemId.HasValue
             || x.RelationAllocations.Count > 0 || x.EngineeringKitRelationAllocations.Count > 0
@@ -46,21 +45,30 @@ public sealed record BomImportPlan(string Version, string SourceVersion, IReadOn
             { Conflict("名称、单位须填写，数量须大于零。删除请使用回收站操作。"); continue; }
             if (candidates.Length > 1 || incoming[code].Count() > 1 || (code.Length == 0 && candidates.Length != 0))
             { Conflict("料号为空或有多个来源实例，请在 BOM 中逐行核实。"); continue; }
+            if (!U9UnitCatalog.TryNormalizeBomUnit(row.Unit, out var unit))
+            { Conflict("计量单位无效，请使用 U9C 单位编码（001–013）或对应单位名称。"); continue; }
+            // 原值未变的历史行仍可保留。新行和有改动的行在预览时就给出保存时的计件校验结果。
+            bool InvalidQuantity()
+            {
+                try { U9UnitCatalog.RequireWholeQuantity(row.Quantity, unit, $"物料“{code}”的数量"); }
+                catch (PdmRuleException error) { Conflict(error.Message); return true; }
+                return false;
+            }
             if (candidates.Length == 0)
             {
                 if (code.Length == 0 || removed.Contains(code))
                 { Conflict("请先补齐料号，或从回收站恢复原行。"); continue; }
-                result.Add(row with { Id = null, Sequence = result.Count == 0 ? 1 : result[^1].Sequence + 1 });
+                if (InvalidQuantity()) continue;
+                result.Add(row with { Id = null, Unit = unit, Sequence = result.Count == 0 ? 1 : result[^1].Sequence + 1 });
                 rows.Add(new(row.Sequence, code, row.Name, null, row.Quantity, "新增", "新增人工行"));
                 continue;
             }
 
             var (item, index) = candidates[0];
-            matched.Add(item.Id);
             var old = result[index];
             string? Field(string header, string? next, string? prior) => columns.Contains(header) ? next : prior;
             var next = old with {
-                Quantity = row.Quantity, Name = row.Name.Trim(), Unit = U9UnitCatalog.NormalizeBomUnit(row.Unit),
+                Quantity = row.Quantity, Name = row.Name.Trim(), Unit = unit,
                 Material = Field("材质", row.Material, old.Material), Specification = Field("型号", row.Specification, old.Specification),
                 Remark = Field("备注信息", row.Remark, old.Remark), Brand = Field("品牌", row.Brand, old.Brand),
                 SurfaceTreatment = Field("表面处理", row.SurfaceTreatment, old.SurfaceTreatment),
@@ -70,6 +78,7 @@ public sealed record BomImportPlan(string Version, string SourceVersion, IReadOn
             };
             if (next == old) { rows.Add(new(row.Sequence, code, item.Name, item.Quantity, item.Quantity, "保留", "内容相同")); continue; }
             if (protectedIds.Contains(item.Id)) { Conflict("受控来源，请从图档、组合或原业务入口修改。"); continue; }
+            if (InvalidQuantity()) continue;
             var changes = new List<string>();
             void Change(string label, object? before, object? after)
             {
@@ -86,7 +95,8 @@ public sealed record BomImportPlan(string Version, string SourceVersion, IReadOn
         for (var i = 0; i < active.Length; i++)
         {
             var item = active[i];
-            if (matched.Contains(item.Id)) continue;
+            // 冲突行仍出现在文件中，不可在替换预览里同时列为缺行删除。
+            if (incoming.Contains(item.DrawingNumber.Trim())) continue;
             var action = !replace ? "保留" : protectedIds.Contains(item.Id) ? "冲突" : "删除";
             if (action == "删除") result[i] = result[i] with {Quantity = 0};
             rows.Add(new(item.Sequence,item.DrawingNumber,item.Name,item.Quantity,action == "删除" ? 0 : item.Quantity,action,

@@ -1,0 +1,63 @@
+    [Fact]
+    public async Task BomAuditTiming()
+    {
+        using var scope = factory.Services.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+        var log = Environment.GetEnvironmentVariable("BOM_TIMING_PATH")!;
+        foreach (var (count, groupCount, historyCount) in new[] { (200, 100, 1), (1200, 600, 3), (3100, 1550, 0) })
+        {
+            const BomKind kind = BomKind.Electrical;
+            var project = await ApiTestAuthorization.CreateProjectAsync(repository, new($"PERF-{Guid.NewGuid():N}", "BOM性能验收", "admin", "vault", "release"), "admin", default);
+            var rows = Enumerable.Range(0, count).Select(i => new BomItem(Guid.NewGuid(), project.Id, kind,
+                i+1, $"EL-{i%groupCount:D5}", "电气测试物料", 1, "001", null, "PLC-TEST", "W1", true)
+                { Source = "Manual", SourceInstancePath = $"ROOT/{i}" }).ToArray();
+            var packages = Enumerable.Range(1,historyCount).Select(v => new ReleasePackage(Guid.NewGuid(),project.Id,$"RP-{v}",ReleasePackageState.Published,
+                null,"",$"E-P-B{v:D2}",[],DateTimeOffset.UtcNow,DateTimeOffset.UtcNow.AddDays(v-4),null)
+                { Scope=ReleaseScope.ElectricalFormal, ElectricalBomSnapshot=rows.Where(x => (x.Sequence-1)%historyCount==v-1 || v==1).ToArray() }).ToArray();
+            foreach (var package in packages) await repository.CreateReleasePackageAsync(package,default);
+            var path = $"/api/projects/{project.Id}/boms/{kind}";
+            var seed = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(rows).Length;
+            var rounds = int.Parse(Environment.GetEnvironmentVariable("BOM_ROUNDS") ?? "5");
+            for (int pass=0;pass<=rounds;pass++)
+            {
+                await repository.ReplaceBomAsync(project.Id,kind,rows,default);
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                var measurements = new Dictionary<string,double>();
+                void Mark(string stage) { measurements[stage]=Math.Round(timer.Elapsed.TotalMilliseconds,3);timer.Restart(); }
+                var display = await BomDrawingRevision.CurrentAsync(repository,rows,default);
+                Mark("revision");
+                Assert.Equal(historyCount==0?0:count,display.Count(r=>r.IsPublishedInBom==true));
+                var groups = BomSummaryProjection.Group(display);
+                Mark("group");
+                var edits = groups.Select(g=>new BomSummaryEdit(g.SummaryItemIds!,g.SummaryFingerprint!,["quantity"],BomSummaryProjection.Input(g) with {Quantity=g.Quantity+1})).ToArray();
+                var expanded = BomSummaryProjection.Expand(display,edits,[]);
+                Mark("expand");
+                Assert.Equal(count+groups.Count,expanded.Sum(x=>x.Quantity));
+                elapsed.Restart();timer.Restart();
+                var content = await client.GetByteArrayAsync(path+"?summary=true");
+                Mark("GET");
+                using var read = JsonDocument.Parse(content);
+                var toSave = read.RootElement.EnumerateArray().Select(g=> new BomSummaryEdit(
+                    g.GetProperty("summaryItemIds").EnumerateArray().Select(id=>id.GetGuid()).ToArray(),
+                    g.GetProperty("summaryFingerprint").GetString()!,["quantity"],
+                    new BomItemInput(1,g.GetProperty("drawingNumber").GetString()!,"电气测试物料",g.GetProperty("quantity").GetDecimal()+1,"001",null,"PLC-TEST","W1",true))).ToArray();
+                var payload=JsonSerializer.SerializeToUtf8Bytes(new {items=Array.Empty<BomItemInput>(),summaryRows=toSave},JsonSerializerOptions.Web);
+                Mark("prepare");
+                using var body = new ByteArrayContent(payload);
+                body.Headers.ContentType = new("application/json");
+                using var result=await client.PutAsync(path+"?summary=true",body);
+                var response = await result.Content.ReadAsByteArrayAsync();
+                Mark("PUT");
+                Assert.True(result.IsSuccessStatusCode, Encoding.UTF8.GetString(response.AsSpan(0,Math.Min(500,response.Length))));
+                using var again = JsonDocument.Parse(await client.GetByteArrayAsync(path+"?summary=true"));
+                Mark("reopen");
+                Assert.Equal(count+toSave.Length,again.RootElement.EnumerateArray().Sum(x=>x.GetProperty("quantity").GetDecimal()));
+                var workbook = await client.GetByteArrayAsync(path+"/export");
+                Mark("export");
+                measurements["total"]=Math.Round(elapsed.Elapsed.TotalMilliseconds,3);
+                Assert.Equal(count+toSave.Length,Upton.Pdm.Infrastructure.BomWorkbook.Read(new MemoryStream(workbook)).Sum(x=>x.Quantity));
+                File.AppendAllText(log, JsonSerializer.Serialize(new {count,groupCount,historyCount,pass,seed,groups=toSave.Length,readBytes=content.Length,requestBytes=payload.Length,responseBytes=response.Length,exportBytes=workbook.Length,measurements})+Environment.NewLine);
+            }
+        }
+    }

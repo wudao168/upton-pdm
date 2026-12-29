@@ -3648,13 +3648,17 @@ public sealed partial class PdmWorkflowService(
         var consolidations = inputs.Where(input=>input.IsSummaryQuantity && input.ConsolidatedSourceIds is {Count:>1}).ToArray();
         if (consolidations.Length>0)
         {
-            var sourceGroups=BomSummaryProjection.Group(await BomDrawingRevision.CurrentAsync(repository,existing,cancellationToken));
+            var sourceGroups = BomSummaryProjection.Group(
+                await BomDrawingRevision.CurrentAsync(repository, existing, cancellationToken), includeFingerprint: false)
+                .ToDictionary(group => group.Id);
+            var relationOwners = existing.Where(row => row.RelationMainBomItemId.HasValue)
+                .Select(row => row.RelationMainBomItemId!.Value).ToHashSet();
             foreach(var consolidation in consolidations)
             {
                 var ids=consolidation.ConsolidatedSourceIds!.ToHashSet();
-                var group=sourceGroups.SingleOrDefault(group=>group.SummaryItemIds!.ToHashSet().SetEquals(ids));
-                if(group is null || consolidation.Id!=group.Id || group.EngineeringKitReferenceId.HasValue || group.RelationMainBomItemId.HasValue
-                    || group.RelationAllocations.Count>0 || existing.Any(row=>row.RelationMainBomItemId.HasValue && ids.Contains(row.RelationMainBomItemId.Value)))
+                if (consolidation.Id is not Guid owner || !sourceGroups.TryGetValue(owner, out var group)
+                    || !ids.SetEquals(group.SummaryItemIds!) || group.EngineeringKitReferenceId.HasValue || group.RelationMainBomItemId.HasValue
+                    || group.RelationAllocations.Count > 0 || relationOwners.Overlaps(ids))
                     throw new PdmConflictException("汇总物料来源已变化，请刷新BOM后重试；关联配置请通过对应组合行修改数量。");
                 consolidatedSourceIds.UnionWith(ids.Where(id=>id!=consolidation.Id));
                 consolidatedQuantities[group.Id]=group.Quantity;
@@ -3743,7 +3747,9 @@ public sealed partial class PdmWorkflowService(
                 throw new PdmRuleException($"套件“{previous.EngineeringKitCode}”展开的子料编码、名称、数量和单位不能直接修改；请重新引用套件。");
             if (input.Sequence <= 0 || input.Quantity < 0)
                 throw new PdmRuleException("BOM序号必须有效，数量不能小于0。");
-            if ((previous?.SourceDocumentId is null || previous.Quantity != input.Quantity || input.IsSummaryQuantity)
+            var becameCounted = previous is not null && !U9UnitCatalog.RequiresWholeQuantity(previous.Unit)
+                && U9UnitCatalog.RequiresWholeQuantity(input.Unit);
+            if (becameCounted || (previous?.SourceDocumentId is null || previous.Quantity != input.Quantity || input.IsSummaryQuantity)
                 && !(previous is not null && previous.Quantity==input.Quantity && pendingQuantitySources?.Contains(previous.Id)==true))
                 U9UnitCatalog.RequireWholeQuantity(input.Quantity, input.Unit, $"物料“{input.DrawingNumber}”的数量");
             if (input.Quantity == 0)

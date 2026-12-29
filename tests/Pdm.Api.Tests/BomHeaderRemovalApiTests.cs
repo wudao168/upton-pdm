@@ -66,13 +66,6 @@ public sealed class BomHeaderRemovalApiTests
         public Task<U9CustomerQueryResult> QueryCustomerReferencesAsync(string url, string path, string token, string payload, CancellationToken ct) => throw new NotSupportedException();
     }
 
-    private sealed class IsolatedKeys : Microsoft.AspNetCore.DataProtection.Repositories.IXmlRepository
-    {
-        private readonly System.Collections.Concurrent.ConcurrentBag<System.Xml.Linq.XElement> entries = new();
-        public IReadOnlyCollection<System.Xml.Linq.XElement> GetAllElements() => entries.ToArray();
-        public void StoreElement(System.Xml.Linq.XElement element, string friendlyName) => entries.Add(element);
-    }
-
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly PdmApiFactory app = new();
@@ -84,8 +77,6 @@ public sealed class BomHeaderRemovalApiTests
         {
             var isolated = app.WithWebHostBuilder(b => b.ConfigureServices(services =>
             {
-                services.Configure<Microsoft.AspNetCore.DataProtection.KeyManagement.KeyManagementOptions>(o =>
-                    o.XmlRepository = new IsolatedKeys());
                 services.RemoveAll<IU9OpenApiClient>();
                 services.AddSingleton<IU9OpenApiClient>(Remote);
             }));

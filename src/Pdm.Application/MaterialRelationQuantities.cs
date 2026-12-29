@@ -29,6 +29,7 @@ public sealed partial class MaterialRelationService
         var byKind = original.ToDictionary(pair => pair.Key, pair => pair.Value.ToList());
         var items = byKind.Values.SelectMany(rows => rows).Where(QuantityActive).ToArray();
         var releasedVersions = (await repository.ListBomVersionsAsync(projectId, null, ct)).Where(version=>version.State==BomVersionState.Released).ToArray();
+        var publications = new BomDrawingRevision.PublicationHistory(packages, releasedVersions);
         var selections = (await relations.ListSelectionsAsync(projectId, ct)).ToArray();
         var reviews = (await relations.ListReviewsAsync(projectId,ct)).ToArray();
         var rules = await LoadProjectRelationRulesAsync(items, selections, reviews, ct);
@@ -87,8 +88,8 @@ public sealed partial class MaterialRelationService
             }).Distinct().ToArray();
             if (recipes.Length > 1) throw new PdmRuleException("不同配套组合必须分行修改，不能在同一折叠栏混合调整。");
             var publicationGroups=members.Select(member=>member.Main.EngineeringKitReferenceId==member.Main.Id
-                ? string.Join("|",items.Where(row=>row.EngineeringKitReferenceId==member.Main.Id).Select(row=>BomDrawingRevision.PublishedBomVersion(row,packages,releasedVersions)??"未发布").Distinct().Order())
-                : BomDrawingRevision.PublishedBomVersion(member.Main,packages,releasedVersions)??"未发布").Distinct().ToArray();
+                ? string.Join("|",items.Where(row=>row.EngineeringKitReferenceId==member.Main.Id).Select(row=>publications.Find(row)?.Label??"未发布").Distinct().Order())
+                : publications.Find(member.Main)?.Label??"未发布").Distinct().ToArray();
             if(publicationGroups.Length>1)throw new PdmRuleException("不同发布状态或发布版本的配置必须分开修改数量。");
             if (members.Any(member => member.Allocation is { } allocation && rules.For(member.Main)?.PublishedRevision is { } revision
                     && allocation.RevisionId != revision.Id))
@@ -321,7 +322,7 @@ public sealed partial class MaterialRelationService
                     item.Id,item.Kind,Code=item.DrawingNumber.Trim().ToUpperInvariant(),Unit=U9UnitCatalog.NormalizeBomUnit(item.Unit),item.Quantity,item.Source,item.IsSummaryQuantity,item.IsManuallyExcluded,item.IsPendingRemoval,item.IsReleaseExcluded,
                     item.RelationMainBomItemId,item.EngineeringKitReferenceId,item.EngineeringKitRevisionId,item.EngineeringKitComponentId,
                     Relations=Allocations(item.RelationAllocations),KitRelations=Allocations(item.EngineeringKitRelationAllocations),
-                    Published=BomDrawingRevision.PublishedBomVersion(item,packages,releasedVersions)
+                    Published=publications.Find(item)?.Label
                 }).ToArray(),
             Selections=selections.Where(selection=>confirmationScope.Contains(selection.MainBomItemId)).OrderBy(selection=>selection.AccessoryBomItemId)
                 .Select(selection=>new {selection.MainBomItemId,selection.AccessoryBomItemId,selection.RevisionId,selection.GroupId,selection.OptionId,selection.ExpectedQuantity}).ToArray(),
@@ -348,7 +349,7 @@ public sealed partial class MaterialRelationService
                 selectionPlans, reviewPlans, confirmationScope.Where(mains.ContainsKey).Select(id => rules.For(mains[id])), ct);
         }
         return new(differences, afterById.Values.Where(QuantityActive).Select(item => {
-            var publication=BomDrawingRevision.PublishedBomVersion(item,packages,releasedVersions);
+            var publication=publications.Find(item)?.Label;
             return item with {IsPublishedInBom=publication is not null,BomPublishedVersion=publication,
                 RelationOptionId=previewOptionIds.TryGetValue(item.Id,out var optionId)?optionId:null};
         }).ToArray(),token);

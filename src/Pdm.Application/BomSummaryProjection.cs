@@ -111,6 +111,7 @@ public static class BomSummaryProjection
         var groups = Group(existing).ToDictionary(item => item.Id);
         var updated = existing.Where(item => !item.IsManuallyExcluded).ToDictionary(item => item.Id, Input);
         var seen = new HashSet<Guid>();
+        var changedQuantities = new HashSet<Guid>();
         foreach (var edit in edits)
         {
             if (edit.ItemIds.Count == 0 || !groups.TryGetValue(edit.ItemIds[0], out var group)
@@ -134,7 +135,9 @@ public static class BomSummaryProjection
                 throw new PdmRuleException("汇总BOM包含不支持的修改字段。");
             if (edit.Fields.Contains("quantity"))
             {
-                U9UnitCatalog.RequireWholeQuantity(edit.Values.Quantity, edit.Values.Unit, $"物料“{group.DrawingNumber}”的汇总数量");
+                changedQuantities.Add(group.Id);
+                var unit = fields.Contains("unit") ? edit.Values.Unit : group.Unit;
+                U9UnitCatalog.RequireWholeQuantity(edit.Values.Quantity, unit, $"物料“{group.DrawingNumber}”的汇总数量");
                 if (edit.Values.Quantity < 0 || decimal.Round(edit.Values.Quantity, 4) != edit.Values.Quantity)
                     throw new PdmRuleException("数量不能小于0，且最多支持4位小数。");
 
@@ -174,13 +177,12 @@ public static class BomSummaryProjection
         // Working BOM quantities are maintained once per material, independently of CAD occurrences.
         // Archive/reference snapshots remain the source of the original structure and quantities.
         var relationOwners = existing.Where(item => item.RelationMainBomItemId.HasValue).Select(item => item.RelationMainBomItemId!.Value).ToHashSet();
-        foreach (var group in groups.Values.Where(group => !group.EngineeringKitReferenceId.HasValue
+        foreach (var group in groups.Values.Where(group => changedQuantities.Contains(group.Id) && !group.EngineeringKitReferenceId.HasValue
                      && !group.RelationMainBomItemId.HasValue && group.RelationAllocations.Count == 0
                      && !group.SummaryItemIds!.Any(id => relationOwners.Contains(id) || configurationSources?.Contains(id) == true)))
         {
             var members = group.SummaryItemIds!.Where(updated.ContainsKey).ToArray();
-            var changed = edits.Any(edit => edit.ItemIds.Contains(group.Id) && edit.Fields.Contains("quantity"));
-            if (members.Length == 0 || !changed) continue;
+            if (members.Length == 0) continue;
             var total = members.Sum(id => updated[id].Quantity);
             U9UnitCatalog.RequireWholeQuantity(total, updated[members[0]].Unit, $"物料“{group.DrawingNumber}”的汇总数量");
             updated[members[0]] = updated[members[0]] with { Quantity = total, IsSummaryQuantity = true, ConsolidatedSourceIds = members };

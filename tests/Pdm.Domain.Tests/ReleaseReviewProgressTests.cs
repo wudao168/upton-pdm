@@ -3,6 +3,8 @@ using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
+using Dapper;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Upton.Pdm.Domain.Tests;
 
@@ -148,27 +150,45 @@ public sealed class ReleaseReviewProgressTests
             new("browser",first.Entries[0].Key,Revision:first.Revision),default));
     }
 
-    [Fact]
+    [PrivateBomMySqlFact]
     public async Task MySqlReviewSessionSerializesConcurrentPulsesAndSurvivesReopen()
     {
         var pipe=Environment.GetEnvironmentVariable("UPLM_MV_TEST_PIPE");
-        if(string.IsNullOrWhiteSpace(pipe)) return;
         var builder=new MySqlConnectionStringBuilder
         {
             Server=".",ConnectionProtocol=MySqlConnectionProtocol.NamedPipe, PipeName=pipe,
-            UserID="root",SslMode=MySqlSslMode.Disabled,GuidFormat=MySqlGuidFormat.Binary16,Pooling=false,Database="review_qa"
+            UserID="root",SslMode=MySqlSslMode.Disabled,GuidFormat=MySqlGuidFormat.Binary16,Pooling=false,AllowUserVariables=true
         };
-        IReleaseReviewStore Open()=>new MySqlPdmRepository(Options.Create(new PdmDatabaseOptions{ConnectionString=builder.ConnectionString}),TimeProvider.System);
+        await using var server = new MySqlConnection(builder.ConnectionString);
+        await server.OpenAsync();
+        Assert.Equal(1, await server.QuerySingleAsync<int>("SELECT @@skip_networking"));
+        var schema = $"review_qa_{Guid.NewGuid():N}";
+        await server.ExecuteAsync($"CREATE DATABASE `{schema}`");
+        try
+        {
+            builder.Database = schema;
+            var options = Options.Create(new PdmDatabaseOptions { Provider = "MySql", ConnectionString = builder.ConnectionString });
+            await new MySqlMigrationRunner(options, NullLogger<MySqlMigrationRunner>.Instance, TimeProvider.System).RunAsync(default);
+            await VerifyReviewSession(() => new MySqlPdmRepository(options, TimeProvider.System));
+        }
+        finally
+        {
+            await server.ExecuteAsync($"DROP DATABASE `{schema}`");
+        }
+    }
+
+    private static async Task VerifyReviewSession(Func<IReleaseReviewStore> open)
+    {
         var plan=new ReleaseReviewPlan(TaskId,new(),[Target("A","drawing",5000)]);
         var actor=Guid.NewGuid().ToString();
-        Task<ReviewProgress> Advance(int second)=>Open().RecordReviewAsync(TaskId,actor,
+        Task<ReviewProgress> Advance(int second)=>open().RecordReviewAsync(TaskId,actor,
             (prior,data)=>plan.Pulse(prior,data,new("desktop","A",Revision:plan.Revision),Start.AddSeconds(second)),default);
         await Advance(0);
         await Task.WhenAll(Enumerable.Range(0,4).Select(_=>Advance(1)));
-        Assert.Equal(1000,plan.Describe(await Open().ReadReviewAsync(TaskId,actor,default)).ElapsedMs);
+        Assert.Equal(1000,plan.Describe(await open().ReadReviewAsync(TaskId,actor,default)).ElapsedMs);
         Assert.False((await Advance(3)).Complete);
         Assert.True((await Advance(5)).Complete);
-        Assert.Equal(5000,(await Open().ReadReviewAsync(TaskId,actor,default)).ElapsedMs);
-        Assert.Equal(0,(await Open().ReadReviewAsync(Guid.NewGuid(),actor,default)).ElapsedMs);
+        Assert.Equal(5000,(await open().ReadReviewAsync(TaskId,actor,default)).ElapsedMs);
+        Assert.Equal(0,(await open().ReadReviewAsync(Guid.NewGuid(),actor,default)).ElapsedMs);
     }
 }

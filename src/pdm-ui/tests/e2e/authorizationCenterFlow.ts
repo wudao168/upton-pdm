@@ -17,7 +17,7 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
         : { code: 'document.edit', name: '编辑项目图档', module: '项目内容', scope: 'project', sensitive: true, dependencies: ['project.content.view'] }
   const directory: AuthorizationDirectory = {
     settings: { revision: 7, migratedAt: '', templates: [
-      { key: 'reviewer', name: '验收角色', description: '明确授权的测试角色', roleCode: null, isActive: true, projectAssignable: true, grants: [{ permission: 'project.view', scopes: ['company'] }] },
+      { key: 'reviewer', name: '验收角色', description: '明确授权的测试角色', roleCode: null, isActive: true, projectAssignable: mode !== 'notice', grants: [{ permission: 'project.view', scopes: ['company'] }] },
       { key: 'budget', name: '预算角色', description: '', roleCode: null, isActive: true, projectAssignable: true, grants: [{ permission: 'project.budget.view', scopes: ['Custom:budget-review'] }] },
     ], positions: [{ key: 'Custom:change-review', name: '变更复核', description: '', scope: 'self', isSystem: false, isActive: true, sortOrder: 1 }], assignments: [{ id: 'assignment-existing', username: 'reviewer', templateKey: 'budget', companyId: 'org-ks', scope: 'project', targetId: 'existing-project' }] },
     permissions: [
@@ -294,7 +294,7 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
   }
   if (mode === 'production-control') {
     await panel.getByRole('searchbox', { name: '搜索权限' }).fill(target.name)
-    await expect(panel.getByText('制造中心 → 发布跟踪', { exact: true })).toBeVisible()
+    await expect(panel.getByRole('rowheader', { name: '制造中心 → 发布跟踪 · 生产状态与流程', exact: true })).toBeVisible()
   }
   if (mode === 'directory') {
     const categoryPanel = panel.getByRole('region', { name: '权限模块' })
@@ -314,8 +314,11 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
   if (mode === 'production-control') {
     await panel.getByRole('button', { name: `${target.name}适用关系`, exact: true }).click()
     const dialog = page.getByRole('dialog', { name: `适用关系 · ${target.name}`, exact: true })
-    await dialog.getByRole('checkbox', { name: '仅限昆山阿普顿自动化系统有限公司' }).check()
-    await expect(dialog.getByRole('checkbox', { name: '授权范围内的所有项目' })).not.toBeChecked()
+    await expect(dialog.getByRole('radio', { name: '不限项目分工' })).toBeChecked()
+    await expect(dialog.getByRole('radio', { name: '按项目分工限制' })).not.toBeChecked()
+    await expect(dialog).toContainText('仅在角色已获授权的公司和项目范围内生效')
+    await dialog.getByRole('radio', { name: '按项目分工限制' }).check()
+    await expect(dialog.getByRole('radio', { name: '不限项目分工' })).not.toBeChecked()
     await dialog.getByRole('button', { name: '完成', exact: true }).click()
   }
   if (mode === 'directory') {
@@ -342,7 +345,7 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
   if (mode === 'positions') expect(saved?.templates[0]?.grants.find(grant => grant.permission === target.code)?.scopes).toContain('Custom:change-review')
   if (mode === 'production-control') {
     expect(saved?.templates[0]?.grants.map(grant => grant.permission)).toContain('project.content.view')
-    expect(saved?.templates[0]?.grants.find(grant => grant.permission === target.code)?.scopes).toEqual([companyScope])
+    expect(saved?.templates[0]?.grants.find(grant => grant.permission === target.code)?.scopes).toEqual(['role-project.assigned'])
   }
   await expect(panel).toContainText('配置版本 8')
   await page.screenshot({ path: testInfo.outputPath(`permission-center-${mode}-desktop.png`) })

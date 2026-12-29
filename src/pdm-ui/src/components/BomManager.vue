@@ -471,6 +471,7 @@ const reclassifyPending = ref(false)
 const classificationDisabled = computed(() => props.pending || reclassifyPending.value || !selectedIds.value.length)
 const reclassifyPreview = ref<BomSourceReclassificationPreview | null>(null)
 const reclassifyItemIds = ref<string[]>([])
+let reclassifyStillValid: (() => boolean) | undefined
 const recycleBinOpen = ref(false)
 const recycleBinSelectedIds = ref<string[]>([])
 const batchValidation = ref('')
@@ -1084,6 +1085,13 @@ function hasBomOperation(action: string) {
   if (!props.editable || !projectWritable.value || !canViewBom(kind.value)) return false
   if (props.project?.permissionSchemaVersion !== 2) return true
   return props.project.effectiveProjectPermissions?.includes(`bom.${kind.value === 'Electrical' ? 'electrical' : 'mechanical'}.row.${action}`) === true
+}
+// 二次确认和异步预览不能跨项目、账号、工作版本或授权上下文继续提交。
+function captureBomOperation(action: string) {
+  const project = props.projectId, session = props.token, user = props.username
+  const view = kind.value, version = selectedVersionId.value
+  return () => project === props.projectId && session === props.token && user === props.username
+    && props.active && view === kind.value && version === selectedVersionId.value && !props.pending && hasBomOperation(action)
 }
 const canOperateCurrentView = computed(() => !releaseComparisonActive.value && comparisonFilter.value !== 'Removed' && props.editable && !isSourceView.value && !isOverviewView.value && !isWearPartView.value && selectedVersionId.value === 'current')
 const canEditCurrentView = computed(() => canOperateCurrentView.value && hasBomOperation('update'))
@@ -2044,6 +2052,9 @@ function withdrawableMaterialCodeApplication(row: EditableBomRow) {
 async function withdrawMaterialCodeRequest(row: EditableBomRow) {
   const application = withdrawableMaterialCodeApplication(row)
   if (!application || !props.token || withdrawingMaterialCodeApplicationId.value) return
+  const valid = captureBomOperation('update')
+  const { id, rowVersion } = application
+  const token = props.token
   withdrawingMaterialCodeApplicationId.value = application.id
   try {
     try {
@@ -2051,7 +2062,10 @@ async function withdrawMaterialCodeRequest(row: EditableBomRow) {
         type: 'warning', confirmButtonText: '撤回', cancelButtonText: '取消',
       })
     } catch { return }
-    await withdrawMaterialCodeApplication(application.id, application.rowVersion, props.token)
+    const current = withdrawableMaterialCodeApplication(row)
+    if (!valid() || current?.id !== id || current.rowVersion !== rowVersion) return
+    await withdrawMaterialCodeApplication(id, rowVersion, token)
+    if (!valid()) return
     for (const [itemId, resolution] of Object.entries(materialCodeResolutions.value)) {
       if (resolution.application?.id === application.id) delete materialCodeResolutions.value[itemId]
     }
@@ -4705,13 +4719,15 @@ async function applyEngineeringKit() {
 
 async function removeSelectedKitReferences() {
   if (!selectedKitReferenceIds.value.length) return
+  const valid = captureBomOperation('update')
   const selected = selectedKitReferenceIds.value
   const references = new Set(selected.some(id => lockedKitReferences.value.has(id))
     ? await confirmUnlocked(selected, id => lockedKitReferences.value.has(id)) : selected)
-  if (!references.size) return
+  if (!references.size || !valid() || selected !== selectedKitReferenceIds.value) return
   try {
     await ElMessageBox.confirm(`将移除选中引用对应的 ${references.size} 个完整套件及其全部必选/可选子料，是否继续？`, '移除套件引用', { confirmButtonText: '确认移除', cancelButtonText: '取消', type: 'warning' })
   } catch { return }
+  if (!valid() || !canEditCurrentView.value || selected !== selectedKitReferenceIds.value) return
   const removed = rows.value.filter(item => item.engineeringKitReferenceId && references.has(item.engineeringKitReferenceId))
   if (rejectReleaseLocked(removed)) return
   rows.value = rows.value.filter(item => !item.engineeringKitReferenceId || !references.has(item.engineeringKitReferenceId))
@@ -5383,7 +5399,7 @@ watch(bomViewport, (host, _, cleanup) => {
 const bomColumnLayout = computed(() => {
   const columns = displayedBomColumns.value.map(({ key }) => {
     let width = bomColumnMinimums[key]
-    if (key === 'quantityReference' && usesMergedBomStatus()) width = 118
+    if (key === 'quantityReference' && usesMergedBomStatus()) width = 120
     if (key === 'issue' && hasPlannedOutsideStatusColumn.value) width = 164
     if (key === 'revision' && (kind.value === 'Standard' || kind.value === 'Electrical')) width = 145
     if (key === 'drawingNumber' && hasGroupedBomRows.value) width = 160
@@ -5435,7 +5451,8 @@ function visibleBomColumnCount() {
 }
 
 async function restoreSelectedFromSource() {
-  if (!canRestoreSourceSelected.value) return
+  if (!canEditCurrentView.value || !canRestoreSourceSelected.value) return
+  const selection = captureEditSelection()
   const itemIds = selectedPersistedIds.value
   const selectedItemIds = new Set(itemIds)
   const hasOtherStagedEdits = [...stagedEditKeys.value].some(key => {
@@ -5454,6 +5471,7 @@ async function restoreSelectedFromSource() {
       '恢复源数据',
       { confirmButtonText: '确认恢复', cancelButtonText: '取消', type: 'warning' },
     )
+    if (!selection.valid() || !canRestoreSourceSelected.value) return
     restoreSourceRefreshIds = selectedItemIds
     emit('restoreSource', itemIds)
     selectedIds.value = []
@@ -6059,8 +6077,8 @@ function removeDraftRow(index: number) {
 async function deleteItems(itemIds: string[]) {
   if (!hasBomOperation('delete')) return
   if (itemIds.length === 0 || (isSourceView.value && !canConfirmDeleteSelected.value)) return
-  const projectId = props.projectId
-  const view = kind.value
+  const valid = captureBomOperation('delete')
+  const selection = selectedRows.value
   try {
     const deletingRows = rows.value.filter(row => row.id && itemIds.includes(row.id))
     const sourceCount = deletingRows.filter(row => row.sourceDocumentId).length
@@ -6075,7 +6093,7 @@ async function deleteItems(itemIds: string[]) {
         inputPlaceholder: '请输入删除原因（选填）',
       },
     )
-    if (projectId !== props.projectId || view !== kind.value || props.pending || !hasBomOperation('delete')) return
+    if (!valid() || selection !== selectedRows.value || deletingRows.some(rowLock)) return
     emit('batchDelete', itemIds, (response.value ?? '').trim())
     selectedIds.value = []
   } catch {
@@ -6102,31 +6120,36 @@ function formatDeletedAt(value?: string) {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value))
 }
 
-async function unlockedRecycleIds(itemIds: string[]) {
+async function unlockedRecycleIds(itemIds: string[], action: 'delete' | 'restore') {
+  const current = captureBomOperation(action)
+  const original = recycleBinRows.value, selection = recycleBinSelectedIds.value
   const selected = new Set(itemIds)
-  const entries = recycleBinRows.value.filter(row => row.id && selected.has(row.id))
+  const entries = original.filter(row => row.id && selected.has(row.id))
   const allowed = await confirmUnlocked(entries, rowLock)
-  return allowed?.map(row => row.id!) ?? []
+  const valid = () => current() && recycleBinOpen.value && selection === recycleBinSelectedIds.value
+    && original === recycleBinRows.value && !allowed?.some(rowLock)
+  return { ids: allowed?.map(row => row.id!) ?? [], valid }
 }
 async function restoreRecycleBin() {
   if (!hasBomOperation('restore')) return
   if (recycleBinSelectedIds.value.length === 0) return
-  const ids = await unlockedRecycleIds(recycleBinSelectedIds.value)
-  if (!ids.length) return
+  const { ids, valid } = await unlockedRecycleIds(recycleBinSelectedIds.value, 'restore')
+  if (!ids.length || !valid()) return
   emit('batchRestore', recycleOperationIds(ids), 'Original')
   recycleBinSelectedIds.value = recycleBinSelectedIds.value.filter(id => !ids.includes(id))
 }
 
 async function permanentlyDeleteManualRecycleBin() {
   if (!hasBomOperation('delete')) return
-  const itemIds = await unlockedRecycleIds(recycleBinManualSelectedIds.value)
-  if (itemIds.length === 0 || props.pending) return
+  const { ids: itemIds, valid } = await unlockedRecycleIds(recycleBinManualSelectedIds.value, 'delete')
+  if (!itemIds.length || !valid()) return
   try {
     await ElMessageBox.confirm(
       `将永久删除所选 ${itemIds.length} 条人工来源物料，删除后无法恢复。所选有图档来源的物料不会删除，仍保留在回收站。`,
       '确认彻底删除',
       { confirmButtonText: '彻底删除', cancelButtonText: '取消', type: 'error', closeOnClickModal: false },
     )
+    if (!valid()) return
     emit('batchPermanentlyDeleteManual', recycleOperationIds(itemIds))
     recycleBinSelectedIds.value = recycleBinSelectedIds.value.filter(itemId => !itemIds.includes(itemId))
   } catch {
@@ -6160,6 +6183,9 @@ function chooseClassification(targetKind: MechanicalCategory) {
 
 async function classifySelected(targetKind: MechanicalCategory) {
   if (!canClassifySourceView.value || selectedIds.value.length === 0) return
+  const current = captureBomOperation('update')
+  const selection = selectedRows.value
+  const valid = () => current() && canClassifySourceView.value && selectedRows.value === selection && !selection.some(rowLock)
   if (targetKind !== 'Virtual' && targetKind !== 'ComponentDrawing') {
     if (!props.projectId || !props.token) {
       emit('batchUpdate', { itemIds: selectedPersistedIds.value, fields: ['kind'], targetKind })
@@ -6169,7 +6195,10 @@ async function classifySelected(targetKind: MechanicalCategory) {
     reclassifyPending.value = true
     try {
       reclassifyItemIds.value = [...selectedPersistedIds.value]
-      reclassifyPreview.value = await previewBomSourceReclassification(props.projectId, reclassifyItemIds.value, targetKind, props.token)
+      const preview = await previewBomSourceReclassification(props.projectId, reclassifyItemIds.value, targetKind, props.token)
+      if (!valid()) return
+      reclassifyStillValid = valid
+      reclassifyPreview.value = preview
       reclassifyPreviewOpen.value = true
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '重新归类预览失败。')
@@ -6189,13 +6218,32 @@ async function classifySelected(targetKind: MechanicalCategory) {
       return
     }
   }
+  if (!valid()) return
   emit('batchUpdate', { itemIds: selectedPersistedIds.value, fields: ['kind'], targetKind })
   selectedIds.value = []
 }
 
+// 确认框只授权打开时的工作行及其版本，不能把旧确认套用到刷新后的选择上。
+function captureEditSelection() {
+  const currentOperation = captureBomOperation('update')
+  const selected = selectedRows.value, itemIds = selectedPersistedIds.value
+  const tokens: Record<string, string> = {}
+  for (const row of selected) Object.assign(tokens, row.releaseReviewTokens)
+  function unchangedTokens() {
+    const current: Record<string, string> = {}
+    for (const row of selected) Object.assign(current, row.releaseReviewTokens)
+    return Object.keys(tokens).length === Object.keys(current).length
+      && Object.keys(tokens).every(id => current[id] === tokens[id])
+  }
+  const valid = () => currentOperation() && canEditCurrentView.value && selected === selectedRows.value
+    && itemIds === selectedPersistedIds.value && !selected.some(rowLock) && unchangedTokens()
+  return { valid, itemIds, tokens }
+}
+
 async function setSelectedReleaseExclusion(excluded: boolean) {
-  const itemIds = selectedPersistedIds.value
-  if (!itemIds.length || props.pending) return
+  const { valid, itemIds, tokens } = captureEditSelection()
+  const allowed = () => valid() && (excluded ? canSetNoPublish.value : canRestorePublish.value)
+  if (!itemIds.length || !allowed()) return
   try {
     if (excluded) {
       const response = await ElMessageBox.prompt(
@@ -6207,14 +6255,16 @@ async function setSelectedReleaseExclusion(excluded: boolean) {
           inputValidator: value => !value || value.trim().length <= 500 ? true : '原因最多500字',
         },
       )
-      emit('releaseConfirmation', Object.assign({}, ...selectedRows.value.map(row => row.releaseReviewTokens)), true, (response.value ?? '').trim())
+      if (!allowed()) return
+      emit('releaseConfirmation', tokens, true, (response.value ?? '').trim())
     } else {
       await ElMessageBox.confirm(
         `撤销所选 ${itemIds.length} 条物料的本次无需发布确认，恢复本次修改的发布提示。`,
         '撤销确认',
         { confirmButtonText: '撤销确认', cancelButtonText: '取消', type: 'warning' },
       )
-      emit('releaseConfirmation', Object.assign({}, ...selectedRows.value.map(row => row.releaseReviewTokens)), false, '')
+      if (!allowed()) return
+      emit('releaseConfirmation', tokens, false, '')
     }
     selectedIds.value = []
   } catch {
@@ -6223,10 +6273,12 @@ async function setSelectedReleaseExclusion(excluded: boolean) {
 }
 
 async function restoreLegacyExclusion() {
-  if (!canRestoreLegacyExclusion.value || props.pending) return
+  const { valid, itemIds } = captureEditSelection()
+  if (!canRestoreLegacyExclusion.value || !valid()) return
   try {
     await ElMessageBox.confirm('撤销旧的不发布设置后，将重新提示当前修改是否需要发布。', '恢复旧的不发布设置', { confirmButtonText: '确认恢复', cancelButtonText: '取消' })
-    emit('releaseExclusion', selectedPersistedIds.value, false, '')
+    if (!canRestoreLegacyExclusion.value || !valid()) return
+    emit('releaseExclusion', itemIds, false, '')
     selectedIds.value = []
   } catch { /* 用户取消，不修改状态。 */ }
 }
@@ -6252,9 +6304,15 @@ async function confirmManualMerge(row: EditableBomRow) {
 
 async function confirmSourceReclassification() {
   if (!canClassifySourceView.value || !props.projectId || !props.token || !reclassifyPreview.value || reclassifyPending.value) return
+  if (!reclassifyStillValid?.()) {
+    reclassifyPreviewOpen.value = false
+    ElMessage.warning('当前项目、权限或所选物料已变化，请重新选择物料并预览归类结果。')
+    return
+  }
   reclassifyPending.value = true
   try {
     await reclassifyBomItemsFromSource(props.projectId, reclassifyItemIds.value, reclassifyPreview.value.targetKind, props.token)
+    if (!reclassifyStillValid()) return
     ElMessage.success(`已重新归类并同步源数据 ${reclassifyItemIds.value.length} 条。`)
     reclassifyPreviewOpen.value = false
     reclassifyPreview.value = null
@@ -7758,7 +7816,7 @@ async function submitBatchUpdate() {
       />
       <ProjectReleaseChangeOverview v-if="showReleaseChangeOverview" :project-id="projectId" :token="token"
         :style="releaseHeadingLayout && { '--release-detail-heading-height': `${releaseHeadingLayout.height}px`, '--release-detail-heading-offset': `${releaseHeadingLayout.offset}px` }"
-        :active="active" :refresh-version="publishedSupplementCount" />
+        :active="panelActive" :refresh-version="publishedSupplementCount" />
     </section>
     <BomSetConfigurations v-if="setSheet" :sheet="setSheet" :mode="setMode" :pending="pending || setPending"
       :readonly="!canEditCurrentView || multiplierLocked || hasStagedEdits" :can-release="canManageReleaseAction('create')"

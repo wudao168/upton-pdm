@@ -299,7 +299,9 @@ test('read-only roles cannot start approvals or add OPL', async ({ page }) => {
   await expect(page.getByRole('region', { name: '开口问题清单' })).toBeVisible()
   await expect(page.getByRole('button', { name: '新增问题', exact: true })).toHaveCount(0)
   await page.getByRole('navigation').getByRole('button', { name: /^待办/ }).click()
-  await page.getByRole('button', { name: /P700014.*移动办公验证项目/ }).click()
+  await page.getByRole('button', { name: '可代批（1）', exact: true }).click()
+  await page.getByRole('row').filter({ hasText: /P700014.*移动办公验证项目/ }).getByRole('button', { name: '查看详情', exact: true }).click()
+  await expect(page.getByRole('region', { name: '审批详情' })).toBeVisible()
   await expect(page.getByRole('button', { name: '通过审批', exact: true })).toHaveCount(0)
 })
 test('ordinary browser is stopped before employee login', async ({ page }) => {

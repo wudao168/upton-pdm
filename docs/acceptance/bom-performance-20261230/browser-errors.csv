@@ -1,0 +1,18 @@
+﻿流程,批次,类型,响应码,请求路径
+approval detail binds the selected release and saves decisions through the existing endpoint,accepted,控制台,404,/api/documents/drawing-1/versions/bound-version/preview
+related-material release gate lists unresolved rows and requires explicit choices before submission (U9 unavailable),accepted,控制台,503,/api/projects/11111111-1111-1111-1111-111111111111/u9-sync-blockers
+release quantity simulation keeps BOM multiplier and formal net demand consistent,accepted,控制台,400,/api/release-packages
+BOM autosave uses the configured interval and saves only changed fields,accepted,控制台,503,/api/projects/11111111-1111-1111-1111-111111111111/boms/Standard
+direct BOM entry loads release history before choosing new materials: nine additions,corrected,控制台,400,/api/release-packages
+direct BOM entry loads release history before choosing new materials: read failure,corrected,控制台,503,/api/projects/11111111-1111-1111-1111-111111111111/release-packages
+direct BOM entry loads release history before choosing new materials: read failure,corrected,控制台,503,/api/projects/11111111-1111-1111-1111-111111111111/release-packages
+direct BOM entry loads release history before choosing new materials: read failure,corrected,控制台,503,/api/projects/11111111-1111-1111-1111-111111111111/release-packages
+first supplement without a formal release requires explicit selection over LAN HTTP,accepted,控制台,400,/api/release-packages
+supplement release links multiple OPL issues and exposes complete publication history over LAN HTTP,accepted,控制台,400,/api/release-packages
+compact BOM formal release sends every selected instance,accepted,控制台,400,/api/release-packages
+nonstandard BOM stays visible after material deletion and refresh without navigation,accepted,控制台,503,/api/projects/11111111-1111-1111-1111-111111111111/boms/NonStandard
+nonstandard BOM stays visible after material deletion and refresh without navigation,accepted,控制台,503,/api/projects/11111111-1111-1111-1111-111111111111/release-packages
+electrical drawing release creates a draft and submits selected frozen PDFs,accepted,控制台,403,/api/projects/11111111-1111-1111-1111-111111111111/files/published-pdf/content
+"LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve input",last4,控制台,409,/api/work-hours
+project information shows family members and persists independent nameplates,corrected,控制台,409,/api/projects/11111111-1111-1111-1111-111111111111/contact-information
+manual unknown standard code is detected and a rejected save keeps the edit,extended,控制台,400,/api/projects/11111111-1111-1111-1111-111111111111/boms/Standard

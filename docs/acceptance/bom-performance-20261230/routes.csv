@@ -1,0 +1,476 @@
+﻿方法,路由模板,范围参考,观测次数,P50毫秒,P95毫秒,最大毫秒,HTTP状态与次数,证据批次
+DELETE,/api/ai/conversations,其他或通用路由,3,0.83,1.07,1.07,204×3,part08
+DELETE,/api/ai/conversations/{id:guid},其他或通用路由,1,1.83,1.83,1.83,204×1,part08
+DELETE,/api/engineering-kits/{kitId:guid},关联路由,1,4.57,4.57,4.57,204×1,part05
+DELETE,/api/login-security/users/{username}/sessions/{id},其他或通用路由,1,45.85,45.85,45.85,403×1,part19
+DELETE,/api/material-relations/templates/{templateId:guid},关联路由,2,3.39,4.68,4.68,204×1 401×1,part05
+DELETE,/api/materials/{materialId:guid},关联路由,2,10.36,12.92,12.92,200×2,part04
+DELETE,/api/materials/{materialId:guid}/attachments/{attachmentId:guid},关联路由,5,4.26,13.01,13.01,204×5,"part03,part04"
+DELETE,/api/project-applications/presales-uploads/{id:guid},其他或通用路由,1,29.68,29.68,29.68,204×1,part22
+DELETE,/api/project-file-uploads/{sessionId:guid},其他或通用路由,2,23.74,39.78,39.78,204×2,"part12,part22"
+DELETE,/api/projects/{projectId:guid},其他或通用路由,2,15.13,24.98,24.98,200×1 403×1,part10
+DELETE,/api/projects/{projectId:guid}/files/{fileId:guid},其他或通用路由,1,28.57,28.57,28.57,200×1,part12
+DELETE,/api/projects/{projectId:guid}/plan,其他或通用路由,4,14.83,6198.42,6198.42,204×2 401×2,part24
+DELETE,/api/release-packages/{releasePackageId:guid}/draft,关联路由,1,11.02,11.02,11.02,204×1,part02
+DELETE,/api/role-permissions/{targetRole},其他或通用路由,1,72.22,72.22,72.22,409×1,part10
+DELETE,/api/standard-library/categories/{categoryId:guid},其他或通用路由,1,8.65,8.65,8.65,204×1,part13
+DELETE,/api/standard-library/categories/{categoryId:guid}/materials/{materialId:guid},关联路由,1,43.52,43.52,43.52,204×1,part13
+DELETE,/api/system-settings/preview-servers/,其他或通用路由,4,1.25,38.29,38.29,204×4,part20
+DELETE,/api/users/{username},其他或通用路由,2,3.0,3.59,3.59,204×2,"part13,part14"
+GET,/api/ai/bootstrap,其他或通用路由,1,16.3,16.3,16.3,200×1,part08
+GET,/api/ai/conversations,其他或通用路由,2,4.37,6.25,6.25,200×2,part08
+GET,/api/ai/conversations/{id:guid},其他或通用路由,8,3.51,232.19,232.19,200×8,"part08,part09"
+GET,/api/ai/settings,其他或通用路由,4,4.65,5.94,5.94,200×4,part08
+GET,/api/approval-tasks/mine,关联路由,23,5.55,4664.68,4803.35,200×23,"part02,part12,part18,part19,part20"
+GET,/api/archive-batches/{batchId:guid},其他或通用路由,1,91.77,91.77,91.77,200×1,part10
+GET,/api/assigned-approvals/{kind}/{recordId:guid}/{stepId:guid},关联路由,10,0.73,22.6,22.6,200×10,"part02,part06"
+GET,/api/audit,其他或通用路由,1,17.99,17.99,17.99,200×1,part16
+GET,/api/auth/me,其他或通用路由,13,2.4,13.94,13.94,200×9 401×4,"part11,part12,part18,part19"
+GET,/api/authorization-center/,其他或通用路由,8,2315.89,7072.02,7072.02,200×8,"part01,part13,part14"
+GET,/api/authorization-center/preview,其他或通用路由,2,29.78,44.48,44.48,200×2,"part13,part14"
+GET,/api/bom-entry-options/{projectId:guid},关联路由,2,1438.79,2870.05,2870.05,200×1 401×1,part00
+GET,/api/bom-property-mappings,关联路由,1,6.68,6.68,6.68,200×1,part10
+GET,/api/browser-archives/capabilities,其他或通用路由,2,5359.86,5454.74,5454.74,200×2,"part15,part16"
+GET,/api/browser-archives/{id:guid},其他或通用路由,1,439.62,439.62,439.62,200×1,part14
+GET,/api/client-logs/,其他或通用路由,3,21.43,3794.09,3794.09,200×1 401×1 403×1,part16
+GET,/api/client-logs/download,其他或通用路由,2,15.1,24.74,24.74,200×1 403×1,part16
+GET,/api/customers,其他或通用路由,1,7.02,7.02,7.02,200×1,part10
+GET,/api/documents/{documentId:guid}/preview-source-version,其他或通用路由,1,66.88,66.88,66.88,200×1,part12
+GET,/api/documents/{documentId:guid}/versions,其他或通用路由,2,109.21,214.29,214.29,200×2,"part11,part17"
+GET,/api/documents/{documentId:guid}/versions/{versionId:guid}/file,其他或通用路由,11,81.64,5896.46,5896.46,200×11,"part13,part14,part15,part16"
+GET,/api/documents/{documentId:guid}/versions/{versionId:guid}/markup,其他或通用路由,1,314.57,314.57,314.57,200×1,part11
+GET,/api/documents/{documentId:guid}/versions/{versionId:guid}/preview,其他或通用路由,5,30.05,4267.58,4267.58,200×5,"part14,part21"
+GET,/api/edit-locks,其他或通用路由,6,51.11,4274.47,4274.47,200×6,"part18,part19,part20"
+GET,/api/electrical-approval-tasks/{taskId:guid},关联路由,8,20.79,58.72,58.72,200×8,"part02,part18"
+GET,/api/electrical-approval-tasks/{taskId:guid}/drawings/{versionId:guid},关联路由,1,47.06,47.06,47.06,200×1,part02
+GET,/api/engineering-kits/library,关联路由,3,4.86,62.01,62.01,200×3,part03
+GET,/api/engineering-kits/{kitId:guid},关联路由,3,2.06,83.33,83.33,200×3,part03
+GET,/api/login-security,其他或通用路由,4,10.35,4212.43,4212.43,200×2 403×2,"part18,part19"
+GET,/api/material-code/applications,关联路由,16,8.75,165.99,165.99,200×16,"part05,part19,part20"
+GET,/api/material-relations/categories,关联路由,1,9.35,9.35,9.35,200×1,part04
+GET,/api/material-relations/materials/{materialId:guid}/categories,关联路由,1,5.61,5.61,5.61,200×1,part04
+GET,/api/material-relations/projects/{projectId:guid}/completeness,关联路由,10,14.78,3835.51,3835.51,200×10,"part02,part05"
+GET,/api/material-relations/templates,关联路由,4,1.81,7.61,7.61,200×4,part05
+GET,/api/material-stock-plans,关联路由,2,1620.07,3219.56,3219.56,200×1 401×1,part05
+GET,/api/material-sync-tasks,关联路由,4,3.61,10.59,10.59,200×4,part04
+GET,/api/materials,关联路由,2,27.32,50.98,50.98,200×2,part04
+GET,/api/materials/bom-headers,关联路由,2,5482.04,5559.53,5559.53,200×2,part01
+GET,/api/materials/brands,关联路由,2,4.71,5.29,5.29,200×2,part03
+GET,/api/materials/matches,关联路由,3,9.05,12.74,12.74,200×2 401×1,part10
+GET,/api/materials/page,关联路由,6,31.54,4129.12,4129.12,200×5 401×1,"part04,part05,part07"
+GET,/api/materials/pending-approval,关联路由,2,5.11,7.48,7.48,200×2,part04
+GET,/api/materials/{materialId:guid}/attachments,关联路由,8,5.19,150.51,150.51,200×8,"part03,part04"
+GET,/api/materials/{materialId:guid}/attachments/{attachmentId:guid}/file,关联路由,6,7.76,26.67,26.67,200×6,"part03,part04"
+GET,/api/materials/{materialId:guid}/removal-readiness,关联路由,2,8.13,12.33,12.33,200×2,part04
+GET,/api/me/table-preferences/,其他或通用路由,6,4.57,20.32,20.32,200×5 401×1,part25
+GET,/api/notification-reminders/popup/,其他或通用路由,5,18.9,5143.98,5143.98,200×4 401×1,part20
+GET,/api/notifications/mine,其他或通用路由,39,13.18,4489.62,5364.52,200×39,"part08,part19,part20,part22,part23,part24,part25"
+GET,/api/notifications/stock-alerts/{day},其他或通用路由,4,26.21,4781.23,4781.23,200×1 401×2 403×1,part25
+GET,/api/organization-directory,其他或通用路由,2,22.18,23.49,23.49,200×2,"part12,part23"
+GET,/api/organizations/business-details,其他或通用路由,1,9.39,9.39,9.39,200×1,part23
+GET,/api/organizations/{organizationId:guid}/business-details/{kind},其他或通用路由,2,2100.07,4199.23,4199.23,200×2,part23
+GET,/api/password-reset-requests,其他或通用路由,4,5.44,15.06,15.06,200×3 403×1,"part11,part12"
+GET,/api/preview-workbench/,其他或通用路由,3,64.72,4467.65,4467.65,200×2 401×1,part20
+GET,/api/preview-workbench/{packageId:guid}/history,其他或通用路由,10,1.76,113.26,113.26,200×8 403×2,part06
+GET,/api/production-drawings,其他或通用路由,7,26.34,4203.48,4203.48,200×7,part21
+GET,/api/production-drawings/{documentId:guid}/versions/{versionId:guid}/preview,其他或通用路由,17,52.86,166.02,166.02,200×12 400×1 404×4,part21
+GET,/api/production-drawings/{versionId:guid},其他或通用路由,2,25.63,27.16,27.16,200×2,part21
+GET,/api/production-mobile/inspections/incoming,其他或通用路由,1,19.69,19.69,19.69,200×1,part20
+GET,/api/production-mobile/inspections/projects,其他或通用路由,1,20.12,20.12,20.12,200×1,part20
+GET,/api/production-mobile/inspections/projects/{projectId:guid}/,其他或通用路由,2,1824.01,3643.11,3643.11,200×1 401×1,part20
+GET,/api/production-mobile/inspections/projects/{projectId:guid}/records/{recordId:guid}/files/{fileId:guid},其他或通用路由,1,6.17,6.17,6.17,200×1,part20
+GET,/api/production-mobile/releases/{id:guid},关联路由,5,7.03,5335.53,5335.53,200×5,part21
+GET,/api/production-suppliers/,其他或通用路由,1,11.87,11.87,11.87,200×1,part22
+GET,/api/production-tracking/projects,其他或通用路由,16,4.04,3525.69,3525.69,200×16,part22
+GET,/api/production-tracking/releases/{id:guid},关联路由,8,7.92,362.31,362.31,200×8,"part20,part21,part22,part23"
+GET,/api/production-tracking/releases/{id:guid}/actions,关联路由,43,13.85,32.66,48.67,200×43,"part20,part21,part22"
+GET,/api/production-tracking/releases/{id:guid}/batch-control-actions,关联路由,2,36.9,67.91,67.91,200×2,part20
+GET,/api/production-tracking/releases/{id:guid}/lots/{lotId:guid}/card-qr,关联路由,1,110.47,110.47,110.47,200×1,part22
+GET,/api/production-tracking/scan,其他或通用路由,3,26.34,57.52,57.52,200×3,"part21,part23"
+GET,/api/production-tracking/scan-settings,其他或通用路由,4,6.96,3723.65,3723.65,200×4,part21
+GET,/api/production-tracking/status/releases/{id:guid},关联路由,4,10.2,2473.22,2473.22,200×2 401×2,part22
+GET,/api/production-tracking/status/releases/{id:guid}/external-suppliers,关联路由,2,12.44,21.79,21.79,200×2,part22
+GET,/api/program-templates/tasks/mine,其他或通用路由,1,5.4,5.4,5.4,200×1,part20
+GET,/api/project-activities/mine,其他或通用路由,5,23.16,3675.31,3675.31,200×4 401×1,"part19,part24"
+GET,/api/project-applications/,其他或通用路由,19,10.29,8374.96,8374.96,200×18 401×1,part22
+GET,/api/project-applications/projects/{mainProjectId:guid}/contract,其他或通用路由,3,2.58,5.63,5.63,200×3,part22
+GET,/api/project-applications/{id:guid},其他或通用路由,20,5.8,22.08,95.27,200×20,part22
+GET,/api/project-applications/{id:guid}/budget-additions/{entryId:guid}/file,其他或通用路由,1,8.05,8.05,8.05,200×1,part22
+GET,/api/project-applications/{id:guid}/presales/files/{fileId:guid},其他或通用路由,2,18.89,35.76,35.76,200×2,part22
+GET,/api/project-numbering/options,其他或通用路由,4,6.27,12.18,12.18,200×4,"part10,part11"
+GET,/api/project-permissions,其他或通用路由,2,48.89,82.35,82.35,200×2,part17
+GET,/api/project-reports/unreleased-materials,关联路由,3,11.36,45.47,45.47,200×3,part08
+GET,/api/projects,其他或通用路由,18,21.67,6279.38,6279.38,200×17 401×1,"part01,part11,part12,part22"
+GET,/api/projects/{projectId:guid},其他或通用路由,6,11.62,6043.84,6043.84,200×4 403×2,"part08,part11,part14,part22"
+GET,/api/projects/{projectId:guid}/audit,其他或通用路由,5,12.39,99.37,99.37,200×5,"part11,part12,part24"
+GET,/api/projects/{projectId:guid}/bom-classification-check,关联路由,1,4.5,4.5,4.5,200×1,part22
+GET,/api/projects/{projectId:guid}/bom-files/{itemId:guid}/,关联路由,3,116.23,6525.94,6525.94,200×3,part00
+GET,/api/projects/{projectId:guid}/bom-finalizations/,关联路由,4,1.75,24.12,24.12,200×4,part06
+GET,/api/projects/{projectId:guid}/bom-headers/overview,关联路由,5,13.69,255.85,255.85,200×5,"part01,part22"
+GET,/api/projects/{projectId:guid}/bom-source-data,关联路由,1,10.03,10.03,10.03,200×1,part22
+GET,/api/projects/{projectId:guid}/bom-versions,关联路由,4,6.58,87.24,87.24,200×3 403×1,"part01,part02"
+GET,/api/projects/{projectId:guid}/boms/planned-outside,关联路由,2,45.07,89.45,89.45,200×1 401×1,part02
+GET,/api/projects/{projectId:guid}/boms/wear-parts/export,关联路由,10,71.32,604.02,604.02,200×10,part21
+GET,/api/projects/{projectId:guid}/boms/{kind},关联路由,29,7.31,3998.55,4379.87,200×29,"part00,part01,part02,part22"
+GET,/api/projects/{projectId:guid}/boms/{kind}/export,关联路由,8,13.68,6780.47,6780.47,200×8,part01
+GET,/api/projects/{projectId:guid}/boms/{kind}/set-quantities,关联路由,3,249.51,5212.18,5212.18,200×1 400×1 401×1,part01
+GET,/api/projects/{projectId:guid}/bonus/,其他或通用路由,1,63.05,63.05,63.05,200×1,part13
+GET,/api/projects/{projectId:guid}/budget/,其他或通用路由,12,4.53,5123.98,5123.98,200×12,"part22,part23"
+GET,/api/projects/{projectId:guid}/budget/additions/{entryId:guid}/file,其他或通用路由,1,5.58,5.58,5.58,200×1,part22
+GET,/api/projects/{projectId:guid}/budget/assessments,其他或通用路由,9,3.07,5516.94,5516.94,200×9,"part13,part23"
+GET,/api/projects/{projectId:guid}/contact-information,其他或通用路由,6,4.69,6628.08,6628.08,200×6,part22
+GET,/api/projects/{projectId:guid}/content-reset/readiness,其他或通用路由,6,2171.41,4898.93,4898.93,200×6,part23
+GET,/api/projects/{projectId:guid}/dingtalk,其他或通用路由,2,93.65,104.12,104.12,200×2,part22
+GET,/api/projects/{projectId:guid}/document-relations,其他或通用路由,3,5916.78,5969.57,5969.57,200×3,"part10,part15"
+GET,/api/projects/{projectId:guid}/documents,其他或通用路由,8,1416.23,5704.95,5704.95,200×8,"part12,part22"
+GET,/api/projects/{projectId:guid}/electrical-drawing-releases/,关联路由,1,20.28,20.28,20.28,200×1,part02
+GET,/api/projects/{projectId:guid}/electrical-drawing-releases/{id:guid}/drawings,关联路由,2,16.49,25.86,25.86,200×2,part02
+GET,/api/projects/{projectId:guid}/expense-requests/,其他或通用路由,3,15.37,460.78,460.78,200×3,"part13,part18"
+GET,/api/projects/{projectId:guid}/files,其他或通用路由,2,30.69,48.0,48.0,200×2,part11
+GET,/api/projects/{projectId:guid}/files/customer-change,其他或通用路由,4,7.27,12.71,12.71,200×4,part23
+GET,/api/projects/{projectId:guid}/files/customer-change/template,其他或通用路由,1,18.45,18.45,18.45,200×1,part23
+GET,/api/projects/{projectId:guid}/files/final-acceptance,其他或通用路由,3,5.92,6.27,6.27,200×3,part23
+GET,/api/projects/{projectId:guid}/files/final-acceptance/template,其他或通用路由,1,16.68,16.68,16.68,200×1,part23
+GET,/api/projects/{projectId:guid}/files/final-acceptance/{formId:guid}/excel,其他或通用路由,1,11.6,11.6,11.6,200×1,part23
+GET,/api/projects/{projectId:guid}/files/pre-acceptance,其他或通用路由,3,17.33,56.86,56.86,200×3,part23
+GET,/api/projects/{projectId:guid}/files/pre-acceptance/template,其他或通用路由,1,15.9,15.9,15.9,200×1,part23
+GET,/api/projects/{projectId:guid}/files/pre-acceptance/{formId:guid}/excel,其他或通用路由,1,16.32,16.32,16.32,200×1,part23
+GET,/api/projects/{projectId:guid}/files/sample-demand,其他或通用路由,4,9.42,34.1,34.1,200×4,part23
+GET,/api/projects/{projectId:guid}/files/sample-demand/template,其他或通用路由,1,69.15,69.15,69.15,200×1,part23
+GET,/api/projects/{projectId:guid}/files/{fileId:guid}/content,其他或通用路由,17,13.5,96.24,96.24,200×17,"part02,part11,part12,part22,part23"
+GET,/api/projects/{projectId:guid}/files/{fileId:guid}/preview,其他或通用路由,7,33.46,71.76,71.76,200×7,"part02,part12"
+GET,/api/projects/{projectId:guid}/files/{fileId:guid}/versions,其他或通用路由,2,27.91,33.3,33.3,200×2,"part12,part23"
+GET,/api/projects/{projectId:guid}/folder-documents,其他或通用路由,1,21.74,21.74,21.74,200×1,part12
+GET,/api/projects/{projectId:guid}/gallery/,其他或通用路由,1,37.64,37.64,37.64,200×1,part22
+GET,/api/projects/{projectId:guid}/member-workload,其他或通用路由,5,7.25,3650.27,3650.27,200×3 401×2,part23
+GET,/api/projects/{projectId:guid}/nameplate,其他或通用路由,2,109.18,174.6,174.6,200×2,"part14,part23"
+GET,/api/projects/{projectId:guid}/opl/,其他或通用路由,12,17.54,4171.54,4171.54,200×11 401×1,"part22,part23"
+GET,/api/projects/{projectId:guid}/opl/integrations/dingtalk,其他或通用路由,1,10.28,10.28,10.28,200×1,part23
+GET,/api/projects/{projectId:guid}/opl/{id:guid}/attachments/{attachmentId:guid},其他或通用路由,1,19.49,19.49,19.49,200×1,part23
+GET,/api/projects/{projectId:guid}/overview-records,其他或通用路由,2,3942.3,7804.11,7804.11,200×2,"part12,part22"
+GET,/api/projects/{projectId:guid}/plan,其他或通用路由,6,60.07,84.41,84.41,200×6,"part22,part24"
+GET,/api/projects/{projectId:guid}/plan/portfolio,其他或通用路由,1,3965.11,3965.11,3965.11,200×1,part23
+GET,/api/projects/{projectId:guid}/plan/stage-impact,其他或通用路由,2,2834.81,5593.54,5593.54,200×1 401×1,part24
+GET,/api/projects/{projectId:guid}/procurement-files,关联路由,5,7.6,5029.42,5029.42,200×4 401×1,part20
+GET,/api/projects/{projectId:guid}/procurement-files/{fileId:guid}/file,关联路由,2,44.69,66.59,66.59,200×2,part20
+GET,/api/projects/{projectId:guid}/procurement-tracking,关联路由,5,126.68,4733.75,4733.75,200×5,"part16,part20,part22"
+GET,/api/projects/{projectId:guid}/quality-upload-access,其他或通用路由,4,1.28,10.68,10.68,200×4,part22
+GET,/api/projects/{projectId:guid}/reference-tree,其他或通用路由,1,243.99,243.99,243.99,204×1,part12
+GET,/api/projects/{projectId:guid}/release-drawing-reviews,关联路由,1,5.09,5.09,5.09,200×1,part06
+GET,/api/projects/{projectId:guid}/release-packages,关联路由,10,85.68,3435.79,3435.79,200×10,"part03,part06,part22"
+GET,/api/projects/{projectId:guid}/release-packages/change-overview,关联路由,4,29.73,2776.64,2776.64,200×2 401×2,part06
+GET,/api/projects/{projectId:guid}/release-packages/formal-issues/{kind},关联路由,3,920.74,3852.46,3852.46,200×2 401×1,part02
+GET,/api/projects/{projectId:guid}/release-preview-items,关联路由,4,5.82,13.12,13.12,200×4,part06
+GET,/api/projects/{projectId:guid}/release-preview-items/{packageId:guid}/progress,关联路由,16,1.54,57.1,57.1,200×8 404×8,part06
+GET,/api/projects/{projectId:guid}/release-preview-items/{releasePackageId:guid}/{documentId:guid}/file,关联路由,8,7.83,73.94,73.94,200×2 401×2 404×2 409×2,part21
+GET,/api/projects/{projectId:guid}/risk-overview,其他或通用路由,4,224.61,3650.38,3650.38,200×3 401×1,part24
+GET,/api/projects/{projectId:guid}/short-term-goal,其他或通用路由,3,0.85,4619.51,4619.51,200×3,part23
+GET,/api/projects/{projectId:guid}/u9-sync-blockers,其他或通用路由,1,49.68,49.68,49.68,200×1,part23
+GET,/api/projects/{projectId:guid}/u9-sync-history,其他或通用路由,2,2390.04,4672.77,4672.77,200×1 403×1,part23
+GET,/api/projects/{projectId:guid}/unreleased-materials,关联路由,5,198.65,3325.95,3325.95,200×4 401×1,"part01,part07,part08"
+GET,/api/projects/{projectId:guid}/validation-plan,其他或通用路由,1,56.7,56.7,56.7,200×1,part13
+GET,/api/projects/{projectId:guid}/validation-plan/export,其他或通用路由,2,3435.02,6769.21,6769.21,200×2,part13
+GET,/api/projects/{projectId:guid}/versions,其他或通用路由,2,28.91,41.59,41.59,200×2,"part11,part12"
+GET,/api/projects/{projectId:guid}/work-control,其他或通用路由,2,1934.78,3735.95,3735.95,200×1 401×1,part24
+GET,/api/purchase-analysis/settings,关联路由,1,2.27,2.27,2.27,200×1,part06
+GET,/api/purchase-analysis/status,关联路由,8,1.02,16.84,16.84,200×7 401×1,part06
+GET,/api/purchase-cost/settings,其他或通用路由,3,0.95,10.13,10.13,200×3,part24
+GET,/api/quality-inspections/{id:guid}/download,其他或通用路由,2,104.12,206.51,206.51,200×2,part11
+GET,/api/quality/validation-plan-approval-tasks/mine,关联路由,3,5.5,42.62,42.62,200×3,"part19,part20"
+GET,/api/quality/validation-plan-attachments/{attachmentId:guid}/download,其他或通用路由,2,37.36,61.45,61.45,200×2,part13
+GET,/api/release-packages/{id:guid}/execution,关联路由,1,24.14,24.14,24.14,200×1,part23
+GET,/api/release-packages/{releasePackageId:guid}/item-comments,关联路由,1,52.5,52.5,52.5,200×1,part13
+GET,/api/release-packages/{releasePackageId:guid}/review-history,关联路由,2,10.04,10.22,10.22,200×2,part06
+GET,/api/role-permissions,其他或通用路由,14,57.84,3555.79,3555.79,200×13 403×1,"part05,part06,part08,part10,part12,part14,part17,part23,part24"
+GET,/api/spare-parts/,其他或通用路由,34,2.03,353.18,6720.94,200×33 401×1,part24
+GET,/api/spare-parts/categories,其他或通用路由,2,4.62,8.28,8.28,200×2,part24
+GET,/api/spare-parts/export,其他或通用路由,5,8.64,45.73,45.73,200×5,part24
+GET,/api/standard-library/categories,其他或通用路由,11,3.16,4440.67,4440.67,200×11,"part13,part24,part25"
+GET,/api/standard-library/imports/excel/template,其他或通用路由,2,4127.7,4660.07,4660.07,200×2,"part24,part25"
+GET,/api/standard-library/materials,关联路由,27,21.74,158.32,335.05,200×27,"part03,part04,part05,part13,part24,part25"
+GET,/api/standard-structures/,关联路由,5,1.29,3423.76,3423.76,200×4 401×1,part25
+GET,/api/standard-structures/revisions/{revisionId:guid}/files/{fileKey},关联路由,2,4.49,7.02,7.02,200×2,part25
+GET,/api/standard-structures/revisions/{revisionId:guid}/preview/{fileKey},关联路由,5,2.54,8.76,8.76,200×5,part25
+GET,/api/standard-structures/storage,关联路由,1,3.94,3.94,3.94,200×1,part25
+GET,/api/standard-structures/{id:guid}/references,关联路由,1,6.04,6.04,6.04,200×1,part25
+GET,/api/stocked-materials/,关联路由,11,35.37,3897.69,3897.69,200×10 401×1,part07
+GET,/api/stocked-materials/settings,关联路由,3,12.75,39.99,39.99,200×2 401×1,"part07,part13"
+GET,/api/system-settings,其他或通用路由,27,4.83,5392.24,5515.86,200×26 403×1,"part00,part06,part10,part18,part20"
+GET,/api/system-settings/equipment-types,其他或通用路由,2,12.74,13.08,13.08,200×2,"part10,part11"
+GET,/api/system-settings/preview-servers/,其他或通用路由,7,1.12,4225.05,4225.05,200×6 403×1,part20
+GET,/api/system-settings/preview-servers/requests,其他或通用路由,10,2.59,4828.87,4828.87,200×8 401×1 403×1,part20
+GET,/api/system-settings/preview-servers/status,其他或通用路由,3,4.03,5094.1,5094.1,200×2 403×1,part20
+GET,/api/u9-material-full-sync/status,关联路由,6,1.42,3401.47,3401.47,200×5 401×1,part05
+GET,/api/u9-material-query/{materialCode},关联路由,1,11.83,11.83,11.83,200×1,part05
+GET,/api/uploads/sessions/{sessionId:guid},其他或通用路由,4,2.62,12.25,12.25,200×3 403×1,part13
+GET,/api/users,其他或通用路由,6,24.07,52.8,52.8,200×6,"part13,part14"
+GET,/api/users/management-access,其他或通用路由,2,2827.62,5613.37,5613.37,200×2,"part11,part14"
+GET,/api/validation-plan-approval-tasks/mine,关联路由,4,85.86,3988.5,3988.5,200×3 401×1,"part19,part20"
+GET,/api/validation-plan-attachments/{attachmentId:guid}/download,其他或通用路由,2,14.43,15.95,15.95,200×2,part13
+GET,/api/work-hours/,其他或通用路由,1,253.95,253.95,253.95,200×1,part19
+GET,/api/workbench,其他或通用路由,3,130.27,144.84,144.84,200×3,"part14,part23"
+GET,/api/workflow-notifications/,其他或通用路由,4,9.66,4130.48,4130.48,200×4,"part20,part25"
+GET,/api/workflow-notifications/flows/{flowCode}/records,其他或通用路由,1,42.95,42.95,42.95,200×1,part25
+GET,/health,其他或通用路由,1,4006.01,4006.01,4006.01,200×1,part11
+PATCH,/api/projects/{projectId:guid}/boms/items/batch,关联路由,1,4845.5,4845.5,4845.5,200×1,part10
+PATCH,/api/projects/{projectId:guid}/files/{fileId:guid},其他或通用路由,1,29.18,29.18,29.18,200×1,part12
+PATCH,/api/projects/{projectId:guid}/folders/{folderId:guid},其他或通用路由,1,49.09,49.09,49.09,200×1,part12
+POST,/api/ai/conversations,其他或通用路由,20,12.86,66.4,73.81,200×19 401×1,"part08,part09,part10"
+POST,/api/ai/conversations/{id:guid}/messages,其他或通用路由,25,41.22,1000.49,1046.55,200×25,"part08,part09,part10"
+POST,/api/ai/providers/{id:guid}/test,其他或通用路由,4,20.89,224.61,224.61,200×4,part08
+POST,/api/archive-batches,其他或通用路由,14,17.03,312.46,312.46,200×14,"part10,part11,part13"
+POST,/api/archive-batches/{batchId:guid}/projects/{projectId:guid}/registrations,其他或通用路由,3,120.19,4040.77,4040.77,200×3,part13
+POST,/api/assigned-approvals/{kind}/{recordId:guid}/{stepId:guid}/decision,关联路由,10,2.8,70.24,70.24,204×10,"part02,part06"
+POST,/api/auth/heartbeat,其他或通用路由,8,3.18,19.43,19.43,200×3 401×5,"part18,part19"
+POST,/api/auth/login,其他或通用路由,44,299.91,4622.58,7906.95,200×31 401×4 409×9,"part01,part08,part11,part12,part14,part18,part19,part20,part25"
+POST,/api/auth/logout,其他或通用路由,3,8.97,13.67,13.67,200×3,"part18,part19"
+POST,/api/auth/password-reset-request,其他或通用路由,4,4.06,11.02,11.02,200×4,"part11,part12"
+POST,/api/auth/resume,其他或通用路由,9,6.05,16.41,16.41,200×4 401×5,"part11,part12,part18,part19"
+POST,/api/authorization-center/scope-preview,其他或通用路由,4,1772.18,3763.83,3763.83,200×3 401×1,"part01,part14"
+POST,/api/browser-archives/{id:guid}/files,其他或通用路由,7,17.59,4754.37,4754.37,200×7,part16
+POST,/api/browser-archives/{id:guid}/previews/retry,其他或通用路由,2,21.1,39.76,39.76,200×2,part15
+POST,/api/browser-archives/{id:guid}/start,其他或通用路由,7,5.59,52.51,52.51,200×7,part16
+POST,/api/client-logs/batches,其他或通用路由,5,16.3,4184.34,4184.34,200×2 400×2 401×1,"part16,part17"
+POST,/api/client-logs/preview-agent/batches,其他或通用路由,8,3.17,4094.5,4094.5,200×3 400×1 401×4,part17
+POST,/api/crm-integration/sync,其他或通用路由,1,26.17,26.17,26.17,200×1,part10
+POST,/api/crm-integration/test,其他或通用路由,1,19.01,19.01,19.01,200×1,part10
+POST,/api/documents/version-verifications,其他或通用路由,7,4600.47,5640.47,5640.47,200×6 401×1,part17
+POST,/api/documents/{documentId:guid}/auto-release,关联路由,1,30.11,30.11,30.11,200×1,part18
+POST,/api/documents/{documentId:guid}/checkin/preflight,其他或通用路由,9,5.77,12.75,12.75,200×9,part11
+POST,/api/documents/{documentId:guid}/checkout,其他或通用路由,3,33.71,47.59,47.59,200×3,"part10,part11"
+POST,/api/documents/{documentId:guid}/close-edit,其他或通用路由,1,13.8,13.8,13.8,200×1,part10
+POST,/api/documents/{documentId:guid}/discard-checkout,其他或通用路由,1,3.57,3.57,3.57,200×1,part11
+POST,/api/documents/{documentId:guid}/emergency-release,关联路由,1,26.62,26.62,26.62,200×1,part18
+POST,/api/documents/{documentId:guid}/force-release,关联路由,1,41.98,41.98,41.98,200×1,part18
+POST,/api/documents/{documentId:guid}/obsolete,其他或通用路由,1,68.16,68.16,68.16,200×1,part21
+POST,/api/documents/{documentId:guid}/open-manifest,其他或通用路由,18,227.46,6299.46,6299.46,200×17 401×1,"part10,part11,part12,part13,part15,part16"
+POST,/api/drawing-reviews/{packageId:guid}/items/{itemId:guid}/decision,其他或通用路由,1,58.86,58.86,58.86,200×1,part17
+POST,/api/drawing-reviews/{packageId:guid}/supervisor-decision,其他或通用路由,1,21.7,21.7,21.7,200×1,part17
+POST,/api/edit-sessions/{sessionId:guid}/heartbeat,其他或通用路由,2,34.66,65.92,65.92,200×2,part11
+POST,/api/electrical-approval-tasks/{taskId:guid}/decision,关联路由,6,26.3,111.53,111.53,204×6,"part02,part18"
+POST,/api/engineering-kits/,关联路由,11,21.25,88.56,88.56,200×11,part03
+POST,/api/engineering-kits/{kitId:guid}/publish,关联路由,11,7.32,152.94,152.94,200×11,part03
+POST,/api/material-attachment-uploads/{sessionId:guid}/complete,关联路由,9,28.43,40.94,40.94,200×9,"part03,part04"
+POST,/api/material-categories,关联路由,1,85.22,85.22,85.22,200×1,part04
+POST,/api/material-code/applications,关联路由,6,60.0,4144.71,4144.71,200×6,part05
+POST,/api/material-code/applications/{applicationId:guid}/decision,关联路由,4,26.42,187.31,187.31,200×4,part05
+POST,/api/material-code/resolve,关联路由,9,45.89,4883.39,4883.39,200×9,"part02,part20"
+POST,/api/material-code/validate,关联路由,1,20.9,20.9,20.9,200×1,part02
+POST,/api/material-relations/projects/{projectId:guid}/apply,关联路由,5,17.87,222.75,222.75,200×5,part05
+POST,/api/material-relations/projects/{projectId:guid}/quantity-preview,关联路由,2,2450.27,4891.78,4891.78,200×2,part00
+POST,/api/material-relations/templates,关联路由,3,39.44,82.11,82.11,200×3,"part04,part05"
+POST,/api/material-relations/templates/{templateId:guid}/publish,关联路由,3,7.81,7.9,7.9,200×3,"part04,part05"
+POST,/api/material-sync-tasks/{taskId:guid}/execute,关联路由,1,148.35,148.35,148.35,200×1,part04
+POST,/api/materials,关联路由,7,4.19,63.7,63.7,200×7,part04
+POST,/api/materials/bom-headers/history/jobs/latest,关联路由,1,3135.99,3135.99,3135.99,200×1,part03
+POST,/api/materials/bom-headers/history/targets,关联路由,1,37.85,37.85,37.85,200×1,part03
+POST,/api/materials/bom-headers/removal-preview,关联路由,19,35.1,6317.33,6317.33,200×19,"part00,part01"
+POST,/api/materials/bom-headers/remove,关联路由,10,6.04,64.0,64.0,200×8 401×2,"part00,part01"
+POST,/api/materials/{materialId:guid}/approve,关联路由,5,4.01,72.1,72.1,200×5,part04
+POST,/api/materials/{materialId:guid}/archive,关联路由,1,40.85,40.85,40.85,200×1,part03
+POST,/api/materials/{materialId:guid}/attachments/uploads,关联路由,10,8.05,210.48,210.48,200×10,"part03,part04"
+POST,/api/materials/{materialId:guid}/attachments/{attachmentId:guid}/enable,关联路由,4,4.57,32.04,32.04,200×4,part04
+POST,/api/materials/{materialId:guid}/change,关联路由,1,11.71,11.71,11.71,200×1,part04
+POST,/api/materials/{materialId:guid}/classify-u9,关联路由,1,3.87,3.87,3.87,200×1,part05
+POST,/api/materials/{materialId:guid}/reactivate,关联路由,1,14.14,14.14,14.14,200×1,part03
+POST,/api/materials/{materialId:guid}/reconcile-u9,关联路由,2,9.47,10.72,10.72,200×2,part04
+POST,/api/notifications/stock-alerts/{day}/read,其他或通用路由,4,11.14,22.29,22.29,200×3 403×1,part25
+POST,/api/organization-units,其他或通用路由,3,6.2,22.34,22.34,201×3,part12
+POST,/api/production-mobile/inspections/projects/{projectId:guid}/records,其他或通用路由,6,8.01,80.9,80.9,200×6,part20
+POST,/api/production-mobile/printers/{printerId:guid}/claim,其他或通用路由,1,15.42,15.42,15.42,200×1,part21
+POST,/api/production-mobile/releases/{id:guid}/movements,关联路由,11,6.88,47.71,47.71,200×5 400×6,part21
+POST,/api/production-tracking/releases/{id:guid}/batch-controls,关联路由,3,10.21,28.31,28.31,200×2 401×1,part20
+POST,/api/production-tracking/releases/{id:guid}/cancel-unassigned-demand,关联路由,5,13.38,24.01,24.01,200×5,"part20,part21"
+POST,/api/production-tracking/releases/{id:guid}/control,关联路由,5,6.74,247.75,247.75,200×4 401×1,part20
+POST,/api/production-tracking/releases/{id:guid}/control-preview,关联路由,3,7.4,18.82,18.82,200×3,part20
+POST,/api/production-tracking/releases/{id:guid}/lots,关联路由,6,23.1,50.42,50.42,200×6,"part21,part22"
+POST,/api/production-tracking/releases/{id:guid}/movements,关联路由,52,14.55,23.54,159.26,200×52,"part20,part21"
+POST,/api/production-tracking/releases/{id:guid}/receive,关联路由,6,132.92,5387.18,5387.18,200×6,"part21,part22"
+POST,/api/production-tracking/releases/{id:guid}/schedule,关联路由,1,35.36,35.36,35.36,200×1,part21
+POST,/api/project-applications/,其他或通用路由,13,43.75,241.38,241.38,200×13,part22
+POST,/api/project-applications/presales-uploads/,其他或通用路由,7,5.86,4051.11,4051.11,200×6 401×1,part22
+POST,/api/project-applications/presales-uploads/{id:guid}/complete,其他或通用路由,12,8.66,62.93,62.93,200×12,part22
+POST,/api/project-applications/{applicationId:guid}/presales-uploads/,其他或通用路由,6,5.99,50.51,50.51,200×6,part22
+POST,/api/project-applications/{applicationId:guid}/presales-uploads/{id:guid}/complete,其他或通用路由,6,16.8,77.73,77.73,200×6,part22
+POST,/api/project-applications/{id:guid}/approve,其他或通用路由,11,3.91,73.58,73.58,200×11,part22
+POST,/api/project-applications/{id:guid}/budget-additions,其他或通用路由,3,3.08,10.67,10.67,200×3,part22
+POST,/api/project-applications/{id:guid}/presales/{key}/supplement,其他或通用路由,4,2.89,11.67,11.67,200×4,part22
+POST,/api/project-file-uploads/{sessionId:guid}/complete,其他或通用路由,7,74.07,182.57,182.57,200×7,part12
+POST,/api/projects,其他或通用路由,2,87.7,110.97,110.97,201×2,"part10,part12"
+POST,/api/projects/{projectId:guid}/bom-finalizations/,关联路由,2,18.68,24.57,24.57,200×2,part06
+POST,/api/projects/{projectId:guid}/bom-headers/apply-master,关联路由,5,120.85,3526.22,3526.22,200×4 401×1,part01
+POST,/api/projects/{projectId:guid}/bom-headers/generate-hierarchy,关联路由,1,100.56,100.56,100.56,410×1,part01
+POST,/api/projects/{projectId:guid}/bom-headers/{kind}/u9-preview,关联路由,4,31.55,73.1,73.1,200×4,part03
+POST,/api/projects/{projectId:guid}/boms/items/batch-delete,关联路由,2,84.71,116.39,116.39,200×2,"part05,part10"
+POST,/api/projects/{projectId:guid}/boms/items/batch-restore,关联路由,3,64.91,79.66,79.66,200×3,"part05,part10"
+POST,/api/projects/{projectId:guid}/boms/items/release-exclusion,关联路由,2,57.39,100.38,100.38,200×2,part10
+POST,/api/projects/{projectId:guid}/boms/items/{itemId:guid}/resolve,关联路由,1,34.87,34.87,34.87,200×1,part10
+POST,/api/projects/{projectId:guid}/boms/{kind}/import,关联路由,4,71.26,4576.47,4576.47,200×4,part01
+POST,/api/projects/{projectId:guid}/budget/notes,其他或通用路由,1,7.67,7.67,7.67,200×1,part23
+POST,/api/projects/{projectId:guid}/children,其他或通用路由,5,13.15,43.81,43.81,201×5,"part10,part12"
+POST,/api/projects/{projectId:guid}/content-reset/{snapshotId:guid}/restore,其他或通用路由,3,1.19,3.17,3.17,200×3,part23
+POST,/api/projects/{projectId:guid}/documents/register,其他或通用路由,2,64.78,67.93,67.93,200×2,part10
+POST,/api/projects/{projectId:guid}/documents/registration-preflight,其他或通用路由,2,118.08,185.12,185.12,200×2,"part10,part12"
+POST,/api/projects/{projectId:guid}/drawing-reviews,其他或通用路由,1,5.68,5.68,5.68,409×1,part06
+POST,/api/projects/{projectId:guid}/electrical-drawing-releases/,关联路由,1,24.88,24.88,24.88,200×1,part02
+POST,/api/projects/{projectId:guid}/electrical-drawing-releases/{id:guid}/{action},关联路由,1,164.26,164.26,164.26,204×1,part02
+POST,/api/projects/{projectId:guid}/expense-requests/{id:guid}/decision,其他或通用路由,2,20.63,32.46,32.46,200×2,part18
+POST,/api/projects/{projectId:guid}/expense-requests/{id:guid}/withdraw,其他或通用路由,1,17.63,17.63,17.63,200×1,part18
+POST,/api/projects/{projectId:guid}/files/customer-change/{formId:guid}/archive,其他或通用路由,3,101.7,152.88,152.88,200×3,part23
+POST,/api/projects/{projectId:guid}/files/sample-demand/{formId:guid}/archive,其他或通用路由,4,158.7,639.51,639.51,200×4,part23
+POST,/api/projects/{projectId:guid}/files/{fileId:guid}/move,其他或通用路由,2,37.55,42.1,42.1,200×2,"part12,part22"
+POST,/api/projects/{projectId:guid}/files/{fileId:guid}/restore,其他或通用路由,1,25.06,25.06,25.06,200×1,part12
+POST,/api/projects/{projectId:guid}/folders/{folderId:guid}/children,其他或通用路由,1,40.48,40.48,40.48,200×1,part12
+POST,/api/projects/{projectId:guid}/folders/{folderId:guid}/file-uploads,其他或通用路由,7,34.56,47.82,47.82,200×7,"part12,part22"
+POST,/api/projects/{projectId:guid}/folders/{folderId:guid}/move,其他或通用路由,1,44.15,44.15,44.15,200×1,part12
+POST,/api/projects/{projectId:guid}/manager-notes,其他或通用路由,2,14.4,17.67,17.67,200×2,part12
+POST,/api/projects/{projectId:guid}/nameplate/confirm,其他或通用路由,2,108.14,206.02,206.02,200×2,part23
+POST,/api/projects/{projectId:guid}/opl/,其他或通用路由,3,74.58,5021.5,5021.5,200×3,part23
+POST,/api/projects/{projectId:guid}/opl/speech/transcribe,其他或通用路由,1,3145.09,3145.09,3145.09,200×1,part23
+POST,/api/projects/{projectId:guid}/opl/{id:guid}/complete,其他或通用路由,2,13.47,18.56,18.56,200×2,part23
+POST,/api/projects/{projectId:guid}/opl/{id:guid}/speech/transcribe,其他或通用路由,2,4.92,5.11,5.11,200×2,part23
+POST,/api/projects/{projectId:guid}/plan/change-request,其他或通用路由,2,2681.98,5315.55,5315.55,200×1 401×1,part23
+POST,/api/projects/{projectId:guid}/plan/child-schedules/preview,其他或通用路由,2,36.09,70.95,70.95,200×2,part23
+POST,/api/projects/{projectId:guid}/plan/decision,其他或通用路由,1,5.27,5.27,5.27,409×1,part23
+POST,/api/projects/{projectId:guid}/plan/generate,其他或通用路由,2,27.63,31.98,31.98,200×2,part24
+POST,/api/projects/{projectId:guid}/plan/stage-schedule,其他或通用路由,1,56.15,56.15,56.15,200×1,part24
+POST,/api/projects/{projectId:guid}/plan/submit-baseline,其他或通用路由,1,57.33,57.33,57.33,200×1,part23
+POST,/api/projects/{projectId:guid}/planned-outside-purchases,关联路由,2,105.16,165.01,165.01,200×2,part06
+POST,/api/projects/{projectId:guid}/production-drawings/archive,其他或通用路由,16,39.5,124.52,124.52,200×6 400×8 401×1 403×1,"part12,part21"
+POST,/api/projects/{projectId:guid}/quality-inspection-uploads,其他或通用路由,3,69.62,106.96,106.96,200×3,"part11,part12"
+POST,/api/projects/{projectId:guid}/quality-inspection-uploads/{sessionId:guid}/complete,其他或通用路由,5,26.58,89.84,89.84,200×5,"part11,part12"
+POST,/api/projects/{projectId:guid}/todos,其他或通用路由,6,9.34,69.63,69.63,200×3 400×3,part12
+POST,/api/projects/{projectId:guid}/unreleased-materials/defer,关联路由,1,42.79,42.79,42.79,204×1,part08
+POST,/api/purchase-analysis/export,关联路由,2,76.62,141.29,141.29,200×2,part06
+POST,/api/purchase-analysis/query,关联路由,6,55.61,3541.8,3541.8,200×4 401×2,"part06,part07"
+POST,/api/purchase-analysis/synchronize,关联路由,4,1996.16,4759.89,4759.89,200×4,part06
+POST,/api/quality/validation-plans/{planId:guid}/attachment-uploads,其他或通用路由,2,2842.84,5669.57,5669.57,200×2,part13
+POST,/api/quality/validation-plans/{planId:guid}/attachment-uploads/{sessionId:guid}/complete,其他或通用路由,2,73.23,95.98,95.98,200×2,part13
+POST,/api/release-packages,关联路由,5,5324.9,9553.44,9553.44,200×4 400×1,"part02,part11,part18"
+POST,/api/release-packages/{releasePackageId:guid}/drawing-review,关联路由,4,87.14,2217.04,2217.04,200×2 401×2,part06
+POST,/api/release-packages/{releasePackageId:guid}/item-comments,关联路由,1,27.96,27.96,27.96,200×1,part13
+POST,/api/release-packages/{releasePackageId:guid}/preview/retry,关联路由,2,9.0,15.61,15.61,202×2,part06
+POST,/api/release-packages/{releasePackageId:guid}/submit,关联路由,12,34.22,425.6,425.6,200×12,"part02,part06,part18"
+POST,/api/release-packages/{releasePackageId:guid}/withdraw,关联路由,4,8.23,18.17,18.17,200×4,"part02,part06"
+POST,/api/release-review-progress/{taskId:guid},关联路由,101,1.13,14.07,93.98,200×101,"part02,part06,part18"
+POST,/api/spare-parts/from-bom,关联路由,6,2.42,85.25,85.25,200×6,part24
+POST,/api/spare-parts/manual,其他或通用路由,4,3.46,27.81,27.81,200×4,part24
+POST,/api/standard-library/categories,其他或通用路由,17,3402.94,4944.64,4944.64,200×17,"part03,part13,part24"
+POST,/api/standard-library/imports,其他或通用路由,1,82.32,82.32,82.32,200×1,part25
+POST,/api/standard-library/imports/excel/preview,其他或通用路由,5,10.51,233.79,233.79,200×5,"part24,part25"
+POST,/api/standard-library/imports/excel/{previewId:guid}/commit,其他或通用路由,3,19.73,129.04,129.04,200×3,"part24,part25"
+POST,/api/standard-library/imports/parse,其他或通用路由,1,213.79,213.79,213.79,200×1,part25
+POST,/api/standard-library/memberships,其他或通用路由,4,13.96,46.12,46.12,204×4,"part03,part13"
+POST,/api/standard-structures/archive,关联路由,3,7.96,72.67,72.67,200×3,part25
+POST,/api/standard-structures/classifications,关联路由,1,6.73,6.73,6.73,200×1,part25
+POST,/api/standard-structures/{id:guid}/state,关联路由,4,1.75,2.1,2.1,200×4,part25
+POST,/api/system-settings/preview-servers/,其他或通用路由,1,11.64,11.64,11.64,200×1,part20
+POST,/api/system-settings/preview-servers/enroll,其他或通用路由,40,0.79,5.48,1004.83,200×40,part20
+POST,/api/system-settings/preview-servers/requests/{id:guid},其他或通用路由,5,4.13,10.31,10.31,200×2 401×1 403×1 404×1,part20
+POST,/api/system-settings/preview-servers/sync,其他或通用路由,5,1.58,4233.09,4233.09,200×3 403×2,part20
+POST,/api/system-settings/preview-servers/test,其他或通用路由,3,1.69,4.59,4.59,200×2 403×1,part20
+POST,/api/u9-boms/query,关联路由,1,26.43,26.43,26.43,200×1,part05
+POST,/api/u9-boms/write-execute,关联路由,2,23.31,35.0,35.0,200×2,part05
+POST,/api/u9-boms/write-preview,关联路由,2,42.75,68.2,68.2,200×2,part05
+POST,/api/u9-material-full-sync/by-code,关联路由,3,2.96,31.03,31.03,200×2 401×1,part05
+POST,/api/u9-material-full-sync/run,关联路由,1,0.3,0.3,0.3,401×1,part05
+POST,/api/u9-material-integration/test,关联路由,1,4.62,4.62,4.62,200×1,part05
+POST,/api/uploads/sessions/{sessionId:guid}/complete,其他或通用路由,2,49.85,57.75,57.75,200×2,part13
+POST,/api/users,其他或通用路由,5,371.19,5047.08,5047.08,201×5,"part11,part13,part14"
+POST,/api/validation-plans/{planId:guid}/attachment-uploads,其他或通用路由,2,15.05,20.44,20.44,200×2,part13
+POST,/api/validation-plans/{planId:guid}/attachment-uploads/{sessionId:guid}/complete,其他或通用路由,2,51.91,54.85,54.85,200×2,part13
+PUT,/api/ai/settings,其他或通用路由,33,3188.31,5551.74,5706.35,200×30 401×3,"part08,part09,part10"
+PUT,/api/auth/password,其他或通用路由,1,559.52,559.52,559.52,200×1,part12
+PUT,/api/auth/profile,其他或通用路由,6,5.27,10.59,10.59,200×6,part12
+PUT,/api/authorization-center/,其他或通用路由,32,57.71,4266.88,4910.61,200×32,"part01,part10,part12,part13,part14,part21,part23"
+PUT,/api/bom-entry-options/{projectId:guid},关联路由,3,2.24,12.14,12.14,200×3,part00
+PUT,/api/browser-archives/settings,其他或通用路由,2,42.76,83.22,83.22,200×2,part15
+PUT,/api/crm-integration,其他或通用路由,2,10.61,14.85,14.85,200×2,part10
+PUT,/api/documents/{documentId:guid}/versions/{versionId:guid}/markup,其他或通用路由,1,42.96,42.96,42.96,200×1,part11
+PUT,/api/engineering-kits/{kitId:guid},关联路由,1,76.79,76.79,76.79,200×1,part03
+PUT,/api/engineering-kits/{kitId:guid}/active,关联路由,2,3.53,3.99,3.99,200×2,part03
+PUT,/api/engineering-kits/{kitId:guid}/library-metadata,关联路由,3,9.02,10.57,10.57,200×3,part03
+PUT,/api/login-security/policy,其他或通用路由,3,2.43,66.62,66.62,200×1 403×2,part19
+PUT,/api/login-security/users/{username}/devices/{id},其他或通用路由,1,69.82,69.82,69.82,403×1,part19
+PUT,/api/material-attachment-uploads/{sessionId:guid}/chunks/{chunkIndex:int},关联路由,10,16.94,38.19,38.19,200×10,"part03,part04"
+PUT,/api/material-categories/{code}/counter,关联路由,1,60.3,60.3,60.3,200×1,part04
+PUT,/api/material-relations/materials/{materialId:guid}/categories,关联路由,4,8.93,18.92,18.92,200×4,"part04,part05"
+PUT,/api/material-relations/templates/{templateId:guid}/active,关联路由,2,34.34,65.66,65.66,200×2,part05
+PUT,/api/material-relations/templates/{templateId:guid}/draft,关联路由,2,2.46,3.72,3.72,200×2,part05
+PUT,/api/materials/{materialId:guid}/images,关联路由,3,4.4,5.17,5.17,200×3,part04
+PUT,/api/me/table-preferences/,其他或通用路由,6,4.22,63.58,63.58,204×3 400×3,part25
+PUT,/api/notification-reminders/popup/company,其他或通用路由,1,7.04,7.04,7.04,200×1,part20
+PUT,/api/notification-reminders/popup/personal,其他或通用路由,2,11.8,22.93,22.93,200×2,part20
+PUT,/api/organization-units/{unitId:guid}/managers,其他或通用路由,2,11.28,19.2,19.2,200×2,part12
+PUT,/api/organization-users/{username}/memberships,其他或通用路由,11,3.53,114.16,114.16,200×11,"part12,part14"
+PUT,/api/organizations/{organizationId:guid}/business-details/{kind},其他或通用路由,2,27.96,53.64,53.64,200×2,part23
+PUT,/api/password-reset-requests/{taskId:guid}/reset,其他或通用路由,2,318.16,386.15,386.15,200×2,"part11,part12"
+PUT,/api/production-mobile/inspections/projects/{projectId:guid}/templates,其他或通用路由,2,19.37,35.66,35.66,200×2,part20
+PUT,/api/production-mobile/printers,其他或通用路由,1,5.57,5.57,5.57,204×1,part21
+PUT,/api/production-suppliers/categories/{id:guid},其他或通用路由,1,15.04,15.04,15.04,200×1,part22
+PUT,/api/production-suppliers/{id:guid},其他或通用路由,2,10.35,17.15,17.15,200×2,part22
+PUT,/api/production-tracking/capacity,其他或通用路由,1,27.89,27.89,27.89,200×1,part21
+PUT,/api/production-tracking/releases/{id:guid}/lot-allocation,关联路由,3,7.94,17.78,17.78,200×3,part22
+PUT,/api/production-tracking/releases/{id:guid}/lot-allocations,关联路由,2,9.09,13.65,13.65,200×2,part22
+PUT,/api/production-tracking/scan-settings,其他或通用路由,4,19.87,58.09,58.09,200×4,part21
+PUT,/api/project-applications/presales-uploads/{id:guid}/chunks/{index:int},其他或通用路由,6,9.04,56.59,56.59,204×6,part22
+PUT,/api/project-applications/product-categories,其他或通用路由,2,7.03,12.18,12.18,200×2,part22
+PUT,/api/project-applications/projects/{projectId:guid}/order-date,其他或通用路由,1,10.18,10.18,10.18,200×1,part22
+PUT,/api/project-applications/{applicationId:guid}/presales-uploads/{id:guid}/chunks/{index:int},其他或通用路由,6,12.5,41.96,41.96,204×6,part22
+PUT,/api/project-applications/{id:guid},其他或通用路由,7,2.03,18.14,18.14,200×7,part22
+PUT,/api/project-applications/{id:guid}/contract,其他或通用路由,1,0.81,0.81,0.81,200×1,part22
+PUT,/api/project-applications/{id:guid}/presales,其他或通用路由,3,2.29,13.88,13.88,200×2 401×1,part22
+PUT,/api/project-file-uploads/{sessionId:guid}/chunks/{chunkIndex:int},其他或通用路由,6,28.02,34.27,34.27,200×6,part12
+PUT,/api/project-numbering/organizations/{organizationId:guid}/counters,其他或通用路由,1,5.85,5.85,5.85,403×1,part11
+PUT,/api/project-permissions,其他或通用路由,3,4.64,2893.25,2893.25,409×3,"part14,part17"
+PUT,/api/projects/{projectId:guid}/boms/{kind},关联路由,25,12.74,326.16,1255.98,200×25,"part00,part01,part02,part05,part10"
+PUT,/api/projects/{projectId:guid}/boms/{kind}/multiplier,关联路由,3,93.24,3380.49,3380.49,200×2 401×1,"part01,part02"
+PUT,/api/projects/{projectId:guid}/budget/,其他或通用路由,2,5.51,6.27,6.27,200×2,"part22,part23"
+PUT,/api/projects/{projectId:guid}/budget/assessments,其他或通用路由,6,25.5,62.42,62.42,200×6,part13
+PUT,/api/projects/{projectId:guid}/budget/assessments/labor-rates,其他或通用路由,1,15.07,15.07,15.07,200×1,part23
+PUT,/api/projects/{projectId:guid}/budget/settlement,其他或通用路由,1,36.83,36.83,36.83,200×1,part22
+PUT,/api/projects/{projectId:guid}/contact-information,其他或通用路由,1,14.34,14.34,14.34,200×1,part22
+PUT,/api/projects/{projectId:guid}/designers,其他或通用路由,10,22.12,29.96,29.96,200×10,part12
+PUT,/api/projects/{projectId:guid}/execution-unit,其他或通用路由,2,12.9,22.41,22.41,200×2,part12
+PUT,/api/projects/{projectId:guid}/expense-requests/{id:guid},其他或通用路由,3,33.62,201.25,201.25,200×3,"part13,part18"
+PUT,/api/projects/{projectId:guid}/files/customer-change/{formId:guid},其他或通用路由,2,9.72,9.73,9.73,200×2,part23
+PUT,/api/projects/{projectId:guid}/files/final-acceptance/{formId:guid},其他或通用路由,1,7.53,7.53,7.53,200×1,part23
+PUT,/api/projects/{projectId:guid}/files/pre-acceptance/{formId:guid},其他或通用路由,1,13.0,13.0,13.0,200×1,part23
+PUT,/api/projects/{projectId:guid}/files/sample-demand/{formId:guid},其他或通用路由,3,23.71,169.23,169.23,200×3,part23
+PUT,/api/projects/{projectId:guid}/files/{fileId:guid}/description,其他或通用路由,1,24.75,24.75,24.75,200×1,part12
+PUT,/api/projects/{projectId:guid}/manager,其他或通用路由,1,9.93,9.93,9.93,200×1,part12
+PUT,/api/projects/{projectId:guid}/nameplate,其他或通用路由,2,1730.9,3457.8,3457.8,200×2,part23
+PUT,/api/projects/{projectId:guid}/opl/{id:guid},其他或通用路由,6,8.15,72.0,72.0,200×6,part23
+PUT,/api/projects/{projectId:guid}/plan,其他或通用路由,2,38.99,48.57,48.57,200×2,"part23,part24"
+PUT,/api/projects/{projectId:guid}/plan/child-schedules,其他或通用路由,2,4.62,5.0,5.0,200×2,part23
+PUT,/api/projects/{projectId:guid}/plan/holidays,其他或通用路由,2,2454.58,4875.26,4875.26,200×1 401×1,part24
+PUT,/api/projects/{projectId:guid}/plan/stage,其他或通用路由,3,29.55,38.88,38.88,200×3,part24
+PUT,/api/projects/{projectId:guid}/plan/tasks/{taskId:guid}/progress,其他或通用路由,1,3847.91,3847.91,3847.91,200×1,part24
+PUT,/api/projects/{projectId:guid}/planned-outside-purchases/{packageId:guid},关联路由,2,4.4,5.49,5.49,200×2,part06
+PUT,/api/projects/{projectId:guid}/short-term-goal,其他或通用路由,4,5.82,58.49,58.49,200×1 403×3,part23
+PUT,/api/projects/{projectId:guid}/staffing,其他或通用路由,4,25.75,146.77,146.77,200×4,"part12,part13"
+PUT,/api/projects/{projectId:guid}/work-control,其他或通用路由,3,24.82,54.08,54.08,200×3,part24
+PUT,/api/purchase-analysis/settings,关联路由,1,5.8,5.8,5.8,200×1,part06
+PUT,/api/purchase-cost/settings,其他或通用路由,2,5.84,9.47,9.47,200×2,part24
+PUT,/api/release-packages/{releasePackageId:guid}/draft,关联路由,1,58.37,58.37,58.37,200×1,part02
+PUT,/api/settings/dingtalk,其他或通用路由,1,58.66,58.66,58.66,200×1,part22
+PUT,/api/spare-parts/categories,其他或通用路由,1,13.83,13.83,13.83,204×1,part24
+PUT,/api/spare-parts/pricing,其他或通用路由,1,25.3,25.3,25.3,204×1,part24
+PUT,/api/spare-parts/{id:guid}/details,其他或通用路由,1,1.4,1.4,1.4,204×1,part24
+PUT,/api/spare-parts/{id:guid}/price,其他或通用路由,4,2.3,12.2,12.2,204×4,part24
+PUT,/api/standard-library/categories/reorder,其他或通用路由,1,27.08,27.08,27.08,204×1,part24
+PUT,/api/standard-library/categories/{categoryId:guid},其他或通用路由,7,5.55,147.88,147.88,200×7,part24
+PUT,/api/standard-library/materials/{materialId:guid}/recommended,关联路由,1,8.84,8.84,8.84,200×1,part13
+PUT,/api/standard-structures/categories/{id:guid},关联路由,1,13.54,13.54,13.54,200×1,part25
+PUT,/api/system-settings,其他或通用路由,17,21.9,167.83,167.83,200×17,"part00,part18,part20"
+PUT,/api/system-settings/equipment-types/active-status,其他或通用路由,3,8.77,5436.45,5436.45,200×2 401×1,part11
+PUT,/api/system-settings/equipment-types/{code:int},其他或通用路由,1,13.54,13.54,13.54,200×1,part10
+PUT,/api/system-settings/preview-servers/,其他或通用路由,3,1.3,50.14,50.14,200×3,part20
+PUT,/api/u9-material-full-sync/settings,关联路由,7,1.36,19.79,19.79,200×6 401×1,part05
+PUT,/api/u9-material-integration,关联路由,12,4.18,3788.43,3788.43,200×12,"part04,part05,part10"
+PUT,/api/uploads/sessions/{sessionId:guid}/chunks/{chunkIndex:int},其他或通用路由,9,20.8,146.09,146.09,200×9,"part11,part12,part13"
+PUT,/api/users/password-change-schedule,其他或通用路由,3,2.5,3.64,3.64,200×2 403×1,part11
+PUT,/api/users/{username},其他或通用路由,2,62.14,96.13,96.13,200×2,"part13,part14"
+PUT,/api/users/{username}/deactivate,其他或通用路由,1,1.25,1.25,1.25,200×1,part13
+PUT,/api/users/{username}/reset-password,其他或通用路由,1,390.45,390.45,390.45,200×1,part13
+PUT,/api/workflow-notifications/flows/{flowCode},其他或通用路由,2,63.78,94.11,94.11,200×2,part25
