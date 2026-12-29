@@ -32,8 +32,9 @@ public sealed class ProjectApplicationApiTests
         Assert.True(settings.BudgetAdditionDefaultsApplied);
         foreach (var template in settings.Templates)
         {
-            Assert.Equal(template.RoleCode is "Administrator" or "SalesAssistant", template.Grants.Any(g => g.Permission == add));
-            Assert.Equal(template.RoleCode is "Administrator" or "PlanningManager", template.Grants.Any(g => g.Permission == receive));
+            var administrator = template.RoleCode == nameof(UserRole.Administrator);
+            Assert.Equal(administrator, template.Grants.Any(g => g.Permission == add));
+            Assert.Equal(administrator, template.Grants.Any(g => g.Permission == receive));
         }
         HttpClient Client(string name, UserRole role, Guid organization)
         {
@@ -46,9 +47,9 @@ public sealed class ProjectApplicationApiTests
             UserRole.ProductionViewer, true, RoleCode: "SalesAssistant", CompanyId: company), default);
         await ApiTestAuthorization.EnsureUserAsync(repository, new(Guid.NewGuid(), "budget-planner", "计划管理甲", "unused",
             UserRole.PlanningManager, true, CompanyId: company), default);
-        await ApiTestAuthorization.GrantRoleAsync(repository, "SalesAssistant", PermissionCodes.ProjectApplicationBudgetEdit);
+        await ApiTestAuthorization.GrantRoleAsync(repository, "SalesAssistant", PermissionCodes.ProjectApplicationBudgetEdit, add);
         await ApiTestAuthorization.GrantRoleAsync(repository, "PlanningManager", PermissionCodes.ProjectBudgetEdit, PermissionCodes.ProjectBudgetReserve,
-            AuthorizationActions.FinancialBudgetRead, PermissionCodes.ProjectOriginalBudgetView, AuthorizationActions.BusinessNotifications);
+            AuthorizationActions.FinancialBudgetRead, PermissionCodes.ProjectOriginalBudgetView, AuthorizationActions.BusinessNotifications, receive);
         using var admin = Client("admin", UserRole.Administrator, company);
         using var sales = Client("budget-author", UserRole.ProductionViewer, company);
         using var planner = Client("budget-planner", UserRole.PlanningManager, company);

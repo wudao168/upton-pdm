@@ -35,14 +35,18 @@ public sealed class BudgetAdditionMySqlTests(ITestOutputHelper output)
             var roles = new MySqlPdmRepository(options, TimeProvider.System);
             var grants = await roles.GetAuthorizationSettingsAsync(default);
             Assert.True(grants.BudgetAdditionDefaultsApplied);
-            const string receive = PermissionCodes.ProjectBudgetAdjustmentReceive;
-            Assert.Contains(grants.Templates, t => t.RoleCode == "PlanningManager" && t.Grants.Any(g => g.Permission == receive));
-            Assert.Contains(grants.Templates, t => t.RoleCode == "SalesAssistant" && t.Grants.Any(g => g.Permission == PermissionCodes.ProjectApplicationBudgetAdd));
-            var revised = grants with { Templates = grants.Templates.Select(t => t.RoleCode != "PlanningManager"
-                ? t : t with { Grants = t.Grants.Where(g => g.Permission != receive).ToArray() }).ToArray() };
+            var permissions = new[] { PermissionCodes.ProjectApplicationBudgetAdd, PermissionCodes.ProjectBudgetAdjustmentReceive,
+                PermissionCodes.ProductCategoryManage };
+            foreach (var permission in permissions)
+            {
+                var administrator = Assert.Single(grants.Templates, t => t.Grants.Any(g => g.Permission == permission));
+                Assert.Equal("Administrator", administrator.RoleCode);
+            }
+            var revised = grants with { Templates = grants.Templates.Select(t => t.RoleCode != "Administrator"
+                ? t : t with { Grants = t.Grants.Where(g => !permissions.Contains(g.Permission)).ToArray() }).ToArray() };
             await roles.SaveAuthorizationSettingsAsync(revised, grants.Revision, default);
             var reopened = await new MySqlPdmRepository(options, TimeProvider.System).GetAuthorizationSettingsAsync(default);
-            Assert.DoesNotContain(reopened.Templates.Single(t => t.RoleCode == "PlanningManager").Grants, g => g.Permission == receive);
+            Assert.DoesNotContain(reopened.Templates.SelectMany(t => t.Grants), g => permissions.Contains(g.Permission));
 
             await using var db = new MySqlConnection(connection.ConnectionString);
             await db.OpenAsync();

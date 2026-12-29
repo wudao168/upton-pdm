@@ -87,13 +87,8 @@ public static class AuthorizationMigration
         settings.BudgetAdditionDefaultsApplied ? settings : settings with
         {
             BudgetAdditionDefaultsApplied = true,
-            Templates = settings.Templates.Select(role => role.RoleCode switch
-            {
-                nameof(UserRole.Administrator) => AddCompanyDefaults(role, PermissionCodes.ProjectApplicationBudgetAdd, PermissionCodes.ProjectBudgetAdjustmentReceive),
-                "SalesAssistant" => AddCompanyDefaults(role, PermissionCodes.ProjectApplicationBudgetAdd),
-                nameof(UserRole.PlanningManager) => AddCompanyDefaults(role, PermissionCodes.ProjectBudgetAdjustmentReceive),
-                _ => role
-            }).ToArray()
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectApplicationBudgetAdd,
+                PermissionCodes.ProjectBudgetAdjustmentReceive)
         };
 
     public static AuthorizationSettings EnableProjectApplicationPresalesMaintenanceDefaults(AuthorizationSettings settings) =>
