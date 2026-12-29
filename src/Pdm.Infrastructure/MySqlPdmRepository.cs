@@ -1549,7 +1549,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         // Keep long-lead credits and the legacy mechanical BOM fallback in the quantity baseline.
         var rows = (await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition(
             """
-            SELECT id,project_id,package_number,state,release_scope,whole_set_multiplier,created_at,published_at,
+            SELECT id,project_id,package_number,state,release_scope,whole_set_multiplier,release_set_selection_json,created_at,published_at,
                    reference_snapshot_id, (SELECT scope_snapshot.root_document_id FROM reference_snapshot scope_snapshot
                      WHERE scope_snapshot.id=release_package.reference_snapshot_id
                        AND JSON_TYPE(JSON_EXTRACT(scope_snapshot.root_json, '$.documentId'))='STRING') AS ScopeRootDocumentId,
@@ -1573,21 +1573,24 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return rows.OrderByDescending(row => row.CreatedAt).Select(row => MapReleasePackage(row, approvals[row.Id])).ToArray();
     }
 
+    // 列表与单包必须读取同一份冻结配置，避免送审、退回或发布时丢失按套抵扣信息。
+    private const string ReleasePackageSelect =
+        """
+        SELECT id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json, selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, electrical_drawing_files_json, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier, drawing_review_json, pdf_title_block_snapshot_json, pdf_delivery_artifacts_json, model_delivery_artifacts_json,
+               reference_snapshot_id, (SELECT scope_snapshot.root_document_id FROM reference_snapshot scope_snapshot WHERE scope_snapshot.id=release_package.reference_snapshot_id AND JSON_TYPE(JSON_EXTRACT(scope_snapshot.root_json, '$.documentId'))='STRING') AS ScopeRootDocumentId, mechanical_bom_revision, electrical_bom_revision, mechanical_bom_snapshot_json, electrical_bom_snapshot_json,
+               standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id, standard_bom_revision, non_standard_bom_revision,
+               standard_bom_snapshot_json, non_standard_bom_snapshot_json, change_number, change_reason, change_reason_selections_json,
+               formal_supplement_policy_snapshotted, formal_supplement_maximum_count, formal_supplement_valid_days, effective_serial_from, effective_serial_to,
+               drawing_priority, drawing_required_on, drawing_delivery_overrides_json, bom_item_delivery_overrides_json, release_set_selection_json,
+               published_at, published_path, publish_error, preview_state, preview_error, preview_attempts, preview_updated_at, created_at, row_version
+        FROM release_package
+        """;
+
     public async Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition(
-            """
-            SELECT id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json, selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, electrical_drawing_files_json, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier, drawing_review_json, pdf_title_block_snapshot_json, pdf_delivery_artifacts_json, model_delivery_artifacts_json,
-                   reference_snapshot_id, (SELECT scope_snapshot.root_document_id FROM reference_snapshot scope_snapshot WHERE scope_snapshot.id=release_package.reference_snapshot_id AND JSON_TYPE(JSON_EXTRACT(scope_snapshot.root_json, '$.documentId'))='STRING') AS ScopeRootDocumentId, mechanical_bom_revision, electrical_bom_revision, mechanical_bom_snapshot_json, electrical_bom_snapshot_json,
-                   standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id, standard_bom_revision, non_standard_bom_revision,
-                   standard_bom_snapshot_json, non_standard_bom_snapshot_json, change_number, change_reason, change_reason_selections_json,
-                   formal_supplement_policy_snapshotted, formal_supplement_maximum_count, formal_supplement_valid_days, effective_serial_from, effective_serial_to,
-                   drawing_priority, drawing_required_on, drawing_delivery_overrides_json, bom_item_delivery_overrides_json, release_set_selection_json,
-                   published_at, published_path, publish_error, preview_state, preview_error, preview_attempts, preview_updated_at, created_at, row_version
-            FROM release_package
-            WHERE project_id = @ProjectId
-            """,
+            ReleasePackageSelect + " WHERE project_id = @ProjectId",
             new { ProjectId = projectId },
             cancellationToken: cancellationToken));
         var result = new List<ReleasePackage>();
@@ -2038,16 +2041,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     private async Task<ReleasePackage?> FindReleasePackageAsync(DbConnection connection, DbTransaction? transaction, Guid packageId, CancellationToken cancellationToken)
     {
         var row = await connection.QuerySingleOrDefaultAsync<ReleasePackageRow>(new CommandDefinition(
-            """
-            SELECT id, project_id, package_number, state, release_scope, workflow_code, workflow_version, emergency_roles_json, selected_bom_item_ids_json, confirmed_removed_bom_item_ids_json, related_opl_issue_ids_json, drawing_document_count, electrical_drawing_files_json, version_bindings_json, creates_manufacturing_baseline, locks_documents, whole_set_multiplier, drawing_review_json, pdf_title_block_snapshot_json, pdf_delivery_artifacts_json, model_delivery_artifacts_json,
-                   reference_snapshot_id, (SELECT scope_snapshot.root_document_id FROM reference_snapshot scope_snapshot WHERE scope_snapshot.id=release_package.reference_snapshot_id AND JSON_TYPE(JSON_EXTRACT(scope_snapshot.root_json, '$.documentId'))='STRING') AS ScopeRootDocumentId, mechanical_bom_revision, electrical_bom_revision, mechanical_bom_snapshot_json, electrical_bom_snapshot_json,
-                   standard_bom_version_id, non_standard_bom_version_id, electrical_bom_version_id, standard_bom_revision, non_standard_bom_revision,
-                   standard_bom_snapshot_json, non_standard_bom_snapshot_json, change_number, change_reason, change_reason_selections_json,
-                   formal_supplement_policy_snapshotted, formal_supplement_maximum_count, formal_supplement_valid_days, effective_serial_from, effective_serial_to,
-                   drawing_priority, drawing_required_on, drawing_delivery_overrides_json, bom_item_delivery_overrides_json,
-                   published_at, published_path, publish_error, preview_state, preview_error, preview_attempts, preview_updated_at, created_at, row_version
-            FROM release_package WHERE id = @PackageId
-            """,
+            ReleasePackageSelect + " WHERE id = @PackageId",
             new { PackageId = packageId },
             transaction,
             cancellationToken: cancellationToken));
