@@ -900,6 +900,44 @@ const materialApi = vi.hoisted(() => ({
   requestJson: vi.fn().mockResolvedValue([]),
 }))
 
+it('分类按来源展示四项数量，保留单套及源用量，切换类别后丢弃旧响应', async () => {
+  const item: BomItem = { id: 'material-1', summaryItemIds: ['material-1', 'material-2'], kind: 'Standard',
+    sequence: 1, drawingNumber: 'STD-1', name: '定位件', quantity: 31, unit: '001', revision: 'A', complete: true }
+  const line = { materialKey: 'STD-1|001', materialCode: 'STD-1', name: '定位件', unit: '001', sourceBomItemIds: item.summaryItemIds,
+    targetQuantity: 62, publishedQuantity: 58, inReviewQuantity: 2, quantity: 2, batchQuantity: 62, creditedQuantity: 58 }
+  let resolveOld!: (value: typeof line[]) => void
+  let requests = 0
+  materialApi.requestJson.mockImplementation(async (path: string) => {
+    if (path.endsWith('/Standard/set-quantities')) {
+      if (++requests === 1) return [line]
+      return new Promise<typeof line[]>(resolve => { resolveOld = resolve })
+    }
+    return []
+  })
+  const wrapper = mount(BomManager, { props: { standard: [item], nonStandard: [], electrical: [], declarations: [],
+    pending: false, token: 'test-token', projectId: 'project', requestedBomKind: 'Standard' } })
+  try {
+    await flushPromises()
+    expect(requests).toBe(1)
+    const table = wrapper.get('.pdm-bom-table')
+    expect(table.findAll('th').map(th => th.text())).toEqual(expect.arrayContaining(['需求数量', '已发布数量', '审批中数量', '待发布数量', '单套/源']))
+    expect(table.findAll('tbody td.pdm-bom-quantity').map(td => td.text())).toEqual(['62', '58', '2', '2'])
+    expect(table.get('.pdm-bom-quantity-reference').text()).toContain('31/')
+    expect(wrapper.get('.bom-quantity-summary').text()).toContain('审批中数量 2')
+    await wrapper.setProps({ token: 'changed' })
+    await flushPromises()
+    expect(requests).toBe(2)
+    await wrapper.findAll('[role=tab]').find(tab => tab.text().startsWith('非标件'))!.trigger('click')
+    await flushPromises()
+    resolveOld([line])
+    await flushPromises()
+    expect(wrapper.get('.bom-quantity-summary').text()).toContain('审批中数量 0')
+  } finally {
+    wrapper.unmount()
+    materialApi.requestJson.mockResolvedValue([])
+  }
+})
+
 vi.mock('../src/api', () => materialApi)
 
 config.global.stubs = {

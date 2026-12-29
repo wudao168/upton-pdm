@@ -15,7 +15,7 @@ public sealed partial class MySqlPdmRepository : IMaterialWatchStore
         await using var db = await OpenAsync(ct);
         var result = await db.QueryAsync<MaterialWatchSource>(new CommandDefinition($"""
             SELECT b.project_id ProjectId,
-              CONCAT('demand-v2/',b.stamp, '/',IFNULL(v.stamp,''),'/',IFNULL(r.stamp,''),'/',IFNULL(c.stamp,''),'/',p.quantity,IFNULL(CONCAT('/',sets.stamp),'')) Stamp
+              CONCAT('demand-v3/',b.stamp, '/',IFNULL(v.stamp,''),'/',IFNULL(r.stamp,''),'/',IFNULL(c.stamp,''),'/',p.quantity,IFNULL(CONCAT('/',sets.stamp),'')) Stamp
             FROM (SELECT project_id, CONCAT(COUNT(*),':',SUM(row_version),':',MAX(updated_at)) stamp
                   FROM bom_item WHERE bom_kind IN ('Standard','NonStandard','Electrical') {match} GROUP BY project_id) b
             JOIN project p ON p.id=b.project_id

@@ -309,6 +309,60 @@ describe('ReleaseCenter', () => {
     electricalBomSnapshot: scope === 'ElectricalSupplement' ? items : [],
   })
   const frozenProps = { username: 'reviewer', pending: false, progress: 0, error: '', canManage: true, canDecide: false }
+  const quantityItem: BomItem = { id: 'cylinder', kind: 'Standard', sequence: 1, drawingNumber: 'C-1', name: '气缸',
+    quantity: 62, unit: '001', revision: 'W1', complete: true }
+  const quantityLine = { materialKey: 'C-1|001', materialCode: 'C-1', unit: '001', name: '气缸',
+    sourceBomItemIds: ['cylinder'], targetQuantity: 62, publishedQuantity: 58, creditedQuantity: 58,
+    inReviewQuantity: 2, quantity: 2, batchQuantity: 62 }
+  it('长交期可发布上限同时扣除既有发布和在审量，超出时不创建草稿', async () => {
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null,
+      allowedScopes: ['StandardLongLead'], standardItems: [quantityItem], quantityRows: [quantityLine],
+      longLeadPublishedItems: [{ ...quantityItem, quantity: 58 }] } })
+    const row = wrapper.get('.release-detail-picker tbody tr')
+    expect(row.findAll('td').slice(8, 12).map(td => td.text())).toEqual(['62', '58', '2', '2'])
+    await row.get('input[type="checkbox"]').setValue(true)
+    const input = row.get('input[type="number"]')
+    expect(input.attributes('max')).toBe('2')
+    await input.setValue(4)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('create')).toBeUndefined()
+    await input.setValue(2)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemQuantities: { cylinder: 2 } })
+    wrapper.unmount()
+  })
+  it('正式发布不能勾选在审物料，核对失败不沿用过期数量', async () => {
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null,
+      allowedScopes: ['StandardFormal'], preferredScope: 'StandardFormal', standardItems: [quantityItem],
+      quantityRows: [quantityLine] } })
+    expect(wrapper.text()).toContain('请先处理在途发布包')
+    await wrapper.get('.pdm-formal-unavailable-toggle').trigger('click')
+    const checkbox = wrapper.get('[aria-label="本次发布物料 C-1"]')
+    expect(checkbox.attributes()).toHaveProperty('disabled')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    await wrapper.setProps({ quantityRows: undefined, quantityError: '物料数量尚未核实' })
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('create')).toBeUndefined()
+    expect(wrapper.find('.bom-quantity-summary').exists()).toBe(false)
+    await wrapper.get('.release-detail-picker [role=alert] button').trigger('click')
+    expect(wrapper.emitted('retryQuantities')).toHaveLength(1)
+    wrapper.unmount()
+  })
+  it('已勾选的增补在审批占用出现后移出范围，减量仍可选', async () => {
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null,
+      allowedScopes: ['StandardSupplement'], preferredScope: 'StandardSupplement',
+      standardItems: [quantityItem], previousVersionItems: [{ ...quantityItem, quantity: 65 }],
+      quantityRows: [{ ...quantityLine, publishedQuantity: 65, inReviewQuantity: 0, quantity: 0 }] } })
+    const checkbox = wrapper.get('[aria-label="本次纳入 C-1"]')
+    await checkbox.setValue(true)
+    expect((checkbox.element as HTMLInputElement).checked).toBe(true)
+    await wrapper.setProps({ quantityRows: [quantityLine] })
+    expect(checkbox.attributes()).toHaveProperty('disabled')
+    expect((checkbox.element as HTMLInputElement).checked).toBe(false)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('create')).toBeUndefined()
+    wrapper.unmount()
+  })
   it('C3 发布冻结电气BOM导出需本品类权限，机械权限不可替代', async () => {
     const base = [projectCenterSchema, 'project.tab.bom.view', 'project.content.export',
       'bom.mechanical.row.view', 'bom.mechanical.row.export', 'bom.electrical.row.view']

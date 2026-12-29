@@ -15,7 +15,8 @@ public sealed class UnreleasedMaterialsTests
     private static readonly DateOnly Today = new(2026, 12, 29);
     private static BomItem Item(BomKind kind) => new(Guid.NewGuid(), Id, kind, 1, "M-1", "传感器", 2, "001", null, null, "A", true);
     private static ReleasePackage Package(BomItem row, ReleaseScope scope, ReleasePackageState state) =>
-        new ReleasePackage(Guid.NewGuid(), Id, "RP1", state, null, "", "", [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, null)
+        new ReleasePackage(Guid.NewGuid(), Id, "RP1", state, null, "", "", [], DateTimeOffset.UtcNow,
+            state == ReleasePackageState.Published ? DateTimeOffset.UtcNow : null, null)
         {
             Scope = scope, SelectedBomItemIds = [row.Id],
             StandardBomSnapshot = row.Kind == BomKind.Standard ? [row] : [],
@@ -56,6 +57,37 @@ public sealed class UnreleasedMaterialsTests
             Assert.True(Assert.Single(Rows(row, Package(row, formal, state))).Urgent);
         var partial = Assert.Single(Compare(Project with { Quantity = 3 }, kind, [row], [], [published], Today, false));
         Assert.Equal(4,partial.Remaining);
+    }
+
+    [Fact]
+    public void ApprovalReservesOnlyItsIncrementAndRetainsTheClockUntilPublished()
+    {
+        var item = Item(BomKind.NonStandard) with { Quantity = 6 };
+        var released = Package(item with { Quantity = 2 }, ReleaseScope.NonStandardLongLead, ReleasePackageState.Published);
+        var review = Package(item with { Quantity = 4 }, ReleaseScope.NonStandardSupplement, ReleasePackageState.Approval);
+        var partial = Assert.Single(Compare(Project, item.Kind, [item], [], [released, review], Today, true));
+        Assert.True(partial.Locked);
+        Assert.Equal((6m, 2m, 2m, 2m), (partial.TargetQuantity, partial.PublishedQuantity, partial.InReviewQuantity, partial.Remaining));
+        var delay = new MaterialDelay("等待选型", Today.AddDays(4), "qa", DateTimeOffset.Now);
+        var old = new MaterialWatch(Today, false, "old", [partial with { Delay = delay }]);
+        var full = review with { NonStandardBomSnapshot = [item] };
+        var reserved = Advance(old, Today.AddDays(1), false, "approval",
+            Compare(Project, item.Kind, [item], [], [released, full], Today.AddDays(1), false), new Calendar());
+        var locked = Assert.Single(reserved.Rows);
+        Assert.True(locked.Locked);
+        Assert.Equal(0, locked.Remaining);
+        Assert.Equal(4, locked.InReviewQuantity);
+        Assert.Equal(0, Level(locked, 30, Today, new(), false, true, true, true));
+        foreach (var state in new[] { ReleasePackageState.Rejected, ReleasePackageState.PublishFailed, ReleasePackageState.Draft })
+        {
+            var resumed = Advance(reserved, Today.AddDays(2), false, "resumed",
+                Compare(Project, item.Kind, [item], [], [released, full with { State = state }], Today.AddDays(2), false), new Calendar());
+            var row = Assert.Single(resumed.Rows);
+            Assert.Equal((Today, true, false, 0m, 4m), (row.Since, row.Historical, row.Locked, row.InReviewQuantity, row.Remaining));
+            Assert.Equal(state == ReleasePackageState.Draft ? delay : null, row.Delay);
+        }
+        var done = full with { State = ReleasePackageState.Published, PublishedAt = DateTimeOffset.UtcNow };
+        Assert.Empty(Compare(Project, item.Kind, [item], [], [released, done], Today, false));
     }
 
     [Fact]
@@ -223,27 +255,43 @@ public sealed class UnreleasedMaterialsTests
         await repository.SetMainProjectStaffingAsync(Id,new(username,[],[username]),"admin",default);
         var rows = new [] {Item(BomKind.Standard),Item(BomKind.Standard) with {DrawingNumber="M-2",Sequence=2}};
         await repository.ReplaceBomAsync(Id,BomKind.Standard,rows,default);
+        var delivered = Item(BomKind.NonStandard) with { DrawingNumber = "N-1", Quantity = 58 };
+        var reserved = Item(BomKind.NonStandard) with { DrawingNumber = "N-2", Sequence = 2 };
+        var balance = Item(BomKind.NonStandard) with { DrawingNumber = "N-3", Sequence = 3, Quantity = 1 };
+        await repository.ReplaceBomAsync(Id, BomKind.NonStandard, [delivered, reserved, balance,
+            balance with { Id = Guid.NewGuid(), DrawingNumber = "N-4", Sequence = 4 }], default);
+        await repository.CreateReleasePackageAsync(Package(delivered, ReleaseScope.NonStandardWithDrawing, ReleasePackageState.Published), default);
+        await repository.CreateReleasePackageAsync(Package(reserved, ReleaseScope.NonStandardSupplement, ReleasePackageState.Approval), default);
         using var login = await client.PostAsJsonAsync("/api/auth/login",new {username,password,clientType="web",clientInstanceId="qa-pending"});
         login.EnsureSuccessStatusCode();
         client.DefaultRequestHeaders.Authorization = new("Bearer",(await login.Content.ReadFromJsonAsync<LoginResponse>())!.AccessToken);
         var url = $"/api/projects/{Id}/unreleased-materials";
         var view = (await client.GetFromJsonAsync<ProjectMaterials>(url))!;
         Assert.Equal(2,view.Rows.Count(r=>r.Kind=="Standard"));
+        var expected = new MaterialQuantityTotals(BomKind.NonStandard, 62, 58, 2, 2);
+        Assert.Contains(expected, view.Totals);
+        var gaps = view.Rows.Where(row => row.Kind == "NonStandard").OrderBy(row => row.Code).ToArray();
+        Assert.Equal(new[] { "N-3", "N-4" }, gaps.Select(row => row.Code));
+        Assert.All(gaps, r => Assert.Equal((1m, 0m, 0m, 1m), (r.TargetQuantity, r.PublishedQuantity, r.InReviewQuantity, r.Quantity)));
         var store = (IMaterialWatchStore)repository;
         var document = (await store.LoadWatchAsync("project",[Id],default)).Single();
         var state=System.Text.Json.JsonSerializer.Deserialize<MaterialWatch>(document.Body,System.Text.Json.JsonSerializerOptions.Web)!;
+        Assert.Contains(expected, state.Totals!);
+        Assert.Equal(0, Assert.Single(state.Rows, row => row.Code == reserved.DrawingNumber).Remaining);
         var changed = state with { Rows = state.Rows.Select(r=>r with { Since = DateOnly.FromDateTime(DateTime.Now).AddDays(-15) }).ToArray() };
         Assert.True(await store.WriteWatchAsync("project",Id,document.Version,System.Text.Json.JsonSerializer.Serialize(changed,System.Text.Json.JsonSerializerOptions.Web),default));
         const string inbox = "/api/notifications/mine?includeWorkItems=true&includePopups=true";
         var work = (await client.GetFromJsonAsync<NotificationInboxWithPopups>(inbox))!;
         var notice = Assert.Single(work.Notifications,n=>n.Category==Category && n.ProjectId==Id);
+        Assert.Contains("审批中数量 0", notice.Content);
+        Assert.Contains("待发布数量", notice.Content);
         Assert.Contains(notice.Id,work.PopupNotificationIds);
         Assert.Equal(notice.Id,Assert.Single((await client.GetFromJsonAsync<NotificationInboxWithPopups>(inbox))!.Notifications,n=>n.Category==Category && n.ProjectId==Id).Id);
         var current = (await client.GetFromJsonAsync<ProjectMaterials>(url))!;
         Assert.Contains("测试工程师",current.Rows.First(r=>r.Kind=="Standard").Engineers);
         Assert.Equal(username, Assert.Single(current.Rows.First(r=>r.Kind=="Standard").EngineerIds));
         var report = await client.GetFromJsonAsync<ProjectMaterials[]>("/api/project-reports/unreleased-materials");
-        Assert.Contains(report!,p=>p.ProjectId==Id);
+        Assert.Contains(expected, Assert.Single(report!,p=>p.ProjectId==Id).Totals);
         var cmd = new MaterialDeferral(current.Rows.Where(r=>r.CanDefer).Select(r=>r.Key).ToArray(),"计划分批发布",DateOnly.FromDateTime(DateTime.Now).AddDays(5),current.Version);
         Assert.Equal(HttpStatusCode.NoContent,(await client.PostAsJsonAsync(url+"/defer",cmd)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict,(await client.PostAsJsonAsync(url+"/defer",cmd)).StatusCode);
@@ -265,7 +313,9 @@ public sealed class UnreleasedMaterialsTests
         Assert.DoesNotContain(work.Notifications, n => n.ProjectId == Id && n.Category.StartsWith("BomUnreleased") && n.Content.Contains("标准件"));
         report = await client.GetFromJsonAsync<ProjectMaterials[]>("/api/project-reports/unreleased-materials");
         Assert.DoesNotContain(report!, p => p.ProjectId == Id && p.Rows.Any(r => r.Kind == "Standard"));
-        Assert.DoesNotContain((await client.GetFromJsonAsync<ProjectMaterials>(url))!.Rows, r => r.Kind == "Standard");
+        var settled = (await client.GetFromJsonAsync<ProjectMaterials>(url))!;
+        Assert.DoesNotContain(settled.Rows, r => r.Kind == "Standard");
+        Assert.Contains(new MaterialQuantityTotals(BomKind.Standard, project.Quantity * 3, project.Quantity * 3, 0, 0), settled.Totals);
     }
 
     [Fact]
@@ -281,7 +331,8 @@ public sealed class UnreleasedMaterialsTests
         var user = new CurrentTenant(account.Id,company,company,account.Username,"Engineer",false,new HashSet<string>());
         const string path = "/api/projects/11111111-1111-1111-1111-111111111111/unreleased-materials";
         Assert.Equal(HttpStatusCode.Unauthorized,(await client.GetAsync(path)).StatusCode);
-        await repository.ReplaceBomAsync(Id,BomKind.Standard,[Item(BomKind.Standard)],default);
+        var standard = Item(BomKind.Standard);
+        await repository.ReplaceBomAsync(Id,BomKind.Standard,[standard],default);
         await repository.ReplaceBomAsync(Id,BomKind.Electrical,[Item(BomKind.Electrical)],default);
         await ApiTestAuthorization.GrantRoleAsync(repository,"Engineer",PermissionCodes.ProjectView,PermissionCodes.ProjectContentView,
             ProjectCenterPermissions.Write,ProjectCenterPermissions.Tab("bom"),"bom.mechanical.row.update","bom.mechanical.row.view");
@@ -299,9 +350,35 @@ public sealed class UnreleasedMaterialsTests
         var current=await service.ProjectAsync(Id,user,default);
         Assert.Equal(until,current.Rows.Single(r=>r.Key==target.Key).DeferredUntil);
         var store = (IMaterialWatchStore)repository;
+        var document = Assert.Single(await store.LoadWatchAsync("project", [Id], default));
+        var legacy = System.Text.Json.Nodes.JsonNode.Parse(document.Body)!.AsObject();
+        legacy.Remove("totals");
+        foreach (var row in legacy["rows"]!.AsArray())
+            foreach (var field in new[] { "targetQuantity", "publishedQuantity", "inReviewQuantity" }) row!.AsObject().Remove(field);
+        Assert.True(await store.WriteWatchAsync("project", Id, document.Version, legacy.ToJsonString(), default));
+        var previous = Assert.Single(await store.LoadWatchAsync("project", [Id], default));
+        var restored = await service.RefreshAsync((await repository.FindProjectAsync(Id, default))!, false, previous,
+            legacy["stamp"]!.GetValue<string>(), await service.ActivationAsync(default), default);
+        var upgraded = System.Text.Json.JsonSerializer.Deserialize<MaterialWatch>(restored.Body, System.Text.Json.JsonSerializerOptions.Web)!;
+        Assert.Contains(new MaterialQuantityTotals(BomKind.Standard, 2, 0, 0, 2), upgraded.Totals!);
+        Assert.Equal(until, upgraded.Rows.Single(r=>r.Key==target.Key).Delay?.Until);
+        await repository.CreateReleasePackageAsync(Package(standard with { Quantity = 1 }, ReleaseScope.StandardLongLead, ReleasePackageState.Approval), default);
+        var partial = await service.ProjectAsync(Id, user, default);
+        var locked = Assert.Single(partial.Rows, row => row.Key == target.Key);
+        Assert.True(locked.Locked);
+        Assert.False(locked.CanDefer);
+        Assert.Equal((2m, 0m, 1m, 1m, 0), (locked.TargetQuantity, locked.PublishedQuantity, locked.InReviewQuantity, locked.Quantity, locked.Level));
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.DelayAsync(Id, cmd with { Version = partial.Version }, user, default));
         var race = await Task.WhenAll(Enumerable.Range(1,8).Select(_ => Task.Run(()=>store.WriteWatchAsync("race",Id,0,"{}",default))));
         Assert.Single(race,x=>x);
         var auth=await repository.GetAuthorizationSettingsAsync(default);
+        await repository.SaveAuthorizationSettingsAsync(auth with { Templates=auth.Templates.Select(t=>t.RoleCode=="Engineer"
+            ? t with { Grants=t.Grants.Where(g=>!g.Permission.StartsWith("bom.electrical.")).ToArray() } : t).ToArray() },auth.Revision,default);
+        var mechanical = await service.ProjectAsync(Id, user, default);
+        Assert.DoesNotContain(mechanical.Totals, row => row.Kind == BomKind.Electrical);
+        Assert.DoesNotContain(mechanical.Rows, row => row.Kind == "Electrical");
+        Assert.Contains(new MaterialQuantityTotals(BomKind.Standard, 2, 0, 1, 1), mechanical.Totals);
+        auth=await repository.GetAuthorizationSettingsAsync(default);
         await repository.SaveAuthorizationSettingsAsync(auth with { Templates=auth.Templates.Select(t=>t.RoleCode=="Engineer"
             ? t with { Grants=t.Grants.Where(g=>!g.Permission.StartsWith("bom.") && g.Permission!=ProjectCenterPermissions.Tab("bom")).ToArray() } : t).ToArray() },auth.Revision,default);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(()=>service.ProjectAsync(Id,user,default));

@@ -10,6 +10,7 @@ import { requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
 import SearchField from './SearchField.vue'
 import BomSetReleaseTable from './BomSetReleaseTable.vue'
+import { hasReviewQuantity } from '../bomQuantities'
 
 const props = defineProps<{
   mode: 'edit' | 'release'
@@ -50,6 +51,7 @@ const requestedSets = ref<number | ''>(remainingSets(active.value) ? 1 : '')
 const displayedSets = computed(() => releaseMode.value ? requestedSets.value : active.value.sets)
 const request = ref<BomSetRequest>()
 const preview = computed(() => request.value && !props.pending && props.preview?.previewKey ? props.preview : undefined)
+const canProceed = computed(() => !!preview.value?.rows.length && !preview.value.rows.some(hasReviewQuantity))
 const changedSource = computed(() => props.sheet.bomChanged ? 'BOM 或需求套数已变化，请核对并保存单套配置后再按套发布。' : '')
 const releaseIssue = computed(() => {
   if (changedSource.value) return changedSource.value
@@ -185,7 +187,7 @@ function previewCredit() {
   emit('preview', { ...request.value })
 }
 function release() {
-  if (props.pending || !request.value || !preview.value || problem.value) return
+  if (props.pending || !request.value || !preview.value || !canProceed.value || problem.value) return
   emit('release', { ...request.value, previewKey: preview.value.previewKey })
 }
 </script>
@@ -213,7 +215,7 @@ function release() {
       </nav>
       <div v-if="releaseMode" class="set-toolbar">
         <span>已按套发布 {{ active.publishedSets ?? 0 }} 套</span>
-        <span>可发布 {{ remainingSets(active) }} 套</span>
+        <span>剩余 {{ remainingSets(active) }} 套</span>
         <label>本次发布
           <input v-model.number="requestedSets" v-quantity="true" aria-label="本次发布套数" type="number" min="1"
             :max="remainingSets(active)" :disabled="pending || !remainingSets(active)"> 套
@@ -312,7 +314,7 @@ function release() {
       </template>
       <template v-else>
         <button type="button" class="pdm-danger-action" :disabled="pending" @click="emit('close')">关闭</button>
-        <button v-if="releaseMode" type="button" class="pdm-primary-action" :disabled="!preview || !!problem || pending" @click="release">下一步</button>
+        <button v-if="releaseMode" type="button" class="pdm-primary-action" :disabled="!canProceed || !!problem || pending" @click="release">下一步</button>
         <button v-else-if="!readonly" type="button" class="pdm-primary-action" :disabled="pending || !!validation" @click="save">保存</button>
       </template>
     </template>

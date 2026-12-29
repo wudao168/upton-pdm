@@ -119,4 +119,29 @@ describe('BOM 单套配置', () => {
     expect(wrapper.find('[aria-label="按套发布抵扣明细"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('审批占用与已满足分开，整批暂不可继续，重新预览后恢复', async () => {
+    const wrapper = open(sheet(), 'release')
+    await button(wrapper, '预览抵扣').trigger('click')
+    const preview: BomSetPreview = { previewKey: 'reserved', scope: 'StandardSupplement', rows: [
+      { materialKey: 'A|001', materialCode: 'A', name: '气缸', unit: '001', batchQuantity: 2, targetQuantity: 60,
+        creditedQuantity: 58, publishedQuantity: 58, inReviewQuantity: 2, quantity: 0, sourceBomItemIds: ['a'] },
+      { materialKey: 'B|001', materialCode: 'B', name: '支架', unit: '001', batchQuantity: 2, targetQuantity: 2,
+        creditedQuantity: 0, publishedQuantity: 0, quantity: 2, sourceBomItemIds: ['b'] },
+    ] }
+    await wrapper.setProps({ preview })
+    expect(wrapper.get('.bom-quantity-summary').text()).toContain('需求数量 62已发布数量 58审批中数量 2待发布数量 2')
+    expect(wrapper.get('[role=status]').text()).toContain('处理在途发布包')
+    expect(wrapper.get('[role=status]').text()).not.toMatch(/已满足|本次下发/)
+    expect(wrapper.get('tbody tr').findAll('td').slice(-4).map(td => td.text())).toEqual(['60', '58', '2', '0'])
+    expect(button(wrapper, '下一步').attributes()).toHaveProperty('disabled')
+    await button(wrapper, '下一步').trigger('click')
+    expect(wrapper.emitted('release')).toBeUndefined()
+    await button(wrapper, '预览抵扣').trigger('click')
+    await wrapper.setProps({ preview: { ...preview, previewKey: 'after', rows: preview.rows.map(row =>
+      ({ ...row, publishedQuantity: row.publishedQuantity + (row.inReviewQuantity ?? 0), inReviewQuantity: 0 })) } })
+    expect(wrapper.get('[role=status]').text()).toContain('已满足 1 项')
+    expect(button(wrapper, '下一步').attributes()).not.toHaveProperty('disabled')
+    wrapper.unmount()
+  })
 })

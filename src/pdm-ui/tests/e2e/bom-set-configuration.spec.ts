@@ -65,12 +65,21 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
       watchRevision = saved.revision
       return send({ projectId, projectCode: project.code, version: watchRevision, department: '', rows: [] })
     }
+    if (path.endsWith('/boms/Standard/set-quantities')) {
+      return send(preview.rows.map((row, i) => {
+        const targetQuantity = saved.revision ? (i ? 6 : 5) : (i ? 9 : 6)
+        return { ...row, targetQuantity, quantity: targetQuantity - row.publishedQuantity }
+      }))
+    }
     if (path.endsWith('/boms/Standard/set-configurations')) {
       if (request.method() === 'PUT') saved = { ...request.postDataJSON(), revision: saved.revision + 1 }
       return send({ ...saved, availableItems: items })
     }
     if (path.endsWith('/boms/Standard/set-release-preview')) {
       previews.push(request.postDataJSON())
+      if (previews.length === 1) return send({
+        ...preview, rows: preview.rows.map((row, i) => i ? row : { ...row, inReviewQuantity: 2, quantity: 1 }),
+      })
       return send(preview)
     }
     if (path === '/api/release-packages' && request.method() === 'POST') {
@@ -102,6 +111,8 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
   await navigation.getByRole('button', { name: 'BOM', exact: true }).click()
   await page.getByRole('tab', { name: /^标准件/ }).click()
   await expect(page.getByTitle('按物料发布', { exact: true })).toBeVisible()
+  const amounts = page.locator('.bom-quantity-summary').first().locator('strong')
+  await expect(amounts).toHaveText(['15', '7', '0', '8'])
   await page.screenshot({ path: testInfo.outputPath('bom-set-toolbar.png'), animations: 'disabled' })
   const started = Date.now()
   await button('单套配置').click()
@@ -119,14 +130,21 @@ test('BOM 保存多种单套配置，按套抵扣已发数量并创建草稿', a
     { name: '标准配置', sets: 2, items: [{ bomItemId: 'part-0', quantity: 2 }, { bomItemId: 'part-1', quantity: 3 }] },
     { name: '特殊配置', sets: 1, items: [{ bomItemId: 'part-0', quantity: 1 }] },
   ])
+  await expect(amounts).toHaveText(['11', '7', '0', '4'])
   await button('按套发布').click()
   await drawer.getByLabel('本次发布套数').fill('2')
   await button('预览抵扣').click()
   const credits = page.getByRole('region', { name: '按套发布抵扣明细' })
+  await expect(credits).toContainText('请先处理在途发布包')
+  await expect(credits.locator('tbody tr').first().locator('td')).toHaveText(['01021000000', '气缸', '个', '4', '1', '4', '1', '2', '1'])
+  await expect(button('下一步')).toBeDisabled()
+  expect(submissions).toHaveLength(0)
+  await button('预览抵扣').click()
   await expect(credits).toContainText('本次下发 1 项')
-  await expect(credits.locator('tbody tr').first().locator('td')).toHaveText(['01021000000', '气缸', '个', '4', '4', '1', '1', '3'])
+  await expect(credits.locator('tbody tr').first().locator('td')).toHaveText(['01021000000', '气缸', '个', '4', '1', '4', '1', '0', '3'])
   await expect(credits.locator('tbody tr').last().locator('td').last()).toHaveText('0')
-  expect(previews).toEqual([{ configurationId: 'standard', revision: 1, sets: 2, bomFingerprint: 'bom-1' }])
+  expect(previews).toHaveLength(2)
+  for (const request of previews) expect(request).toEqual({ configurationId: 'standard', revision: 1, sets: 2, bomFingerprint: 'bom-1' })
   const previewed = Date.now()
   await button('下一步').click()
   await expect(drawer).toHaveCount(0)

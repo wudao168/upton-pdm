@@ -10,6 +10,13 @@ public static class MaterialWatchEndpoints
     public static void MapMaterialWatch(this WebApplication app)
     {
         var api = app.MapGroup("/api").RequireAuthorization();
+        api.MapGet("/projects/{projectId:guid}/boms/{kind}/set-quantities", async (Guid projectId, string kind,
+            PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<BomKind>(kind, true, out var bomKind) || !UnreleasedMaterials.Kinds.Contains(bomKind))
+                return Results.BadRequest(new { message = "请选择标准件、非标件或电气件 BOM。" });
+            return Results.Ok(await workflow.ReadBomSetQuantitiesAsync(projectId, bomKind, Tenant(), ct));
+        });
         api.MapGet("/projects/{projectId:guid}/unreleased-materials", async (Guid projectId, MaterialWatchService service, CancellationToken ct) =>
             Results.Ok(await service.ProjectAsync(projectId, Tenant(), ct)));
         api.MapPost("/projects/{projectId:guid}/unreleased-materials/defer", async (Guid projectId, MaterialDeferral input, MaterialWatchService service, CancellationToken ct) =>

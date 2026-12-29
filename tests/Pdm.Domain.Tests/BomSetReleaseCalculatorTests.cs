@@ -106,10 +106,116 @@ public sealed class BomSetReleaseCalculatorTests
         var rows = BomSetReleaseCalculator.Calculate(ProjectId, BomKind.Standard, [first, second, box, other], 3, history)
             .ToDictionary(row => row.MaterialKey);
         Assert.Equal(3, rows.Count);
-        Assert.Equal((9m, 6m, 3m), (rows["A|001"].TargetQuantity, rows["A|001"].PublishedQuantity, rows["A|001"].Quantity));
+        Assert.Equal((9m, 6m, 2m, 1m), Quantities(rows["A|001"]));
         Assert.Equal(2, rows["A|001"].SourceBomItemIds.Count);
-        Assert.Equal(9, rows["A|004"].Quantity);
-        Assert.Equal(8, rows["B|001"].Quantity);
+        Assert.Equal((9m, 0m, 0m, 9m), Quantities(rows["A|004"]));
+        Assert.Equal((12m, 4m, 4m, 4m), Quantities(rows["B|001"]));
+    }
+
+    [Fact]
+    public void SupplementReservesOnlySelectedIncreasesAndKeepsEachUnnumberedCopySeparate()
+    {
+        const BomKind kind = BomKind.NonStandard;
+        var original = Item("02041000316", 2, kind);
+        var copy = Item("", 1, kind) with { CopiedFromBomItemId = original.Id };
+        var unchanged = Item("02041000315", 2, kind);
+        var other = Item("OTHER", 2, kind);
+        var later = Item("", 1, kind) with { CopiedFromBomItemId = original.Id };
+        var first = Package(1, ReleaseScope.NonStandardWithDrawing, kind,
+            [original with { Quantity = 1 }, unchanged, other with { Quantity = 1 }]);
+        var supplement = Package(2, ReleaseScope.NonStandardSupplement, kind,
+            [original, copy, unchanged with { Revision = "B" }, other with { Quantity = 1 }]) with
+        {
+            SelectedBomItemIds = [original.Id, copy.Id, unchanged.Id],
+            State = ReleasePackageState.ProcessReview, PublishedAt = null
+        };
+        BomItem[] current = [original, copy, unchanged, other, later];
+        var settings = new BomSetConfigurations(1, 1, [new(Guid.NewGuid(), "标准配置", 1,
+            current.Select(item => new BomSetConfigurationItem(item.Id, item.Quantity)).ToArray())], "BOM");
+        var rows = BomSetReleaseCalculator.ProjectDemand(ProjectId, kind, current, settings, [supplement, first, supplement])
+            .ToDictionary(row => row.SourceBomItemIds.Single());
+        Assert.Equal((2m, 1m, 1m, 0m), Quantities(rows[original.Id]));
+        Assert.Equal((1m, 0m, 1m, 0m), Quantities(rows[copy.Id]));
+        Assert.Equal((2m, 2m, 0m, 0m), Quantities(rows[unchanged.Id]));
+        Assert.Equal((2m, 1m, 0m, 1m), Quantities(rows[other.Id]));
+        Assert.Equal((1m, 0m, 0m, 1m), Quantities(rows[later.Id]));
+        var assigned = copy with { DrawingNumber = "COPY-2" };
+        var line = Assert.Single(BomSetReleaseCalculator.Calculate(ProjectId, kind, [assigned], 1, [first, supplement]));
+        Assert.Equal((1m, 0m, 1m, 0m), Quantities(line));
+    }
+
+    [Theory]
+    [InlineData(BomKind.Standard, ReleaseScope.StandardLongLead, ReleaseScope.StandardFormal)]
+    [InlineData(BomKind.NonStandard, ReleaseScope.NonStandardLongLead, ReleaseScope.NonStandardWithDrawing)]
+    [InlineData(BomKind.Electrical, ReleaseScope.ElectricalLongLead, ReleaseScope.ElectricalFormal)]
+    public void ActiveQuantitiesFollowStateAndFrozenMultiplierWithoutReusingEarlyCredit(
+        BomKind kind, ReleaseScope earlyScope, ReleaseScope formalScope)
+    {
+        var item = Item("SHARED", 3, kind);
+        var early = Package(1, earlyScope, kind, [item with { Quantity = 2, Unit = "个" }]);
+        var review = Package(2, formalScope, kind, [item]) with
+        {
+            State = ReleasePackageState.Approval, PublishedAt = null, WholeSetMultiplier = 2
+        };
+        BomSetReleaseLine Line(params ReleasePackage[] packages) =>
+            Assert.Single(BomSetReleaseCalculator.Calculate(ProjectId, kind, [item], 3, [early, .. packages]));
+        foreach (var state in BomReleaseLock.ActiveStates)
+            Assert.Equal((9m, 2m, 4m, 3m), Quantities(Line(review with { State = state })));
+        foreach (var state in new[] { ReleasePackageState.Draft, ReleasePackageState.Rejected, ReleasePackageState.PublishFailed })
+            Assert.Equal((9m, 2m, 0m, 7m), Quantities(Line(review with { State = state })));
+        Assert.Equal((9m, 6m, 0m, 3m), Quantities(Line(review with { State = ReleasePackageState.Published, PublishedAt = Start.AddMinutes(3) })));
+        var partial = early with { Id = Guid.NewGuid(), State = ReleasePackageState.Publishing, PublishedAt = null };
+        Assert.Equal((9m, 2m, 4m, 3m), Quantities(Line(partial, partial, partial with { Id = Guid.NewGuid() },
+            partial with { Id = Guid.NewGuid(), ProjectId = Guid.NewGuid() },
+            partial with { Id = Guid.NewGuid(), Scope = ReleaseScope.PlannedOutsidePurchase })));
+        var small = Assert.Single(BomSetReleaseCalculator.Calculate(ProjectId, kind, [item], 1, [early, review]));
+        Assert.Equal((3m, 2m, 4m, 0m), Quantities(small));
+    }
+
+    [Fact]
+    public void ConfiguredReviewUsesFrozenNetQuantityAndDoesNotCountItsSetsAsPublished()
+    {
+        var item = Item("PART", 2);
+        var early = Package(1, ReleaseScope.StandardLongLead, item.Kind, [item with { Quantity = 5 }]);
+        var first = Configured(Package(2, ReleaseScope.StandardFormal, item.Kind, [item]),
+            BomSetReleaseCalculator.Calculate(ProjectId, item.Kind, [item], 1, [early]), new() { [item.Id] = 5 });
+        var current = item with { Quantity = 3 };
+        var preview = BomSetReleaseCalculator.Calculate(ProjectId, item.Kind, [current], 2, [early, first]);
+        var review = Configured(Package(3, ReleaseScope.StandardSupplement, item.Kind, [current]), preview,
+            new() { [item.Id] = 8 }, 2) with { PublishedAt = null, State = ReleasePackageState.Approval };
+        var settings = new BomSetConfigurations(2, 4, [new(first.SetSelection!.Configuration!.ConfigurationId,
+            "配置", 4, [new(item.Id, 3)])], "BOM");
+        var demand = Assert.Single(BomSetReleaseCalculator.ProjectDemand(ProjectId, item.Kind,
+            [current], settings, [early, first, review]));
+        Assert.Equal((11m, 5m, 3m, 3m), Quantities(demand));
+        var next = Assert.Single(BomSetReleaseCalculator.Calculate(ProjectId, item.Kind, [current], 2, [early, first, review]));
+        Assert.Equal((8m, 5m, 3m, 0m), Quantities(next));
+        Assert.Equal((6m, 5m), (next.BatchQuantity, next.CreditedQuantity));
+    }
+
+    [Fact]
+    public void MaterialChangeWithCarriedInstancesUsesFrozenTotalAndHistoricalBaselineOnlyOnce()
+    {
+        var item = Item("SHARED", 4);
+        var retained = Item("shared", 3);
+        var carried = Item("CARRIED", 5);
+        var previous = new BomVersion(Guid.NewGuid(), ProjectId, item.Kind, 1, "V01", BomVersionState.Released,
+            null, null, null, null, null, [item with { Quantity = 2 }, retained], "qa", Start, "qa", Start, Start)
+            { WholeSetMultiplier = 2 };
+        var early = Package(1, ReleaseScope.StandardLongLead, item.Kind, [item]);
+        var review = Package(2, ReleaseScope.StandardSupplement, item.Kind, [item, retained, carried]) with
+        {
+            SelectedBomItemIds = [item.Id], State = ReleasePackageState.Approval, PublishedAt = null,
+            SetSelection = new ReleaseSetSelection(2, 2, 0, null)
+            {
+                DemandQuantities = new Dictionary<Guid, decimal> { [item.Id] = 7, [retained.Id] = 6, [carried.Id] = 9 }
+            }
+        };
+        var rows = BomSetReleaseCalculator.Calculate(ProjectId, item.Kind, [item, retained, carried], 2,
+            [early, review], previous).ToDictionary(row => row.MaterialCode);
+        Assert.Equal((14m, 10m, 3m, 1m), Quantities(rows["SHARED"]));
+        Assert.Equal((10m, 0m, 0m, 10m), Quantities(rows["CARRIED"]));
+        Assert.DoesNotContain("InReviewQuantity", System.Text.Json.JsonSerializer.Serialize(rows["CARRIED"]));
     }
 
     [Fact]
@@ -160,6 +266,9 @@ public sealed class BomSetReleaseCalculatorTests
         var preview = Assert.Single(BomSetReleaseCalculator.Calculate(ProjectId, BomKind.NonStandard, [copy], 1, [frozen]));
         Assert.Equal((6m, 3m, 3m), (preview.TargetQuantity, preview.PublishedQuantity, preview.Quantity));
     }
+
+    private static (decimal Target, decimal Published, decimal InReview, decimal Pending) Quantities(BomSetReleaseLine row) =>
+        (row.TargetQuantity, row.PublishedQuantity, row.InReviewQuantity, row.Quantity);
 
     private static BomItem Item(string code, decimal quantity, BomKind kind = BomKind.Standard) =>
         new(Guid.NewGuid(), ProjectId, kind, 1, code, "测试物料", quantity, "001", null, null, "A", true);

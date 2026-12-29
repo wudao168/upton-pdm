@@ -16628,14 +16628,20 @@ test('unreleased materials: open task, find pending BOM, postpone and inspect pr
     vaultLocation:'D:/qa',releaseLocation:'D:/qa',designers:['engineer'],canReadContent:true,
     effectiveProjectPermissions:['project.edit','bom.mechanical.edit','bom.mechanical.row.update','bom.mechanical.row.view','release.manage','release.mechanical']}
   const bom = ['接近传感器','直线导轨','电磁阀'].map((name,index) => ({id:'material-'+index,projectId,kind:'Standard',sequence:index+1,drawingNumber:'0102000328'+index,name,
-    quantity:index+1,unit:'001',revision:'W1',isComplete:true,source:'Manual',summaryItemIds:['material-'+index]}))
-  const lines = bom.slice(0,2).map((r,i) => ({key:'Standard/'+i,kind:'Standard',code:r.drawingNumber,name:r.name,itemIds:[r.id],remaining:i+1,
+    quantity:[2,1,59][index],unit:'001',revision:'W1',isComplete:true,source:'Manual',summaryItemIds:['material-'+index]}))
+  const quantities = bom.map((r,i) => ({
+    materialKey:r.drawingNumber,materialCode:r.drawingNumber,name:r.name,unit:r.unit,sourceBomItemIds:[r.id],
+    targetQuantity:r.quantity,publishedQuantity:[1,0,57][i],inReviewQuantity:i===2?2:0,quantity:i===2?0:1,
+  }))
+  const totals = [{ kind:'Standard', targetQuantity:62, publishedQuantity:58, inReviewQuantity:2, quantity:2 }]
+  const lines = bom.slice(0,2).map((r,i) => ({...quantities[i],key:'Standard/'+i,kind:'Standard',code:r.drawingNumber,name:r.name,itemIds:[r.id],remaining:1,locked:false,
     reason:i?'变更未发布':'新增未发布',days:i?5:9,engineers:['李明'],engineerIds:[i?'second':'first'],level:i?2:3,status:i?'需提醒':'逾期风险',canDefer:true,delayReason:'',deferredUntil:''}))
   let version = 1
-  const view = () => ({projectId,projectCode:project.code,department:'设备事业部',version,rows:lines})
+  const view = () => ({projectId,projectCode:project.code,department:'设备事业部',version,rows:lines,totals})
   await page.route('**/api/projects',r=>r.fulfill({json:[project]}))
   await page.route('**/api/projects/'+projectId,r=>r.fulfill({json:project}))
   await page.route('**/api/projects/*/boms/Standard**',r=>r.fulfill({json:bom}))
+  await page.route('**/api/projects/*/boms/Standard/set-quantities',r=>r.fulfill({json:quantities}))
   await page.route('**/api/projects/*/bom-versions**',r=>r.fulfill({json:[]}))
   await page.route('**/api/material-code/resolve',r=>r.fulfill({json:[]}))
   await page.route('**/api/material-code/validate',r=>r.fulfill({json:[]}))
@@ -16671,9 +16677,28 @@ test('unreleased materials: open task, find pending BOM, postpone and inspect pr
   await expect(panel.getByRole('button',{name:'显示全部',exact:true})).toBeVisible({timeout:13000})
   await expect(panel.getByText('电磁阀',{exact:true})).toHaveCount(0)
   console.log('taskBOMms',Date.now()-start)
-  await panel.getByRole('button',{name:'待发布 2',exact:true}).click()
+  const pendingButton = panel.getByRole('button',{name:'待发布 2',exact:true})
   const dialog = page.getByRole('dialog',{name:'未发布物料'})
+  await page.setViewportSize({width:682,height:982})
+  await expect(pendingButton).toBeInViewport({ratio:1})
+  await expect.poll(() => pendingButton.evaluate(button => {
+    const {left, top, width, height} = button.getBoundingClientRect()
+    return button.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+  }), {message:'窄屏换行后，待发布按钮中心应能接收鼠标点击'}).toBe(true)
+  await page.screenshot({path:info.outputPath('bom-toolbar-682.png'),animations:'disabled'})
+  await pendingButton.click()
   await expect(dialog.getByText('接近传感器')).toBeVisible()
+  await dialog.locator('.el-dialog__headerbtn').click()
+  await expect(dialog).not.toBeVisible()
+  await page.setViewportSize({width:1787,height:982})
+  await pendingButton.click()
+  await expect(dialog.getByText('接近传感器')).toBeVisible()
+  const kindTotals = dialog.getByRole('group',{name:'标准件合计',exact:true})
+  await expect(kindTotals.locator('strong')).toHaveText(['62','58','2','2'])
+  await expect(dialog.locator('tbody tr')).toHaveCount(2)
+  await expect(dialog.getByRole('row',{name:/接近传感器/}).locator('.watch-quantity')).toHaveText(['2','1','0','1'])
+  for (const name of ['需求数量','已发布数量','审批中数量','待发布数量'])
+    await expect(dialog.getByRole('columnheader',{name})).toBeVisible()
   await dialog.getByRole('checkbox',{name:'选择 01020003280'}).check()
   await expect(dialog.getByRole('button',{name:'延期提醒'})).toBeEnabled()
   await dialog.getByRole('button',{name:'延期提醒'}).click({trial:true})
@@ -16687,6 +16712,8 @@ test('unreleased materials: open task, find pending BOM, postpone and inspect pr
   await expect(dialog.getByText('已延期')).toBeVisible()
   await dialog.getByRole('button',{name:/7 个工作日/}).first().click()
   await expect(dialog.getByText('直线导轨')).toHaveCount(0)
+  await expect(kindTotals.locator('strong')).toHaveText(['62','58','2','2'])
+  await expect(dialog.getByRole('group',{name:'当前清单合计'}).locator('strong')).toHaveText(['2','1','0','1'])
   await page.setViewportSize({width:930,height:760})
   await page.screenshot({path:info.outputPath('narrow.png')})
   await dialog.getByText('立即处理').first().click()
@@ -16697,12 +16724,14 @@ test('unreleased materials: open task, find pending BOM, postpone and inspect pr
   await page.getByRole('navigation',{name:'项目报表视图'}).getByRole('button',{name:'未发布物料'}).click()
   const report = page.getByRole('region',{name:'未发布物料清单'})
   await expect(report.getByText('已延期')).toBeVisible()
+  await expect(report.getByRole('group',{name:'当前清单合计'}).locator('strong')).toHaveText(['3','1','0','2'])
   await report.getByLabel('部门').selectOption('设备事业部')
   await report.getByLabel('责任工程师').selectOption('first')
   await expect(report.getByText('直线导轨')).toHaveCount(0)
   await expect(report.getByText('接近传感器')).toBeVisible()
   await report.getByLabel('搜索未发布物料').fill('接近')
   await expect(report.getByText('直线导轨')).toHaveCount(0)
+  await expect(report.getByRole('group',{name:'当前清单合计'}).locator('strong')).toHaveText(['2','1','0','1'])
   await page.screenshot({path:info.outputPath('report.png')})
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
   console.log('identity',await page.title(),page.url(),errors)

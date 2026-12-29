@@ -17,9 +17,12 @@ public sealed partial class PdmWorkflowService
     }
 
     private async Task<(ReleaseScope Scope, ReleaseSetSelection Selection)> CalculateSetReleaseAsync(
-        Guid projectId, BomKind kind, BomSetReleaseRequest request, CancellationToken ct)
+        Guid projectId, BomKind kind, BomSetReleaseRequest request, CancellationToken ct, Guid? reviewingPackageId = null)
     {
         var history = await repository.ListReleasePackagesAsync(projectId, ct);
+        // 送审后复核的是当前包冻结的预览，不能把本包再当作另一笔审批占用。
+        if (reviewingPackageId.HasValue)
+            history = history.Where(package => package.Id != reviewingPackageId.Value).ToArray();
         var sheet = await LoadBomSetConfigurationsAsync(projectId, kind, ct, history);
         var configuration = RequireReleaseConfiguration(sheet, request.ConfigurationId,
             request.Revision, request.BomFingerprint, request.Sets);
@@ -41,7 +44,9 @@ public sealed partial class PdmWorkflowService
             U9UnitCatalog.RequireWholeQuantity(row.Quantity, item.Unit, item.Name);
             return item with { Quantity = row.Quantity };
         }).ToArray();
-        var rows = BomSetReleaseCalculator.Calculate(projectId, kind, configured, request.Sets, history);
+        var historicalVersion = previous is null
+            ? await repository.FindLatestBomVersionAsync(projectId, kind, BomVersionState.Released, ct) : null;
+        var rows = BomSetReleaseCalculator.Calculate(projectId, kind, configured, request.Sets, history, historicalVersion);
         var previewKey = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             projectId, kind, sheet.Revision, sheet.BomFingerprint, configuration.Id, configuration.Sets,
@@ -58,7 +63,7 @@ public sealed partial class PdmWorkflowService
         if (package.SetSelection?.Configuration is not { } frozen) return;
         var request = new BomSetReleaseRequest(frozen.ConfigurationId, frozen.Revision,
             package.SetSelection.ReleaseSets, frozen.BomFingerprint);
-        var current = await CalculateSetReleaseAsync(package.ProjectId, ReleaseScopeBomKind(package.Scope), request, ct);
+        var current = await CalculateSetReleaseAsync(package.ProjectId, ReleaseScopeBomKind(package.Scope), request, ct, package.Id);
         if (current.Scope != package.Scope || current.Selection.Configuration!.PreviewKey != frozen.PreviewKey)
             throw new PdmConflictException("配置或物料已发布量发生变化，请回到 BOM 页重新预览并创建草稿。");
     }

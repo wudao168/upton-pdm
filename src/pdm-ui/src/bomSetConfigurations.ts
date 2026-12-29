@@ -1,4 +1,5 @@
 import { createClientUuid } from './clientId'
+import type { BomQuantities } from './bomQuantities'
 import type { BomItem } from './types'
 import { isFractionalCount } from './u9Units'
 
@@ -47,16 +48,13 @@ export interface BomSetPreview {
   rows: BomSetPreviewRow[]
 }
 
-export interface BomSetPreviewRow {
+export interface BomSetPreviewRow extends BomQuantities {
   materialKey: string
   materialCode: string
   name: string
   unit: string
-  targetQuantity: number
   creditedQuantity: number
-  quantity: number
   batchQuantity: number
-  publishedQuantity: number
   sourceBomItemIds: string[]
 }
 

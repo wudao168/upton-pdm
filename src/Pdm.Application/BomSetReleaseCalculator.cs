@@ -5,11 +5,12 @@ namespace Upton.Pdm.Application;
 public static class BomSetReleaseCalculator
 {
     public static IReadOnlyList<BomSetReleaseLine> Calculate(
-        Guid projectId, BomKind kind, IReadOnlyList<BomItem> configuredItems, int sets, IReadOnlyList<ReleasePackage> history)
+        Guid projectId, BomKind kind, IReadOnlyList<BomItem> configuredItems, int sets, IReadOnlyList<ReleasePackage> history,
+        BomVersion? historicalVersion = null)
     {
         if (sets < 1) throw new PdmRuleException("本次按套发布至少需要 1 套。");
-        var prior = ReadHistory(projectId, kind, configuredItems, history);
-        return CalculateRows(kind, configuredItems, sets, prior);
+        var prior = ReadHistory(projectId, kind, configuredItems, history, historicalVersion);
+        return CalculateRows(kind, configuredItems, sets, prior, ReviewQuantities(projectId, kind, configuredItems, history, prior));
     }
 
     // 供项目级待发布核对使用。仅未发布的套数使用当前配置，已发布部分仍按各自冻结版本计量。
@@ -19,19 +20,7 @@ public static class BomSetReleaseCalculator
     {
         if (settings.BomChanged) throw new PdmConflictException("单套配置与当前 BOM 不一致，请更新配置后再核对需求。");
         var current = currentItems.Where(item => item.ProjectId == projectId && item.Kind == kind).ToDictionary(item => item.Id);
-        var prior = ReadHistory(projectId, kind, currentItems, history);
-        // 旧项目可能只有已发布版本。版本已覆盖的料号不能再次抵扣长交期提前量。
-        if (prior.Baselines.Count == 0 && historicalVersion is { State: BomVersionState.Released }
-            && historicalVersion.ProjectId == projectId && historicalVersion.Kind == kind)
-        {
-            var totals = BomReleaseAggregation.PriorQuantities(historicalVersion.Items.Select(item =>
-                item with { Quantity = item.Quantity * Math.Max(1, historicalVersion.WholeSetMultiplier) }), currentItems);
-            prior = prior with
-            {
-                BaselineTotals = totals,
-                EarlyTotals = prior.EarlyTotals.Where(pair => totals.GetValueOrDefault(pair.Key) <= 0).ToDictionary()
-            };
-        }
+        var prior = ReadHistory(projectId, kind, currentItems, history, historicalVersion);
         var counts = PdmWorkflowService.PublishedBomSetCounts(prior.Baselines, projectId, kind);
         var remaining = new Dictionary<Guid, decimal>();
         foreach (var configuration in settings.Configurations)
@@ -45,11 +34,12 @@ public static class BomSetReleaseCalculator
                 remaining[row.BomItemId] = remaining.GetValueOrDefault(row.BomItemId) + sets * row.Quantity;
             }
         }
-        return CalculateRows(kind, remaining.Select(pair => current[pair.Key] with { Quantity = pair.Value }).ToArray(), 1, prior);
+        return CalculateRows(kind, remaining.Select(pair => current[pair.Key] with { Quantity = pair.Value }).ToArray(), 1, prior,
+            ReviewQuantities(projectId, kind, currentItems, history, prior));
     }
 
     private static IReadOnlyList<BomSetReleaseLine> CalculateRows(BomKind kind, IReadOnlyList<BomItem> configuredItems,
-        int sets, ReleaseQuantityComparison.History prior)
+        int sets, ReleaseQuantityComparison.History prior, IReadOnlyDictionary<string, decimal> reviewing)
     {
         // 同一料号可被多种配置共用。换版后逐包累计原批次冻结用量，不把旧批次套数乘以新单耗。
         var batches = prior.Baselines.Where(package => package.SetSelection?.Configuration is not null)
@@ -64,8 +54,12 @@ public static class BomSetReleaseCalculator
                 var target = targets.GetValueOrDefault(group.Key) + batch;
                 var published = prior.PublishedQuantity(group.Key);
                 var credit = Math.Min(target, published);
+                var inReview = reviewing.GetValueOrDefault(group.Key);
+                // 无审批占用时保留旧算式的小数位，避免未变化的草稿预览摘要失效。
+                var pending = inReview == 0 ? target - credit : Math.Max(0, target - published - inReview);
                 return new BomSetReleaseLine(group.Key, item.DrawingNumber, item.Name, U9UnitCatalog.NormalizeBomUnit(item.Unit),
-                    target, credit, target - credit, batch, published, group.Select(row => row.Id).Order().ToArray());
+                    target, credit, pending, batch, published, group.Select(row => row.Id).Order().ToArray())
+                    { InReviewQuantity = inReview };
             }).ToArray();
     }
 
@@ -78,10 +72,65 @@ public static class BomSetReleaseCalculator
     }
 
     private static ReleaseQuantityComparison.History ReadHistory(
-        Guid projectId, BomKind kind, IReadOnlyList<BomItem> currentItems, IReadOnlyList<ReleasePackage> history) =>
-        ReleaseQuantityComparison.ReadHistory(kind, currentItems, history
+        Guid projectId, BomKind kind, IReadOnlyList<BomItem> currentItems, IReadOnlyList<ReleasePackage> history,
+        BomVersion? historicalVersion = null)
+    {
+        var prior = ReleaseQuantityComparison.ReadHistory(kind, currentItems, history
             .Where(package => package.ProjectId == projectId && package.State == ReleasePackageState.Published
                 && package.PublishedAt.HasValue));
+        // 旧项目可能只有已发布版本。版本已覆盖的料号不能再次抵扣长交期提前量。
+        if (prior.Baselines.Count != 0 || historicalVersion is not { State: BomVersionState.Released }
+            || historicalVersion.ProjectId != projectId || historicalVersion.Kind != kind) return prior;
+        var totals = BomReleaseAggregation.PriorQuantities(historicalVersion.Items.Select(item =>
+            item with { Quantity = item.Quantity * Math.Max(1, historicalVersion.WholeSetMultiplier) }), currentItems);
+        return prior with
+        {
+            BaselineTotals = totals,
+            EarlyTotals = prior.EarlyTotals.Where(pair => totals.GetValueOrDefault(pair.Key) <= 0).ToDictionary()
+        };
+    }
+
+    private static IReadOnlyDictionary<string, decimal> ReviewQuantities(Guid projectId, BomKind kind,
+        IReadOnlyList<BomItem> current, IReadOnlyList<ReleasePackage> history, ReleaseQuantityComparison.History prior)
+    {
+        var reviewing = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var increments = new List<BomItem>();
+        foreach (var package in history.Where(p => p.ProjectId == projectId && BomReleaseLock.ActiveStates.Contains(p.State))
+                     .DistinctBy(p => p.Id))
+        {
+            var scope = BomReleaseLock.From(package);
+            if (!scope.Covers(kind) || package.SelectedBomItemIds.Count == 0 && package.ConfirmedRemovedBomItemIds.Count > 0)
+                continue;
+            var frozen = ReleaseQuantityComparison.FrozenItems(package, kind).Where(item => item.ProjectId == projectId
+                && (item.Kind == kind || kind == BomKind.NonStandard && item.Kind == BomKind.Mechanical)).ToArray();
+            bool Selected(BomItem item) => package.SelectedBomItemIds.Count == 0 || scope.ItemIds.Contains(item.Id);
+            // 配置行已冻结本批净增量。长交期也直接按本次申请量占用，不再减去之前的批次。
+            if (package.SetSelection?.Configuration is not null)
+            {
+                foreach (var (row, item) in FrozenRows(package, frozen))
+                    if (row.Quantity > 0 && Selected(item)) increments.Add(item with { Quantity = row.Quantity });
+                continue;
+            }
+            if (package.Scope is ReleaseScope.StandardLongLead or ReleaseScope.NonStandardLongLead or ReleaseScope.ElectricalLongLead)
+            {
+                increments.AddRange(frozen.Where(Selected).Select(item => item with { Quantity = package.DemandQuantity(item) }));
+                continue;
+            }
+            // 正式/增补包按累计量冻结。同料未选实例留在基线中一起对比，其余随包携带的物料不占用。
+            var keys = frozen.Where(Selected).Select(BomReleaseAggregation.MaterialKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var targets = BomReleaseAggregation.PriorQuantities(
+                frozen.Where(item => keys.Contains(BomReleaseAggregation.MaterialKey(item)))
+                    .Select(item => item with { Quantity = package.DemandQuantity(item) }), current);
+            foreach (var (key, target) in targets)
+            {
+                var added = target - prior.PublishedQuantity(key);
+                if (added > 0) reviewing[key] = reviewing.GetValueOrDefault(key) + added;
+            }
+        }
+        foreach (var (key, added) in BomReleaseAggregation.PriorQuantities(increments, current))
+            if (added > 0) reviewing[key] = reviewing.GetValueOrDefault(key) + added;
+        return reviewing;
+    }
 
     // 非标件在终审时可能才分配正式料号。按冻结实例找回真实料号，保留送审时的预览记录。
     internal static IEnumerable<(BomSetReleaseLine Row, BomItem Item)> FrozenRows(

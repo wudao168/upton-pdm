@@ -6,6 +6,31 @@ namespace Upton.Pdm.Application;
 
 public sealed partial class PdmWorkflowService
 {
+    // 仅返回当前类别的物料数量，不暴露其他类别的发布快照、审批人或催办记录。
+    public async Task<IReadOnlyList<BomSetReleaseLine>> ReadBomSetQuantitiesAsync(
+        Guid projectId, BomKind kind, CurrentTenant user, CancellationToken ct)
+    {
+        var grant = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, user.Username, ct);
+        if (grant is null || grant.Resource.Project.OrganizationId != user.CompanyId || !grant.Resource.Project.IsActive
+            || !UnreleasedMaterials.Kinds.Contains(kind) || !MaterialWatchService.CanRead(grant, kind))
+            throw new UnauthorizedAccessException("当前账号无权查看该项目的此类 BOM 数量。");
+
+        var source = await ReadCurrentBomAsync(projectId, kind, ct);
+        if (source.Count == 0) return [];
+        var history = await repository.ListReleasePackagesAsync(projectId, ct);
+        var settings = await repository.FindBomSetConfigurationsAsync(projectId, kind, ct);
+        // 需求只需当前倍率和没有发布包时的最近正式版本，避免为每次打开 BOM 读取所有历史明细。
+        var latest = await repository.FindLatestBomVersionAsync(projectId, kind, null, ct);
+        IReadOnlyList<BomVersion> versions = latest is null ? [] : [latest];
+        if (latest?.State == BomVersionState.Obsolete)
+            versions = await repository.ListBomVersionsAsync(projectId, kind, ct);
+        else if (latest is not null && latest.State != BomVersionState.Released
+            && LatestPublishedBaseline(history, kind, null) is null
+            && await repository.FindLatestBomVersionAsync(projectId, kind, BomVersionState.Released, ct) is { } prior)
+            versions = [latest, prior];
+        return UnreleasedMaterials.Demand(grant.Resource.Project, kind, source, versions, history, settings);
+    }
+
     public async Task<BomSetConfigurations> ReadBomSetConfigurationsAsync(Guid projectId, BomKind kind,
         string actor, UserRole role, CancellationToken ct)
     {

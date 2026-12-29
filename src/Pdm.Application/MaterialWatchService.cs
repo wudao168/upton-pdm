@@ -8,8 +8,15 @@ namespace Upton.Pdm.Application;
 
 public sealed record MaterialPendingLine(string Key, string Kind, string Code, string Name, Guid[] ItemIds, decimal Remaining,
     string Reason, DateOnly Since, int Days, int Level, string Status, string[] Engineers, string[] EngineerIds, DateOnly? Deadline,
-    DateOnly? DeferredUntil, string? DelayReason, bool CanDefer, Guid? PackageId, bool Historical);
-public sealed record ProjectMaterials(Guid ProjectId, string ProjectCode, string Department, long Version, MaterialPendingLine[] Rows);
+    DateOnly? DeferredUntil, string? DelayReason, bool CanDefer, Guid? PackageId, bool Historical,
+    decimal TargetQuantity, decimal PublishedQuantity, decimal InReviewQuantity, bool Locked)
+{
+    public decimal Quantity => Remaining;
+}
+public sealed record ProjectMaterials(Guid ProjectId, string ProjectCode, string Department, long Version, MaterialPendingLine[] Rows)
+{
+    public MaterialQuantityTotals[] Totals { get; init; } = [];
+}
 public sealed record MaterialWatchActivation(DateTimeOffset At);
 
 public sealed partial class PdmWorkflowService
@@ -78,6 +85,9 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
         return Parse<MaterialWatchActivation>(doc).At;
     }
 
+    private static bool IsCurrent(MaterialWatch? watch, string? stamp, bool paused) =>
+        watch is { Totals: not null, HistoryVersion: >= CurrentHistoryVersion } && watch.Stamp == stamp && watch.Paused == paused;
+
     public async Task<MaterialWatchDocument> RefreshAsync(Project project, bool paused, MaterialWatchDocument? prior,
         string? sourceStamp, DateTimeOffset activated, CancellationToken ct)
     {
@@ -86,12 +96,13 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
         {
             var before = prior is null ? null : Parse<MaterialWatch>(prior);
             var checkHistory = before is null || before.HistoryVersion < CurrentHistoryVersion;
-            if (!checkHistory && before is not null && before.Stamp == sourceStamp && before.Paused == paused)
+            if (before is not null && IsCurrent(before, sourceStamp, paused))
             {
                 Route(project, before);
                 return prior!;
             }
             var rows = new List<MaterialChange>();
+            var totals = new List<MaterialQuantityTotals>();
             if (sourceStamp != "empty")
             {
                 var versions = await repo.ListBomVersionsAsync(project.Id, null, ct);
@@ -102,13 +113,15 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
                     var source = await workflow.ReadReleaseRowsAsync(project.Id, kind, ct);
                     if (source.Count == 0) continue;
                     var settings = await repo.FindBomSetConfigurationsAsync(project.Id, kind, ct);
-                    foreach (var row in Compare(project, kind, source, versions, packages, today, false, settings))
+                    var result = Assess(project, kind, source, versions, packages, today, false, settings);
+                    totals.Add(result.Totals);
+                    foreach (var row in result.Changes)
                         rows.Add(row.ItemIds.Any(historical.Contains)
                             ? row with { Historical = true, Since = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(activated, clock.LocalTimeZone).DateTime) }
                             : row);
                 }
             }
-            var after = Advance(before, today, paused, sourceStamp ?? before?.Stamp ?? "", rows, calendar);
+            var after = Advance(before, today, paused, sourceStamp ?? before?.Stamp ?? "", rows, calendar) with { Totals = totals.ToArray() };
             var body = Serialize(after);
             if (prior?.Body == body) { Route(project, after); return prior; }
             var version = prior?.Version ?? 0;
@@ -195,13 +208,15 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
         return visible.Select(project =>
         {
             var level = project.Rows.Max(row => row.Level);
+            // 通知仅汇总本次实际催办且当前用户有权查看的行。
             var text = string.Join("、", project.Rows.GroupBy(r => r.Kind).Select(group => $"{Label(Enum.Parse<BomKind>(group.Key))} {group.Count()} 项"));
+            var quantities = $"需求数量 {project.Rows.Sum(r => r.TargetQuantity):0.####} · 已发布数量 {project.Rows.Sum(r => r.PublishedQuantity):0.####} · 审批中数量 {project.Rows.Sum(r => r.InReviewQuantity):0.####} · 待发布数量 {project.Rows.Sum(r => r.Quantity):0.####}";
             var key = $"unreleased:{project.ProjectId:N}:{user.Username}:{date:yyyyMMdd}";
             var id = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
             var category = level >= 2 ? Category : "BomUnreleasedTodo";
             var status = project.Rows.OrderByDescending(r => r.Level).First().Status;
             return new UserNotification(id, user.Username, category, $"{project.ProjectCode} · 未发布物料 {project.Rows.Length} 项",
-                $"{status} · {text}，最长 {project.Rows.Max(r => r.Days)} 个工作日。点击核对并处理。", project.ProjectId, null, key,
+                $"{status} · {text}，最长 {project.Rows.Max(r => r.Days)} 个工作日。本次催办合计 {quantities}。点击核对并处理。", project.ProjectId, null, key,
                 new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), clock.GetLocalNow().Offset), null)
                 { WorkKind = level == 3 ? "exception" : "todo", WorkCount = project.Rows.Length };
         }).ToArray();
@@ -220,6 +235,7 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
         var policy = (await PolicyAsync(user.CompanyId, ct)).Policy;
         var today = Today;
         var projects = docs.Select(doc => grants[doc.Id].Resource.Project).ToArray();
+        var snapshots = docs.Select(Parse<MaterialWatch>).ToArray();
         var stops = await gate.ReadAsync(projects, ct);
         // 项目清单已经核对。待办和报表不能在后台下一轮扫描前继续显示旧缺口。
         if (!current)
@@ -232,10 +248,12 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
             {
                 var project = projects[i];
                 var stamp = stamps.GetValueOrDefault(project.Id, "empty");
-                if (stamp.Length > 0 && Parse<MaterialWatch>(docs[i]).Stamp == stamp) continue;
+                var paused = ProjectWorkGate.IsStopped(stops.GetValueOrDefault(project.Id));
+                if (stamp.Length > 0 && IsCurrent(snapshots[i], stamp, paused)) continue;
                 activation ??= await ActivationAsync(ct);
-                docs[i] = await RefreshAsync(project, ProjectWorkGate.IsStopped(stops.GetValueOrDefault(project.Id)),
+                docs[i] = await RefreshAsync(project, paused,
                     docs[i], stamp.Length == 0 ? null : stamp, activation.Value, ct);
+                snapshots[i] = Parse<MaterialWatch>(docs[i]);
             }
         }
         var tasks = (await plans.ListPlanTodoSourcesAsync(ct)).ToLookup(plan => plan.ProjectId);
@@ -243,21 +261,22 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
             .GroupBy(u => u.Username, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().DisplayName, StringComparer.OrdinalIgnoreCase);
         var totals = new Dictionary<DateOnly, int>();
         var result = new List<ProjectMaterials>();
-        foreach (var doc in docs)
+        for (var i = 0; i < docs.Length; i++)
         {
+            var doc = docs[i];
             var grant = grants[doc.Id];
             var p = grant.Resource.Project;
             var stage = stops.GetValueOrDefault(p.Id);
             if (ProjectWorkGate.IsClosed(stage)) continue;
             var paused = ProjectWorkGate.IsStopped(stage);
-            var watch = Parse<MaterialWatch>(doc);
+            var watch = snapshots[i];
             var leads = Members(p, "DesignLead").Where(users.ContainsKey).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var managers = Members(p, "ProjectManager").Where(users.ContainsKey).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var tasksForProject = tasks[tasks.Contains(p.Id) ? p.Id : ProjectWorkGate.RootId(p)].SelectMany(plan => plan.Tasks).ToArray();
             var assembly = tasksForProject.Any(t => t.Stage == ProjectPlanStage.Assembly && (t.ActualStart.HasValue || t.PlannedStart <= today));
             var purchase = tasksForProject.Any(t => t.Stage == ProjectPlanStage.MaterialPreparation && t.PlannedStart <= today.AddDays(2));
             var rows = new List<MaterialPendingLine>();
-            foreach (var group in watch.Rows.Where(r => !r.Locked && r.Remaining > 0 && CanRead(grant, r.Kind)).GroupBy(r => r.Kind))
+            foreach (var group in watch.Rows.Where(r => r.Remaining > 0 && (!mine || !r.Locked) && CanRead(grant, r.Kind)).GroupBy(r => r.Kind))
             {
                 var kind = group.Key;
                 var workflowKey = kind == BomKind.Standard ? ProjectPlanWorkflowTask.StandardBom :
@@ -279,17 +298,22 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
                     if (mine && (level == 0 || !(owners.Contains(user.Username, StringComparer.OrdinalIgnoreCase)
                         || level >= 2 && leads.Contains(user.Username, StringComparer.OrdinalIgnoreCase)
                         || level >= 3 && managers.Contains(user.Username, StringComparer.OrdinalIgnoreCase)))) continue;
-                    var status = paused ? "项目暂停" : item.Historical && age < CleanupDays ? $"历史清理期剩余 {CleanupDays-age} 个工作日"
+                    var status = item.Locked ? "审批中，待审批结束后处理"
+                        : paused ? "项目暂停" : item.Historical && age < CleanupDays ? $"历史清理期剩余 {CleanupDays-age} 个工作日"
                         : item.Delay?.Until > today ? "已延期" : due < today ? "超过下发日期" : assembly ? "装配阶段"
                         : item.Urgent ? item.Reason : level == 3 ? "逾期风险" : purchase ? "即将备料" : level == 2 ? "需提醒" : "待处理";
                     rows.Add(new(item.Key, kind.ToString(), item.Code, item.Name, item.ItemIds, item.Remaining, item.Reason, item.Since,
                         age, level, status, owners.Select(owner => users.GetValueOrDefault(owner) is { Length: > 0 } name ? name : "姓名待补充").ToArray(),
-                        owners, due, item.Delay?.Until, item.Delay?.Reason, !paused && CanDelay(grant, kind), item.PackageId, item.Historical));
+                        owners, due, item.Delay?.Until, item.Delay?.Reason, !item.Locked && !paused && CanDelay(grant, kind), item.PackageId, item.Historical,
+                        item.TargetQuantity, item.PublishedQuantity, item.InReviewQuantity, item.Locked));
                 }
             }
-            if (rows.Count != 0) result.Add(new(p.Id, p.Code, p.ExecutionUnitName ?? grant.Resource.Root.ExecutionUnitName ?? "未分配",
-                doc.Version, rows.OrderByDescending(r => r.Level).ThenByDescending(r => r.Days).ToArray()));
+            if (rows.Count != 0 || current) result.Add(new(p.Id, p.Code, p.ExecutionUnitName ?? grant.Resource.Root.ExecutionUnitName ?? "未分配",
+                doc.Version, rows.OrderByDescending(r => r.Level).ThenByDescending(r => r.Days).ToArray())
+            {
+                Totals = mine ? [] : (watch.Totals ?? []).Where(t => CanRead(grant, t.Kind)).ToArray()
+            });
         }
-        return result.OrderByDescending(p => p.Rows.Max(r => r.Days)).ThenBy(p => p.ProjectCode).ToArray();
+        return result.OrderByDescending(p => p.Rows.Max(r => (int?)r.Days)).ThenBy(p => p.ProjectCode).ToArray();
     }
 }

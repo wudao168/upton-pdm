@@ -251,8 +251,7 @@ table:where([data-pdm-headed]) :is(th, td) {
 .pdm-preview-markup-row > .pdm-markup-save { box-sizing: border-box; width: 80px !important; min-width: 80px !important; max-width: 80px !important; height: 30px !important; min-height: 30px !important; flex: 0 0 80px; padding-inline: 4px; }
 
 :root body :is(.project-contacts > header, .project-information__staff > header,
-    .project-information__panel > header, .pdm-budget__tabs, .quality-manager__tabs, .production-suppliers__filters,
-    .pdm-bom-detail-toolbar) {
+    .project-information__panel > header, .pdm-budget__tabs, .quality-manager__tabs, .production-suppliers__filters) {
   box-sizing: border-box;
   height: 42px !important;
   min-height: 42px !important;
@@ -260,7 +259,13 @@ table:where([data-pdm-headed]) :is(th, td) {
   flex-shrink: 0;
   align-items: center;
 }
-:root body .pdm-bom-detail-toolbar { flex-wrap: nowrap; }
+/* 分类页签和待发布操作换行时，下一行的数量汇总应跟随工具栏实际高度。 */
+:root body .pdm-bom-detail-toolbar {
+  box-sizing: border-box;
+  min-height: 42px;
+  flex-wrap: wrap;
+  align-items: center;
+}
 :root body .wr-identity .wr-controls button { justify-content: center; text-align: center; }
 :root body .production-suppliers__filters > input[type="search"] { width: 150px !important; }
 :root body .production-workbench__lots > button,

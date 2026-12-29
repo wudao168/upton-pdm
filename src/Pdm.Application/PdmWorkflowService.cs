@@ -3117,6 +3117,8 @@ public sealed partial class PdmWorkflowService(
                 throw new PdmRuleException("按套发布只使用 BOM 页确认的配置和物料范围。");
             var preview = await PreviewSetReleaseAsync(projectId, targetKind, setRequest, actor, cancellationToken);
             setSelection = preview.Selection;
+            if (setSelection.Configuration!.Rows.Any(line => line.InReviewQuantity > 0))
+                throw new PdmConflictException("该配置含正在审批或发布的物料，请等待原发布包处理完成后重新预览。");
             if (scope != preview.Scope || setSelection.BaselineReleaseId != previousRelease?.Id
                 || setRequest.PreviewKey != setSelection.Configuration!.PreviewKey)
                 throw new PdmConflictException("配置、发布基线或已发布数量已变化，请在 BOM 页重新预览。");
