@@ -381,19 +381,22 @@ public sealed class U9ProcurementService(
                 .Select(item => (Package: package, Item: item))).ToArray() : [];
         var historicalIds = history.Select(value => value.Item.Id).ToHashSet();
         var baseline = packages.LastOrDefault(package => isBaseline(package) && (items(package).Count > 0
+            || package.SetSelection?.DemandQuantities is not null
             || retainCanceled && (package.Scope != ReleaseScope.LegacyCombined
                 || package.ConfirmedRemovedBomItemIds.Any(historicalIds.Contains))));
         var current = new List<PublishedBomLine>();
         if (baseline is not null)
         {
-            foreach (var item in EffectiveItems(items(baseline)).Where(item => !retainCanceled || item.Quantity > 0))
-                current.Add(new(item, label, baseline.Number, item.Quantity * Math.Max(1, baseline.WholeSetMultiplier)) { Files = item.Files ?? [] });
+            foreach (var item in EffectiveItems(items(baseline)).Where(item => !retainCanceled || baseline.DemandQuantity(item) > 0))
+                current.Add(new(item, label, baseline.Number, baseline.DemandQuantity(item)) { Files = item.Files ?? [] });
+            foreach (var (early, item) in ReleaseQuantityComparison.DeferredLongLead(baseline, packages))
+                current.Add(new(item, label, early.Number, early.DemandQuantity(item)) { Files = item.Files ?? [] });
         }
         var baselineAt = baseline?.PublishedAt;
         foreach (var package in packages.Where(package => longLeadScope.HasValue && package.Scope == longLeadScope.Value
                      && (!baselineAt.HasValue || package.PublishedAt > baselineAt)))
             foreach (var item in EffectiveItems(items(package)).Where(item => !retainCanceled || item.Quantity > 0))
-                current.Add(new(item, label, package.Number, item.Quantity * Math.Max(1, package.WholeSetMultiplier)) { Files = item.Files ?? [] });
+                current.Add(new(item, label, package.Number, package.DemandQuantity(item)) { Files = item.Files ?? [] });
         foreach (var line in current) target.Add(line);
         if (!retainCanceled || baseline is null) return;
         var active = current.Select(line => BomReleaseAggregation.MaterialKey(line.Item)).ToHashSet(StringComparer.OrdinalIgnoreCase);

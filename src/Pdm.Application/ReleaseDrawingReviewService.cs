@@ -24,7 +24,12 @@ public sealed class ReleaseDrawingReviewService(IPdmRepository repository, TimeP
             if (related.Length==0) continue;
             var token=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new {
                 binding.DocumentId,binding.VersionId,binding.Sha256,package.WholeSetMultiplier,
-                Rows=related.OrderBy(i=>i.Id).Select(i=>BomReleaseReview.Token(i,new Dictionary<Guid,Guid>())).ToArray()
+                Rows=related.OrderBy(i=>i.Id).Select(i =>
+                {
+                    var rowToken = BomReleaseReview.Token(i,new Dictionary<Guid,Guid>());
+                    return package.SetSelection?.DemandQuantities is null ? rowToken
+                        : FormattableString.Invariant($"{rowToken}|{package.DemandQuantity(i):G29}|{package.SetSelection.Configuration?.PreviewKey}");
+                }).ToArray()
             })));
             var previous=package.DrawingReview?.Items.Concat(package.DrawingReview.ArchivedItems).FirstOrDefault(i=>i.DocumentId==document.Id);
             var same=previous?.Token==token;

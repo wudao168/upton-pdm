@@ -65,6 +65,9 @@ internal sealed class ProjectBomAccess
                 MechanicalBomSnapshot = [], StandardBomSnapshot = [],
                 NonStandardBomSnapshot = package.NonStandardBomSnapshot.Where(item => item.NameplateContent is not null).ToArray()
             };
+        if (package.SetSelection is not null && !CanView(ElectricalReleasePermissions.IsElectrical(package.Scope)
+            ? BomKind.Electrical : BomKind.Standard))
+            package = package with { SetSelection = null };
         return package;
     }
 }

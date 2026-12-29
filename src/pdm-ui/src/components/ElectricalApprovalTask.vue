@@ -206,7 +206,12 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
         <strong>{{ detail.projectCode }} · {{ detail.projectName }}</strong>
         <span>{{ detail.packageNumber }} · {{ scopeNames[detail.scope] }}</span>
         <span>提交人 {{ detail.submitterName?.trim() || '姓名待补充' }} · {{ detail.createdAt.slice(0, 10) }}</span>
-        <span>整包倍数 {{ detail.wholeSetMultiplier ?? 1 }} · {{ priorities[detail.drawingPriority ?? 'Normal'] ?? '—' }} · 需求日期 {{ detail.drawingRequiredOn?.slice(0, 10) || '未设置' }}</span>
+        <span>
+          <template v-if="detail.setSelection?.configuration">{{ detail.setSelection.configuration.name }} · 本批 {{ detail.setSelection.releaseSets }} 套</template>
+          <template v-else-if="detail.setSelection?.demandQuantities">按物料发布</template>
+          <template v-else>整包倍数 {{ detail.wholeSetMultiplier ?? 1 }}</template>
+          · {{ priorities[detail.drawingPriority ?? 'Normal'] ?? '—' }} · 需求日期 {{ detail.drawingRequiredOn?.slice(0, 10) || '未设置' }}
+        </span>
       </div>
       <p v-if="detail.changeReason">变更原因 {{ detail.changeReason }}</p>
       <strong>本次电气清单（{{ detail.items.length }} 项）</strong>
@@ -218,7 +223,7 @@ defineExpose({ canLeave: () => !saving.value && !opinion.value.trim() })
           <tbody>
             <tr v-for="({ item, removed },index) in rows" :key="item.id ?? index" :data-review-item="item.id">
               <td>{{ item.drawingNumber || '—' }}</td><td>{{ item.name }}</td>
-              <td>{{ removed ? '移除' : item.quantity }}</td><td>{{ u9UnitName(releaseUnitCode(item.unit)) }}</td>
+              <td>{{ removed ? '移除' : (detail.setSelection?.demandQuantities?.[item.id ?? ''] ?? item.quantity) }}</td><td>{{ u9UnitName(releaseUnitCode(item.unit)) }}</td>
               <td>{{ item.specification || '—' }}</td><td>{{ item.brand || '—' }}</td><td>{{ item.remark || '—' }}</td>
             </tr>
             <tr v-if="!rows.length"><td colspan="7">本单没有新增电气明细。</td></tr>

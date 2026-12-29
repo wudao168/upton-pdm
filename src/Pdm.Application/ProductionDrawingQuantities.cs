@@ -30,7 +30,7 @@ public static class ProductionDrawingQuantities
         return items.GroupBy(BomReleaseAggregation.MaterialKey).Select(group=>
         {
             var quantity=quantities[group.Key];
-            return new ProductionDrawingBomQuantity(group.Key,group.Select(item=>item.Id).ToArray(),group.Sum(item=>item.Quantity),
+            return new ProductionDrawingBomQuantity(group.Key,group.Select(item=>item.Id).ToArray(),quantity.FrozenBaseQuantity,
                 quantity.Multiplier,quantity.TargetQuantity,quantity.PreviousBaselineQuantity+quantity.EarlyReleasedCredit,quantity.NewDemand);
         }).ToArray();
     }

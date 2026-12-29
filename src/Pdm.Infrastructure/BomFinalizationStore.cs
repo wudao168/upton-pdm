@@ -46,7 +46,7 @@ public sealed partial class MySqlPdmRepository : IBomFinalizationStore
         var rows = await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition("""
             SELECT p.id, p.project_id, p.package_number, p.state, p.release_scope, p.created_at, p.published_at,
                 p.standard_bom_version_id, p.non_standard_bom_version_id, p.electrical_bom_version_id,
-                p.reference_snapshot_id, p.version_bindings_json, p.whole_set_multiplier,
+                p.reference_snapshot_id, p.version_bindings_json, p.whole_set_multiplier, p.release_set_selection_json,
                 p.selected_bom_item_ids_json, p.confirmed_removed_bom_item_ids_json,
                 p.change_reason, p.change_reason_selections_json, p.standard_bom_snapshot_json,
                 p.non_standard_bom_snapshot_json, p.electrical_bom_snapshot_json,

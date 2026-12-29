@@ -997,6 +997,8 @@ public static class ReleasePreviewState
 public sealed record ReleaseSetSelection(int DemandSets, int PublishedSets, int ReleaseSets, Guid? BaselineReleaseId)
 {
     public int TargetSets => PublishedSets + ReleaseSets;
+    public BomSetReleaseSnapshot? Configuration { get; init; }
+    public IReadOnlyDictionary<Guid, decimal>? DemandQuantities { get; init; }
 }
 
 public sealed record ReleasePackage(
@@ -1083,6 +1085,10 @@ public sealed record ReleasePackage(
 
     public IReadOnlyList<Guid> RelatedOplIssueIds { get; init; } = [];
     public ReleaseSetSelection? SetSelection { get; init; }
+    public decimal DemandQuantity(BomItem item) =>
+        SetSelection?.DemandQuantities?.TryGetValue(item.Id, out var frozen) == true
+            ? frozen : item.Quantity * Math.Max(1, WholeSetMultiplier);
+
     public int DrawingDocumentCount { get; init; }
 
     /// <summary>本次发布固定使用的源版本；引用文件仅用于恢复打开，只有Publish项转正式版。</summary>

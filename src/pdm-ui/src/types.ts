@@ -1316,6 +1316,7 @@ export interface ProductionDrawingItem {
 }
 
 export interface CreateReleasePackageInput {
+  setRequest?: import('./bomSetConfigurations').BomSetRequest
   releaseSets?: number
   expectedPublishedSets?: number
   relatedOplIssueIds?: string[]
@@ -1372,6 +1373,13 @@ export interface OutsidePurchase extends OutsidePurchaseInput {
 }
 
 export interface ReleaseSetSelection {
+  configuration?: {
+    configurationId: string
+    name: string
+    revision: number
+    rows: import('./bomSetConfigurations').BomSetPreviewRow[]
+  } | null
+  demandQuantities?: Record<string, number> | null
   demandSets: number
   publishedSets: number
   releaseSets: number
@@ -1640,6 +1648,7 @@ export interface ElectricalReviewProgress {
 }
 
 export interface ElectricalApprovalDetail {
+  setSelection?: ReleaseSetSelection | null
   approvalProgress?: ElectricalReviewProgress[] | null
   taskId: string
   projectId: string

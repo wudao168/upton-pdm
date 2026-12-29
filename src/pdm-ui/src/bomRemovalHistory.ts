@@ -64,7 +64,7 @@ export function bomRemovalHistory(kind: BomVersion['kind'], versions: BomVersion
     const groups = new Map<string, BomItem>()
     for (const item of removed) {
       const key = groupKey(item)
-      const quantity = item.quantity * previous.multiplier
+      const quantity = previous.package?.setSelection?.demandQuantities?.[item.id ?? ''] ?? item.quantity * previous.multiplier
       const old = groups.get(key)
       groups.set(key, { ...item, quantity: Number(((old?.quantity ?? 0) + quantity).toFixed(4)) })
     }

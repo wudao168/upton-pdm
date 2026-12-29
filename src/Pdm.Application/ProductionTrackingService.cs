@@ -715,11 +715,9 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
                         if (!line.SourceTrackingIds.Contains(item.ReleaseTrackingId)
                             && line.MaterialKey != BomReleaseAggregation.MaterialKey(item)) return false;
                         var currentQuantity = currentItems.Where(candidate =>
-                            candidate.ReleaseTrackingId == item.ReleaseTrackingId).Sum(candidate => candidate.Quantity)
-                            * Math.Max(1, change.WholeSetMultiplier);
+                            candidate.ReleaseTrackingId == item.ReleaseTrackingId).Sum(change.DemandQuantity);
                         var priorQuantity = priorItems.Where(candidate =>
-                            candidate.ReleaseTrackingId == item.ReleaseTrackingId).Sum(candidate => candidate.Quantity)
-                            * Math.Max(1, preceding?.WholeSetMultiplier ?? 1);
+                            candidate.ReleaseTrackingId == item.ReleaseTrackingId).Sum(candidate => preceding?.DemandQuantity(candidate) ?? candidate.Quantity);
                         return line.Revision != item.Revision || currentQuantity < priorQuantity;
                     });
                 }).Select(line => line.Id).ToHashSet();
@@ -795,9 +793,9 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
         foreach (var group in items.GroupBy(BomReleaseAggregation.MaterialKey))
         {
             var first = group.OrderBy(item => item.Sequence).First();
-            var total = group.Sum(item => item.Quantity) * Math.Max(1, package.WholeSetMultiplier);
+            var total = group.Sum(package.DemandQuantity);
             var trackingIds = group.Select(item => item.ReleaseTrackingId).ToHashSet();
-            var prior = package.Scope == ReleaseScope.NonStandardSupplement
+            var prior = package.Scope == ReleaseScope.NonStandardSupplement || package.SetSelection?.Configuration is not null
                 ? comparison[group.Key].PreviousBaselineQuantity+comparison[group.Key].EarlyReleasedCredit
                 : package.Scope == ReleaseScope.NonStandardWithDrawing
                     ? credits.Where(item => item.MaterialKey == group.Key

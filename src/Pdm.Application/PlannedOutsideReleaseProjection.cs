@@ -85,7 +85,8 @@ public static class PlannedOutsideReleaseProjection
         var previousItems = BomSummaryProjection.BaselineForSelectedTotals(comparison.Previous, comparison.Current, selected, exactRemovedIds.ToArray());
         var previous = new RowIndex(previousItems);
         var multiplier = Math.Max(1, package.WholeSetMultiplier);
-        var exactMultiplier = comparison.PreviousPackage is {} previousPackage
+        var exactMultiplier = package.SetSelection?.DemandQuantities is null
+            && comparison.PreviousPackage is {} previousPackage && previousPackage.SetSelection?.DemandQuantities is null
             && Math.Max(1, previousPackage.WholeSetMultiplier) == multiplier;
         var exactScope = selectedIds.Count + removedIds.Count > 0 && selected.Length == selectedIds.Count && removed.Length == removedIds.Count;
 

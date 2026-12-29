@@ -55,13 +55,18 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
         var nonStandard = package.NonStandardBomVersionId.HasValue
             ? package.NonStandardBomSnapshot.ToArray()
             : package.MechanicalBomSnapshot.Where(item => item.Kind is BomKind.NonStandard or BomKind.Mechanical).ToArray();
-        static BomItem[] ReleaseQuantities(IEnumerable<BomItem> items, int multiplier) => items
+        BomItem[] ReleaseQuantities(IEnumerable<BomItem> items) => items
             .Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval)
-            .Select(item => item with { Quantity = item.Quantity * Math.Max(1, multiplier) })
+            .Select(item => item with { Quantity = package.DemandQuantity(item) })
             .ToArray();
-        standard = ReleaseQuantities(standard, package.WholeSetMultiplier);
-        nonStandard = ReleaseQuantities(nonStandard, package.WholeSetMultiplier);
-        var electrical = ReleaseQuantities(package.ElectricalBomSnapshot, package.WholeSetMultiplier);
+        IReadOnlyDictionary<string, decimal> PriorIssued(BomKind kind, IEnumerable<ReleasePackage> history, BomItem[] items) =>
+            package.SetSelection?.Configuration is null
+                ? BomReleaseAggregation.PriorQuantities(BomReleaseAggregation.PriorLongLeadItems(package, history), items)
+                : ReleaseQuantityComparison.Build(package, kind, history)
+                    .ToDictionary(line => line.MaterialKey, line => line.PreviousBaselineQuantity + line.EarlyReleasedCredit);
+        standard = ReleaseQuantities(standard);
+        nonStandard = ReleaseQuantities(nonStandard);
+        var electrical = ReleaseQuantities(package.ElectricalBomSnapshot);
         standard = BomDrawingRevision.ForPackage(standard, package, preparingPublication: true).ToArray();
         nonStandard = BomDrawingRevision.ForPackage(nonStandard, package, preparingPublication: true).ToArray();
         electrical = BomDrawingRevision.ForPackage(electrical, package, preparingPublication: true).ToArray();
@@ -84,7 +89,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
                 if (history.Any(previous => previous.Scope == ReleaseScope.StandardLongLead
                     && previous.State is not (ReleasePackageState.Published or ReleasePackageState.Rejected)))
                     throw new PdmRuleException("存在尚未完成的长交期发布，请完成或撤销后再进行正式发布。");
-                var prior = BomReleaseAggregation.PriorQuantities(BomReleaseAggregation.PriorLongLeadItems(package, history), standard);
+                var prior = PriorIssued(BomKind.Standard, history, standard);
                 await File.WriteAllBytesAsync(Path.Combine(stagingDirectory, "standard-parts-bom.xlsx"), BomWorkbook.WriteStandardRelease(standard, prior), cancellationToken);
                 break;
             case ReleaseScope.StandardSupplement:
@@ -107,7 +112,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
                 if (electricalHistory.Any(previous => previous.Scope == ReleaseScope.ElectricalLongLead
                     && previous.State is not (ReleasePackageState.Published or ReleasePackageState.Rejected)))
                     throw new PdmRuleException("存在尚未完成的电气件长交期发布，请完成或撤销后再进行正式发布。");
-                var priorElectrical = BomReleaseAggregation.PriorQuantities(BomReleaseAggregation.PriorLongLeadItems(package, electricalHistory), electrical);
+                var priorElectrical = PriorIssued(BomKind.Electrical, electricalHistory, electrical);
                 await File.WriteAllBytesAsync(Path.Combine(stagingDirectory, "electrical-bom.xlsx"), BomWorkbook.WriteStandardRelease(electrical, priorElectrical), cancellationToken);
                 break;
             case ReleaseScope.NonStandardWithDrawing:
@@ -115,7 +120,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
                 if (nonStandardHistory.Any(previous => previous.Scope == ReleaseScope.NonStandardLongLead
                     && previous.State is not (ReleasePackageState.Published or ReleasePackageState.Rejected)))
                     throw new PdmRuleException("存在尚未完成的非标件长交期发布，请完成或撤销后再进行正式发布。");
-                var priorNonStandard = BomReleaseAggregation.PriorQuantities(BomReleaseAggregation.PriorLongLeadItems(package, nonStandardHistory), nonStandard);
+                var priorNonStandard = PriorIssued(BomKind.NonStandard, nonStandardHistory, nonStandard);
                 await File.WriteAllBytesAsync(Path.Combine(stagingDirectory, "nonstandard-parts-bom.xlsx"), BomWorkbook.WriteStandardRelease(nonStandard, priorNonStandard), cancellationToken);
                 break;
             default:
@@ -134,8 +139,11 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
                 : fileName.Contains("electrical", StringComparison.Ordinal) ? "电气件BOM" : "标准件BOM";
             var metadata = ProjectWorkbookMetadata.ForProject(project, main, directory, title, "发布包版本", package.Number,
                 timeProvider.GetUtcNow().ToOffset(TimeSpan.FromHours(8)), "—", "发布冻结BOM");
+            var releaseCount = package.SetSelection?.Configuration is { } configuration
+                ? $"{configuration.Name} · V{configuration.Revision} · 本批{package.SetSelection.ReleaseSets}套"
+                : package.SetSelection?.DemandQuantities is not null ? "按物料发布" : $"{Math.Max(1, package.WholeSetMultiplier)}套";
             metadata = metadata with { Fields = metadata.Fields.Select(field => field.Key == "整套数量"
-                ? new KeyValuePair<string, string>(field.Key, $"{Math.Max(1, package.WholeSetMultiplier)}套") : field).ToArray() };
+                ? new KeyValuePair<string, string>(field.Key, releaseCount) : field).ToArray() };
             if (package.Scope == ReleaseScope.PlannedOutsidePurchase)
                 metadata = metadata with { Notes = package.ChangeReason ?? "计划外购买，数量为本次额外需求" };
             if(supplementKind.HasValue) metadata=metadata with{Notes="完整目标基线（含未变更项）；需求净变更＝目标总量－前次基线－首次提前抵扣。负数表示减少需求，不代表已退料。"};
@@ -379,6 +387,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
                 package.WorkflowCode,
                 package.WorkflowVersion,
                 package.WholeSetMultiplier,
+                package.SetSelection,
                 package.CreatesManufacturingBaseline,
                 package.LocksDocuments,
                 package.SelectedBomItemIds,

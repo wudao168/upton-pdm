@@ -31,13 +31,18 @@ public static class BomReleaseAggregation
     public static U9ReleaseBomSummary BuildForHistory(ReleasePackage package, IEnumerable<ReleasePackage> history)
     {
         var packages=history.ToArray();
-        var summary=Build(package,PriorLongLeadItems(package,packages));
-        if(package.Scope is not (ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement))
+        var configured = package.SetSelection?.Configuration is not null;
+        var summary = BuildCore(package, configured ? [] : PriorLongLeadItems(package, packages));
+        if (!configured && package.Scope is not (ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement))
             return summary;
-        var kind=package.Scope==ReleaseScope.StandardSupplement?BomKind.Standard
-            :package.Scope==ReleaseScope.NonStandardSupplement?BomKind.NonStandard:BomKind.Electrical;
+        var kind = package.Scope switch
+        {
+            ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement => BomKind.Standard,
+            ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement => BomKind.NonStandard,
+            _ => BomKind.Electrical
+        };
         var changes=ReleaseQuantityComparison.Build(package,kind,packages);
-        if (package.Scope == ReleaseScope.NonStandardSupplement
+        if (kind == BomKind.NonStandard
             && package.NonStandardBomSnapshot.Any(item => item.CopiedFromBomItemId.HasValue
                 && !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval
                 && item.Quantity > 0 && string.IsNullOrWhiteSpace(item.DrawingNumber)))
@@ -50,11 +55,17 @@ public static class BomReleaseAggregation
             Sha256=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant()};
     }
 
-    // 终审前同图副本均未分号，按行区分。分号后沿用料号与单位，保持历史基线的扣减口径。
-    public static string MaterialKey(BomItem item) =>
-        item.CopiedFromBomItemId.HasValue && string.IsNullOrWhiteSpace(item.DrawingNumber)
-            ? $"copy:{item.Id:N}|{U9UnitCatalog.NormalizeBomUnit(item.Unit)}"
-            : $"{item.DrawingNumber.Trim().ToUpperInvariant()}|{U9UnitCatalog.NormalizeBomUnit(item.Unit)}";
+    // 终审前未分号的非标件按实例区分。分号后沿用料号与单位，保持历史基线的扣减口径。
+    public static string MaterialKey(BomItem item)
+    {
+        var unit = U9UnitCatalog.NormalizeBomUnit(item.Unit);
+        if (string.IsNullOrWhiteSpace(item.DrawingNumber))
+        {
+            if (item.CopiedFromBomItemId.HasValue) return $"copy:{item.Id:N}|{unit}";
+            if (item.Kind is BomKind.NonStandard or BomKind.Mechanical) return $"item:{item.Id:N}|{unit}";
+        }
+        return $"{item.DrawingNumber.Trim().ToUpperInvariant()}|{unit}";
+    }
 
     public static IReadOnlyList<BomItem> PriorLongLeadItems(ReleasePackage package, IEnumerable<ReleasePackage> history)
     {
@@ -73,7 +84,7 @@ public static class BomReleaseAggregation
                 && (!package.PublishedAt.HasValue || previous.PublishedAt <= package.PublishedAt))
             .SelectMany(previous => ReleasedItems(previous)
                 .Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval)
-                .Select(item => item with { Quantity = item.Quantity * Math.Max(1, previous.WholeSetMultiplier) }))
+                .Select(item => item with { Quantity = previous.DemandQuantity(item) }))
             .ToArray();
     }
 
@@ -85,6 +96,7 @@ public static class BomReleaseAggregation
         IEnumerable<BomItem> currentItems)
     {
         var priorRows = priorItems as IReadOnlyList<BomItem> ?? priorItems.ToArray();
+        if (priorRows.Count == 0) return new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var currentRows = currentItems as IReadOnlyList<BomItem> ?? currentItems.ToArray();
         var uniquePriorTrackingIds = priorRows.Where(item => item.ReleaseTrackingId != Guid.Empty)
             .GroupBy(item => item.ReleaseTrackingId)
@@ -105,14 +117,18 @@ public static class BomReleaseAggregation
             .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity), StringComparer.OrdinalIgnoreCase);
     }
 
-    public static U9ReleaseBomSummary Build(ReleasePackage package, IReadOnlyList<BomItem>? priorLongLeadItems = null)
+    public static U9ReleaseBomSummary Build(ReleasePackage package, IReadOnlyList<BomItem>? priorLongLeadItems = null) =>
+        package.SetSelection?.Configuration is null ? BuildCore(package, priorLongLeadItems) : BuildForHistory(package, []);
+
+    private static U9ReleaseBomSummary BuildCore(ReleasePackage package, IReadOnlyList<BomItem>? priorLongLeadItems)
     {
         var items = ReleasedItems(package)
             .Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval)
             .Where(item => !string.IsNullOrWhiteSpace(item.DrawingNumber) && item.Quantity > 0)
             .GroupBy(item => item.Id)
             .Select(group => group.First())
-            .Select(item => item with { Quantity = item.Quantity * Math.Max(1, package.WholeSetMultiplier) })
+            .Select(item => item with { Quantity = package.DemandQuantity(item) })
+            .Where(item => item.Quantity > 0)
             .ToArray();
 
         var production = items

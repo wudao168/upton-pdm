@@ -865,6 +865,10 @@ public interface IPdmRepository : IGageRecords
     Task<CadReferenceSnapshot?> GetProjectReferenceRootAsync(Guid projectId, Guid rootDocumentId, CancellationToken cancellationToken);
     Task<CadReferenceSnapshot?> FindReferenceSnapshotAsync(Guid snapshotId, CancellationToken cancellationToken);
     Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, CancellationToken cancellationToken);
+    Task<BomSetConfigurations?> FindBomSetConfigurationsAsync(Guid projectId, BomKind kind, CancellationToken ct);
+    Task<IReadOnlyDictionary<Guid, int>> ReadPublishedBomSetCountsAsync(Guid projectId, BomKind kind, CancellationToken ct);
+    Task SaveBomSetConfigurationsAsync(Guid projectId, BomKind kind, BomSetConfigurations settings,
+        string sourceFingerprint, string actor, CancellationToken ct);
     Task<BomItem> AppendMaterialCopyAsync(BomItem copy, BomItem original, string actor, CancellationToken ct);
     Task<ArchiveBomSource> ReadArchiveBomSourceAsync(Guid projectId, CancellationToken ct);
     Task<IReadOnlyList<BomItem>> GetBomItemsForUpdateAsync(Guid projectId, BomKind kind, CancellationToken ct) => GetBomAsync(projectId, kind, ct);

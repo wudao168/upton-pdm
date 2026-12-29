@@ -111,8 +111,18 @@ function frozenScopedChanges(rows: ReturnType<typeof changedRows>, items: BomIte
   return result
 }
 
-export function frozenBomChanges(release: ReleasePackageSummary, current: BomItem[], baseline: BomItem[], previousMultiplier: number) {
-  const multiplier = release.wholeSetMultiplier ?? 1
+export function frozenBomChanges(release: ReleasePackageSummary, current: BomItem[], baseline: BomItem[], previousMultiplier: number,
+  previousQuantities?: Record<string, number> | null) {
+  let multiplier = release.wholeSetMultiplier ?? 1
+  const quantities = release.setSelection?.demandQuantities
+  if (quantities || previousQuantities) {
+    const apply = (rows: BomItem[], totals: typeof quantities, factor: number) => rows.map(item => ({
+      ...item, quantity: totals?.[item.id ?? ''] ?? releaseQuantity(item.quantity * factor),
+    }))
+    current = apply(current, quantities, multiplier)
+    baseline = apply(baseline, previousQuantities, previousMultiplier)
+    multiplier = previousMultiplier = 1
+  }
   const previousItems = summarizeFrozenItems(baseline)
   const previous = new Map(previousItems
     .map(item => [frozenSummaryKey(item), item]))

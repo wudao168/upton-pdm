@@ -45,10 +45,10 @@ const supplement = computed(() => props.release.scope === 'NonStandardSupplement
 const previous = computed(() => previousReleaseBaseline('NonStandard', props.release, props.history ?? []))
 const bomRows = computed(() => {
   const release = props.release
-  if (!supplement.value) return release.nonStandardBomSnapshot.map(item => ({ item, quantity: item.quantity * (release.wholeSetMultiplier ?? 1) }))
+  if (!supplement.value) return release.nonStandardBomSnapshot.map(item => ({ item, quantity: release.setSelection?.demandQuantities?.[item.id ?? ''] ?? item.quantity * (release.wholeSetMultiplier ?? 1) }))
   if (!previous.value || !props.history) return []
   const credits = releaseEarlyCredits(release, props.history)
-  return frozenBomChanges(release, release.nonStandardBomSnapshot, previous.value.nonStandardBomSnapshot, previous.value.wholeSetMultiplier ?? 1)
+  return frozenBomChanges(release, release.nonStandardBomSnapshot, previous.value.nonStandardBomSnapshot, previous.value.wholeSetMultiplier ?? 1, previous.value.setSelection?.demandQuantities)
     .map(row => ({ item: row.item, quantity: frozenNetChange(row, row.change === '删除' ? 0 : credits.get(releaseMaterialKey(row.item)) ?? 0) }))
 })
 const linkedBom = computed(() => ['草稿','已退回'].includes(props.release.state) ? [] :

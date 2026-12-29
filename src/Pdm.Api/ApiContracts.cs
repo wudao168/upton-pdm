@@ -365,7 +365,8 @@ public sealed record CreateReleasePackageRequest(
     IReadOnlyList<Guid>? ConfirmedRemovedBomItemIds = null,
     IReadOnlyList<Guid>? RelatedOplIssueIds = null,
     int? ReleaseSets = null,
-    int? ExpectedPublishedSets = null);
+    int? ExpectedPublishedSets = null,
+    BomSetReleaseRequest? SetRequest = null);
 
 public sealed record UpdateReleasePackageDraftRequest(
     string? ChangeReason = null,

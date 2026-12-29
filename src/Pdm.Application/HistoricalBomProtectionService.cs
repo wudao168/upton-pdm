@@ -351,7 +351,8 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
                     var resolved = new List<PdmMaterial>();
                     foreach (var group in items.Select(i => i.DrawingNumber.Trim()).Distinct().Chunk(500))
                         resolved.AddRange(await materials.FindMaterialsByCodesAsync(group, ct));
-                    messages.Add($"{label} " + Differences(read.Boms[0], items, resolved, Math.Max(1, package.WholeSetMultiplier)));
+                    messages.Add($"{label} " + Differences(read.Boms[0],
+                        items.Select(item => item with { Quantity = package.DemandQuantity(item) }).ToArray(), resolved, 1));
                 }
             }
         }

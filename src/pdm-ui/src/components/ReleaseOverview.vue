@@ -91,7 +91,7 @@ function materialReleaseRows(kind: ReleaseBomKind, release: ReleasePackageSummar
   const publishedAt = release.publishedAt || release.createdAt
   const previous = publishedAt ? previousReleaseBaseline(kind, { ...release, publishedAt }, history) : undefined
   if (!previous) return null
-  return frozenBomChanges(release, snapshot, releaseSnapshot(previous, kind), previous.wholeSetMultiplier ?? 1).length
+  return frozenBomChanges(release, snapshot, releaseSnapshot(previous, kind), previous.wholeSetMultiplier ?? 1, previous.setSelection?.demandQuantities).length
 }
 
 function drawingReleaseRows(release: ReleasePackageSummary) {

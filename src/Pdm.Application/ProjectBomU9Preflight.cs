@@ -107,7 +107,8 @@ public sealed partial class ProjectBomU9SyncService
                 // Supplement snapshots already include unchanged lines and omit confirmed removals.
                 var removed = package.ConfirmedRemovedBomItemIds.ToHashSet();
                 rows = EffectiveItems(CategorySnapshot(package, kind)).Where(i => !removed.Contains(i.Id))
-                    .Select(i => i with { Quantity = i.Quantity * Math.Max(1, package.WholeSetMultiplier) }).ToArray();
+                    .Select(i => i with { Quantity = package.DemandQuantity(i) })
+                    .Where(i => package.SetSelection?.DemandQuantities is null || i.Quantity != 0).ToArray();
             }
             var resolution = await ResolveRowsAsync(rows, kind, ct);
             blockers.AddRange(resolution.Issues.Select(issue => issue with { ReleasePackageId = releasePackageId }));

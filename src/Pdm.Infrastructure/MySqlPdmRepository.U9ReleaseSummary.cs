@@ -28,6 +28,8 @@ public sealed partial class MySqlPdmRepository
             DateTime.SpecifyKind(row.CreatedAt,DateTimeKind.Utc),new DateTimeOffset(DateTime.SpecifyKind(row.PublishedAt!.Value,DateTimeKind.Utc)),row.PublishedPath)
         {
             Scope=Enum.Parse<ReleaseScope>(row.ReleaseScope),RootDocumentId=row.ScopeRootDocumentId,WholeSetMultiplier=row.WholeSetMultiplier,
+            SetSelection = row.ReleaseSetSelectionJson is null ? null
+                : JsonSerializer.Deserialize<ReleaseSetSelection>(row.ReleaseSetSelectionJson, jsonOptions),
             StandardBomVersionId=row.StandardBomVersionId,NonStandardBomVersionId=row.NonStandardBomVersionId,ElectricalBomVersionId=row.ElectricalBomVersionId,
             StandardBomSnapshot=JsonSerializer.Deserialize<BomItem[]>(row.StandardBomSnapshotJson,jsonOptions)??[],
             NonStandardBomSnapshot=JsonSerializer.Deserialize<BomItem[]>(row.NonStandardBomSnapshotJson,jsonOptions)??[],

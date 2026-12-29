@@ -1253,7 +1253,7 @@ public static class PdmEndpointExtensions
                             timeProvider.GetUtcNow().ToOffset(TimeSpan.FromHours(8)), actor, "选中图纸 · 发布冻结BOM");
                         var package = (await repository.ListReleasePackagesAsync(packageProject.Id, cancellationToken)).FirstOrDefault(item => item.Id == packageItems.Key);
                         if (package is not null) metadata = metadata with {
-                            Fields = metadata.Fields.Select(field => field.Key == "整套数量" ? new KeyValuePair<string, string>(field.Key, $"{Math.Max(1, package.WholeSetMultiplier)}套") : field).ToArray(),
+                            Fields = metadata.Fields.Select(field => field.Key == "整套数量" ? new KeyValuePair<string, string>(field.Key, package.SetSelection?.Configuration is { } batch ? $"{batch.Name} · V{batch.Revision} · 本批{package.SetSelection.ReleaseSets}套" : package.SetSelection?.DemandQuantities is not null ? "按物料发布" : $"{Math.Max(1, package.WholeSetMultiplier)}套") : field).ToArray(),
                             Notes = $"发布日期：{package.PublishedAt?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd") ?? "未发布"}" };
                         var displayedItems = package is null ? bomItems : BomDrawingRevision.ForPackage(bomItems, package);
                         var stockPlans = await stockedMaterials.ListBusinessPlansAsync(packageProject.OrganizationId, cancellationToken);
@@ -1622,7 +1622,7 @@ public static class PdmEndpointExtensions
                 var package = (await repository.ListReleasePackagesAsync(projectId, cancellationToken)).FirstOrDefault(item => item.Id == releasePackageId);
                 if (package is null) return Results.NotFound();
                 metadata = metadata with {
-                    Fields = metadata.Fields.Select(field => field.Key == "整套数量" ? new KeyValuePair<string, string>(field.Key, $"{Math.Max(1, package.WholeSetMultiplier)}套") : field).ToArray(),
+                    Fields = metadata.Fields.Select(field => field.Key == "整套数量" ? new KeyValuePair<string, string>(field.Key, package.SetSelection?.Configuration is { } batch ? $"{batch.Name} · V{batch.Revision} · 本批{package.SetSelection.ReleaseSets}套" : package.SetSelection?.DemandQuantities is not null ? "按物料发布" : $"{Math.Max(1, package.WholeSetMultiplier)}套") : field).ToArray(),
                     Notes = $"发布日期：{package.PublishedAt?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd") ?? "未发布"}" };
             }
             return Results.Ok(metadata);
@@ -1951,6 +1951,22 @@ public static class PdmEndpointExtensions
                 ? package with { ExecutionPhase = ReleasePublishingProgress.Phase(package.Id) } : package));
         });
 
+        api.MapGet("/projects/{projectId:guid}/boms/{kind}/set-configurations", async (Guid projectId, string kind,
+            HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<BomKind>(kind, true, out var bomKind)) return Results.BadRequest(new { message = "BOM 类型无效。" });
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.ReadBomSetConfigurationsAsync(projectId, bomKind, actor, role, ct));
+        });
+
+        api.MapPut("/projects/{projectId:guid}/boms/{kind}/set-configurations", async (Guid projectId, string kind,
+            BomSetConfigurations request, HttpContext context, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<BomKind>(kind, true, out var bomKind)) return Results.BadRequest(new { message = "BOM 类型无效。" });
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await workflow.SaveBomSetConfigurationsAsync(projectId, bomKind, request, actor, role, ct));
+        });
+
         api.MapPut("/projects/{projectId:guid}/boms/{kind}/multiplier", async (Guid projectId, string kind, UpdateBomMultiplierRequest request,
             HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
@@ -2209,10 +2225,30 @@ public static class PdmEndpointExtensions
             return Results.Ok(await workflow.SaveOutsidePurchaseAsync(projectId, packageId, request, actor, role, ct));
         });
 
+        api.MapPost("/projects/{projectId:guid}/boms/{kind}/set-release-preview", async (Guid projectId, string kind,
+            BomSetReleaseRequest request, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken ct) =>
+        {
+            if (!Enum.TryParse<BomKind>(kind, true, out var bomKind) || bomKind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
+                return Results.BadRequest(new { detail = "请选择标准件、非标件或电气件 BOM。" });
+            var (actor, role) = CurrentUser(context.User);
+            if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, ct)) return Results.Forbid();
+            var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, ct);
+            if (!access.CanView(bomKind)) return Results.Forbid();
+            var result = await workflow.PreviewSetReleaseAsync(projectId, bomKind, request, actor, ct);
+            return Results.Ok(new { scope = result.Scope.ToString(), result.Selection.Configuration!.PreviewKey,
+                result.Selection.Configuration.Rows });
+        });
+
         api.MapPost("/release-packages", async (CreateReleasePackageRequest request, HttpContext context, IPdmRepository repository, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             if (!await repository.HasProjectContentReadAccessAsync(request.ProjectId, actor, role, cancellationToken)) return Results.Forbid();
+            if (request.SetRequest is not null)
+            {
+                var access = await ProjectBomAccess.ReadAsync(repository, request.ProjectId, actor, cancellationToken);
+                if (!access.CanView(ElectricalReleasePermissions.IsElectrical(request.Scope) ? BomKind.Electrical : BomKind.Standard))
+                    return Results.Forbid();
+            }
             if (request.Scope == ReleaseScope.LegacyCombined)
                 return Results.BadRequest(new { detail = "新发布必须选择标准件、非标件或电气件，并明确勾选本次范围；历史发布包仍可继续查看和处理。" });
             if (request.Scope is (ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement) && request.DrawingRequiredOn is null)
@@ -2225,7 +2261,7 @@ public static class PdmEndpointExtensions
                     request.Scope, request.SelectedBomItemIds,
                     actor, role, cancellationToken, request.SelectedBomItemQuantities, request.WholeSetMultiplier,
                     request.DrawingPriority, request.DrawingRequiredOn, request.DrawingDeliveryOverrides, request.BomItemDeliveryOverrides, request.RootDocumentId, request.ConfirmedRemovedBomItemIds, request.RelatedOplIssueIds,
-                    request.ReleaseSets, request.ExpectedPublishedSets);
+                    request.ReleaseSets, request.ExpectedPublishedSets, request.SetRequest);
             return await ProjectBomAccess.ReleaseResultAsync(repository, actor, result, cancellationToken);
         });
 

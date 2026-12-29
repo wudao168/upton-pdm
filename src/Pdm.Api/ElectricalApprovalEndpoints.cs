@@ -46,6 +46,7 @@ internal static class ElectricalApprovalEndpoints
                 PackageNumber = package.Number, Stage = task.Stage.ToString(), task.StepName,
                 SubmitterName = string.IsNullOrWhiteSpace(submitter?.DisplayName) ? "姓名待补充" : submitter.DisplayName,
                 package.CreatedAt, Scope = package.Scope.ToString(), package.ChangeReason, package.WholeSetMultiplier,
+                SetSelection = AssignedApprovalEndpoints.ApprovalSelection(package, frozen),
                 package.DrawingRequiredOn, package.DrawingPriority, package.ConfirmedRemovedBomItemIds,
                 RequireOpinion = task.Participants.Policy?.RequireOpinion == true, items = frozen.Select(Line).ToArray(), removedItems,
                 Release = package.Scope == ReleaseScope.ElectricalDrawing ? null : AssignedApprovalEndpoints.BomApprovalRelease(package, task, frozen),

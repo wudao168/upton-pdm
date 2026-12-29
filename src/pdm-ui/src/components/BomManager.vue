@@ -12,6 +12,8 @@ import { orderColumns, useColumnSettings } from '../columnSettings'
 import { buildBomConfigurationGroups, type ConfigurationRow } from '../bomConfigurationGroups'
 import { releaseLockHint, useBomReleaseLocks } from '../composables/useBomReleaseLocks'
 import { recoverRelationAllocations } from '../materialRelationDrafts'
+import BomSetConfigurations from './BomSetConfigurations.vue'
+import type { BomSetConfigurationSheet, BomSetConfigurationInput, BomSetRequest, BomSetPreview } from '../bomSetConfigurations'
 import { previewBomConfigurationQuantity, requestJson } from '../api'
 import type { BomConfigurationQuantityChange, BomPlannedOutsideRelease, BomQuantityDifference } from '../types'
 import SearchField from './SearchField.vue'
@@ -239,6 +241,61 @@ const releaseLabels = { Standard:'标准件', NonStandard:'非标件', Electrica
 type ReleaseCategory = keyof typeof releaseLabels
 const releaseCategory = ref<ReleaseCategory>('Standard')
 const releaseDrawerOpen = ref(false)
+type SetBatch = { request: BomSetRequest; preview: BomSetPreview; name: string }
+const setBatch = ref<SetBatch>()
+const setSheet = ref<BomSetConfigurationSheet>()
+const setMode = ref<'edit' | 'release'>('edit')
+const setPreview = ref<BomSetPreview>()
+const setError = ref('')
+const setPending = ref(false)
+let setOperation = 0
+function closeSetSheet() {
+  ++setOperation
+  setSheet.value = undefined
+  setPreview.value = undefined
+  setError.value = ''
+  setPending.value = false
+}
+watch([() => props.projectId, () => props.token, () => props.active, kind], closeSetSheet)
+async function runSetAction<T>(path: string, input: object | undefined, done: (result: T) => void) {
+  if (setPending.value || !usesMergedBomStatus()) return
+  if (hasStagedEdits.value) { ElMessage.warning('请先保存 BOM 再维护配置或按套发布。'); return }
+  const operation = ++setOperation
+  setPending.value = true
+  setError.value = ''
+  try {
+    const result = await requestJson<T>('/api/projects/' + props.projectId + '/boms/' + kind.value + '/' + path,
+      input ? { method: path === 'set-configurations' ? 'PUT' : 'POST', body: JSON.stringify(input) } : {}, props.token)
+    if (operation === setOperation) done(result)
+  } catch (error) {
+    if (operation !== setOperation) return
+    setError.value = userErrorMessage(error instanceof Error ? error.message : '单套配置操作未完成，请刷新后重试。')
+    if (!setSheet.value) ElMessage.error(setError.value)
+  } finally {
+    if (operation === setOperation) setPending.value = false
+  }
+}
+function openSetSheet(mode: 'edit' | 'release') {
+  setMode.value = mode
+  return runSetAction<BomSetConfigurationSheet>('set-configurations', undefined, sheet => { setSheet.value = sheet })
+}
+function saveSetSheet(input: BomSetConfigurationInput) {
+  return runSetAction<BomSetConfigurationSheet>('set-configurations', input, () => {
+    closeSetSheet()
+    ElMessage.success('单套配置已保存')
+  })
+}
+function previewBatch(request: BomSetRequest) {
+  setPreview.value = undefined
+  return runSetAction<BomSetPreview>('set-release-preview', request, preview => { setPreview.value = preview })
+}
+function prepareSetRelease(request: BomSetRequest) {
+  const preview = setPreview.value
+  const config = setSheet.value?.configurations.find(row => row.id === request.configurationId)
+  if (!config || !preview || preview.previewKey !== request.previewKey || setPending.value) return
+  closeSetSheet()
+  void openReleaseDrawer('', { request, preview, name: config.name })
+}
 const drawingRevision = ref(0)
 const drawingSelection = ref('latest')
 const drawingSelectionEpoch = ref(0)
@@ -1605,6 +1662,19 @@ function buildQuantityTotals(items: BomItem[]) {
 const bomQuantityTotals = computed(() => buildQuantityTotals(quantityDisplayRows.value.filter(row => !row._quickEntry)))
 const sourceQuantityTotals = computed(() => buildQuantityTotals(sourceDataRows.value))
 const publishedQuantityItems = computed(() => {
+  if (usesMergedBomStatus()) {
+    const release = selectedVersion.value?.state === 'Released' ? props.releasePackages.find(item => item.state === '已发布'
+      && [item.standardBomVersionId, item.nonStandardBomVersionId, item.electricalBomVersionId].includes(selectedVersion.value!.id))
+      : selectedVersionId.value === 'current' ? previousReleaseBaseline(kind.value, null, props.releasePackages, true) : undefined
+    const totals = release?.setSelection?.demandQuantities
+    if (release && totals) {
+      const items = kind.value === 'Standard' ? release.standardBomSnapshot
+        : kind.value === 'NonStandard' ? release.nonStandardBomSnapshot : release.electricalBomSnapshot
+      const early = selectedVersionId.value === 'current' && kind.value === 'Standard'
+        ? publishedStandardLongLeadPackages.value.flatMap(item => item.standardBomSnapshot) : []
+      return [...items.map(row => ({ ...row, quantity: totals[row.id ?? ''] ?? row.quantity })), ...early]
+    }
+  }
   if (selectedVersion.value?.state === 'Released') return selectedVersion.value.items
   if (selectedVersionId.value !== 'current' || kind.value !== 'Standard')
     return comparisonBaseline.value?.items ?? []
@@ -1797,6 +1867,7 @@ const hasCurrentReleaseBaseline = computed(() => !!previousReleaseBaseline(relea
 const shouldShowDrawingApprovalStatus = computed(() => releaseKind.value === 'NonStandard' && !hasCurrentReleaseBaseline.value)
 // 首次渲染就使用实际发布类型，避免已建立基准时误发长交期或正式发布的物料校验请求。
 const preferredReleaseScope = computed<Exclude<ReleaseScope, 'LegacyCombined'> | undefined>(() => {
+  if (setBatch.value) return setBatch.value.preview.scope as Exclude<ReleaseScope, 'LegacyCombined'>
   const [longLead, formal, supplement] = allowedReleaseScopes.value
   if (hasCurrentReleaseBaseline.value) return supplement
   return props.releasePackages.some(item => item.scope === longLead && item.state === '已发布') ? formal : longLead
@@ -1847,7 +1918,7 @@ const previousReleaseVersionMultiplier = computed(() => previousReleaseBaselineP
 const previousReleaseSummaryItems = computed(() => aggregateSourceRows(previousReleaseVersionItems.value)
   .map(item => ({ ...item, summaryItemIds: item.summaryItemIds ?? item._sourceItemIds })))
 
-async function openReleaseDrawer(releasePackageId = '') {
+async function openReleaseDrawer(releasePackageId = '', batch?: SetBatch) {
   releaseInfoOpen.value = false
   if (kind.value === 'Standard' || kind.value === 'NonStandard' || kind.value === 'Electrical') releaseCategory.value = kind.value
   else return
@@ -1859,7 +1930,8 @@ async function openReleaseDrawer(releasePackageId = '') {
   if (bomKind === 'NonStandard') await refreshCurrentDrawingReviewCandidates()
   if (request !== releaseDrawerRequest || projectId !== props.projectId || token !== props.token || bomKind !== kind.value) return
   selectReleasePackage(releasePackageId)
-  releaseInitialBomItemIds.value = itemIds
+  setBatch.value = batch
+  releaseInitialBomItemIds.value = batch ? undefined : itemIds
   releaseDrawerOpen.value = true
 }
 
@@ -2179,6 +2251,7 @@ function openMaterialCandidates(row: BomItem) {
 }
 
 function selectReleasePackage(releasePackageId: string) {
+  setBatch.value = undefined
   if (!releasePackageId) {
     previousReleaseId.value = selectedReleasePackageId.value
     if (releaseCategory.value === 'NonStandard' && releaseDrawerOpen.value)
@@ -6730,6 +6803,8 @@ async function submitBatchUpdate() {
           title="查看勾选物料的型号、品牌差异，确认后按料品主档填入" @click="withUnlockedSelection(openMasterFill)">按主档填入</button>
         <span v-if="selectedIds.length" class="pdm-bom-selection-summary" role="status" aria-live="polite">已选择 {{ selectedIds.length }} 项</span>
         <div v-if="!isSourceView && (usesMergedBomStatus() || canEditCurrentView || canManageReleaseAction('create'))" class="pdm-bom-publish-actions">
+          <button v-if="usesMergedBomStatus() && !selectedVersion" type="button" class="pdm-secondary-action"
+            :disabled="pending || setPending" @click="openSetSheet('edit')">单套配置</button>
           <label v-if="usesMergedBomStatus()" class="pdm-bom-multiplier-control"
             :title="selectedVersion ? '历史版本的冻结需求数量' : categoryVersions[0]?.isMultiplierOverridden ? '手动设置' : '项目默认'">
             <span>需求数量</span>
@@ -6747,7 +6822,9 @@ async function submitBatchUpdate() {
             <option v-for="minutes in autoSaveIntervals" :key="minutes" :value="minutes">{{ minutes ? `自动保存 ${minutes} 分钟` : '关闭自动保存' }}</option>
           </select>
           <button v-if="canEditCurrentView" type="button" class="pdm-primary-action pdm-bom-save-action" :disabled="pending" @click="saveCurrentBom">{{ pending ? '保存中…' : '保存BOM' }}</button>
-          <button v-if="canManageReleaseAction('create')" type="button" class="pdm-primary-action" data-pdm-primary @click="withUnlockedSelection(() => openReleaseDrawer())">发布</button>
+          <button v-if="usesMergedBomStatus() && !selectedVersion && canManageReleaseAction('create')" type="button" class="pdm-secondary-action"
+            :disabled="pending || setPending" @click="openSetSheet('release')">按套发布</button>
+          <button v-if="canManageReleaseAction('create')" type="button" class="pdm-primary-action" title="按物料发布" data-pdm-primary @click="withUnlockedSelection(() => openReleaseDrawer())">发布</button>
         </div>
       </div>
       <div v-show="!releaseComparisonActive" class="pdm-bom-filters pdm-toolbar__group" role="search" aria-label="筛选BOM物料">
@@ -7535,6 +7612,9 @@ async function submitBatchUpdate() {
         :style="releaseHeadingLayout && { '--release-detail-heading-height': `${releaseHeadingLayout.height}px`, '--release-detail-heading-offset': `${releaseHeadingLayout.offset}px` }"
         :active="active" :refresh-version="publishedSupplementCount" />
     </section>
+    <BomSetConfigurations v-if="setSheet" :sheet="setSheet" :mode="setMode" :pending="pending || setPending"
+      :readonly="setMode === 'edit' && (!canEditCurrentView || multiplierLocked)" :error="setError" :preview="setPreview"
+      @save="saveSetSheet" @close="closeSetSheet" @preview="previewBatch" @release="prepareSetRelease" />
     <ReleaseSurface v-if="releaseDrawerOpen" v-model="releaseDrawerOpen" :inline="false"
       :busy="releaseBusy" :title="releaseTitle">
       <template #tabs>
@@ -7569,7 +7649,7 @@ async function submitBatchUpdate() {
           :release-package="selectedReleasePackage"
           :project-id="projectId"
           :standard-items="standardRows"
-          :bom-multiplier="releaseMultiplier"
+          :bom-multiplier="releaseMultiplier" :set-batch="setBatch"
           :reference-root="referenceRoot"
           :release-items="releaseKind === 'Standard' ? standardRows : releaseKind === 'NonStandard' ? nonStandardRows : electricalRows"
           :initial-bom-item-ids="releaseInitialBomItemIds"

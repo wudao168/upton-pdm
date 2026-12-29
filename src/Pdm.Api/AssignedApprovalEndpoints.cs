@@ -10,6 +10,21 @@ internal static class AssignedApprovalEndpoints
     private sealed record Sheet(string Title, string Step, long Version, string? Note, string[] Columns, string?[][] Rows, IReadOnlyList<string>? Checklist = null, object? Release = null);
     private static UnauthorizedAccessException Denied() => new("该节点已结束或未分配给你，请刷新待办。");
 
+    internal static ReleaseSetSelection? ApprovalSelection(ReleasePackage package, IEnumerable<BomItem> lines)
+    {
+        if (package.SetSelection is not { } selection) return null;
+        var visible = lines.Select(item => item.Id).ToHashSet();
+        return selection with
+        {
+            DemandQuantities = selection.DemandQuantities?.Where(entry => visible.Contains(entry.Key)).ToDictionary(),
+            Configuration = selection.Configuration is { } configuration ? configuration with
+            {
+                Items = configuration.Items.Where(item => visible.Contains(item.BomItemId)).ToArray(),
+                Rows = configuration.Rows.Where(row => row.SourceBomItemIds.All(visible.Contains)).ToArray()
+            } : null
+        };
+    }
+
     // Only the frozen lines and workflow for this task are visible in the assigned release view.
     internal static object BomApprovalRelease(ReleasePackage package, ApprovalTask current, IEnumerable<BomItem> lines)
     {
@@ -24,7 +39,7 @@ internal static class AssignedApprovalEndpoints
             package.Id, package.Number, package.State, package.Scope, package.CreatedAt,
             package.ChangeNumber, package.ChangeReason, package.WholeSetMultiplier, package.DrawingPriority, package.DrawingRequiredOn,
             package.WorkflowCode, package.WorkflowVersion, package.PlannedOutsidePurchase, package.StandardBomRevision, package.NonStandardBomRevision, package.ElectricalBomRevision,
-            package.SelectedBomItemIds, package.ConfirmedRemovedBomItemIds,
+            package.SelectedBomItemIds, package.ConfirmedRemovedBomItemIds, SetSelection = ApprovalSelection(package, lines),
             StandardBomSnapshot = For(BomKind.Standard), NonStandardBomSnapshot = For(BomKind.NonStandard), ElectricalBomSnapshot = For(BomKind.Electrical),
             ApprovalTasks = package.ApprovalTasks.Select(step => new
             {
@@ -236,7 +251,8 @@ internal static class AssignedApprovalEndpoints
                         .DistinctBy(b=>b.Id).ToArray();
                     return Results.Ok(new Sheet("BOM 发布",task.StepName ?? "审批",package.RowVersion,$"{package.Number} · {package.ChangeReason}",
                         ["图号","名称","规格","材质","品牌","数量","单位","备注"],
-                        lines.Select(b=>new[]{b.DrawingNumber,b.Name,b.Specification,b.Material,b.Brand,b.Quantity.ToString(),b.Unit,b.Remark}).ToArray(),
+                        lines.Select(b=>new[]{b.DrawingNumber,b.Name,b.Specification,b.Material,b.Brand,
+                            (package.SetSelection?.DemandQuantities is null ? b.Quantity : package.DemandQuantity(b)).ToString(),b.Unit,b.Remark}).ToArray(),
                         Release: BomApprovalRelease(package, task, lines)));
                 }
                 var updated=await Get<PdmWorkflowService>().DecideAsync(task.Id,actor,role,decision,input.Comment,ct,publishImmediately:false,assignedDecision:true);

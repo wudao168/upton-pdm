@@ -386,7 +386,8 @@ public sealed partial class ProjectBomU9SyncService(
             && (released?.ReleasedAt is null || categoryPackage.PublishedAt!.Value >= released.ReleasedAt.Value);
         var baseItems = usePackage
             ? EffectiveItems(CategorySnapshot(categoryPackage!, kind))
-                .Select(item => item with { Quantity = item.Quantity * Math.Max(1, categoryPackage!.WholeSetMultiplier) })
+                .Select(item => item with { Quantity = categoryPackage!.DemandQuantity(item) })
+                .Where(item => categoryPackage!.SetSelection?.DemandQuantities is null || item.Quantity != 0)
                 .ToArray()
             : released is null ? [] : EffectiveItems(released.Items).ToArray();
         var historical = packages.Where(p => p.State == ReleasePackageState.Published &&
@@ -416,13 +417,16 @@ public sealed partial class ProjectBomU9SyncService(
         if (released is null && categoryPackage is null && additionalPackages.Length == 0) return (false, [], null, historical);
 
         // Validate every frozen occurrence before grouping, including later split deliveries.
-        var rows = baseItems.Concat(additionalPackages.SelectMany(package =>
+        var deferred = ReleaseQuantityComparison.DeferredLongLead(usePackage ? categoryPackage : null, packages);
+        var rows = baseItems.Concat(deferred.Select(entry => entry.Item with { Quantity = entry.Package.DemandQuantity(entry.Item) }))
+            .Concat(additionalPackages.SelectMany(package =>
                 EffectiveItems(CategorySnapshot(package, kind)).Select(item => item with
-                { Quantity = item.Quantity * Math.Max(1, package.WholeSetMultiplier) })))
+                { Quantity = package.DemandQuantity(item) })))
             .OrderBy(item => item.Sequence).ThenBy(item => item.Id).ToArray();
         return (true, rows,
             new(usePackage ? null : released?.Id, (usePackage ? new[] { categoryPackage!.Id } : [])
-                .Concat(additionalPackages.Select(package => package.Id)).ToArray()), historical);
+                .Concat(deferred.Select(entry => entry.Package.Id))
+                .Concat(additionalPackages.Select(package => package.Id)).Distinct().ToArray()), historical);
     }
 
     private static bool MatchesOutside(ReleasePackage package, ProjectBomHeaderKind kind) =>

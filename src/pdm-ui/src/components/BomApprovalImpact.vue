@@ -20,7 +20,7 @@ const changes=computed(()=>{
   const previous=previousReleaseBaseline(kind,release,props.history)
   const items=props.baseline??(kind==='Electrical'?previous?.electricalBomSnapshot:kind==='Standard'?previous?.standardBomSnapshot:previous?.nonStandardBomSnapshot)
   if(!items?.length) return null
-  return frozenBomChanges(release,props.items,items,props.previousMultiplier??previous?.wholeSetMultiplier??1)
+  return frozenBomChanges(release,props.items,items,props.previousMultiplier??previous?.wholeSetMultiplier??1, previous?.setSelection?.demandQuantities)
 })
 </script>
 <template>

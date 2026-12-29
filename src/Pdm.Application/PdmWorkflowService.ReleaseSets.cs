@@ -31,6 +31,11 @@ public sealed partial class PdmWorkflowService
     private async Task ValidateDraftReleaseSetsAsync(ReleasePackage package, ReleasePackage? previous, CancellationToken ct)
     {
         var kind = ReleaseScopeBomKind(package.Scope);
+        if (package.SetSelection?.Configuration is not null)
+        {
+            await RequireSetPreviewAsync(package, ct);
+            return;
+        }
         if (package.SetSelection is not { } sets)
         {
             await RequireCurrentBomMultiplierAsync(package.ProjectId, kind, package.WholeSetMultiplier, ct);

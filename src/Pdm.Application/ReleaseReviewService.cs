@@ -87,11 +87,13 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
         if (rows.Any(b => b.ProjectId != package.ProjectId)) throw new PdmConflictException("送审明细不属于当前项目。");
         IReadOnlyList<BomItem> previous = [];
         var previousMultiplier = 1;
+        ReleasePackage? previousRelease = null;
         if (supplement)
         {
             var version = kind == BomKind.Standard ? package.StandardBomVersionId
                 : kind == BomKind.NonStandard ? package.NonStandardBomVersionId : package.ElectricalBomVersionId;
-            if (version.HasValue && await repository.FindBomVersionAsync(package.ProjectId, version.Value, ct) is { BaseVersionId: Guid baseId }
+            if (package.SetSelection?.DemandQuantities is null && version.HasValue
+                && await repository.FindBomVersionAsync(package.ProjectId, version.Value, ct) is { BaseVersionId: Guid baseId }
                 && await repository.FindBomVersionAsync(package.ProjectId, baseId, ct) is { State: BomVersionState.Released } baseline
                 && baseline.Kind == kind && baseline.ProjectId == package.ProjectId)
                 previous = baseline.Items;
@@ -99,6 +101,7 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
             {
                 var comparison = ReleaseQuantityComparison.Compare(package,kind,await repository.ListReleasePackagesAsync(package.ProjectId,ct));
                 previous = comparison.Previous;
+                previousRelease = comparison.PreviousPackage;
                 previousMultiplier = comparison.PreviousPackage?.WholeSetMultiplier ?? 1;
             }
             if (previous.Any(b => b.ProjectId != package.ProjectId) || !removed.IsSubsetOf(previous.Select(b => b.Id)))
@@ -110,8 +113,12 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
             }
         }
         var grouped = package.Scope is not (ReleaseScope.PlannedOutsidePurchase or ReleaseScope.Nameplate);
+        decimal PreviousQuantity(BomItem item) => previousRelease?.DemandQuantity(item) ?? item.Quantity * previousMultiplier;
+        var configured = package.SetSelection?.Configuration?.Rows.SelectMany(row =>
+            row.SourceBomItemIds.Select(id => (id, row))).ToDictionary(entry => entry.id, entry => entry.row);
         string Group(BomItem b) => !grouped || b.CopiedFromBomItemId.HasValue ? b.Id.ToString()
             : !string.IsNullOrWhiteSpace(b.DrawingNumber) ? $"{b.Kind}:{BomReleaseAggregation.MaterialKey(b)}"
+            : configured is not null ? b.Id.ToString()
             : b.SourceDocumentId.HasValue ? ReleaseReviewPlan.Fingerprint(new { b.Kind, b.SourceDocumentId,
                 b.SourceConfiguration, b.Name, b.Specification, b.Brand, b.Unit, b.Material, b.SurfaceTreatment,
                 b.HeatTreatment, b.Weight, b.Remark, b.Revision }) : b.Id.ToString();
@@ -122,11 +129,12 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
             var relevant = group.Where(b => !scoped || selected.Contains(b.Id) || b.SummaryItemIds?.Any(selected.Contains) == true).ToArray();
             if (relevant.Length == 0) continue;
             var prior = old.GetValueOrDefault(group.Key);
-            AddRow(relevant[0], relevant.Sum(b => b.Quantity) * Math.Max(1,package.WholeSetMultiplier),
-                prior?.Sum(b => b.Quantity) * previousMultiplier, false);
+            var quantity = package.SetSelection?.DemandQuantities is null
+                ? relevant.Sum(package.DemandQuantity) : group.Sum(package.DemandQuantity);
+            AddRow(relevant[0], quantity, prior?.Sum(PreviousQuantity), false);
         }
         foreach (var group in previous.Where(b => removed.Contains(b.Id)).GroupBy(Group))
-            AddRow(group.First(), 0, group.Sum(b => b.Quantity) * previousMultiplier, true);
+            AddRow(group.First(), 0, group.Sum(PreviousQuantity), true);
         if (scoped && !targets.Any(t => t.Kind == "item"))
             throw new PdmConflictException("未找到本次送审的冻结明细，请核对发布包。");
         return new(taskId,timing,targets,package.DrawingReview?.RoundId);
@@ -137,6 +145,8 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
             var unit = item.Unit;
             var change = deletion ? $"删除 {before:G29} → 0" : before.HasValue ? $"变更 {before:G29} → {quantity:G29}" :
                 supplement ? $"新增 {quantity:G29}" : $"数量 {quantity:G29}";
+            if (!deletion && configured?.TryGetValue(item.Id, out var line) == true)
+                change = $"累计需求 {line.TargetQuantity:G29} · 已抵扣 {line.CreditedQuantity:G29} · 本次新增 {line.Quantity:G29}";
             var detail = string.Join(" · ",new[]{change + " " + unit, item.Specification, item.Brand, item.Material,
                 item.SurfaceTreatment, item.HeatTreatment, item.Revision, item.Remark}.Where(s=>!string.IsNullOrWhiteSpace(s)));
             if (item.NameplateContent is {} plate)

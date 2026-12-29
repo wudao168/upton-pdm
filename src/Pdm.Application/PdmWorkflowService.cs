@@ -3064,7 +3064,8 @@ public sealed partial class PdmWorkflowService(
         IReadOnlyList<Guid>? confirmedRemovedBomItemIds = null,
         IReadOnlyList<Guid>? relatedOplIssueIds = null,
         int? releaseSets = null,
-        int? expectedPublishedSets = null)
+        int? expectedPublishedSets = null,
+        BomSetReleaseRequest? setRequest = null)
     {
         if (scope == ReleaseScope.LegacyCombined)
             throw new PdmRuleException("新发布流程必须指定标准件、电气或非标件发布类型。");
@@ -3108,8 +3109,25 @@ public sealed partial class PdmWorkflowService(
         else if (IsSupplementScope(scope))
             (formalSupplementPolicy, previousRelease) = await ReadSupplementContextAsync(
                 projectId, scope, normalizedDescription.Selections, settings.FormalSupplementPolicies, snapshot?.Root.DocumentId, cancellationToken);
-        var setSelection = await ReadReleaseSetSelectionAsync(projectId, scope, previousRelease, releaseSets, expectedPublishedSets, cancellationToken);
-        if (setSelection is not null) wholeSetMultiplier = setSelection.TargetSets;
+        ReleaseSetSelection? setSelection;
+        if (setRequest is not null)
+        {
+            if (rootDocumentId.HasValue || releaseSets.HasValue || expectedPublishedSets.HasValue
+                || selectedBomItemQuantities?.Count > 0 || confirmedRemovedBomItemIds?.Count > 0 || IsLongLeadScope(scope))
+                throw new PdmRuleException("按套发布只使用 BOM 页确认的配置和物料范围。");
+            var preview = await PreviewSetReleaseAsync(projectId, targetKind, setRequest, actor, cancellationToken);
+            setSelection = preview.Selection;
+            if (scope != preview.Scope || setSelection.BaselineReleaseId != previousRelease?.Id
+                || setRequest.PreviewKey != setSelection.Configuration!.PreviewKey)
+                throw new PdmConflictException("配置、发布基线或已发布数量已变化，请在 BOM 页重新预览。");
+            selectedBomItemIds = setSelection.Configuration.Items.Select(item => item.BomItemId).ToArray();
+            wholeSetMultiplier = Math.Max(1, previousRelease?.WholeSetMultiplier ?? 1);
+        }
+        else
+        {
+            setSelection = await ReadReleaseSetSelectionAsync(projectId, scope, previousRelease, releaseSets, expectedPublishedSets, cancellationToken);
+            if (setSelection is not null) wholeSetMultiplier = setSelection.TargetSets;
+        }
         var standard = (await ReadCurrentBomAsync(projectId, BomKind.Standard, cancellationToken)).Where(IsPublishableBomItem).ToArray();
         var nonStandard = (await repository.GetBomAsync(projectId, BomKind.NonStandard, cancellationToken)).Where(IsPublishableBomItem).ToArray();
         var electrical = (await ReadCurrentBomAsync(projectId, BomKind.Electrical, cancellationToken)).Where(IsPublishableBomItem).ToArray();
@@ -3130,7 +3148,7 @@ public sealed partial class PdmWorkflowService(
             targetItems = SelectLongLeadItems(targetKind, currentReleaseItems, selectedBomItemIds, selectedBomItemQuantities);
         }
         else
-            targetItems = await SelectScopedReleaseItemsAsync(projectId, scope, targetKind, targetItems, selectedBomItemIds, confirmedRemovedBomItemIds, wholeSetMultiplier, previousRelease, cancellationToken);
+            targetItems = await SelectScopedReleaseItemsAsync(projectId, scope, targetKind, targetItems, selectedBomItemIds, confirmedRemovedBomItemIds, wholeSetMultiplier, previousRelease, cancellationToken, setRequest is not null);
         await RequireReleaseSourceUnitsAsync(projectId, targetItems, settings, cancellationToken, snapshot);
         if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(targetItems, cancellationToken);
         await EnsureReleaseScopeAvailableAsync(projectId, scope, targetItems,
@@ -3143,6 +3161,7 @@ public sealed partial class PdmWorkflowService(
         BomVersion? nonStandardVersion = null;
         BomVersion? electricalVersion = null;
         var snapshotItems = await SupplementSnapshotItemsAsync(projectId, scope, targetKind, targetItems, previousRelease, cancellationToken, confirmedRemovedBomItemIds);
+        setSelection = FreezeDemandQuantities(setSelection, previousRelease, targetKind, snapshotItems, targetItems, wholeSetMultiplier);
         await ValidateRemovedBomBaselineAsync(scope, confirmedRemovedBomItemIds, projectId, cancellationToken);
 
         // 正式发布会把本次选中的明细写入工作版本。先校验交付信息和审批人，失败时保留完整工作稿。
@@ -3161,13 +3180,13 @@ public sealed partial class PdmWorkflowService(
             var allVersions = await repository.ListBomVersionsAsync(projectId, null, cancellationToken);
             BomVersion? LatestReleased(BomKind kind) => allVersions.FirstOrDefault(version => version.Kind == kind && version.State == BomVersionState.Released);
             standardVersion = targetKind == BomKind.Standard
-                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Standard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken)
+                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Standard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null)
                 : LatestReleased(BomKind.Standard);
             nonStandardVersion = targetKind == BomKind.NonStandard
-                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.NonStandard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken)
+                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.NonStandard, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null)
                 : LatestReleased(BomKind.NonStandard);
             electricalVersion = targetKind == BomKind.Electrical
-                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Electrical, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken)
+                ? await ResolveBomVersionForReleaseAsync(projectId, BomKind.Electrical, snapshotItems, actor, changeNumber, changeReason, effectiveSerialFrom, effectiveSerialTo, settings.ValidationRules, cancellationToken, setRequest is not null)
                 : LatestReleased(BomKind.Electrical);
         }
 
@@ -3281,7 +3300,15 @@ public sealed partial class PdmWorkflowService(
                 package.ProjectId, package.Scope, normalizedDescription.Selections, settings.FormalSupplementPolicies, package.RootDocumentId, cancellationToken, package.Id);
         var setSelection = await ReadReleaseSetSelectionAsync(package.ProjectId, package.Scope, previousRelease, releaseSets, expectedPublishedSets, cancellationToken)
             ?? package.SetSelection;
-        if (setSelection is not null) wholeSetMultiplier = setSelection.TargetSets;
+        if (package.SetSelection?.Configuration is not null)
+        {
+            if (releaseSets.HasValue || expectedPublishedSets.HasValue || confirmedRemovedBomItemIds?.Count > 0
+                || selectedBomItemQuantities?.Count > 0 || selectedBomItemIds is not null && !package.SelectedBomItemIds.ToHashSet().SetEquals(selectedBomItemIds))
+                throw new PdmRuleException("按套草稿的发布范围已冻结，请从 BOM 页选择配置。");
+            selectedBomItemIds = package.SelectedBomItemIds;
+            wholeSetMultiplier = package.WholeSetMultiplier;
+        }
+        else if (setSelection is not null) wholeSetMultiplier = setSelection.TargetSets;
         var updated = package with
         {
             ConfirmedRemovedBomItemIds = confirmedRemovedBomItemIds?.Distinct().ToArray() ?? [],
@@ -3349,7 +3376,7 @@ public sealed partial class PdmWorkflowService(
             var currentItems = (await ReadCurrentBomAsync(package.ProjectId, targetKind, cancellationToken))
                 .Where(IsPublishableBomItem).ToArray();
             if (releaseSets is null) await ValidateDraftReleaseSetsAsync(updated, previousRelease, cancellationToken);
-            var selectedItems = await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, currentItems, selectedBomItemIds, updated.ConfirmedRemovedBomItemIds, updated.WholeSetMultiplier, previousRelease, cancellationToken);
+            var selectedItems = await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, currentItems, selectedBomItemIds, updated.ConfirmedRemovedBomItemIds, updated.WholeSetMultiplier, previousRelease, cancellationToken, updated.SetSelection?.Configuration is not null);
             await RequireReleaseSourceUnitsAsync(package.ProjectId, selectedItems, settings, cancellationToken, snapshot);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(selectedItems, cancellationToken);
             await EnsureReleaseScopeAvailableAsync(package.ProjectId, package.Scope, selectedItems, currentItems, cancellationToken, package.Id, package.RootDocumentId, updated.ConfirmedRemovedBomItemIds.Count > 0);
@@ -3364,9 +3391,10 @@ public sealed partial class PdmWorkflowService(
                 package.ProjectId, targetKind, snapshotItems, actor,
                 package.ChangeNumber ?? package.Number, normalizedReason,
                 package.EffectiveSerialFrom ?? project.SerialNumbers.FirstOrDefault() ?? "未指定",
-                package.EffectiveSerialTo, settings.ValidationRules, cancellationToken);
+                package.EffectiveSerialTo, settings.ValidationRules, cancellationToken, updated.SetSelection?.Configuration is not null);
             var scoped = updated with
             {
+                SetSelection = FreezeDemandQuantities(updated.SetSelection, previousRelease, targetKind, snapshotItems, selectedItems, wholeSetMultiplier),
                 ReferenceSnapshotId = snapshot?.SnapshotId,
                 ChangeReason = normalizedReason,
                 SelectedBomItemIds = selectedIds,
@@ -5677,7 +5705,7 @@ public sealed partial class PdmWorkflowService(
             var targetItems = (await ReadCurrentBomAsync(package.ProjectId, targetKind, cancellationToken)).Where(IsPublishableBomItem).ToArray();
             await ValidateDraftReleaseSetsAsync(package, previousRelease, cancellationToken);
             targetItems = WithCurrentCompleteness(
-                await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, targetItems, package.SelectedBomItemIds, package.ConfirmedRemovedBomItemIds, package.WholeSetMultiplier, previousRelease, cancellationToken), targetKind, validationRules);
+                await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, targetItems, package.SelectedBomItemIds, package.ConfirmedRemovedBomItemIds, package.WholeSetMultiplier, previousRelease, cancellationToken, package.SetSelection?.Configuration is not null), targetKind, validationRules);
             await RequireReleaseSourceUnitsAsync(package.ProjectId, targetItems, settings, cancellationToken, draft: package);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(targetItems, cancellationToken);
             if (!BomReady(targetKind, targetItems, validationRules))
@@ -5943,6 +5971,7 @@ public sealed partial class PdmWorkflowService(
         }
         if (decision == ApprovalDecision.Approved)
         {
+            await RequireSetPreviewAsync(pendingPackage, cancellationToken);
             await CheckFrozenWorkingRowsAsync(pendingPackage, cancellationToken);
             if (IsSupplementScope(pendingPackage.Scope)) RequireSeparatePlannedOutsideReason(pendingPackage.ChangeReasonSelections);
             ReleaseDrawingReviewService.RequireComplete(pendingPackage, activeNode, actor);
@@ -8211,7 +8240,8 @@ public sealed partial class PdmWorkflowService(
         string effectiveSerialFrom,
         string? effectiveSerialTo,
         BomValidationRules validationRules,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool newBatch = false)
     {
         var versions = await repository.ListBomVersionsAsync(projectId, kind, cancellationToken);
         var draft = versions.FirstOrDefault(version => version.State == BomVersionState.Draft);
@@ -8227,7 +8257,7 @@ public sealed partial class PdmWorkflowService(
         {
             selected = await repository.SaveBomDraftAsync(projectId, kind, releaseItems, actor, cancellationToken);
         }
-        else if (latestReleased is not null && latestReleased.WholeSetMultiplier == multiplier && BomSnapshotsEqual(latestReleased.Items, releaseItems))
+        else if (!newBatch && latestReleased is not null && latestReleased.WholeSetMultiplier == multiplier && BomSnapshotsEqual(latestReleased.Items, releaseItems))
         {
             return latestReleased;
         }
@@ -8303,8 +8333,9 @@ public sealed partial class PdmWorkflowService(
     }
 
     private async Task<BomItem[]> SelectScopedReleaseItemsAsync(Guid projectId, ReleaseScope scope, BomKind kind,
-        IReadOnlyList<BomItem> items, IReadOnlyList<Guid>? selectedIds, IReadOnlyList<Guid>? removedIds, int multiplier, ReleasePackage? previousRelease, CancellationToken cancellationToken)
+        IReadOnlyList<BomItem> items, IReadOnlyList<Guid>? selectedIds, IReadOnlyList<Guid>? removedIds, int multiplier, ReleasePackage? previousRelease, CancellationToken cancellationToken, bool configured = false)
     {
+        var configuredCount = configured ? selectedIds?.Count : null;
         if (scope is ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardSupplement)
         {
             var pairs = await DrawingModelPairing.ReadAsync(repository, projectId, cancellationToken);
@@ -8318,6 +8349,14 @@ public sealed partial class PdmWorkflowService(
             if (orphan != Guid.Empty) throw new PdmRuleException("所选零件仅为装配图的引用模型，不能凭装配图独立发布。请选择对应装配体，或为零件关联独立工程图后再发布。");
             items = items.Where(item => !item.SourceDocumentId.HasValue || !references.Contains(item.SourceDocumentId.Value)).ToArray();
             if (selectedIds is not null) selectedIds = selectedIds.Where(id => items.Any(item => item.Id == id)).ToArray();
+        }
+        if (configured)
+        {
+            var configuredIds = selectedIds?.ToHashSet() ?? [];
+            var matched = items.Where(item => configuredIds.Contains(item.Id)).ToArray();
+            if (configuredIds.Count == 0 || matched.Length != configuredCount)
+                throw new PdmConflictException("配置中的部分物料已不可发布，请在 BOM 页更新单套配置。");
+            return matched;
         }
         if (!IsSupplementScope(scope)) return SelectScopedReleaseItems(kind, items, selectedIds, removedIds?.Count > 0);
         var previous = BaselineItems(previousRelease, kind);
