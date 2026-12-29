@@ -47,6 +47,40 @@ public static class ElectricalApprovalPolicy
         && workflow.Steps[1].AssigneeSource == ApprovalAssigneeSource.DepartmentMembers
         && workflow.Steps[2].AssigneeSource == ApprovalAssigneeSource.FixedUser;
 
+    // 首装组织中的电气标准化部门编码。审批模板仍须明确绑定本公司该部门的 ID。
+    // 不能因为提交人是其他部门的主管、协同负责人或流程中指定的个人就允许自签。
+    private const string ElectricalStandardizationCode = "BZH-DQ";
+
+    private static bool IsManagerNode(ApprovalWorkflowStepTemplate? step) => step is
+        { Stage: ApprovalStage.StandardizationSupervisor, AssigneeSource: ApprovalAssigneeSource.FixedUnitManager, FixedUnitId: not null };
+
+    internal static bool UsesManagerFinal(ApprovalWorkflowTemplate workflow) =>
+        workflow.Code == ElectricalReleaseWorkflow.BomCode && ElectricalReleaseWorkflow.IsTwoStep(workflow)
+        && IsManagerNode(workflow.Steps[1]);
+
+    public static bool NeedsManagerCheck(PendingApprovalTask task) =>
+        ElectricalReleasePermissions.IsElectrical(task.Scope) && task.Stage == ApprovalStage.StandardizationSupervisor
+        && IsManagerNode(task.Participants?.ElectricalApproval?.Assignment);
+
+    private static bool CurrentManager(OrganizationDirectory? directory, ApprovalWorkflowStepTemplate step,
+        Guid company, string account, bool self)
+    {
+        var unit = directory?.Units.FirstOrDefault(u => u.Id == step.FixedUnitId && u.IsActive && u.OrganizationId == company);
+        return unit is not null && (!self || Same(unit.Code, ElectricalStandardizationCode))
+            && Same(directory!.Managers.FirstOrDefault(m => m.UnitId == unit.Id)?.PrimaryManager?.Trim(), account);
+    }
+
+    internal static ApprovalGroup AssignedManager(ApprovalWorkflowStepTemplate step, UserAccount manager, string actor,
+        Guid? company, OrganizationDirectory directory, AuthorizationSettings settings)
+    {
+        if (company is not Guid id || manager.CompanyId != id || !manager.IsActive
+            || !CurrentManager(directory, step, id, manager.Username, Same(manager.Username, actor)))
+            throw new PdmRuleException("请核对电气件审批的终审部门和主负责人。仅电气标准化主负责人可终审本人提交的电气件 BOM。");
+        if (!AuthorizationPolicy.GlobalAllows(settings, manager, id, ElectricalApprovalPermissions.Final))
+            throw new PdmRuleException("指定部门的主负责人缺少电气 BOM 终审权限，请在权限中心核对“终审本人待办的电气 BOM”。");
+        return new ApprovalGroup([manager.Username], false, []) { ElectricalApproval = new(actor, [], false) { Assignment = step } };
+    }
+
     internal static ApprovalGroup AssignedGroup(ApprovalWorkflowStepTemplate step, ApprovalGroup? group, string assignee, string actor)
     {
         var members = (group?.Members ?? [assignee]).Where(m => !Same(m, actor)).ToArray();
@@ -114,14 +148,24 @@ public static class ElectricalApprovalPolicy
                 && settings.Templates.Any(template => template.IsActive && Same(template.RoleCode, code)));
     }
 
-    public static bool CanDecide(PendingApprovalTask task, UserAccount actor, AuthorizationSettings settings, Guid companyId) =>
-        task.ElectricalApproval && task.PackageState is ReleasePackageState.ProcessReview or ReleasePackageState.Approval
-        && (TenantContext.CompanyId is null || TenantContext.CompanyId == companyId)
-        && task.Participants?.ElectricalApproval is { } snapshot && task.Participants.CanSign(actor.Username)
-        && (task.Scope != ReleaseScope.ElectricalDrawing
-            || AuthorizationPolicy.GlobalAllows(settings, actor, companyId, ElectricalDrawingReleasePermissions.Final))
-        && (snapshot.PeerReview || Same(task.Assignee, actor.Username))
-        && Eligible(task.Stage, snapshot, actor, settings, companyId);
+    public static bool CanDecide(PendingApprovalTask task, UserAccount actor, AuthorizationSettings settings, Guid companyId,
+        OrganizationDirectory? directory = null)
+    {
+        if (!task.ElectricalApproval || task.PackageState is not (ReleasePackageState.ProcessReview or ReleasePackageState.Approval)
+            || (TenantContext.CompanyId is not null && TenantContext.CompanyId != companyId)
+            || task.Participants?.ElectricalApproval is not { } snapshot || !task.Participants.CanSign(actor.Username)
+            || (!snapshot.PeerReview && !Same(task.Assignee, actor.Username))) return false;
+        if (NeedsManagerCheck(task))
+        {
+            return !snapshot.PeerReview && task.Participants.Members.Count == 1 && actor.IsActive && actor.CompanyId == companyId
+                && !string.IsNullOrWhiteSpace(snapshot.Submitter)
+                && CurrentManager(directory, snapshot.Assignment!, companyId, actor.Username, Same(snapshot.Submitter, actor.Username))
+                && AuthorizationPolicy.GlobalAllows(settings, actor, companyId, ElectricalApprovalPermissions.Final);
+        }
+        return (task.Scope != ReleaseScope.ElectricalDrawing
+                || AuthorizationPolicy.GlobalAllows(settings, actor, companyId, ElectricalDrawingReleasePermissions.Final))
+            && Eligible(task.Stage, snapshot, actor, settings, companyId);
+    }
 
     internal static PendingApprovalTask? Current(ReleasePackage package)
     {
@@ -145,7 +189,8 @@ public static class ElectricalApprovalPolicy
         var account = await repository.FindUserAsync(actor, ct);
         if (account?.IsActive != true) return null;
         var project = await repository.FindProjectAsync(package.ProjectId, ct);
-        return project?.OrganizationId is Guid companyId && CanDecide(task, account,
-            await repository.GetAuthorizationSettingsAsync(ct), companyId) ? project : null;
+        if (project?.OrganizationId is not Guid companyId || !WorkflowApprovalPolicy.Eligible(account, project)) return null;
+        var directory = NeedsManagerCheck(task) ? await repository.GetOrganizationDirectoryAsync(ct) : null;
+        return CanDecide(task, account, await repository.GetAuthorizationSettingsAsync(ct), companyId, directory) ? project : null;
     }
 }

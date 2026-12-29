@@ -99,12 +99,16 @@ internal static class ElectricalApprovalEndpoints
         var user = await repository.FindUserAsync(actor, ct);
         if (user is not { IsActive: true }) return;
         var settings = await repository.GetAuthorizationSettingsAsync(ct);
+        OrganizationDirectory? directory = null;
         foreach (var project in projects)
         {
             if (project.OrganizationId is not Guid companyId || companyId != TenantContext.CompanyId) continue;
             foreach (var task in pending[project.Id])
             {
-                if (!task.ElectricalApproval || !ElectricalApprovalPolicy.CanDecide(task, user, settings, companyId)) continue;
+                if (!task.ElectricalApproval || task.Participants?.CanSign(actor) != true) continue;
+                if (ElectricalApprovalPolicy.NeedsManagerCheck(task))
+                    directory ??= await repository.GetOrganizationDirectoryAsync(ct);
+                if (!ElectricalApprovalPolicy.CanDecide(task, user, settings, companyId, directory)) continue;
                 results.Add(new MyApprovalTaskResponse(task.Id, project.Id, project.Code, project.Name, task.ReleasePackageId,
                     task.ReleasePackageNumber, task.Stage, task.PackageState, task.CreatedAt, true)
                 {

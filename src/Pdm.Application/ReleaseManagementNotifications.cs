@@ -136,7 +136,7 @@ public static class ReleaseManagementNotifications
                 var user = directory.Users.FirstOrDefault(item => item.Username.Equals(notice.Recipient, StringComparison.OrdinalIgnoreCase));
                 return user is not null && ElectricalApprovalPolicy.CanDecide(pending,
                     new(Guid.Empty, user.Username, user.DisplayName, "", user.Role, user.IsActive, RoleCode: user.EffectiveRoleCode,
-                        CompanyId: user.CompanyId, RoleCodes: user.EffectiveRoleCodes), authorization, companyId);
+                        CompanyId: user.CompanyId, RoleCodes: user.EffectiveRoleCodes), authorization, companyId, directory);
             }
             foreach (var notice in group)
             {

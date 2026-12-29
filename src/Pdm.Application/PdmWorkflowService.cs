@@ -5857,7 +5857,7 @@ public sealed partial class PdmWorkflowService(
         if (ElectricalApprovalPolicy.IsManaged(package))
         {
             if (!await ElectricalApprovalPolicy.CanDecideAsync(repository, package, taskId, actor, cancellationToken))
-                throw new UnauthorizedAccessException("仅当前节点已分配且具备电气签批资格的人员可办理，提交人不能审核本人提交的发布单。");
+                throw new UnauthorizedAccessException("当前账号不能办理此电气审批，请刷新待办并核对节点分配、部门负责人及签批权限。");
             return package;
         }
         if (!(task.Participants?.CanSign(actor) ?? string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase)))
@@ -7973,17 +7973,23 @@ public sealed partial class PdmWorkflowService(
                     ?? throw new PdmRuleException($"组织的上级部门不存在或已停用，无法生成“{step.Name}”审批节点。");
             }
 
-            var manager = NullIfWhiteSpace(directory.Managers.FirstOrDefault(item => item.UnitId == targetUnit.Id)?.PrimaryManager);
+            var assignment = directory.Managers.FirstOrDefault(item => item.UnitId == targetUnit.Id);
+            var manager = NullIfWhiteSpace(assignment?.PrimaryManager);
             if (manager is null)
-                throw new PdmRuleException($"组织“{targetUnit.Name}”尚未配置主负责人，无法生成“{step.Name}”审批节点。");
+            {
+                var reason = assignment?.CollaborativeManagers.Count > 0 ? "仅配置了协同负责人" : "未读取到主负责人";
+                throw new PdmRuleException($"“{step.Name}”绑定的部门“{targetUnit.Name}”（{targetUnit.Code}）{reason}。请在项目所属公司的“用户设置 → 组织关系”中核对主负责人及审批流程绑定的部门。");
+            }
             if (!IsActiveMemberOfOrganization(directory, manager, targetUnit.OrganizationId))
-                throw new PdmRuleException($"组织“{targetUnit.Name}”的主负责人{manager}不存在、已停用或不属于该公司。");
+                throw new PdmRuleException($"部门“{targetUnit.Name}”（{targetUnit.Code}）的主负责人不存在、已停用或不属于该公司，请在组织关系中核对。");
             return manager;
         }
 
         var assignedElectrical = ElectricalApprovalPolicy.UsesAssignedNodes(workflow);
         var drawingWorkflow = workflow.Code == ElectricalReleaseWorkflow.DrawingCode;
-        var authorization = peerRoles is not null || drawingWorkflow ? await repository.GetAuthorizationSettingsAsync(cancellationToken) : null;
+        var managerFinal = ElectricalApprovalPolicy.UsesManagerFinal(workflow);
+        var authorization = peerRoles is not null || drawingWorkflow || managerFinal
+            ? await repository.GetAuthorizationSettingsAsync(cancellationToken) : null;
         var tasks = new List<ApprovalTask>(workflow.Steps.Count);
         for (var index = 0; index < workflow.Steps.Count; index++)
         {
@@ -8024,7 +8030,9 @@ public sealed partial class PdmWorkflowService(
                         throw new PdmRuleException("当前公司没有具备电气图纸终审权限的有效审批人，请检查流程和权限中心。");
                     group = new ApprovalGroup(eligible, group?.RequireAll ?? false, []);
                 }
-                group = ElectricalApprovalPolicy.AssignedGroup(step, group, assignee, actor)
+                group = (managerFinal
+                    ? ElectricalApprovalPolicy.AssignedManager(step, assignedUser, actor, project.OrganizationId, directory!, authorization!)
+                    : ElectricalApprovalPolicy.AssignedGroup(step, group, assignee, actor))
                     with { NoteHistory = frozen?.Participants?.NoteHistory ?? [] };
                 assignee = group.Members[0];
             }
