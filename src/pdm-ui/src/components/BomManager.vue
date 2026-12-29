@@ -7633,7 +7633,14 @@ async function submitBatchUpdate() {
 .pdm-bom-removal-scopes{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;color:var(--pdm-muted);font-size:12px}.pdm-bom-removal-scopes button[aria-pressed=true]{background:var(--pdm-theme-accent-soft); color:var(--pdm-text);border-color:var(--pdm-theme-accent)}.pdm-bom-removed-table{min-width:1000px!important}.pdm-bom-removed-table td{overflow-wrap:anywhere}.pdm-bom-comparison-summary .is-history-removed{color:var(--pdm-danger)}
 .pdm-bom-manager-panel .pdm-bom-comparison-filters>button{flex:0 0 auto!important;width:auto!important;min-width:max-content!important;white-space:nowrap}
 .pdm-bom-manager-panel .pdm-bom-summary-actions .pdm-bom-comparison-filters{flex-wrap:wrap!important;overflow:visible!important;height:auto!important}
-.pdm-bom-multiplier-control{box-sizing:border-box;display:inline-flex;flex:0 0 auto;align-items:center;justify-content:flex-start;gap:2px;width:max-content;min-width:max-content;height:28px;padding:0 8px;border:1px solid var(--pdm-theme-accent-border);border-radius:999px;background:var(--pdm-surface); color:var(--pdm-text);white-space:nowrap}
+.pdm-bom-multiplier-control {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  height: 28px;
+  color: var(--pdm-text);
+  white-space: nowrap;
+}
 .pdm-bom-multiplier-control>span{flex:none;font-size:11px}
 .pdm-bom-multiplier-control>.pdm-bom-multiplier{box-sizing:border-box;width:26px;min-width:0;max-width:26px;padding:0;border:0;background:transparent;box-shadow:none;font-size:11px!important;font-weight:600!important;text-align:center;color:inherit;appearance:textfield}
 .pdm-bom-multiplier::-webkit-inner-spin-button,.pdm-bom-multiplier::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
@@ -8095,7 +8102,7 @@ async function submitBatchUpdate() {
   max-width: 100%;
   justify-content: flex-end;
 }
-:root body .pdm-bom-publish-actions .pdm-bom-multiplier-control { padding-inline: 8px; gap: 4px; }
+:root body .pdm-bom-publish-actions .pdm-bom-multiplier-control { gap: 4px; }
 .pdm-bom-publish-actions > select {
   min-width: 132px;
   text-align: center;
