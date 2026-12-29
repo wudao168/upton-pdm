@@ -112,6 +112,7 @@ const bomColumnDefinitions: BomColumnDefinition[] = [
 
 const props = withDefaults(defineProps<{
   active?: boolean
+  releasePageActive?: boolean
   sourceDataLoaded?: boolean
   sourceDataError?: string
   sourceData?: BomItem[]
@@ -158,6 +159,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   editable: false,
   active: true,
+  releasePageActive: false,
   sourceDataLoaded: true,
   sourceData: () => [],
   unclassified: () => [],
@@ -229,6 +231,7 @@ const emit = defineEmits<{
   materialRelationsApplied: []
   dirtyChange: [dirty: boolean]
 }>()
+const panelActive = computed(() => props.active || props.releasePageActive)
 const kind = ref<BomView>('Source')
 const bomPermissions = computed(() => props.project ? projectCenterPermissions(props.project, []) : [])
 const mechanicalVisible = computed(() => canAccessBomRows(bomPermissions.value, 'Standard'))
@@ -266,7 +269,7 @@ function closeSetSheet() {
   setError.value = ''
   setPending.value = false
 }
-watch([() => props.projectId, () => props.token, () => props.active, kind], closeSetSheet)
+watch([() => props.projectId, () => props.token, panelActive, kind], closeSetSheet)
 async function runSetAction<T>(path: string, input: object | undefined, done: (result: T) => void) {
   if (setPending.value || !usesMergedBomStatus()) return
   if (hasStagedEdits.value) { ElMessage.warning('请先保存 BOM 再维护配置或按套发布。'); return }
@@ -3236,7 +3239,8 @@ const lockStatusUnavailable = releaseLocks.unavailable
 // 只读取当前可见的分类。按物料发布与工作版共用一次查询，历史版本仍展示自己的冻结基线。
 const quantityKind = computed(() => {
   const view = releaseKind.value
-  if (!props.active || !props.projectId || !props.token || props.project?.canReadContent === false
+  if (!(props.active || (props.releasePageActive && isReleaseView.value))
+    || !props.projectId || !props.token || props.project?.canReadContent === false
     || !canViewBom(view) || (view !== 'Standard' && view !== 'NonStandard' && view !== 'Electrical')) return
   if (releaseDrawerOpen.value && view !== kind.value && (setBatch.value || selectedReleasePackage.value && !['草稿', '已退回', '发布失败'].includes(selectedReleasePackage.value.state))) return
   if (!releaseDrawerOpen.value && (selectedVersionId.value !== 'current' || releaseComparisonActive.value || comparisonFilter.value === 'Removed')) return
@@ -5701,7 +5705,7 @@ watch(() => displayEntries.value.length, () => {
 })
 // 发布总览不预选单据。离开当前入口或失去分类权限时不保留单据抽屉。
 watch(isReleaseView, () => { releaseDrawerOpen.value = false }, { flush: 'sync' })
-watch([() => props.active, releaseTabs], ([active, tabs]) => {
+watch([panelActive, releaseTabs], ([active, tabs]) => {
   if (!active || !tabs.includes(releaseCategory.value)) releaseDrawerOpen.value = false
 })
 watch(releaseDrawerOpen, open => {
