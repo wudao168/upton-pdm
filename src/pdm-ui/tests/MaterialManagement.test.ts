@@ -651,16 +651,23 @@ describe('MaterialManagement', () => {
     confirm.mockRestore()
   })
 
-  it('新增料品的品牌从品牌库筛选选择，不允许绕过品牌库创建', async () => {
+  it('新增料品可按旧写法选品牌，手输新品牌随料品送审', async () => {
+    api.listMaterialBrandCatalog.mockResolvedValueOnce([{ id: 'brand-omron', name: 'OMRON', isActive: true, previousNames: ['欧姆龙'] }])
     const wrapper = mount(MaterialManagement, { props: { token: 'token', canEdit: true, canApprove: true, canManageIntegration: false }, global: { plugins: [ElementPlus] } })
     await flushPromises()
     await wrapper.findAll('button').find(button => button.text() === '新增料品')!.trigger('click')
     const editor = wrapper.findComponent({ name: 'MaterialEditorDialog' })
-    const brand = editor.findAllComponents({ name: 'ElSelect' }).find(select => select.props('placeholder') === '从品牌库选择品牌')!
+    const brand = editor.findAllComponents({ name: 'ElSelect' }).find(select => select.props('placeholder') === '搜索或输入新品牌')!
     expect(brand.props('filterable')).toBe(true)
-    expect(brand.props('allowCreate')).toBe(false)
+    expect(brand.props('allowCreate')).toBe(true)
     expect(brand.props('modelValue')).toBe('')
-    expect(editor.props('brands')).toContain('欧姆龙')
+    brand.props('filterMethod')('欧姆龙')
+    await flushPromises()
+    expect(brand.findAllComponents({ name: 'ElOption' }).map(option => option.props('value'))).toEqual(['OMRON'])
+    brand.vm.$emit('update:modelValue', 'test-brand')
+    await flushPromises()
+    expect(editor.props('form').brand).toBe('TEST-BRAND')
+    expect(editor.text()).toContain('新品牌随料品提交标准化审核')
     wrapper.unmount()
   })
 
