@@ -2007,7 +2007,7 @@ describe('PLM client workspace', () => {
     wrapper.unmount()
   })
 
-  it('仅允许查看装配场地时可从生产首位直接进入，无需打开项目或制造中心', async () => {
+  it('仅允许查看装配场地时可从生产首位直接进入，无需打开项目或自制生产', async () => {
     installApiMock([], ['Engineer'], ['workshop.view'])
     const wrapper = mount(App, { attachTo: document.body, global: {
       plugins: [ElementPlus], stubs: { WorkshopLayout: { props: ['token'], template: '<section class="qa-workshop">{{ token }}</section>' } },
@@ -2091,17 +2091,20 @@ describe('PLM client workspace', () => {
   })
 
   it.each([
-    { permissions: ['production.status.view'], tabs: ['发布跟踪', '外协追溯', '自制追溯'] },
+    { permissions: ['production.status.view'], tabs: ['发布跟踪', '自制追溯'] },
+    { permissions: ['production.supply.view'], tabs: ['交期主表', '项目交付总览', '月度看板'] },
+    { permissions: ['production.external.view'], tabs: ['外协追溯'] },
     { permissions: ['production.execute'], tabs: ['生产执行'] },
   ])('opens only the authorized manufacturing tabs for $permissions', async ({ permissions, tabs }) => {
     installApiMock([], ['Engineer'], permissions)
     const wrapper = mount(App, { attachTo: document.body, global: { plugins: [ElementPlus] } })
     try {
       await signIn(wrapper)
-      await navigateTo(wrapper, '制造中心')
+      const external = permissions.some(key => key === 'production.supply.view' || key === 'production.external.view')
+      await navigateTo(wrapper, external ? '外协管理' : '自制生产')
       await vi.waitFor(() => expect(wrapper.findAll('.production-workbench__tabs button').map(button => button.text())).toEqual(tabs))
       const trackingRequests = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/production-tracking/projects'))
-      expect(trackingRequests).toHaveLength(permissions.includes('production.status.view') ? 1 : 0)
+      expect(trackingRequests).toHaveLength(permissions.some(key => ['production.status.view', 'production.external.view'].includes(key)) ? 1 : 0)
     } finally { wrapper.unmount() }
   })
 
@@ -2112,7 +2115,7 @@ describe('PLM client workspace', () => {
     const pages = [
       ['项目日历', 'project-calendar'], ['项目明细', 'project-workbench'], ['项目列表', 'projects'],
       ['标准物料', 'standard-library'], ['料品管理', 'materials'],
-      ['标准程序', 'program-templates'], ['我的待办', 'tasks'], ['制造中心', 'production-drawings'], ['系统设置', 'admin'],
+      ['标准程序', 'program-templates'], ['我的待办', 'tasks'], ['自制生产', 'production-drawings'], ['系统设置', 'admin'],
     ] as const
     for (const [label, key] of pages) {
       await navigate(label)

@@ -39,14 +39,15 @@ export function defaultProductionFlow(): ProductionFlowNode[] {
 export function initialDepartmentFlow(catalog: ProductionScanCatalog, roles: Array<{ role: string; name: string }>): ProductionScanCatalog {
   const stations = ['生产接图台', '机加主管接图台', '车床', '铣床', 'CNC', '线切割', '激光切割', '包装标签工位', '质量收货台', '质量检验台', '物料领料台']
     .map((name, index) => ({ id: productionRequestId(), name, resourceGroup: index >= 2 && index <= 6 ? `${name}组` : '', isActive: true }))
+  const flowNodes = defaultProductionFlow()
   const bindings: ProductionScanCatalog['bindings'] = []
   function bind(name: string, post: string, indices: number[]) {
     const role = roles.find(role => role.name === name)
-    if (role) bindings.push({ id: productionRequestId(), subjectType: 'Role', subject: role.role, post, workstationIds: indices.map(index => stations[index]!.id), isActive: true })
+    if (role) bindings.push({ id: productionRequestId(), subjectType: 'Role', subject: role.role, post, flowNodeId: flowNodes.find(node => node.post === post)?.id, workstationIds: indices.map(index => stations[index]!.id), isActive: true })
   }
   bind('生产经理', 'Reception', [0]); bind('机加主管', 'MachiningReception', [1]); bind('机加人员', 'Trace', [2, 3, 4, 5, 6])
   for (const name of ['质量经理', '质检员']) { bind(name, 'QualityReceiving', [8]); bind(name, 'Inspection', [9]) }
   bind('生产物料员', 'Issue', [10])
-  return { ...catalog, flowMode: 'DepartmentHandover', flowNodes: defaultProductionFlow(), workstations: stations, bindings,
+  return { ...catalog, flowMode: 'DepartmentHandover', flowNodes, workstations: stations, bindings,
     labelWidthMm: 60, labelHeightMm: 40 }
 }

@@ -97,7 +97,7 @@ async function confirm() {
   if (!view.value?.canConfirm || saving.value) return
   if (editing.value && !await save()) return
   saving.value = true
-  try { setView(await confirmProjectNameplate(view.value!.nameplate, props.token)); editing.value = false; ElMessage.success('铭牌已确认发布，已转入制造中心。') }
+  try { setView(await confirmProjectNameplate(view.value!.nameplate, props.token)); editing.value = false; ElMessage.success('铭牌已确认发布，可在发布跟踪中查看。') }
   catch (e) { ElMessage.error(e instanceof PdmApiError ? e.message : '铭牌确认发布失败，请刷新后重试。') }
   finally { saving.value = false }
 }

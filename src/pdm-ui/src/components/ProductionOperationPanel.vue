@@ -10,11 +10,12 @@ import { isFractionalCount, requiresWholeQuantity, u9UnitName } from '../u9Units
 import { userErrorMessage } from '../userErrorMessage'
 import { openProductionLabel } from '../productionLabel'
 import NameplateContentPanel from './NameplateContentPanel.vue'
-const props = defineProps<{ token: string; username: string; record: ProductionReleaseRecord; lineId: string; preferredLotId?: string; compact?: boolean;
+const props = defineProps<{ token: string; username: string; record: ProductionReleaseRecord; lineId: string; preferredLotId?: string; compact?: boolean; allowedKinds?: string[];
   openInspection?: (action: ProductionScanContext['actions'][number], quantity: number) => void }>()
 const emit = defineEmits<{ updated: [record: ProductionReleaseRecord]; selectDemand: [demand: ProductionScanResult] }>()
 const context = ref<ProductionScanContext>({ actions: [], hint: '' }), lotId = ref(''), kind = ref<ProductionMovementKind>(), workstationId = ref('')
 const quantity = ref(1), recipient = ref(''), note = ref(''), loading = ref(false), pending = ref(false), error = ref(''), notice = ref('')
+const retryConflict = ref(false)
 const flowLock = computed(() => packageFlowLabel(props.record.state.flowStatus))
 const controlReason = ref(''), printing = ref(false)
 const controlSelection = ref(''), controlQuantity = ref(1)
@@ -30,7 +31,7 @@ const unassigned = computed(() => {
 })
 const demandHistory = computed(() => (props.record.state.demandCancellations || []).filter(item => item.lineId === props.lineId))
 const relatedDemands = computed(() => (context.value.relatedDemands || []).filter(item => item.relatedToLineId === props.lineId))
-const lots = computed(() => props.record.state.lots.filter(lot => lot.lineId === props.lineId))
+const lots = computed(() => props.record.state.lots.filter(lot => lot.lineId === props.lineId && (!props.allowedKinds || lot.id === props.preferredLotId)))
 const lot = computed(() => lots.value.find(item => item.id === lotId.value))
 const options = computed(() => context.value.actions.filter(item => item.lotId === lotId.value && item.post !== 'Control'))
 const controls = computed(() => context.value.actions.filter(item => item.lotId === lotId.value && item.post === 'Control'))
@@ -55,6 +56,11 @@ function storeDemandAttempt(value?: typeof demandAttempt.value) {
 }
 async function load() {
   const current = ++generation; loading.value = true; error.value = ''
+  if (retryConflict.value) {
+    context.value = { actions: [], hint: '此发布包另有待确认操作，请先在原办理页核对结果。' }
+    loading.value = false
+    return
+  }
   if (flowLock.value) {
     context.value = { actions: [], hint: '' }
     loading.value = false
@@ -64,7 +70,10 @@ async function load() {
   try {
     const value = await readProductionActions(props.record.state.releasePackageId, props.token)
     if (current !== generation) return
-    context.value = value
+    context.value = props.allowedKinds ? {
+      actions: value.actions.filter(item => item.lotId === props.preferredLotId && props.allowedKinds!.includes(item.kind)),
+      hint: '请核对本批次的可办理数量、当前岗位和工位绑定。',
+    } : value
     if (!lots.value.some(item => item.id === lotId.value)) {
       const eligible = lots.value.filter(item => value.actions.some(option => option.lotId === item.id))
       lotId.value = lots.value.some(item => item.id === props.preferredLotId) ? props.preferredLotId! : eligible.length === 1 ? eligible[0]!.id : lots.value.length === 1 ? lots.value[0]!.id : ''
@@ -77,6 +86,12 @@ watch([() => props.token, () => props.lineId, () => props.preferredLotId, () => 
   demandAttempt.value = undefined
   try { const saved = sessionStorage.getItem(storageKey.value); if (saved) attempt.value = JSON.parse(saved) as Input } catch { /* 不使用不可读的本地重试数据。 */ }
   try { const saved = sessionStorage.getItem(storageKey.value + '-demand'); if (saved) demandAttempt.value = JSON.parse(saved) } catch { /* 不使用不可读的需求重试数据。 */ }
+  if (props.allowedKinds) {
+    retryConflict.value = !!demandAttempt.value || !!attempt.value &&
+      (attempt.value.lotId !== props.preferredLotId || !props.allowedKinds.includes(attempt.value.kind))
+    demandAttempt.value = undefined
+    if (retryConflict.value) attempt.value = undefined
+  }
   if (attempt.value) lotId.value = attempt.value.lotId
   void load()
 }, { immediate: true })
@@ -92,7 +107,8 @@ async function refresh() {
     const value = await readProductionTrackingRelease(props.record.state.releasePackageId, props.token)
     if (attempt.value && value.state.movements.some(item => item.requestId === attempt.value!.requestId && item.actor === props.username)) { storeAttempt(); notice.value = '已核实上次操作保存成功。' }
     if (demandAttempt.value && value.state.demandCancellations?.some(item => item.requestId === demandAttempt.value!.requestId && item.actor === props.username)) { storeDemandAttempt(); notice.value = '已核实上次需求取消保存成功。' }
-    emit('updated', value); await load()
+    emit('updated', value)
+    if (!props.allowedKinds || props.record.rowVersion === value.rowVersion) await load()
   } catch (cause) { error.value = userErrorMessage(cause instanceof Error ? cause.message : '') }
 }
 async function save() {
@@ -112,7 +128,8 @@ async function save() {
   try {
     const value = await recordProductionMovement(props.record.state.releasePackageId, attempt.value!, props.token)
     const label = value.state.movements.find(item => item.requestId === attempt.value!.requestId)?.operationName || productionMovementLabels[attempt.value!.kind] || '流程办理'
-    storeAttempt(); note.value = ''; emit('updated', value); notice.value = `${label}已确认并保存操作记录。`; await load()
+    storeAttempt(); note.value = ''; emit('updated', value); notice.value = `${label}已确认并保存操作记录。`
+    if (!props.allowedKinds || props.record.rowVersion === value.rowVersion) await load()
   } catch (cause) {
     const message = userErrorMessage(cause instanceof Error ? cause.message : '')
     if (cause instanceof PdmApiError && cause.status >= 400 && cause.status < 500) { storeAttempt(); await load() }
@@ -167,7 +184,7 @@ async function printLabel() {
 </script>
 <template>
   <section class="production-operation" aria-label="当前可办理步骤">
-    <header><strong>本岗扫码办理</strong><button type="button" :disabled="loading || pending" @click="refresh">刷新</button></header>
+    <header><strong>{{ allowedKinds ? '本批次办理' : '本岗扫码办理' }}</strong><button type="button" :disabled="loading || pending" @click="refresh">刷新</button></header>
     <details v-if="line?.nameplateContent"><summary>查看铭牌内容</summary><NameplateContentPanel :content="line.nameplateContent" /></details>
     <p v-if="error" role="alert" class="production-operation__error">{{ error }}</p><p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="loading" role="status">正在核对岗位、工位和当前可办理数量…</p>
@@ -175,11 +192,11 @@ async function printLabel() {
     <p v-if="lot">当前环节：{{ lotStage(record.state, lot) }}</p>
     <p v-if="line">本发布包{{ record.state.scope === 'NonStandardSupplement' ? '增补需求' : '需求' }}：{{ effectiveDemand(record.state, line) }} {{ u9UnitName(line.unit) }}<template v-if="lot">；当前批次：{{ lot.quantity }}</template>；待分配：{{ unassigned }}</p>
     <p v-if="line && line.releaseDemandLimit != null">原发布数量 {{ line.requiredQuantity }}，变更后上限 {{ line.releaseDemandLimit }}。已执行批次请核对变更处置记录。</p>
-    <p v-if="!flowLock && !lots.length && unassigned > 0">该需求尚未分配生产批次，请在制造中心接收发布包并分配自制或外协。</p>
+    <p v-if="!flowLock && !lots.length && unassigned > 0">该需求尚未分配生产批次，请在发布跟踪或接图分配中接收发布包并分配自制或外协。</p>
     <div v-if="relatedDemands.length" class="production-operation__related" aria-label="同版本已发布需求">
       <strong>另有同版本已发布需求</strong>
       <p v-for="item in relatedDemands" :key="`${item.releasePackageId}-${item.lineId}`">{{ item.packageNumber }} · {{ productionScanQuantityLabel(item) }} <button type="button" :disabled="pending || Boolean(attempt) || Boolean(demandAttempt)" @click="emit('selectDemand', item)">查看需求</button></p>
-      <p>各发布包分别办理；待分配的增补数量需在制造中心接收并分配生产批次。</p>
+      <p>各发布包分别办理；待分配的增补数量需在发布跟踪或接图分配中接收并分配生产批次。</p>
     </div>
     <p v-if="flowLock" role="status">发布包{{ flowLock }}，当前仅可查看，不能办理生产操作。</p>
     <template v-else>

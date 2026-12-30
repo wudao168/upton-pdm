@@ -8,8 +8,12 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class BomEditorProjectionCompatibilityTests
 {
-    [Fact]
-    public async Task EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows()
+    [Theory]
+    [InlineData(481)]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    [InlineData(3100)]
+    public async Task EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(int count)
     {
         await using var factory = new PdmApiFactory();
         var repository = factory.Services.GetRequiredService<IPdmRepository>();
@@ -21,7 +25,7 @@ public sealed class BomEditorProjectionCompatibilityTests
         HistoricalProjectImportApiTests.Authenticate(client, actor, UserRole.Administrator);
         const BomKind kind = BomKind.Electrical;
         var path = $"/api/projects/{project.Id}/boms/{kind}?summary=true";
-        var rows = Enumerable.Range(0, 481).Select(i => new BomItem(Guid.NewGuid(), project.Id, kind, i + 1,
+        var rows = Enumerable.Range(0, count).Select(i => new BomItem(Guid.NewGuid(), project.Id, kind, i + 1,
             $"R-{i / 3:D4}", "端子", 1.00m, "001", null, "PLC", "W1", i % 5 != 0)
         {
             Source = "Manual", SourceInstancePath = "ROOT/" + i,
@@ -32,7 +36,7 @@ public sealed class BomEditorProjectionCompatibilityTests
         var expected = BomSummaryProjection.EditBase(project.Id, kind, BomSummaryProjection.Fingerprint(working));
         var plain = await client.GetFromJsonAsync<JsonElement>(path);
         Assert.Equal(JsonValueKind.Array, plain.ValueKind);
-        Assert.Equal(161, plain.GetArrayLength());
+        Assert.Equal((count + 2) / 3, plain.GetArrayLength());
         client.DefaultRequestHeaders.Add("X-UPLM-Bom-Edit", "1");
         var edited = await client.GetFromJsonAsync<JsonElement>(path);
         Assert.Equal(expected, edited.GetProperty("editBase").GetString());

@@ -7967,7 +7967,7 @@ test('nameplate split entry and hardware confirmation feed content-only manufact
   await expect(entry).toHaveText('已发布')
   expect(await entry.evaluate(element => getComputedStyle(element).color)).not.toBe(editableColor)
   await page.screenshot({ path: join(process.env.NAMEPLATE_QA_OUTPUT_DIR || tmpdir(), 'nameplate-published-status.png') })
-  await page.getByRole('button', { name: '制造中心', exact: true }).click()
+  await page.getByRole('button', { name: '自制生产', exact: true }).click()
   await page.getByRole('combobox', { name: '发布包排序' }).selectOption('project')
   const packageButton = page.locator('.production-workbench__package').filter({ hasText: state.packageNumber })
   const projectToggle = page.locator(`[aria-controls="production-project-packages-${projectId}"]`)
@@ -13807,7 +13807,7 @@ test('retired notification settings stay absent and production flow cards and ta
   await panel.getByRole('button', { name: '保存扫码配置', exact: true }).click()
   await expect.poll(() => saved?.bindings.length).toBe(1)
   await panel.getByRole('button', { name: '流程控制与标签', exact: true }).click()
-  await expect(panel.getByLabel('流程控制与标签', { exact: true })).toContainText('权限中心 → 制造中心 → 发布跟踪')
+  await expect(panel.getByLabel('流程控制与标签', { exact: true })).toContainText('权限中心 → 自制生产 → 发布跟踪')
   await expect(panel.getByLabel('流程管理授权角色', { exact: true })).toHaveCount(0)
   expect(saved).not.toHaveProperty('controlRoleCodes')
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
@@ -14429,7 +14429,7 @@ test('manufacturing single download offers separate PDF and STEP files over LAN 
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('button', { name: '制造中心', exact: true }).click()
+  await page.getByRole('button', { name: '自制生产', exact: true }).click()
   await page.locator('.production-workbench__package').first().click()
   await page.getByRole('button', { name: '下载图纸 D-001', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '正式图纸', exact: true })
@@ -14482,8 +14482,9 @@ test('production package search keeps filtering without summary totals over LAN 
   await login.getByRole('textbox', { name: '账号' }).fill('admin')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('button', { name: '制造中心', exact: true }).click()
+  await page.getByRole('button', { name: '自制生产', exact: true }).click()
   for (const tab of ['发布跟踪', '外协追溯', '自制追溯']) {
+    await page.getByRole('button', { name: tab === '外协追溯' ? '外协管理' : '自制生产', exact: true }).click()
     await page.getByRole('button', { name: tab, exact: true }).click()
     await page.getByRole('combobox', { name: '发布包排序' }).selectOption('project')
     await expect(page.locator('.production-workbench__package')).toHaveCount(3)
@@ -14548,6 +14549,130 @@ test('production package search keeps filtering without summary totals over LAN 
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
 })
 
+test('production areas share assignment and quality with a separate external delivery ledger', async ({ page }, info) => {
+  test.setTimeout(90000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await mockPlanCompanionPanels(page)
+  await page.route('**/api/auth/login', route => route.fulfill({ json: {
+    accessToken: 'e2e-mixed', expiresAt: '2099-01-01T00:00:00Z', username: 'engineer', displayName: '测试员',
+    role: 'Engineer', primaryCompanyId: 'org-ks', activeCompanyId: 'org-ks',
+    accessibleCompanies: [{ id: 'org-ks', code: '7', name: '测试公司' }],
+    permissions: ['project.view', 'production.tracking.view', 'production.external.view', 'production.self.view',
+      'production.capacity.view', 'production.execution.view', 'production.drawing.view', 'production.supplier.view',
+      'production.supply.view', 'production.inspect'],
+  } }))
+  const item = { project: 'P-TEST', projectName: '拆批验收', package: 'RP-001', releaseId: 'pkg', drawing: 'M-112',
+    materialCode: 'NS-100', name: '连接件', unit: '件', revision: 'A', supplier: '乙厂', ownerName: '测试员',
+    stage: '质检中', quantity: 4, delivered: 4, qualified: 3, promise: '2026-12-31', alert: '已交货', node: '加工',
+    log: { category: '机加工', nodes: [{ name: '加工', planned: '2026-12-25' }], entries: [] }, archives: [],
+    events: [{ kind: 'ExternalDelivered', quantity: 3, date: '2026-12-28' }, { kind: 'ExternalDelivered', quantity: 1, date: '2026-12-29' }] }
+  const rows = Array.from({ length: 84 }, (_, i) => ({ ...item, lotId: 'lot-' + i, drawing: 'M-' + (112 + i) }))
+  let boards = 0, releases = 0
+  await page.route('**/api/production-tracking/projects*', route => { releases++; return route.fulfill({ json: [] }) })
+  await page.route('**/api/production-tracking/supply?*', route => {
+    boards++
+    const query = new URL(route.request().url()).searchParams
+    const matched = rows.filter(r => r.drawing.includes(query.get('search') || ''))
+    return route.fulfill({ json: { rows: matched.slice(0, 30), page: 1, total: matched.length, pageSize: 30, today: '2026-12-30',
+      counts: { 全部: matched.length, 待交货: 0, 待跟进: 0, 已延期: 0, 今日到期: 0, '3天内到期': 0, 未结异常: 0, 已交货: matched.length },
+      suppliers: ['乙厂'], projects: ['P-TEST'], owners: [], templates: {}, channels: [], readyLines: 0, lines: matched.length } })
+  })
+  await page.route('**/api/production-tracking/supply/summary*', route => route.fulfill({ json: [
+    { project: item.project, name: item.projectName, drawings: 84, ready: 0, held: 0,
+      totals: [{ unit: '件', required: 336, delivered: 336, qualified: 252, received: 336, rework: 1, scrap: 0 }] },
+  ] }))
+  await page.route('**/api/production-tracking/quality', route => route.fulfill({ json: [
+    { ...item, lotId: 'self-001', route: 'Self', received: 6, qualified: 6, toReceive: 0, toInspect: 0, stage: '质检完成' },
+    { ...item, lotId: 'ext-002', route: 'External', received: 4, toReceive: 0, toInspect: 1 },
+  ] }))
+  const release = { rowVersion: 1, state: {
+    projectId: 'project', companyId: 'org-ks', projectCode: item.project, projectName: item.projectName,
+    packageNumber: item.package, scope: 'NonStandardWithDrawing', releasePackageId: 'pkg', publishedAt: '2026-12-20T00:00:00Z',
+    lines: [{ id: 'line', materialKey: 'M', drawingNumber: item.drawing, name: item.name, revision: 'A', requiredQuantity: 10, unit: '件', priority: 'Normal' }],
+    lots: [{ id: 'ext-002', lineId: 'line', route: 'External', quantity: 4, paused: false, frozen: false, schedule: [] }], movements: [],
+  } }
+  await page.route('**/api/production-tracking/releases/pkg', route => route.fulfill({ json: release }))
+  await page.route('**/api/production-tracking/releases/pkg/actions', route => route.fulfill({ json: {
+    actions: ['Pass', 'Issue', 'ExternalDelivered'].map(kind => ({ lotId: 'ext-002', kind,
+      label: kind === 'Pass' ? '检验合格' : kind === 'Issue' ? '发料' : '外协交货',
+      remainingQuantity: 1, bindingId: 'binding', post: 'Inspection', workstationId: 'station', workstationName: '质量检验台' })),
+    canPrintLabels: true, canCancelUnassignedDemand: true, hint: '',
+  } }))
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.setViewportSize({ width: 1560, height: 910 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(button('外协管理')).toBeVisible()
+  const start = Date.now()
+  await button('外协管理').click()
+  const tabs = page.locator('.production-workbench__tabs')
+  await expect(tabs.getByRole('button')).toHaveText(['交期主表', '项目交付总览', '外协追溯', '供应商库', '月度看板', '接图分配', '质量收货与检验'])
+  await expect(page.locator('.supply tbody tr')).toHaveCount(30)
+  const first = Date.now() - start
+  expect(boards).toBe(1)
+  expect(releases).toBe(0)
+  await page.screenshot({ path: info.outputPath('ledger.png') })
+  const filterStart = Date.now()
+  await page.getByLabel('搜索项目、图号、物料或发布包').fill('M-112')
+  await expect(page.locator('.supply tbody tr')).toHaveCount(1)
+  const filtered = Date.now() - filterStart
+  await page.locator('.supply tbody').getByRole('button', { name: '详情' }).click()
+  const detail = page.getByRole('navigation', { name: '外协跟单详情' })
+  await expect(detail.getByRole('button')).toHaveCount(8)
+  await detail.getByRole('button', { name: '分批交付' }).click()
+  await expect(page.locator('.supply-detail')).toContainText('2026-12-29')
+  await expect(page.locator('.supply-detail')).not.toContainText('确认数量并推进')
+  await page.keyboard.press('Escape')
+  await expect(detail).not.toBeVisible()
+  await button('项目交付总览').click()
+  await button('项目齐套率').click()
+  await expect(page.locator('.production-list tbody')).toContainText('84')
+  await button('查看主表').click()
+  await expect(page.getByLabel('筛选项目', { exact: true })).toHaveValue('P-TEST')
+  await button('月度看板').click()
+  await button('质量问题').click()
+  await expect(page.locator('.production-list tbody')).toContainText('252')
+  await button('接图分配').click()
+  await expect(page.locator('.production-workbench__tree')).toBeVisible()
+  expect(releases).toBe(1)
+  await button('自制生产').click()
+  await expect(tabs.getByRole('button')).toHaveText(['发布跟踪', '自制追溯', '产能分析', '生产执行', '图纸资料', '质量收货与检验'])
+  await button('质量收货与检验').click()
+  const queue = page.getByRole('region', { name: '共用质量收检队列' })
+  await expect(queue.locator('tbody tr')).toHaveCount(1)
+  await expect(queue.locator('tbody tr')).toContainText('乙厂')
+  await queue.getByLabel('收检状态').selectOption('全部')
+  await expect(queue.locator('tbody tr')).toHaveCount(2)
+  await page.screenshot({ path: info.outputPath('quality.png') })
+  await queue.getByRole('button', { name: '检验', exact: true }).click()
+  const panel = page.getByRole('region', { name: '当前可办理步骤' })
+  await expect(panel.locator('form select').first().locator('option')).toHaveText(['检验合格'])
+  await expect(panel.locator('input[type=number]')).toHaveValue('1')
+  await expect(panel).not.toContainText('打印二维码')
+  await expect(panel).not.toContainText('取消未分配需求')
+  await page.keyboard.press('Escape')
+  await expect(panel).not.toBeVisible()
+  await button('外协管理').click()
+  await button('质量收货与检验').click()
+  await expect(queue.locator('tbody tr')).toHaveCount(1)
+  await page.setViewportSize({ width: 780, height: 750 })
+  await button('交期主表').click()
+  await expect(page.locator('.supply tbody tr')).toHaveCount(30)
+  expect(await tabs.evaluate(node => node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1)).toBe(true)
+  await page.screenshot({ path: info.outputPath('narrow.png') })
+  await page.evaluate(() => { document.documentElement.dataset.pdmColorScheme = 'dark' })
+  await button('月度看板').click()
+  await expect(page.locator('.production-list tbody')).toContainText('252')
+  await page.screenshot({ path: info.outputPath('monthly-dark.png') })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+  console.log({ first, filtered, boards, releases })
+  expect(errors).toEqual([])
+})
+
 test('manufacturing view-only tabs show records without exposing downloads or production actions', async ({ page }) => {
   await mockPlanCompanionPanels(page)
   await page.route('**/api/auth/login', route => route.fulfill({ json: {
@@ -14582,9 +14707,9 @@ test('manufacturing view-only tabs show records without exposing downloads or pr
   await login.getByRole('textbox', { name: '账号' }).fill('engineer')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('button', { name: '制造中心', exact: true }).click()
-  const tabs = page.getByRole('navigation', { name: '制造中心页签' })
-  await expect(tabs.getByRole('button')).toHaveText(['发布跟踪', '外协追溯', '自制追溯', '产能分析', '生产执行', '图纸资料', '供应商库'])
+  await page.getByRole('button', { name: '自制生产', exact: true }).click()
+  const tabs = page.getByRole('navigation', { name: '自制生产页签' })
+  await expect(tabs.getByRole('button')).toHaveText(['发布跟踪', '自制追溯', '产能分析', '生产执行', '图纸资料'])
   await expect(page.getByRole('button', { name: /下载本包|批量下载/ })).toHaveCount(0)
   await tabs.getByRole('button', { name: '产能分析', exact: true }).click()
   await expect(page.getByRole('heading', { name: '内部资源组产能' })).toBeVisible()
@@ -14620,7 +14745,7 @@ test('production drawing pagination scrolls and selects the whole package', asyn
   await page.getByLabel('登录PLM').getByRole('textbox', { name: '账号' }).fill('engineer')
   await page.getByLabel('登录PLM').getByRole('textbox', { name: '密码' }).fill('correct-password')
   await page.getByLabel('登录PLM').getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('button', { name: '制造中心', exact: true }).click()
+  await page.getByRole('button', { name: '自制生产', exact: true }).click()
   await page.getByRole('button', { name: '图纸资料', exact: true }).click()
   const center = page.getByLabel('生产图纸中心')
   await expect(center.locator('.production-drawings__project')).toHaveCount(1)
@@ -14724,7 +14849,7 @@ test('production drawings open by project and package, then download selected ve
   await login.getByRole('textbox', { name: '账号' }).fill('engineer')
   await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
   await login.getByRole('button', { name: '登录', exact: true }).click()
-  await page.getByRole('button', { name: '制造中心', exact: true }).click()
+  await page.getByRole('button', { name: '自制生产', exact: true }).click()
   releaseInitialProjects()
   await page.getByRole('button', { name: '图纸资料', exact: true }).click()
   await expect(page.getByLabel('生产图纸中心')).toBeVisible()

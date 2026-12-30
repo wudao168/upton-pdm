@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -16,15 +15,14 @@ namespace Upton.Pdm.Desktop;
 public partial class MainWindow
 {
     private static readonly TimeSpan NotificationPollingInterval = TimeSpan.FromSeconds(30);
-    private readonly HashSet<string> observedNotificationIds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> backgroundPopupIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> closedReminderIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> closingReminderIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<DesktopReminderMessage> desktopReminderMessages = new();
     private DispatcherTimer? desktopReminderTimer;
     private DesktopNotificationPopup? desktopReminderPopup;
     private string? desktopReminderUsername;
     private string? desktopReminderCompany;
     private CancellationTokenSource? desktopReminderRequest;
-    private bool desktopReminderBaselineReady;
 
     private void SetDesktopReminderSession(string? username)
     {
@@ -42,10 +40,9 @@ public partial class MainWindow
     {
         desktopReminderTimer?.Stop();
         desktopReminderRequest?.Cancel();
-        observedNotificationIds.Clear();
-        backgroundPopupIds.Clear();
+        closedReminderIds.Clear();
+        closingReminderIds.Clear();
         CloseDesktopReminder();
-        desktopReminderBaselineReady = false;
         desktopReminderUsername = null;
         desktopReminderCompany = null;
     }
@@ -58,19 +55,6 @@ public partial class MainWindow
         return Uri.TryCreate(bootstrapConfiguration.UiBaseUrl, UriKind.Absolute, out var configured)
             && string.Equals(incoming.GetLeftPart(UriPartial.Authority), configured.GetLeftPart(UriPartial.Authority),
                 StringComparison.OrdinalIgnoreCase);
-    }
-
-    private void ObserveForegroundReminders(IReadOnlyDictionary<string, object> message, string source)
-    {
-        if (interactiveSurfacesSuspended || desktopReminderUsername == null || !IsDesktopReminderUiOrigin(source)
-            || !message.TryGetValue("payload", out var payloadValue) || payloadValue is not Dictionary<string, object> payload
-            || !TryReadPayloadString(message, "username", out var username) || !TryReadPayloadString(message, "companyId", out var companyId)
-            || !string.Equals(username, desktopReminderUsername, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(companyId, desktopReminderCompany, StringComparison.OrdinalIgnoreCase)
-            || !payload.TryGetValue("notificationIds", out var value) || value is not IEnumerable ids) return;
-
-        foreach (var id in ids.OfType<string>().Where(id => Guid.TryParse(id, out _))) observedNotificationIds.Add(id);
-        desktopReminderBaselineReady = true;
     }
 
     private void StartBackgroundReminders()
@@ -92,7 +76,6 @@ public partial class MainWindow
         desktopReminderRequest?.Cancel();
         CloseDesktopReminder();
         PublishDesktopReminderState(false);
-        backgroundPopupIds.Clear();
     }
 
     private async Task ReadBackgroundRemindersAsync()
@@ -111,10 +94,7 @@ public partial class MainWindow
             && string.Equals(apiBase, bootstrapConfiguration.ApiBaseUrl, StringComparison.OrdinalIgnoreCase);
         try
         {
-            using var request = CreateApiRequest(HttpMethod.Get, "/api/notifications/mine?take=200&includePopups=true");
-            var proof = ClientDeviceIdentity.Headers(request.Method.Method, request.RequestUri!, request.Headers.Authorization?.ToString() ?? "");
-            request.Headers.Add("X-UPLM-Device", proof.Item1);
-            request.Headers.Add("X-UPLM-Proof", proof.Item2);
+            using var request = CreateDesktopReminderRequest(HttpMethod.Get, "/api/notifications/mine?take=1&includePopups=true&persistentPopups=true");
             using var response = await apiClient.SendAsync(request, requestLifetime.Token);
             if (!IsCurrent()) return;
             if (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden)
@@ -142,47 +122,24 @@ public partial class MainWindow
 
     private void ReceiveBackgroundReminders(DesktopReminderInbox inbox)
     {
-        var eligible = new HashSet<string>(inbox.PopupNotificationIds ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
-        var visible = new Dictionary<string, DesktopReminderMessage>(StringComparer.OrdinalIgnoreCase);
-        var unseen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var messages = inbox.Notifications ?? Array.Empty<DesktopReminderMessage>();
-        foreach (var message in messages)
-        {
-            if (!Guid.TryParse(message.Id, out _)) continue;
-            var isNew = observedNotificationIds.Add(message.Id);
-            if (!eligible.Contains(message.Id)) continue;
-            visible[message.Id] = message;
-            if (desktopReminderBaselineReady && isNew) unseen.Add(message.Id);
-        }
-
+        if (inbox.ActivePopupNotifications == null) return;
+        var active = inbox.ActivePopupNotifications.Where(message => Guid.TryParse(message.Id, out _) && !closedReminderIds.Contains(message.Id))
+            .ToDictionary(message => message.Id, StringComparer.OrdinalIgnoreCase);
         var details = inbox.PopupDetails ?? Array.Empty<DesktopReminderPopupDetails>();
+        var ordered = new List<DesktopReminderMessage>();
         foreach (var detail in details)
         {
-            if (visible.TryGetValue(detail.NotificationId, out var message)) message.Popup = detail;
+            if (!active.TryGetValue(detail.NotificationId, out var message)) continue;
+            message.Popup = detail;
+            ordered.Add(message);
+            active.Remove(detail.NotificationId);
         }
-        var changed = desktopReminderMessages.RemoveAll(message => !visible.ContainsKey(message.Id)) > 0 || unseen.Count > 0;
-        for (var i = 0; i < desktopReminderMessages.Count; i++)
-        {
-            var previous = desktopReminderMessages[i];
-            var current = visible[previous.Id];
-            if (previous.HasSameDisplayAs(current)) continue;
-            desktopReminderMessages[i] = current;
-            changed = true;
-        }
-
-        // The server orders the new batch. Older servers still display messages in arrival order.
-        foreach (var detail in details)
-        {
-            if (unseen.Remove(detail.NotificationId)) desktopReminderMessages.Add(visible[detail.NotificationId]);
-        }
-        for (var i = messages.Length - 1; i >= 0 && unseen.Count > 0; i--)
-        {
-            var message = messages[i];
-            if (unseen.Remove(message.Id)) desktopReminderMessages.Add(message);
-        }
-
-        desktopReminderBaselineReady = true;
-        if (changed) RefreshDesktopReminderPopup();
+        ordered.AddRange(active.Values);
+        if (desktopReminderMessages.Count == ordered.Count && desktopReminderMessages.Zip(ordered,
+                (previous, current) => previous.HasSameDisplayAs(current)).All(same => same)) return;
+        desktopReminderMessages.Clear();
+        desktopReminderMessages.AddRange(ordered);
+        RefreshDesktopReminderPopup();
     }
 
     private void RefreshDesktopReminderPopup()
@@ -195,15 +152,11 @@ public partial class MainWindow
         try
         {
             var popup = desktopReminderPopup ?? CreateDesktopReminderPopup();
-            var ordered = desktopReminderMessages.OrderByDescending(message => message.Popup?.Important == true).ToArray();
-            popup.ShowMessages(ordered);
+            popup.ShowMessages(desktopReminderMessages);
             if (!popup.IsVisible) popup.ShowOnMonitor(this);
-            backgroundPopupIds.UnionWith(ordered.Select(message => message.Id));
         }
         catch (Exception error) when (error is InvalidOperationException or COMException)
         {
-            foreach (var message in desktopReminderMessages)
-                if (!backgroundPopupIds.Contains(message.Id)) observedNotificationIds.Remove(message.Id);
             CloseDesktopReminder();
             ClientDiagnostics.Record("warning", "显示桌面消息提醒失败", error.GetType().Name);
         }
@@ -219,11 +172,7 @@ public partial class MainWindow
             desktopReminderPopup = null;
             desktopReminderMessages.Clear();
         };
-        popup.DismissRequested += id =>
-        {
-            desktopReminderMessages.RemoveAll(message => string.Equals(message.Id, id, StringComparison.OrdinalIgnoreCase));
-            RefreshDesktopReminderPopup();
-        };
+        popup.DismissRequested += id => _ = DismissDesktopReminderAsync(id);
         popup.ViewRequested += id =>
         {
             var payload = new { id, companyId = desktopReminderCompany, username = desktopReminderUsername };
@@ -233,12 +182,52 @@ public partial class MainWindow
         return popup;
     }
 
+    private HttpRequestMessage CreateDesktopReminderRequest(HttpMethod method, string path)
+    {
+        var request = CreateApiRequest(method, path);
+        var proof = ClientDeviceIdentity.Headers(request.Method.Method, request.RequestUri!, request.Headers.Authorization?.ToString() ?? "");
+        request.Headers.Add("X-UPLM-Device", proof.Item1);
+        request.Headers.Add("X-UPLM-Proof", proof.Item2);
+        return request;
+    }
+
+    private async Task DismissDesktopReminderAsync(string id)
+    {
+        if (!Guid.TryParse(id, out var notificationId) || desktopReminderUsername == null || !closingReminderIds.Add(id)) return;
+        var token = accessToken;
+        var company = desktopReminderCompany;
+        var apiBase = bootstrapConfiguration.ApiBaseUrl;
+        bool IsCurrent() => token == accessToken && company == desktopReminderCompany && apiBase == bootstrapConfiguration.ApiBaseUrl;
+        try
+        {
+            using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(bootstrapLifetime.Token);
+            lifetime.CancelAfter(TimeSpan.FromSeconds(12));
+            using var request = CreateDesktopReminderRequest(HttpMethod.Post, $"/api/notification-reminders/popup/{notificationId:D}/dismiss");
+            using var response = await apiClient.SendAsync(request, lifetime.Token);
+            response.EnsureSuccessStatusCode();
+            if (!IsCurrent()) return;
+            closedReminderIds.Add(id);
+            desktopReminderMessages.RemoveAll(message => string.Equals(message.Id, id, StringComparison.OrdinalIgnoreCase));
+            RefreshDesktopReminderPopup();
+            PublishDesktopReminderState(interactiveSurfacesSuspended);
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            if (IsCurrent()) desktopReminderPopup?.ShowCloseError();
+            ClientDiagnostics.Record("warning", "关闭桌面消息提醒失败", error.GetType().Name);
+        }
+        finally
+        {
+            if (IsCurrent()) closingReminderIds.Remove(id);
+        }
+    }
+
     private void CloseDesktopReminder()
     {
         var popup = desktopReminderPopup;
         desktopReminderPopup = null;
         desktopReminderMessages.Clear();
-        popup?.Close();
+        popup?.CloseFromOwner();
     }
 
     private void PublishDesktopReminderState(bool background)
@@ -249,7 +238,7 @@ public partial class MainWindow
             background,
             companyId = desktopReminderCompany,
             username = desktopReminderUsername,
-            popupIds = backgroundPopupIds.ToArray()
+            closedIds = closedReminderIds.ToArray()
         });
     }
 
@@ -270,8 +259,7 @@ public partial class MainWindow
 
 internal sealed class DesktopReminderInbox
 {
-    public DesktopReminderMessage[]? Notifications { get; set; }
-    public string[]? PopupNotificationIds { get; set; }
+    public DesktopReminderMessage[]? ActivePopupNotifications { get; set; }
     public DesktopReminderPopupDetails[]? PopupDetails { get; set; }
 }
 
@@ -280,13 +268,16 @@ internal sealed class DesktopReminderMessage
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Content { get; set; } = "";
+    public string? ReadAt { get; set; }
+    public string? ResolvedAt { get; set; }
     public DesktopReminderPopupDetails? Popup { get; set; }
 
     internal bool HasSameDisplayAs(DesktopReminderMessage other)
     {
         var left = Popup;
         var right = other.Popup;
-        return Title == other.Title && Content == other.Content && left?.Important == right?.Important
+        return Id == other.Id && ReadAt == other.ReadAt && ResolvedAt == other.ResolvedAt
+            && Title == other.Title && Content == other.Content && left?.Important == right?.Important
             && left?.Title == right?.Title && left?.Emphasis == right?.Emphasis && left?.Requirement == right?.Requirement
             && left?.ViewLabel == right?.ViewLabel && FieldsOf(left).SequenceEqual(FieldsOf(right));
     }

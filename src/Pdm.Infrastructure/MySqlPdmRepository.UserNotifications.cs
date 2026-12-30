@@ -158,14 +158,24 @@ public sealed partial class MySqlPdmRepository : IInboxWorkStore
         return rows.Select(MapUserNotification).ToArray();
     }
 
-    public async Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken, bool excludeStockAlerts = false)
+    public async Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken,
+        bool excludeStockAlerts = false, NotificationPopupQuery? popups = null)
     {
         var systemOnly = !await NotificationRecipientPolicy.CanReceiveAsync(this, recipient, cancellationToken);
         await using var connection = await OpenAsync(cancellationToken);
+        var popupJoin = popups is null ? "" : """
+            LEFT JOIN notification_popup_state s ON s.notification_id=n.id
+                AND s.company_id=@PopupCompany AND s.user_id=@PopupUser
+            """;
+        var popupFilter = popups is null ? "" : """
+              AND s.dismissed_at IS NULL
+              AND (s.notification_id IS NOT NULL OR (n.read_at IS NULL AND n.resolved_at IS NULL AND n.is_sender_receipt=0
+                  AND n.created_at>=@PopupStarted AND n.category IN @PopupCategories))
+            """;
         var rows = await connection.QueryAsync<UserNotificationRow>(new CommandDefinition(
-            """
-            SELECT id,recipient_username,category,title,content,project_id,release_package_id,source_key,created_at,read_at,due_date,resolved_at,is_sender_receipt
-            FROM user_notification n
+            $"""
+            SELECT n.id,n.recipient_username,n.category,n.title,n.content,n.project_id,n.release_package_id,n.source_key,n.created_at,n.read_at,n.due_date,n.resolved_at,n.is_sender_receipt
+            FROM user_notification n {popupJoin}
             WHERE recipient_username=@Recipient AND n.category NOT LIKE 'ProjectActivity.%'
               AND (@SystemOnly=0 OR (n.category='System' AND n.project_id IS NULL AND n.release_package_id IS NULL) OR (n.is_sender_receipt=1 AND n.read_at IS NOT NULL))
               AND (n.category NOT IN ('ReleasePreviewPending','ReleasePreviewResult') OR EXISTS (
@@ -177,13 +187,16 @@ public sealed partial class MySqlPdmRepository : IInboxWorkStore
               AND (n.category<>'stocked-material' OR n.source_key LIKE @StockedPrefix)
               AND (@ExcludeStockAlerts=0 OR n.category<>'stocked-material' OR n.source_key NOT LIKE 'stocked-low:%')
               AND NOT (n.category='project-plan' AND (n.source_key LIKE 'project-plan:%' OR n.source_key LIKE '%:overdue:%'))
-            ORDER BY (read_at IS NULL) DESC,created_at DESC,id DESC
-            LIMIT @Take
+            {popupFilter}
+            ORDER BY (n.read_at IS NULL) DESC,n.created_at DESC,n.id DESC
+            {(popups is null ? "LIMIT @Take" : "")}
             """,
             new { Recipient = recipient, SystemOnly = systemOnly, ExcludeStockAlerts = excludeStockAlerts, Take = Math.Clamp(take, 1, 200), CalendarPrefix = $"calendar-todo:{TenantContext.CompanyId:N}:%",
                 HoursPrefix = TenantContext.CompanyId is Guid company ? $"work-hours:{company:N}:%" : "work-hours:%",
                 CorrectionPrefix = TenantContext.CompanyId is Guid correctionCompany ? $"work-hours-correction:{correctionCompany:N}:%" : "work-hours-correction:%",
-                StockedPrefix = TenantContext.CompanyId is Guid stockedCompany ? $"stocked-low:{stockedCompany:N}:%" : "stocked-low:%" },
+                StockedPrefix = TenantContext.CompanyId is Guid stockedCompany ? $"stocked-low:{stockedCompany:N}:%" : "stocked-low:%",
+                PopupCompany = popups?.CompanyId, PopupUser = popups?.UserId, PopupStarted = popups?.StartedAt.UtcDateTime,
+                PopupCategories = NotificationReminderRules.StoredPopupCategories },
             cancellationToken: cancellationToken));
         return rows.Select(MapUserNotification).ToArray();
     }

@@ -10,7 +10,8 @@ namespace Upton.Pdm.Api;
 public sealed record SaveNotificationReminderSettings(Guid CompanyId, long ExpectedRowVersion, NotificationReminderRule? Rule);
 
 public sealed class NotificationReminderService(
-    NotificationReminderSettingsStore store, IPdmRepository repository, TimeProvider clock, ILogger<NotificationReminderService> logger)
+    NotificationReminderSettingsStore store, NotificationPopupStateStore popupState, IPdmRepository repository,
+    ProjectWorkGate workGate, TimeProvider clock, ILogger<NotificationReminderService> logger)
 {
     public async Task<NotificationReminderSettings> ReadPopupSettingsAsync(CurrentTenant tenant, CancellationToken ct)
     {
@@ -61,6 +62,65 @@ public sealed class NotificationReminderService(
             NotificationPopupDetails.ForInbox(selected, codes, returnComments));
     }
 
+    public async Task<NotificationInboxWithPopups> PersistentPopupInboxAsync(CurrentTenant? tenant,
+        IReadOnlyList<UserNotification> inbox, IReadOnlyList<UserNotification> materialReminders,
+        IReadOnlyDictionary<Guid, string> returnComments, CancellationToken ct)
+    {
+        if (tenant is null) return new(inbox, []) { ActivePopupNotifications = [] };
+        var now = clock.GetUtcNow();
+        var (started, open) = await popupState.ReadAsync(tenant, now, ct);
+        var (company, personal) = await store.ReadAsync(tenant.CompanyId, NotificationReminderRules.PopupChannel, tenant.UserId, ct);
+        var rule = personal.Rule ?? company.Rule ?? NotificationReminderRules.DefaultPopup;
+        if (open.Length == 0 && (!rule.Enabled || rule.MessageTypes.Count == 0))
+            return new(inbox, []) { ActivePopupNotifications = [] };
+
+        var openIds = open.Select(popup => popup.Id).ToHashSet();
+        var candidates = await repository.ListUserNotificationsAsync(tenant.Username, 200, ct,
+            popups: new(tenant.CompanyId, tenant.UserId, started, openIds));
+        var materialIds = materialReminders.Select(notice => notice.Id).ToHashSet();
+        var known = candidates.Concat(materialReminders).ToDictionary(notice => notice.Id);
+        var newNotices = await workGate.ExcludeStoppedNoticesAsync(NotificationReminderRules.PopupNotifications(
+            known.Values.Where(notice => !openIds.Contains(notice.Id)).ToArray(), rule), ct);
+        var mayReceiveBusiness = tenant.HasPermission(AuthorizationActions.BusinessNotifications);
+        // Calculated reminders can disappear from the current work list. Keep a minimal card for their
+        // authorized project, while rendering current details only from the permission-filtered source.
+        var restored = open.Where(popup => popup.SyntheticProjectId.HasValue && !known.ContainsKey(popup.Id)
+                && mayReceiveBusiness)
+            .Select(popup => new UserNotification(popup.Id, tenant.Username, UnreleasedMaterials.Category,
+                "未发布物料提醒", "原提醒已更新，请查看项目当前的待发布物料。", popup.SyntheticProjectId, null, "",
+                popup.OpenedAt, null)).ToArray();
+        var visible = known.Values.Where(notice => openIds.Contains(notice.Id)).Concat(restored).Concat(newNotices).ToArray();
+        var projectIds = visible.Select(notice => notice.ProjectId).OfType<Guid>().Distinct().ToArray();
+        var projects = projectIds.Length == 0 ? [] : (await repository.FindProjectsAsync(projectIds, ct))
+            .Where(project => project.OrganizationId == tenant.CompanyId).ToArray();
+        var grants = projects.Length == 0 ? null : await AuthorizationPolicy.ReadProjectGrantsAsync(repository,
+            projects.Select(project => project.Id).ToArray(), projects, tenant.Username, ct);
+        bool CanView(UserNotification notice)
+        {
+            if (notice.ProjectId is not Guid projectId)
+                return notice.ReleasePackageId is null && !ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category);
+            var grant = grants?.GetValueOrDefault(projectId);
+            return grant?.Allows(PermissionCodes.ProjectContentView) == true
+                && (!ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category)
+                    || grant.Allows("release.view") && grant.Allows("project.tab.documents.view"));
+        }
+        var allowed = visible.Where(CanView).ToArray();
+        var admitted = await popupState.AdmitAsync(tenant, allowed.Where(notice => !openIds.Contains(notice.Id))
+            .Select(notice => new OpenNotificationPopup(notice.Id, now, materialIds.Contains(notice.Id) ? notice.ProjectId : null))
+            .ToArray(), ct);
+        var active = allowed.Where(notice => openIds.Contains(notice.Id) || admitted.Contains(notice.Id))
+            .OrderByDescending(notice => notice.CreatedAt).ThenByDescending(notice => notice.Id).ToArray();
+        var codes = projects.Where(project => grants?.GetValueOrDefault(project.Id)?.Allows(PermissionCodes.ProjectContentView) == true)
+            .ToDictionary(project => project.Id, project => project.Code);
+        return new(inbox, active.Select(notice => notice.Id).ToArray(), NotificationPopupDetails.ForInbox(active, codes, returnComments))
+        {
+            ActivePopupNotifications = active
+        };
+    }
+
+    public Task DismissPopupAsync(CurrentTenant tenant, Guid id, CancellationToken ct) =>
+        popupState.DismissAsync(tenant, id, clock.GetUtcNow(), ct);
+
     private async Task<Dictionary<Guid, string>> ReadHandoffProjectCodesAsync(CurrentTenant tenant,
         IReadOnlyList<UserNotification> notifications, CancellationToken ct)
     {
@@ -97,6 +157,11 @@ public static class NotificationReminderEndpoints
             Results.Ok(await service.SavePopupSettingsAsync(Tenant(), input, companyDefault: false, ct)));
         api.MapPut("/company", async (SaveNotificationReminderSettings input, NotificationReminderService service, CancellationToken ct) =>
             Results.Ok(await service.SavePopupSettingsAsync(Tenant(), input, companyDefault: true, ct)));
+        api.MapPost("/{id:guid}/dismiss", async (Guid id, NotificationReminderService service, CancellationToken ct) =>
+        {
+            await service.DismissPopupAsync(Tenant(), id, ct);
+            return Results.NoContent();
+        });
     }
 
     private static CurrentTenant Tenant() =>

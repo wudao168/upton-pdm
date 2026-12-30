@@ -235,7 +235,7 @@ const selectedWorkspaceLocalState = computed(() => workspace.selectedNode.value.
 const canNavigate = (key: ActiveView) => canViewNavigation(key, workspace.hasPermission)
 const canManageSystem = computed(() => canNavigate('admin'))
 const visibleNavigationKeys = computed(() => {
-  const keys: NavKey[] = ['project-center', 'ai-assistant', 'design-tools', 'quality-review', 'work-hours', 'tasks', 'workshop-layout', 'production-drawings', 'spare-parts', 'project-reports', 'purchase-analysis', 'standard-library', 'program-templates', 'materials', 'admin']
+  const keys: NavKey[] = ['project-center', 'ai-assistant', 'design-tools', 'quality-review', 'work-hours', 'tasks', 'workshop-layout', 'production-drawings', 'production-external', 'spare-parts', 'project-reports', 'purchase-analysis', 'standard-library', 'program-templates', 'materials', 'admin']
   return [...(projectNavigationTabs.some(tab => canNavigate(tab.key)) ? ['project-workbench'] : []), ...keys.filter(canNavigate)]
 })
 const requestedPlanTaskId = ref<string>()
@@ -301,9 +301,15 @@ const assignedBomRelease = ref<MyApprovalTask>()
 const assignedReleaseOnly = ref(false)
 const projectAssignedBomRelease = computed(() => projectTab.value === 'release'
   && assignedBomRelease.value?.projectId === workspace.project.value.id ? assignedBomRelease.value : undefined)
+const productionArea = ref<'self' | 'external'>('self')
+watch(activeView, view => {
+  if (view === 'production-drawings' || view === 'production-external')
+    productionArea.value = view === 'production-external' ? 'external' : 'self'
+}, { immediate: true })
+const productionActive = computed(() => activeView.value === 'production-drawings' || activeView.value === 'production-external')
 const visitedViews = ref(new Set<ActiveView>())
 // 这些页面自行按当前账号读取数据，不依赖项目工作区的全局初始化。
-const independentViews = new Set<ActiveView>(['project-reports', 'design-tools', 'ai-assistant', 'purchase-analysis', 'quality-review', 'workshop-layout', 'spare-parts', 'work-hours', 'standard-library', 'stocked-materials', 'program-templates', 'production-drawings'])
+const independentViews = new Set<ActiveView>(['project-reports', 'design-tools', 'ai-assistant', 'purchase-analysis', 'quality-review', 'workshop-layout', 'spare-parts', 'work-hours', 'standard-library', 'stocked-materials', 'program-templates', 'production-drawings', 'production-external'])
 const activePageReady = computed(() => workspace.ready.value || (workspace.authenticated.value
   && (activeView.value === 'workspace' && !!assignedBomRelease.value || independentViews.has(activeView.value) && canNavigate(activeView.value))))
 watch(activeView, (view, previous) => {
@@ -1184,8 +1190,24 @@ async function openProjectActivity(item: import('./projectActivity').ProjectActi
 }
 
 async function openNotificationPopup(notification: UserNotification) {
-  workspace.notificationPopups.dismiss(notification.id)
   await openReminderNotification(notification)
+}
+
+const closingPopupIds = ref<string[]>([])
+const failedPopupCloseId = ref('')
+watch([workspace.currentUsername, workspace.activeCompanyId], () => { failedPopupCloseId.value = '' })
+async function closeNotificationPopup(id: string) {
+  if (closingPopupIds.value.includes(id)) return
+  const account = workspace.currentUsername.value, company = workspace.activeCompanyId.value
+  closingPopupIds.value = [...closingPopupIds.value, id]
+  if (failedPopupCloseId.value === id) failedPopupCloseId.value = ''
+  try {
+    await workspace.closeNotificationPopup(id)
+  } catch {
+    if (account === workspace.currentUsername.value && company === workspace.activeCompanyId.value) failedPopupCloseId.value = id
+  } finally {
+    closingPopupIds.value = closingPopupIds.value.filter(closingId => closingId !== id)
+  }
 }
 
 async function openReminderNotification(notification: UserNotification) {
@@ -1207,7 +1229,8 @@ async function handleDesktopNotificationOpen(event: MessageEvent) {
 
   const refreshed = await workspace.loadMyApprovalTasks()
   if (!sameAccount()) return
-  const notification = refreshed ? workspace.notifications.value.find(item => item.id === id) : undefined
+  const notification = refreshed ? workspace.notificationPopups.messages.value.find(item => item.id === id)
+    ?? workspace.notifications.value.find(item => item.id === id) : undefined
   if (notification) await openReminderNotification(notification)
   else messageDrawerOpen.value = true
 }
@@ -1944,7 +1967,8 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         </el-drawer>
         <NotificationPopup
           v-if="notificationPopupItems.length" :notifications="notificationPopupItems"
-          @open="openNotificationPopup" @dismiss="workspace.notificationPopups.dismiss"
+          :closing-ids="closingPopupIds" :failed-close-id="failedPopupCloseId"
+          @open="openNotificationPopup" @dismiss="closeNotificationPopup"
         />
         <main :key="navigationContextKey" class="pdm-main" :class="{ 'is-project-workspace': activeView === 'workspace' }">
         <section v-if="workspace.loading.value && !activePageReady" class="pdm-panel pdm-workspace-state pdm-loading-page" aria-live="polite">
@@ -2070,8 +2094,8 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         <div v-if="activeView === 'spare-parts' && canNavigate('spare-parts')" class="pdm-navigation-page" data-navigation-page="spare-parts">
           <SparePartWorkbench :key="navigationContextKey" :token="workspace.getAccessToken()" />
         </div>
-        <div v-if="visitedViews.has('production-drawings')" v-show="activeView === 'production-drawings'" class="pdm-navigation-page" data-navigation-page="production-drawings">
-        <ProductionWorkbench :active="activeView === 'production-drawings'" :token="workspace.getAccessToken()" :username="workspace.currentUsername.value" :permissions="workspace.currentPermissions.value" />
+        <div v-if="visitedViews.has('production-drawings') || visitedViews.has('production-external')" v-show="productionActive" class="pdm-navigation-page" :data-navigation-page="productionArea === 'external' ? 'production-external' : 'production-drawings'">
+        <ProductionWorkbench :area="productionArea" :active="productionActive" :token="workspace.getAccessToken()" :username="workspace.currentUsername.value" :permissions="workspace.currentPermissions.value" />
         </div>
         <div v-if="visitedViews.has('work-hours')" v-show="activeView === 'work-hours'" class="pdm-navigation-page" data-navigation-page="work-hours">
           <WorkHoursManager :token="workspace.getAccessToken()" :company-id="workspace.activeCompanyId.value" :active="activeView === 'work-hours'" :settings-revision="workHoursSettingsRevision" :can-view-report="workspace.hasPermission('work-hours.report.view')" @changed="workHoursReminder.refresh" />

@@ -379,6 +379,7 @@ builder.Services.AddScoped<ReleaseNotificationSettingsService>();
 builder.Services.AddScoped<WorkflowNotificationService>();
 builder.Services.AddScoped<NotificationInboxService>();
 builder.Services.AddSingleton<NotificationReminderSettingsStore>();
+builder.Services.AddSingleton<NotificationPopupStateStore>();
 builder.Services.AddScoped<NotificationReminderService>();
 builder.Services.AddHostedService<WorkflowNotificationHostedService>();
 builder.Services.AddScoped<IReleaseNotificationConfigurationProvider>(provider => provider.GetRequiredService<ReleaseNotificationSettingsService>());

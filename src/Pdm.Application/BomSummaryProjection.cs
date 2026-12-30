@@ -93,7 +93,12 @@ public static class BomSummaryProjection
                 quantity += row.Quantity;
                 replacement |= BomInventoryReplacement.IsActive(row);
                 if (row.ReleaseReviewTokens is { } existing)
-                    foreach (var token in existing) tokens.Add(token.Key, token.Value);
+                {
+                    if (existing.Count == 1 && existing.TryGetValue(row.Id, out var ownToken))
+                        tokens.Add(row.Id, ownToken);
+                    else
+                        foreach (var token in existing) tokens.Add(token.Key, token.Value);
+                }
             }
             var summary = owner with {
                 Sequence = index + 1, Quantity = quantity, IsComplete = complete,
@@ -173,7 +178,9 @@ public static class BomSummaryProjection
     private sealed class EditorRows(int count) : IDisposable
     {
         // Cap retained bytes per request. Larger fields simply use the normal serializer.
-        private const int BlockSize = 64 * 1024;
+        private const int MaxRowBytes = 64 * 1024;
+        // 大表使用较少的缓冲块，减少同时读取时同一池中反复租用、归还和分配。
+        private readonly int blockSize = count >= 1024 ? 512 * 1024 : MaxRowBytes;
         private const int MaxBytes = 8 * 1024 * 1024;
         private readonly Dictionary<Guid, (bool Complete, ReadOnlyMemory<byte> Json)> rows = new(count);
         private readonly List<byte[]> blocks = [];
@@ -187,13 +194,13 @@ public static class BomSummaryProjection
                 rows[item.Id] = default;
                 return;
             }
-            if (json.Length > BlockSize || json.Length < 2 || json[0] != (byte)'{' || json[^1] != (byte)'}') return;
+            if (json.Length > MaxRowBytes || json.Length < 2 || json[0] != (byte)'{' || json[^1] != (byte)'}') return;
             if (json.Length > free.Length)
             {
-                if (blocks.Count >= MaxBytes / BlockSize) return;
-                var block = System.Buffers.ArrayPool<byte>.Shared.Rent(BlockSize);
+                if (blocks.Count >= MaxBytes / blockSize) return;
+                var block = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize);
                 blocks.Add(block);
-                free = block.AsMemory(0, BlockSize);
+                free = block.AsMemory(0, blockSize);
             }
             json.CopyTo(free.Span);
             rows[item.Id] = (item.IsComplete, free[..json.Length]);
@@ -275,7 +282,12 @@ public static class BomSummaryProjection
                 }
                 writer.WriteEndArray();
                 writer.Flush();
-                if (digest is null) return Convert.ToHexString(SHA256.HashData(bytes.WrittenSpan));
+                if (digest is null)
+                {
+                    Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+                    SHA256.HashData(bytes.WrittenSpan, hash);
+                    return Convert.ToHexString(hash);
+                }
                 digest.AppendData(bytes.WrittenSpan);
                 return Convert.ToHexString(digest.GetHashAndReset());
             }

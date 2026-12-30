@@ -55,6 +55,7 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
   ['业务审批', ['approval.']],
   ['场地操作', ['workshop.assign', 'workshop.manage']],
   ['生产状态与流程', ['production.status.', 'production.flow.', 'production.tracking.manage', 'production.package.cancel']],
+  ['供应链看板', ['production.supply.']],
   ['自制与外协分配', ['production.assign']],
   ['自制排产', ['production.schedule']],
   ['生产资源工时', ['production.capacity.manage']],
@@ -102,7 +103,7 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
 const pageAccessCodes = new Set([
   'reporting.project.view', 'project.view', 'project.quality.view', 'project.summary.view',
   'workshop.view',
-  'production.tracking.view', 'production.external.view', 'production.self.view',
+  'production.tracking.view', 'production.supply.view', 'production.external.view', 'production.self.view',
   'production.capacity.view', 'production.execution.view', 'production.drawing.view', 'production.supplier.view',
   'spare-parts.view', 'standard-library.view', 'stock.view', 'program-template.view',
   'material.view', 'purchase-analysis.view', 'quality.review.view', 'audit.view', 'system.client-logs.view',

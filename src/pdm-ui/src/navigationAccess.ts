@@ -1,6 +1,6 @@
 import { notificationRemindersManagePermission } from './notificationReminders'
 
-export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'workshop-layout' | 'production-drawings' | 'spare-parts' | 'purchase-analysis' | 'design-tools' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
+export type NavigationKey = 'work-hours' | 'project-applications' | 'project-calendar' | 'project-center' | 'project-workbench' | 'project-reports' | 'projects' | 'workshop-layout' | 'production-drawings' | 'production-external' | 'spare-parts' | 'purchase-analysis' | 'design-tools' | 'quality-review' | 'ai-assistant' | 'materials' | 'standard-library' | 'stocked-materials' | 'standard-structure' | 'program-templates' | 'tasks' | 'admin'
 type PermissionCheck = (permission: string) => boolean
 
 const productionStatusTabs = new Set(['tracking', 'external', 'schedule'])
@@ -33,10 +33,21 @@ export function systemManagementTabs(can: PermissionCheck): SystemTab[] {
   return tabs.length ? [...tabs, 'system-info'] : tabs
 }
 
+export const productionTabs = {
+  self: ['tracking', 'schedule', 'capacity', 'execution', 'drawings'],
+  external: ['supply', 'overview', 'external', 'suppliers', 'monthly', 'tracking'],
+}
+export function visibleProductionTabs(area: keyof typeof productionTabs, can: PermissionCheck) {
+  return [...productionTabs[area], 'quality'].filter(key => canViewProductionTab(key, can))
+}
 export function canViewProductionTab(tab: string, can: PermissionCheck) {
   const status = can('production.status.view')
   switch (tab) {
     case 'tracking': return status || can('production.tracking.view')
+    case 'overview':
+    case 'monthly':
+    case 'supply': return can('production.supply.view')
+    case 'quality': return can('production.inspect')
     case 'external': return status || can('production.external.view')
     case 'schedule': return status || can('production.self.view')
     case 'capacity': return can('production.capacity.view') || can('production.capacity.manage')
@@ -67,7 +78,8 @@ export function canViewNavigation(key: NavigationKey | 'workspace', can: Permiss
     case 'materials': return can('material.view')
     case 'workshop-layout': return can('workshop.view')
     case 'production-drawings':
-      return ['tracking', 'external', 'schedule', 'capacity', 'drawings', 'execution', 'suppliers'].some(tab => canViewProductionTab(tab, can))
+    case 'production-external':
+      return visibleProductionTabs(key === 'production-external' ? 'external' : 'self', can).length > 0
     case 'spare-parts': return can('spare-parts.view')
     case 'purchase-analysis': return can('purchase-analysis.view')
     case 'design-tools': return can(designToolsPermission)

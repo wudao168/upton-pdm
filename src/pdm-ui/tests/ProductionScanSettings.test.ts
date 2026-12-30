@@ -6,6 +6,23 @@ import { ElOption, ElSelect } from 'element-plus'
 const select = (wrapper: ReturnType<typeof mount>, label: string) => wrapper.findAllComponents(ElSelect).find(item => item.props('ariaLabel') === label)!
 afterEach(() => vi.restoreAllMocks())
 describe('生产扫码设置', () => {
+  it('重载与保存不会把共用收货岗位转到自制节点', async () => {
+    const catalog: import('../src/productionTracking').ProductionScanCatalog = {
+      companyId: 'company', flowMode: 'DepartmentHandover', rowVersion: 2,
+      workstations: [{ id: 'station', name: '收货台', isActive: true, resourceGroup: '' }],
+      bindings: [{ id: 'shared', post: 'QualityReceiving', subjectType: 'User', subject: 'q',
+        flowNodeId: null, workstationIds: ['station'], isActive: true }],
+    }
+    vi.spyOn(api, 'readProductionScanSettings').mockResolvedValue(catalog)
+    vi.spyOn(api, 'readProductionScanOptions').mockResolvedValue({ users: [{ username: 'q', displayName: '测试员' }], roles: [] })
+    const save = vi.spyOn(api, 'saveProductionScanSettings').mockResolvedValue(catalog)
+    const wrapper = mount(ProductionScanSettings, { props: { token: 'token' } })
+    await flushPromises()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(save.mock.calls[0]![0].bindings[0]?.flowNodeId).toBeFalsy()
+    wrapper.unmount()
+  })
   it('可生成七环节初版流程，并引导到权限中心管理暂停、恢复和取消', async () => {
     const roles = ['生产经理', '生产助理', '技术助理', '机加主管', '机加人员', '质量经理', '质检员', '生产物料员'].map((name, index) => ({ role: `role-${index}`, name }))
     vi.spyOn(api, 'readProductionScanSettings').mockResolvedValue({ companyId: 'company', workstations: [], bindings: [], rowVersion: 0 })
@@ -16,7 +33,7 @@ describe('生产扫码设置', () => {
     expect(wrapper.findAll('.production-scan-settings__node')).toHaveLength(7)
     expect(wrapper.text()).toContain('待配置办理人')
     await wrapper.findAll('button').find(button => button.text() === '流程控制与标签')!.trigger('click')
-    expect(wrapper.get('[aria-label="流程控制与标签"]').text()).toContain('权限中心 → 制造中心 → 发布跟踪')
+    expect(wrapper.get('[aria-label="流程控制与标签"]').text()).toContain('权限中心 → 自制生产 → 发布跟踪')
     expect(select(wrapper, '流程管理授权角色')).toBeUndefined()
     await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ flowMode: 'DepartmentHandover', labelWidthMm: 60, labelHeightMm: 40 }), 'token')

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ProductionQuality from './ProductionQuality.vue'
+import ProductionSupplySummary from './ProductionSupplySummary.vue'
+import ProductionSupply from './ProductionSupply.vue'
 import PersonName from './PersonName.vue'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
 const displayUserName = usePersonDisplayName()
@@ -9,7 +12,7 @@ import { invalidateProjectAttention, useProjectAttention } from '../composables/
 import { projectAttentionReasons, releaseFailureReasons } from '../projectAttention'
 import ProductionPackageControlDialog from './ProductionPackageControlDialog.vue'
 import { packageActionLabel, packageFlowLabel, type ProductionPackageAction, type ProductionReleaseSummary } from '../productionTracking'
-import { canViewProductionTab, isProductionStatusTab } from '../navigationAccess'
+import { visibleProductionTabs, productionTabs, canViewProductionTab, isProductionStatusTab } from '../navigationAccess'
 import { vQuantity } from '../quantityInput'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
@@ -46,11 +49,27 @@ import type { ProductionSupplierChoices } from '../productionSuppliers'
 import { drawingsForProductionLine, productionDrawingKey } from '../productionDrawingSelection'
 import { createProductionDrawingBomDownload } from '../productionDrawingBomDownload'
 
-const props = withDefaults(defineProps<{ token: string; username: string; permissions: string[]; active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ token: string; username: string; permissions: string[]; active?: boolean; area?: 'self' | 'external' }>(), { active: true, area: 'self' })
 const workbenchRoot = ref<HTMLElement | null>(null)
 const scanPreviewKey = ref(0)
 const showAllocationEdit = ref(false)
-const tab = rememberedTab<string>('production.tab', 'tracking', ['tracking','external','schedule','capacity','execution','drawings','suppliers'])
+const supplyProject = ref('')
+const selfTab = rememberedTab<string>('production.tab', 'tracking', [...productionTabs.self, 'quality'])
+const externalTab = rememberedTab<string>('production.external.tab', 'supply', [...productionTabs.external, 'quality'])
+const tab = computed({
+  get: () => props.area === 'external' ? externalTab.value : selfTab.value,
+  set: (value: string) => {
+    if (props.area === 'external') externalTab.value = value
+    else selfTab.value = value
+  },
+})
+const labels: Record<string, string> = {
+  tracking: '发布跟踪', schedule: '自制追溯', capacity: '产能分析', execution: '生产执行', drawings: '图纸资料',
+  supply: '交期主表', overview: '项目交付总览', external: '外协追溯', suppliers: '供应商库', monthly: '月度看板',
+  quality: '质量收货与检验',
+}
+const areaTitle = computed(() => props.area === 'external' ? '外协管理' : '自制生产')
+function showSupply(project = '') { supplyProject.value = project; tab.value = 'supply' }
 const projects = ref<ProductionProject[]>([])
 const listAttention = useProjectAttention(() => props.token, () => projects.value.map(item => item.id), () => props.active)
 const record = ref<ProductionReleaseRecord | null>(null)
@@ -242,7 +261,7 @@ const canUseTrackingOperations = computed(() =>
   ['production.assign', 'production.execute', 'production.inspect', 'production.issue', 'production.flow.control'].some(can))
 const canManageSuppliers = computed(() => can('production.supplier.manage'))
 const canReadSuppliers = computed(() => can('production.supplier.view') || canManageSuppliers.value)
-const availableTabs = computed(() => ['tracking', 'external', 'schedule', 'capacity', 'execution', 'drawings', 'suppliers'].filter(value => canViewProductionTab(value, can)))
+const availableTabs = computed(() => visibleProductionTabs(props.area, can))
 const canAdjustDelivery = computed(() => !flowLock.value && (canAssign.value || can('production.drawing.manage')))
 
 
@@ -925,18 +944,19 @@ function printLotCard() {
 </script>
 
 <template>
-  <section ref="workbenchRoot" class="production-workbench" aria-label="制造中心">
+  <section ref="workbenchRoot" class="production-workbench" :aria-label="areaTitle">
     <p v-if="!availableTabs.length" class="pdm-empty-info">当前账号没有可查看的制造功能。</p>
-    <nav v-else class="production-workbench__tabs pdm-tabs" aria-label="制造中心页签">
-      <button v-if="availableTabs.includes('tracking')" type="button" :aria-current="tab === 'tracking' ? 'page' : undefined" @click="tab = 'tracking'">发布跟踪</button>
-      <button v-if="availableTabs.includes('external')" type="button" :aria-current="tab === 'external' ? 'page' : undefined" @click="tab = 'external'">外协追溯</button>
-      <button v-if="availableTabs.includes('schedule')" type="button" :aria-current="tab === 'schedule' ? 'page' : undefined" @click="tab = 'schedule'">自制追溯</button>
-      <button v-if="availableTabs.includes('capacity')" type="button" :aria-current="tab === 'capacity' ? 'page' : undefined" @click="tab = 'capacity'">产能分析</button>
-      <button v-if="availableTabs.includes('execution')" type="button" :aria-current="tab === 'execution' ? 'page' : undefined" @click="tab = 'execution'">生产执行</button>
-      <button v-if="availableTabs.includes('drawings')" type="button" :aria-current="tab === 'drawings' ? 'page' : undefined" @click="tab = 'drawings'">图纸资料</button>
-      <button v-if="availableTabs.includes('suppliers')" type="button" :aria-current="tab === 'suppliers' ? 'page' : undefined" @click="tab = 'suppliers'">供应商库</button>
+    <nav v-else class="production-workbench__tabs pdm-tabs" :aria-label="areaTitle + '页签'">
+      <button v-for="key in availableTabs" :key="key" type="button" :aria-current="tab === key ? 'page' : undefined"
+        :class="{ 'shared-action': key === 'quality' || (area === 'external' && key === 'tracking') }"
+        @click="key === 'supply' ? showSupply() : tab = key">{{ key === 'tracking' && area === 'external' ? '接图分配' : labels[key] }}</button>
     </nav>
-    <template v-if="isProductionStatusTab(tab)">
+    <ProductionQuality v-if="tab === 'quality' && availableTabs.includes(tab)" :token="token" :username="username" :active="active" />
+    <ProductionSupplySummary v-else-if="(tab === 'overview' || tab === 'monthly') && availableTabs.includes(tab)"
+      :token="token" :active="active" :monthly="tab === 'monthly'" @project="showSupply" />
+    <ProductionSupply :initial-project="supplyProject" v-else-if="tab === 'supply' && availableTabs.includes('supply')" :token="props.token" :active="props.active"
+      :username="username" :can-follow="can('production.supply.follow')" :can-assign="can('production.assign')" />
+    <template v-else-if="isProductionStatusTab(tab)">
       <div class="production-workbench__grid" :class="{ 'production-workbench__grid--schedule': tab === 'schedule' }">
         <aside class="production-workbench__tree pdm-panel" aria-label="项目与发布包">
           <div class="production-workbench__toolbar" :class="{ 'production-workbench__toolbar--tracking': tab === 'tracking' }">
@@ -1105,7 +1125,7 @@ function printLotCard() {
               </div>
               <template v-else-if="checkedLines.length">
                 <p v-if="batchControlContext && !batchControlContext.canControl" role="status">
-                  当前项目的流程控制尚未授权。请在「权限中心 → 制造中心 → 发布跟踪」核对「暂停、恢复与取消生产」及其适用范围。
+                  当前项目的流程控制尚未授权。请在「权限中心 → 自制生产 → 发布跟踪」核对「暂停、恢复与取消生产」及其适用范围。
                 </p>
                 <template v-else>
                   <p v-if="!batchControlKinds.size" role="status">所选物料暂无可办理的生产批次或数量。</p>
@@ -1117,7 +1137,7 @@ function printLotCard() {
               <p v-if="flowLock" role="status">发布包{{ flowLock }}，生产明细仅可查看。</p>
               <details v-if="tab === 'tracking' && canAdjustDelivery" class="production-workbench__operation"><summary>调整紧急程度／需求日期</summary><label>紧急程度<select v-model="deliveryPriority"><option value="Normal">普通</option><option value="Priority">加急</option><option value="Urgent">紧急</option></select></label><label>需求日期<input v-model="deliveryRequiredOn" type="date"></label><label>调整原因<input v-model="deliveryReason" placeholder="填写协调原因"></label><button type="button" class="pdm-secondary-action" :disabled="pending" @click="saveDelivery">保存调整</button></details>
               <h4>生产批次</h4><div class="production-workbench__lots"><button v-for="lot in lineLots" :key="lot.id" type="button" :class="{ selected: selectedLotId === lot.id }" @click="selectedLotId = lot.id"><strong>{{ routeLabel(lot.route) }} · {{ lot.quantity }} {{ u9UnitName(selectedLine.unit) }}</strong><small>{{ lot.route === 'External' ? lot.supplier : displayUserName(lot.assignee, '待排产') }} · 预计 {{ dateLabel(lot.promisedOn) }}</small></button><p v-if="!lineLots.length">供应链尚未分配生产批次</p></div>
-              <dl v-if="tab === 'external' && selectedLot?.route === 'External'" aria-label="外协批次信息"><dt>供应商</dt><dd>{{ selectedLot.supplier || '—' }}</dd><dt>外协批次数量</dt><dd>{{ selectedLot.quantity }}</dd><dt>负责人</dt><dd><PersonName :name="displayUserName(selectedLot.assignee)" /></dd><dt>承诺交期</dt><dd :class="{ 'production-workbench__late-date': isLateDate(selectedLot.promisedOn, selectedLine.requiredOn) }">{{ dateLabel(selectedLot.promisedOn) }}</dd><dt>外协已交货</dt><dd>{{ movementTotal(state, selectedLot.id, 'ExternalDelivered') }}</dd></dl>
+              <dl v-if="tab === 'external' && selectedLot?.route === 'External'" aria-label="外协批次信息"><dt v-if="availableTabs.includes('supply') && state.scope !== 'Nameplate'">交期跟踪</dt><dd v-if="availableTabs.includes('supply') && state.scope !== 'Nameplate'"><button type="button" class="pdm-secondary-action" @click="showSupply(state.projectCode)">项目跟单</button></dd><dt>供应商</dt><dd>{{ selectedLot.supplier || '—' }}</dd><dt>外协批次数量</dt><dd>{{ selectedLot.quantity }}</dd><dt>负责人</dt><dd><PersonName :name="displayUserName(selectedLot.assignee)" /></dd><dt>承诺交期</dt><dd :class="{ 'production-workbench__late-date': isLateDate(selectedLot.promisedOn, selectedLine.requiredOn) }">{{ dateLabel(selectedLot.promisedOn) }}</dd><dt>外协已交货</dt><dd>{{ movementTotal(state, selectedLot.id, 'ExternalDelivered') }}</dd></dl>
               <template v-if="tab === 'tracking' && canAssign && state.receivedAt && (selectedLot || checkedLines.length)"><button type="button" class="pdm-secondary-action production-workbench__allocation-edit" :disabled="pending || !checkedLines.length && Boolean(allocationBlocked)" :title="!checkedLines.length && allocationBlocked || undefined" @click="checkedLines.length ? batchMode = 'assign' : showAllocationEdit = true">{{ checkedLines.length ? '批量修改所选分配' : '修改选中批次分配' }}</button><small v-if="!checkedLines.length && allocationBlocked" class="production-workbench__allocation-blocked">{{ allocationBlocked }}</small></template>
               <template v-if="tab === 'tracking' && canAssign && state.receivedAt"><details class="production-workbench__operation"><summary>新增分配自制／外协</summary><p>未分配数量 {{ unassigned }}；已有批次请使用“修改选中批次分配”。</p><label>方式<select v-model="assignRoute"><option value="Self">自制</option><option value="External">外协</option></select></label><label>本次数量<input v-quantity="requiresWholeQuantity(selectedLine.unit)" v-model.number="assignQuantity" type="number" min="0.001" step="any"></label><ProductionSupplierPicker v-if="assignRoute === 'External'" v-model="assignSupplierId" :token="token" :disabled="pending" @selected="assignSupplier = $event?.name ?? ''" /><label>负责人<input v-model="assignAssignee" placeholder="填写负责人"></label><label>承诺日期<input v-model="assignPromisedOn" type="date"></label><button type="button" class="pdm-primary-action" :disabled="pending || unassigned <= 0" @click="assign">确认新增分配</button></details></template>
               <template v-if="selectedLot"><ProductionRevisionDisposition v-if="selectedLot.frozen" ref="revisionPanel" :key="selectedLot.id" :state="state" :lot="selectedLot" :unit="selectedLine.unit" :can-resolve="canAssign || canSchedule && selectedLot.route === 'Self'" :pending="pending" @resolve="resolveRevision" /><details v-if="canAssign && selectedLot.route === 'External'" class="production-workbench__operation"><summary>更新外协承诺交期</summary><label>承诺日期<input v-model="promiseOn" type="date"></label><label>调整原因<input v-model="promiseReason" placeholder="填写供应商反馈或调整原因"></label><button type="button" class="pdm-secondary-action" :disabled="pending" @click="savePromise">保存承诺日期</button></details><details v-if="tab === 'tracking' && !flowLock && canUseTrackingOperations" class="production-workbench__operation"><summary>登记本次流转／操作记录</summary><ProductionOperationPanel v-if="record" :token="token" :username="username" :record="record" :line-id="selectedLine.id" @updated="record = $event" /></details><details v-else class="production-workbench__operation"><summary>{{ tab === 'external' ? '完整外协流转记录' : '完整流转记录' }}</summary><ol class="production-workbench__events"><li v-for="item in state.movements.filter(item => item.lotId === selectedLot?.id).slice().reverse()" :key="item.id"><time>{{ new Date(item.occurredAt).toLocaleString('zh-CN', { hour12: false }) }}</time><span>{{ item.operationName || movementLabels[item.kind] || '流程办理' }} {{ item.quantity }} · <PersonName :name="item.actorName || displayUserName(item.actor)" /></span><small v-if="item.workstationName">{{ item.workstationName }}</small><small v-if="item.fromStage || item.toStage">{{ item.fromStage }} → {{ item.toStage }}</small><small v-if="item.note">{{ item.note }}</small></li></ol><p v-if="!state.movements.some(item => item.lotId === selectedLot?.id)">暂无流转记录</p></details><button v-if="canSchedule && selectedLot.route === 'Self' && !selectedLot.frozen" type="button" class="pdm-secondary-action" @click="chooseScheduleLot(selectedLot)">安排自制生产</button></template>
@@ -1296,7 +1316,9 @@ function printLotCard() {
 .production-workbench input,.production-workbench select{height:30px;min-width:0;border:1px solid var(--pdm-border);border-radius:var(--pdm-radius-control);padding:0 8px;background:var(--pdm-surface);font:inherit;color:inherit;box-sizing:border-box}
 .production-workbench button{font:inherit;cursor:pointer}.production-workbench button:disabled{cursor:not-allowed;opacity:.55}
 .production-workbench__execution-actions,.production-workbench__tabs,.production-workbench__toolbar,.production-workbench__line-tools,.production-workbench__lines header{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.production-workbench__tabs{justify-content:flex-start;border-bottom:1px solid var(--pdm-border);gap:18px}.production-workbench__tabs button{border:0;background:none;min-height:36px;padding:6px 9px;color:var(--pdm-text-soft)}.production-workbench__tabs button[aria-current=page]{ color:var(--pdm-text);font-weight:700;border-bottom:2px solid var(--pdm-blue)}
+.production-workbench .production-workbench__tabs.pdm-tabs{flex:0 0 auto;flex-wrap:wrap;width:100%;justify-content:flex-start}
+.production-workbench .production-workbench__tabs.pdm-tabs button.shared-action{margin-left:auto!important}
+.production-workbench .production-workbench__tabs.pdm-tabs button.shared-action+.shared-action{margin-left:0!important}
 .production-workbench__toolbar{flex-wrap:wrap;justify-content:flex-start;font-size:12px}.production-workbench__toolbar label{display:flex;align-items:center;gap:7px}.production-workbench__toolbar label input{height:auto}
 .production-workbench__grid{flex:1;min-height:0;display:grid;grid-template-columns:clamp(180px,12vw,250px) minmax(0,1fr) clamp(228px,16vw,320px);gap:var(--pdm-container-gap)}.production-workbench__tree,.production-workbench__lines,.production-workbench__detail,.production-workbench__summary{padding:10px;min-width:0;box-sizing:border-box}.production-workbench__tree{overflow:auto}.production-workbench__tree-search{display:flex;align-items:center;gap:8px;margin:8px 0}.production-workbench__tree-search>input{flex:1;min-width:0;width:0}.production-workbench__project,.production-workbench__package{display:block;width:100%;border:0;text-align:left;background:transparent;padding:8px;border-radius:5px}.production-workbench__project{display:flex;align-items:center;gap:5px;border-top:1px solid var(--pdm-border);white-space:nowrap}.production-workbench__project span{overflow:hidden;text-overflow:ellipsis}.production-workbench__project small{margin-left:auto;flex:none}.production-workbench__package{margin:2px 0 2px 8px;width:calc(100% - 8px);border-left:2px solid transparent}.production-workbench__package.selected{background:var(--pdm-blue-soft);border-color:var(--pdm-blue)}.production-workbench__package span{display:flex;align-items:center;justify-content:space-between;gap:4px}.production-workbench__package em{font-style:normal; color:var(--pdm-text);white-space:nowrap}.production-workbench__package small{display:block;color:var(--pdm-text-soft);margin-top:3px}.production-workbench__package b{color:var(--pdm-danger)}
 .production-workbench__lines{display:flex;flex-direction:column;overflow:hidden}.production-workbench__lines > header{flex:0 0 auto;min-height:56px;align-items:flex-start;align-content:flex-start}.production-workbench__lines header p{font-size:11px}.production-workbench__state{font-size:12px; color:var(--pdm-text);margin-left:7px}.production-workbench__line-tools{flex:0 0 auto;padding:8px 0;border-top:1px solid var(--pdm-border)}.production-workbench__line-tools nav{display:flex;gap:3px}.production-workbench__line-tools button{border:0;background:none;padding:5px 7px}.production-workbench__line-tools button[aria-pressed=true]{ color:var(--pdm-text);font-weight:700;border-bottom:2px solid var(--pdm-blue)}.production-workbench__line-tools input{width:190px}

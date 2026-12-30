@@ -27,6 +27,9 @@ public sealed record ProductionLot(
 {
     public IReadOnlyList<ProductionScheduleSlot> Schedule { get; init; } = [];
     public Guid? SupplierId { get; init; }
+    // 仅跟单接口可读，制造查询、扫码和采购跟踪不返回催办或异常详情。
+    [System.Text.Json.Serialization.JsonIgnore] public SupplyLog? Supply { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public SupplyArchive[] SupplyArchives { get; init; } = [];
     public Guid? AllocationBaselineId { get; init; }
 }
 
@@ -131,6 +134,12 @@ public partial interface IProductionTrackingStore
     Task<bool> SaveScanCatalogAsync(ProductionScanCatalog catalog, long expectedVersion, CancellationToken ct);
     Task<DateTimeOffset> ActivationAtAsync(CancellationToken ct);
     Task<IReadOnlyList<ProductionTrackingRecord>> ListProjectAsync(Guid projectId, CancellationToken ct);
+    async Task<IReadOnlyList<ProductionTrackingRecord>> ListSupplyAsync(Guid companyId, Guid[] projects, CancellationToken ct)
+    {
+        var ids = projects.ToHashSet();
+        return (await ListCompanyAsync(companyId, ct)).Where(r => ids.Contains(r.State.ProjectId)
+            && SupplyRules.NonStandard(r.State.Scope) && r.State.Lots.Any(l => l.Route == "External")).ToArray();
+    }
     Task<IReadOnlyList<ProductionTrackingRecord>> ListCompanyAsync(Guid companyId, CancellationToken ct);
     Task<IReadOnlyList<ProductionTrackingRecord>> FindNameplateSerialAsync(string serialNumber, Guid? companyId, CancellationToken ct);
     Task<ProductionTrackingRecord?> FindAsync(Guid releasePackageId, CancellationToken ct);
@@ -500,6 +509,11 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             if (projected is null) throw new PdmNotFoundException("该发布包没有当前页签可查看的生产批次。");
             result = result with { State = projected };
         }
+        return WithDrawingRevisions(result, package);
+    }
+
+    private static ProductionTrackingRecord WithDrawingRevisions(ProductionTrackingRecord result, ReleasePackage package)
+    {
         var frozen = ProductionDrawingQuantities.FrozenItems(package);
         return result with { State = result.State with { Lines = result.State.Lines.Select(line =>
         {
@@ -888,6 +902,8 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             throw new PdmRuleException("外协分配必须选择供应商并填写承诺日期。");
         var updatedLot = ReallocateLot(lot, input.Route, input.Quantity, input.Supplier,
             input.SupplierId, input.Assignee, input.PromisedOn);
+        if (SupplyRules.NonStandard(state.Scope))
+            updatedLot = SupplyRules.RecordAllocation(lot, updatedLot, input.RequestId, actor, clock.GetUtcNow(), input.Reason);
         var updated = state with
         {
             Lots = state.Lots.Select(item => item.Id == lot.Id ? updatedLot : item).ToArray(),
@@ -942,6 +958,8 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
                 var changed = ReallocateLot(lot, input.Route, lot.Quantity, input.Supplier, input.SupplierId,
                     string.IsNullOrWhiteSpace(input.Assignee) ? lot.Assignee : input.Assignee,
                     input.PromisedOn ?? lot.PromisedOn);
+                if (SupplyRules.NonStandard(state.Scope))
+                    changed = SupplyRules.RecordAllocation(lot, changed, input.RequestId, actor, clock.GetUtcNow(), input.Reason);
                 lots[lots.FindIndex(item => item.Id == lot.Id)] = changed;
                 movements.Add(new ProductionMovement(Guid.NewGuid(), input.RequestId, lot.Id, "AllocationChanged",
                     lot.Quantity, actor, clock.GetUtcNow(), AllocationNote(lot, changed, input.Reason)) { ResetsFlow = lot.Route != changed.Route });
@@ -1032,7 +1050,10 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             if (lot.Route != "External") throw new PdmRuleException("供应商承诺交期只适用于外协批次。");
             return state with
             {
-                Lots = state.Lots.Select(item => item.Id == lot.Id ? item with { PromisedOn = input.PromisedOn } : item).ToArray(),
+                Lots = state.Lots.Select(item => item.Id != lot.Id ? item :
+                    SupplyRules.NonStandard(state.Scope)
+                        ? SupplyRules.RecordAllocation(item, item with { PromisedOn = input.PromisedOn }, input.RequestId, actor, clock.GetUtcNow(), input.Reason)
+                        : item with { PromisedOn = input.PromisedOn }).ToArray(),
                 Movements = state.Movements.Append(new ProductionMovement(Guid.NewGuid(), input.RequestId,
                     lot.Id, "PromiseChanged", 0, actor, clock.GetUtcNow(), input.Reason.Trim())).ToArray()
             };

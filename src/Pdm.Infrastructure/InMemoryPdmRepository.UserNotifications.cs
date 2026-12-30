@@ -132,7 +132,8 @@ public sealed partial class InMemoryPdmRepository : IInboxWorkStore
             .OrderByDescending(item => item.CreatedAt).ToArray());
     }
 
-    public Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken, bool excludeStockAlerts = false)
+    public Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken,
+        bool excludeStockAlerts = false, NotificationPopupQuery? popups = null)
     {
         lock (gate)
         {
@@ -147,10 +148,12 @@ public sealed partial class InMemoryPdmRepository : IInboxWorkStore
                 .Where(item => item.Category != "stocked-material" || TenantContext.CompanyId is not Guid stockedCompany || item.SourceKey.StartsWith($"stocked-low:{stockedCompany:N}:", StringComparison.Ordinal))
                 .Where(item => !excludeStockAlerts || !StockAlertNotifications.IsStockAlert(item))
                 .Where(item => !item.IsPlanDeadlineReminder && !item.Category.StartsWith(ProjectActivityFeed.Prefix, StringComparison.Ordinal))
+                .Where(item => popups is null || popups.OpenIds.Contains(item.Id)
+                    || item.CreatedAt >= popups.StartedAt && NotificationReminderRules.IsPopupCandidate(item))
                 .OrderBy(item => item.ReadAt is not null)
                 .ThenByDescending(item => item.CreatedAt)
                 .ThenByDescending(item => item.Id)
-                .Take(Math.Clamp(take, 1, 200))
+                .Take(popups is null ? Math.Clamp(take, 1, 200) : int.MaxValue)
                 .ToArray());
         }
     }

@@ -2615,7 +2615,7 @@ public static class PdmEndpointExtensions
             return Results.Ok(await ProjectActivityFeed.ReadAsync(repository, actor, role, clock.GetUtcNow(), ct));
         });
 
-        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, bool? groupStockAlerts, bool? includePlanTodos, bool? includeWorkItems, ProjectPlanningService planning, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
+        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, bool? groupStockAlerts, bool? includePlanTodos, bool? includeWorkItems, bool? persistentPopups, ProjectPlanningService planning, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var returnComments = includePopups == true ? new Dictionary<Guid, string>() : null;
@@ -2667,15 +2667,19 @@ public static class PdmEndpointExtensions
             var visible = notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
                 ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item).ToArray();
             if (returnComments is null && groupStockAlerts != true && includePlanTodos != true && includeWorkItems != true) return Results.Ok(visible);
+            UserNotification[] materialTasks = [];
             if ((includeWorkItems == true || includePopups == true) && TenantContext.Current is { } tenant
                 && repository is IMaterialWatchStore && (canReceive || includeWorkItems != true
                     && await NotificationRecipientPolicy.CanReceiveAsync(repository, actor, cancellationToken)))
             {
-                var materialTasks = await context.RequestServices.GetRequiredService<MaterialWatchService>().MineAsync(tenant, cancellationToken);
+                materialTasks = await context.RequestServices.GetRequiredService<MaterialWatchService>().MineAsync(tenant, cancellationToken);
                 visible = visible.Concat(materialTasks.Where(n => includeWorkItems == true || n.Category == UnreleasedMaterials.Category)).ToArray();
             }
             var popupInbox = returnComments is null ? new NotificationInboxWithPopups(visible, [])
-                : await reminders.PopupInboxAsync(TenantContext.Current, visible, returnComments, cancellationToken);
+                : persistentPopups == true
+                    ? await reminders.PersistentPopupInboxAsync(TenantContext.Current, visible,
+                        materialTasks.Where(item => item.Category == UnreleasedMaterials.Category).ToArray(), returnComments, cancellationToken)
+                    : await reminders.PopupInboxAsync(TenantContext.Current, visible, returnComments, cancellationToken);
             var planTodos = includePlanTodos == true && canReceive
                 ? await planning.ListMyPlanTodosAsync(actor, TenantContext.CompanyId, cancellationToken) : [];
             return Results.Ok(popupInbox with { StockAlertGroups = stockAlerts, PlanTodos = planTodos });

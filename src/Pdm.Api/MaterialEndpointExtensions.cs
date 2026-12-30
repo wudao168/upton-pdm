@@ -47,7 +47,7 @@ public static class MaterialEndpointExtensions
             return Results.Ok(await service.ListMaterialBrandsAsync(query, actor, role, cancellationToken));
         });
 
-        api.MapGet("/materials/page", async (string? query, string? categoryCode, string? brand, bool? includeArchived, int? page, int? pageSize, string? createdAtOrder, bool? ordinaryOnly, string? sortBy, string? sortOrder, string? picker, string? bomKind, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
+        api.MapGet("/materials/page", async (string? query, string? nameFilter, string? specificationFilter, string? categoryCode, string? brand, bool? includeArchived, int? page, int? pageSize, string? createdAtOrder, bool? ordinaryOnly, string? sortBy, string? sortOrder, string? picker, string? bomKind, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             MaterialPickerFilter? filter = (picker, bomKind) switch
@@ -59,7 +59,8 @@ public static class MaterialEndpointExtensions
                 ("bomReference", "Electrical") => new(MaterialKind.Electrical),
                 _ => throw new PdmRuleException("选料范围或 BOM 分类不受支持。")
             };
-            var result = await service.ListMaterialPageAsync(query, categoryCode, brand, includeArchived ?? false, page ?? 1, pageSize ?? 50, actor, role, cancellationToken, createdAtOrder, ordinaryOnly ?? false, sortBy, sortOrder, filter);
+            var result = await service.ListMaterialPageAsync(query, categoryCode, brand, includeArchived ?? false, page ?? 1, pageSize ?? 50, actor, role, cancellationToken, createdAtOrder, ordinaryOnly ?? false, sortBy, sortOrder, filter,
+                new MaterialFieldFilter(nameFilter, specificationFilter));
             return Results.Ok(new
             {
                 Items = result.Items.Select(MapMaterial),
@@ -170,15 +171,13 @@ public static class MaterialEndpointExtensions
             return Results.Ok(await service.PreviewImportAsync(rows, actor, role, cancellationToken));
         }).DisableAntiforgery();
 
-        api.MapPost("/materials/import", async (IFormFile file, HttpContext context, MaterialService service, MaterialSyncBatchService syncBatches, CancellationToken cancellationToken) =>
+        api.MapPost("/materials/import", async (IFormFile file, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
         {
             ValidateMaterialImportFile(file);
             var (actor, role) = CurrentUser(context.User);
             await using var input = file.OpenReadStream();
             var rows = ReadMaterialImportWorkbook(input);
             var result = await service.ImportAsync(rows, actor, role, cancellationToken);
-            if (result.Tasks.Count > 0)
-                await syncBatches.CreateAutomaticAsync(result.Tasks.Select(task => task.Id).ToArray(), actor, cancellationToken);
             return Results.Ok(new { result.ImportedCount, Materials = result.Materials.Select(MapMaterial) });
         }).DisableAntiforgery();
 

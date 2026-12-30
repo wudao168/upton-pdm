@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using Microsoft.Win32;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Threading;
 using Button = System.Windows.Controls.Button;
 using Color = System.Windows.Media.Color;
 using ColorConverter = System.Windows.Media.ColorConverter;
@@ -17,20 +17,16 @@ namespace Upton.Pdm.Desktop;
 
 public partial class DesktopNotificationPopup : Window
 {
-    private const double CardWidth = 380;
+    private const double CardWidth = 420;
     private const double CardInset = 16;
-    private readonly DispatcherTimer dismissTimer = new(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(8) };
+    private bool closingFromOwner;
     private System.Windows.Point monitorBottomRight;
 
     internal DesktopNotificationPopup(string theme)
     {
         InitializeComponent();
         ApplyTheme(theme);
-        dismissTimer.Tick += (_, _) => Close();
-        MouseEnter += (_, _) => dismissTimer.Stop();
-        MouseLeave += (_, _) => ResumeDismissTimer();
-        IsKeyboardFocusWithinChanged += (_, _) => ResumeDismissTimer();
-        Closed += (_, _) => dismissTimer.Stop();
+        SizeChanged += (_, args) => AnchorVertically(args.NewSize.Height);
     }
 
     internal event Action<string>? ViewRequested;
@@ -41,11 +37,11 @@ public partial class DesktopNotificationPopup : Window
         var scroll = IsVisible ? PopupItems.Template.FindName("PopupScroll", PopupItems) as ScrollViewer : null;
         var offset = scroll?.VerticalOffset ?? 0;
         PopupItems.ItemsSource = messages.Select(message => new DesktopReminderCard(message)).ToArray();
+        PopupCount.Text = $"{messages.Count} 条待关闭";
         if (scroll is null) return;
 
         PositionAtMonitorCorner();
         scroll.ScrollToVerticalOffset(offset);
-        ResumeDismissTimer();
     }
 
     public void ShowOnMonitor(Window mainWindow)
@@ -60,15 +56,17 @@ public partial class DesktopNotificationPopup : Window
         MaxHeight = size.Y - 2 * (CardInset - padding.Bottom);
         PositionAtMonitorCorner();
         Show();
-        ResumeDismissTimer();
     }
 
     private void PositionAtMonitorCorner()
     {
-        PopupItems.Measure(new System.Windows.Size(Width, MaxHeight));
+        PopupRoot.Measure(new System.Windows.Size(Width, MaxHeight));
         Left = monitorBottomRight.X - Width - CardInset + PopupItems.Padding.Right;
-        Top = monitorBottomRight.Y - PopupItems.DesiredSize.Height - CardInset + PopupItems.Padding.Bottom;
+        AnchorVertically(PopupRoot.DesiredSize.Height);
     }
+
+    private void AnchorVertically(double height) =>
+        Top = monitorBottomRight.Y - Math.Min(MaxHeight, height) - CardInset + PopupItems.Padding.Bottom;
 
     private void ApplyTheme(string theme)
     {
@@ -81,9 +79,11 @@ public partial class DesktopNotificationPopup : Window
         Resources["PopupBorder"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#484848" : "#D6D6D6");
         Resources["PopupHover"] = highContrast ? SystemColors.ControlBrush : Brush(dark ? "#272727" : "#F1F1F1");
         Resources["PopupIcon"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#5EE4AB" : "#0F7658");
-        Resources["PopupIconSurface"] = highContrast ? SystemColors.WindowBrush : Brush(dark ? "#1C3027" : "#E5F8F1");
         Resources["PopupPriorityIcon"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#F5A524" : "#92400E");
         Resources["PopupPrioritySurface"] = highContrast ? SystemColors.WindowBrush : Brush(dark ? "#2D2305" : "#FFF6DF");
+        Resources["PopupAccent"] = highContrast ? SystemColors.WindowTextBrush : Brush("#10B981");
+        Resources["PopupHeading"] = highContrast ? SystemColors.HighlightBrush : Brush("#047857");
+        Resources["PopupHeadingText"] = highContrast ? SystemColors.HighlightTextBrush : Brush("#FFFFFF");
     }
 
     private static SolidColorBrush Brush(string hex)
@@ -93,14 +93,28 @@ public partial class DesktopNotificationPopup : Window
         return brush;
     }
 
-    private void ResumeDismissTimer()
+    internal void ShowCloseError()
     {
-        dismissTimer.Stop();
-        if (IsVisible && PopupItems.Items.Count == 1 && !IsMouseOver && !IsKeyboardFocusWithin) dismissTimer.Start();
+        PopupError.Visibility = Visibility.Visible;
+        PositionAtMonitorCorner();
+    }
+
+    internal void CloseFromOwner()
+    {
+        closingFromOwner = true;
+        Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        e.Cancel = !closingFromOwner;
     }
 
     private void DismissClick(object sender, RoutedEventArgs args)
     {
+        PopupError.Visibility = Visibility.Collapsed;
+        PositionAtMonitorCorner();
         if (sender is Button { Tag: string id }) DismissRequested?.Invoke(id);
     }
 
@@ -119,20 +133,23 @@ internal sealed class DesktopReminderCard
         Id = message.Id;
         Title = string.IsNullOrWhiteSpace(title) ? "UPLM 新消息" : title;
         Important = detail?.Important == true;
-        Emphasis = string.IsNullOrWhiteSpace(detail?.Emphasis) ? "" : detail!.Emphasis + "  ";
+        Emphasis = detail?.Emphasis ?? "";
         Requirement = detail?.Requirement ?? message.Content;
         Fields = detail?.Fields ?? Array.Empty<DesktopReminderPopupField>();
-        ViewLabel = string.IsNullOrWhiteSpace(detail?.ViewLabel) ? "查看" : detail!.ViewLabel;
+        ViewLabel = string.IsNullOrWhiteSpace(detail?.ViewLabel) ? "查看详情" : detail!.ViewLabel;
+        Status = !string.IsNullOrEmpty(message.ResolvedAt) ? "已处理" : !string.IsNullOrEmpty(message.ReadAt) ? "已读" : "";
     }
 
     public string Id { get; }
     public string Title { get; }
     public bool Important { get; }
     public string Emphasis { get; }
+    public bool HasEmphasis => !string.IsNullOrWhiteSpace(Emphasis);
     public string Requirement { get; }
-    public string RequirementTooltip => (Emphasis + Requirement).TrimEnd();
-    public bool HasRequirement => RequirementTooltip.Length > 0;
+    public bool HasRequirement => HasEmphasis || !string.IsNullOrWhiteSpace(Requirement);
     public DesktopReminderPopupField[] Fields { get; }
     public bool HasFields => Fields.Length > 0;
     public string ViewLabel { get; }
+    public string Status { get; }
+    public bool HasStatus => Status.Length > 0;
 }

@@ -3,6 +3,30 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
+public sealed class MaterialFieldFilter
+{
+    public string? Name { get; }
+    public string? Specification { get; }
+
+    public MaterialFieldFilter(string? name, string? specification)
+    {
+        Name = Normalize(name);
+        Specification = Normalize(specification);
+    }
+
+    public bool Matches(PdmMaterial item) =>
+        (Name is null || (item.Name?.Contains(Name, StringComparison.OrdinalIgnoreCase) ?? false))
+        && (Specification is null || string.Equals(item.Specification?.Trim(), Specification, StringComparison.OrdinalIgnoreCase));
+
+    private static string? Normalize(string? value)
+    {
+        var trimmed = value?.Trim();
+        if (trimmed?.Length > MaterialKeywordSearch.MaximumLength)
+            throw new PdmRuleException($"名称或规格筛选最多可输入{MaterialKeywordSearch.MaximumLength}个字符。");
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+}
+
 /// <summary>Ranking and token rules for the four material lists and their database queries.</summary>
 public sealed class MaterialKeywordSearch
 {

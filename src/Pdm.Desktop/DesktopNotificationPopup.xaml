@@ -35,6 +35,15 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="PrimaryPopupButton" TargetType="Button" BasedOn="{StaticResource PopupButton}">
+            <Setter Property="Background" Value="{DynamicResource PopupHeading}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PopupHeadingText}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Foreground" Value="{DynamicResource PopupText}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
         <DataTemplate x:Key="PopupCard">
             <Grid Margin="0,8,0,0" TextElement.Foreground="{DynamicResource PopupText}">
                 <Border CornerRadius="20" Background="{DynamicResource PopupSurface}" IsHitTestVisible="False">
@@ -44,42 +53,19 @@
                 </Border>
                 <Border CornerRadius="20" Background="{DynamicResource PopupSurface}" Padding="16">
                     <StackPanel>
-                        <DockPanel Margin="0,0,0,8" LastChildFill="False">
-                            <Border DockPanel.Dock="Left" Width="28" Height="28" CornerRadius="14">
-                                <Border.Style>
-                                    <Style TargetType="Border">
-                                        <Setter Property="Background" Value="{DynamicResource PopupIconSurface}"/>
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding Important}" Value="True">
-                                                <Setter Property="Background" Value="{DynamicResource PopupPrioritySurface}"/>
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Border.Style>
-                                <Viewbox Width="15" Height="15">
-                                    <Path StrokeThickness="2" StrokeLineJoin="Round"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                          Data="M18 8 A6 6 0 0 0 6 8 C6 15 3 15 3 17 H21 C21 15 18 15 18 8 M10 21 Q12 23 14 21">
-                                        <Path.Style>
-                                            <Style TargetType="Path">
-                                                <Setter Property="Stroke" Value="{DynamicResource PopupIcon}"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding Important}" Value="True">
-                                                        <Setter Property="Stroke" Value="{DynamicResource PopupPriorityIcon}"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Path.Style>
-                                    </Path>
-                                </Viewbox>
+                        <DockPanel>
+                            <Border DockPanel.Dock="Right" Margin="6,0,0,0" Padding="6,2" CornerRadius="12"
+                                    VerticalAlignment="Top" Background="{DynamicResource PopupHover}"
+                                    Visibility="{Binding HasStatus, Converter={StaticResource ShowWhenTrue}}">
+                                <TextBlock Text="{Binding Status}" FontSize="11"/>
                             </Border>
-                            <TextBlock DockPanel.Dock="Left" Text="UPLM" FontWeight="SemiBold" Margin="8,0,0,0" VerticalAlignment="Center"/>
-                            <Button DockPanel.Dock="Right" Width="28" Content="×" FontSize="17" Background="Transparent"
-                                    Foreground="{DynamicResource PopupMuted}" BorderThickness="0" Style="{StaticResource PopupButton}"
-                                    automation:AutomationProperties.Name="关闭消息提醒" Tag="{Binding Id}" Click="DismissClick"/>
+                            <Border DockPanel.Dock="Right" Margin="6,0,0,0" Padding="6,2" CornerRadius="12"
+                                    VerticalAlignment="Top" Background="{DynamicResource PopupPrioritySurface}"
+                                    Visibility="{Binding Important, Converter={StaticResource ShowWhenTrue}}">
+                                <TextBlock Text="重要" FontSize="11" Foreground="{DynamicResource PopupPriorityIcon}"/>
+                            </Border>
+                            <TextBlock Text="{Binding Title}" FontSize="16" FontWeight="SemiBold" LineHeight="22" TextWrapping="Wrap"/>
                         </DockPanel>
-                        <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold" LineHeight="20" MaxHeight="40"
-                                   TextWrapping="Wrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
                         <Border CornerRadius="8" Margin="0,8,0,0" Visibility="{Binding HasRequirement, Converter={StaticResource ShowWhenTrue}}">
                             <Border.Style>
                                 <Style TargetType="Border">
@@ -91,8 +77,11 @@
                                     </Style.Triggers>
                                 </Style>
                             </Border.Style>
-                            <TextBlock TextWrapping="Wrap" TextTrimming="CharacterEllipsis" LineHeight="18" MaxHeight="54"
-                                       ToolTip="{Binding RequirementTooltip}"><Bold><Run Text="{Binding Emphasis, Mode=OneWay}"/></Bold><Run Text="{Binding Requirement, Mode=OneWay}"/></TextBlock>
+                            <StackPanel>
+                                <TextBlock Text="{Binding Emphasis}" FontWeight="Bold" TextWrapping="Wrap"
+                                           Visibility="{Binding HasEmphasis, Converter={StaticResource ShowWhenTrue}}"/>
+                                <TextBlock Text="{Binding Requirement}" TextWrapping="Wrap" LineHeight="18"/>
+                            </StackPanel>
                         </Border>
                         <ItemsControl ItemsSource="{Binding Fields}" Margin="0,8,0,0" Visibility="{Binding HasFields, Converter={StaticResource ShowWhenTrue}}">
                             <ItemsControl.ItemTemplate>
@@ -103,20 +92,47 @@
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="{Binding Label}" Foreground="{DynamicResource PopupMuted}"/>
-                                        <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="{Binding Value}" TextTrimming="CharacterEllipsis"
-                                                   ToolTip="{Binding Value}"/>
+                                        <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="{Binding Value}" TextWrapping="Wrap"/>
                                     </Grid>
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
-                        <Button Content="{Binding ViewLabel}" Tag="{Binding Id}" Width="80" HorizontalAlignment="Left"
-                                Margin="0,8,0,0" Style="{StaticResource PopupButton}" Click="ViewClick"/>
+                        <WrapPanel Margin="0,8,0,0">
+                            <Button Content="{Binding ViewLabel}" Tag="{Binding Id}" Width="80" Margin="0,0,5,0"
+                                    Style="{StaticResource PrimaryPopupButton}" Click="ViewClick"/>
+                            <Button Content="关闭提醒" Tag="{Binding Id}" Width="80"
+                                    automation:AutomationProperties.Name="关闭提醒" Style="{StaticResource PopupButton}" Click="DismissClick"/>
+                        </WrapPanel>
                     </StackPanel>
+                </Border>
+                <Border Width="4" Margin="0,16,0,16" CornerRadius="2" HorizontalAlignment="Left" IsHitTestVisible="False">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="{DynamicResource PopupAccent}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Important}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource PopupPriorityIcon}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
                 </Border>
             </Grid>
         </DataTemplate>
     </Window.Resources>
-    <ItemsControl x:Name="PopupItems" Padding="12,4,12,12" ItemTemplate="{StaticResource PopupCard}"
+    <DockPanel x:Name="PopupRoot">
+        <Border DockPanel.Dock="Top" Margin="12,0,12,0" CornerRadius="20" Padding="14,9"
+                Background="{DynamicResource PopupHeading}">
+            <DockPanel TextElement.Foreground="{DynamicResource PopupHeadingText}">
+                <TextBlock x:Name="PopupCount" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+                <TextBlock FontSize="14" FontWeight="SemiBold" Text="UPLM 消息提醒"/>
+            </DockPanel>
+        </Border>
+        <Border x:Name="PopupError" DockPanel.Dock="Top" Margin="12,8,12,0" CornerRadius="8" Padding="10,7"
+                Visibility="Collapsed" Background="{DynamicResource PopupPrioritySurface}">
+            <TextBlock Text="关闭提醒失败，请重试。" Foreground="{DynamicResource PopupPriorityIcon}"/>
+        </Border>
+        <ItemsControl x:Name="PopupItems" Padding="12,0,12,12" ItemTemplate="{StaticResource PopupCard}"
                   VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel">
         <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
@@ -129,5 +145,6 @@
                 </ScrollViewer>
             </ControlTemplate>
         </ItemsControl.Template>
-    </ItemsControl>
+        </ItemsControl>
+    </DockPanel>
 </Window>

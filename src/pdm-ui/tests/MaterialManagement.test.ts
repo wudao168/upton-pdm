@@ -381,33 +381,36 @@ describe('MaterialManagement', () => {
     wrapper.unmount()
   })
 
-  it('上传Excel后先预检，确认后按分类审核规则导入', async () => {
+  it('上传 Excel 后先预检，确认后生成待审核草稿', async () => {
     const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     const wrapper = mount(MaterialManagement, {
       attachTo: document.body,
       props: { token: 'token', canEdit: true, canApprove: false, canManageIntegration: false },
       global: { plugins: [ElementPlus] },
     })
-    await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '批量导入')!.trigger('click')
-    await flushPromises()
-    expect(document.body.textContent).toContain('Excel批量新增料品')
-    expect(document.body.textContent).toContain('U9C分类编码、物料名称、计量单位、规格型号')
+    try {
+      await flushPromises()
+      await wrapper.findAll('button').find(button => button.text() === '批量导入')!.trigger('click')
+      await flushPromises()
+      expect(document.body.textContent).toContain('Excel批量新增料品')
+      expect(document.body.textContent).toContain('导入后生成草稿，标准化审核通过后才会同步 U9C')
 
-    const file = new File(['xlsx'], '料品.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
-    const input = wrapper.get('input[type="file"]')
-    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
-    await input.trigger('change')
-    await flushPromises()
-    expect(api.previewMaterialImport).toHaveBeenCalledWith(file, 'token')
-    expect(document.body.textContent).toContain('可导入 1 行')
+      const file = new File(['xlsx'], '料品.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+      const input = wrapper.get('input[type="file"]')
+      Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+      await input.trigger('change')
+      await flushPromises()
+      expect(api.previewMaterialImport).toHaveBeenCalledWith(file, 'token')
+      expect(document.body.textContent).toContain('可导入 1 行')
 
-    await wrapper.findAll('button').find(button => button.text() === '确认导入')!.trigger('click')
-    await flushPromises()
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('按取号设置中的分类审核规则处理'), '确认批量导入', expect.any(Object))
-    expect(api.importMaterials).toHaveBeenCalledWith(file, 'token')
-    wrapper.unmount()
-    confirm.mockRestore()
+      await wrapper.findAll('button').find(button => button.text() === '确认导入')!.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledWith(expect.stringContaining('全部生成草稿，标准化审核通过后才会同步 U9C'), '确认批量导入', expect.any(Object))
+      expect(api.importMaterials).toHaveBeenCalledWith(file, 'token')
+    } finally {
+      wrapper.unmount()
+      confirm.mockRestore()
+    }
   })
 
   it('opens the selected material association from the material master list', async () => {
@@ -514,7 +517,7 @@ describe('MaterialManagement', () => {
     })
     const wrapper = mount(MaterialManagement, { props: { token: 'token', canEdit: true, canApprove: true, canManageIntegration: false }, global: { plugins: [ElementPlus] } })
     await flushPromises()
-    await wrapper.get('.material-toolbar .el-input input').setValue(search)
+    await wrapper.get('input[aria-label="搜索料品"]').setValue(search)
     await wrapper.get('.material-toolbar__search-button').trigger('click')
     await flushPromises()
     wrapper.findComponent({ name: 'ElPagination' }).vm.$emit('update:current-page', 2)
@@ -526,7 +529,7 @@ describe('MaterialManagement', () => {
     await flushPromises()
     expect(api.createMaterial).toHaveBeenCalledOnce()
     expect(api.listMaterialPage).toHaveBeenLastCalledWith('token', expect.objectContaining({ query: expectedSearch, page: 1 }), expect.anything())
-    expect(wrapper.get('.material-toolbar .el-input input').element).toHaveProperty('value', expectedSearch)
+    expect(wrapper.get('input[aria-label="搜索料品"]').element).toHaveProperty('value', expectedSearch)
     const rows = wrapper.findAll('.material-table .el-table__body-wrapper tbody tr')
     expect(rows).toHaveLength(50)
     expect(rows[0].text()).toContain('NEW-001')

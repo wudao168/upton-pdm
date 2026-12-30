@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Dapper;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
 using Upton.Pdm.Application;
@@ -21,11 +23,13 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return (await connection.QueryAsync<BomHeaderMaterialLink>(new CommandDefinition(BomHeaderMaterialLinksSql, cancellationToken: cancellationToken))).ToArray();
     }
     private readonly string connectionString;
+    private readonly ILogger<MySqlMaterialRepository>? logger;
     private static readonly JsonSerializerOptions jsonOptions = new(JsonSerializerDefaults.Web);
 
-    public MySqlMaterialRepository(IOptions<PdmDatabaseOptions> options)
+    public MySqlMaterialRepository(IOptions<PdmDatabaseOptions> options, ILogger<MySqlMaterialRepository>? logger = null)
     {
         connectionString = options.Value.ConnectionString;
+        this.logger = logger;
         if (string.IsNullOrWhiteSpace(connectionString)) throw new InvalidOperationException("PLM MySQL连接字符串未配置。 ");
         DefaultTypeMap.MatchNamesWithUnderscores = true;
     }
@@ -86,10 +90,12 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         int pageSize,
         CancellationToken cancellationToken,
         string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null,
-        MaterialPickerFilter? picker = null)
+        MaterialPickerFilter? picker = null, MaterialFieldFilter? fields = null)
     {
-        await using var connection = await OpenAsync(cancellationToken);
         var search = MaterialKeywordSearch.Parse(query);
+        using var timing = logger is null ? null : new MaterialPageTiming(logger);
+        await using var connection = await OpenAsync(cancellationToken);
+        timing?.Next("筛选准备");
         var normalizedCategory = string.IsNullOrWhiteSpace(categoryCode) ? null : $"{categoryCode.Trim()}%";
         var normalizedBrand = string.IsNullOrWhiteSpace(brand) ? null : brand.Trim();
 
@@ -109,6 +115,17 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             Offset = (long)(normalizedPage - 1) * normalizedPageSize,
             PageSize = normalizedPageSize
         });
+        if (fields?.Name is { } name)
+        {
+            parameters.Add("FilterName", name);
+            filters += " AND LOCATE(UPPER(CONVERT(@FilterName USING utf8mb4)) COLLATE utf8mb4_0900_as_ci, name_lookup COLLATE utf8mb4_0900_as_ci)>0";
+        }
+        if (fields?.Specification is { } specification)
+        {
+            parameters.Add("FilterSpecification", specification);
+            filters += " AND specification_lookup=UPPER(@FilterSpecification)"
+                + " AND CAST(specification_lookup AS BINARY)=CAST(UPPER(@FilterSpecification) AS BINARY)";
+        }
         if (ordinaryOnly) filters +=
             " AND NOT EXISTS (SELECT 1 FROM project_bom_header h WHERE h.material_id=material_master.id)" +
             " AND NOT EXISTS (SELECT 1 FROM bom_version v WHERE v.mother_material_id=material_master.id AND v.bom_kind IN ('Standard','NonStandard','Electrical'))" +
@@ -127,6 +144,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         if (search.ExactMaterialCode is { } exactCode)
         {
             parameters.Add("ExactCode", exactCode);
+            timing?.Next("料号精确查询");
             var exact = await connection.QuerySingleOrDefaultAsync<MaterialRow>(new CommandDefinition(
                 MaterialSelect + filters + " AND material_code=@ExactCode", parameters, cancellationToken: cancellationToken));
             var exactBrands = picker is null ? null : MaterialPickerFilter.SortBrandOptions([exact?.DisplayBrand ?? exact?.Brand]);
@@ -138,6 +156,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         string[]? brands = null;
         if (!searching && picker is not null)
         {
+            timing?.Next("可选品牌");
             var available = await connection.QueryAsync<string>(new CommandDefinition(
                 "SELECT DISTINCT TRIM(brand) FROM material_master" + filters + " AND NULLIF(TRIM(brand),'') IS NOT NULL",
                 parameters, cancellationToken: cancellationToken));
@@ -146,10 +165,13 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 ? " AND (LOCATE(LOWER(@Brand),LOWER(brand))>0 OR UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @BrandNames)"
                 : " AND UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @BrandNames";
         }
-        var total = searching ? 0 : await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT COUNT(*) FROM material_master" + filters,
-            parameters,
-            cancellationToken: cancellationToken));
+        var total = 0;
+        if (!searching)
+        {
+            timing?.Next("统计匹配数");
+            total = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+                "SELECT COUNT(*) FROM material_master" + filters, parameters, cancellationToken: cancellationToken));
+        }
         var effectiveSortBy = string.IsNullOrWhiteSpace(sortBy) ? (string.IsNullOrWhiteSpace(createdAtOrder) ? null : "createdAt") : sortBy;
         var effectiveSortOrder = string.IsNullOrWhiteSpace(sortOrder) ? createdAtOrder : sortOrder;
         var orderBy = (effectiveSortBy, effectiveSortOrder) switch
@@ -181,15 +203,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         const string referenceJoin = " LEFT JOIN (SELECT material_id,COUNT(*) AS link_count FROM bom_material_link GROUP BY material_id) material_links" +
             " ON material_links.material_id=material_master.id";
         var needsReferences = effectiveSortBy is null;
+        var referencesForCandidates = needsReferences && fields?.Specification is not null;
+        const string candidateReferenceColumns = ",(SELECT COUNT(*) FROM bom_material_link link WHERE link.material_id=material_master.id)"
+            + " + CASE WHEN source_bom_item_id IS NULL THEN 0 ELSE 1 END AS reference_count";
         var projection = searching ? "id,material_code,name,specification,brand" : "id";
         var candidateSql = !needsReferences ? "SELECT " + projection + " FROM material_master" + filters
-            : "SELECT " + projection + " FROM (SELECT " + pageColumns + referenceColumns
-                + " FROM material_master" + referenceJoin + filters + ") page_candidates";
+            : "SELECT " + projection + " FROM (SELECT " + pageColumns + (referencesForCandidates ? candidateReferenceColumns : referenceColumns)
+                + " FROM material_master" + (referencesForCandidates ? "" : referenceJoin) + filters + ") page_candidates";
         Guid[] ids;
+        timing?.Next("读取候选");
         if (searching)
         {
             var candidates = await connection.QueryAsync<MaterialKeywordCandidate<Guid>>(new CommandDefinition(
                 candidateSql + orderBy, parameters, cancellationToken: cancellationToken));
+            timing?.Next("匹配排序");
             var matchedBrands = picker is null ? null : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             (ids, total) = MySqlMaterialKeywordSearch.Page(search, candidates, normalizedPage, normalizedPageSize, cancellationToken,
                 picker is null ? null : brand =>
@@ -202,10 +229,36 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         else ids = (await connection.QueryAsync<Guid>(new CommandDefinition(candidateSql + orderBy
             + " LIMIT @PageSize OFFSET @Offset", parameters, cancellationToken: cancellationToken))).ToArray();
         if (ids.Length == 0) return new([], total, normalizedPage, normalizedPageSize, brands);
+        timing?.Next("读取当前页");
         var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
             MaterialSelect + " WHERE id IN @Ids", new { Ids = ids }, cancellationToken: cancellationToken));
         var byId = rows.ToDictionary(row => row.Id);
         return new(ids.Where(byId.ContainsKey).Select(id => MapMaterial(byId[id])).ToArray(), total, normalizedPage, normalizedPageSize, brands);
+    }
+
+    private sealed class MaterialPageTiming(ILogger logger) : IDisposable
+    {
+        private readonly Stopwatch clock = Stopwatch.StartNew();
+        private readonly List<(string Phase, long Milliseconds)> elapsed = [];
+        private string phase = "等待数据库连接";
+        private long phaseStart;
+
+        public void Next(string name)
+        {
+            var now = clock.ElapsedMilliseconds;
+            elapsed.Add((phase, now - phaseStart));
+            phase = name;
+            phaseStart = now;
+        }
+
+        public void Dispose()
+        {
+            if (clock.ElapsedMilliseconds < 500 && !logger.IsEnabled(LogLevel.Debug)) return;
+            Next("");
+            logger.Log(clock.ElapsedMilliseconds >= 500 ? LogLevel.Information : LogLevel.Debug,
+                "料品主档查询耗时 {ElapsedMs} 毫秒，阶段 {Phases}", clock.ElapsedMilliseconds,
+                string.Join("，", elapsed.Select(item => $"{item.Phase} {item.Milliseconds} 毫秒")));
+        }
     }
 
     public async Task<IReadOnlyList<PdmMaterial>> ListPendingMasterMaterialsAsync(CancellationToken cancellationToken)

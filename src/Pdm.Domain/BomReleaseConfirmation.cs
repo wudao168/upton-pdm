@@ -40,7 +40,9 @@ public static class BomReleaseReview
             var fields = new BomReviewFields(item, item.SourceDocumentId is Guid id ? sourceVersions[id] : []);
             JsonSerializer.Serialize(writer, fields, BomReviewJson.Default.BomReviewFields);
             writer.Flush();
-            return Convert.ToHexString(SHA256.HashData(bytes.WrittenSpan));
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(bytes.WrittenSpan, hash);
+            return Convert.ToHexString(hash);
         }
 
         public void Dispose() => writer.Dispose();

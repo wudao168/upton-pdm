@@ -8540,25 +8540,46 @@ public sealed partial class PdmWorkflowService(
         if (left.Count != right.Count) return false;
         if (left.Count == 0) return true;
 
-        // 先比较稳定标量。只有两侧行身份及顺序一致时，才能按下标直接判异。
-        // 任意重排列或其余字段有差异时仍使用完整、按 ID 排序的快照比较。
-        if (left.Select(item => item.Id).SequenceEqual(right.Select(item => item.Id)))
+        // 行顺序不属于发布内容。两侧 ID 顺序相同时，按相同下标比较等价于同时稳定排序。
+        for (var i = 0; i < left.Count; i++)
         {
-            for (var index = 0; index < left.Count; index++)
-            {
-                var before = left[index];
-                var after = right[index];
-                if (before.Sequence != after.Sequence || before.Quantity != after.Quantity
-                    || before.Kind != after.Kind || before.IsComplete != after.IsComplete
-                    || before.DrawingNumber != after.DrawingNumber || before.Unit != after.Unit
-                    || before.Revision != after.Revision || before.Name != after.Name) return false;
-            }
+            if (left[i].Id == right[i].Id) continue;
+            left = left.OrderBy(row => row.Id).ToArray();
+            right = right.OrderBy(row => row.Id).ToArray();
+            break;
         }
 
-        // 配套清单从数据库重新读取后是新对象；按完整内容比较，并保留数值等价（1与1.0000）。
-        return JsonElement.DeepEquals(
-            JsonSerializer.SerializeToElement(left.Select(ForReleaseComparison).OrderBy(item => item.Id)),
-            JsonSerializer.SerializeToElement(right.Select(ForReleaseComparison).OrderBy(item => item.Id)));
+        var equivalent = true;
+        for (var i = 0; i < left.Count; i++)
+        {
+            var before = left[i];
+            var after = right[i];
+            if (ReferenceEquals(before, after)) continue;
+            if (before.Id != after.Id || before.Sequence != after.Sequence || before.Quantity != after.Quantity
+                || before.Kind != after.Kind || before.IsComplete != after.IsComplete
+                || before.DrawingNumber != after.DrawingNumber || before.Unit != after.Unit
+                || before.Revision != after.Revision || before.Name != after.Name
+                || before.Brand != after.Brand || before.Remark != after.Remark
+                || before.Material != after.Material || before.Specification != after.Specification) return false;
+
+            // 仅在子对象均为同一引用时使用记录相等。DateTimeOffset 的默认相等忽略偏移，
+            // 发布快照的 JSON 会保留偏移，因此也要逐项核对。
+            equivalent = equivalent
+                && before.DeletedAt?.Offset == after.DeletedAt?.Offset
+                && ReferenceEquals(before.NameplateContent, after.NameplateContent)
+                && ReferenceEquals(before.OutsidePurchaseOrigin, after.OutsidePurchaseOrigin)
+                && ReferenceEquals(before.MaintainedItem, after.MaintainedItem)
+                && ReferenceEquals(before.SummaryItemIds, after.SummaryItemIds)
+                && ReferenceEquals(before.InventoryReplacementOriginalMaterialCodes, after.InventoryReplacementOriginalMaterialCodes)
+                && ReferenceEquals(before.RelationAllocations, after.RelationAllocations)
+                && ReferenceEquals(before.EngineeringKitRelationAllocations, after.EngineeringKitRelationAllocations)
+                && ForReleaseComparison(before) == ForReleaseComparison(after);
+        }
+
+        // 配套清单从数据库重新读取后是新对象，按完整内容比较，并保留数值等价（1 与 1.0000）。
+        return equivalent || JsonElement.DeepEquals(
+            JsonSerializer.SerializeToElement(left.Select(ForReleaseComparison)),
+            JsonSerializer.SerializeToElement(right.Select(ForReleaseComparison)));
     }
 
     private static BomItem ForReleaseComparison(BomItem item) => item with

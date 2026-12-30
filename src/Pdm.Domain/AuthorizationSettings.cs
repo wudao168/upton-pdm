@@ -71,6 +71,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProductionFlowControlDefaultsApplied { get; init; }
     public bool ProductionPackageControlDefaultsApplied { get; init; }
     public bool ProductionStatusViewDefaultsApplied { get; init; }
+    public bool SupplyFollowDefaultsApplied { get; init; }
     public bool ProductionCenterViewDefaultsApplied { get; init; }
     public bool WorkshopDefaultsApplied { get; init; }
     public bool ElectricalReleaseDefaultsApplied { get; init; }

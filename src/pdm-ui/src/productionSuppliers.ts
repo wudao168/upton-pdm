@@ -11,6 +11,8 @@ export interface ProductionSupplier {
   contact: string
   contactPhone: string
   remarks: string
+  owner?: string | null
+  ownerName?: string | null
   updatedAt: string
 }
 export interface ProductionSupplierCatalog {

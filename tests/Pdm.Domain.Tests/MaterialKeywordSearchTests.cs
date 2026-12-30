@@ -57,6 +57,34 @@ public sealed class MaterialKeywordSearchTests
     }
 
     [Fact]
+    public async Task MaterialFieldsAreIndependentAndApplyBeforePaginationAndExactCode()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var repo = new InMemoryMaterialRepository(TimeProvider.System);
+        var category = (await repo.FindCategoryAsync("0102", default))!;
+        var first = Material("01020000101", " F620-UPTON99 ", now) with { Name = "泄漏测试仪" };
+        var second = Material("01020000102", "F620-UPTON99", now) with { Name = "泄漏检测仪" };
+        var otherModel = Material("01020000103", "F620-UPTON99-A", now) with { Name = "泄漏测试仪" };
+        var modelInNameOnly = Material("01020000104", "F621", now) with { Name = "F620-UPTON99" };
+        foreach (var item in new[] { first, second, otherModel, modelInNameOnly })
+            await repo.CreateMaterialAsync(item, category, default);
+
+        var byName = await repo.ListMaterialPageAsync(null, category.Code, null, false, 1, 50, default,
+            fields: new("测试", null));
+        Assert.Equal(2, byName.Total);
+        var bySpecification = await repo.ListMaterialPageAsync(null, category.Code, null, false, 2, 1, default,
+            sortBy: "materialCode", sortOrder: "asc", fields: new(null, " f620-upton99 "));
+        Assert.Equal(2, bySpecification.Total);
+        Assert.Equal(second.Id, Assert.Single(bySpecification.Items).Id);
+        var both = await repo.ListMaterialPageAsync(null, category.Code, null, false, 1, 1, default,
+            fields: new("测试", "F620-UPTON99"));
+        Assert.Equal(first.Id, Assert.Single(both.Items).Id);
+        var conflictingCode = await repo.ListMaterialPageAsync(otherModel.MaterialCode, null, null, false, 1, 1, default,
+            fields: new("测试", "F620-UPTON99"));
+        Assert.Equal(0, conflictingCode.Total);
+    }
+
+    [Fact]
     public async Task PickerFiltersEligibilityAndBrandBeforeRankingAndPaging()
     {
         var now = DateTimeOffset.UtcNow;

@@ -15,7 +15,8 @@ export const mainNavigationGroups = [
   ] },
   { key: 'production', label: '生产', items: [
     { key: 'workshop-layout', label: '装配场地', icon: Warehouse, iconColor: '#3e63dd' },
-    { key: 'production-drawings', label: '制造中心', icon: FileText, iconColor: '#f76b15' },
+    { key: 'production-drawings', label: '自制生产', icon: FileText, iconColor: '#f76b15' },
+    { key: 'production-external', label: '外协管理', icon: Boxes, iconColor: '#0e9384' },
     { key: 'spare-parts', label: '备品备件', icon: Boxes, iconColor: '#0d9469' },
   ] },
   { key: 'standardization', label: '标准化', items: [

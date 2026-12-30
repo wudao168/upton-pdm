@@ -20,13 +20,9 @@ const selected = computed(() => nodes.value.find(node => node.id === selectedId.
 const selectedIndex = computed(() => steps.value.findIndex(node => node.id === (selected.value?.required ? selectedId.value : selected.value?.afterNodeId)))
 const visibleBindings = computed(() => catalog.value?.flowMode === 'DepartmentHandover' ? bindings.value.filter(binding => selectedId.value ? binding.flowNodeId === selectedId.value : !binding.flowNodeId) : bindings.value)
 const stationReferences = computed(() => bindings.value.filter(binding => binding.workstationIds.includes(deleteStationId.value)).map(binding => nodes.value.find(node => node.id === binding.flowNodeId)?.name || productionPosts[binding.post]).filter(Boolean).join('、'))
-function attachBindings() {
-  if (catalog.value?.flowMode !== 'DepartmentHandover') return
-  for (const binding of bindings.value) if (!binding.flowNodeId) binding.flowNodeId = nodes.value.find(node => node.post === binding.post)?.id
-}
 function setCatalog(value: ProductionScanCatalog) {
   catalog.value = { ...value, flowNodes: value.flowNodes || defaultProductionFlow(), flowMode: value.flowMode || 'ResourceOperations', labelWidthMm: value.labelWidthMm || 60, labelHeightMm: value.labelHeightMm || 40 }
-  bindings.value = editProductionBindings(value.bindings); attachBindings()
+  bindings.value = editProductionBindings(value.bindings)
   if (!nodes.value.some(node => node.id === selectedId.value)) selectedId.value = nodes.value.find(node => node.post === 'Packing')?.id || nodes.value[0]?.id || ''
   deleteNodeId.value = ''; deleteStationId.value = ''
 }
@@ -116,13 +112,13 @@ async function save() {
       <fieldset :disabled="pending" class="production-scan-settings__body">
         <div v-show="tab === 'flow'" class="production-scan-settings__layout">
           <section class="production-scan-settings__canvas" aria-label="自制流程配置">
-            <header><h3>扫码流程</h3><select v-model="catalog.flowMode" aria-label="自制流程方式" @change="attachBindings"><option value="DepartmentHandover">部门扫码交接</option><option value="ResourceOperations">资源组开工与完工</option></select></header>
+            <header><h3>扫码流程</h3><select v-model="catalog.flowMode" aria-label="自制流程方式"><option value="DepartmentHandover">部门扫码交接</option><option value="ResourceOperations">资源组开工与完工</option></select></header>
             <button v-if="!bindings.length && !catalog.workstations.length" type="button" class="pdm-secondary-action" @click="initialize">生成初版流程</button>
             <template v-if="catalog.flowMode === 'DepartmentHandover'">
               <div class="production-scan-settings__toolbar"><button type="button" class="pdm-secondary-action" @click="addNode">新增节点</button><button type="button" class="pdm-secondary-action" :disabled="selectedIndex <= 0 || selected?.kind === 'Issue'" @click="moveNode(-1)">上移</button><button type="button" class="pdm-secondary-action" :disabled="selectedIndex < 0 || selectedIndex >= steps.length - 1 || selected?.kind === 'Issue' || selected?.required && steps[selectedIndex+1]?.kind === 'Issue'" @click="moveNode(1)">下移</button><button type="button" class="pdm-secondary-action" :disabled="!selected" @click="editNode">编辑</button><button type="button" class="pdm-secondary-action" :disabled="!selected" @click="deleteNodeId = selectedId">删除节点</button></div>
               <div v-if="deleteNodeId" class="production-scan-settings__confirm" role="alert">确认删除此节点及其追溯旁支和办理人配置？已有操作记录保留。<div><button type="button" class="pdm-secondary-action" @click="removeNode">确认删除节点</button><button type="button" class="pdm-secondary-action" @click="deleteNodeId = ''">取消删除</button></div></div>
               <div class="production-scan-settings__chain"><p>已分配为自制的批次</p><template v-for="(node, index) in steps" :key="node.id"><div v-if="index" class="production-scan-settings__arrow" aria-hidden="true">↓</div><div class="production-scan-settings__node-row"><button type="button" class="production-scan-settings__node" :data-node="node.id" :aria-pressed="node.id === selectedId" @click="selectNode(node.id)"><span class="production-scan-settings__number">{{ index+1 }}</span><span><strong>{{ node.name }}</strong><small>进入{{ node.stage || '待设置阶段' }}</small><span>{{ responsible(node) }}</span></span></button><div class="production-scan-settings__branches"><button v-for="trace in nodes.filter(item => !item.required && item.afterNodeId === node.id)" :key="trace.id" type="button" class="production-scan-settings__node production-scan-settings__trace" :data-node="trace.id" :aria-pressed="trace.id === selectedId" @click="selectNode(trace.id)"><span><strong>{{ trace.name }}</strong><span>非必经 · 不推进阶段</span></span></button></div></div></template><p>{{ steps.length ? '流程结束' : '暂无节点，请新增节点' }}</p></div>
-              <p class="production-scan-settings__hint">选中节点后编辑或上移／下移排序。物料领料保留在流程末尾。</p><button type="button" class="pdm-secondary-action" @click="selectNode('')">其他岗位绑定</button>
+              <p class="production-scan-settings__hint">节点岗位仅用于自制。自制和外协共用的质量岗位请在「其他岗位绑定」中配置。</p><button type="button" class="pdm-secondary-action" @click="selectNode('')">其他岗位绑定</button>
             </template><p v-else class="production-scan-settings__hint">按资源组逐一确认开工和完工；在右侧配置各岗位办理人及工位。</p>
           </section>
           <section class="production-scan-settings__editor" aria-label="选中节点设置">
@@ -143,7 +139,7 @@ async function save() {
         </div>
         <section v-show="tab === 'global'" class="production-scan-settings__pane" aria-label="流程控制与标签">
           <h3>暂停、恢复与取消生产</h3>
-          <p>在「权限中心 → 制造中心 → 发布跟踪」配置「暂停、恢复与取消生产」。取消还需「分配非标件自制与外协」权限，环节报废还需「登记生产质量检验」权限。</p>
+          <p>在「权限中心 → 自制生产 → 发布跟踪」配置「暂停、恢复与取消生产」。取消还需「分配非标件自制与外协」权限，环节报废还需「登记生产质量检验」权限。</p>
           <h3>二维码信息标签</h3>
           <div class="production-scan-settings__label-size">
             <label>标签宽<input v-model.number="catalog.labelWidthMm" aria-label="标签宽度（毫米）" type="number" min="40" max="150" required></label>

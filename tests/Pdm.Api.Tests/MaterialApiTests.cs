@@ -1,4 +1,4 @@
-﻿using System.IdentityModel.Tokens.Jwt;
+using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -48,6 +48,31 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         Assert.Contains($"{marker}-SMC", brands);
         Assert.Contains($"{marker}-施耐德", brands);
         Assert.Single((await client.GetFromJsonAsync<string[]>($"/api/materials/brands?query={Uri.EscapeDataString(marker + "-施")}"))!);
+    }
+
+    [Fact]
+    public async Task MaterialPage_BindsIndependentNameAndExactSpecificationFilters()
+    {
+        using var scope = factory.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<MaterialService>();
+        var marker = $"FILTER-{Guid.NewGuid():N}";
+        var match = await service.CreateAsync(new(null, $"{marker}-压力传感器", Upton.Pdm.Domain.MaterialKind.Electrical,
+            Upton.Pdm.Domain.MaterialSupplyMode.Purchase, "001", marker, null, null, "TEST-BRAND", null, null, null,
+            CategoryCode: "0101"), "admin", Upton.Pdm.Domain.UserRole.Administrator, default);
+        await service.CreateAsync(new(null, $"{marker}-温度传感器", Upton.Pdm.Domain.MaterialKind.Electrical,
+            Upton.Pdm.Domain.MaterialSupplyMode.Purchase, "001", $"{marker}-02", null, null, "TEST-BRAND", null, null, null,
+            CategoryCode: "0101"), "admin", Upton.Pdm.Domain.UserRole.Administrator, default);
+
+        var name = Uri.EscapeDataString($"{marker}-压力");
+        var spec = Uri.EscapeDataString($" {marker.ToLowerInvariant()} ");
+        var page = await client.GetFromJsonAsync<JsonElement>($"/api/materials/page?categoryCode=01&nameFilter={name}&specificationFilter={spec}");
+        Assert.Equal(1, page.GetProperty("total").GetInt32());
+        Assert.Equal(match.Id, page.GetProperty("items")[0].GetProperty("id").GetGuid());
+
+        var empty = await client.GetFromJsonAsync<JsonElement>($"/api/materials/page?categoryCode=0102&specificationFilter={spec}");
+        Assert.Equal(0, empty.GetProperty("total").GetInt32());
+        var invalid = await client.GetAsync($"/api/materials/page?nameFilter={new string('X', 129)}");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
     }
 
     [Fact]

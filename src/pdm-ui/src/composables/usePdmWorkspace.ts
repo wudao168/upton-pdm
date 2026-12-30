@@ -17,6 +17,7 @@ import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCen
 import { copyProjectContent as copyProjectContentRequest, previewProjectCopy as previewProjectCopyRequest } from '../api'
 import { transferApproval } from '../api'
 import { useNotificationPopups } from '../notificationReminders'
+import { dismissNotificationPopup } from '../api'
 import { completeUserTodo, listStockAlertsForDay, listUserNotificationInbox, markAllUserNotificationsRead as markAllUserNotificationsReadRequest, markStockAlertsRead as markStockAlertsReadRequest, markUserNotificationRead as markUserNotificationReadRequest } from '../api'
 import { isStockAlert, stockAlertDay, updateStockAlertGroups, type StockAlertGroup } from '../stockAlertNotifications'
 import { abandonDrawingReviewWritebacks as abandonDrawingReviewWritebacksRequest, addDrawingReviewMarkup as addDrawingReviewMarkupRequest, createDrawingReview as createDrawingReviewRequest, decideDrawingReviewSupervisor as decideDrawingReviewSupervisorRequest, decideDrawingReviewTarget as decideDrawingReviewTargetRequest, listDrawingReviewCandidates, listDrawingReviewers, listDrawingReviews, resolveDrawingReviewMarkup as resolveDrawingReviewMarkupRequest, resubmitDrawingReviewItem as resubmitDrawingReviewItemRequest, withdrawDrawingReview as withdrawDrawingReviewRequest } from '../api'
@@ -1322,7 +1323,7 @@ export function usePdmWorkspace() {
     const notice = notifications.value.find(item => item.id === notificationId)
     await markUserNotificationReadRequest(notificationId, token)
     if (token !== accessToken || company !== activeCompanyId.value) return
-    notificationPopups.dismiss(notificationId)
+    notificationPopups.markRead(new Set([notificationId]))
     notifications.value = notifications.value.map(item => item.id === notificationId
       ? { ...item, readAt: item.readAt || new Date().toISOString() }
       : item)
@@ -1339,7 +1340,7 @@ export function usePdmWorkspace() {
     const scope = { token: accessToken, company: activeCompanyId.value }
     await markAllUserNotificationsReadRequest(scope.token)
     if (accessToken !== scope.token || activeCompanyId.value !== scope.company) return
-    notificationPopups.clear()
+    notificationPopups.markRead()
     const readAt = new Date().toISOString()
     notifications.value = notifications.value.map(item => ({ ...item, readAt: item.readAt || readAt }))
     stockAlertRevision++
@@ -1358,7 +1359,7 @@ export function usePdmWorkspace() {
     if (token !== accessToken || company !== activeCompanyId.value) return []
     const read = new Map(notices.filter(notice => notice.readAt).map(notice => [notice.id, notice.readAt]))
     notifications.value = notifications.value.map(notice => read.has(notice.id) ? { ...notice, readAt: read.get(notice.id) } : notice)
-    notificationPopups.suppress([...read.keys()])
+    notificationPopups.markRead(new Set(read.keys()))
     updateStockAlertGroup(day, notices)
     return notices
   }
@@ -1400,8 +1401,13 @@ export function usePdmWorkspace() {
   function refreshApprovalInbox() { return readApprovalInbox(false) }
 
   function refreshNotificationReminders() {
-    notificationPopups.clear()
     return readApprovalInbox(false, true)
+  }
+
+  async function closeNotificationPopup(id: string) {
+    const token = accessToken, company = activeCompanyId.value
+    await dismissNotificationPopup(id, company, token)
+    if (token === accessToken && company === activeCompanyId.value) notificationPopups.dismiss(id)
   }
 
   async function readApprovalInbox(full: boolean, replacePending = false) {
@@ -1429,10 +1435,6 @@ export function usePdmWorkspace() {
           if (current() && readingStockAlertRevision === stockAlertRevision) stockAlertGroups.value = snapshot.stockAlertGroups ?? null
           if (current() && !document.hidden && !desktopNotificationBackground) {
             notificationPopups.receive(snapshot)
-            postDesktopMessage('notification-inbox-observed', {
-              username: currentUsername.value, companyId: scope.company,
-              notificationIds: snapshot.notifications.map(message => message.id),
-            })
           }
           return snapshot.notifications
         }, error => {
@@ -2474,16 +2476,16 @@ export function usePdmWorkspace() {
 
   function handleDesktopNotificationState(event: MessageEvent) {
     const message = event.data as {
-      type?: string; payload?: { background?: boolean; companyId?: string; username?: string; popupIds?: string[] }
+      type?: string; payload?: { background?: boolean; companyId?: string; username?: string; closedIds?: string[] }
     } | undefined
     if (message?.type !== 'desktop-notification-state' || !message.payload) return
     const state = message.payload
     if (state.companyId !== activeCompanyId.value || state.username?.toLowerCase() !== currentUsername.value.toLowerCase()) return
     const wasInBackground = desktopNotificationBackground
     desktopNotificationBackground = Boolean(state.background)
-    notificationPopups.suppress(state.popupIds ?? [])
+    for (const id of state.closedIds ?? []) notificationPopups.dismiss(id)
     if (desktopNotificationBackground) notificationPopups.clear()
-    else if (wasInBackground && !document.hidden) void refreshApprovalInbox()
+    else if (wasInBackground) void refreshNotificationReminders()
   }
 
   const refreshAuthorization = () => {
@@ -2644,6 +2646,7 @@ export function usePdmWorkspace() {
     notifications,
     planTodos,
     notificationPopups,
+    closeNotificationPopup,
     materialCodeApprovalTasks,
     materialSyncTasks,
     canReceiveMaterialNotifications,

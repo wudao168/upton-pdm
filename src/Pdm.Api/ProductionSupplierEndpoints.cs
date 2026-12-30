@@ -17,6 +17,11 @@ public static class ProductionSupplierEndpoints
             var (actor, role) = User(context);
             return Results.Ok(await service.ReadAsync(actor, role, ct));
         });
+        api.MapGet("/owners", async (HttpContext context, ProductionSupplierService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.OwnersAsync(actor, role, ct));
+        });
         api.MapGet("/choices", async (HttpContext context, ProductionSupplierService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);

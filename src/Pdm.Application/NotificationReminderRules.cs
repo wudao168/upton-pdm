@@ -12,11 +12,19 @@ public sealed record NotificationInboxWithPopups(IReadOnlyList<UserNotification>
 {
     public IReadOnlyList<PlanTodoGroup>? PlanTodos { get; init; }
     public IReadOnlyList<StockAlertGroup>? StockAlertGroups { get; init; }
+    public IReadOnlyList<UserNotification>? ActivePopupNotifications { get; init; }
 }
+
+public sealed record NotificationPopupQuery(Guid CompanyId, Guid UserId, DateTimeOffset StartedAt, IReadOnlyCollection<Guid> OpenIds);
 
 public static class NotificationReminderRules
 {
     public const string PopupChannel = "InAppPopup";
+    public static readonly string[] StoredPopupCategories =
+    [
+        "EditLockHandoff", "ReleaseApprovalRejected", "DrawingReviewChangesRequested",
+        "ReleaseDrawingChangesRequested", "System", "PreviewHostAlert", "project-plan"
+    ];
 
     public static IReadOnlyList<NotificationReminderType> Types { get; } =
     [

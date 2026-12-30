@@ -2,13 +2,22 @@
 import SearchField from './SearchField.vue'
 import CategoryNavigation from './CategoryNavigation.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { readProductionSuppliers, saveProductionSupplier, saveProductionSupplierCategory } from '../api'
+import { requestJson, readProductionSuppliers, saveProductionSupplier, saveProductionSupplierCategory } from '../api'
 import { productionRequestId } from '../productionTracking'
 import type { ProductionSupplier, ProductionSupplierCatalog, ProductionSupplierCategory, SaveProductionSupplier } from '../productionSuppliers'
 import { ElMessage } from '../statusMessage'
 
 const props = defineProps<{ token: string; canManage?: boolean }>()
 const catalog = ref<ProductionSupplierCatalog>(), pending = ref(false), query = ref(''), categoryFilter = ref(''), includeInactive = ref(false)
+const owners = ref<Array<{ username: string; displayName: string }>>([])
+async function loadOwners() {
+  const token = props.token
+  owners.value = []
+  try {
+    const people = await requestJson<typeof owners.value>('/api/production-suppliers/owners', {}, token)
+    if (token === props.token && props.canManage) owners.value = people
+  } catch { if (token === props.token) ElMessage.error('分管人员列表加载失败，请重新打开供应商表单。') }
+}
 const categoryNodes = computed(() => (catalog.value?.categories ?? []).map(category => ({ id: category.id, label: category.name, isActive: category.isActive, children: [] })))
 const categoryForm = ref({ id: '', name: '', isActive: true, expectedRowVersion: 0 })
 const categoryManagerOpen = ref(false), categoryFormOpen = ref(false)
@@ -53,8 +62,9 @@ async function saveCategory() {
 }
 function edit(supplier?: ProductionSupplier) {
   if (!props.canManage || !catalog.value) return
-  form.value = supplier ? { ...supplier, categoryIds: [...supplier.categoryIds], expectedRowVersion: catalog.value.rowVersion }
-    : { id: productionRequestId(), code: '', name: '', fullName: '', address: '', phone: '', contact: '', contactPhone: '', remarks: '', categoryIds: [], isActive: true, expectedRowVersion: catalog.value.rowVersion }
+  void loadOwners()
+  form.value = supplier ? { ...supplier, owner: supplier.owner || '', categoryIds: [...supplier.categoryIds], expectedRowVersion: catalog.value.rowVersion }
+    : { id: productionRequestId(), owner: '', code: '', name: '', fullName: '', address: '', phone: '', contact: '', contactPhone: '', remarks: '', categoryIds: [], isActive: true, expectedRowVersion: catalog.value.rowVersion }
 }
 async function save() {
   if (!props.canManage || !form.value || pending.value) return
@@ -91,7 +101,7 @@ function close() { if (!pending.value) form.value = null }
       </CategoryNavigation>
       <main class="pdm-panel production-suppliers__main">
         <div class="production-suppliers__filters"><SearchField><input v-model="query" type="search" aria-label="搜索供应商" placeholder="搜索编码、简称、全称或联系人"></SearchField><select v-model="categoryFilter" aria-label="按供应商分类筛选"><option value="">全部分类</option><option v-for="category in catalog?.categories ?? []" :key="category.id" :value="category.id">{{ category.name }}</option></select><label class="production-suppliers__check"><input v-model="includeInactive" type="checkbox">包含停用</label><div class="production-suppliers__actions"><span>共 {{ rows.length }} 家</span><button v-if="props.canManage" type="button" class="pdm-secondary-action" :disabled="pending || !catalog" @click="edit()">新建供应商</button><button type="button" class="pdm-secondary-action" :disabled="pending" @click="load">刷新</button></div></div>
-        <div class="production-suppliers__table"><table class="pdm-fit-columns"><thead><tr><th>编码</th><th>简称</th><th>全称</th><th>分类</th><th>联系人</th><th>联系电话</th><th>状态</th><th v-if="props.canManage">操作</th></tr></thead><tbody><tr v-for="supplier in rows" :key="supplier.id"><td>{{ supplier.code }}</td><td :title="supplier.name">{{ supplier.name }}</td><td :title="supplier.fullName">{{ supplier.fullName }}</td><td :title="categoryNames(supplier)">{{ categoryNames(supplier) }}</td><td>{{ supplier.contact || '—' }}</td><td>{{ supplier.contactPhone || supplier.phone || '—' }}</td><td>{{ supplier.isActive ? '启用' : '停用' }}</td><td v-if="props.canManage"><button type="button" :disabled="pending" @click="edit(supplier)">编辑</button><button type="button" :disabled="pending" @click="toggleSupplier(supplier)">{{ supplier.isActive ? '停用' : '启用' }}</button></td></tr></tbody></table><p v-if="!pending && !rows.length">暂无符合条件的供应商。</p></div>
+        <div class="production-suppliers__table"><table class="pdm-fit-columns" data-pdm-min-width="860" aria-label="制造供应商"><thead><tr><th>编码</th><th>简称</th><th>全称</th><th>分类</th><th>分管人员</th><th>联系人</th><th>联系电话</th><th>状态</th><th v-if="props.canManage">操作</th></tr></thead><tbody><tr v-for="supplier in rows" :key="supplier.id"><td>{{ supplier.code }}</td><td :title="supplier.name">{{ supplier.name }}</td><td :title="supplier.fullName">{{ supplier.fullName }}</td><td :title="categoryNames(supplier)">{{ categoryNames(supplier) }}</td><td>{{ supplier.ownerName || '未分管' }}</td><td>{{ supplier.contact || '—' }}</td><td>{{ supplier.contactPhone || supplier.phone || '—' }}</td><td>{{ supplier.isActive ? '启用' : '停用' }}</td><td v-if="props.canManage"><button type="button" :disabled="pending" @click="edit(supplier)">编辑</button><button type="button" :disabled="pending" @click="toggleSupplier(supplier)">{{ supplier.isActive ? '停用' : '启用' }}</button></td></tr></tbody></table><p v-if="!pending && !rows.length">暂无符合条件的供应商。</p></div>
       </main>
     </div>
     <el-dialog v-if="props.canManage" v-model="categoryManagerOpen" title="供应商分类维护" width="min(860px, calc(100vw - 32px))" :close-on-click-modal="!pending" :close-on-press-escape="!pending" :show-close="!pending">
@@ -118,6 +128,11 @@ function close() { if (!pending.value) form.value = null }
       <template #footer><el-button :disabled="pending" @click="categoryManagerOpen = false">关闭</el-button></template>
     </el-dialog>
     <div v-if="form && props.canManage" class="production-suppliers__backdrop" @click.self="close"><section class="pdm-panel production-suppliers__editor" role="dialog" aria-modal="true" aria-label="维护供应商"><header><h2>维护供应商</h2><button type="button" aria-label="关闭供应商表单" :disabled="pending" @click="close">×</button></header><form novalidate @submit.prevent="save"><fieldset :disabled="pending">
+      <label>分管人员<select v-model="form.owner" aria-label="分管人员">
+        <option value="">未分管</option>
+        <option v-if="form.owner && !owners.some(p => p.username === form?.owner)" :value="form.owner" disabled>{{ form.ownerName || '姓名待补充' }}</option>
+        <option v-for="person in owners" :key="person.username" :value="person.username">{{ person.displayName }}</option>
+      </select></label>
       <label>供应商编码<input v-model="form.code" maxlength="50"></label><label>公司简称<input v-model="form.name" maxlength="100"></label><label>公司全称<input v-model="form.fullName" maxlength="200"></label><label>公司地址<input v-model="form.address" maxlength="400"></label><label>公司电话<input v-model="form.phone" maxlength="60"></label><label>联系人<input v-model="form.contact" maxlength="100"></label><label>联系人电话<input v-model="form.contactPhone" maxlength="60"></label><label>备注<input v-model="form.remarks" maxlength="1000"></label>
       <div class="production-suppliers__classification"><span>分类（可多选）</span><label v-for="category in catalog?.categories ?? []" :key="category.id" class="production-suppliers__check"><input v-model="form.categoryIds" type="checkbox" :value="category.id" :disabled="!category.isActive && !form.categoryIds.includes(category.id)">{{ category.name }}{{ category.isActive ? '' : '（停用）' }}</label><p v-if="!catalog?.categories.length">请关闭表单，先维护供应商分类。</p></div><label class="production-suppliers__check"><input v-model="form.isActive" type="checkbox">启用供应商</label>
     </fieldset><footer><button type="button" class="pdm-secondary-action" :disabled="pending" @click="close">取消</button><button type="submit" class="pdm-primary-action" :disabled="pending">保存供应商</button></footer></form></section></div>
@@ -125,10 +140,11 @@ function close() { if (!pending.value) form.value = null }
 </template>
 
 <style scoped>
+.production-suppliers__editor select{height:28px;background:var(--pdm-surface);color:inherit;border:1px solid var(--pdm-container-border,var(--pdm-border));border-radius:999px;padding-inline:9px;font:inherit}
 .production-suppliers{display:flex;flex-direction:column;flex:1;min-height:0;gap:10px}.production-suppliers header{display:flex;align-items:center;flex-wrap:wrap;gap:10px}.production-suppliers h2{margin:0;font-size:16px}.production-suppliers h3{margin:0 0 10px;font-size:14px}.production-suppliers__layout{display:grid;grid-template-columns:230px minmax(0,1fr);gap:10px;flex:1;min-height:0}.production-suppliers label{display:grid;gap:5px;font-size:12px}.production-suppliers input:not([type=checkbox]),.production-suppliers select{height:30px;box-sizing:border-box;min-width:0;max-width:100%;padding:0 8px;border:1px solid var(--pdm-border);border-radius:var(--pdm-radius-control);background:var(--pdm-surface);color:inherit;font:inherit}.production-suppliers__check{display:flex!important;align-items:center;gap:5px}.production-suppliers__check input{margin:0}.production-suppliers__category{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:8px 4px;border-bottom:1px solid var(--pdm-border)}.production-suppliers td button{border:0;background:none; color:var(--pdm-text);cursor:pointer}.production-suppliers p{font-size:12px;color:var(--pdm-muted)}
 
 .supplier-category-manager{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(270px,.85fr);gap:14px;font-size:12px}.supplier-category-manager :deep(.el-button),.supplier-category-manager :deep(.el-tag),.supplier-category-manager :deep(.el-form-item__label),.supplier-category-manager :deep(.el-input__inner),.supplier-category-manager :deep(.el-switch__label){font-size:12px}.supplier-category-manager__list,.supplier-category-manager__editor{min-width:0;padding:12px;border:1px solid var(--pdm-border-soft);border-radius:8px}.supplier-category-manager__header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.supplier-category-manager__rows{max-height:500px;overflow:auto;border-top:1px solid var(--pdm-border)}.supplier-category-manager__name{display:flex;min-width:0;align-items:center;gap:6px}.supplier-category-manager__name strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.supplier-category-manager__empty{padding:40px 12px;color:var(--pdm-muted);text-align:center}.supplier-category-manager__editor{background:var(--pdm-table-header)}.supplier-category-manager__editor h3{margin:0 0 14px;font-size:14px}.supplier-category-manager__editor-actions{display:flex;justify-content:flex-end;gap:8px}.supplier-category-manager__placeholder{padding:34px 10px;text-align:center}.supplier-category-manager__placeholder p{color:var(--pdm-muted);line-height:1.4}
-.production-suppliers__main{display:flex;flex-direction:column;min-width:0;min-height:0;padding:12px}.production-suppliers__filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px}.production-suppliers__filters>input{width:260px}.production-suppliers__table{overflow:auto;min-height:0;flex:1}.production-suppliers table{width:100%;border-collapse:collapse;font-size:12px}.production-suppliers th{position:sticky;top:0;background:var(--pdm-table-header)}.production-suppliers th,.production-suppliers td{padding:8px 6px;border-bottom:1px solid var(--pdm-border);text-align:center;white-space:nowrap}
+.production-suppliers__main{display:flex;flex-direction:column;min-width:0;min-height:0;padding:12px}.production-suppliers__filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px}.production-suppliers__filters>input{width:260px}.production-suppliers__table{overflow:auto;min-height:0;flex:1}.production-suppliers table{width:100%;min-width:860px;border-collapse:collapse;font-size:var(--pdm-font-size-body)}.production-suppliers th{position:sticky;top:0;background:var(--pdm-table-header)}.production-suppliers th,.production-suppliers td{padding:8px 6px;border-bottom:1px solid var(--pdm-border);text-align:center;white-space:nowrap}
 .production-suppliers__backdrop{position:fixed;inset:0;z-index:2600;display:grid;place-items:center;background:var(--pdm-overlay);padding:16px}.production-suppliers__editor{width:min(760px,100%);max-height:calc(100vh - 32px);overflow:auto;padding:18px;box-sizing:border-box}.production-suppliers__editor header{justify-content:space-between;margin-bottom:12px}.production-suppliers__editor header button{border:0;background:none;color:inherit;font-size:24px;cursor:pointer}.production-suppliers__editor fieldset{border:0;margin:0;padding:0;display:grid;grid-template-columns:1fr 1fr;gap:12px}.production-suppliers__classification{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12px}.production-suppliers__editor footer{display:flex;justify-content:flex-end;gap:10px;margin-top:18px}
 @media(max-width:760px){.production-suppliers__layout{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}.production-suppliers__categories{max-height:230px}.production-suppliers__editor fieldset,.supplier-category-manager{grid-template-columns:1fr}}
 

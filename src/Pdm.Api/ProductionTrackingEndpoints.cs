@@ -17,6 +17,30 @@ public static class ProductionTrackingEndpoints
     public static void MapProductionTrackingEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/production-tracking").RequireAuthorization();
+        api.MapGet("/supply", async ([AsParameters] SupplyQuery filter, HttpContext context,
+            ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.SupplyAsync(filter, actor, role, ct));
+        });
+        api.MapGet("/supply/summary", async (DateOnly? month, HttpContext context,
+            ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.SupplySummaryAsync(month, actor, role, ct));
+        });
+        api.MapGet("/quality", async (HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.QualityAsync(actor, role, ct));
+        });
+        api.MapPost("/supply/{id:guid}", async (Guid id, SupplyCommand[] commands, HttpContext context,
+            ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            await service.SaveSupplyAsync(id, commands, actor, role, ct);
+            return Results.Ok(new { Saved = true });
+        });
         api.MapGet("/scan-settings", async (HttpContext context, ProductionScanService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);

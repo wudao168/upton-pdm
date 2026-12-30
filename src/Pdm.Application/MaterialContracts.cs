@@ -59,8 +59,7 @@ public sealed record MaterialImportPreview(
 
 public sealed record MaterialImportResult(
     int ImportedCount,
-    IReadOnlyList<PdmMaterial> Materials,
-    IReadOnlyList<MaterialSyncTask> Tasks);
+    IReadOnlyList<PdmMaterial> Materials);
 
 public sealed record MaterialCreation(PdmMaterial Material, MaterialCategory Category);
 
@@ -400,7 +399,7 @@ public interface IMaterialRepository
     Task<IReadOnlyList<string>> ListMaterialBrandsAsync(string? query, CancellationToken cancellationToken);
 
     Task<IReadOnlyList<PdmMaterial>> ListMaterialsAsync(string? query, string? categoryCode, bool includeArchived, int limit, CancellationToken cancellationToken);
-    Task<MaterialPage> ListMaterialPageAsync(string? query, string? categoryCode, string? brand, bool includeArchived, int page, int pageSize, CancellationToken cancellationToken, string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null, MaterialPickerFilter? picker = null);
+    Task<MaterialPage> ListMaterialPageAsync(string? query, string? categoryCode, string? brand, bool includeArchived, int page, int pageSize, CancellationToken cancellationToken, string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null, MaterialPickerFilter? picker = null, MaterialFieldFilter? fields = null);
     Task<IReadOnlyList<PdmMaterial>> ListPendingMasterMaterialsAsync(CancellationToken cancellationToken);
     Task<PdmMaterial?> FindMaterialAsync(Guid materialId, CancellationToken cancellationToken);
     async Task<IReadOnlyList<PdmMaterial>> FindMaterialsByIdsAsync(IReadOnlyList<Guid> materialIds, CancellationToken cancellationToken)

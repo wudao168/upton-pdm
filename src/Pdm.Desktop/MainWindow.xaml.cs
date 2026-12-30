@@ -685,12 +685,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (type == "notification-inbox-observed")
-        {
-            ObserveForegroundReminders(message, e.Source);
-            return;
-        }
-
         if (type == "session-ready" && TryReadPayloadString(message, "accessToken", out var token))
         {
             accessToken = token;

@@ -1067,7 +1067,8 @@ public interface IPdmRepository : IGageRecords
     Task<ReleasePackage> TransferApprovalAsync(Guid taskId, string expectedAssignee, string targetUsername, CancellationToken cancellationToken);
     Task<IReadOnlyList<UserNotification>> ListDatedUserTodosAsync(string recipient, Guid companyId, DateOnly from, DateOnly to, CancellationToken ct);
     Task<IReadOnlyList<UserNotification>> ListProjectActivityNotificationsAsync(string recipient, DateTimeOffset since, CancellationToken cancellationToken);
-    Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken, bool excludeStockAlerts = false);
+    Task<IReadOnlyList<UserNotification>> ListUserNotificationsAsync(string recipient, int take, CancellationToken cancellationToken,
+        bool excludeStockAlerts = false, NotificationPopupQuery? popups = null);
     Task<IReadOnlyList<StockAlertGroup>> ListStockAlertGroupsAsync(string recipient, Guid company, int take, CancellationToken ct);
     Task<IReadOnlyList<UserNotification>> ListStockAlertsForDayAsync(string recipient, Guid company, DateOnly day, CancellationToken ct);
     Task MarkStockAlertsReadAsync(string recipient, Guid company, DateOnly day, DateTimeOffset through, string? materialKey, DateTimeOffset readAt, CancellationToken ct);

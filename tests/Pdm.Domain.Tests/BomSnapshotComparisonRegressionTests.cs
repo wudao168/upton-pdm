@@ -80,4 +80,23 @@ public sealed class BomSnapshotComparisonRegressionTests
         Assert.False(Equal([first], [first with { SummaryItemIds = [id2, id1] }]));
         Assert.False(Equal([first], [first with { SummaryItemIds = [id1] }]));
     }
+
+    [Fact]
+    public void Stable_order_preserves_duplicate_ids_and_timestamp_offsets()
+    {
+        var header = Line(Guid.NewGuid(), 1);
+        var duplicate = header with { Brand = "备选" };
+        var last = Line(header.ProjectId, 2);
+        Assert.True(Equal([header, duplicate, last], [last, header, duplicate]));
+        Assert.False(Equal([header, duplicate, last], [last, duplicate, header]));
+        Assert.False(Equal([header], [header with { Id = Guid.NewGuid() }]));
+        Assert.False(Equal([header], [header with { Remark = "" }]));
+        Assert.False(Equal([header], [header with { Material = "铝" }]));
+        Assert.False(Equal([header], [header with { Specification = "M6" }]));
+        var stamp = new DateTimeOffset(2026, 12, 30, 8, 0, 0, TimeSpan.FromHours(8));
+        Assert.False(Equal([header with { DeletedAt = stamp }], [header with { DeletedAt = stamp.ToUniversalTime() }]));
+        var nested = last with { DeletedAt = stamp };
+        Assert.False(Equal([header with { MaintainedItem = nested }],
+            [header with { MaintainedItem = nested with { DeletedAt = stamp.ToUniversalTime() } }]));
+    }
 }

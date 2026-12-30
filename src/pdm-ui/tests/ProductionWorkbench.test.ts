@@ -131,7 +131,7 @@ it('发布跟踪右侧只为已勾选物料读取可办动作，并在整批回�
     await check(1).setValue(true)
     await flushPromises()
     expect(actionStates()).toEqual(disabled)
-    expect(right.text()).toContain('权限中心 → 制造中心 → 发布跟踪')
+    expect(right.text()).toContain('权限中心 → 自制生产 → 发布跟踪')
     expect(right.text()).toContain('暂停、恢复与取消生产')
 
     preflight.mockResolvedValueOnce({ ...context, controlCancellationHint: '取消还需「分配非标件自制与外协」权限。' })

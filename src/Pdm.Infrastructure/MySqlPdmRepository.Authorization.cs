@@ -50,6 +50,7 @@ public sealed partial class MySqlPdmRepository
             && stored.ProductionFlowControlDefaultsApplied
             && stored.ProductionPackageControlDefaultsApplied
             && stored.ProductionStatusViewDefaultsApplied
+            && stored.SupplyFollowDefaultsApplied
             && stored.ProductionCenterViewDefaultsApplied
             && stored.WorkshopDefaultsApplied
             && stored.ElectricalReleaseDefaultsApplied && stored.ElectricalDrawingReleaseDefaultsApplied
@@ -108,6 +109,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProductionFlowControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionPackageControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableSupplyFollowDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkshopDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableElectricalReleaseDefaults(upgraded);
@@ -199,6 +201,7 @@ public sealed partial class MySqlPdmRepository
             ProductionFlowControlDefaultsApplied = previous.ProductionFlowControlDefaultsApplied || settings.ProductionFlowControlDefaultsApplied,
             ProductionPackageControlDefaultsApplied = previous.ProductionPackageControlDefaultsApplied || settings.ProductionPackageControlDefaultsApplied,
             ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,
+            SupplyFollowDefaultsApplied = previous.SupplyFollowDefaultsApplied || settings.SupplyFollowDefaultsApplied,
             ProductionCenterViewDefaultsApplied = previous.ProductionCenterViewDefaultsApplied || settings.ProductionCenterViewDefaultsApplied,
             WorkshopDefaultsApplied = previous.WorkshopDefaultsApplied || settings.WorkshopDefaultsApplied,
             ElectricalReleaseDefaultsApplied = previous.ElectricalReleaseDefaultsApplied || settings.ElectricalReleaseDefaultsApplied,

@@ -13,6 +13,67 @@ public sealed class NotificationReminderApiTests
     private const string Inbox = "/api/notifications/mine?take=200";
 
     [Fact]
+    public async Task PersistentPopupsSurviveReadingAndInboxLimitsUntilTheRecipientClosesThem()
+    {
+        await using var factory = new PdmApiFactory();
+        using var employee = factory.CreateClient();
+        using var secondSession = factory.CreateClient();
+        using var colleague = factory.CreateClient();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var passwords = factory.Services.GetRequiredService<IPasswordService>();
+        const string username = "popup-owner";
+        const string other = "popup-colleague";
+        const string password = "PopupFixture1";
+        foreach (var account in new[] { username, other })
+            await repository.CreateUserAsync(new(Guid.NewGuid(), account, "提醒验收人员", passwords.Hash(password),
+                UserRole.Engineer, true, CompanyId: company), default);
+        async Task SignIn(HttpClient client, string account)
+        {
+            using var login = await client.PostAsJsonAsync("/api/auth/login", new
+            {
+                username = account, password, clientType = "web", clientInstanceId = Guid.NewGuid().ToString("N")
+            });
+            login.EnsureSuccessStatusCode();
+            client.DefaultRequestHeaders.Authorization = new("Bearer", (await login.Content.ReadFromJsonAsync<LoginResponse>())!.AccessToken);
+        }
+        await SignIn(employee, username);
+        await SignIn(colleague, other);
+        (await employee.PutAsJsonAsync(Settings + "/personal", new SaveNotificationReminderSettings(company, 0, new(true, ["system"])))).EnsureSuccessStatusCode();
+        UserNotification Notice(string recipient, DateTimeOffset createdAt)
+        {
+            var id = Guid.NewGuid();
+            return new(id, recipient, "System", "常驻提醒验收", "验收内容", null, null, id.ToString("N"), createdAt, null);
+        }
+        var old = Notice(username, DateTimeOffset.UtcNow.AddDays(-1));
+        await repository.CreateUserNotificationsAsync([old], default);
+        const string url = "/api/notifications/mine?take=1&includePopups=true&persistentPopups=true";
+        async Task<NotificationInboxWithPopups> Read(HttpClient client) => (await client.GetFromJsonAsync<NotificationInboxWithPopups>(url))!;
+        Assert.Empty((await Read(employee)).ActivePopupNotifications!);
+        var message = Notice(username, DateTimeOffset.UtcNow);
+        var concurrent = Notice(username, DateTimeOffset.UtcNow);
+        await repository.CreateUserNotificationsAsync([message, concurrent], default);
+        var reads = await Task.WhenAll(Read(employee), Read(employee));
+        Assert.All(reads, result => Assert.Equal(2, result.ActivePopupNotifications!.Count));
+        (await employee.PostAsync($"/api/notifications/{message.Id}/read", null)).EnsureSuccessStatusCode();
+        await repository.ResolveUserNotificationAsync(message.Id, username, DateTimeOffset.UtcNow, default);
+        (await colleague.PostAsync($"{Settings}/{message.Id}/dismiss", null)).EnsureSuccessStatusCode();
+        await SignIn(secondSession, username);
+        var restored = await Read(secondSession);
+        Assert.Single(restored.Notifications);
+        Assert.Equal(2, restored.ActivePopupNotifications!.Count);
+        Assert.NotNull(Assert.Single(restored.ActivePopupNotifications, row => row.Id == message.Id).ReadAt);
+        Assert.NotNull(Assert.Single(restored.ActivePopupNotifications, row => row.Id == message.Id).ResolvedAt);
+        var dismiss = $"{Settings}/{message.Id}/dismiss";
+        foreach (var response in await Task.WhenAll(secondSession.PostAsync(dismiss, null), secondSession.PostAsync(dismiss, null)))
+            response.EnsureSuccessStatusCode();
+        Assert.Equal(concurrent.Id, Assert.Single((await Read(employee)).ActivePopupNotifications!).Id);
+        Assert.Contains(await employee.GetFromJsonAsync<UserNotification[]>(Inbox) ?? [], row => row.Id == message.Id);
+        (await employee.PostAsync("/api/notifications/read-all", null)).EnsureSuccessStatusCode();
+        Assert.NotNull(Assert.Single((await Read(secondSession)).ActivePopupNotifications!).ReadAt);
+    }
+
+    [Fact]
     public async Task CompanyDefaultsAndPersonalSettingsFilterExistingInboxWithoutExpandingRecipients()
     {
         await using var factory = new PdmApiFactory();

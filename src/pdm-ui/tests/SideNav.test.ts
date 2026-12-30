@@ -20,16 +20,16 @@ describe('SideNav', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
   })
   it('装配场地位于生产分组首位，取消授权后隐藏', async () => {
-    const wrapper = mount(SideNav, { props: { active: 'workshop-layout', visibleKeys: ['spare-parts', 'production-drawings', 'workshop-layout'] } })
+    const wrapper = mount(SideNav, { props: { active: 'workshop-layout', visibleKeys: ['spare-parts', 'production-drawings', 'production-external', 'workshop-layout'] } })
     try {
       const production = () => wrapper.get('[aria-label="生产"]').findAll('button')
-      expect(production().map(button => button.text())).toEqual(['装配场地', '制造中心', '备品备件'])
+      expect(production().map(button => button.text())).toEqual(['装配场地', '自制生产', '外协管理', '备品备件'])
       expect(production()[0]!.attributes('aria-current')).toBe('page')
       await wrapper.setProps({ collapsed: true })
       await wrapper.get('button[aria-label="装配场地"]').trigger('click')
       expect(wrapper.emitted('navigate')?.[0]).toEqual(['workshop-layout', '装配场地'])
       await wrapper.setProps({ active: 'production-drawings', visibleKeys: ['production-drawings'] })
-      expect(production().map(button => button.text())).toEqual(['制造中心'])
+      expect(production().map(button => button.text())).toEqual(['自制生产'])
     } finally { wrapper.unmount() }
   })
   it('只显示可访问入口并移除空导航分组', async () => {
@@ -60,7 +60,7 @@ describe('SideNav', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.classList.contains('pdm-sidebar')) return rect(0, 0, 140, 800)
       if (this.tagName === 'NAV') return rect(0, 50, 140, 650)
-      if (this.classList.contains('pdm-nav-item') && this.textContent?.includes('制造中心')) return rect(8, 250, 110, 50)
+      if (this.classList.contains('pdm-nav-item') && this.textContent?.includes('自制生产')) return rect(8, 250, 110, 50)
       return rect(8, 100, 124, 44)
     })
     const wrapper = mount(SideNav, { props: { active: 'project-center' } })
@@ -89,7 +89,7 @@ describe('SideNav', () => {
     const wrapper = mount(SideNav, { props: { active: 'project-center', visibleKeys: ['project-workbench', 'project-center', 'work-hours', 'tasks', 'production-drawings', 'standard-library', 'program-templates'] } })
     const navigationLabels = wrapper.findAll('.pdm-sidebar__nav .pdm-nav-item').map(item => item.text().trim())
 
-    expect(navigationLabels).toEqual(['项目总览', '项目中心', '工时管理', '我的待办', '制造中心', '标准物料', '标准程序'])
+    expect(navigationLabels).toEqual(['项目总览', '项目中心', '工时管理', '我的待办', '自制生产', '标准物料', '标准程序'])
     await wrapper.findAll('.pdm-sidebar__nav .pdm-nav-item')[0]!.trigger('click')
     expect(wrapper.emitted('navigate')?.[0]).toEqual(['project-workbench', '项目总览'])
   })
@@ -126,13 +126,13 @@ describe('SideNav', () => {
     const wrapper = mount(SideNav, { props: { active: 'materials', canViewMaterials: true, visibleKeys: ['project-workbench', 'project-center', 'work-hours', 'tasks', 'production-drawings', 'standard-library', 'program-templates', 'materials'] } })
     const labels = wrapper.findAll('.pdm-sidebar__nav .pdm-nav-item').map(item => item.text().trim())
 
-    expect(labels).toEqual(['项目总览', '项目中心', '工时管理', '我的待办', '制造中心', '标准物料', '标准程序', '料品管理'])
+    expect(labels).toEqual(['项目总览', '项目中心', '工时管理', '我的待办', '自制生产', '标准物料', '标准程序', '料品管理'])
     expect(wrapper.findAll('.pdm-nav-group').map(group => ({
       label: group.attributes('aria-label'),
       entries: group.findAll('.pdm-nav-item').map(item => item.text().trim()),
     }))).toEqual([
       { label: '项目', entries: ['项目总览', '项目中心', '工时管理', '我的待办'] },
-      { label: '生产', entries: ['制造中心'] },
+      { label: '生产', entries: ['自制生产'] },
       { label: '标准化', entries: ['标准物料', '标准程序', '料品管理'] },
     ])
     await wrapper.findAll('.pdm-sidebar__nav .pdm-nav-item')[5]!.trigger('click')

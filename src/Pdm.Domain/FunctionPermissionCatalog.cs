@@ -41,6 +41,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.UserDeactivate or PermissionCodes.UserDelete or PermissionCodes.ProjectHistoricalImport
         or AuthorizationActions.ProjectDingTalkBindingManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
+        || code is ProductionCenterPermissions.SupplyView or ProductionCenterPermissions.SupplyFollow
         || ProductionCenterPermissions.NewCodes.Contains(code)
         || WorkshopPermissions.Codes.Contains(code)
         || ElectricalReleasePermissions.Codes.Contains(code)

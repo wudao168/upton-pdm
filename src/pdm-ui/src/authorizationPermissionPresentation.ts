@@ -172,6 +172,8 @@ const wording: Record<string, Wording> = {
   'production.tracking.manage': ['', '将已授权项目的发布包转为线下执行，或恢复制造跟踪。'],
   'production.package.cancel': ['', '取消已授权发布包的剩余生产需求，保留已领用记录。'],
   'production.tracking.settings': ['', '设置当前公司新发布包是否默认启用制造跟踪，已有发布包保持原状态。'],
+  'production.supply.view': ['', '查看授权项目的非标外协交期、催办和加工进度。'],
+  'production.supply.follow': ['', '办理授权项目的非标外协跟单。调整承诺交期还需制造分配权限。'],
   'production.external.view': ['', '查看已授权项目外协批次和追溯信息。'],
   'production.self.view': ['', '查看已授权项目内部加工批次和追溯信息。'],
   'production.capacity.view': ['', '查看生产资源和产能分析，维护可用工时另行授权。'],

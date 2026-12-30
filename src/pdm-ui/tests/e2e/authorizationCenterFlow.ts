@@ -294,7 +294,7 @@ export async function exerciseAuthorizationCenter(page: Page, testInfo: TestInfo
   }
   if (mode === 'production-control') {
     await panel.getByRole('searchbox', { name: '搜索权限' }).fill(target.name)
-    await expect(panel.getByRole('rowheader', { name: '制造中心 → 发布跟踪 · 生产状态与流程', exact: true })).toBeVisible()
+    await expect(panel.getByRole('rowheader', { name: '自制生产 → 发布跟踪 · 生产状态与流程', exact: true })).toBeVisible()
   }
   if (mode === 'directory') {
     const categoryPanel = panel.getByRole('region', { name: '权限模块' })

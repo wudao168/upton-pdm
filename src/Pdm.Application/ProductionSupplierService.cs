@@ -5,7 +5,11 @@ namespace Upton.Pdm.Application;
 public sealed record ProductionSupplierCategory(Guid Id, string Name, bool IsActive);
 public sealed record ProductionSupplier(Guid Id, string Code, string Name, string FullName,
     IReadOnlyList<Guid> CategoryIds, bool IsActive, string Address, string Phone,
-    string Contact, string ContactPhone, string Remarks, DateTimeOffset UpdatedAt);
+    string Contact, string ContactPhone, string Remarks, DateTimeOffset UpdatedAt)
+{
+    public string? Owner { get; init; }
+    public string? OwnerName { get; init; }
+}
 public sealed record ProductionSupplierCatalog(Guid CompanyId,
     IReadOnlyList<ProductionSupplierCategory> Categories, IReadOnlyList<ProductionSupplier> Suppliers,
     long RowVersion = 0);
@@ -15,7 +19,7 @@ public sealed record SaveProductionSupplierCategory(string Name, bool IsActive, 
 public sealed record SaveProductionSupplier(string Code, string Name, string FullName,
     IReadOnlyList<Guid> CategoryIds, bool IsActive, long ExpectedRowVersion,
     string? Address = null, string? Phone = null, string? Contact = null,
-    string? ContactPhone = null, string? Remarks = null);
+    string? ContactPhone = null, string? Remarks = null, string? Owner = null);
 
 public interface IProductionSupplierStore
 {
@@ -35,6 +39,19 @@ public sealed class ProductionSupplierService(IPdmRepository repository, IProduc
 
     public async Task<ProductionSupplierCatalog> ReadAsync(string actor, UserRole role, CancellationToken ct) =>
         await store.ReadAsync(await RequireCompanyAsync(actor, role, PermissionCodes.ProductionSupplierView, ct), ct);
+
+    internal Task<ProductionSupplierCatalog> SupplyCatalogAsync(Guid companyId, CancellationToken ct) =>
+        store.ReadAsync(companyId, ct);
+
+    private async Task<ProductionScanUserOption[]> PeopleAsync(Guid companyId, CancellationToken ct) =>
+        (await repository.ListUsersAsync(ct)).Where(user => user.IsActive && (!user.CompanyId.HasValue || user.CompanyId == companyId))
+        .Select(user => new ProductionScanUserOption(user.Username,
+            string.IsNullOrWhiteSpace(user.DisplayName) || user.DisplayName.Equals(user.Username, StringComparison.OrdinalIgnoreCase)
+                ? "姓名待补充" : user.DisplayName))
+        .OrderBy(user => user.DisplayName).ToArray();
+
+    public async Task<ProductionScanUserOption[]> OwnersAsync(string actor, UserRole role, CancellationToken ct) =>
+        await PeopleAsync(await RequireCompanyAsync(actor, role, PermissionCodes.ProductionSupplierManage, ct), ct);
 
     public async Task<ProductionSupplierChoices> ChoicesAsync(string actor, UserRole role, CancellationToken ct)
     {
@@ -100,10 +117,16 @@ public sealed class ProductionSupplierService(IPdmRepository repository, IProduc
         if (categories.Length == 0 || categories.Any(categoryId => !catalog.Categories.Any(category =>
                 category.Id == categoryId && (!input.IsActive || category.IsActive))))
             throw new PdmRuleException("请为供应商选择有效分类；启用供应商只能使用启用的分类。");
+        var previous = catalog.Suppliers.FirstOrDefault(s => s.Id == id);
+        var owner = (input.Owner ?? previous?.Owner)?.Trim();
+        ProductionScanUserOption? person = null;
+        if (!string.IsNullOrWhiteSpace(owner))
+            person = (await PeopleAsync(catalog.CompanyId, ct)).FirstOrDefault(p => p.Username == owner)
+                ?? throw new PdmRuleException("分管人员已停用或不属于当前公司，请重新选择。");
         var supplier = new ProductionSupplier(id, code, name, fullName, categories, input.IsActive,
             Text(input.Address, 400, "公司地址"), Text(input.Phone, 60, "公司电话"),
             Text(input.Contact, 100, "联系人"), Text(input.ContactPhone, 60, "联系人电话"),
-            Text(input.Remarks, 1000, "备注"), clock.GetUtcNow());
+            Text(input.Remarks, 1000, "备注"), clock.GetUtcNow()) { Owner = person?.Username, OwnerName = person?.DisplayName };
         var updated = catalog with { Suppliers = catalog.Suppliers.Where(item => item.Id != id).Append(supplier).ToArray() };
         return await SaveAsync(updated, actor, "production.supplier.save", id, $"{code} · {name}", ct);
     }

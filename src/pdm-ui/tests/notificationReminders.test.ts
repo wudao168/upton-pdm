@@ -10,6 +10,21 @@ const notice = (id: string): UserNotification => ({
 })
 
 describe('notification popups', () => {
+  it('restores the server popup list after reload and retains read and resolved items', () => {
+    const active = { ...notice('active'), readAt: '2026-12-23T02:05:00Z', resolvedAt: '2026-12-23T02:10:00Z' }
+    const snapshot = { notifications: [], popupNotificationIds: [active.id], activePopupNotifications: [active] }
+    const popups = useNotificationPopups()
+    popups.receive(snapshot)
+    expect(popups.messages.value[0]).toMatchObject(active)
+    popups.markRead()
+    expect(popups.messages.value).toHaveLength(1)
+    popups.dismiss(active.id)
+    popups.receive(snapshot)
+    expect(popups.messages.value).toHaveLength(0)
+    const reloaded = useNotificationPopups()
+    reloaded.receive({ ...snapshot, popupNotificationIds: [], activePopupNotifications: [] })
+    expect(reloaded.messages.value).toHaveLength(0)
+  })
   it('uses the first result as a baseline and shows only newly eligible IDs in order', () => {
     const popups = useNotificationPopups()
     const previous = notice('previous')
@@ -90,10 +105,13 @@ describe('notification popups', () => {
       await vi.advanceTimersByTimeAsync(9000)
       expect(wrapper.emitted('dismiss')).toBeUndefined()
 
-      await wrapper.findAll('article')[1].get('footer button').trigger('click')
+      await wrapper.findAll('article')[1].get('footer button:first-child').trigger('click')
       expect(wrapper.emitted('open')).toEqual([[second]])
       await wrapper.setProps({ notifications: [first] })
-      await vi.advanceTimersByTimeAsync(8000)
+      await vi.advanceTimersByTimeAsync(16000)
+      await wrapper.get('article').trigger('keydown.esc')
+      expect(wrapper.emitted('dismiss')).toBeUndefined()
+      await wrapper.get('footer button:last-child').trigger('click')
       expect(wrapper.emitted('dismiss')).toEqual([[first.id]])
     } finally {
       wrapper.unmount()

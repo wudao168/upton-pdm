@@ -26,6 +26,7 @@ export interface NotificationInboxWithPopups {
   notifications: UserNotification[]
   popupNotificationIds: string[]
   popupDetails?: NotificationPopupDetails[] | null
+  activePopupNotifications?: UserNotification[] | null
   planTodos?: PlanTodoGroup[] | null
   stockAlertGroups?: StockAlertGroup[] | null
 }
@@ -44,12 +45,21 @@ export type NotificationPopupItem = UserNotification & { popup?: NotificationPop
 
 export function useNotificationPopups() {
   const displayed = shallowRef<NotificationPopupItem[]>([])
+  const dismissed = new Set<string>()
   const seen = new Set<string>()
   let initialized = false
 
-  function receive({ notifications, popupNotificationIds, popupDetails }: NotificationInboxWithPopups) {
+  function receive({ notifications, popupNotificationIds, popupDetails, activePopupNotifications }: NotificationInboxWithPopups) {
     const eligible = new Set(popupNotificationIds)
     const details = new Map((popupDetails ?? []).map(detail => [detail.notificationId, detail]))
+    if (activePopupNotifications) {
+      const messages = new Map(activePopupNotifications.filter(message => !dismissed.has(message.id)).map(message => [message.id, message]))
+      displayed.value = [...new Set([...details.keys(), ...messages.keys()])].flatMap(id => {
+        const message = messages.get(id)
+        return message ? [{ ...message, popup: details.get(id) }] : []
+      })
+      return
+    }
     const visible = new Map<string, NotificationPopupItem>()
     for (const message of notifications) {
       if (!eligible.has(message.id) || isPlanDeadlineReminder(message)
@@ -87,7 +97,13 @@ export function useNotificationPopups() {
   }
 
   function dismiss(id: string) {
+    dismissed.add(id)
     displayed.value = displayed.value.filter(message => message.id !== id)
+  }
+
+  function markRead(ids?: ReadonlySet<string>) {
+    const readAt = new Date().toISOString()
+    displayed.value = displayed.value.map(message => !message.readAt && (!ids || ids.has(message.id)) ? { ...message, readAt } : message)
   }
 
   function suppress(ids: string[]) {
@@ -103,6 +119,7 @@ export function useNotificationPopups() {
   function reset() {
     clear()
     seen.clear()
+    dismissed.clear()
     initialized = false
   }
 
@@ -110,6 +127,7 @@ export function useNotificationPopups() {
     messages: computed(() => displayed.value),
     receive,
     dismiss,
+    markRead,
     suppress,
     clear,
     reset,

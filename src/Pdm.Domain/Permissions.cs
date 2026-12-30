@@ -228,7 +228,7 @@ public static class RolePermissionCatalog
         new(PermissionCodes.ProductionDrawingManage, "调整生产图纸发图信息", "审批发布", "仅调整紧急程度和需求日期，不改变图纸版本。", Sensitive: true),
         new(PermissionCodes.ProductionAssign, "分配非标件自制与外协", "生产跟踪", "供应链接收发布包并分配自制或外协批次。", Sensitive: true),
         new(PermissionCodes.ProductionSupplierView, "查看供应商库", "供应商库", "查看当前公司的供应商分类及完整台账。") { Routes = [new("GET", "/api/production-suppliers")] },
-        new(PermissionCodes.ProductionSupplierManage, "维护供应商库", "供应商库", "新增、编辑及停用供应商和分类。", Sensitive: true) { Routes = [new("PUT", "/api/production-suppliers/{id}"), new("PUT", "/api/production-suppliers/categories/{id}")] },
+        new(PermissionCodes.ProductionSupplierManage, "维护供应商库", "供应商库", "新增、编辑及停用供应商和分类。", Sensitive: true) { Routes = [new("GET", "/api/production-suppliers/owners"), new("PUT", "/api/production-suppliers/{id}"), new("PUT", "/api/production-suppliers/categories/{id}")] },
         new(PermissionCodes.ProductionExecute, "登记自制加工进度", "生产跟踪", "按授权批次记录内部加工与交检数量。", Sensitive: true),
         new(PermissionCodes.ProductionInspect, "登记生产质量检验", "生产跟踪", "记录质量收料、合格、返工和报废数量。", Sensitive: true),
         new(PermissionCodes.ProductionIssue, "登记项目领料", "生产跟踪", "记录质量放行后的实际领料人和数量。", Sensitive: true),

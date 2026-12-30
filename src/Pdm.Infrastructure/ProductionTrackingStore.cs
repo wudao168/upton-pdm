@@ -6,6 +6,33 @@ using Upton.Pdm.Application;
 
 namespace Upton.Pdm.Infrastructure;
 
+// Manufacture state is serialized separately from all HTTP responses.
+internal static class ProductionStateJson
+{
+    internal static readonly JsonSerializerOptions Options = Create();
+    private static JsonSerializerOptions Create()
+    {
+        var resolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(type =>
+        {
+            if (type.Type != typeof(ProductionLot)) return;
+            foreach (var field in new[] { nameof(ProductionLot.Supply), nameof(ProductionLot.SupplyArchives) })
+            {
+                var member = typeof(ProductionLot).GetProperty(field)!;
+                var name = JsonNamingPolicy.CamelCase.ConvertName(field);
+                var ignored = type.Properties.FirstOrDefault(p => p.Name == name);
+                if (ignored is not null) type.Properties.Remove(ignored);
+                var property = type.CreateJsonPropertyInfo(member.PropertyType, name);
+                property.Get = member.GetValue;
+                property.Set = member.SetValue;
+                property.ShouldSerialize = (_, value) => value is not null and not SupplyArchive[] { Length: 0 };
+                type.Properties.Add(property);
+            }
+        });
+        return new(JsonSerializerDefaults.Web) { TypeInfoResolver = resolver };
+    }
+}
+
 public sealed partial class InMemoryProductionTrackingStore(DateTimeOffset? activatedAt = null) : IProductionTrackingStore
 {
     private readonly object gate = new();
@@ -13,7 +40,7 @@ public sealed partial class InMemoryProductionTrackingStore(DateTimeOffset? acti
     private readonly Dictionary<Guid, ProductionTrackingRecord> records = [];
     private readonly Dictionary<Guid, ProductionCapacityState> capacities = [];
     private readonly Dictionary<Guid, ProductionScanCatalog> scanCatalogs = [];
-    private static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value))!;
+    private static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.Serialize(value, ProductionStateJson.Options), ProductionStateJson.Options)!;
     public Task<ProductionScanCatalog> ScanCatalogAsync(Guid companyId, CancellationToken ct)
     {
         lock (gate) return Task.FromResult(Copy(scanCatalogs.GetValueOrDefault(companyId) ?? new ProductionScanCatalog(companyId, [], [])));
@@ -136,7 +163,7 @@ internal static class ProductionScheduleCapacity
 
 public sealed partial class MySqlProductionTrackingStore(IOptions<PdmDatabaseOptions> options) : IProductionTrackingStore
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions Json = ProductionStateJson.Options;
     private MySqlConnection Connection() => new(options.Value.ConnectionString);
     public async Task<ProductionScanCatalog> ScanCatalogAsync(Guid companyId, CancellationToken ct)
     {
@@ -177,6 +204,19 @@ public sealed partial class MySqlProductionTrackingStore(IOptions<PdmDatabaseOpt
             new { projectId }, cancellationToken: ct));
         return rows.Select(item => item.ToRecord()).ToArray();
     }
+    public async Task<IReadOnlyList<ProductionTrackingRecord>> ListSupplyAsync(Guid companyId, Guid[] projects, CancellationToken ct)
+    {
+        if (projects.Length == 0) return [];
+        await using var db = Connection();
+        var rows = await db.QueryAsync<TrackingRow>(new CommandDefinition(
+            """
+            SELECT payload_json PayloadJson,row_version RowVersion FROM production_tracking_state
+            WHERE company_id=@companyId AND project_id IN @projects
+              AND JSON_CONTAINS(JSON_EXTRACT(payload_json,'$.lots[*].route'),JSON_QUOTE('External'))
+            """, new { companyId, projects }, cancellationToken: ct));
+        return rows.Select(item => item.ToRecord()).ToArray();
+    }
+
     public async Task<IReadOnlyList<ProductionTrackingRecord>> ListCompanyAsync(Guid companyId, CancellationToken ct)
     {
         await using var db = Connection();

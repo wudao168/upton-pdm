@@ -53,7 +53,7 @@ describe('导航查看权限', () => {
       expect(canViewProductionTab(tab, statusOnly), tab).toBe(false)
   })
   it('供应商只读角色只显示供应商页签', () => {
-    expect(canViewNavigation('production-drawings', can('production.supplier.view'))).toBe(true)
+    expect(canViewNavigation('production-external', can('production.supplier.view'))).toBe(true)
     expect(canViewProductionTab('suppliers', can('production.supplier.view'))).toBe(true)
     for (const tab of ['tracking', 'external', 'schedule', 'capacity', 'execution', 'drawings'])
       expect(canViewProductionTab(tab, can('production.supplier.view')), tab).toBe(false)

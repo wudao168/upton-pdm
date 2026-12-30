@@ -108,13 +108,13 @@ public sealed class MaterialService(
         UserRole role,
         CancellationToken cancellationToken,
         string? createdAtOrder = null, bool ordinaryOnly = false, string? sortBy = null, string? sortOrder = null,
-        MaterialPickerFilter? picker = null)
+        MaterialPickerFilter? picker = null, MaterialFieldFilter? fields = null)
     {
         await RequireAnyPermissionAsync(actor, role, [PermissionCodes.MaterialView, PermissionCodes.BomEdit, PermissionCodes.StandardLibraryView], cancellationToken);
         if (createdAtOrder is not (null or "" or "asc" or "desc")) throw new PdmRuleException("创建时间排序仅支持asc或desc。");
         if (sortBy is not (null or "" or "materialCode" or "name" or "specification" or "brand" or "createdBy" or "createdAt")) throw new PdmRuleException("料品排序字段不受支持。");
         if (sortOrder is not (null or "" or "asc" or "desc")) throw new PdmRuleException("料品排序方向仅支持asc或desc。");
-        return await materials.ListMaterialPageAsync(query, categoryCode, brand, includeArchived, page, pageSize, cancellationToken, createdAtOrder, ordinaryOnly, sortBy, sortOrder, picker);
+        return await materials.ListMaterialPageAsync(query, categoryCode, brand, includeArchived, page, pageSize, cancellationToken, createdAtOrder, ordinaryOnly, sortBy, sortOrder, picker, fields);
     }
 
     public async Task<IReadOnlyList<PdmMaterial>> ListPendingMasterMaterialsAsync(string actor, UserRole role, CancellationToken cancellationToken)
@@ -1351,18 +1351,9 @@ public sealed class MaterialService(
             creations.Add(new(item.Material with { MaterialCode = reservation.Code }, item.Category!));
         }
         var saved = await materials.CreateMaterialsAsync(creations, cancellationToken);
-        var results = saved.ToArray();
-        var tasks = new List<MaterialSyncTask>();
-        for (var index = 0; index < results.Length; index++)
-        {
-            if (validated[index].RequiresApproval) continue;
-            var approved = await ApproveCoreAsync(results[index].Id, results[index].RowVersion, actor, cancellationToken, automaticApproval: true);
-            results[index] = approved.Material;
-            tasks.Add(approved.Task);
-        }
         await AuditAsync(actor, "material.batch-import", Guid.NewGuid(),
-            $"Excel批量新增料品：{results.Length} 项；免审自动生效 {tasks.Count} 项，待人工审核 {results.Length - tasks.Count} 项。", cancellationToken);
-        return new(results.Length, results, tasks);
+            $"Excel批量新增料品：{saved.Count} 项已存为草稿，等待标准化审核。", cancellationToken);
+        return new(saved.Count, saved);
     }
 
     private async Task<IReadOnlyList<ValidatedImportRow>> ValidateImportRowsAsync(
@@ -1373,8 +1364,6 @@ public sealed class MaterialService(
         if (rows.Count == 0) throw new PdmRuleException("Excel没有可导入的数据行。");
         if (rows.Count > 1000) throw new PdmRuleException("单次最多导入1000行料品。");
         var now = timeProvider.GetUtcNow();
-        var savedApprovalRules = (await materials.GetMaterialApprovalRulesAsync(cancellationToken))
-            .ToDictionary(rule => rule.CategoryCode, StringComparer.OrdinalIgnoreCase);
         var validated = new List<ValidatedImportRow>(rows.Count);
         foreach (var command in rows)
         {
@@ -1382,7 +1371,6 @@ public sealed class MaterialService(
             MaterialCategory? category = null;
             PdmMaterial? material = null;
             MaterialDuplicateRule? duplicateRule = null;
-            var requiresApproval = true;
             try
             {
                 if (string.IsNullOrWhiteSpace(command.Specification)) errors.Add("规格型号不能为空");
@@ -1396,16 +1384,6 @@ public sealed class MaterialService(
                     DocumentLink: command.DocumentLink, IsRecommended: command.IsRecommended);
                 if (brandCatalog is not null) save = save with { Brand = await brandCatalog.NormalizeAsync(save.Brand, null, cancellationToken) };
                 material = Normalize(Guid.NewGuid(), save, null, actor, now, category.Code);
-                requiresApproval = savedApprovalRules.TryGetValue(category.Code, out var approvalRule)
-                    ? approvalRule.RequiresApproval
-                    : DefaultApprovalRule(category.Code).RequiresApproval;
-                if (!requiresApproval)
-                {
-                    ValidateForApproval(material with { MaterialCode = "PDM-AUTO-APPROVAL" });
-                    ValidateSupplyMode(material, new MaterialCategoryRule(
-                        material.Kind, category.Code, category.Name, category.DefaultSupplyMode,
-                        category.AllowCreate, category.UpdatedBy, category.UpdatedAt));
-                }
                 duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
                 ValidateDuplicateRuleValues(duplicateRule, material.Name, material.Specification, material.Brand);
                 var duplicates = await FindDuplicateMaterialsAsync(material.Name, material.Specification, material.Brand, duplicateRule, null, cancellationToken);
@@ -1422,7 +1400,7 @@ public sealed class MaterialService(
                         || DuplicateRuleMatches(previous.DuplicateRule, previous.Material, material)));
                 if (matching is not null) errors.Add($"与Excel第{matching.Command.RowNumber}行全局重复");
             }
-            validated.Add(new(command, category, material, duplicateRule, errors, requiresApproval));
+            validated.Add(new(command, category, material, duplicateRule, errors));
         }
         return validated;
     }
@@ -1432,8 +1410,7 @@ public sealed class MaterialService(
         MaterialCategory? Category,
         PdmMaterial? Material,
         MaterialDuplicateRule? DuplicateRule,
-        IReadOnlyList<string> Errors,
-        bool RequiresApproval);
+        IReadOnlyList<string> Errors);
 
     private static void EnsureMaterialCodeRequiredFields(BomItem item)
     {

@@ -1064,9 +1064,11 @@ export function removeBomHeader(target: import('./types').BomHeaderRemovalTarget
   return requestJson<{ message: string }>('/api/materials/bom-headers/remove', { method: 'POST', body: JSON.stringify(target) }, token)
 }
 
-export function listMaterialPage(token: string, input: { query?: string; categoryCode?: string; brand?: string; includeArchived?: boolean; page?: number; pageSize?: number; createdAtOrder?: 'asc' | 'desc'; sortBy?: 'materialCode' | 'name' | 'specification' | 'brand' | 'createdBy' | 'createdAt'; sortOrder?: 'asc' | 'desc'; ordinaryOnly?: boolean; picker?: { type: 'bomReference'; kind: Exclude<PdmMaterial['kind'], 'Product'> } | { type: 'stockedMaterial' } }, signal?: AbortSignal): Promise<MaterialPage> {
+export function listMaterialPage(token: string, input: { query?: string; nameFilter?: string; specificationFilter?: string; categoryCode?: string; brand?: string; includeArchived?: boolean; page?: number; pageSize?: number; createdAtOrder?: 'asc' | 'desc'; sortBy?: 'materialCode' | 'name' | 'specification' | 'brand' | 'createdBy' | 'createdAt'; sortOrder?: 'asc' | 'desc'; ordinaryOnly?: boolean; picker?: { type: 'bomReference'; kind: Exclude<PdmMaterial['kind'], 'Product'> } | { type: 'stockedMaterial' } }, signal?: AbortSignal): Promise<MaterialPage> {
   const parameters = new URLSearchParams()
   if (input.query?.trim()) parameters.set('query', input.query.trim())
+  if (input.nameFilter?.trim()) parameters.set('nameFilter', input.nameFilter.trim())
+  if (input.specificationFilter?.trim()) parameters.set('specificationFilter', input.specificationFilter.trim())
   if (input.categoryCode?.trim()) parameters.set('categoryCode', input.categoryCode.trim())
   if (input.brand?.trim()) parameters.set('brand', input.brand.trim())
   if (input.includeArchived) parameters.set('includeArchived', 'true')
@@ -3013,7 +3015,7 @@ export function saveNotificationReminderSettings(
 }
 
 export async function listUserNotificationInbox(token: string, includePopups = true): Promise<NotificationInboxWithPopups> {
-  const data = await requestJson<UserNotification[] | NotificationInboxWithPopups>(`/api/notifications/mine?take=200&includePopups=${includePopups}&groupStockAlerts=true&includePlanTodos=true&includeWorkItems=true`, {}, token)
+  const data = await requestJson<UserNotification[] | NotificationInboxWithPopups>(`/api/notifications/mine?take=200&includePopups=${includePopups}&persistentPopups=${includePopups}&groupStockAlerts=true&includePlanTodos=true&includeWorkItems=true`, {}, token)
   if (Array.isArray(data)) return { notifications: data, popupNotificationIds: [] }
   if (!Array.isArray(data?.notifications) || !Array.isArray(data.popupNotificationIds)) {
     throw new PdmApiError('系统消息返回格式无效。', 502)
@@ -3027,6 +3029,12 @@ export function completeUserTodo(todo: UserNotification, token: string): Promise
 
 export function markUserNotificationRead(notificationId: string, token: string): Promise<void> {
   return requestJson(`/api/notifications/${notificationId}/read`, { method: 'POST' }, token)
+}
+
+export function dismissNotificationPopup(notificationId: string, companyId: string, token: string): Promise<void> {
+  return requestJson(`/api/notification-reminders/popup/${notificationId}/dismiss`, {
+    method: 'POST', headers: { 'X-Company-Id': companyId },
+  }, token)
 }
 
 export function listStockAlertsForDay(day: string, token: string): Promise<UserNotification[]> {

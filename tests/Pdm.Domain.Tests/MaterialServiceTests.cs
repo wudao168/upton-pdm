@@ -2291,25 +2291,37 @@ public sealed partial class MaterialServiceTests
     }
 
     [Fact]
-    public async Task MaterialImport_AutoApproves0204AndCreatesSyncPreview()
+    public async Task MaterialImport_RequiresManualApprovalFor0204BeforeCreatingSyncTask()
     {
-        var service = CreateService(out var materials, out _);
-        var missingMaterial = new[]
-        {
-            new MaterialImportRowCommand(2, "0204", "缺材质安装板", "个", "NS-MISSING")
-        };
-        var invalidPreview = await service.PreviewImportAsync(missingMaterial, "engineer", UserRole.Engineer, default);
-        Assert.Contains("材质", Assert.Single(invalidPreview.Rows).Errors.Single());
-
+        var service = CreateService(out var materials, out var client);
         var rows = new[]
         {
-            new MaterialImportRowCommand(2, "0204", "批量安装板", "个", "NS-AUTO", Material: "Q235")
+            new MaterialImportRowCommand(2, "0204", "缺材质安装板", "个", "NS-MISSING"),
+            new MaterialImportRowCommand(3, "0204", "批量安装板", "个", "NS-DRAFT", Material: "Q235")
         };
-        var result = await service.ImportAsync(rows, "engineer", UserRole.Engineer, default);
 
-        Assert.Equal(MaterialApprovalStatus.Approved, Assert.Single(result.Materials).ApprovalStatus);
-        Assert.Equal(MaterialSyncStatus.PreviewReady, Assert.Single(result.Tasks).Status);
-        Assert.Single(await materials.ListSyncTasksAsync(default));
+        var preview = await service.PreviewImportAsync(rows, "engineer", UserRole.Engineer, default);
+        Assert.Equal((2, 2, 0), (preview.TotalCount, preview.ValidCount, preview.ErrorCount));
+        var result = await service.ImportAsync(rows, "engineer", UserRole.Engineer, default);
+        Assert.All(result.Materials, material => Assert.Equal(MaterialApprovalStatus.Draft, material.ApprovalStatus));
+        Assert.Equal(2, (await service.ListPendingMasterMaterialsAsync("standardizer", UserRole.ProcessReviewer, default)).Count);
+        Assert.Empty(await materials.ListSyncTasksAsync(default));
+
+        var incomplete = Assert.Single(result.Materials, material => material.Specification == "NS-MISSING");
+        var invalid = await Assert.ThrowsAsync<PdmRuleException>(() =>
+            service.ApproveAsync(incomplete.Id, incomplete.RowVersion, "standardizer", UserRole.ProcessReviewer, default));
+        Assert.Contains("材质", invalid.Message);
+
+        var ready = Assert.Single(result.Materials, material => material.Specification == "NS-DRAFT");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.ApproveAsync(ready.Id, ready.RowVersion, "engineer", UserRole.Engineer, default));
+        Assert.Empty(await materials.ListSyncTasksAsync(default));
+        Assert.Equal(0, client.AuthenticationCount);
+
+        var approved = await service.ApproveAsync(ready.Id, ready.RowVersion, "standardizer", UserRole.ProcessReviewer, default);
+        Assert.Equal(MaterialApprovalStatus.Approved, approved.Material.ApprovalStatus);
+        Assert.Equal(MaterialSyncStatus.PreviewReady, approved.Task.Status);
+        Assert.Equal(ready.Id, Assert.Single(await materials.ListSyncTasksAsync(default)).MaterialId);
     }
 
     [Fact]

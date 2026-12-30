@@ -15,6 +15,205 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) : IClassFixture<PdmApiFactory>
 {
+    [Fact]
+    public async Task SupplyBoardUsesExternalLotsAndKeepsFollowupOutOfScanData()
+    {
+        var repo = factory.Services.GetRequiredService<IPdmRepository>();
+        var store = factory.Services.GetRequiredService<IProductionTrackingStore>();
+        var company = (await repo.FindUserAsync("admin", default))!.CompanyId!.Value;
+        using var admin = Client("admin", UserRole.Administrator);
+        admin.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        var service = new ProductionTrackingService(repo, store, TimeProvider.System, new ProductionDrawingService(repo));
+        var project = await ApiTestAuthorization.CreateProjectAsync(repo, new("GYL" + Guid.NewGuid().ToString("N"), "独立跟单验收", "admin", "vault", "release"), "admin", default);
+        var item = new BomItem(Guid.NewGuid(), project.Id, BomKind.NonStandard, 1, "NS-12", "测试支架", 12, "件", "钢", "DO-01", "B", true);
+        var package = new ReleasePackage(Guid.NewGuid(), project.Id, "GYL-RP", ReleasePackageState.Published, null,
+            "B", "B", [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "release") {
+            Scope = ReleaseScope.NonStandardWithDrawing, NonStandardBomSnapshot = [item], SelectedBomItemIds = [item.Id] };
+        await repo.CreateReleasePackageAsync(package, default);
+        var received = await service.ReceiveAsync(package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, default);
+        var today = SupplyRules.Day(DateTimeOffset.UtcNow);
+        var line = received.State.Lines.Single();
+        foreach (var supplier in new[] { "甲厂", "乙厂", "" })
+            await service.AssignAsync(package.Id, new(line.Id, supplier == "" ? "Self" : "External", 4, supplier, null, today.AddDays(2), Guid.NewGuid()),
+                "admin", UserRole.Administrator, default);
+        const string path = "/api/production-tracking/supply";
+        var post = path + "/" + package.Id;
+        async Task<SupplyBoard> Board()
+        {
+            var result = await admin.GetAsync(path + "?project=" + project.Code);
+            Assert.True(result.IsSuccessStatusCode, result.StatusCode + " " + (result.IsSuccessStatusCode ? "" : await result.Content.ReadAsStringAsync()));
+            return (await result.Content.ReadFromJsonAsync<SupplyBoard>())!;
+        }
+        var board = await Board();
+        Assert.Equal(2, board.Total);
+        Assert.Equal(2, board.Counts["3天内到期"]);
+        var commands = board.Rows.Select(r => new SupplyCommand(Guid.NewGuid(), r.LotId, r.Version, "Contact", "催办验收", "电话", today.AddDays(1))).ToArray();
+        var failed = await admin.PostAsJsonAsync(post, new[] { commands[0], commands[1] with { LotId = Guid.NewGuid() } });
+        Assert.Equal(HttpStatusCode.Conflict, failed.StatusCode);
+        Assert.All((await Board()).Rows, r => Assert.Empty(r.Log.Entries));
+        var saved = await admin.PostAsJsonAsync(post, commands);
+        Assert.True(saved.IsSuccessStatusCode, await saved.Content.ReadAsStringAsync());
+        Assert.True((await admin.PostAsJsonAsync(post, commands)).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync(post, new[] { commands[0] with { RequestId = Guid.NewGuid() } })).StatusCode);
+        board = await Board();
+        Assert.All(board.Rows, r => { Assert.Single(r.Log.Entries); Assert.Equal(today.AddDays(1), r.Next); });
+        var first = board.Rows[0];
+        var issue = new SupplyCommand(Guid.NewGuid(), first.LotId, first.Version, "Issue", "待补料", Party: "供应商");
+        Assert.True((await admin.PostAsJsonAsync(post, new[] { issue })).IsSuccessStatusCode);
+        board = await Board();
+        Assert.Equal(1, board.Counts["未结异常"]);
+        Assert.True((await admin.PostAsJsonAsync(post, new[] { new SupplyCommand(Guid.NewGuid(), first.LotId, board.Rows[0].Version,
+            "Resolve", "到料", IssueId: issue.RequestId) })).IsSuccessStatusCode);
+        board = await Board();
+        Assert.Equal(0, board.Counts["未结异常"]);
+        Assert.True((await admin.PostAsJsonAsync(post, new[] { new SupplyCommand(Guid.NewGuid(), first.LotId, board.Rows[0].Version,
+            "Promise", "生产调整", Date: today.AddDays(5)) })).IsSuccessStatusCode);
+        var updated = (await Board()).Rows.Single(r => r.LotId == first.LotId);
+        Assert.Equal(today.AddDays(2), updated.Log.Original);
+        Assert.Equal(today.AddDays(5), updated.Promise);
+        var record = (await store.FindAsync(package.Id, default))!;
+        Assert.DoesNotContain("Contact", JsonSerializer.Serialize(record));
+        Assert.Single(record.State.Movements.Where(m => m.Kind == "PromiseChanged").ToArray());
+        using var denied = Client("engineer");
+        denied.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await denied.PostAsJsonAsync(post, commands)).StatusCode);
+
+        var other = await ApiTestAuthorization.CreateProjectAsync(repo, new("OTHER" + Guid.NewGuid().ToString("N"),
+            "未授权项目", "admin", "vault", "release"), "admin", default);
+        var second = package with { Id = Guid.NewGuid(), ProjectId = other.Id, NonStandardBomSnapshot = [item with { ProjectId = other.Id }] };
+        await repo.CreateReleasePackageAsync(second, default);
+        var lineB = (await service.ReceiveAsync(second.Id, Guid.NewGuid(), "admin", UserRole.Administrator, default)).State.Lines.Single();
+        await service.AssignAsync(second.Id, new(lineB.Id, "External", 4, "丙厂", null, today.AddDays(2), Guid.NewGuid()),
+            "admin", UserRole.Administrator, default);
+        var actor = "follow-" + Guid.NewGuid().ToString("N");
+        var settings = await repo.GetAuthorizationSettingsAsync(default);
+        var viewer = new AuthorizationTemplate(actor, "跟单验证", "隔离", [new(PermissionCodes.ProjectView, ["company"])]) { RoleCode = actor };
+        var scoped = new AuthorizationTemplate(actor + "-project", "跟单验证项目", "隔离",
+            [new(PermissionCodes.ProjectView, ["company"]), new(ProductionCenterPermissions.SupplyView, ["company"])]) { ProjectAssignable = true };
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with { Templates = [.. settings.Templates, viewer, scoped] }, settings.Revision, default);
+        await repo.CreateUserAsync(new(Guid.NewGuid(), actor, "项目跟单员", "unused", UserRole.Engineer, true, RoleCode: actor, CompanyId: company), default);
+        var assignment = new AuthorizationAssignment(Guid.NewGuid(), actor, scoped.Key, company, "project", project.Id);
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with { Assignments = [.. settings.Assignments, assignment] }, settings.Revision, default);
+        using var follower = Client(actor);
+        follower.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        var limited = (await follower.GetFromJsonAsync<SupplyBoard>(path))!;
+        Assert.Equal(2, limited.Total);
+        var totals = Assert.Single((await follower.GetFromJsonAsync<SupplyProjectSummary[]>(path + "/summary"))!);
+        Assert.Equal(project.Code, totals.Project);
+        Assert.Equal(1, totals.Drawings);
+        Assert.Equal(8m, Assert.Single(totals.Totals).Required);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync("/api/production-tracking/quality")).StatusCode);
+        Assert.DoesNotContain("丙厂", limited.Suppliers);
+        Assert.All(limited.Rows, r => { Assert.Equal(project.Code, r.Project); Assert.False(r.CanEdit); });
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(post, commands)).StatusCode);
+        scoped = scoped with { Grants = [.. scoped.Grants, new(ProductionCenterPermissions.SupplyFollow, ["company"])] };
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with {
+            Templates = settings.Templates.Select(t => t.Key == scoped.Key ? scoped : t).ToArray()
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(path + "/" + second.Id, commands)).StatusCode);
+        using var outside = Client(actor);
+        outside.DefaultRequestHeaders.Add("X-Company-Id", Guid.NewGuid().ToString());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await outside.PostAsJsonAsync(post, commands)).StatusCode);
+        var row = (await follower.GetFromJsonAsync<SupplyBoard>(path))!.Rows.First();
+        Assert.True(row.CanEdit);
+        Assert.False(row.CanPromise);
+        var change = new SupplyCommand(Guid.NewGuid(), row.LotId, row.Version, "Promise", "协商延期", Date: today.AddDays(6));
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(post, new[] { change })).StatusCode);
+        var contacts = new[] { "第一次", "第二次" }.Select(text =>
+            new SupplyCommand(Guid.NewGuid(), row.LotId, row.Version, "Contact", text, "电话")).ToArray();
+        var concurrent = await Task.WhenAll(contacts.Select(command => follower.PostAsJsonAsync(post, new[] { command })));
+        Assert.Single(concurrent.Where(r => r.IsSuccessStatusCode).ToArray());
+        Assert.Single(concurrent.Where(r => r.StatusCode == HttpStatusCode.Conflict).ToArray());
+        var winning = contacts[Array.FindIndex(concurrent, r => r.IsSuccessStatusCode)];
+        Assert.Equal(row.Version + 1, (await store.FindAsync(package.Id, default))!.RowVersion);
+        await repo.SaveAuthorizationSettingsAsync(settings with {
+            Assignments = settings.Assignments.Where(x => x.Id != assignment.Id).ToArray()
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(post, new[] { winning })).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path + "/summary")).StatusCode);
+    }
+
+    [Fact]
+    public async Task MixedLotsConvergeByLotAndKeepMonthlyAndProjectQuantitiesSeparate()
+    {
+        var repo = factory.Services.GetRequiredService<IPdmRepository>();
+        var store = factory.Services.GetRequiredService<IProductionTrackingStore>();
+        var company = (await repo.FindUserAsync("admin", default))!.CompanyId!.Value;
+        using var admin = Client("admin", UserRole.Administrator);
+        admin.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        var service = new ProductionTrackingService(repo, store, TimeProvider.System, new ProductionDrawingService(repo));
+        var project = await ApiTestAuthorization.CreateProjectAsync(repo, new("MIX" + Guid.NewGuid().ToString("N"),
+            "混合分批验收", "admin", "vault", "release"), "admin", default);
+        var item = new BomItem(Guid.NewGuid(), project.Id, BomKind.NonStandard, 1, "NS-10", "支架", 10, "件", "钢", "NS-01", "B", true);
+        var package = new ReleasePackage(Guid.NewGuid(), project.Id, "MIX-RP", ReleasePackageState.Published, null,
+            "B", "B", [], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, "release") {
+            Scope = ReleaseScope.NonStandardWithDrawing, NonStandardBomSnapshot = [item], SelectedBomItemIds = [item.Id] };
+        await repo.CreateReleasePackageAsync(package, default);
+        var record = await service.ReceiveAsync(package.Id, Guid.NewGuid(), "admin", UserRole.Administrator, default);
+        var line = record.State.Lines.Single();
+        foreach (var (supplier, count) in new[] { ("", 6), ("甲厂", 3), ("乙厂", 1) })
+            await service.AssignAsync(package.Id, new(line.Id, supplier == "" ? "Self" : "External", count, supplier,
+                null, SupplyRules.Day(DateTimeOffset.UtcNow).AddDays(2), Guid.NewGuid()), "admin", UserRole.Administrator, default);
+        const string api = "/api/production-tracking/";
+        async Task<QualityLot[]> Quality() => (await admin.GetFromJsonAsync<QualityLot[]>(api + "quality"))!
+            .Where(r => r.ReleaseId == package.Id).ToArray();
+        async Task<SupplyProjectSummary> Summary(string query = "") => (await admin
+            .GetFromJsonAsync<SupplyProjectSummary[]>(api + "supply/summary" + query))!.Single(r => r.Project == project.Code);
+        Assert.Empty(await Quality());
+        record = (await store.FindAsync(package.Id, default))!;
+        var moves = new List<ProductionMovement>();
+        var at = new DateTimeOffset(2026, 12, 31, 15, 59, 0, TimeSpan.Zero);
+        void Add(ProductionLot lot, string kind, decimal qty) => moves.Add(new(Guid.NewGuid(), Guid.NewGuid(), lot.Id, kind, qty, "admin", at));
+        async Task Persist()
+        {
+            var next = record with { RowVersion = record.RowVersion + 1, State = record.State with { Movements = moves.ToArray() } };
+            Assert.True(await store.SaveAsync(next, record.RowVersion, default));
+            record = (await store.FindAsync(package.Id, default))!;
+        }
+        foreach (var lot in record.State.Lots)
+        {
+            if (lot.Route == "Self") { Add(lot, "PackingStarted", 6); Add(lot, "Packed", 6); }
+            else if (lot.Quantity == 3) Add(lot, "ExternalDelivered", 2);
+        }
+        await Persist();
+        Assert.Equal(8, (await Quality()).Sum(r => r.ToReceive));
+        at = at.AddMinutes(2);
+        foreach (var lot in record.State.Lots)
+        {
+            if (lot.Route == "External") Add(lot, "ExternalDelivered", 1);
+            Add(lot, "QualityReceived", lot.Quantity);
+            if (lot.Quantity > 1) Add(lot, "Pass", lot.Quantity);
+        }
+        await Persist();
+        var rows = await Quality();
+        Assert.Equal(3, rows.Length);
+        Assert.Equal(10, rows.Sum(r => r.Received));
+        Assert.Equal(9, rows.Sum(r => r.Qualified));
+        Assert.Equal(1, Assert.Single(rows, r => r.Supplier == "乙厂").ToInspect);
+        var summary = await Summary();
+        Assert.Equal(1, summary.Drawings);
+        Assert.Equal(0, summary.Ready);
+        Assert.Equal(4, Assert.Single(summary.Totals).Delivered);
+        Assert.Equal(2, Assert.Single((await Summary("?month=2026-12-01")).Totals).Delivered);
+        var january = Assert.Single((await Summary("?month=2027-01-01")).Totals);
+        Assert.Equal(2, january.Delivered);
+        Assert.Equal(3, january.Qualified);
+        var last = record.State.Lots.Single(l => l.Quantity == 1);
+        Add(last, "Rework", 1);
+        await Persist();
+        Assert.Equal(0, (await Quality()).Sum(r => r.ToInspect));
+        Add(last, "ReworkCompleted", 1);
+        await Persist();
+        Assert.Equal(1, (await Quality()).Sum(r => r.ToInspect));
+        Add(last, "Pass", 1);
+        await Persist();
+        Assert.Equal(1, (await Summary()).Ready);
+        Assert.Equal(1, Assert.Single((await Summary("?month=2027-01-01")).Totals).Rework);
+    }
+
     private HttpClient Client(string username, UserRole role = UserRole.Engineer)
     {
         var client = factory.CreateClient();
@@ -70,6 +269,19 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync("/api/production-suppliers")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync("/api/production-suppliers/choices")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await manager.PutAsJsonAsync($"/api/production-suppliers/{supplierId}", input with { Name = "已维护供应商" })).StatusCode);
+        const string owners = "/api/production-suppliers/owners";
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync(owners)).StatusCode);
+        var people = (await manager.GetFromJsonAsync<ProductionScanUserOption[]>(owners))!;
+        var person = Assert.Single(people.Where(p => p.Username == "admin").ToArray());
+        var current = (await viewer.GetFromJsonAsync<ProductionSupplierCatalog>("/api/production-suppliers"))!;
+        var assign = input with { ExpectedRowVersion = current.RowVersion, Owner = person.Username };
+        Assert.Equal(HttpStatusCode.BadRequest, (await manager.PutAsJsonAsync($"/api/production-suppliers/{supplierId}",
+            assign with { Owner = "nonexistent" })).StatusCode);
+        var assigned = await manager.PutAsJsonAsync($"/api/production-suppliers/{supplierId}", assign);
+        Assert.Equal(HttpStatusCode.OK, assigned.StatusCode);
+        var updated = (await viewer.GetFromJsonAsync<ProductionSupplierCatalog>("/api/production-suppliers"))!;
+        Assert.Equal(person.DisplayName, Assert.Single(updated.Suppliers).OwnerName);
+        Assert.Equal(person.Username, Assert.Single(updated.Suppliers).Owner);
         var permission = RolePermissionCatalog.Permissions.Single(item => item.Code == PermissionCodes.ProductionSupplierManage);
         Assert.Equal("system", permission.Scope); Assert.Contains(PermissionCodes.ProductionSupplierView, permission.Dependencies);
     }

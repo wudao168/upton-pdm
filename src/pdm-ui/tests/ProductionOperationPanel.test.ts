@@ -10,6 +10,36 @@ const action = (lotId = 'one', workstationId = 'station'): ProductionScanAction 
 const create = (value = record()) => mount(ProductionOperationPanel, { props: { token: 'token', username: 'operator', record: value, lineId: 'line' } })
 beforeEach(() => { sessionStorage.clear(); vi.spyOn(api, 'readProductionTrackingRelease').mockResolvedValue(record()) })
 afterEach(() => vi.restoreAllMocks())
+it('共用收检仅办理指定批次，另一批的待核实发料不能从检验入口重试', async () => {
+  const value = record()
+  const key = 'pdm-production-pending-operator-release'
+  const pending = { kind: 'Issue', lotId: 'two', requestId: 'old', workstationId: 'station', quantity: 1 }
+  sessionStorage.setItem(key, JSON.stringify(pending))
+  vi.spyOn(api, 'readProductionActions').mockResolvedValue({ actions: [
+    { ...action(), kind: 'Pass', post: 'Inspection', label: '检验合格' },
+    { ...action(), kind: 'Issue', post: 'Issue', label: '领用' },
+    { ...action('two'), kind: 'Pass', post: 'Inspection', label: '其他批次' },
+  ], hint: '', canCancelUnassignedDemand: true, canPrintLabels: true })
+  const save = vi.spyOn(api, 'recordProductionMovement').mockResolvedValue(value)
+  const props = { token: 'token', username: 'operator', record: value, lineId: 'line', preferredLotId: 'one', allowedKinds: ['Pass', 'Rework', 'Scrap'] }
+  const blocked = mount(ProductionOperationPanel, { props })
+  await flushPromises()
+  expect(blocked.text()).toContain('另有待确认操作')
+  expect(blocked.find('form').exists()).toBe(false)
+  expect(sessionStorage.getItem(key)).toBe(JSON.stringify(pending))
+  blocked.unmount()
+  sessionStorage.removeItem(key)
+  const wrapper = mount(ProductionOperationPanel, { props })
+  await flushPromises()
+  expect(wrapper.get('form select').text()).toBe('检验合格')
+  expect(wrapper.find('.production-operation__controls').exists()).toBe(false)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(save).toHaveBeenCalledOnce()
+  expect(save).toHaveBeenCalledWith('release', expect.objectContaining({ kind: 'Pass', lotId: 'one', quantity: 2 }), 'token')
+  wrapper.unmount()
+})
+
 describe('按岗位扫码办理', () => {
   it('旧批次保留原数量，同时提示已发布增补需求并允许查看', async () => {
     const value = record(); value.state.lots = [{ ...value.state.lots[0], quantity: 10 }]

@@ -408,6 +408,13 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, WorkshopPermissions.Codes)
         };
 
+    public static AuthorizationSettings EnableSupplyFollowDefaults(AuthorizationSettings settings) =>
+        settings.SupplyFollowDefaultsApplied ? settings : settings with
+        {
+            SupplyFollowDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ProductionCenterPermissions.SupplyView, ProductionCenterPermissions.SupplyFollow)
+        };
+
     public static AuthorizationSettings EnableProductionCenterViewDefaults(AuthorizationSettings settings) =>
         settings.ProductionCenterViewDefaultsApplied ? settings : settings with
         {
