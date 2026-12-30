@@ -5218,7 +5218,12 @@ test('system information shows versions and update history with navigation colla
     return Array.from(group.querySelectorAll('button > svg'), icon => icon.getBoundingClientRect().left - start)
   }))
   expect([...new Set(indent)]).toEqual([5])
-  await expect(groups.first()).toHaveCSS('row-gap', '2px')
+  await expect(groups.first()).toHaveCSS('row-gap', '4px')
+  await expect(sidebar.locator('.pdm-sidebar__footer')).toHaveCSS('row-gap', '4px')
+  const buttonHeights = await sidebar.locator('.pdm-nav-item').evaluateAll(buttons =>
+    buttons.map(button => button.getBoundingClientRect().height)
+  )
+  expect([...new Set(buttonHeights)]).toEqual([32])
   const position = await tasks.evaluate(element => {
     const label = element.querySelector('span')!
     const badge = element.querySelector('em')!
