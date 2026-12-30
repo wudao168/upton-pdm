@@ -420,7 +420,8 @@ public sealed partial class MaterialRelationService(
             .SelectMany(group => group.Options).Select(option => option.MaterialId).Distinct().ToArray();
         var allowed = optionIds.Length == 0 ? new HashSet<Guid>() :
             (await materials.FindMaterialsByIdsAsync(optionIds, cancellationToken))
-            .Where(material => !material.IsArchived && material.ApprovalStatus == MaterialApprovalStatus.Approved && material.Kind != MaterialKind.Product)
+            .Where(material => !material.IsArchived && material.ApprovalStatus == MaterialApprovalStatus.Approved
+                && material.Kind is not (MaterialKind.Product or MaterialKind.Unclassified))
             .Select(material => material.Id).ToHashSet();
         foreach (var main in (await RelationMainsAsync(candidates, rules.MainCodes, cancellationToken))
             .Where(item => scope is null || scope.Contains(item.Id)))
@@ -709,6 +710,7 @@ public sealed partial class MaterialRelationService(
     private async Task<PdmMaterial> RequireApprovedMaterialAsync(Guid materialId, string label, CancellationToken cancellationToken)
     {
         var material = await materials.FindMaterialAsync(materialId, cancellationToken) ?? throw new PdmNotFoundException($"{label}不存在。");
+        if (material.Kind == MaterialKind.Unclassified) throw new PdmRuleException($"请先设置料品“{material.MaterialCode}”的 PLM 业务分类。");
         if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)
             throw new PdmRuleException($"{label}“{material.MaterialCode}”未批准或已停用。");
         return material;

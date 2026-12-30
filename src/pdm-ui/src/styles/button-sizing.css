@@ -119,6 +119,7 @@
     min-width: 0 !important;
     flex-wrap: wrap !important;
   }
+  .pdm-bom-selection-toolbar { --pdm-bom-search-width: 300px; }
   .pdm-bom-selection-toolbar:not(.is-release-comparison) { display: flex !important; flex-wrap: wrap !important; }
   .pdm-bom-selection-actions { flex: 0 1 auto !important; }
   .pdm-bom-filters { flex: 1 1 350px !important; }
@@ -143,9 +144,11 @@
     min-width: var(--pdm-bom-action-min-width, 60px) !important;
     flex: 0 1 auto !important;
   }
-  /* 分类 BOM 的行操作与四字料号按钮等宽，长标题按内容展开。 */
-  .pdm-bom-selection-actions > button:is(.pdm-bom-material-code-toolbar-action, .is-danger) {
+  /* 分类 BOM 的搜索和删除对齐，长标题按内容展开。 */
+  :root body .pdm-bom-selection-toolbar.is-category-bom .pdm-bom-filters .pdm-search-field__action > button,
+  .pdm-bom-material-actions > button:is(.pdm-bom-material-code-toolbar-action, .is-danger) {
     --pdm-bom-action-min-width: 70px;
+    min-width: var(--pdm-bom-action-min-width) !important;
   }
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HistoricalBomDetails from './HistoricalBomDetails.vue'
 import HistoricalBomSync from './HistoricalBomSync.vue'
 import BomHeaderRemovalDialog from './BomHeaderRemovalDialog.vue'
 import SearchField from './SearchField.vue'
@@ -57,6 +58,7 @@ function openBom(row: BomHeaderMaterialDirectoryItem) {
     <div class="bom-header-directory__toolbar">
       <SearchField><el-input v-model="query" clearable placeholder="搜索项目、料号或BOM类型" aria-label="搜索BOM表头料号" /></SearchField>
       <el-button :loading="loading" @click="load">刷新</el-button>
+      <HistoricalBomDetails :token="token" @updated="load" />
       <HistoricalBomSync :token="token" @updated="load" />
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />

@@ -183,6 +183,8 @@ public interface IU9BomQueryClient
         string token,
         string payloadJson,
         CancellationToken cancellationToken);
+    Task<U9BomQueryResult> QueryHistoricalDetailsAsync(string baseUrl, string path, string token,
+        string payloadJson, CancellationToken ct) => QueryBomsAsync(baseUrl, path, token, payloadJson, ct);
     Task<U9BomOperationReference?> QueryBomOperationAsync(
         string baseUrl,
         string path,

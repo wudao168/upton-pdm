@@ -12,7 +12,7 @@ export function releaseItemTotal(item: BomItem, multiplier: number, totals?: Dem
   const ids = releaseInstanceIds(item)
   if (totals && ids.length && ids.every(id => totals[id] != null))
     return releaseQuantity(ids.reduce((sum, id) => sum + totals[id]!, 0))
-  return releaseQuantity(Number(item.quantity) * multiplier)
+  return releaseQuantity(Number(item.quantity) * (item.sourceQuantityState?.history ? 1 : multiplier))
 }
 
 /** 只重算已经发布的套数。配置内按同一料号和单位核算，整组在配置外时保留原按物料逻辑。 */
@@ -103,7 +103,7 @@ export function changedRows(current: BomItem[], previous: BomItem[], multiplier 
     const details = comparedFields.filter(field => value(old, field.key, before) !== value(item, field.key, after)
       && !(field.key === 'revision' && isFormalRevisionPromotion(fieldValue(old, field.key), fieldValue(item, field.key))))
       .map(field => `${field.label}：${value(old, field.key, before) || '—'} → ${value(item, field.key, after) || '—'}`)
-    if (!targets && multiplier !== previousMultiplier) details.unshift(`整套倍率：×${previousMultiplier} → ×${multiplier}`)
+    if (!targets && !item.sourceQuantityState?.history && multiplier !== previousMultiplier) details.unshift(`整套倍率：×${previousMultiplier} → ×${multiplier}`)
     if (details.length) rows.push({ item, previousItem: old, change: '修改', details })
   }
   rows.push(...[...remaining].map(item => ({ item, previousItem: item, change: '删除', details: ['当前发布范围已移除此项'] })))
@@ -175,8 +175,8 @@ export function frozenBomChanges(release: ReleasePackageSummary, current: BomIte
   })
   return frozenScopedChanges([...rows, ...changedRows([], [...previous.values()], multiplier, previousMultiplier)], items, previousItems, release)
     .map(row => ({...row,
-      item: {...row.item,quantity:releaseQuantity(Number(row.item.quantity) * (row.change === '删除' ? previousMultiplier : multiplier))},
-      previousItem: row.previousItem ? {...row.previousItem,quantity:releaseQuantity(Number(row.previousItem.quantity) * previousMultiplier)} : undefined,
+      item: {...row.item,quantity:releaseItemTotal(row.item, row.change === '删除' ? previousMultiplier : multiplier)},
+      previousItem: row.previousItem ? {...row.previousItem,quantity:releaseItemTotal(row.previousItem, previousMultiplier)} : undefined,
     }))
 }
 

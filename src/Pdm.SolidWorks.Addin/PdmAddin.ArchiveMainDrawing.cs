@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 
@@ -8,20 +10,12 @@ namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
 {
-    private ArchiveMainDrawingReview ReadArchiveMainDrawing(CadTreeNode root, Guid? projectId = null)
+    private ArchiveMainDrawingReview ReadArchiveMainDrawing(CadTreeNode root, DocumentDto registered, ProjectDto project = null)
     {
-        var review = new ArchiveMainDrawingReview
-        {
-            Path = root.FullPath,
-            Name = root.DisplayName?.Trim(),
-            Configuration = root.Configuration?.Trim(),
-            HasComparisonFields = true
-        };
-        if (projectId is Guid id)
-        {
-            var project = availableProjects.FirstOrDefault(item => item.Id == id);
-            if (project != null) review = review.ForProject(id, project.Name, project.SerialNumbers);
-        }
+        if (registered != null && (registered.Id != root.DocumentId || project != null && registered.ProjectId != project.Id))
+            registered = null;
+        var review = ArchiveMainDrawingReview.ForSource(root.FullPath, root.Configuration, registered?.Id, registered?.Name);
+        if (project != null) review = review.ForProject(project.Id, project.Name, project.SerialNumbers);
         try
         {
             var document = FindLoadedDocument(root.FullPath);
@@ -34,7 +28,7 @@ public sealed partial class PdmAddin
             var configuration = root.Kind == CadDocumentKind.Drawing ? null : review.Configuration;
             var session = ArchiveSession.Current;
             var cards = session?.MainDrawingPropertyCards;
-            if (cards == null || !projectId.HasValue)
+            if (cards == null || project == null)
             {
                 cards = DiscoverNativePropertyCards();
                 if (session != null) session.MainDrawingPropertyCards = cards;
@@ -115,10 +109,46 @@ public sealed partial class PdmAddin
         return false;
     }
 
-    private void VerifyArchiveMainDrawing(ArchiveMainDrawingReview confirmed, Guid projectId)
+    private void VerifyArchiveMainDrawing(ArchiveMainDrawingReview confirmed, Guid projectId, DocumentDto registered,
+        ProjectDto project = null)
     {
-        if (confirmed == null || currentTree == null || !PathsEqual(currentTree.FullPath, confirmed.Path)
-            || !confirmed.SameAs(ReadArchiveMainDrawing(currentTree, projectId)))
-            throw new InvalidOperationException("项目序列号、主图或主图属性已变化，请重新打开存档页核对并确认。");
+        project ??= availableProjects.FirstOrDefault(item => item.Id == projectId);
+        if (confirmed == null) throw MainDrawingChanged("主图确认记录缺失");
+        if (currentTree == null || !PathsEqual(currentTree.FullPath, confirmed.Path)) throw MainDrawingChanged("主图路径");
+        if (project == null || project.Id != projectId || project.Id != confirmed.ProjectId)
+            throw MainDrawingChanged("归属项目");
+        // A new local file can receive its first binding during registration preflight.
+        // Keep its original file-based name until the next selection.
+        var actual = ReadArchiveMainDrawing(currentTree, confirmed.RegisteredDocumentId.HasValue ? registered : null, project);
+        var differences = string.Join("、", confirmed.Differences(actual));
+        if (differences.Length != 0) throw MainDrawingChanged(differences);
+    }
+
+    private static InvalidOperationException MainDrawingChanged(string fields)
+    {
+        var message = "主图复核未通过（" + fields + "）。已取消原确认，请重新打开存档页核对并确认。";
+        PluginDiagnosticLog.Record("存档主图复核", message);
+        ArchiveSession.Current?.InvalidateMainDrawingConfirmation(message);
+        return new InvalidOperationException(message);
+    }
+
+    private async Task<(ProjectDto Project, DocumentDto Document)> ReadLatestArchiveMainDrawingAsync(
+        ArchiveMainDrawingReview confirmed, Guid projectId, CancellationToken token)
+    {
+        // One batch-level read of the current project and, when registered, only its root.
+        // The caller reads native properties on the SOLIDWORKS STA after all awaited checks.
+        var client = apiClient;
+        var scope = client.EditJournalScope;
+        var actor = authenticatedUsername;
+        var projects = client.GetProjectsAsync(token);
+        var document = confirmed.RegisteredDocumentId is Guid id
+            ? client.GetDocumentAsync(id, token) : Task.FromResult<DocumentDto>(null);
+        await Task.WhenAll(projects, document);
+        token.ThrowIfCancellationRequested();
+        if (client != apiClient || scope != client.EditJournalScope || actor != authenticatedUsername)
+            throw MainDrawingChanged("登录范围");
+        var project = (await projects).FirstOrDefault(item => item.Id == projectId);
+        if (project == null || !project.CanSubmitArchive) throw MainDrawingChanged("归属项目或存档权限");
+        return (project, await document);
     }
 }

@@ -146,7 +146,9 @@ function updateButton(button: HTMLButtonElement) {
     delete button.dataset.pdmButtonLabel
     delete button.dataset.pdmButtonIconOnly
   } else {
-    const compact = compactLabels[label] ?? (/^保存BOM(?:（\d+）)?$/.test(label) ? '保存' : label)
+    const compact = button.hasAttribute('data-pdm-full-label')
+      ? label
+      : compactLabels[label] ?? (/^保存BOM(?:（\d+）)?$/.test(label) ? '保存' : label)
     button.dataset.pdmButtonLabel = compact
     button.dataset.pdmButtonIconOnly = String(!text || /^[+＋×✕✓✔]$/.test(text))
     if (compact !== label && (!button.title || button.title === generatedTitles.get(button))) {
@@ -178,5 +180,5 @@ export function installButtonStyles(app: App) {
     } else updateLeadingIcons(control)
   }
   app.onUnmount(observeControlChanges(controls,
-    ['class', 'role', 'aria-expanded', 'aria-haspopup', 'aria-label', 'title', 'disabled'], updateControl))
+    ['class', 'role', 'aria-expanded', 'aria-haspopup', 'aria-label', 'title', 'disabled', 'data-pdm-full-label'], updateControl))
 }

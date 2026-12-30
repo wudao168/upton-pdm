@@ -1107,7 +1107,7 @@ describe('MaterialManagement', () => {
     expect(rows[0].text()).not.toContain('欧姆龙传感器')
   })
 
-  it('已映射但未开放创建的分类可在主档查询，不出现在新增料品选项', async () => {
+  it('未开放创建和未映射的有效分类可在主档查询，新增料品只显示开放分类', async () => {
     const category = { allowCreate: false, isActive: true, isVisible: true, pdmKind: 'Standard', parentCode: null, sortOrder: 1 }
     api.listMaterialCategories.mockResolvedValue([
       { ...category, code: '0101', name: '仅同步' },
@@ -1124,8 +1124,11 @@ describe('MaterialManagement', () => {
     const nav = wrapper.get('.material-category-nav')
     expect(nav.text()).toContain('0101 仅同步')
     expect(nav.text()).toContain('0102 可创建')
-    expect(nav.text()).not.toMatch(/已隐藏|未映射|已失效/)
-    await nav.findAll('.el-tree-node__content').find(node => node.text().includes('仅同步'))!.trigger('click')
+    expect(nav.text()).toContain('0104 未映射')
+    expect(nav.text()).not.toMatch(/已隐藏|已失效/)
+    await nav.findAll('.el-tree-node__content').find(node => node.text().includes('0104 未映射'))!.trigger('click')
+    await flushPromises()
+    expect(api.listMaterialPage).toHaveBeenLastCalledWith('token', expect.objectContaining({ categoryCode: '0104' }), expect.anything())
     await wrapper.findAll('button').find(item => item.text() === '新增料品')!.trigger('click')
     const editor = wrapper.getComponent({ name: 'MaterialEditorDialog' })
     expect(editor.props('categories')).toEqual([expect.objectContaining({ code: '0102' })])

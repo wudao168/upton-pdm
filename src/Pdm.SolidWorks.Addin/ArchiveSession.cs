@@ -41,7 +41,6 @@ internal sealed class ArchiveSession : IDisposable
     public bool WorkflowStarted { get; set; }
     internal Guid? ArchiveProjectId { get; set; }
     internal IReadOnlyDictionary<CadDocumentKind, IReadOnlyList<string>> MainDrawingPropertyCards { get; set; }
-    internal ArchiveMainDrawingReview ConfirmedMainDrawing { get; set; }
     internal string[] ConfirmedSourcePaths { get; set; }
     internal bool ArchiveContextPrepared { get; set; }
     internal PdmAddin.ArchiveDesignReadEvidence DesignReads { get; } = new PdmAddin.ArchiveDesignReadEvidence();
@@ -256,6 +255,8 @@ internal sealed class ArchiveSession : IDisposable
         });
     }
     public void Fail(string message) => Complete(message, true);
+    internal void InvalidateMainDrawingConfirmation(string message) =>
+        Post(() => window.InvalidateMainDrawingConfirmation(message));
     public void CancelBeforeSubmission() => Interlocked.Exchange(ref cancelledBeforeSubmission, 1);
     public void FinishIfRunning() => Post(() =>
     {
@@ -554,6 +555,9 @@ internal sealed class ArchiveSessionWindow : CadResidentForm
         history.AppendText(DateTime.Now.ToString("HH:mm:ss") + "　" + message + Environment.NewLine);
     }
     public void RecordConfirmation(string caption, string message) => Append(caption + Environment.NewLine + message);
+
+    internal void InvalidateMainDrawingConfirmation(string message) =>
+        (selectionForm as BatchOperationDialog)?.InvalidateMainDrawingConfirmation(message);
 
     public void Finish(string title, string message, bool failed)
     {

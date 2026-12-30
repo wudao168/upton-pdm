@@ -15,6 +15,8 @@ namespace Upton.Pdm.Api;
 
 public static class PdmEndpointExtensions
 {
+    private static bool IsBomEditor(HttpContext context) => context.Request.Headers["X-UPLM-Bom-Edit"] == "1";
+
     public static string ComputeArchiveRequestHash(ArchiveBatchRequest request)
     {
         var serialized = JsonSerializer.SerializeToNode(request)!;
@@ -1470,8 +1472,13 @@ public static class PdmEndpointExtensions
 
             var access = await ProjectBomAccess.ReadAsync(repository, projectId, actor, cancellationToken);
             if (!access.CanView(bomKind)) return Results.Forbid();
-            var items = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken);
-            return Results.Ok(summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical) ? BomSummaryProjection.Group(items) : items);
+            string? editBase = null;
+            var items = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken,
+                captureEditBase: IsBomEditor(context) ? value => editBase = value : null);
+            if (summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
+                items = BomSummaryProjection.Group(items);
+            if (editBase is not null) return Results.Ok(new { items, editBase });
+            return Results.Ok(items);
         });
 
         api.MapPost("/projects/{projectId:guid}/boms/non-standard/copies", async (Guid projectId, CreateBomMaterialCopyRequest request,
@@ -1538,6 +1545,10 @@ public static class PdmEndpointExtensions
             if (!Enum.TryParse<BomKind>(kind, true, out var bomKind) || bomKind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical)) return Results.BadRequest(new { message = "BOM类型必须是Standard、NonStandard或Electrical。" });
             var (actor, role) = CurrentUser(context.User);
             if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken)) return Results.Forbid();
+            var editor = IsBomEditor(context) || request.EditBase is not null;
+            if (editor && string.IsNullOrWhiteSpace(request.EditBase))
+                throw new PdmConflictException("缺少 BOM 工作版校验信息，请刷新后重试。");
+            Guid[]? createdIds = null;
             BomConfigurationQuantityPreview? confirmedQuantityPreview=null;
             if (request.ConfigurationQuantities is { Count: > 0 })
             {
@@ -1553,19 +1564,23 @@ public static class PdmEndpointExtensions
                 request.ConfigurationQuantities?.SelectMany(change => change.Members.Select(member => member.MainBomItemId)).ToHashSet());
             var saved = await workflow.ReplaceBomAsync(projectId, bomKind, request.Items, actor, role, cancellationToken,
                 pendingQuantitySources:confirmedQuantityPreview?.Changes.Where(change=>change.BomItemId.HasValue).Select(change=>change.BomItemId!.Value).ToHashSet(),
-                summarySave: summarySave);
+                summarySave: summarySave, editBase: request.EditBase,
+                captureCreatedIds: editor ? ids => createdIds = ids : null);
+            string? editBase = null;
             if (request.ConfigurationQuantities is { Count: > 0 })
             {
                 await relations.ChangeQuantitiesAsync(projectId, request.ConfigurationQuantities, actor, role, cancellationToken,validateConfirmation:true);
-                saved = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken);
+                saved = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken,
+                    captureEditBase: editor ? value => editBase = value : null);
             }
+            else if (editor) editBase = BomSummaryProjection.EditBase(projectId, bomKind, BomSummaryProjection.Fingerprint(saved));
             if (summary == true)
             {
                 saved = await BomDrawingRevision.CurrentAsync(repository, saved, cancellationToken);
                 var summaryDraft = await repository.FindLatestBomVersionAsync(projectId, bomKind, BomVersionState.Draft, cancellationToken);
                 var displayById = saved.ToDictionary(item => item.Id, item => item.DisplayRevision);
                 return Results.Ok(new {
-                    items = BomSummaryProjection.Group(saved),
+                    items = BomSummaryProjection.Group(saved), editBase, createdIds,
                     draft = summaryDraft is null ? null : summaryDraft with { Items = BomSummaryProjection.Group(summaryDraft.Items
                         .Select(item => item with { DisplayRevision = displayById.GetValueOrDefault(item.Id) }).ToArray()) }
                 });
@@ -1578,7 +1593,7 @@ public static class PdmEndpointExtensions
             var overrides = draft?.Items.Where(item => !savedById.TryGetValue(item.Id, out var current) || SnapshotValues(current) != SnapshotValues(item)).ToArray() ?? [];
             return Results.Ok(new
             {
-                items = saved,
+                items = saved, editBase, createdIds,
                 draft = draft is null ? null : draft with { Items = [] },
                 draftItemIds = draft?.Items.Select(item => item.Id).ToArray() ?? [],
                 draftItemOverrides = overrides
@@ -1605,8 +1620,10 @@ public static class PdmEndpointExtensions
             if (plan.Rows.Any(row => row.Action == "新增")) access.Require(bomKind, "create");
             var saved = await workflow.ReplaceBomAsync(projectId, bomKind, plan.Items, actor, role, cancellationToken,
                 expectedFingerprint: plan.SourceVersion);
-            if (summary == true) saved = await BomDrawingRevision.CurrentAsync(repository, saved, cancellationToken);
-            return Results.Ok(summary == true ? BomSummaryProjection.Group(saved) : saved);
+            var editBase = IsBomEditor(context) ? BomSummaryProjection.EditBase(projectId, bomKind, BomSummaryProjection.Fingerprint(saved)) : null;
+            if (summary == true) saved = BomSummaryProjection.Group(await BomDrawingRevision.CurrentAsync(repository, saved, cancellationToken));
+            if (editBase is not null) return Results.Ok(new { items = saved, editBase });
+            return Results.Ok(saved);
         }).DisableAntiforgery();
 
         api.MapGet("/projects/{projectId:guid}/export-metadata", async (Guid projectId, Guid? releasePackageId, HttpContext context, IPdmRepository repository, CancellationToken cancellationToken) =>
@@ -1785,19 +1802,19 @@ public static class PdmEndpointExtensions
         api.MapPost("/projects/{projectId:guid}/boms/items/batch-delete", async (Guid projectId, BatchDeleteBomItemsRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.BatchDeleteBomItemsAsync(projectId, new BatchDeleteBomItemsCommand(request.ItemIds, request.Reason), actor, role, cancellationToken));
+            return Results.Ok(await workflow.BatchDeleteBomItemsAsync(projectId, new BatchDeleteBomItemsCommand(request.ItemIds, request.Reason, request.EditBases), actor, role, cancellationToken));
         });
 
         api.MapPost("/projects/{projectId:guid}/boms/items/batch-restore", async (Guid projectId, BatchRestoreBomItemsRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.BatchRestoreBomItemsAsync(projectId, new BatchRestoreBomItemsCommand(request.ItemIds, request.Mode), actor, role, cancellationToken));
+            return Results.Ok(await workflow.BatchRestoreBomItemsAsync(projectId, new BatchRestoreBomItemsCommand(request.ItemIds, request.Mode, request.EditBases), actor, role, cancellationToken));
         });
 
         api.MapPost("/projects/{projectId:guid}/boms/items/permanently-delete-manual", async (Guid projectId, PermanentlyDeleteManualBomItemsRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(await workflow.PermanentlyDeleteManualBomItemsAsync(projectId, new PermanentlyDeleteManualBomItemsCommand(request.ItemIds), actor, role, cancellationToken));
+            return Results.Ok(await workflow.PermanentlyDeleteManualBomItemsAsync(projectId, new PermanentlyDeleteManualBomItemsCommand(request.ItemIds, request.EditBases), actor, role, cancellationToken));
         });
 
         api.MapPost("/projects/{projectId:guid}/boms/items/release-confirmation", async (Guid projectId, ConfirmBomReleaseRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>

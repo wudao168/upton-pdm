@@ -58,6 +58,7 @@ public sealed partial class PdmWorkflowService
     public static void RequireFrozenSelection(ReleasePackage package, IReadOnlyCollection<BomItem> rows,
         bool raw = false)
     {
+        HistoricalReleaseGuard.RequireAllowed(package);
         var scope = BomReleaseLock.From(package);
         if (!ReviewKinds.Any(scope.Covers)) return;
         var current = rows.Where(IsPublishableBomItem).ToDictionary(row => row.Id);
@@ -71,6 +72,7 @@ public sealed partial class PdmWorkflowService
             if (removed.Contains(frozen.Id)) continue;
             if (!current.TryGetValue(frozen.Id, out var actual))
                 throw new PdmConflictException($"所选BOM物料{frozen.DrawingNumber}已移除或不可发布，请更新草稿后重新提交。");
+            if (actual.IsHistoricalRestricted) throw new PdmRuleException(HistoricalReleaseGuard.Issue(actual));
             if (IsLongLeadScope(package.Scope))
             {
                 // Legacy packages only recorded the requested portion, not the full source quantity.
@@ -97,7 +99,11 @@ public sealed partial class PdmWorkflowService
             return;
         }
         var scope = BomReleaseLock.From(package);
-        if (scope.ItemIds.Count == 0) return;
+        if (scope.ItemIds.Count == 0)
+        {
+            HistoricalReleaseGuard.RequireAllowed(package);
+            return;
+        }
         var rows = new List<BomItem>();
         foreach (var kind in ReviewKinds.Where(scope.Covers))
             rows.AddRange(await ReadCurrentBomAsync(package.ProjectId, kind, ct));
@@ -127,7 +133,7 @@ public sealed partial class PdmWorkflowService
         var items = (await ReadCurrentBomAsync(package.ProjectId, kind, ct)).Where(IsPublishableBomItem).ToArray();
         RequireFrozenSelection(package, items);
         var multiplier = await CurrentBomMultiplierAsync(package.ProjectId, kind, ct);
-        var current = items.Select(item => item with { Quantity = item.Quantity * multiplier }).ToArray();
+        var current = items.Select(item => item with { Quantity = item.TotalDemand(multiplier) }).ToArray();
         var requested = PackageBomSnapshot(package, kind);
         SelectLongLeadItems(kind, current, requested.Select(row => row.Id).ToArray(),
             requested.ToDictionary(row => row.Id, row => row.Quantity));
@@ -142,6 +148,8 @@ public sealed partial class PdmWorkflowService
         IReadOnlyCollection<BomItem> requestedBomItems, IReadOnlyCollection<BomItem> currentBomItems,
         IEnumerable<ReleasePackage> packages)
     {
+        if (requestedBomItems.Any(item => item.HistoricalOrigin is not null))
+            throw new PdmRuleException("历史基线物料已有原始需求，请使用正式或增补发布核对变化量。");
         static string MaterialKey(BomItem item) => BomReleaseAggregation.MaterialKey(item);
         var currentQuantities = currentBomItems
             .GroupBy(MaterialKey, StringComparer.OrdinalIgnoreCase)

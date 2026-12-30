@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { changedRows, releaseItemTotal } from '../src/frozenBomChanges'
 import { bomRemovalHistory } from '../src/bomRemovalHistory'
 import type { BomItem, BomVersion, ReleasePackageSummary } from '../src/types'
 
@@ -11,6 +12,16 @@ const release = (number: number, items: BomItem[], removed: string[] = [], chang
 })
 
 describe('已发布移除历史', () => {
+  it('U9 历史基线按原始总量维护，项目套数变化不影响差异和移除数量', () => {
+    const row: BomItem = { ...part, source: 'U9History',
+      sourceQuantityState: { history: { mother: '02010001001', version: 'A1', total: 4, importedAt: '2026-12-30T01:00:00Z' } } }
+    expect(releaseItemTotal(row, 3)).toBe(4)
+    expect(releaseItemTotal({ ...row, quantity: 6 }, 3)).toBe(6)
+    expect(changedRows([row], [row], 3, 2)).toEqual([])
+    const history = bomRemovalHistory('Standard', [], [release(1, [row], [], { wholeSetMultiplier: 3 }), release(2, [], ['PART'])])
+    expect(history[0]?.item.quantity).toBe(4)
+  })
+
   it('保留移除前冻结信息与当时倍率，后续发布不重复记载', () => {
     const packages = [release(1, [part], [], { wholeSetMultiplier: 3, standardBomRevision: 'S-TEST-V01' }), release(2, [], ['PART']), release(3, [])]
     const frozen = JSON.stringify(packages)

@@ -44,7 +44,9 @@
   :root body .production-suppliers__categories { box-sizing:border-box; width:200px !important; min-width:200px !important; max-width:200px !important; }
 }
 :root body :is(.stocked-filters, .pc-filters, .pdm-bom-filters) > .pdm-search-field {
-  width:300px !important; min-width:300px !important; max-width:300px !important; flex:0 0 300px !important;
+  --filter-width: var(--pdm-bom-search-width, 300px);
+  width:var(--filter-width) !important; min-width:var(--filter-width) !important;
+  max-width:var(--filter-width) !important; flex:0 0 var(--filter-width) !important;
 }
 :root body .standard-library__toolbar .filters > .pdm-search-field { width: 300px; max-width: 100%; flex: 0 1 300px; }
 :root body .pdm-search-field.has-query-action { width: calc(var(--pdm-search-width, 150px) + 85px); }

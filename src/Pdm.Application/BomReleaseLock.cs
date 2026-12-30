@@ -67,6 +67,7 @@ public sealed partial record BomReleaseLock
     public static bool SameContent(BomItem left, BomItem right)
     {
         if (ReferenceEquals(left, right)) return true;
+        if (left.IsHistoricalRestricted != right.IsHistoricalRestricted) return false;
         static BomItem Content(BomItem item) => item with
         {
             Sequence = 0, IsComplete = false, IsManuallyOverridden = false, SourceQuantityState = null,

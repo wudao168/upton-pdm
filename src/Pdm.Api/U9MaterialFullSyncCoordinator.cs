@@ -10,7 +10,6 @@ public sealed class U9MaterialFullSyncCoordinator(
     IHostApplicationLifetime applicationLifetime,
     U9ScheduledSyncRuns runs)
 {
-    private static readonly TimeSpan MaximumRunDuration = TimeSpan.FromHours(2);
     private readonly object gate = new();
     private Task? activeRun;
 
@@ -24,12 +23,35 @@ public sealed class U9MaterialFullSyncCoordinator(
         }
     }
 
+    public Task<IReadOnlyList<U9MaterialCodeSyncRow>?> SynchronizeCodesAsync(
+        IReadOnlyList<string>? codes, string actor, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            if (activeRun is { IsCompleted: false }) return Task.FromResult<IReadOnlyList<U9MaterialCodeSyncRow>?>(null);
+            var task = RunCodesAsync(codes, actor, cancellationToken);
+            activeRun = task;
+            return task;
+        }
+    }
+
+    private async Task<IReadOnlyList<U9MaterialCodeSyncRow>?> RunCodesAsync(
+        IReadOnlyList<string>? codes, string actor, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<U9MaterialCodeSyncRow>? result = null;
+        await runs.WithRunAsync(U9ScheduledSyncKind.Materials, async ct =>
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            result = await scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>()
+                .SynchronizeCodesAsync(codes, actor, ct);
+        }, cancellationToken);
+        return result;
+    }
+
     private async Task RunAsync(string actor, string triggerKind, U9MaterialFullSyncSettings? settings)
     {
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(applicationLifetime.ApplicationStopping);
-            timeout.CancelAfter(MaximumRunDuration);
             await runs.WithRunAsync(U9ScheduledSyncKind.Materials, async ct =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
@@ -38,7 +60,7 @@ public sealed class U9MaterialFullSyncCoordinator(
                 logger.LogInformation(
                     "U9C material full synchronization completed: {Status}; categories {Completed}/{Total}; created {Created}; refreshed {Refreshed}; skipped {Skipped}.",
                     run.Status, run.CompletedCategoryCount, run.CategoryCount, run.CreatedCount, run.RefreshedCount, run.SkippedCount);
-            }, timeout.Token);
+            }, applicationLifetime.ApplicationStopping);
         }
         catch (OperationCanceledException) when (applicationLifetime.ApplicationStopping.IsCancellationRequested)
         {
@@ -46,7 +68,7 @@ public sealed class U9MaterialFullSyncCoordinator(
         }
         catch (OperationCanceledException)
         {
-            logger.LogWarning("U9C material full synchronization exceeded the two-hour timeout and was stopped.");
+            logger.LogWarning("U9C material full synchronization was interrupted. Check the latest run for details.");
         }
         catch (Exception exception)
         {

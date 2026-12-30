@@ -488,8 +488,11 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         CancellationToken cancellationToken) =>
         QueryBomsCoreAsync(baseUrl, path, token, payloadJson, false, cancellationToken);
 
+    public Task<U9BomQueryResult> QueryHistoricalDetailsAsync(string baseUrl, string path, string token,
+        string payloadJson, CancellationToken ct) => QueryBomsCoreAsync(baseUrl, path, token, payloadJson, false, ct, true);
+
     private async Task<U9BomQueryResult> QueryBomsCoreAsync(string baseUrl, string path,
-        string token, string payloadJson, bool forRemoval, CancellationToken cancellationToken)
+        string token, string payloadJson, bool forRemoval, CancellationToken cancellationToken, bool history = false)
     {
         var endpoint = BuildEndpoint(baseUrl, path);
         using var payload = ParseJson(payloadJson, "U9C BOM查询请求不是有效JSON。");
@@ -509,9 +512,12 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         var root = document.RootElement;
         var responseCode = ReadInt(root, "ResCode") ?? throw new PdmRuleException("U9C BOM查询响应缺少ResCode。");
         if (forRemoval) RequireRemovalData(root, "母件 BOM");
-        var boms = ReadDataRows(root).Select(ReadBom).ToArray();
+        var data = ReadDataRows(root).ToArray();
+        if (history && data.Any(row => !TryGet(row, "BOMComponents", out _) && !TryGet(row, "m_bOMComponents", out _)))
+            throw new PdmRuleException("U9C 未返回完整子件集合，请重新核对。");
+        var boms = data.Select(ReadBom).ToArray();
         // 删除预检只需核实表头存在，不需要二次查询每个子件的领料、成本等创建属性。
-        if (forRemoval) return new(responseCode, ReadMessage(root), boms);
+        if (forRemoval || history) return new(responseCode, ReadMessage(root), boms);
         var motherIds = boms.Select(bom => long.TryParse(bom.ItemId, out var id) && id > 0 ? id : 0)
             .Where(id => id > 0).Distinct().ToArray();
         if (responseCode == 0 && motherIds.Length > 0 && boms.Any(bom => bom.Components.Count > 0))

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, watch } from 'vue'
+import { historicalRestriction, historicalRestrictionMessage } from '../historicalBomRestrictions'
 import { listBom, listMaterialPage, saveOutsidePurchase } from '../api'
 import { fromOutsideBom, fromOutsideMaster, outsideKinds, outsideMaterialKey, outsidePurchaseInput, outsidePurchaseProblem, outsideReasons } from '../outsidePurchase'
 import type { BomItem, OutsideKind, OutsidePurchase, OutsidePurchaseItem, ReleasePackageSummary } from '../types'
@@ -38,9 +39,33 @@ const total = ref(0), page = ref(1), pageSize = 20
 const loading = ref(false), saving = ref(false)
 const searchError = ref(''), saveError = ref('')
 const codes = computed(() => new Set(draft.value.items.map(outsideMaterialKey)))
+const loadedBom = shallowReactive(new Map<OutsideKind, BomItem[]>())
+const restricted = computed(() => {
+  const index = new Map<string, BomItem>()
+  for (const type of props.kinds) {
+    const items = props.initialBom[type].length ? props.initialBom[type] : loadedBom.get(type) ?? []
+    for (const item of items) {
+      if (!historicalRestriction(item)) continue
+      for (const code of [item.drawingNumber, item.sourceQuantityState?.history?.code])
+        if (code?.trim()) index.set(type + ':code:' + code.trim().toUpperCase(), item)
+      for (const id of [item.id, ...item.summaryItemIds ?? []])
+        if (id) index.set(type + ':id:' + id, item)
+    }
+  }
+  return index
+})
+function blocked(row: OutsidePurchaseItem) {
+  return restricted.value.get(row.kind + ':code:' + outsideMaterialKey(row)) ?? restricted.value.get(row.kind + ':id:' + row.bomItemId)
+}
+function restrictionReason(row: OutsidePurchaseItem) {
+  const item = blocked(row)
+  return item ? historicalRestrictionMessage(item) : ''
+}
+const restrictedDraft = computed(() => draft.value.items.find(blocked))
 const problem = computed(() => !props.allowMaster && draft.value.items.some(item => item.materialId)
   ? '当前账号无料品主档引用权限，请核对权限或移除主档物料。'
-  : outsidePurchaseProblem(draft.value, props.kinds))
+  : restrictedDraft.value ? restrictedDraft.value.materialCode + ' ' + restrictionReason(restrictedDraft.value) + '请移除此项。'
+    : outsidePurchaseProblem(draft.value, props.kinds))
 const busy = computed(() => props.pending || saving.value)
 const bomCache = new Map<OutsideKind, Promise<OutsidePurchaseItem[]>>()
 let controller: AbortController | undefined
@@ -58,7 +83,10 @@ function bomRows(type: OutsideKind) {
   if (!rows) {
     const initial = props.initialBom[type]
     rows = (initial.length ? Promise.resolve(initial) : listBom(props.projectId, type, props.token))
-      .then(items => fromOutsideBom(items, type))
+      .then(items => {
+        loadedBom.set(type, items)
+        return fromOutsideBom(items, type)
+      })
       .catch(error => { bomCache.delete(type); throw error })
     bomCache.set(type, rows)
   }
@@ -80,8 +108,8 @@ async function lookup(next = 1) {
     if (!props.kinds.includes(type)) return
     if (source.value === 'master') {
       if (!props.allowMaster || type === 'NonStandard') return
-      const data = await listMaterialPage(props.token, { query, page: next, pageSize, sortBy: 'materialCode',
-        sortOrder: 'asc', picker: { type: 'bomReference', kind: type } }, current.signal)
+      const [data] = await Promise.all([listMaterialPage(props.token, { query, page: next, pageSize, sortBy: 'materialCode',
+        sortOrder: 'asc', picker: { type: 'bomReference', kind: type } }, current.signal), bomRows(type)])
       if (current.signal.aborted) return
       results.value = fromOutsideMaster(data.items, type)
       total.value = data.total
@@ -114,7 +142,7 @@ watch([kind, source, () => props.allowMaster], () => {
 }, { immediate: true })
 
 function add(row: OutsidePurchaseItem) {
-  if (busy.value || codes.value.has(outsideMaterialKey(row))) return
+  if (busy.value || blocked(row) || codes.value.has(outsideMaterialKey(row))) return
   draft.value.items.push({ ...row })
 }
 
@@ -124,6 +152,8 @@ async function save(submit: boolean) {
   emit('saving', true)
   saveError.value = ''
   try {
+    await Promise.all([...new Set(draft.value.items.map(row => row.kind))].map(bomRows))
+    if (disposed || problem.value) return
     const saved = await saveOutsidePurchase(props.projectId, outsidePurchaseInput(draft.value), props.token, props.release?.id)
     if (!disposed) emit('saved', saved, submit)
   } catch (error) {
@@ -169,7 +199,7 @@ async function save(submit: boolean) {
         <tbody>
           <tr v-for="(row, index) in draft.items" :key="outsideMaterialKey(row)">
             <td>{{ row.bomItemId ? '项目 BOM' : '料品主档' }}</td><td>{{ outsideKinds[row.kind] }}</td><td>{{ row.materialCode }}</td>
-            <td>{{ row.materialName }}</td><td>{{ row.model || '—' }}</td><td>{{ row.brand || '—' }}</td>
+            <td>{{ row.materialName }}<small v-if="blocked(row)" class="pdm-inline-warning" :title="restrictionReason(row)">（{{ historicalRestriction(blocked(row)!) }}）</small></td><td>{{ row.model || '—' }}</td><td>{{ row.brand || '—' }}</td>
             <td><input v-quantity="requiresWholeQuantity(row.unit)" v-model.number="row.quantity" :aria-label="row.materialCode + ' 额外数量'"
               type="number" min="0.000001" step="any" :disabled="busy"></td>
             <td>{{ u9UnitName(row.unit) }}</td>
@@ -204,10 +234,10 @@ async function save(submit: boolean) {
         <thead><tr><th>物料编码</th><th>物料名称</th><th>型号</th><th>品牌</th><th>单位</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="row in results" :key="row.bomItemId || row.materialId">
-            <td>{{ row.materialCode }}</td><td>{{ row.materialName }}</td><td>{{ row.model || '—' }}</td><td>{{ row.brand || '—' }}</td>
+            <td>{{ row.materialCode }}</td><td>{{ row.materialName }}<small v-if="blocked(row)" class="pdm-inline-warning" :title="restrictionReason(row)">（{{ historicalRestriction(blocked(row)!) }}）</small></td><td>{{ row.model || '—' }}</td><td>{{ row.brand || '—' }}</td>
             <td>{{ u9UnitName(row.unit) }}</td>
-            <td><button type="button" class="pdm-primary-action" :disabled="busy || codes.has(outsideMaterialKey(row))"
-              @click="add(row)">{{ codes.has(outsideMaterialKey(row)) ? '已添加' : '添加' }}</button></td>
+            <td><button type="button" class="pdm-primary-action" :disabled="busy || !!blocked(row) || codes.has(outsideMaterialKey(row))" :title="restrictionReason(row) || undefined"
+              @click="add(row)">{{ blocked(row) ? '禁止采购' : codes.has(outsideMaterialKey(row)) ? '已添加' : '添加' }}</button></td>
           </tr>
           <tr v-if="!results.length && !searchError"><td colspan="6" class="pdm-muted">{{ loading ? '正在读取物料…' : '未找到符合条件的物料。' }}</td></tr>
         </tbody>

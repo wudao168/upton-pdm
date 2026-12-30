@@ -980,7 +980,10 @@ export interface BomItem {
   sourceConfiguration?: string
   sourceInstancePath?: string
   parentDrawingNumber?: string
-  source?: 'Auto' | 'Manual' | 'MaterialRelation' | 'EngineeringKit' | 'Summary' | 'MaterialCopy'
+  isHistoricalRestricted?: boolean
+  historicalRestrictionLabel?: string | null
+  sourceQuantityState?: { history?: { code?: string; total: number; mother: string; importedAt: string; version: string } | null } | null
+  source?: 'U9History' | 'Auto' | 'Manual' | 'MaterialRelation' | 'EngineeringKit' | 'Summary' | 'MaterialCopy'
   relationMainBomItemId?: string
   relationAllocations?: MaterialRelationAllocation[]
   engineeringKitRelationAllocations?: MaterialRelationAllocation[]
@@ -1746,7 +1749,7 @@ export interface DocumentVersionComparison {
   bomChanges: VersionChange[]
 }
 
-export type MaterialKind = 'Electrical' | 'Standard' | 'NonStandard' | 'Product'
+export type MaterialKind = 'Electrical' | 'Standard' | 'NonStandard' | 'Product' | 'Unclassified'
 export type MaterialSupplyMode = 'Purchase' | 'Manufacture' | 'Outsource'
 export type MaterialApprovalStatus = 'Draft' | 'Approved'
 export type MaterialSyncStatus = 'NotQueued' | 'PreviewReady' | 'Pending' | 'Succeeded' | 'Failed' | 'NeedsReview' | 'Superseded'
@@ -2592,6 +2595,13 @@ export interface U9MaterialSampleImportResult {
   importedAt: string
 }
 
+export interface U9MaterialCodeSyncRow {
+  materialCode: string
+  status: 'Imported' | 'Reconciled' | 'Skipped'
+  categoryCode?: string | null
+  message?: string | null
+}
+
 export interface U9MaterialFullSyncCategory {
   code: string
   name: string
@@ -2612,6 +2622,7 @@ export interface U9MaterialSyncOption extends U9MaterialFullSyncCategory {
 }
 
 export interface U9MaterialFullSyncCategoryResult {
+  reusedCount?: number
   categoryCode: string
   categoryName: string
   discoveredCount: number
@@ -2628,6 +2639,18 @@ export interface U9MaterialFullSyncCategoryResult {
 }
 
 export interface U9MaterialFullSyncRun {
+  progress?: {
+    isFull: boolean
+    resuming: boolean
+    lastFullAt?: string | null
+    categoryCode?: string | null
+    stage: string
+    processed: number
+    total?: number | null
+    reused: number
+    updatedAt: string
+    remainingSeconds?: number | null
+  } | null
   id: string
   triggerKind: string
   status: 'Running' | 'Succeeded' | 'PartiallySucceeded' | 'Failed' | 'Interrupted'
@@ -2655,6 +2678,9 @@ export interface U9MaterialFullSyncSettings {
 }
 
 export interface U9MaterialFullSyncStatusResponse {
+  canExportDifferences?: boolean
+  fullIntervalHours?: number
+  idleMinutes?: number
   settings: U9MaterialFullSyncSettings
   lastSuccessAt?: string | null
   nextRunAt?: string | null

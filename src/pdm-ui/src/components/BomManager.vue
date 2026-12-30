@@ -20,6 +20,8 @@ import BomQuantityReferenceCell from './BomQuantityReferenceCell.vue'
 import { previewBomConfigurationQuantity, requestJson } from '../api'
 import type { BomConfigurationQuantityChange, BomPlannedOutsideRelease, BomQuantityDifference } from '../types'
 import SearchField from './SearchField.vue'
+import PersonName from './PersonName.vue'
+import { useUserDisplayName } from '../userDisplay'
 import ObjectInspector from './ObjectInspector.vue'
 import BomFieldIssueTooltip from './BomFieldIssueTooltip.vue'
 import { canAccessBomRows, canPerformElectricalReleaseAction, canPerformProjectOperation, projectCenterPermissions, useProjectCenterAccess } from '../projectCenterAccess'
@@ -56,11 +58,13 @@ import { ElDropdown, ElDropdownItem, ElDropdownMenu, ElMessageBox, ElPopover } f
 import { ChevronDown } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import type { ComputedRef } from 'vue'
-import { applyForBomMaterialCodes, applyMaterialRelations, downloadDocumentPreviewFile, expandEngineeringKit, getMaterialRelationCompleteness, linkBomMaterial, linkBomMaterials, listCadPropertyWritebackVersions, listDocumentVersions, listDrawingReviewCandidates, listEngineeringKits, listMaterialPage, previewBomSourceReclassification, reclassifyBomItemsFromSource, resolveBomMaterialCodes, validateBomMaterialCodes, withdrawMaterialCodeApplication } from '../api'
+import { type BomWorkingRows, applyForBomMaterialCodes, applyMaterialRelations, downloadDocumentPreviewFile, expandEngineeringKit, getMaterialRelationCompleteness, linkBomMaterial, linkBomMaterials, listCadPropertyWritebackVersions, listDocumentVersions, listDrawingReviewCandidates, listEngineeringKits, listMaterialPage, previewBomSourceReclassification, reclassifyBomItemsFromSource, resolveBomMaterialCodes, validateBomMaterialCodes, withdrawMaterialCodeApplication } from '../api'
 import type { CadPropertyWritebackVersion, DocumentVersionSummary } from '../types'
 import type { EngineeringKitExpansion } from '../types'
 import type { BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomGenerationResult, BomItem, BomKind, BomSourceReclassificationPreview, BomValidationField, BomValidationRules, BomVersion, CreateReleasePackageInput, DocumentModelDrawingRelation, DocumentNode, DrawingReviewCandidate, DrawingReviewPackage, EngineeringKit, FormalSupplementPolicies, ManagedDocument, ManufacturingBomBaseline, MaterialCodeResolution, MaterialRelationCompleteness, MaterialRelationGroupCheck, PdmMaterial, ProjectSummary, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
 import { u9UnitName, u9UnitOptions, requiresWholeQuantity } from '../u9Units'
+import { historicalRestriction, historicalRestrictionMessage } from '../historicalBomRestrictions'
+import HistoricalBomDetails from './HistoricalBomDetails.vue'
 import BomImportPreview from './BomImportPreview.vue'
 import BomHierarchyOverview from './BomHierarchyOverview.vue'
 import BomClassificationCheck from './BomClassificationCheck.vue'
@@ -84,7 +88,7 @@ type EditableBomField = 'kind' | 'drawingNumber' | 'name' | 'specification' | 'r
 type EditableBomRow = ConfigurationRow & { _clientKey?: string; _quickEntry?: boolean; _kitReferenceIds?: string[]; _sourceItemIds?: string[]; _sourceKinds?: BomClassification[]; _sourceTypes?: NonNullable<BomItem['source']>[] }
 type BomRowEntry = { row: EditableBomRow; index: number; depth: number; hasChildren: boolean; expanded: boolean; structureKey: string; kitGroup?: boolean; relationGroup?: boolean; childCount?: number }
 type RelationAllocationDraft = { id: string; name: string; quantity: number }
-type PendingMaterialLink = { kind: BomKind; materialId: string; materialCode: string; sequence: number; clientKey: string }
+type PendingMaterialLink = { kind: BomKind; materialId: string; materialCode: string; sequence: number; clientKey: string; itemIds?: string[] }
 type MaterialMatchResult = { candidates: PdmMaterial[]; duplicateDetected: boolean }
 type BomComparisonChange = { field: string; label: string; previous: string; current: string }
 type BomComparisonEntry = { status: BomComparisonStatus; current: EditableBomRow; previous?: BomItem; changes: BomComparisonChange[] }
@@ -198,7 +202,7 @@ const emit = defineEmits<{
   electricalTaskDone: [message?: string]
   viewPublishedDrawings: [drawings: import('../types').PublishedElectricalDrawings]
   releasePreviewAttention: [projectId: string, hasIssue: boolean]
-  save: [kind: BomKind, items: BomItem[]]
+  save: [kind: BomKind, items: BomItem[], editBase?: string]
   saveMultiplier: [kind: BomKind, multiplier: number, expectedMultiplier: number]
   import: [kind: BomKind, file: File, confirmation: import('../api').BomImportConfirmation]
   export: [kind: BomKind]
@@ -462,7 +466,6 @@ const fileInput = ref<HTMLInputElement>()
 const inspection = ref<EditableBomRow>(), inspectionOpen = ref(false)
 const inspectionFields = computed(() => inspection.value ? ['drawingNumber','name','specification','brand','material','quantity','remark'].map((key, index) => ({ label: ['料号','名称','型号','品牌','材质','数量','备注'][index]!, value: String(inspection.value![key as keyof EditableBomRow] ?? '—') })) : [])
 function inspectBomRow(row: EditableBomRow) { inspection.value = row; inspectionOpen.value = true }
-function inspectPageIssue() { const item = pagedRows.value.find(item => !item.row._quickEntry && dataStatusIssues(item.row).length > 0); if (item) { inspectBomRow(item.row); const target = bomTable.value?.querySelector<HTMLElement>('[data-row-index="' + item.index + '"]'); target?.scrollIntoView({ block: 'nearest' }) } else ElMessage.success('本页没有资料缺项。') }
 watch([() => props.projectId, kind, selectedVersionId], () => { inspectionOpen.value = false; inspection.value = undefined })
 const selectedIds = ref<string[]>([])
 const batchOpen = ref(false)
@@ -543,6 +546,7 @@ type InlineMaterialMatch = {
 }
 const inlineMaterialMatches = shallowReactive(new Map<string, InlineMaterialMatch>())
 const matchedDraftSignatures = shallowReactive(new WeakMap<BomItem, string>())
+let draftMaterialLookups = new WeakMap<BomItem, { key: string; pending: boolean }>()
 const materialMatchRequests = new Map<string, Promise<MaterialMatchResult>>()
 const draftKitRequests = new Map<BomItem, { field: 'drawingNumber' | 'specification'; value: string; quantity: number }>()
 const draftKitModels = new WeakMap<BomItem, string>()
@@ -724,7 +728,7 @@ watch([() => props.token, () => props.projectId], () => {
   materialApplicationScope += 1
 }, { flush: 'sync' })
 const autoLinkedDraftRows = new Set<string>()
-const unconfirmedDuplicateDraftRows = new Set<string>()
+const unconfirmedDuplicateDraftRows = shallowReactive(new Map<string, MaterialLookupField>())
 const outsideEditing = ref(false)
 const outsideSaving = ref(false)
 const outsideKinds = computed(() => projectWritable.value ? outsidePurchaseKinds(bomPermissions.value) : [])
@@ -818,6 +822,18 @@ let nextClientKey = 0
 let discardDraftsOnNextSourceRefresh = false
 let promotingQuickEntry = false
 let saveRequested = false
+let autoSavePaused = false
+let rowEditBase: string | undefined
+function workingRows(): BomWorkingRows {
+  return kind.value === 'Standard' ? props.standard : kind.value === 'NonStandard' ? props.nonStandard : props.electrical
+}
+function emitWorkingSave(category: BomKind, items: BomItem[]) {
+  if (rowEditBase === undefined) emit('save', category, items)
+  else emit('save', category, items, rowEditBase)
+}
+watch([() => props.projectId, () => props.token, kind], () => {
+  pendingMaterialLink.value = null
+})
 const autoSaveIntervals = [1, 3, 5, 10, 15, 30, 0]
 const defaultAutoSaveMinutes = 5
 const autoSaveMinutes = ref(defaultAutoSaveMinutes)
@@ -990,6 +1006,7 @@ function rowPublishedVersion(row: BomItem): string {
     if (historical.kind === 'Standard' || historical.kind === 'Electrical') return bomRevisionLabel({ ...frozen, displayRevision: undefined }, [], [historical])
     return row.sourceDocumentId && /^(?:[A-Z]-)?W[1-9]\d*$/i.test(row.revision) ? '历史版次待核对' : bomRevisionLabel(row)
   }
+  if (row.sourceQuantityState?.history && !row.isPublishedInBom) return '历史基线'
   return bomRevisionLabel({ ...row, kind: row.kind ?? (kind.value === 'Standard' || kind.value === 'Electrical' ? kind.value : undefined) }, props.releasePackages, props.versions)
 }
 const currentCategoryRows = computed(() => kind.value === 'Standard' ? standardRows.value
@@ -1066,6 +1083,7 @@ const activeSummaryRows = computed(() => {
   }
   return aggregateSourceRows(rawSourceRows.value)
 })
+const restrictedRowCount = computed(() => activeSummaryRows.value.filter(row => historicalRestriction(row)).length)
 const summaryRowCount = computed(() => kind.value !== 'Source' ? activeSummaryRows.value.length
   : assemblyScope.value ? aggregateSourceRows(rawSourceRows.value, false).length : sourceDataTotalCount.value)
 const sourceRows = computed(() => kind.value !== 'Source' || displayMode.value === 'Summary' ? activeSummaryRows.value : rawSourceRows.value)
@@ -1541,6 +1559,7 @@ function groupParentValue(row: EditableBomRow, key: BomColumnKey, kit: boolean, 
     return [...new Set(members.map(rowPublishedVersion))].join('、') || '未发布'
   }
   if (key === 'quantity') return kit ? (row.quantity > 0 ? formatQuantity(row.quantity) + ' 套' : '—') : formatQuantity(row.quantity)
+  if (key === 'issue' && !kit && historicalRestriction(row)) return historicalRestrictionMessage(row)
   if (key === 'issue' && row._configurationName) {
     const origin = !kit && !row._configurationOutside && !isWearPartView.value ? inventoryReplacementNote(row) : ''
     return row._configurationName
@@ -1988,6 +2007,10 @@ async function openReleaseDrawer(releasePackageId = '', batch?: SetBatch) {
   const request = ++releaseDrawerRequest
   const { projectId, token } = props
   const bomKind = kind.value
+  if (!releasePackageId && !batch && selectedRows.value.length && selectedRows.value.every(row => historicalRestriction(row))) {
+    ElMessage.warning('所选物料均为已归档物料或虚拟件，仅保留历史基线，禁止采购和正式发布。')
+    return
+  }
   const itemIds = !releasePackageId && selectedIds.value.length ? [...selectedPersistedIds.value] : undefined
   if (bomKind === 'NonStandard') await refreshCurrentDrawingReviewCandidates()
   if (request !== releaseDrawerRequest || projectId !== props.projectId || token !== props.token || bomKind !== kind.value) return
@@ -2486,8 +2509,10 @@ function isFromReleasedBaseline(row: EditableBomRow) {
   return ['Released', 'Confirmed', 'VersionUpdated', 'PropertyUpdated', 'Modified'].includes(comparisonRowStatus(row) ?? '')
 }
 
+const displayUserName = useUserDisplayName()
+
 function comparisonRowTitle(row: EditableBomRow) {
-  if (row.releaseConfirmation) return `本次无需发布：${row.releaseConfirmation.reason}；确认人：${row.releaseConfirmation.actor}；新修改后重新提示。`
+  if (row.releaseConfirmation) return `本次无需发布：${row.releaseConfirmation.reason}；确认人：${displayUserName(row.releaseConfirmation.actor)}；新修改后重新提示。`
   const entry = comparisonEntry(row)
   if (!entry) return undefined
   if (entry.status === 'Released') return '已发布基线：与最近发布版一致'
@@ -2594,6 +2619,14 @@ function reconciliationIssueTone(row: BomItem) {
   return row.propertyWritebackStatus === 'Failed' || row.propertyWritebackStatus === 'Conflict' ? 'is-critical' : 'is-warning'
 }
 
+function reconciliationDisplayNote(row: BomItem) {
+  const note = row.reconciliationNote
+  const actor = row.reconciliationUpdatedBy?.trim() || row.deletedBy?.trim()
+  // 历史对账说明把经办人写在操作前缀中，只替换该处，保留用户填写的原因。
+  if (!actor || !note || !/^(?:[^。；]*已由|源图档关系已解除，由)/u.test(note)) return note
+  return note.replace(`由${actor}`, () => `由${displayUserName(actor)}`)
+}
+
 function reconciliationDescription(row: BomItem) {
   const missingCode = materialCodeMissingLabel(row)
   if (missingCode === '料号不存在') return `料号“${row.drawingNumber}”不存在于料品主档，无法核对型号和品牌；请引用已有料品或申请料号。`
@@ -2614,7 +2647,7 @@ function reconciliationDescription(row: BomItem) {
       ? `当前值已与图档源数据一致；${fields.join('、')}的提示为历史记录，可重新执行“对比源数据”刷新。`
       : `BOM维护值与最新图档源数据不一致：${fields.join('、')}。`
   }
-  return row.reconciliationNote
+  return reconciliationDisplayNote(row)
     ?? (row.pendingClassification ? '图档源数据未填写有效物料分类。'
       : row.pendingRemoval ? '最新图档源数据中已不存在，等待确认处理。'
         : row.manualUnmatched ? 'BOM中存在，但最新图档源数据中无对应项。'
@@ -2758,106 +2791,6 @@ function masterFieldDifference(row: BomItem, material: PdmMaterial | null | unde
   if (!material || !row.drawingNumber.trim() || materialLookupValue(material.materialCode) !== materialLookupValue(row.drawingNumber)) return ''
   const value = material[field]?.trim() ?? ''
   return materialLookupValue(row[field]) !== materialLookupValue(value) ? value : ''
-}
-
-const canFillFromMaster = computed(() => supportsMaterialCodes.value && canEditCurrentView.value && !!props.projectId && !!props.token)
-const masterFillBusy = ref(false)
-const masterFillFields = { specification: '型号', brand: '品牌' } as const
-type MasterFillChange = {
-  row: EditableBomRow
-  field: MasterFillField
-  before: string
-  after: string
-  parts: ReturnType<typeof changedText>
-  selected: boolean
-}
-
-// 使用本次料号核对的结果。汇总行的所有来源必须指向同一份有效主档。
-function checkedMaster(row: EditableBomRow) {
-  if (!row.id || row.engineeringKitReferenceId || row._configurationChild || row.manuallyExcluded
-    || !row.drawingNumber.trim() || inlineMaterialMatches.has(row.id)) return
-  let master: PdmMaterial | undefined
-  for (const id of operationItemIds(row)) {
-    const result = materialCodeResolutions.value[id]
-    const item = result?.material
-    if (!item || !['Verified', 'ValidationFailed', 'Matched'].includes(result.status)
-      || item.isArchived || item.approvalStatus !== 'Approved'
-      || materialLookupValue(item.materialCode) !== materialLookupValue(row.drawingNumber)) return
-    if (master && (master.id !== item.id || master.brand !== item.brand || master.specification !== item.specification)) return
-    master = item
-  }
-  return master
-}
-
-const masterFillPlan = computed(() => {
-  const changes: MasterFillChange[] = []
-  const skipped: string[] = []
-  let unchanged = 0
-  for (const row of selectedRows.value) {
-    const master = checkedMaster(row)
-    if (!master) {
-      skipped.push(row.drawingNumber || row.name || `第 ${row.sequence} 行`)
-      continue
-    }
-    const start = changes.length
-    for (const field of ['specification', 'brand'] as const) {
-      const after = masterFieldDifference(row, master, field)
-      if (!after) continue
-      const before = row[field]?.trim() || '未填写'
-      changes.push(shallowReactive({ row, field, before, after, parts: changedText(before, after), selected: true }))
-    }
-    if (start === changes.length) unchanged++
-  }
-  return { changes, skipped, unchanged, count: selectedRows.value.length }
-})
-const masterFillPreview = shallowRef<typeof masterFillPlan.value>()
-const chosenMasterChanges = computed(() => masterFillPreview.value?.changes.filter(change => change.selected) ?? [])
-watch([flatPageScope, canFillFromMaster, () => categoryVersions.value[0]?.id], () => { masterFillPreview.value = undefined })
-
-function openMasterFill() {
-  if (!canFillFromMaster.value || props.pending || materialCodeResolving.value || !selectedRows.value.length) return
-  const plan = masterFillPlan.value
-  if (!plan.changes.length) {
-    ElMessage.info(plan.skipped.length ? '所选物料没有可填入的差异。请先保存新增行并核对料号，套件子料及无有效主档的物料不参与批量填入。'
-      : '所选物料的型号、品牌没有可用的主档差异。')
-    return
-  }
-  for (const change of plan.changes) change.selected = true
-  masterFillPreview.value = plan
-}
-
-function toggleMasterChanges(event: Event) {
-  const selected = (event.target as HTMLInputElement).checked
-  for (const item of masterFillPreview.value?.changes ?? []) item.selected = selected
-}
-
-async function confirmMasterFill() {
-  const plan = masterFillPreview.value
-  if (!plan || masterFillBusy.value || !chosenMasterChanges.value.length) return
-  const valid = () => {
-    if (plan !== masterFillPreview.value) return false
-    if (canFillFromMaster.value && !props.pending && !materialCodeResolving.value && plan === masterFillPlan.value) return true
-    masterFillPreview.value = undefined
-    ElMessage.warning('勾选范围或物料信息已变化，请重新查看差异。')
-    return false
-  }
-  if (!valid()) return
-  const changes = chosenMasterChanges.value
-  const affected = [...new Set(changes.map(change => change.row))]
-  masterFillBusy.value = true
-  try {
-    if (!await ensurePublishedRowsAcknowledged(affected, '按主档填入') || !valid()) return
-    const staged = new Set(stagedEditKeys.value)
-    for (const { row, field, after } of changes) {
-      row[field] = after
-      updateStagedEdits(staged, row, [field])
-    }
-    stagedEditKeys.value = staged
-    masterFillPreview.value = undefined
-    ElMessage.success(`已填入 ${affected.length} 条物料的 ${changes.length} 项差异，请保存 BOM。`)
-  } finally {
-    masterFillBusy.value = false
-  }
 }
 
 function issueMasterValueToFill(field: MasterFillField) {
@@ -3204,6 +3137,7 @@ function inventoryReplacementNote(row: BomItem) {
 }
 
 function dataStatusLabel(row: BomItem) {
+  if (historicalRestriction(row)) return historicalRestriction(row)
   if (isInventoryReplacement(row)) return '库存'
   if (row.releaseConfirmation) return '本次无需发布'
   if (isSourceView.value && rowNeedsClassification(row)) return '待归类'
@@ -3426,6 +3360,11 @@ function bomRowStatuses(row: EditableBomRow) {
 function collectBomRowStatuses(row: EditableBomRow): BomRowStatus[] {
   if (row._quickEntry) return []
   const statuses: BomRowStatus[] = []
+  const restricted = historicalRestriction(row)
+  if (restricted) {
+    statuses.push({ label: restricted, description: historicalRestrictionMessage(row), tone: 'is-warning',
+      exceptionTypes: ['历史受限', ...restricted.split('、')] })
+  }
   const materialProblems = materialApplicationProblems(row)
   for (const label of new Set(materialProblems.map(problem => problem.label))) {
     const reasons = materialProblems.filter(problem => problem.label === label).map(problem => problem.reason)
@@ -3499,7 +3438,7 @@ function quantityAggregationKey(row: BomItem) {
 function bomSourceLabel(row: EditableBomRow) {
   if (isMaterialCopy(row)) return '复制为新物料'
   const sources = row._sourceTypes?.length ? row._sourceTypes : [row.source ?? 'Manual']
-  return sources.map(source => source === 'Auto' ? '图档自动提取' : source === 'EngineeringKit' ? '套件展开' : source === 'MaterialRelation' ? '关联物料' : '手动添加').join('、')
+  return sources.map(source => source === 'U9History' ? 'U9 历史同步' : source === 'Auto' ? '图档自动提取' : source === 'EngineeringKit' ? '套件展开' : source === 'MaterialRelation' ? '关联物料' : '手动添加').join('、')
 }
 
 function normalizedAggregationValue(value: string | null | undefined) {
@@ -3544,7 +3483,8 @@ function aggregateSourceRows(items: BomItem[], separatePublication = true): Edit
   const grouped = new Map<string, EditableBomRow>()
   const codedAttributeKeys = buildCodedAttributeKeys(items)
   items.forEach((item, index) => {
-    const aggregationKey = summaryAggregationKey(item, codedAttributeKeys)
+    // 与服务端相同，保留历史行身份，防止同号普通行合并后丢失受限状态。
+    const aggregationKey = item.sourceQuantityState?.history ? '' : summaryAggregationKey(item, codedAttributeKeys)
     // 套件引用与普通行分别维护；发布快照也必须保留相同分组，不能将 2 + 1 合为 3 后逐行对比。
     const key = aggregationKey ? `${aggregationKey}|publication:${bomRevisionLabel(item, props.releasePackages, props.versions)}|bom:${separatePublication ? item.isPublishedInBom : ""}:${separatePublication ? item.bomPublishedVersion ?? "" : ""}|kit:${normalizedAggregationValue(item.engineeringKitReferenceId)}|main:${normalizedAggregationValue(item.relationMainBomItemId)}|configured:${item.relationAllocations?.length && !item.engineeringKitReferenceId ? item.id : ""}`
       : (item.id ? `id:${item.id.toLocaleLowerCase()}` : `row:${index}`)
@@ -3871,17 +3811,19 @@ function quantityReference(row: EditableBomRow) {
   // 累计已发与悬停明细复用同一行。历史视图或未匹配到当前需求时仅展示原发布基线。
   const detail = hasCurrentQuantities.value ? rowQuantities(row) : undefined
   const published = detail?.publishedQuantity ?? publishedQuantityTotal(row) ?? 0
-  const progress = row.releaseExcluded || row.manuallyExcluded || row.pendingClassification ? undefined : bomReleaseProgress(detail)
-  const total = bomQuantityTotal(row)
-  const source = sourceQuantityTotal(row)
+  const progress = historicalRestriction(row) || row.releaseExcluded || row.manuallyExcluded || row.pendingClassification ? undefined : bomReleaseProgress(detail)
+  const origin = row.sourceQuantityState?.history
+  const total = origin ? Number(row.quantity) : bomQuantityTotal(row)
+  const source = origin?.total ?? sourceQuantityTotal(row)
   const sourceSummary = source === undefined ? `—（${sourceQuantityMissingReason(row)}）` : quantityReferenceDisplay(source)
   const sourceMismatch = total !== undefined && source !== undefined && releaseQuantity(total) !== releaseQuantity(source)
-  const summary = '当前BOM单套合计：' + quantityReferenceDisplay(total) + '；源数据合计：' + sourceSummary
-  const status = progress === 'complete' ? '已全部发布' : progress === 'pending' ? '仍有待发布数量' : ''
+  const summary = origin ? '历史基线 ' + origin.mother + ' / ' + origin.version + ' · U9 原始总量 ' + origin.total + '，不乘套数。' : '当前BOM单套合计：' + quantityReferenceDisplay(total) + '；源数据合计：' + sourceSummary
+  const status = origin && progress === 'complete' ? '历史需求已覆盖' : progress === 'complete' ? '已全部发布' : progress === 'pending' ? '仍有待发布数量' : ''
   const title = [
     detail ? quantityDetailsTitle(detail) + '\n' + summary : '已发布基线总量（含冻结倍率）：' + quantityReferenceDisplay(published) + '；' + summary,
-    !detail && hasCurrentQuantities.value ? unmatchedQuantityHint : '',
-    [status, sourceMismatch ? '单套总量与源数据不一致' : ''].filter(Boolean).join(' · '),
+    historicalRestrictionMessage(row),
+    !detail && hasCurrentQuantities.value && !origin ? unmatchedQuantityHint : '',
+    [status, sourceMismatch ? origin ? '维护总量与历史基线不一致' : '单套总量与源数据不一致' : ''].filter(Boolean).join(' · '),
   ].filter(Boolean).join('\n')
   return {
     title,
@@ -4132,7 +4074,7 @@ function saveCurrentBom() {
       && !row.summaryItemIds.some(id => kept.has(id)))
       .map(row => ({ ...row, editedFields: ['removeEngineeringKit'] }))
     if(compact[0] && Object.keys(configurationQuantityChanges.value).length)compact[0].configurationQuantities = Object.values(configurationQuantityChanges.value)
-    emit('save', kind.value, [...compact, ...removedKits])
+    emitWorkingSave(kind.value, [...compact, ...removedKits])
     return true
   }
   const expanded = rows.value.flatMap<BomItem>(row => {
@@ -4158,7 +4100,7 @@ function saveCurrentBom() {
   }).map((item, index) => ({ ...item, sequence: index + 1 }))
   relationReminderPendingAfterSave.value = true
   if(expanded[0] && Object.keys(configurationQuantityChanges.value).length)expanded[0].configurationQuantities = Object.values(configurationQuantityChanges.value)
-  emit('save', kind.value, expanded)
+  emitWorkingSave(kind.value, expanded)
   return true
 }
 
@@ -4174,14 +4116,18 @@ function changeAutoSaveMinutes(event: Event) {
 }
 
 function autoSaveCurrentBom() {
-  if (stagedReleaseConflict.value) return
+  if (autoSavePaused || stagedReleaseConflict.value) return
   if (!props.active || !canEditCurrentView.value || props.pending || saveRequested || issueDetailRow.value
     || editingCell.value || draggedRowIndex.value !== null || configurationQuantityEditing.value
     || materialCodeResolving.value || inlineMaterialMatches.size || !hasStagedEdits.value) return
   const focusedEditor = document.activeElement?.matches('input, select, textarea, [contenteditable="true"]')
     && bomViewport.value?.contains(document.activeElement)
   const openDialog = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(dialog => dialog.getClientRects().length > 0)
-  if (focusedEditor || openDialog || rows.value.some(row => !row.id && !hasQuickEntryInformation(row))) return
+  if (focusedEditor || openDialog || rows.value.some(row => {
+    const key = rowSelectionKey(row)
+    return draftMaterialLookups.get(row)?.pending || (key && unconfirmedDuplicateDraftRows.has(key))
+      || (!row.id && !hasQuickEntryInformation(row))
+  })) return
   if (saveCurrentBom()) {
     automaticSavePending.value = true
     void nextTick(() => { if (!props.pending) automaticSavePending.value = false })
@@ -4189,6 +4135,7 @@ function autoSaveCurrentBom() {
 }
 
 function discardStagedEdits() {
+  pendingMaterialLink.value = null
   pendingInventoryReferences.clear()
   stagedEditKeys.value = new Set()
   saveRequested = false
@@ -4518,33 +4465,41 @@ function referenceDifference(candidate:PdmMaterial) {
   ].filter(([,before,after])=>String(before ?? '').trim()!==String(after ?? '').trim())
   return differences.map(([label,before,after])=>`${label} ${before ?? '—'} → ${after ?? '—'}`).join('，')
 }
+// 图档版次与 BOM 发布状态独立，旧接口未返回发布标记时才从版本信息判断。
+function isPublishedReference(row: EditableBomRow) {
+  return row.isPublishedInBom ?? (Boolean(row.bomPublishedVersion) || isFromReleasedBaseline(row) || rowPublishedVersion(row) !== '未发布')
+}
+
 async function applyMaterialReference(material: PdmMaterial) {
   if (!props.projectId || !props.token || (kind.value !== 'Standard' && kind.value !== 'NonStandard' && kind.value !== 'Electrical')) return
   let target: EditableBomRow | undefined = selectedRows.value[0]
   if (selectedRows.value.length > 1 || !hasBomOperation(target?.id ? 'update' : 'create')) {
     ElMessage.warning('没有相应的新增或修改权限。'); return
   }
-  if (target?.id && referenceDifference(material)) {
-    const project = props.projectId, session = props.token, original = target.drawingNumber
+  const difference = referenceDifference(material)
+  if (target?.id && difference) {
+    const valid = captureBomOperation('update')
+    const published = isPublishedReference(target)
+    const impact = `${difference}。将更新 ${operationItemIds(target).length} 个来源实例的物料属性，数量保持不变。`
     const confirmed = await ElMessageBox.confirm(
-      `${referenceDifference(material)}。将更新 ${operationItemIds(target).length} 个来源实例的物料属性，数量保持不变。`,
-      '确认替换物料', {confirmButtonText:'确认替换',cancelButtonText:'取消',type:'warning'}).then(()=>true,()=>false)
-    if (!confirmed || project !== props.projectId || session !== props.token || selectedRows.value[0] !== target || target.drawingNumber !== original) return
+      published ? `该物料已发布。${impact}此次只修改工作版，已发布快照保持不变，变更需重新发布后生效。` : impact,
+      published ? '确认替换已发布物料' : '确认替换物料',
+      {confirmButtonText:'确认替换',cancelButtonText:'取消',type:'warning'}).then(()=>true,()=>false)
+    if (!confirmed || !valid() || selectedRows.value[0] !== target || referenceDifference(material) !== difference
+      || isPublishedReference(target) !== published) return
   }
   if (!target) {
     target = addRow()
-    if (!target) { ElMessage.warning('当前不能新增引用，请检查新增权限。'); return }
+    if (!target) { ElMessage.warning('当前不能新增物料，请检查新增权限。'); return }
     const key = target ? rowSelectionKey(target) : undefined
     if (key) selectedIds.value = [key]
   }
   if (!target) return
   try {
     if (rejectReleaseLocked([target])) return
-    if (target.id) {
-      const project = props.projectId, session = props.token
-      await linkBomMaterials(project, operationItemIds(target), material.id, session)
-      if (props.projectId !== project || props.token !== session || !rows.value.includes(target)) return
-    }
+    if (isMaterialCopy(target)) { ElMessage.warning('非标件副本在终审后独立分配料号，不能手动关联料品。'); return }
+    // Freeze the original members before the new code changes the grouping key.
+    const itemIds = target.id ? [...operationItemIds(target)] : undefined
     target.drawingNumber = material.materialCode
     target.name = material.name
     target.unit = material.unitCode
@@ -4559,12 +4514,10 @@ async function applyMaterialReference(material: PdmMaterial) {
     if (targetKey) unconfirmedDuplicateDraftRows.delete(targetKey)
     materialReferenceOpen.value = false
     if (!target.id) {
-      const merged = mergeDuplicateDraft(target)
+      const merged = mergeDuplicateDraft(target, true)
       if (merged !== target) { saveCurrentBom(); return }
-      pendingMaterialLink.value = { kind: kind.value, materialId: material.id, materialCode: material.materialCode, sequence: target.sequence, clientKey: target._clientKey ?? '' }
-      saveCurrentBom()
-      return
     }
+    pendingMaterialLink.value = { kind: kind.value, materialId: material.id, materialCode: material.materialCode, sequence: target.sequence, clientKey: target._clientKey ?? '', itemIds }
     saveCurrentBom()
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '料品引用失败')
@@ -5515,16 +5468,26 @@ function rowSelectionKey(item: EditableBomRow) {
 async function completePendingMaterialLink() {
   const pending = pendingMaterialLink.value
   if (!pending || kind.value !== pending.kind || !props.projectId || !props.token) return
-  const target = rows.value.find(row => row.id
-    && row.sequence === pending.sequence
-    && row.drawingNumber.trim().toLocaleLowerCase() === pending.materialCode.trim().toLocaleLowerCase())
-  if (!target?.id) return
+  const saved = workingRows()
+  const { editBase, createdIds } = saved
+  if (editBase && !createdIds) return
+  const matches = saved.filter(row => row.id && row.drawingNumber.trim().toLocaleLowerCase() === pending.materialCode.trim().toLocaleLowerCase())
+  const matchingIds = new Set(matches.flatMap(rowOrderIds))
+  const ids = pending.itemIds ?? (createdIds
+    ? createdIds.filter(id => matchingIds.has(id))
+    : matches.filter(row => row.sequence === pending.sequence).flatMap(row => row.id ? [row.id] : []))
+  if (!ids.length && !createdIds) return
   pendingMaterialLink.value = null
+  if (!ids.length || (!pending.itemIds && ids.length !== 1) || ids.some(id => !matchingIds.has(id))) {
+    ElMessage.warning(`已保存，但无法确认料号 ${pending.materialCode} 的对应行，请刷新核对关联，勿重复新增。`)
+    return
+  }
   try {
-    await linkBomMaterial(props.projectId, target.id, pending.materialId, props.token)
+    if (pending.itemIds) await linkBomMaterials(props.projectId, ids, pending.materialId, props.token)
+    else await linkBomMaterial(props.projectId, ids[0]!, pending.materialId, props.token)
     ElMessage.success(`已引用料品 ${pending.materialCode}`)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '新增BOM已保存，但料品引用失败，请重新选择后重试')
+  } catch {
+    ElMessage.error(`BOM已保存，料号 ${pending.materialCode} 关联失败，请刷新后选中该行重试替换物料。`)
   }
 }
 
@@ -5541,6 +5504,11 @@ function refreshRows(preserveDrafts: boolean) {
   const drafts = preserveDrafts
     ? rows.value.flatMap((row, index) => row.id ? [] : [{ row, index }])
     : []
+  // A background refresh must not silently rebase an outstanding edit.
+  if (!drafts.length) {
+    rowEditBase = workingRows().editBase
+    autoSavePaused = false
+  }
   const refreshed = sourceRows.value.map(withClientKey)
   drafts.forEach(({ row, index }) => refreshed.splice(Math.min(index, refreshed.length), 0, row))
   rows.value = refreshed
@@ -5559,7 +5527,7 @@ function refreshRows(preserveDrafts: boolean) {
       if (canSelectCurrentView.value && rows.value.includes(item)) selectedIds.value = [id]
     })
   }
-  for (const key of unconfirmedDuplicateDraftRows) if (!available.has(key)) unconfirmedDuplicateDraftRows.delete(key)
+  for (const key of unconfirmedDuplicateDraftRows.keys()) if (!available.has(key)) unconfirmedDuplicateDraftRows.delete(key)
 }
 
 watch(quickEntryRow, row => {
@@ -5694,7 +5662,7 @@ watch([() => props.sourceData, () => props.standard, () => props.nonStandard, ()
   }
   discardDraftsOnNextSourceRefresh = false
   if (restoringSource) restoreSourceRefreshIds = new Set()
-  void completePendingMaterialLink()
+  if (discardingDrafts) void completePendingMaterialLink()
   void completePendingInventoryReferences()
   void resolveMissingStandardMaterialCodes()
 }, { deep: true })
@@ -5710,7 +5678,10 @@ watch(() => props.pending, (pending, previous) => {
     else void remindRelationsAfterBomSave()
   }
   if (previous && !pending) discardDraftsOnNextSourceRefresh = false
-  if (previous && !pending && saveRequested && props.operationError) saveRequested = false
+  if (previous && !pending && saveRequested && props.operationError) {
+    saveRequested = false
+    autoSavePaused = true
+  }
   if (previous && !pending && props.operationError) {
     restoreSourceRefreshIds = new Set()
     void releaseLocks.refresh()
@@ -5827,7 +5798,12 @@ function warnBeforeUnload(event: BeforeUnloadEvent) {
 
 onMounted(() => window.addEventListener('beforeunload', warnBeforeUnload))
 onBeforeUnmount(() => window.removeEventListener('beforeunload', warnBeforeUnload))
-onBeforeUnmount(() => duplicateMaterialChoiceResolver?.(null))
+function resetMaterialChoices() {
+  draftMaterialLookups = new WeakMap()
+  closeDuplicateMaterialChoice()
+}
+watch([() => props.projectId, () => props.token, kind, selectedVersionId, () => props.active], resetMaterialChoices)
+onBeforeUnmount(resetMaterialChoices)
 onBeforeUnmount(() => inlineMaterialMatches.clear())
 onBeforeUnmount(() => draftKitRequests.clear())
 
@@ -5865,18 +5841,28 @@ function revealInsertedRows(added: EditableBomRow[]) {
   })
 }
 
-function mergeDuplicateDraft(row: EditableBomRow) {
+function mergeDuplicateDraft(row: EditableBomRow, matchedMaterial = false) {
   if (!rows.value.includes(row) || row.id || row._quickEntry || row.engineeringKitReferenceId || row.relationMainBomItemId || !row.drawingNumber.trim()) return row
   const quantity = Number(row.quantity)
   if (!Number.isFinite(quantity) || quantity <= 0 || Number(quantity.toFixed(4)) !== quantity) return row
-  const target = rows.value.find(item => item !== row && !rowLock(item) && !item._quickEntry && !item.manuallyExcluded && !item.pendingRemoval
+  const target = rows.value.find(item => rowSelectionKey(item) !== rowSelectionKey(row) && !rowLock(item) && !item._quickEntry && !item.manuallyExcluded && !item.pendingRemoval
     && !item.engineeringKitReferenceId && !item.relationMainBomItemId
-    && !item.relationAllocations?.length && rowPublishedVersion(item) === '未发布'
+    && !item.relationAllocations?.length && !isMaterialCopy(item) && !isPublishedReference(item)
+    && rowPublishedVersion(item) === '未发布'
     && (!row.parentDrawingNumber?.trim() || normalizedAggregationValue(item.parentDrawingNumber) === normalizedAggregationValue(row.parentDrawingNumber))
     && quantityAggregationKey(item) === quantityAggregationKey(row)
     && normalizedAggregationValue(item.revision) === normalizedAggregationValue(row.revision)
     && rowKind(item) === rowKind(row))
-  if (!target) return row
+  if (!target) {
+    // 已发布图档的同号增量独立维护，避免服务端按人工来源冲突排除原图档实例。
+    if (matchedMaterial && kind.value !== 'Electrical') {
+      const code = normalizedAggregationValue(row.drawingNumber)
+      row.isSummaryQuantity = rows.value.some(item =>
+        item.id && item.sourceDocumentId && !item.manuallyExcluded && !item.pendingRemoval
+        && normalizedAggregationValue(item.drawingNumber) === code && isPublishedReference(item))
+    }
+    return row
+  }
   target.quantity = Number((Number(target.quantity) + Number(row.quantity)).toFixed(4))
   markStagedEdits(target, ['quantity'])
   const key = rowSelectionKey(row)
@@ -5885,7 +5871,7 @@ function mergeDuplicateDraft(row: EditableBomRow) {
     autoLinkedDraftRows.delete(key); unconfirmedDuplicateDraftRows.delete(key)
     selectedIds.value = selectedIds.value.filter(id => id !== key)
   }
-  rows.value = rows.value.filter(item => item !== row)
+  rows.value = rows.value.filter(item => rowSelectionKey(item) !== key)
   resequence()
   revealInsertedRows([target])
   ElMessage.success(`已汇总到第 ${target.sequence} 行 ${target.drawingNumber}，当前数量 ${formatQuantity(target.quantity)}。`)
@@ -5898,7 +5884,8 @@ function addRow(afterIndex = rows.value.length - 1) {
   rows.value.splice(afterIndex + 1, 0, row)
   resequence()
   revealInsertedRows([row])
-  return row
+  // Return the same reactive instance used by duplicate detection and selection.
+  return rows.value[afterIndex + 1]
 }
 
 function rowOrderIds(row:EditableBomRow) {
@@ -6427,10 +6414,20 @@ function commitInlineText(row: BomItem, value: string) {
   void commitInlineEdit(row)
 }
 
-function commitDraftName(row: BomItem, event: KeyboardEvent) {
-  if (event.isComposing || event.repeat || !supportsMaterialCodes.value) return
+function commitDraftMaterialLookup(row: BomItem, field: MaterialLookupField, event: KeyboardEvent) {
+  if (event.isComposing || event.repeat || (field === 'name' && !supportsMaterialCodes.value)) return
   event.preventDefault()
-  void autofillDraftFromMaterialMaster(row, 'name')
+  void autofillDraftFromMaterialMaster(row, field, true)
+}
+
+function draftDuplicateField(row: BomItem) {
+  const key = rowSelectionKey(row)
+  return key ? unconfirmedDuplicateDraftRows.get(key) : undefined
+}
+
+function confirmDraftMaterialMatch(row: BomItem) {
+  const field = draftDuplicateField(row)
+  if (field) void autofillDraftFromMaterialMaster(row, field, true)
 }
 
 function commitDraftBrand(row: BomItem, value: string) {
@@ -6467,7 +6464,7 @@ function closeDuplicateMaterialChoice(material: PdmMaterial | null = null) {
 }
 
 function chooseDuplicateMaterial(candidates: PdmMaterial[], row: BomItem, field: MaterialLookupField, value: string) {
-  closeDuplicateMaterialChoice()
+  if (duplicateMaterialChoiceOpen.value) return Promise.resolve(null)
   const fieldLabel = field === 'drawingNumber' ? '物料编码' : field === 'name' ? '物料名称' : field === 'brand' ? '型号和品牌' : '型号'
   const brand = field === 'brand' ? value.trim() : row.brand?.trim()
   duplicateMaterialChoiceCandidates.value = [...candidates].sort((left, right) => {
@@ -6610,64 +6607,82 @@ async function autofillFromMaterialMaster(row: BomItem, input: BatchUpdateBomIte
   }
 }
 
-async function autofillDraftFromMaterialMaster(row: BomItem, field: MaterialLookupField) {
+function draftMaterialLookupKey(row: BomItem, field: MaterialLookupField) {
+  return JSON.stringify([field, ...[row.drawingNumber, row.name, row.specification, row.brand].map(materialLookupValue)])
+}
+
+async function autofillDraftFromMaterialMaster(row: BomItem, field: MaterialLookupField, explicit = false) {
   const value = String(row[field] ?? '').trim()
-  if (!value || (field === 'name' && row.drawingNumber.trim())) return
-  if (field === 'drawingNumber' && /^UKIT-/i.test(value)) {
-    await expandDraftKitCode(row)
-    return
-  }
-  if (field === 'specification' && await expandDraftKitCode(row, field) !== false) return
-  const projectId = props.projectId, targetKind = kind.value, token = props.token
-  const isCurrent = () => rows.value.includes(row) && props.projectId === projectId && kind.value === targetKind
-    && props.token === token && String(row[field] ?? '').trim() === value
   const rowKey = rowSelectionKey(row)
-  if ((field === 'specification' || field === 'brand') && rowKey && autoLinkedDraftRows.has(rowKey)) {
-    row.drawingNumber = ''
-    autoLinkedDraftRows.delete(rowKey)
-  }
-  if (field === 'drawingNumber' && rowKey) autoLinkedDraftRows.delete(rowKey)
-  const reusable = reusableBomRow(row, field, value)
-  if (reusable) {
-    applyBomRowToDraft(row, reusable)
-    mergeDuplicateDraft(row as EditableBomRow)
-    ElMessage.success(reusable.drawingNumber.trim()
-      ? `已自动关联同型号料品 ${reusable.drawingNumber}`
-      : '已自动关联同型号BOM物料，料号申请将共用一次')
+  if (!value) {
+    if (draftDuplicateField(row) === field && rowKey) unconfirmedDuplicateDraftRows.delete(rowKey)
     return
   }
+  if ((field === 'name' && row.drawingNumber.trim()) || duplicateMaterialChoiceOpen.value) return
+  const key = draftMaterialLookupKey(row, field)
+  const previous = draftMaterialLookups.get(row)
+  if (previous?.key === key && (previous.pending || !explicit)) return
+  if (!explicit && matchedDraftSignatures.get(row) === materialCodeSignature(row)) return
+
+  // 先登记本次输入。回车后弹窗造成的失焦与原操作共享一次匹配结果。
+  const request = { key, pending: true }
+  draftMaterialLookups.set(row, request)
+  const { projectId, token } = props
+  const targetKind = kind.value, version = selectedVersionId.value
+  const isCurrent = () => draftMaterialLookups.get(row) === request && rows.value.includes(row)
+    && props.projectId === projectId && kind.value === targetKind && props.token === token
+    && selectedVersionId.value === version && props.active && canEditRow(row)
+    && draftMaterialLookupKey(row, field) === request.key
   try {
-    const result = await findApprovedMaterialMatches(row, field, value)
-    if (!isCurrent()) return
-    if (result.duplicateDetected) {
-      if (rowKey) unconfirmedDuplicateDraftRows.add(rowKey)
-      const selected = await chooseDuplicateMaterial(result.candidates, row, field, value)
-      if (!isCurrent()) return
-      if (!selected) {
-        ElMessage.warning('未确认重复料品，已保留本次手工输入')
+    const kitCode = field === 'drawingNumber' && /^UKIT-/i.test(value)
+    if (kitCode || field === 'specification') {
+      const handled = await expandDraftKitCode(row, kitCode ? 'drawingNumber' : 'specification')
+      if (kitCode || handled !== false) {
+        if (draftMaterialLookups.get(row) === request) draftMaterialLookups.delete(row)
         return
       }
-      applyMaterialToDraft(row, selected)
-      if (rowKey) {
-        autoLinkedDraftRows.add(rowKey)
-        unconfirmedDuplicateDraftRows.delete(rowKey)
-      }
-      mergeDuplicateDraft(row as EditableBomRow)
-      ElMessage.success(`已确认并关联料品 ${selected.materialCode}`)
-    } else if (result.candidates.length === 1) {
-      applyMaterialToDraft(row, result.candidates[0])
-      if (rowKey) {
-        autoLinkedDraftRows.add(rowKey)
-        unconfirmedDuplicateDraftRows.delete(rowKey)
-      }
-      mergeDuplicateDraft(row as EditableBomRow)
-      ElMessage.success(`已自动关联料品 ${result.candidates[0].materialCode}`)
-    } else if (rowKey) {
-      unconfirmedDuplicateDraftRows.delete(rowKey)
     }
-  } catch (error) {
     if (!isCurrent()) return
-    ElMessage.warning(error instanceof Error ? `${error.message}；已保留手工输入` : '料品主档查询失败；已保留手工输入')
+    if ((field === 'specification' || field === 'brand') && rowKey && autoLinkedDraftRows.has(rowKey)) {
+      row.drawingNumber = ''
+      autoLinkedDraftRows.delete(rowKey)
+      request.key = draftMaterialLookupKey(row, field)
+    }
+    if (field === 'drawingNumber' && rowKey) autoLinkedDraftRows.delete(rowKey)
+    const reusable = reusableBomRow(row, field, value)
+    if (reusable) {
+      applyBomRowToDraft(row, reusable)
+      if (rowKey) unconfirmedDuplicateDraftRows.delete(rowKey)
+      request.key = draftMaterialLookupKey(row, field)
+      mergeDuplicateDraft(row as EditableBomRow, true)
+      ElMessage.success(reusable.drawingNumber.trim()
+        ? `已自动关联同型号料品 ${reusable.drawingNumber}`
+        : '已自动关联同型号BOM物料，料号申请将共用一次')
+      return
+    }
+    const result = await findApprovedMaterialMatches(row, field, value)
+    if (!isCurrent()) return
+    if (result.duplicateDetected && rowKey) unconfirmedDuplicateDraftRows.set(rowKey, field)
+    // 另一行也查到重复时，保留该行的确认入口，避免替换正在处理的弹窗。
+    if (result.duplicateDetected && duplicateMaterialChoiceOpen.value) return
+    const selected = result.duplicateDetected
+      ? await chooseDuplicateMaterial(result.candidates, row, field, value) : result.candidates[0]
+    if (!isCurrent()) return
+    if (result.duplicateDetected && !selected) {
+      ElMessage.warning('未确认重复料品，已保留本次手工输入')
+      return
+    }
+    if (rowKey) unconfirmedDuplicateDraftRows.delete(rowKey)
+    if (!selected) return
+    applyMaterialToDraft(row, selected)
+    request.key = draftMaterialLookupKey(row, field)
+    if (rowKey) autoLinkedDraftRows.add(rowKey)
+    mergeDuplicateDraft(row as EditableBomRow, true)
+    ElMessage.success(`${result.duplicateDetected ? '已确认并关联' : '已自动关联'}料品 ${selected.materialCode}`)
+  } catch (error) {
+    if (isCurrent()) ElMessage.warning(error instanceof Error ? `${error.message}；已保留手工输入` : '料品主档查询失败；已保留手工输入')
+  } finally {
+    request.pending = false
   }
 }
 
@@ -6900,7 +6915,7 @@ async function submitBatchUpdate() {
         <span v-if="unresolvedCount" class="pdm-bom-unresolved-count">待处理 {{ unresolvedCount }}</span>
       </div>
       <div v-if="!isOverviewView && !isReleaseView" class="pdm-bom-display-control pdm-tabs" role="group" aria-label="BOM显示方式">
-        <small v-if="isSourceView && sourceDataLoaded">实例 {{ rawSourceRows.length }} · 汇总 {{ summaryRowCount }}</small><small v-else-if="!isSourceView">物料种类 {{ summaryRowCount }}</small>
+        <small v-if="isSourceView && sourceDataLoaded">实例 {{ rawSourceRows.length }} · 汇总 {{ summaryRowCount }}</small><small v-else-if="!isSourceView">物料种类 {{ summaryRowCount }}<template v-if="restrictedRowCount"> · 历史受限 {{ restrictedRowCount }} 行</template></small>
       </div>
       <button v-if="(pendingMaterials?.rows.length || pendingFilter) && !isWearPartView" class="pdm-secondary-action" type="button" @click="onPendingDetails?.()">待发布 {{ pendingMaterials?.rows.length ?? 0 }}</button>
       <button v-if="(currentPending.length || pendingFilter) && !selectedVersion && !isReleaseView" type="button" class="pdm-secondary-action"
@@ -6997,9 +7012,6 @@ async function submitBatchUpdate() {
     </section>
     <div v-if="canSelectCurrentView || !isSourceView" class="pdm-bom-selection-toolbar pdm-toolbar" :style="!isSourceView && !isWearPartView && !releaseComparisonActive ? 'display: grid !important' : undefined" :class="{ 'is-release-comparison': releaseComparisonActive, 'is-category-bom': !isSourceView && !isWearPartView }">
       <div v-if="!isWearPartView && !releaseComparisonActive" class="pdm-bom-selection-actions pdm-toolbar__group">
-        <button v-if="canCopyMaterial" type="button" class="pdm-secondary-action pdm-bom-copy-action"
-          :disabled="!!copyDisabledReason" :title="copyDisabledReason || '沿用原图，新增一条独立的非标件物料'"
-          @click="copyingMaterial = true">复制为新物料</button>
         <ElDropdown v-if="canClassifySourceView" trigger="click" placement="bottom-start" :disabled="classificationDisabled" :persistent="false" @command="chooseClassification">
           <button type="button" class="pdm-secondary-action pdm-bom-classify" :disabled="classificationDisabled">
             归类<ChevronDown :size="14" aria-hidden="true" />
@@ -7011,20 +7023,28 @@ async function submitBatchUpdate() {
             </ElDropdownMenu>
           </template>
         </ElDropdown>
-        <template v-else-if="canEditCurrentView">
-          <button v-if="selectedIds.length > 1" type="button" class="pdm-secondary-action" :disabled="pending || hasSelectedDraftRows || hasSelectedCopy" :title="hasSelectedCopy ? '复制的物料请直接编辑表格中的可修改字段' : hasSelectedDraftRows ? '新增行请直接编辑表格字段' : ''" @click="withUnlockedSelection(openBatchEditor)">批量编辑</button>
-          <button v-if="!isSourceView" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || selectedIds.length > 1 || hasSelectedCopy || !token || !projectId || !hasBomOperation(selectedRows[0]?.id ? 'update' : 'create')" @click="withUnlockedSelection(openMaterialReference)">{{ selectedRows[0]?.id ? '替换物料' : '新增引用' }}</button>
-          <button v-if="kind === 'Standard' || kind === 'Electrical'" type="button" class="pdm-secondary-action pdm-bom-relation-action pdm-bom-material-code-toolbar-action" :class="{ 'is-warning': !relationReviewComplete, 'is-complete': relationReviewComplete }" :title="relationReviewTitle" :disabled="pending || !token || !projectId || selectedVersionId !== 'current'" @click="openMaterialRelations()">关联物料</button>
-          <button v-if="supportsMaterialCodes" type="button" class="pdm-primary-action pdm-bom-material-code-toolbar-action pdm-bom-code-check-action" :disabled="pending || materialCodeResolving || !token || !projectId" @click="resolveMissingStandardMaterialCodes('apply')">核对料号</button>
-        </template>
+        <div v-else-if="canCopyMaterial || canEditCurrentView" class="pdm-bom-material-actions">
+          <button v-if="canCopyMaterial" type="button" class="pdm-secondary-action pdm-bom-copy-action"
+            :disabled="!!copyDisabledReason" :title="copyDisabledReason || '沿用原图，新增一条独立的非标件物料'"
+            @click="copyingMaterial = true">复制为新物料</button>
+          <template v-if="canEditCurrentView">
+            <button type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" data-pdm-full-label
+              :disabled="pending || selectedIds.length > 1 || hasSelectedCopy || !token || !projectId || !hasBomOperation(selectedRows[0]?.id ? 'update' : 'create')" @click="withUnlockedSelection(openMaterialReference)">{{ selectedRows[0]?.id ? '替换物料' : '新增物料' }}</button>
+            <button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-relation-action pdm-bom-material-code-toolbar-action" :class="{ 'is-warning': !relationReviewComplete, 'is-complete': relationReviewComplete }" :title="relationReviewTitle" :disabled="pending || !token || !projectId || selectedVersionId !== 'current'" @click="openMaterialRelations()">关联物料</button>
+            <button v-if="supportsMaterialCodes" type="button" class="pdm-primary-action pdm-bom-material-code-toolbar-action pdm-bom-code-check-action" :disabled="pending || materialCodeResolving || !token || !projectId" @click="resolveMissingStandardMaterialCodes('apply')">核对料号</button>
+            <button v-if="!hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="withUnlockedSelection(() => deleteItems(selectedPersistedIds))">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button>
+          </template>
+        </div>
+        <button v-if="canEditCurrentView && selectedIds.length > 1" type="button" class="pdm-secondary-action" :disabled="pending || hasSelectedDraftRows || hasSelectedCopy" :title="hasSelectedCopy ? '复制的物料请直接编辑表格中的可修改字段' : hasSelectedDraftRows ? '新增行请直接编辑表格字段' : ''" @click="withUnlockedSelection(openBatchEditor)">批量编辑</button>
         <template v-if="isSourceView"><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button></template>
         <span v-if="canSelectSpareParts && sparePartMessage" role="status">{{ sparePartMessage }}</span>
-        <template v-if="!isSourceView"><template v-if="canEditCurrentView"><button v-if="(!isSourceView || canConfirmDeleteSelected) && !hasSelectedKitRows && hasBomOperation('delete')" type="button" class="pdm-secondary-action is-danger" :disabled="pending || selectedIds.length === 0 || hasSelectedDraftRows" @click="withUnlockedSelection(() => deleteItems(selectedPersistedIds))">{{ canConfirmDeleteSelected ? (selectedIds.length > 1 ? '批量确认删除' : '确认删除') : (selectedIds.length > 1 ? '批量删除' : '删除') }}</button></template><div class="pdm-bom-operation-menu"><MoreActions><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))]))">申请料号</button>
+        <template v-if="!isSourceView">
+          <div class="pdm-bom-operation-menu"><MoreActions><button v-if="activeReleasePackages.length" type="button" class="pdm-secondary-action" @click="openReleaseDrawer(activeReleasePackages[0]?.id)">处理审批 {{ activeReleasePackages.length }}</button><template v-if="canEditCurrentView"><button v-if="supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-material-code-toolbar-action" :disabled="pending || materialCodeApplying || selectedStandardItemsNeedingMaterialCode.length === 0" :title="selectedStandardItemsNeedingMaterialCode.length ? '为没有料号、或料号不存在于料品主档的行申请正式料号' : '请先选择需要申请料号的行（没有料号或料号不存在于料品主档）'" @click="withUnlockedSelection(() => applyForMaterialCodes([...new Set(selectedStandardItemsNeedingMaterialCode.flatMap(operationItemIds))]))">申请料号</button>
           <button v-if="hasRetainableSelection" type="button" class="pdm-secondary-action" :disabled="pending || !canRetainSelected" :title="!canRetainSelected ? '仅支持同时保留人工待确认或待确认删除的物料' : ''" @click="withUnlockedSelection(retainSelected)">{{ selectedIds.length > 1 ? '批量确认保留' : '确认保留' }}</button>
           <button type="button" class="pdm-secondary-action pdm-bom-no-publish-action" :disabled="pending || !(canSetNoPublish || canRestorePublish)" :title="mixedPublishConfirmation ? '所选条目确认状态不同，请分别选择后操作' : selectedPublishConfirmed ? '恢复参与后续发布' : '仅确认本次工作修改无需发布；新修改后重新提示'" @click="withUnlockedSelection(() => setSelectedReleaseExclusion(!selectedPublishConfirmed))">{{ selectedPublishConfirmed ? '恢复发布' : '暂不发布' }}</button>
           <button v-if="canRestoreLegacyExclusion" type="button" class="pdm-secondary-action" :disabled="pending" @click="withUnlockedSelection(restoreLegacyExclusion)">恢复旧的不发布设置</button>
           <button v-if="hasSelectedKitRows" type="button" class="pdm-secondary-action is-danger" :disabled="pending" @click="removeSelectedKitReferences">移除套件</button>
-          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="withUnlockedSelection(restoreSelectedFromSource)" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" title="已保存的零件无需发布即可加入备件" @click="addSelectedSpareParts">加入备件</button><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="exportBom(kind)" :disabled="pending" title="汇总导出 Excel">导出</button>
+          <button v-if="kind === 'Standard' || kind === 'NonStandard'" type="button" class="pdm-secondary-action" :disabled="pending || !canRestoreSourceSelected" :title="selectedIds.length > 0 && !canRestoreSourceSelected ? '仅支持恢复有图档来源的标准件或非标件' : '恢复最新图档源属性，保留汇总数量、分类与排序'" @click="withUnlockedSelection(restoreSelectedFromSource)" aria-label="恢复至源">恢复至源</button></template><button v-if="editable" type="button" class="pdm-secondary-action" :disabled="pending" title="查看全部删除记录并按权限恢复，包含未发布物料和历次发布前已删除的物料" @click="recycleBinOpen = true">回收站 {{ recycleBinRows.length }}</button><button v-if="canSelectSpareParts" type="button" class="pdm-secondary-action" :disabled="pending || addingSpareParts || !selectedRows.length || hasSelectedDraftRows" title="已保存的零件无需发布即可加入备件" @click="addSelectedSpareParts">加入备件</button><HistoricalBomDetails v-if="projectId && token && canOperateCurrentView && hasBomOperation('import')" :token="token" :project-id="projectId" :disabled="pending || hasStagedEdits" @updated="refreshCurrentBom" /><button v-if="canOperateCurrentView && hasBomOperation('import')" type="button" class="pdm-secondary-action" @click="selectImport" title="导入XLSX">导入</button><button type="button" class="pdm-secondary-action" v-if="canExportKind(kind)" @click="exportBom(kind)" :disabled="pending" title="汇总导出 Excel">导出</button>
 <button v-if="canEditCurrentView && supportsMaterialCodes" type="button" class="pdm-secondary-action pdm-bom-inventory-action" :disabled="pending || !token || !projectId || !rows.length" title="扫描当前子项目完整BOM的库存相似型号，不受筛选和分页影响" @click="openInventoryRecommendations()">库存推荐</button>
 <button v-if="canEditCurrentView" type="button" class="pdm-secondary-action" :disabled="pending || u9BomReading || !selectedRows.length" @click="withUnlockedSelection(previewU9BomDifferences)">{{ u9BomReading ? '读取U9…' : '按U9校正' }}</button></MoreActions></div>
         <button v-if="kind === 'NonStandard' && canManageEntryOptions" type="button" class="pdm-secondary-action" :disabled="pending" @click="openEntryOptions">属性候选项</button>
@@ -7039,9 +7059,6 @@ async function submitBatchUpdate() {
           </select>
         </template>
         <label v-if="isSourceView" class="pdm-bom-pending-filter"><input v-model="showPendingOnly" type="checkbox" aria-label="仅显示待处理"><span>仅显示待处理</span></label>
-        <button v-if="canFillFromMaster" type="button" class="pdm-secondary-action pdm-master-fill-action"
-          :disabled="pending || materialCodeResolving || !selectedRows.length || masterFillBusy"
-          title="查看勾选物料的型号、品牌差异，确认后按料品主档填入" @click="withUnlockedSelection(openMasterFill)">按主档填入</button>
         <span v-if="selectedIds.length" class="pdm-bom-selection-summary" role="status" aria-live="polite">已选择 {{ selectedIds.length }} 项</span>
         <div v-if="!isSourceView && (usesMergedBomStatus() || canEditCurrentView || canManageReleaseAction('create'))" class="pdm-bom-publish-actions">
           <select v-if="canEditCurrentView" :value="autoSaveMinutes" aria-label="BOM 自动保存间隔" :disabled="pending"
@@ -7071,10 +7088,9 @@ async function submitBatchUpdate() {
         <select v-model="brandFilter" aria-label="筛选品牌"><option value="">全部品牌</option><option v-for="brand in brandOptions" :key="brand" :value="brand">{{ brand }}</option></select>
         <select v-model="materialFilter" aria-label="筛选材质"><option value="">全部材质</option><option v-for="material in materialOptions" :key="material" :value="material">{{ material }}</option></select>
         <button type="button" class="pdm-secondary-action" :disabled="!filtersActive" @click="clearFilters">清空筛选</button>
-        <template v-if="isSourceView || isWearPartView"><button v-if="configurableBomView()" type="button" class="pdm-secondary-action pdm-bom-column-settings-action" @click="bomColumnSettings.openDraft(); bomColumnSettingsOpen = true">列设置</button>
-        <button type="button" class="pdm-secondary-action" @click="inspectPageIssue">本页资料缺项</button></template>
-        <template v-else><button type="button" class="pdm-secondary-action" :disabled="pending" @click="refreshCurrentBom">刷新</button><ElPopover trigger="click" placement="bottom-end" :width="200"><template #reference><button type="button" class="pdm-secondary-action">查看设置</button></template><div class="pdm-bom-view-options"><button v-if="configurableBomView()" type="button" class="pdm-secondary-action pdm-bom-column-settings-action" @click="bomColumnSettings.openDraft(); bomColumnSettingsOpen = true">列设置</button>
-        <button type="button" class="pdm-secondary-action" @click="inspectPageIssue">本页资料缺项</button></div></ElPopover></template>
+        <button v-if="!isSourceView && !isWearPartView" type="button" class="pdm-secondary-action" :disabled="pending" @click="refreshCurrentBom">刷新</button>
+        <button v-if="configurableBomView()" type="button" class="pdm-secondary-action pdm-bom-column-settings-action"
+          @click="bomColumnSettings.openDraft(); bomColumnSettingsOpen = true">列设置</button>
       </div>
       <div v-if="!isSourceView && !isWearPartView" class="pdm-bom-version-picker pdm-toolbar__group">
         <button v-if="releaseComparisonActive" type="button" class="pdm-secondary-action" @click="closeReleaseComparison">关闭对比</button>
@@ -7229,13 +7245,13 @@ async function submitBatchUpdate() {
                 :disabled="pending || materialCodeApplying" @click.stop="applyForMaterialCodes(operationItemIds(row))">申请</button>
               <span v-else-if="supportsMaterialCodes && row.id && !row.drawingNumber.trim() && materialCodeResolving" class="pdm-material-code-state">核对中…</span>
               <button v-stocked-material.highlight="row.drawingNumber" v-else-if="row.id && (canEditRow(row) && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="row.drawingNumber || '点击编辑物料编码'" aria-label="编辑物料编码" @click="beginInlineEdit(row, 'drawingNumber')"><span class="pdm-bom-code-text">{{ displayValue(row.drawingNumber) }}</span></button>
-              <input v-stocked-material.highlight="row.drawingNumber" v-else-if="(canEditRow(row) && !row._configurationChild) && !isSourceView" v-model.trim="row.drawingNumber" required aria-label="物料编码" @blur="autofillDraftFromMaterialMaster(row, 'drawingNumber')" @keydown.enter.prevent="autofillDraftFromMaterialMaster(row, 'drawingNumber')">
+              <input v-stocked-material.highlight="row.drawingNumber" v-else-if="(canEditRow(row) && !row._configurationChild) && !isSourceView" v-model.trim="row.drawingNumber" required aria-label="物料编码" @blur="autofillDraftFromMaterialMaster(row, 'drawingNumber')" @keydown.enter="commitDraftMaterialLookup(row, 'drawingNumber', $event)">
               <span v-stocked-material.highlight="row.drawingNumber" v-else class="pdm-bom-cell-value" :title="row.drawingNumber">{{ displayValue(row.drawingNumber) }}</span>
             </div></template>
               <template v-else-if="column.key === 'name'">
               <input v-if="isInlineEditing(row, 'name')" v-stocked-material="row.drawingNumber" v-model="inlineValue" class="pdm-bom-inline-editor pdm-bom-name-input" aria-label="内联编辑物料名称" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditRow(row) && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit pdm-bom-name-value" :title="row.engineeringKitReferenceId ? `${row.engineeringKitCode} / V${String(row.engineeringKitVersionNumber).padStart(2, '0')} · ${row.engineeringKitComponentOptional ? '可选子料' : '必选子料'}` : masterFieldTitle(row, 'name', '点击编辑物料名称')" aria-label="编辑物料名称" @click="beginInlineEdit(row, 'name')"><span v-if="row.engineeringKitReferenceId" class="pdm-bom-kit-chip">{{ row.engineeringKitCode }}</span>{{ displayValue(row.name) }}</button>
-              <input v-stocked-material="row.drawingNumber" v-else-if="(canEditRow(row) && !row._configurationChild) && !isSourceView" v-model.trim="row.name" class="pdm-bom-name-input" required aria-label="物料名称" :title="masterFieldTitle(row, 'name')" @keydown.enter="commitDraftName(row, $event)">
+              <input v-stocked-material="row.drawingNumber" v-else-if="(canEditRow(row) && !row._configurationChild) && !isSourceView" v-model.trim="row.name" class="pdm-bom-name-input" required aria-label="物料名称" :title="masterFieldTitle(row, 'name')" @keydown.enter="commitDraftMaterialLookup(row, 'name', $event)">
               <span v-stocked-material="row.drawingNumber" v-else class="pdm-bom-cell-value pdm-bom-name-value" :title="masterFieldTitle(row, 'name')">{{ displayValue(row.name) }}</span>
             </template>
               <template v-else-if="column.key === 'specification'">
@@ -7246,10 +7262,13 @@ async function submitBatchUpdate() {
                   <button v-if="inlineMaterialMatches.get(row.id ?? '')?.status === 'failed'" type="button" @click="inlineMaterialMatches.delete(row.id ?? '')">保留手工输入</button>
                 </template>
               </div>
+              <div v-else-if="canEditRow(row) && draftDuplicateField(row)" class="pdm-bom-inline-match" role="status">
+                <button type="button" @click="confirmDraftMaterialMatch(row)">确认料品</button>
+              </div>
               <div class="pdm-bom-model-value">
                 <input v-if="isInlineEditing(row, 'specification')" v-stocked-material="row.drawingNumber" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑型号" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
                 <button v-stocked-material="row.drawingNumber" v-else-if="row.id && (canEditRow(row) && !row._configurationChild) && !row._configurationChild" type="button" class="pdm-bom-cell-edit" :title="masterFieldTitle(row, 'specification', '点击编辑型号')" aria-label="编辑型号" @click="beginInlineEdit(row, 'specification')">{{ displayValue(row.specification) }}</button>
-                <input v-else-if="(canEditRow(row) && !row._configurationChild) && !isSourceView" v-stocked-material="row.drawingNumber" v-model.trim="row.specification" aria-label="型号" @blur="autofillDraftFromMaterialMaster(row, 'specification')" @keydown.enter.prevent="autofillDraftFromMaterialMaster(row, 'specification')">
+                <input v-else-if="(canEditRow(row) && !row._configurationChild) && !isSourceView" v-stocked-material="row.drawingNumber" v-model.trim="row.specification" aria-label="型号" @blur="autofillDraftFromMaterialMaster(row, 'specification')" @keydown.enter="commitDraftMaterialLookup(row, 'specification', $event)">
                 <span v-else v-stocked-material="row.drawingNumber" class="pdm-bom-cell-value" :title="masterFieldTitle(row, 'specification')">{{ displayValue(row.specification) }}</span>
                 <button v-if="(canEditRow(row) && !row._configurationChild) && supportsMaterialCodes && inventoryRecommendationCount(row)" type="button" class="pdm-bom-inventory-count" :aria-label="`查看${row.drawingNumber || row.name}的库存候选`" @click="openInventoryRecommendations(row)">库存 {{ inventoryRecommendationCount(row) }}</button>
                 <span v-if="hasDrawingNameModelMismatch(row) && !fieldIssues(row).has('specification')" class="pdm-bom-drawing-name-warning" aria-label="图纸名称与BOM型号不一致" :title="drawingNameMismatchTitle(row)">⚠</span>
@@ -7352,7 +7371,7 @@ async function submitBatchUpdate() {
               <span v-if="!isWearPartView && inventoryReplacementNote(row)" class="pdm-bom-inventory-original"
                 :title="inventoryReplacementNote(row)">{{ inventoryReplacementNote(row) }}</span>
               <span v-if="row.engineeringKitCode" class="pdm-bom-kit-source" :title="`${row.engineeringKitCode} / V${String(row.engineeringKitVersionNumber ?? 1).padStart(2, '0')}`">{{ row.engineeringKitCode }}</span>
-              <span v-if="isWearPartView" class="pdm-bom-cell-value">{{ bomSourceLabel(row) }}</span>
+              <span v-if="isWearPartView" class="pdm-bom-cell-value" :title="historicalRestrictionMessage(row) || bomSourceLabel(row)">{{ historicalRestriction(row) || bomSourceLabel(row) }}</span>
               <span v-else-if="isMaterialCopy(row)" class="pdm-bom-cell-value" title="沿用原图尺寸，独立计量，同版可一起增补">复制件</span>
               <span v-else-if="row._quickEntry && usesMergedBomStatus()" class="pdm-bom-data-status">待录入</span>
               <div v-else-if="bomRowStatuses(row).length" class="pdm-bom-reconciliation" :title="bomRowStatuses(row)[0]!.description">
@@ -7422,7 +7441,7 @@ async function submitBatchUpdate() {
           </div>
           <p v-if="issueNameFromMaster" class="pdm-bom-issue-notice">选择「填入主档信息」时，物料名称将更新为料品主档中的「{{ issueNameFromMaster }}」。</p>
           <p v-if="mismatchFields(issueDetailRow).length && !detailComparisons.length" class="pdm-bom-issue-stale">当前值与图档源数据一致，该提示可能为历史记录；可重新执行“对比源数据”刷新。</p>
-          <div v-if="!usesMergedBomStatus()" class="pdm-bom-issue-notice">仅用于提醒，不限制保存、审批及后续操作。</div>
+          <div v-if="!usesMergedBomStatus() && !historicalRestriction(issueDetailRow)" class="pdm-bom-issue-notice">仅用于提醒，不限制保存、审批及后续操作。</div>
         </div>
         <PanelActions v-if="canUndoIssueMasterFill || issueSpecificationToFill || issueBrandToFill">
           <button v-if="canUndoIssueMasterFill" type="button" class="pdm-secondary-action" @click="undoIssueMasterFill">撤销填入</button>
@@ -7617,51 +7636,6 @@ async function submitBatchUpdate() {
       </RawDrawerPanel>
     </div></Transition>
 
-    <Transition name="pdm-drawer" appear><div v-if="masterFillPreview" class="pdm-dialog-backdrop" @click.self="!masterFillBusy && (masterFillPreview = undefined)">
-      <RawDrawerPanel class="pdm-bom-batch-dialog pdm-master-fill" role="dialog" aria-modal="true" aria-label="按主档填入">
-        <template #header="{ setActionTarget }">
-          <header><div class="pdm-panel-topbar">
-            <div class="pdm-panel-topbar-title"><h3>按主档填入</h3><p>已勾选 {{ masterFillPreview.count }} 条物料，选中 {{ chosenMasterChanges.length }} / {{ masterFillPreview.changes.length }} 项差异</p></div>
-            <div class="pdm-panel-header-actions" :ref="setActionTarget"></div>
-          </div></header>
-        </template>
-        <div class="pdm-master-fill-body">
-          <p>将左侧主档值填入当前 BOM。可取消不想修改的项，确认后仍需保存 BOM。</p>
-          <p v-if="masterFillPreview.unchanged">{{ masterFillPreview.unchanged }} 条物料没有可填入的差异。</p>
-          <details v-if="masterFillPreview.skipped.length">
-            <summary>已跳过 {{ masterFillPreview.skipped.length }} 条物料（未保存、套件子料或未核对到有效主档）</summary>
-            <p>{{ masterFillPreview.skipped.join('、') }}</p>
-          </details>
-          <div class="pdm-bom-issue-matrix" role="table" aria-label="勾选物料的主档差异">
-            <div role="row" class="pdm-bom-issue-columns">
-              <span role="columnheader"><input type="checkbox" aria-label="全选差异" :disabled="masterFillBusy"
-                :checked="chosenMasterChanges.length === masterFillPreview.changes.length"
-                :indeterminate="chosenMasterChanges.length > 0 && chosenMasterChanges.length < masterFillPreview.changes.length"
-                @change="toggleMasterChanges"></span>
-              <span role="columnheader">物料编码 / 名称</span>
-              <span role="columnheader">字段</span>
-              <span role="columnheader" class="pdm-bom-issue-basis">料品主档</span>
-              <span role="columnheader">当前 BOM</span>
-            </div>
-            <div v-for="item in masterFillPreview.changes" :key="item.row.id + ':' + item.field" role="row"
-              class="pdm-bom-issue-comparison" :class="{ 'is-skipped': !item.selected }">
-              <span role="cell"><input v-model="item.selected" type="checkbox" :disabled="masterFillBusy"
-                :aria-label="'填入 ' + item.row.drawingNumber + ' 的' + masterFillFields[item.field]"></span>
-              <div role="rowheader"><b v-stocked-material.highlight="item.row.drawingNumber">{{ item.row.drawingNumber }}</b>
-                <div>{{ item.row.name }} · 第 {{ item.row.sequence }} 行</div></div>
-              <strong role="cell">{{ masterFillFields[item.field] }}</strong>
-              <div role="cell" class="pdm-master-fill-value">{{ item.after }}</div>
-              <div role="cell">{{ item.parts.prefix }}<mark v-if="item.parts.change">{{ item.parts.change }}</mark>{{ item.parts.suffix }}</div>
-            </div>
-          </div>
-        </div>
-        <PanelActions><footer>
-          <button type="button" class="pdm-secondary-action" :disabled="masterFillBusy" @click="masterFillPreview = undefined">取消</button>
-          <button type="button" class="pdm-primary-action" data-pdm-primary
-            :disabled="pending || materialCodeResolving || masterFillBusy || !chosenMasterChanges.length" @click="confirmMasterFill">确认填入</button>
-        </footer></PanelActions>
-      </RawDrawerPanel>
-    </div></Transition>
     <Transition name="pdm-drawer" appear><div v-if="u9BomPreviewOpen" class="pdm-dialog-backdrop" @click.self="u9BomPreviewOpen = false">
       <RawDrawerPanel class="pdm-bom-batch-dialog pdm-u9-bom-dialog" role="dialog" aria-modal="true" aria-label="按U9校正BOM属性">
         <template #header="{ setActionTarget }"><header><div class="pdm-panel-topbar"><div class="pdm-panel-topbar-title"><h3>按U9校正BOM属性</h3></div><div class="pdm-panel-header-actions" :ref="setActionTarget"></div></div></header></template>
@@ -7720,7 +7694,11 @@ async function submitBatchUpdate() {
           <table class="pdm-bom-recycle-table">
             <thead><tr><th><input type="checkbox" aria-label="选择回收站全部物料" :checked="recycleBinAllSelected" @change="toggleRecycleBinAll"></th><th>来源</th><th>原分类</th><th>物料编码</th><th>名称</th><th>删除人</th><th>删除时间</th><th>删除原因</th></tr></thead>
             <tbody>
-              <tr v-for="item in recycleBinRows" :key="item.id"><td><input type="checkbox" aria-label="选择回收站物料" :checked="!!item.id && recycleBinSelectedIds.includes(item.id)" @change="toggleRecycleBinRow(item.id, $event)"></td><td><span class="pdm-bom-recycle-source" :class="item.sourceDocumentId ? 'is-source' : 'is-manual'">{{ item.sourceDocumentId ? '有源' : '人工' }}</span></td><td>{{ categoryLabel(item.kind) }}</td><td :title="item.drawingNumber" v-stocked-material.highlight="item.drawingNumber">{{ item.drawingNumber }}</td><td :title="item.name" v-stocked-material="item.drawingNumber"><span v-if="rowLock(item)" class="pdm-bom-release-lock" :title="releaseLockHint(rowLock(item))">审批中</span>{{ item.name }}</td><td>{{ item.deletedBy || item.reconciliationUpdatedBy || '—' }}</td><td>{{ formatDeletedAt(item.deletedAt || item.reconciliationUpdatedAt) }}</td><td :title="item.deleteReason || item.reconciliationNote">{{ item.deleteReason || item.reconciliationNote || '历史排除数据' }}</td></tr>
+              <tr v-for="item in recycleBinRows" :key="item.id"><td><input type="checkbox" aria-label="选择回收站物料" :checked="!!item.id && recycleBinSelectedIds.includes(item.id)" @change="toggleRecycleBinRow(item.id, $event)"></td><td><span class="pdm-bom-recycle-source" :class="item.sourceDocumentId ? 'is-source' : 'is-manual'">{{ item.sourceDocumentId ? '有源' : '人工' }}</span></td><td>{{ categoryLabel(item.kind) }}</td><td :title="item.drawingNumber" v-stocked-material.highlight="item.drawingNumber">{{ item.drawingNumber }}</td><td :title="item.name" v-stocked-material="item.drawingNumber"><span v-if="rowLock(item)" class="pdm-bom-release-lock" :title="releaseLockHint(rowLock(item))">审批中</span>{{ item.name }}</td>
+                <td><PersonName :name="displayUserName(item.deletedBy?.trim() || item.reconciliationUpdatedBy)" /></td>
+                <td>{{ formatDeletedAt(item.deletedAt || item.reconciliationUpdatedAt) }}</td>
+                <td :title="item.deleteReason || reconciliationDisplayNote(item)">{{ item.deleteReason || reconciliationDisplayNote(item) || '历史排除数据' }}</td>
+              </tr>
               <tr v-if="recycleBinRows.length === 0"><td colspan="8" class="pdm-empty-info">回收站为空。</td></tr>
             </tbody>
           </table>
@@ -8045,23 +8023,6 @@ async function submitBatchUpdate() {
   font-weight: 700;
   border-radius: 3px;
 }
-.pdm-master-fill-body {
-  padding: 0 16px 16px;
-  min-height: 0;
-  overflow: auto;
-  font-size: var(--pdm-font-size-body);
-}
-.pdm-master-fill-body :is(p, details) { margin: 10px 0; overflow-wrap: anywhere; }
-.pdm-master-fill-body summary { cursor: pointer; color: var(--pdm-orange); }
-.pdm-master-fill-body .pdm-bom-issue-matrix { min-width: 580px; overflow: visible; }
-.pdm-master-fill-body .pdm-bom-issue-matrix > [role="row"] {
-  grid-template-columns: 40px minmax(150px, 1fr) 62px repeat(2, minmax(0, 1.3fr));
-}
-.pdm-master-fill-body .pdm-bom-issue-matrix > [role="row"] > * { padding: 8px; align-content: center; }
-.pdm-master-fill-body .pdm-bom-issue-columns { position: sticky; top: 0; z-index: 1; }
-.pdm-master-fill-body .pdm-bom-issue-columns, .pdm-master-fill-body span, .pdm-master-fill-body strong { text-align: center; }
-.pdm-master-fill-body [role="rowheader"] div { color: var(--pdm-text-soft); font-weight: 400; }
-.pdm-master-fill-body .is-skipped > :not(:first-child) { opacity: .55; }
 .pdm-bom-selection-actions .pdm-bom-exception-filter {
   width: 160px;
   height: var(--pdm-button-default);
@@ -8354,7 +8315,6 @@ async function submitBatchUpdate() {
 .pdm-bom-manager-panel :deep(.pdm-bom-table tr.is-entry-matched>td :is(input:not([type=checkbox],.el-input__inner),select,textarea):not(:focus)){border-color:transparent!important;box-shadow:none!important}
 .pdm-bom-manager-panel :deep(.pdm-bom-table tr.is-entry-matched>td :is(input:not([type=checkbox],.el-input__inner),select,textarea):focus){box-sizing:border-box;border:1px solid var(--pdm-theme-accent)!important;box-shadow:none!important}
 
-.pdm-bom-view-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .pdm-bom-selection-toolbar.is-category-bom:not(.is-release-comparison) {
   display: grid !important;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -8371,6 +8331,15 @@ async function submitBatchUpdate() {
   min-width: 0;
   overflow-x: auto;
   padding-block: 3px;
+}
+.pdm-bom-material-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pdm-control-gap);
+}
+.pdm-bom-material-actions:has(> .is-danger) {
+  width: var(--pdm-bom-search-width);
 }
 .pdm-bom-selection-actions:focus-visible {
   outline: 2px solid var(--pdm-theme-accent);

@@ -93,7 +93,7 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
     }
 
     private async Task<Inspection[]> InspectAsync(IReadOnlyList<Project> projects, string? actor, CancellationToken ct,
-        ILookup<Guid, AuditEntry>? knownReviews = null, Guid? selected = null, ProjectBomHeaderKind[]? kinds = null)
+        ILookup<Guid, AuditEntry>? knownReviews = null, Guid? selected = null, ProjectBomHeaderKind[]? kinds = null, bool details = false)
     {
         var masterOnly = knownReviews is not null;
         var selectedScope = kinds?.Append(ProjectBomHeaderKind.Master).ToHashSet();
@@ -169,7 +169,8 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
                     var relevant = manualChild
                         ? HistoricalBomService.MatchSource(original, originals, edges,
                             scope: new HashSet<ProjectBomHeaderKind> { ProjectBomHeaderKind.Master, kind }, managedCodes: ownCodes)
-                        : match;
+                        : details ? HistoricalBomService.MatchSource(original, originals, edges,
+                            masterOnly: true, scope: masterScope, managedCodes: ownCodes) : match;
                     var issue = relevant.Conflict ?? categoryError;
                     var code = state.Current.GetValueOrDefault(kind);
                     var target = code is null ? null : local.GetValueOrDefault(code);
@@ -202,10 +203,10 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
                     var row = new Row(kind, view, proof, managed, item, candidate);
                     if (actor is not null)
                     {
-                        if (code is null) issue ??= state.LinkConflict(kind);
+                        if (code is null && !details) issue ??= state.LinkConflict(kind);
                         // 不能据局部匹配放行新建。旧号关联仅允许对核准的唯一目标签发确认凭据。
                         if (item is null && code is null) issue ??= match.Conflict;
-                        if (issue is null && code is null && item is not null)
+                        if (!details && issue is null && code is null && item is not null)
                         {
                             const ProjectBomHeaderKind master = ProjectBomHeaderKind.Master;
                             var anchor = relevant.Mapped.GetValueOrDefault(master);
@@ -248,7 +249,28 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
     private async Task<ILookup<Guid, AuditEntry>> ReadReviewsAsync(IReadOnlyList<Project> projects, CancellationToken ct) =>
         (await Reviews.ReadHistoricalBomReviewsAsync(projects.Select(p => p.Id).ToArray(), ct)).ToLookup(a => Guid.Parse(a.EntityId));
 
-    private U9AuthenticationRequest Authentication(U9MaterialIntegrationConfiguration config) =>
+    internal async Task<(HistoricalBomState State, U9MaterialIntegrationConfiguration Config,
+        Dictionary<BomKind, (string? Code, string? Issue)> Sources)> DetailSourcesAsync(
+            Project project, BomKind[] kinds, string actor, CancellationToken ct)
+    {
+        var check = (await InspectAsync([project], actor, ct, selected: project.Id,
+            kinds: kinds.Select(kind => Enum.Parse<ProjectBomHeaderKind>(kind.ToString())).ToArray(), details: true)).SingleOrDefault();
+        if (check is null || check.State.Parent) throw new PdmRuleException("请选择无下级的历史项目或具体子项目。");
+        var master = check.Rows.Single(row => row.Kind == ProjectBomHeaderKind.Master);
+        var result = new Dictionary<BomKind, (string?, string?)>();
+        foreach (var kind in kinds)
+        {
+            var row = check.Rows.Single(r => r.Kind.ToString() == kind.ToString());
+            var error = master.Managed || row.Managed ? "本类由 UPLM 管理，不能作为历史来源。" :
+                master.View.State == "conflict" ? master.View.Message :
+                row.View.State == "conflict" ? row.View.Message :
+                row.Candidate is null ? "未找到已核准 A1 对应的历史合集。" : null;
+            result[kind] = (error is null ? row.Candidate?.U9ItemCode : null, error);
+        }
+        return (check.State, check.Config, result);
+    }
+
+    internal U9AuthenticationRequest Authentication(U9MaterialIntegrationConfiguration config) =>
         new(config.BaseUrl, config.EnterpriseCode, config.OrganizationCode, config.UserCode, config.ClientId,
             protector.Unprotect(config.ClientSecretCiphertext));
 

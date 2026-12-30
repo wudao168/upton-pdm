@@ -352,8 +352,11 @@ builder.Services.AddScoped<ProcessInspectionService>();
 builder.Services.AddScoped<U9MaterialIntegrationService>();
 builder.Services.AddSingleton<SystemConnectionStatusCache>();
 builder.Services.AddScoped<SystemConnectionStatus>();
+builder.Services.AddSingleton(builder.Configuration.GetSection("U9MaterialSync").Get<U9MaterialSyncTuning>() ?? new());
 builder.Services.AddScoped<U9MaterialFullSyncService>();
 builder.Services.AddScoped<HistoricalBomService>();
+builder.Services.AddScoped<HistoricalDetailService>();
+builder.Services.AddSingleton(builder.Configuration.GetSection("HistoricalBomDetails").Get<HistoryDetailSchedule>() ?? new());
 builder.Services.AddScoped<HistoricalBomProtectionService>();
 builder.Services.AddScoped<HistoricalBomJobs>();
 builder.Services.AddSingleton<HistoricalBomJobWorker>();
@@ -535,6 +538,17 @@ app.UseExceptionHandler(exceptionHandler => exceptionHandler.Run(async context =
     }
     if (exception is not null)
         requestErrorLogger.LogError(exception, "Unhandled request {Method} {Path} (trace {TraceIdentifier})", context.Request.Method, context.Request.Path, context.TraceIdentifier);
+    // A connection failure may occur after a write reached the database. Never replay the write here.
+    if (exception is MySqlConnector.MySqlException databaseError &&
+        (MySqlReadResilience.IsConnectionFailure(databaseError) || MySqlReadResilience.IsCommandTimeout(databaseError)
+         || databaseError.InnerException is { } inner && MySqlReadResilience.IsCommandTimeout(inner)))
+    {
+        var message = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)
+            ? "数据库暂时无法响应，请稍后刷新重试。"
+            : "数据库暂时无法响应，操作结果尚未确认。请先保留当前修改，核对最新数据后再操作。";
+        await Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable, title: message).ExecuteAsync(context);
+        return;
+    }
     var status = exception switch
     {
         PdmNotFoundException => StatusCodes.Status404NotFound,
@@ -636,6 +650,7 @@ app.MapMaterialBrandEndpoints();
 app.MapPdmBomHeaderEndpoints();
 app.MapHistoricalBomProtectionEndpoints();
 app.MapHistoricalBomJobs();
+app.MapHistoricalDetailEndpoints();
 app.MapProgramTemplateEndpoints();
 app.MapProjectFileEndpoints();
 app.MapProjectGalleryEndpoints();

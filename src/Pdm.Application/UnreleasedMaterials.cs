@@ -136,8 +136,8 @@ public static class UnreleasedMaterials
     private static DemandContext PrepareDemand(Project project, BomKind kind, IReadOnlyList<BomItem> source,
         IReadOnlyList<BomVersion> versions, IReadOnlyList<ReleasePackage> packages, BomSetConfigurations? settings)
     {
-        var rows = source.Where(r => r.ProjectId == project.Id && r.Kind == kind && r.DeletedAt is null && !r.IsPendingRemoval
-            && !r.IsManuallyExcluded && !r.IsReleaseExcluded && !r.IsPendingClassification && r.ReleaseConfirmation is null).ToArray();
+        var rows = source.Where(r => r.ProjectId == project.Id && r.Kind == kind && r.DeletedAt is null
+            && BomReleaseAggregation.IsDemandItem(r) && !r.IsPendingClassification && r.ReleaseConfirmation is null).ToArray();
         var byId = rows.ToDictionary(row => row.Id);
         if (rows.Length == 0) return new([], byId, 1, null, false);
         var relevant = versions.Where(v => v.ProjectId == project.Id && v.Kind == kind && v.State != BomVersionState.Obsolete).ToArray();

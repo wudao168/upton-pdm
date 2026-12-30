@@ -12,6 +12,16 @@ function install(html: string) {
 }
 afterEach(() => { app?.unmount(); document.body.innerHTML = '' })
 
+it('指定完整按钮文字时显示新增物料，其他按钮沿用短标题', async () => {
+  install('<button data-pdm-full-label>新增物料</button><button>新增物料</button>')
+  const [full, compact] = document.querySelectorAll('button')
+  expect(full.dataset.pdmButtonLabel).toBe('新增物料')
+  expect(compact.dataset.pdmButtonLabel).toBe('新增')
+  full.removeAttribute('data-pdm-full-label')
+  await settle()
+  expect(full.dataset.pdmButtonLabel).toBe('新增')
+})
+
 it('质量验收的报告名和更多保留文字，不改变其他操作列的图标', () => {
   install('<table><tbody><tr><td><div class="project-report-cell"><button>删除间隙后复测</button><button>更多</button></div></td><td><button>更多</button></td></tr></tbody></table>')
   const buttons = [...document.querySelectorAll('button')]

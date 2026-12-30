@@ -16,7 +16,14 @@ public sealed record ReleaseQuantityLine(string MaterialKey, string MaterialCode
 /// <summary>发布需求的数量对照，不是库存实发或退料台账。提前量仅在物料首次纳入正式基线时抵扣。</summary>
 public static class ReleaseQuantityComparison
 {
-    public static IReadOnlyList<BomItem> FrozenItems(ReleasePackage package, BomKind kind)
+    public static IReadOnlyList<BomItem> FrozenItems(ReleasePackage package, BomKind kind) =>
+        FrozenItems(package, kind, false);
+
+    // 审核详情仍可查看冻结历史，数量对照与需求只读取可下发项。
+    internal static IReadOnlyList<BomItem> FrozenDemandItems(ReleasePackage package, BomKind kind) =>
+        FrozenItems(package, kind, true);
+
+    private static IReadOnlyList<BomItem> FrozenItems(ReleasePackage package, BomKind kind, bool demandOnly)
     {
         var items = kind switch
         {
@@ -32,7 +39,8 @@ public static class ReleaseQuantityComparison
         };
         if(items.Count==0 && !versionId.HasValue && kind!=BomKind.Electrical)
             items=package.MechanicalBomSnapshot.Where(item=>kind==BomKind.Standard?item.Kind==BomKind.Standard:item.Kind is BomKind.NonStandard or BomKind.Mechanical).ToArray();
-        return items.Where(item=>!item.IsManuallyExcluded&&!item.IsReleaseExcluded&&!item.IsPendingRemoval)
+        return items.Where(item => demandOnly ? BomReleaseAggregation.IsDemandItem(item)
+                : !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval)
             .DistinctBy(item=>item.Id).ToArray();
     }
 
@@ -63,7 +71,7 @@ public static class ReleaseQuantityComparison
         var published = history.Where(package => package.ProjectId == baseline.ProjectId
             && package.State == ReleasePackageState.Published && package.PublishedAt <= baseline.PublishedAt).DistinctBy(p => p.Id).ToArray();
         var early = published.Where(package => package.Scope == scope).SelectMany(package =>
-            FrozenItems(package, kind).Select(item => (Package: package, Item: item))).ToArray();
+            FrozenDemandItems(package, kind).Select(item => (Package: package, Item: item))).ToArray();
         if (early.Length == 0) return [];
         var pending = ReadHistory(kind, early.Select(pair => pair.Item).ToArray(), published).EarlyTotals;
         return early.Where(pair => pending.ContainsKey(BomReleaseAggregation.MaterialKey(pair.Item))).ToArray();
@@ -82,24 +90,29 @@ public static class ReleaseQuantityComparison
                 || package.Scope == formal || package.Scope == supplement)
             .OrderByDescending(previous=>previous.PublishedAt).ThenByDescending(previous=>previous.CreatedAt)
             .ThenByDescending(previous=>previous.Number,StringComparer.Ordinal).ToArray();
-        var previous = baselines.Length > 0 ? FrozenItems(baselines[0], kind) : [];
+        var previous = baselines.Length > 0 ? FrozenDemandItems(baselines[0], kind) : [];
         var previousTotals = BomReleaseAggregation.PriorQuantities(
-            previous.Select(item => item with { Quantity = baselines[0].DemandQuantity(item) }), current);
+            previous.Select(item => item with { Quantity = baselines[0].DemandQuantity(item) }), current).ToDictionary(StringComparer.OrdinalIgnoreCase);
         var earlyItems = packages.Where(package => package.Scope == early)
-            .SelectMany(package => FrozenItems(package, kind).Select(item => item with { Quantity = package.DemandQuantity(item) }));
+            .SelectMany(package => FrozenDemandItems(package, kind).Select(item => item with { Quantity = package.DemandQuantity(item) }));
         var earlyTotals = BomReleaseAggregation.PriorQuantities(earlyItems, current);
         if (baselines.Length > 0 && earlyTotals.Count > 0)
         {
             // 长交期只在首次进入正式基线时抵扣。后续减量、删除再恢复都不可复用这笔提前量。
-            var covered = BomReleaseAggregation.PriorQuantities(baselines.SelectMany(package => FrozenItems(package, kind)), current);
+            var covered = BomReleaseAggregation.PriorQuantities(baselines.SelectMany(package => FrozenDemandItems(package, kind)), current);
             earlyTotals = earlyTotals.Where(pair => !covered.ContainsKey(pair.Key)).ToDictionary();
+        }
+        foreach (var group in current.Where(row => row.HistoricalOrigin is { IsRestricted: false }).GroupBy(BomReleaseAggregation.MaterialKey))
+        {
+            var total = BomReleaseAggregation.HistoricalTotal(group);
+            if (total > 0) previousTotals.TryAdd(group.Key, total);
         }
         return new History(baselines, previous, previousTotals, earlyTotals);
     }
 
     internal static Comparison Compare(ReleasePackage package, BomKind kind, IEnumerable<ReleasePackage> history)
     {
-        var current=FrozenItems(package,kind);
+        var current=FrozenDemandItems(package,kind);
         var multiplier=Math.Max(1,package.WholeSetMultiplier);
         var isSupplement = package.Scope is ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement;
         var isFormal = package.Scope is ReleaseScope.StandardFormal or ReleaseScope.NonStandardWithDrawing or ReleaseScope.ElectricalFormal;
@@ -120,9 +133,9 @@ public static class ReleaseQuantityComparison
                 var first=members.FirstOrDefault()??oldGroups.GetValueOrDefault(key)?.FirstOrDefault()
                     ??previous.First(item=>BomReleaseAggregation.MaterialKey(item)==key);
                 var quantity=members.Sum(item=>item.Quantity);
-                var lineMultiplier = multiplier;
+                var lineMultiplier = members.Any(row => row.HistoricalOrigin is not null) ? 1 : multiplier;
                 var target = members.Sum(package.DemandQuantity);
-                var baseline = previousTotals.GetValueOrDefault(key);
+                var baseline = previousTotals.GetValueOrDefault(key, isFormal ? BomReleaseAggregation.HistoricalTotal(members) : 0m);
                 var credit = members.Length > 0 ? prior.EarlyTotals.GetValueOrDefault(key) : 0;
                 if (configuredDemand is not null && members.Length > 0)
                 {

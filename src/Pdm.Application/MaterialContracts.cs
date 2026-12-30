@@ -123,7 +123,7 @@ public sealed record MaterialPickerFilter(MaterialKind? BomKind)
         .ToArray();
 }
 
-public sealed record LinkBomMaterialCommand(Guid ProjectId, Guid BomItemId, Guid MaterialId);
+public sealed record LinkBomMaterialCommand(Guid ProjectId, Guid BomItemId, Guid MaterialId, bool RequireMatchingCode = false);
 
 public sealed record ResolveMaterialCodesCommand(Guid ProjectId, IReadOnlyList<Guid> BomItemIds);
 
@@ -226,7 +226,16 @@ public sealed record U9CustomerQueryResult(
     int RawCount,
     int? TotalCount = null);
 
-public sealed record U9MaterialCodePage(int ResponseCode, string? ResponseMessage, IReadOnlyList<string> Codes, int? TotalCount = null);
+public sealed record U9MaterialCodePage(int ResponseCode, string? ResponseMessage, IReadOnlyList<string> Codes,
+    int? TotalCount = null, IReadOnlyDictionary<string,string>? Versions = null);
+
+public sealed record U9MissingCheck(string Category, DateTimeOffset Since, IReadOnlyCollection<string> Codes);
+public sealed record U9SyncMarker(string Code, string Version, bool Conflict);
+public sealed record U9SyncEntry(string Code, string? Version, PdmMaterial? Material, string? Issue);
+public sealed record U9SyncBatch(string Category, string Scope, Guid Cycle, Guid RunId, IReadOnlyList<U9SyncEntry> Entries,
+    IReadOnlyList<MaterialStockPlan> Plans);
+public sealed record U9BatchResult(int Created, int Updated, int Conflicts);
+public sealed record U9MaterialDifference(string Category, string Code, string Issue, string? Details, DateTimeOffset? CheckedAt);
 
 public sealed record U9MaterialSampleItem(
     string U9ItemId,
@@ -439,6 +448,9 @@ public interface IMaterialRepository
     Task<PdmMaterial> CreateMaterialAsync(PdmMaterial material, MaterialCategory category, CancellationToken cancellationToken);
     Task<IReadOnlyList<PdmMaterial>> CreateMaterialsAsync(IReadOnlyList<MaterialCreation> creations, CancellationToken cancellationToken);
     Task<PdmMaterial> UpsertU9MaterialAsync(PdmMaterial material, CancellationToken cancellationToken);
+    Task<IReadOnlyList<U9SyncMarker>> ListU9SyncMarkersAsync(string category, string scope, Guid? cycle, CancellationToken ct);
+    Task<U9BatchResult> ApplyU9BatchAsync(U9SyncBatch batch, CancellationToken ct);
+    Task<IReadOnlyList<U9MaterialDifference>> ListU9DifferencesAsync(IReadOnlyList<string> categories, Guid runId, CancellationToken ct);
     Task MarkU9MaterialsObservedAsync(
         string categoryCode,
         IReadOnlyCollection<string> materialCodes,
@@ -449,9 +461,11 @@ public interface IMaterialRepository
         DateTimeOffset synchronizedSince,
         string actor,
         DateTimeOffset archivedAt,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? verifiedMissing = null);
     Task<PdmMaterial> UpdateMaterialAsync(PdmMaterial material, long expectedRowVersion, CancellationToken cancellationToken);
     Task<PdmMaterial> UpdatePlmMetadataAsync(PdmMaterial material, long expectedRowVersion, CancellationToken cancellationToken);
+    Task<PdmMaterial> ClassifyU9MaterialAsync(PdmMaterial material, long expectedRowVersion, CancellationToken cancellationToken);
     Task<(PdmMaterial Material, MaterialSyncTask Task)> UpdateAndEnqueueAsync(
         PdmMaterial material,
         long expectedRowVersion,
@@ -460,11 +474,11 @@ public interface IMaterialRepository
         CancellationToken cancellationToken);
     Task<PdmMaterial> ArchiveMaterialAsync(Guid materialId, long expectedRowVersion, string actor, DateTimeOffset archivedAt, CancellationToken cancellationToken);
     Task<PdmMaterial> ReactivateMaterialAsync(Guid materialId, long expectedRowVersion, string actor, DateTimeOffset reactivatedAt, CancellationToken cancellationToken, bool u9StateConfirmed = false);
-    Task<IReadOnlyList<PdmMaterial>> ListUnobservedU9MaterialsAsync(string categoryCode, DateTimeOffset synchronizedSince, CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> ListUnobservedU9CodesAsync(string categoryCode, DateTimeOffset synchronizedSince, CancellationToken cancellationToken);
     Task<PdmMaterial> DeleteLocalMaterialAsync(Guid materialId, long expectedRowVersion, bool u9AbsenceConfirmed, CancellationToken cancellationToken);
-    Task LinkBomItemsAsync(IReadOnlyList<Guid> bomItemIds, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken);
+    Task LinkBomItemsAsync(IReadOnlyList<Guid> bomItemIds, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken, IReadOnlyList<BomItem>? expectedRows = null);
     Task LinkBomItemAsync(Guid bomItemId, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken);
-    Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken);
+    Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken, BomItem? expectedRow = null);
     Task<IReadOnlyList<MaterialCategory>> ListCategoriesAsync(bool includeHidden, CancellationToken cancellationToken);
     Task<MaterialCategory?> FindCategoryAsync(string categoryCode, CancellationToken cancellationToken);
     Task<MaterialCategory> SaveCategoryAsync(MaterialCategory category, long? expectedRowVersion, CancellationToken cancellationToken);
@@ -529,7 +543,8 @@ public interface IMaterialRepository
     Task<IReadOnlyDictionary<string, int>> CountMaterialsByCategoryAsync(CancellationToken cancellationToken);
     Task<U9MaterialFullSyncSettings> GetU9MaterialFullSyncSettingsAsync(CancellationToken cancellationToken);
     Task<U9MaterialFullSyncSettings> SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings settings, CancellationToken cancellationToken);
-    Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken);
+    Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken,
+        IReadOnlyList<U9MissingCheck>? missing = null);
     Task<U9MaterialIntegrationConfiguration> GetIntegrationConfigurationAsync(CancellationToken cancellationToken);
     Task<U9MaterialIntegrationConfiguration> SaveIntegrationConfigurationAsync(U9MaterialIntegrationConfiguration configuration, CancellationToken cancellationToken);
 }

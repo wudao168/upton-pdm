@@ -40,6 +40,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
 
     private async Task PrepareFilesAsync(ReleasePackage package, Project project, HashSet<string>? purchaseLists, CancellationToken cancellationToken)
     {
+        HistoricalReleaseGuard.RequireAllowed(package);
         var vaultRoot = StorageLocationPolicy.Normalize(project.VaultLocation);
         var stagingDirectory = StorageLocationPolicy.ResolveUnder(vaultRoot, Path.Combine(".release-staging", package.Number));
         Directory.CreateDirectory(stagingDirectory);
@@ -238,6 +239,7 @@ public sealed class AtomicReleasePackagePublisher : IReleasePackagePublisher
         var finalDirectory = StorageLocationPolicy.ResolveUnder(releaseRoot, package.Number);
         if (Directory.Exists(finalDirectory))
         {
+            HistoricalReleaseGuard.RequireAllowed(package);
             ReleasePublishingProgress.Set(package.Id, "复核生产资料投放");
             ReleasePreviewService.RequireMaterialCopySources(package, previewSources);
             return await RestorePublicationAsync(package, vaultRoot, finalDirectory, previewSources, cancellationToken);

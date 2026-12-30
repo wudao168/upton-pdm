@@ -17,6 +17,126 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
     private const ProjectBomHeaderKind Kind = ProjectBomHeaderKind.Electrical;
 
     [Fact]
+    public async Task P702245_ProjectElectricalFormalAndSupplementWithoutCadPreserveApprovalAndCredit()
+    {
+        var folder = Directory.CreateTempSubdirectory("P702245-project-release-");
+        TenantContext.Set(new(Guid.NewGuid(), Company, Company, "admin", "Administrator", false, new HashSet<string>()));
+        try
+        {
+            await VerifyIndependentReleaseAsync(folder.FullName);
+        }
+        finally
+        {
+            TenantContext.Clear();
+            folder.Delete(recursive: true);
+        }
+    }
+
+    private async Task VerifyIndependentReleaseAsync(string root)
+    {
+        var time = TimeProvider.System;
+        var repo = BusinessTestRepository.Create(time);
+        var id = Guid.NewGuid();
+        var project = new Project(id, ProjectCode, "电气件独立发布模拟", "admin", Path.Combine(root, "vault"), Path.Combine(root, "release"), true)
+        {
+            RootProjectId = id, OrganizationId = Company, BomItemCategoryCode = "0302", ResponsibleUsers = ["admin"]
+        };
+        var organization = (await ((IPdmRepository)repo).ListActiveProjectOrganizationsAsync(default)).Single(o => o.Id == Company);
+        await repo.ImportHistoricalProjectsAsync([project], organization, false, default);
+        await PrepareApprovalAsync(repo, id);
+        var rows = Enumerable.Range(1, 47).Select(n => new BomItem(Guid.NewGuid(), id, BomKind.Electrical, n,
+            $"0101{n:0000000}", $"模拟电气件{n}", n <= 39 ? 2 : 1, "个", null, $"EL-{n:000}", "V1", true)
+            { Brand = "模拟品牌", Source = "Manual" }).ToArray();
+        await repo.ReplaceBomAsync(id, BomKind.Electrical, rows, default);
+        var workflow = new PdmWorkflowService(repo, null!, new AtomicReleasePackagePublisher(time, null!, repo), time);
+        var allRows = rows.Select(row => row.Id).ToArray();
+        var changedRow = rows[0];
+        var changedIds = new[] { changedRow.Id };
+
+        Task<ReleasePackage> Create(ReleaseScope scope, Guid[] ids, string reason = "", Guid? assembly = null,
+            IReadOnlyDictionary<Guid, decimal>? quantities = null, string actor = Author) =>
+            workflow.CreateScopedReleasePackageAsync(id, null, "", "", reason, "", null, scope, ids, actor,
+                actor == Author ? UserRole.Engineer : UserRole.Approver, default, quantities, rootDocumentId: assembly);
+
+        async Task<ReleasePackage> Submit(Guid packageId)
+        {
+            var submitted = await workflow.SubmitReleasePackageAsync(packageId, Author, UserRole.Engineer, default);
+            Assert.Equal(ReleasePackageState.Approval, submitted.State);
+            Assert.Collection(submitted.ApprovalTasks,
+                step => { Assert.Equal(Author, step.DecisionBy); Assert.Equal(ApprovalDecision.Approved, step.Decision); },
+                step => { Assert.Equal(Lead, Assert.Single(step.Participants!.Members)); Assert.Null(step.Decision); });
+            return submitted;
+        }
+
+        async Task<ReleasePackage> Finalize(ReleasePackage submitted)
+        {
+            await workflow.DecideAsync(submitted.ApprovalTasks[1].Id, Lead, UserRole.Approver, ApprovalDecision.Approved,
+                "模拟核对通过", default, publishImmediately: true, electricalOnly: true);
+            var published = (await repo.FindReleasePackageAsync(submitted.Id, default))!;
+            Assert.Equal(ReleasePackageState.Published, published.State);
+            Assert.Equal(Lead, published.ApprovalTasks[1].DecisionBy);
+            Assert.Null(published.ReferenceSnapshotId);
+            Assert.Null(published.RootDocumentId);
+            Assert.Empty(published.VersionBindings!);
+            Assert.False(published.LocksDocuments);
+            return published;
+        }
+
+        var assemblyError = await Assert.ThrowsAsync<PdmRuleException>(() =>
+            Create(ReleaseScope.ElectricalFormal, allRows, assembly: Guid.NewGuid()));
+        Assert.Contains("所选装配体尚未完整存档", assemblyError.Message);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Create(ReleaseScope.ElectricalFormal, allRows, actor: Lead));
+        Assert.Empty(await repo.ListReleasePackagesAsync(id, default));
+        Assert.Null(await repo.GetLatestReferenceSnapshotAsync(id, default));
+
+        var early = await Finalize(await Submit((await Create(ReleaseScope.ElectricalLongLead, changedIds,
+            quantities: new Dictionary<Guid, decimal> { [changedRow.Id] = 1 })).Id));
+        Assert.Equal(1m, Assert.Single(early.ElectricalBomSnapshot).Quantity);
+
+        var watch = Stopwatch.StartNew();
+        var draft = await Create(ReleaseScope.ElectricalFormal, allRows);
+        var createMs = watch.Elapsed.TotalMilliseconds;
+        Assert.Null(draft.ReferenceSnapshotId);
+        Assert.Equal(86m, draft.ElectricalBomSnapshot.Sum(row => row.Quantity));
+        await Submit(draft.Id);
+        var withdraw = await workflow.WithdrawReleasePackageAsync(draft.Id, Author, UserRole.Engineer, "模拟复核", default);
+        Assert.Equal(ReleasePackageState.Draft, withdraw.State);
+        var updated = await workflow.UpdateReleasePackageDraftAsync(draft.Id, "", allRows, null, Author, UserRole.Engineer, default);
+        Assert.Null(updated.ReferenceSnapshotId);
+        var formal = await Finalize(await Submit(draft.Id));
+        var formalMs = watch.Elapsed.TotalMilliseconds;
+        Assert.NotNull(formal.ElectricalBomVersionId);
+        Assert.False(formal.CreatesManufacturingBaseline);
+        Assert.Equal(BomVersionState.Released, (await repo.FindBomVersionAsync(id, formal.ElectricalBomVersionId.Value, default))!.State);
+        var history = await repo.ListReleasePackagesAsync(id, default);
+        var formalDemand = BomReleaseAggregation.BuildForHistory(formal, history).PurchaseDemand;
+        Assert.Equal(85m, formalDemand.Sum(row => row.Quantity));
+        Assert.Equal(1m, Assert.Single(formalDemand, row => row.MaterialCode == changedRow.DrawingNumber).Quantity);
+
+        rows[0] = changedRow with { Quantity = 3 };
+        await repo.ReplaceBomAsync(id, BomKind.Electrical, rows, default);
+        const string changeReason = "设计问题 / 设计变更";
+        watch.Restart();
+        var supplementDraft = await Create(ReleaseScope.ElectricalSupplement, changedIds, changeReason);
+        await workflow.UpdateReleasePackageDraftAsync(supplementDraft.Id, changeReason, changedIds, null, Author, UserRole.Engineer, default);
+        var supplement = await Finalize(await Submit(supplementDraft.Id));
+        var supplementMs = watch.Elapsed.TotalMilliseconds;
+        history = await repo.ListReleasePackagesAsync(id, default);
+        Assert.Equal(3, history.Count);
+        Assert.Equal(87m, supplement.ElectricalBomSnapshot.Sum(row => row.Quantity));
+        var increment = Assert.Single(BomReleaseAggregation.BuildForHistory(supplement, history).PurchaseDemand);
+        Assert.Equal(changedRow.DrawingNumber, increment.MaterialCode);
+        Assert.Equal(1m, increment.Quantity);
+        Assert.Equal(86m, (await repo.FindReleasePackageAsync(formal.Id, default))!.ElectricalBomSnapshot.Sum(row => row.Quantity));
+        Assert.Null(await repo.GetLatestReferenceSnapshotAsync(id, default));
+
+        var workbook = Assert.Single(Directory.EnumerateFiles(formal.PublishedPath!, "electrical-bom.xlsx", SearchOption.AllDirectories));
+        var size = new FileInfo(workbook).Length;
+        output.WriteLine($"P702245: 47 行，长交期 1，正式 86 抵扣后下发 85，撤回重提通过，增补 87 净增 1，Excel {size} 字节。");
+        output.WriteLine($"建草稿 {createMs:F2} ms，正式全流程（含撤回重提）{formalMs:F2} ms，增补 {supplementMs:F2} ms。");
+    }
+
+    [Fact]
     public async Task LongLeadFinalApprovalLinksUniqueHistoricalElectricalBomOnceWithoutWritingItsLines()
     {
         var folder = Directory.CreateTempSubdirectory("P702245-");

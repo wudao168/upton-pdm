@@ -43,7 +43,9 @@ public sealed partial class PdmAddin
         if (receipt == null)
         {
             DialogResult choice;
-            if (mainDrawingConfirmation.SameAs(prepared.MainDrawing))
+            var stagedRootId = prepared.Files?.FirstOrDefault(file => PathsEqual(file.SourcePath, prepared.RootPath))?.DocumentId;
+            var differences = string.Join("、", mainDrawingConfirmation.DifferencesForResume(prepared.MainDrawing, stagedRootId));
+            if (differences.Length == 0)
             {
                 choice = TopMostMessageBox.Show(taskPaneControl,
                     "已找到原存档批次，项目 " + (prepared.ProjectCode ?? prepared.ProjectId.ToString()) + "，共 "
@@ -56,7 +58,7 @@ public sealed partial class PdmAddin
             else
             {
                 var rebuild = TopMostMessageBox.Show(taskPaneControl,
-                    "原批次的主图确认信息缺失或与本次核对不一致，暂存批次不能直接续提。"
+                    "原批次主图核对未通过（" + differences + "），暂存批次不能直接续提。"
                     + "\r\n\r\n是否结束原暂存批次，按当前已确认的主图重新检查？本地文件会保留。",
                     "核对原存档批次", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 choice = rebuild == DialogResult.Yes ? DialogResult.No : DialogResult.Cancel;
@@ -98,6 +100,8 @@ public sealed partial class PdmAddin
                 { throw new InvalidOperationException("无法读取或校验原批次提交清单。可在存档窗口结束原批次后按当前图档重新准备。", error); }
                 if (client != apiClient || actor != authenticatedUsername || client.EditJournalScope != batch.Scope)
                     throw new InvalidOperationException("当前登录范围已变化，请在原账号和公司下核对批次。");
+                var latest = await ReadLatestArchiveMainDrawingAsync(mainDrawingConfirmation, projectId, token);
+                VerifyArchiveMainDrawing(mainDrawingConfirmation, projectId, latest.Document, latest.Project);
                 session?.SetStep(9, "正在复核并提交原批次的暂存文件…", 1);
                 try { receipt = await client.ResumeArchiveBatchAsync(batch, payload, token); }
                 catch (Exception error) when (error.Data["ArchiveResultUncertain"] is bool uncertain && uncertain)

@@ -784,9 +784,18 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         DateTimeOffset synchronizedSince,
         string actor,
         DateTimeOffset archivedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? verifiedMissing = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        return await RecordMissingAsync(connection, null, categoryCode, synchronizedSince, archivedAt, verifiedMissing, cancellationToken);
+    }
+
+    private static async Task<int> RecordMissingAsync(MySqlConnection connection, MySqlTransaction? tx, string categoryCode,
+        DateTimeOffset synchronizedSince, DateTimeOffset archivedAt, IReadOnlyCollection<string>? verifiedMissing,
+        CancellationToken cancellationToken)
+    {
+        if (verifiedMissing is { Count: 0 }) return 0;
         return await connection.ExecuteAsync(new CommandDefinition(
             """
             UPDATE material_master
@@ -794,16 +803,19 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 u9_reconciled_at=@ArchivedAt,u9_is_effective=NULL
             WHERE (u9_sync_confirmed=1 OR source_system='U9C') AND category_code=@CategoryCode
               AND (last_u9_synced_at IS NULL OR last_u9_synced_at<@SynchronizedSince)
+              AND (@all=1 OR material_code IN
+                (SELECT code FROM JSON_TABLE(@codes,'$[*]' COLUMNS(code VARCHAR(160) PATH '$')) verified))
             """,
             new
             {
+                all = verifiedMissing == null,
+                codes = JsonSerializer.Serialize(verifiedMissing ?? []),
                 MissingMessage = MaterialMasterReconciliation.MissingItem,
                 CategoryCode = categoryCode,
-                Actor = actor,
                 ArchivedAt = archivedAt.UtcDateTime,
                 SynchronizedSince = synchronizedSince.UtcDateTime
             },
-            cancellationToken: cancellationToken));
+            tx, cancellationToken: cancellationToken));
     }
 
     public async Task MarkU9MaterialsObservedAsync(
@@ -931,6 +943,19 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return (await FindMaterialAsync(connection, null, material.Id, cancellationToken))!;
     }
 
+    public async Task<PdmMaterial> ClassifyU9MaterialAsync(PdmMaterial material, long expectedRowVersion, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        var affected = await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE material_master SET material_kind=@Kind,updated_by=@UpdatedBy,updated_at=@UpdatedAt,row_version=row_version+1
+            WHERE id=@Id AND row_version=@ExpectedRowVersion AND material_kind='Unclassified'
+              AND source_system='U9C' AND approval_status='Approved' AND is_archived=0
+            """, new { material.Id, Kind = material.Kind.ToString(), material.UpdatedBy,
+                UpdatedAt = material.UpdatedAt.UtcDateTime, ExpectedRowVersion = expectedRowVersion }, cancellationToken: cancellationToken));
+        if (affected != 1) throw new PdmConflictException("料品状态已变化，请刷新后再归类。");
+        return (await FindMaterialAsync(connection, null, material.Id, cancellationToken))!;
+    }
+
     public async Task<(PdmMaterial Material, MaterialSyncTask Task)> UpdateAndEnqueueAsync(
         PdmMaterial material,
         long expectedRowVersion,
@@ -1051,13 +1076,13 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return (await FindMaterialAsync(materialId, cancellationToken))!;
     }
 
-    public async Task<IReadOnlyList<PdmMaterial>> ListUnobservedU9MaterialsAsync(string categoryCode, DateTimeOffset synchronizedSince, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<string>> ListUnobservedU9CodesAsync(string categoryCode, DateTimeOffset synchronizedSince, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
-        var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(MaterialSelect +
+        var rows = await connection.QueryAsync<string>(new CommandDefinition("SELECT material_code FROM material_master" +
             " WHERE (u9_sync_confirmed=1 OR source_system='U9C') AND category_code=@CategoryCode AND (last_u9_synced_at IS NULL OR last_u9_synced_at<@SynchronizedSince)",
             new { CategoryCode = categoryCode, SynchronizedSince = synchronizedSince.UtcDateTime }, cancellationToken: cancellationToken));
-        return rows.Select(MapMaterial).ToArray();
+        return rows.ToArray();
     }
 
     public async Task<PdmMaterial> DeleteLocalMaterialAsync(Guid materialId, long expectedRowVersion, bool u9AbsenceConfirmed, CancellationToken cancellationToken)
@@ -1101,7 +1126,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         }
     }
 
-    public async Task LinkBomItemsAsync(IReadOnlyList<Guid> bomItemIds, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken)
+    public async Task LinkBomItemsAsync(IReadOnlyList<Guid> bomItemIds, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken, IReadOnlyList<BomItem>? expectedRows = null)
     {
         var ids = bomItemIds.Distinct().ToArray();
         if (ids.Length == 0) return;
@@ -1110,6 +1135,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         var values = string.Join(",", Enumerable.Range(0, ids.Length).Select(index => $"(@Id{index},@MaterialId,@Actor,@LinkedAt)"));
         await using var connection = await OpenAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        if (expectedRows is not null)
+            await MySqlPdmRepository.CheckReviewRowsAsync(connection, tx, expectedRows[0].ProjectId, ids, cancellationToken, expectedRows: expectedRows);
         await connection.ExecuteAsync(new CommandDefinition(
             "INSERT INTO bom_material_link(bom_item_id,material_id,linked_by,linked_at) VALUES" + values +
             " ON DUPLICATE KEY UPDATE material_id=VALUES(material_id),linked_by=VALUES(linked_by),linked_at=VALUES(linked_at)",
@@ -1127,10 +1154,12 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     public Task LinkBomItemAsync(Guid bomItemId, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken) =>
         LinkBomItemsAsync([bomItemId], materialId, actor, linkedAt, cancellationToken);
 
-    public async Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken)
+    public async Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken, BomItem? expectedRow = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        if (expectedRow is not null)
+            await MySqlPdmRepository.CheckReviewRowsAsync(connection, tx, expectedRow.ProjectId, [bomItemId], cancellationToken, expectedRows: [expectedRow]);
         var removed = await connection.ExecuteAsync(new CommandDefinition(
             "DELETE FROM bom_material_link WHERE bom_item_id=@BomItemId",
             new { BomItemId = bomItemId }, tx, cancellationToken: cancellationToken));
@@ -1885,28 +1914,40 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
 
     public async Task<U9MaterialFullSyncRun?> GetLatestU9MaterialFullSyncRunAsync(CancellationToken cancellationToken)
     {
-        await using var connection = await OpenAsync(cancellationToken);
+        await using var connection = await OpenSyncAsync(cancellationToken);
         var row = await connection.QueryFirstOrDefaultAsync<FullSyncRunRow>(new CommandDefinition(
             "SELECT * FROM u9_material_full_sync_run ORDER BY started_at DESC LIMIT 1",
             cancellationToken: cancellationToken));
         return row is null ? null : MapFullSyncRun(row);
     }
 
-    public async Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken)
+    public async Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken,
+        IReadOnlyList<U9MissingCheck>? missing = null)
     {
-        await using var connection = await OpenAsync(cancellationToken);
+        await using var connection = await OpenSyncAsync(cancellationToken);
+        await using var tx = missing is { Count: > 0 } && run.Status == U9MaterialFullSyncStatus.Succeeded && run.SkippedCount == 0
+            ? await connection.BeginTransactionAsync(cancellationToken) : null;
+        if (tx != null)
+        {
+            var counts = new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var check in missing!)
+                counts[check.Category] = await RecordMissingAsync(connection, tx, check.Category, check.Since,
+                    run.CompletedAt!.Value, check.Codes, cancellationToken);
+            run = run with { CategoryResults = run.CategoryResults.Select(c => c with
+                { ConflictCount = c.ConflictCount + counts.GetValueOrDefault(c.CategoryCode) }).ToArray() };
+        }
         await connection.ExecuteAsync(new CommandDefinition(
             """
             INSERT INTO u9_material_full_sync_run(
                 id,trigger_kind,status,category_codes_json,category_results_json,category_count,
                 completed_category_count,discovered_count,created_count,refreshed_count,skipped_count,
-                failed_category_count,last_error,started_at,completed_at)
+                failed_category_count,last_error,started_at,completed_at,progress_json)
             VALUES(
                 @Id,@TriggerKind,@Status,@CategoryCodesJson,@CategoryResultsJson,@CategoryCount,
                 @CompletedCategoryCount,@DiscoveredCount,@CreatedCount,@RefreshedCount,@SkippedCount,
-                @FailedCategoryCount,@LastError,@StartedAt,@CompletedAt)
+                @FailedCategoryCount,@LastError,@StartedAt,@CompletedAt,@ProgressJson)
             ON DUPLICATE KEY UPDATE
-                status=VALUES(status),category_codes_json=VALUES(category_codes_json),
+                status=VALUES(status),progress_json=VALUES(progress_json),category_codes_json=VALUES(category_codes_json),
                 category_results_json=VALUES(category_results_json),category_count=VALUES(category_count),
                 completed_category_count=VALUES(completed_category_count),discovered_count=VALUES(discovered_count),
                 created_count=VALUES(created_count),refreshed_count=VALUES(refreshed_count),
@@ -1919,6 +1960,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 Status = run.Status.ToString(),
                 CategoryCodesJson = JsonSerializer.Serialize(run.CategoryCodes, jsonOptions),
                 CategoryResultsJson = JsonSerializer.Serialize(run.CategoryResults, jsonOptions),
+                ProgressJson = run.Progress is null ? null : JsonSerializer.Serialize(run.Progress, jsonOptions),
                 run.CategoryCount,
                 run.CompletedCategoryCount,
                 run.DiscoveredCount,
@@ -1929,7 +1971,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 run.LastError,
                 StartedAt = run.StartedAt.UtcDateTime,
                 CompletedAt = run.CompletedAt?.UtcDateTime
-            }, cancellationToken: cancellationToken));
+            }, tx, cancellationToken: cancellationToken));
+        if (tx != null) await tx.CommitAsync(cancellationToken);
         return run;
     }
 
@@ -1998,8 +2041,16 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     private async Task<MySqlConnection> OpenAsync(CancellationToken cancellationToken)
     {
         var connection = new MySqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-        return connection;
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
     }
 
     private async Task InsertAuditAsync(
@@ -2343,7 +2394,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         row.FailedCategoryCount,
         row.LastError,
         Utc(row.StartedAt)!.Value,
-        Utc(row.CompletedAt));
+        Utc(row.CompletedAt),
+        row.ProgressJson is null ? null : JsonSerializer.Deserialize<U9MaterialSyncProgress>(row.ProgressJson, jsonOptions));
 
     private static IReadOnlyDictionary<string, string> DeserializeUnitCodeMappings(string? json)
     {
@@ -2651,6 +2703,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
 
     private sealed class FullSyncRunRow
     {
+        public string? ProgressJson { get; init; }
         public string Id { get; init; } = string.Empty;
         public string TriggerKind { get; init; } = string.Empty;
         public string Status { get; init; } = string.Empty;

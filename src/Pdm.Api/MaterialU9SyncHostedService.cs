@@ -1,4 +1,5 @@
 using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api;
@@ -16,14 +17,11 @@ public sealed class MaterialU9SyncHostedService(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
-        var recovered = false;
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(CheckIntervalMinutes), timeProvider);
         do
         {
             try
             {
-                if (!recovered)
-                    recovered = await runs.WithRunAsync(U9ScheduledSyncKind.Materials, null, stoppingToken);
                 await RunScheduledFullSyncAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -42,10 +40,16 @@ public sealed class MaterialU9SyncHostedService(
     {
         await using var scope = serviceProvider.CreateAsyncScope();
         var synchronization = scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>();
+        var latest = await synchronization.GetLatestRunAsync(cancellationToken);
+        // A database outage can outlast the final status save. Recover only when no worker owns the lock.
+        if (latest?.Status == U9MaterialFullSyncStatus.Running)
+        {
+            if (!await runs.WithRunAsync(U9ScheduledSyncKind.Materials, null, cancellationToken)) return;
+            latest = await synchronization.GetLatestRunAsync(cancellationToken);
+        }
         var settings = await synchronization.GetSettingsAsync(cancellationToken);
         if (!settings.AutoSyncEnabled || settings.CategoryCodes is { Count: 0 }) return;
 
-        var latest = await synchronization.GetLatestRunAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
         if (settings.NextRunAt(latest, now) is not { } next || next > now) return;
 

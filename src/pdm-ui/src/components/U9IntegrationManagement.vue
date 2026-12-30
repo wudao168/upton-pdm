@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ElMessage } from '../statusMessage'
+import { userErrorMessage } from '../userErrorMessage'
 import { ElMessageBox } from 'element-plus'
-import { computed, onMounted, reactive, ref, useSlots, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, reactive, ref, useSlots, watch } from 'vue'
+import { downloadU9MaterialDifferences, synchronizeU9MaterialCodes } from '../api'
 import { getU9InventorySyncStatus, getU9MaterialFullSyncStatus, getU9MaterialIntegration, getU9ProcurementSyncStatus, requestJson, startU9InventoryFullSync, startU9MaterialFullSync, startU9ProcurementFullSync, testU9MaterialIntegration, updateU9InventorySyncSettings, updateU9MaterialFullSyncSettings, updateU9MaterialIntegration, updateU9ProcurementSyncSettings } from '../api'
 import type { PurchaseSettings } from '../purchaseAnalysis'
 import type {
@@ -9,6 +11,7 @@ import type {
   CrmCustomerSyncResult,
   CrmIntegrationSettings,
   PdmCustomer,
+  U9MaterialCodeSyncRow,
   U9MaterialFullSyncStatusResponse,
   U9MaterialFullSyncSettings,
   U9MaterialIntegrationSettings,
@@ -52,9 +55,22 @@ const fullSyncStarting = ref(false)
 const fullSyncSaving = ref(false)
 const fullSyncStatus = ref<U9MaterialFullSyncStatusResponse | null>(null)
 const fullSyncForm = ref<U9MaterialFullSyncSettings>()
+const codeSyncOpen = ref(false)
+const codeSyncInput = ref('')
+const codeSyncResults = ref<U9MaterialCodeSyncRow[]>([])
+const codeSyncError = ref('')
+const codeSyncPending = ref(false)
+const codeSyncLimit = 50
+const codeSyncLabels: Record<U9MaterialCodeSyncRow['status'], string> = {
+  Imported: '已导入', Reconciled: '已对账', Skipped: '待核实',
+}
+const codeSyncCodes = computed(() => {
+  const codes = codeSyncInput.value.split(/[\n\r\t,，、;；]+/).map(code => code.trim()).filter(Boolean)
+  return [...new Map(codes.map(code => [code.toUpperCase(), code])).values()]
+})
 const fullSyncIntervals = [1, 2, 3, 4, 6, 8, 12, 24]
 const canManageFullSync = computed(() => props.canManageBase && props.canViewU9 !== false)
-const fullSyncBusy = computed(() => fullSyncLoading.value || fullSyncSaving.value || fullSyncStarting.value)
+const fullSyncBusy = computed(() => fullSyncLoading.value || fullSyncSaving.value || fullSyncStarting.value || codeSyncPending.value)
 const fullSyncSettingsKey = (settings?: U9MaterialFullSyncSettings) =>
   settings && JSON.stringify({ ...settings, categoryCodes: settings.categoryCodes?.slice().sort() })
 const fullSyncFormDirty = computed(() =>
@@ -127,6 +143,80 @@ async function loadIntegration() {
   }
 }
 
+// 旧版同步任务可能只保存了数据库返回的英文异常，历史记录保持原样。
+function syncFailure(message?: string | null) {
+  if (!message) return ''
+  if (/connect(?:ion)? timeout expired/i.test(message))
+    return '连接超时，请检查 PLM 数据库和 U9C 连接后重试。'
+  if (/command timeout expired/i.test(message))
+    return '数据库命令执行超时，请检查数据库负载后重试。'
+  return userErrorMessage(message)
+}
+
+const syncRun = computed(() => fullSyncStatus.value?.latestRun)
+const progress = computed(() => syncRun.value?.progress)
+const progressCategory = computed(() => {
+  const code = progress.value?.categoryCode
+  const name = fullSyncStatus.value?.categoryOptions?.find(c => c.code === code)?.name
+  return [code, name].filter(Boolean).join(' ')
+})
+const progressPercent = computed(() => {
+  const p = progress.value
+  if (!p?.total) return null
+  return Math.min(100, Math.floor(1000 * p.processed / p.total) / 10)
+})
+const remainingTime = computed(() => {
+  const seconds = progress.value?.remainingSeconds
+  if (seconds == null || seconds <= 0 || syncRun.value?.status !== 'Running') return ''
+  return seconds < 60 ? `约 ${seconds} 秒` : seconds < 3600 ? `约 ${Math.ceil(seconds / 60)} 分钟`
+    : `约 ${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds % 3600 / 60)} 分钟`
+})
+const exporting = ref(false)
+let exportRequest: AbortController | undefined
+async function exportDifferences() {
+  const run = syncRun.value
+  if (!fullSyncStatus.value?.canExportDifferences || !run?.completedAt || exporting.value) return
+  const request = new AbortController()
+  exportRequest = request
+  exporting.value = true
+  try {
+    await downloadU9MaterialDifferences(run.id, props.token, request.signal)
+  } catch (error) {
+    if (!request.signal.aborted) ElMessage.error(error instanceof Error && /[\u4e00-\u9fa5]/.test(error.message)
+      ? error.message : '导出失败，请检查连接并重新导出。')
+  } finally {
+    if (exportRequest === request) exporting.value = false
+  }
+}
+onBeforeUnmount(() => exportRequest?.abort())
+
+const progressDelayed = ref(false)
+watch([activeTab, () => props.active, canManageFullSync, () => props.token, () => props.companyId],
+  ([tab, active, allowed], _, cleanup) => {
+    if (active === false || tab !== 'material-sync' || !allowed) return
+    let timer: number
+    const request = new AbortController()
+    cleanup(() => { request.abort(); window.clearTimeout(timer) })
+    async function refreshProgress() {
+      const status = fullSyncStatus.value
+      if (request.signal.aborted) return
+      try {
+        if (!status || fullSyncBusy.value || document.hidden) return
+        const { latestRun } = await requestJson<Pick<U9MaterialFullSyncStatusResponse, 'latestRun'>>(
+          '/api/u9-material-full-sync/progress', { signal: request.signal, cache: 'no-store' }, props.token)
+        if (request.signal.aborted || status !== fullSyncStatus.value || fullSyncBusy.value) return
+        progressDelayed.value = false
+        if (latestRun?.status === 'Running') status.latestRun = latestRun
+        else if (status.latestRun?.status === 'Running' || latestRun?.id !== status.latestRun?.id) await loadFullSyncStatus()
+      } catch {
+        if (!request.signal.aborted) progressDelayed.value = true
+      } finally {
+        if (!request.signal.aborted) timer = window.setTimeout(refreshProgress, syncRun.value?.status === 'Running' ? 5000 : 15000)
+      }
+    }
+    timer = window.setTimeout(refreshProgress, 1500)
+  })
+
 async function loadFullSyncStatus() {
   if (!canManageFullSync.value || fullSyncLoading.value) return
   const context = fullSyncContext
@@ -135,6 +225,7 @@ async function loadFullSyncStatus() {
     const status = await getU9MaterialFullSyncStatus(props.token)
     if (context !== fullSyncContext) return
     if (!fullSyncFormDirty.value) fullSyncForm.value = status.settings ? { ...status.settings } : undefined
+    progressDelayed.value = false
     fullSyncStatus.value = status
   } catch (error) {
     if (context !== fullSyncContext) return
@@ -165,11 +256,40 @@ async function saveFullSyncSettings() {
 
 watch([() => props.companyId, () => props.token, canManageFullSync], () => {
   ++fullSyncContext
+  exportRequest?.abort()
+  exporting.value = progressDelayed.value = false
   fullSyncStatus.value = null
   fullSyncForm.value = undefined
   fullSyncLoading.value = fullSyncSaving.value = fullSyncStarting.value = false
+  codeSyncPending.value = codeSyncOpen.value = false
+  codeSyncInput.value = codeSyncError.value = ''
+  codeSyncResults.value = []
   void loadFullSyncStatus()
 })
+
+function openCodeSync() {
+  codeSyncInput.value = codeSyncError.value = ''
+  codeSyncResults.value = []
+  codeSyncOpen.value = true
+}
+
+async function runCodeSync() {
+  if (!canManageFullSync.value || codeSyncPending.value || !codeSyncCodes.value.length || codeSyncCodes.value.length > codeSyncLimit) return
+  const context = fullSyncContext
+  codeSyncPending.value = true
+  codeSyncResults.value = []
+  codeSyncError.value = ''
+  try {
+    const rows = await synchronizeU9MaterialCodes(codeSyncCodes.value, props.token)
+    if (context !== fullSyncContext) return
+    codeSyncResults.value = rows
+    await loadFullSyncStatus()
+  } catch (error) {
+    if (context === fullSyncContext) codeSyncError.value = error instanceof Error ? error.message : '按料号同步失败，请稍后重试。'
+  } finally {
+    if (context === fullSyncContext) codeSyncPending.value = false
+  }
+}
 
 watch([activeTab, () => props.companyId], async ([tab, company], [, previousCompany], onCleanup) => {
   if (tab !== 'purchase-collection' || !props.canManageBase) return
@@ -448,7 +568,7 @@ async function saveInterfaceSettings() {
 const fullSyncStatusText = computed(() => {
   switch (fullSyncStatus.value?.latestRun?.status) {
     case 'Running': return '同步中'
-    case 'Succeeded': return '已完成'
+    case 'Succeeded': return syncRun.value?.skippedCount ? '完成，有跳过' : '已完成'
     case 'PartiallySucceeded': return '部分完成'
     case 'Interrupted': return '已中断'
     case 'Failed': return '失败'
@@ -459,7 +579,7 @@ const fullSyncStatusText = computed(() => {
 const fullSyncTagType = computed(() => {
   switch (fullSyncStatus.value?.latestRun?.status) {
     case 'Running': return 'primary'
-    case 'Succeeded': return 'success'
+    case 'Succeeded': return syncRun.value?.skippedCount ? 'warning' : 'success'
     case 'PartiallySucceeded': return 'warning'
     case 'Interrupted': return 'warning'
     case 'Failed': return 'danger'
@@ -608,14 +728,56 @@ onMounted(() => {
         <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="U9C料品自动全量同步">
           <SquareLoader v-if="fullSyncLoading" overlay label="正在加载自动同步状态" />
           <header class="u9-card-heading">
-            <div><h2>U9C料品自动全量对账</h2><p>按原料号核对U9C，保留PLM当前值并记录差异。PLM已生效的变更自动同步到U9C。</p></div>
+            <div><h2>U9C料品自动对账</h2><p>首次及手动执行全量对账，定时优先核对新增和变更。<template v-if="fullSyncStatus?.fullIntervalHours">距上次全量满 {{ fullSyncStatus.fullIntervalHours }} 小时后，下次定时执行全量。</template></p></div>
             <div class="u9-actions">
               <el-tag :type="fullSyncTagType">{{ fullSyncStatusText }}</el-tag>
               <el-button type="primary" :loading="fullSyncStarting" :disabled="!canStartFullSync" @click="runFullSyncNow">立即全量同步</el-button>
+              <el-button :disabled="fullSyncBusy || fullSyncStatus?.latestRun?.status === 'Running'" @click="openCodeSync">按料号同步</el-button>
+              <el-button v-if="fullSyncStatus?.canExportDifferences" :loading="exporting"
+                :disabled="fullSyncBusy || !syncRun?.completedAt || !progress || fullSyncFormDirty" @click="exportDifferences">导出差异</el-button>
               <el-button :loading="fullSyncLoading" :disabled="fullSyncBusy" @click="loadFullSyncStatus">刷新</el-button>
             </div>
           </header>
+          <section v-if="progress && syncRun" class="sync-live" aria-label="料品对账进度" aria-live="polite">
+            <div class="sync-live-line">
+              <strong>{{ progress.isFull ? '全量' : '增量' }}{{ progress.resuming ? '续传' : '对账' }}</strong>
+              <b v-if="progressCategory">{{ progressCategory }}</b>
+              <span>{{ progress.stage }}</span>
+              <span>{{ progress.processed.toLocaleString('zh-CN') }}<template v-if="progress.total != null"> / {{ progress.total.toLocaleString('zh-CN') }}</template> 条</span>
+              <b v-if="progressPercent != null">{{ progressPercent }}%</b>
+              <span v-if="remainingTime">本分类明细剩余{{ remainingTime }}</span>
+            </div>
+            <progress v-if="progressPercent != null" max="100" :value="progressPercent" aria-label="当前阶段进度" />
+            <div class="sync-live-line pdm-muted">
+              <span>已复用 {{ progress.reused.toLocaleString('zh-CN') }} 条</span>
+              <span>更新于 {{ formatSyncTime(progress.updatedAt) }}</span>
+              <span>最近完整全量 {{ formatSyncTime(progress.lastFullAt) }}</span>
+              <span v-if="syncRun.status === 'Running'">连续 {{ fullSyncStatus?.idleMinutes }} 分钟无进展才中断</span>
+            </div>
+          </section>
+          <p v-if="progressDelayed" class="u9-scope-warning">暂时无法更新进度，正在重试。请以最近更新时间为准。</p>
           <el-alert title="U9C 未返回、停用或字段不一致时只记录对账差异，不覆盖 PLM、不自动改变启停。库存、采购和财务数据继续由 U9C 主控。历史 U9C 来源物料经同号核对后由 PLM 接管。" type="info" :closable="false" show-icon />
+          <el-dialog v-if="codeSyncOpen" v-model="codeSyncOpen" title="按料号同步" width="min(620px, 96vw)" class="pdm-fit-dialog"
+            align-center append-to-body :close-on-click-modal="false" :close-on-press-escape="!codeSyncPending" :show-close="!codeSyncPending">
+            <el-form label-position="top" :disabled="codeSyncPending" @submit.prevent="runCodeSync">
+              <el-form-item label="U9C 料号">
+                <el-input v-model="codeSyncInput" type="textarea" :rows="4" maxlength="10000" aria-label="U9C 料号"
+                  placeholder="每行一个料号，也可用逗号分隔" @input="codeSyncResults = []; codeSyncError = ''" />
+              </el-form-item>
+              <div class="pdm-toolbar">
+                <span aria-live="polite">已输入 {{ codeSyncCodes.length }} / {{ codeSyncLimit }} 个料号</span>
+                <el-button native-type="submit" type="primary" data-pdm-primary :loading="codeSyncPending"
+                  :disabled="!codeSyncCodes.length || codeSyncCodes.length > codeSyncLimit">开始同步</el-button>
+              </div>
+              <el-alert v-if="codeSyncError" :title="codeSyncError" type="error" :closable="false" />
+            </el-form>
+            <el-table v-if="codeSyncResults.length" :data="codeSyncResults" aria-label="按料号同步结果" max-height="320">
+              <el-table-column prop="materialCode" label="料号" min-width="135" />
+              <el-table-column prop="categoryCode" label="U9C 分类" min-width="85" />
+              <el-table-column label="结果" min-width="78"><template #default="{ row }">{{ codeSyncLabels[row.status as U9MaterialCodeSyncRow['status']] }}</template></el-table-column>
+              <el-table-column prop="message" label="说明" min-width="145" />
+            </el-table>
+          </el-dialog>
           <el-form v-if="fullSyncForm" label-position="top" class="u9-settings-form" :disabled="fullSyncBusy" @submit.prevent="saveFullSyncSettings">
             <div class="u9-form-grid u9-full-sync-form">
               <el-form-item label="自动对账"><el-switch v-model="fullSyncForm.autoSyncEnabled" aria-label="自动对账" /></el-form-item>
@@ -656,7 +818,7 @@ onMounted(() => {
             <el-tag v-for="category in fullSyncStatus?.categories ?? []" :key="category.code" effect="plain">{{ category.code }} {{ category.name }}</el-tag>
             <span v-if="!fullSyncStatus.categories.length" class="pdm-muted">未选择同步分类</span>
           </div>
-          <el-alert v-if="fullSyncStatus?.latestRun?.lastError" :title="fullSyncStatus.latestRun.lastError" type="error" :closable="false" show-icon />
+          <el-alert v-if="fullSyncStatus?.latestRun?.lastError" :title="syncFailure(fullSyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
           <el-table :data="fullSyncStatus?.latestRun?.categoryResults ?? []" row-key="categoryCode" class="full-sync-table" empty-text="尚无分类同步结果">
             <el-table-column prop="categoryCode" label="分类" width="90" />
             <el-table-column prop="categoryName" label="分类名称" min-width="150" />
@@ -664,12 +826,13 @@ onMounted(() => {
             <el-table-column prop="discoveredCount" label="参照发现" width="80" />
             <el-table-column prop="createdCount" label="新建" width="80" />
             <el-table-column prop="refreshedCount" label="刷新" width="80" />
+            <el-table-column prop="reusedCount" label="复用" width="80" />
             <el-table-column label="每页／每批上限" width="112"><template #default="{ row }">{{ row.referencePageSize == null ? '—' : `${row.referencePageSize} / ${row.detailBatchSize}` }}</template></el-table-column>
             <el-table-column prop="inactivatedCount" label="停用" width="80" />
             <el-table-column prop="conflictCount" label="冲突" width="80" />
             <el-table-column prop="skippedCount" label="跳过" width="80" />
-            <el-table-column label="状态" width="100"><template #default="{ row }"><el-tag :type="row.succeeded ? 'success' : 'danger'">{{ row.succeeded ? '完成' : '失败' }}</el-tag></template></el-table-column>
-            <el-table-column prop="error" label="说明" min-width="220" show-overflow-tooltip />
+            <el-table-column label="状态" width="100"><template #default="{ row }"><el-tag :type="row.succeeded ? row.skippedCount ? 'warning' : 'success' : 'danger'">{{ row.succeeded ? row.skippedCount ? '有跳过' : '完成' : '失败' }}</el-tag></template></el-table-column>
+            <el-table-column prop="error" label="说明" min-width="220" show-overflow-tooltip><template #default="{ row }">{{ syncFailure(row.error) }}</template></el-table-column>
           </el-table>
         </section>
         <section class="pdm-panel u9-settings-card u9-inventory-sync-card pdm-loading-host" aria-label="U9C库存自动全量刷新">
@@ -694,7 +857,7 @@ onMounted(() => {
             <div><dt>库存快照明细</dt><dd>{{ inventorySyncStatus?.latestRun?.storedRowCount ?? 0 }}</dd></div>
             <div><dt>覆盖料号</dt><dd>{{ inventorySyncStatus?.latestRun?.materialCount ?? 0 }}</dd></div>
           </dl>
-          <el-alert v-if="inventorySyncStatus?.latestRun?.lastError" :title="inventorySyncStatus.latestRun.lastError" type="error" :closable="false" show-icon />
+          <el-alert v-if="inventorySyncStatus?.latestRun?.lastError" :title="syncFailure(inventorySyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
         </section>
         <section class="pdm-panel u9-settings-card u9-inventory-sync-card pdm-loading-host" aria-label="U9C采购跟踪自动全量刷新">
           <SquareLoader v-if="procurementSyncLoading" overlay label="正在加载采购跟踪同步状态" />
@@ -718,7 +881,7 @@ onMounted(() => {
             <div><dt>快照明细</dt><dd>{{ procurementSyncStatus?.latestRun?.storedRowCount ?? 0 }}</dd></div>
             <div><dt>项目范围</dt><dd>{{ procurementSyncStatus?.latestRun?.projectCount ?? 0 }}</dd></div>
           </dl>
-          <el-alert v-if="procurementSyncStatus?.latestRun?.lastError" :title="procurementSyncStatus.latestRun.lastError" type="error" :closable="false" show-icon />
+          <el-alert v-if="procurementSyncStatus?.latestRun?.lastError" :title="syncFailure(procurementSyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
         </section>
         <U9BomQuery class="u9-inventory-sync-card" :token="token" :organization-code="integration.organizationCode" :write-enabled="integration.writeEnabled" />
       </el-tab-pane>
@@ -757,8 +920,17 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.u9-integration-page{min-width:0;min-height:0}.u9-interface-tabs{min-height:0;flex:1 1 auto;display:flex;flex-direction:column;overflow:hidden;margin-top:4px}.u9-interface-tabs :deep(.el-tabs__content){min-height:0;flex:1 1 auto;overflow:hidden}.u9-interface-tabs :deep(.el-tab-pane){min-height:0;height:100%;overflow:auto}.u9-settings-card{padding:24px}.u9-inventory-sync-card{margin-top:18px}.u9-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:20px}.u9-card-heading h2{margin:0 0 6px;font-size:var(--pdm-font-size-heading)}.u9-card-heading p{margin:0;color:var(--pdm-muted);line-height:1.4}.u9-settings-form{margin-top:18px}.u9-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.u9-interface-group{margin:0 0 16px;padding:16px 18px 4px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.u9-interface-group h3{margin:0 0 14px;font-size:var(--pdm-font-size-heading);color:var(--pdm-text)}.u9-actions{display:flex;align-items:center;gap:10px;margin-top:4px}.full-sync-summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:20px 0}.full-sync-summary div{padding:14px 16px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.full-sync-summary dt{margin-bottom:6px;color:var(--pdm-muted);font-size:12px}.full-sync-summary dd{margin:0;color:var(--pdm-text);font-weight:600}.full-sync-categories{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 16px}.full-sync-categories strong{margin-right:4px}.full-sync-table{width:100%}.u9-write-note{margin:6px 0 18px;color:var(--pdm-orange);font-size:12px}@media(max-width:900px){.u9-form-grid,.full-sync-summary{grid-template-columns:1fr}.u9-settings-card{padding:18px}}
+.u9-integration-page{min-width:0;min-height:0}.u9-interface-tabs{min-height:0;flex:1 1 auto;display:flex;flex-direction:column;overflow:hidden;margin-top:4px}.u9-interface-tabs :deep(.el-tabs__content){min-height:0;flex:1 1 auto;overflow:hidden}.u9-interface-tabs :deep(.el-tab-pane){min-height:0;height:100%;overflow:auto}.u9-settings-card{padding:24px}.u9-inventory-sync-card{margin-top:18px}.u9-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:20px}.u9-card-heading h2{margin:0 0 6px;font-size:var(--pdm-font-size-heading)}.u9-card-heading p{margin:0;color:var(--pdm-muted);line-height:1.4}.u9-settings-form{margin-top:18px}.u9-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.u9-interface-group{margin:0 0 16px;padding:16px 18px 4px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.u9-interface-group h3{margin:0 0 14px;font-size:var(--pdm-font-size-heading);color:var(--pdm-text)}.u9-actions{display:flex;align-items:center;gap:10px;margin-top:4px}.sync-live{display:grid;gap:6px;padding:8px 0;font-size:var(--pdm-font-size-body)}
+.sync-live-line{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
+.sync-live progress{width:100%;height:10px;accent-color:var(--el-color-primary)}
+.full-sync-summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:20px 0}.full-sync-summary div{padding:14px 16px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.full-sync-summary dt{margin-bottom:6px;color:var(--pdm-muted);font-size:12px}.full-sync-summary dd{margin:0;color:var(--pdm-text);font-weight:600}.full-sync-categories{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 16px}.full-sync-categories strong{margin-right:4px}.full-sync-table{width:100%}.u9-write-note{margin:6px 0 18px;color:var(--pdm-orange);font-size:12px}@media(max-width:900px){.u9-form-grid,.sync-live{display:grid;gap:6px;padding:8px 0;font-size:var(--pdm-font-size-body)}
+.sync-live-line{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
+.sync-live progress{width:100%;height:10px;accent-color:var(--el-color-primary)}
+.full-sync-summary{grid-template-columns:1fr}.u9-settings-card{padding:18px}}
 .u9-full-sync-form{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.sync-live{display:grid;gap:6px;padding:8px 0;font-size:var(--pdm-font-size-body)}
+.sync-live-line{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
+.sync-live progress{width:100%;height:10px;accent-color:var(--el-color-primary)}
 .full-sync-summary{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 .u9-actions{flex-wrap:wrap}
 .u9-card-heading{flex-wrap:wrap}

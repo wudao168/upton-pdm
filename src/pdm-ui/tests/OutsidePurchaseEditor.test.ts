@@ -1,3 +1,4 @@
+import { listMaterialPage } from '../src/api'
 import { mount, flushPromises } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import OutsidePurchaseEditor from '../src/components/OutsidePurchaseEditor.vue'
@@ -57,5 +58,29 @@ it('共用发布页不重复购买原因和说明，权限不足告警和移动�
     expect(wrapper.text()).toContain('更换备件')
     expect(wrapper.text()).toContain('售后')
     expect(wrapper.text()).toContain('丢失补购')
+  } finally { wrapper.unmount() }
+})
+
+it('历史受限项在 BOM、主档原编码和已存计划外草稿均不可购买，普通物料可继续添加', async () => {
+  const virtual = { ...standard, id: 'blocked', drawingNumber: 'A004', isHistoricalRestricted: true, historicalRestrictionLabel: '虚拟件',
+    sourceQuantityState: { history: { code: 'A002', mother: 'M', total: 2, version: 'A1', importedAt: '2026-12-30' } } }
+  const wrapper = mount(OutsidePurchaseEditor, { props: { ...props, initialBom: { ...props.initialBom, Standard: [virtual, standard] } }, global })
+  try {
+    await flushPromises()
+    expect(wrapper.get('[role="status"]').text()).toContain('虚拟件')
+    expect(wrapper.get('.outside-actions .pdm-primary-action').attributes('disabled')).toBeDefined()
+    const choices = wrapper.findAll('.outside-results button')
+    expect(choices[0]!.attributes('disabled')).toBeDefined()
+    expect(choices[0]!.text()).toBe('禁止采购')
+    await wrapper.get('.outside-list .pdm-danger-action').trigger('click')
+    await choices[1]!.trigger('click')
+    expect(wrapper.get('.outside-actions .pdm-primary-action').attributes('disabled')).toBeUndefined()
+    vi.mocked(listMaterialPage).mockResolvedValueOnce({ items: [{ id: 'M1', kind: 'Standard', materialCode: 'A002',
+      name: '气缸', unitCode: '001', approvalStatus: 'Approved' } as import('../src/types').PdmMaterial], total: 1, page: 1, pageSize: 20 })
+    await wrapper.get('[aria-label="物料来源"]').setValue('master')
+    await flushPromises()
+    expect(wrapper.get('.outside-results button').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.outside-results button').attributes('title')).toContain('禁止采购和正式发布')
+    expect(wrapper.get('.outside-list').text()).not.toContain('A002')
   } finally { wrapper.unmount() }
 })

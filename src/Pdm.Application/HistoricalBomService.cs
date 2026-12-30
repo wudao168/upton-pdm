@@ -56,7 +56,7 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
     public static bool ValidKey(string value) => value.Length is > 0 and <= 100 &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
-    internal async Task<Project[]> AllowedAsync(Guid company, string actor, UserRole role, Guid[]? selected, CancellationToken ct)
+    internal async Task<Project[]> AllowedAsync(Guid company, string actor, UserRole role, Guid[]? selected, CancellationToken ct, bool details = false, Dictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot>? access = null)
     {
         var tenant = TenantContext.Current;
         if (company == Guid.Empty || tenant?.CompanyId != company || !string.Equals(tenant.Username, actor, StringComparison.OrdinalIgnoreCase))
@@ -70,9 +70,12 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
                 throw new UnauthorizedAccessException("账号已失效或需重新登录，请核对账号状态。");
             var settings = await repository.GetAuthorizationSettingsAsync(ct);
             var permissions = AuthorizationPolicy.PotentialPermissions(settings, user, company);
-            if (!new[] { PermissionCodes.HistoricalBomSync, PermissionCodes.MaterialView, PermissionCodes.ProjectView,
-                    PermissionCodes.ProjectContentView, PermissionCodes.BomEdit }.All(p => FunctionPermissionCatalog.Contains(permissions, p)))
-                throw new UnauthorizedAccessException("当前账号没有同步历史项目 BOM 料号的权限。");
+            string[] required = details
+                ? [PermissionCodes.HistoricalBomDetail, PermissionCodes.MaterialView, PermissionCodes.ProjectView, PermissionCodes.ProjectContentView]
+                : [PermissionCodes.HistoricalBomSync, PermissionCodes.MaterialView, PermissionCodes.ProjectView,
+                    PermissionCodes.ProjectContentView, PermissionCodes.BomEdit];
+            if (!required.All(p => FunctionPermissionCatalog.Contains(permissions, p)))
+                throw new UnauthorizedAccessException(details ? "当前账号没有同步历史项目 BOM 明细的权限。" : "当前账号没有同步历史项目 BOM 料号的权限。");
             if (user.CompanyId != company && !AuthorizationPolicy.GlobalAllows(settings, user, user.CompanyId, AuthorizationActions.PlatformManage))
             {
                 var scope = await repository.GetUserCompanyScopeAsync(actor, ct);
@@ -80,12 +83,12 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
                     throw new UnauthorizedAccessException("当前账号无权访问所选公司。");
             }
             TenantContext.Set(TenantContext.Current! with { Authorization = settings, Permissions = permissions });
-            return await AllowedProjectsAsync(company, actor, selected, ct);
+            return await AllowedProjectsAsync(company, actor, selected, ct, details, access);
         }
         finally { TenantContext.Set(tenant); }
     }
 
-    private async Task<Project[]> AllowedProjectsAsync(Guid company, string actor, Guid[]? selected, CancellationToken ct)
+    private async Task<Project[]> AllowedProjectsAsync(Guid company, string actor, Guid[]? selected, CancellationToken ct, bool details, Dictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot>? access)
     {
         // 与授权器批量取联系人保持同样的查询规模，跨批次只计算一次项目授权。
         async Task<IReadOnlyList<Project>> LoadAsync(Guid[] keys)
@@ -104,9 +107,11 @@ public sealed partial class HistoricalBomService(IPdmRepository repository, IMat
             projects.Concat(await LoadAsync(missingRoots)).ToArray();
         var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, ids, resources, actor, ct);
         var allowed = projects.Where(p => p.IsActive && p.OrganizationId == company && grants.TryGetValue(p.Id, out var g)
-            && g.Allows(PermissionCodes.ProjectView) && g.Allows(PermissionCodes.ProjectContentView) && g.Allows(PermissionCodes.BomEdit)).ToArray();
+            && g.Allows(PermissionCodes.ProjectView) && g.Allows(PermissionCodes.ProjectContentView) && (details ? HistoricalDetailService.Kinds.Any(k => HistoricalDetailService.Allows(g, k)) : g.Allows(PermissionCodes.BomEdit))).ToArray();
         if (selected is not null && allowed.Length != ids.Length)
             throw new UnauthorizedAccessException("所选项目不存在或已超出当前公司的 BOM 表头维护范围。");
+        if (access is not null)
+            foreach (var project in allowed) access[project.Id] = grants[project.Id];
         return allowed;
     }
 

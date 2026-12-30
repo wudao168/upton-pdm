@@ -52,6 +52,7 @@ public sealed class U9BomWriteService(
     {
         var normalized = Normalize(command with { Operation = U9BomWriteOperation.Create });
         var context = await LoadContextAsync(cancellationToken);
+        await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
         var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
         normalized.Session?.ReadCurrent(current);
         if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
@@ -66,12 +67,22 @@ public sealed class U9BomWriteService(
         return BuildPreview(context, normalized, current, reconciliation.Quantities);
     }
 
+    private async Task CheckRestrictedComponentsAsync(U9BomWriteCommand command, WriteContext context, CancellationToken ct)
+    {
+        if (command.Components.Count == 0 || repository is not IHistoricalBomWriteRestrictions restrictions) return;
+        var codes = command.Components.Select(item => item.ItemCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (await restrictions.ContainsRestrictedComponentsAsync(context.EnterpriseCode, context.OrganizationCode,
+                command.ItemCode, command.BomVersionCode, codes, ct))
+            throw new PdmRuleException("本次写入包含历史基线中的已归档物料或虚拟件，请先核对来源，不能下发 U9。");
+    }
+
     private async Task<U9BomWritePreview> PreviewCoreAsync(
         U9BomWriteCommand command,
         CancellationToken cancellationToken)
     {
         var normalized = Normalize(command);
         var context = await LoadContextAsync(cancellationToken);
+        await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
         var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
         if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
         normalized = WithLedgerBaseline(normalized, context, current);
@@ -132,6 +143,7 @@ public sealed class U9BomWriteService(
         if (normalized.Operation != U9BomWriteOperation.Create
             && !string.Equals(Fingerprint(current), preview.BaselineSha256, StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("BOM在确认后已被其他客户端修改，请重新生成预览。");
+        await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
         if (preview.ModifiedComponentCount > 0 || preview.DeletedComponentCount > 0)
             await repository.AppendAuditAsync(new AuditEntry(Guid.NewGuid(), timeProvider.GetUtcNow(), actor,
                 "u9.bom.before-change", nameof(U9BomReference), $"{normalized.ItemCode}/{normalized.BomVersionCode}",

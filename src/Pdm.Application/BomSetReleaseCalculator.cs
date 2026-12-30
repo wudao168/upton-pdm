@@ -33,9 +33,13 @@ public static class BomSetReleaseCalculator
             {
                 if (!current.ContainsKey(row.BomItemId))
                     throw new PdmConflictException("配置中的物料与当前 BOM 不一致，请更新单套配置。");
-                remaining[row.BomItemId] = remaining.GetValueOrDefault(row.BomItemId) + sets * row.Quantity;
+                if (current[row.BomItemId].HistoricalOrigin is null)
+                    remaining[row.BomItemId] = remaining.GetValueOrDefault(row.BomItemId) + sets * row.Quantity;
             }
         }
+        // C 方案是项目总量。一个历史行不论配置数与套数只计一次。
+        foreach (var item in current.Values.Where(item => item.HistoricalOrigin is not null))
+            remaining[item.Id] = item.Quantity;
         return CalculateRows(kind, remaining.Select(pair => current[pair.Key] with { Quantity = pair.Value }).ToArray(), 1, prior,
             ReviewQuantities(projectId, kind, currentItems, history, prior), fullyIssued);
     }
@@ -46,11 +50,11 @@ public static class BomSetReleaseCalculator
         // 同一料号可被多种配置共用。换版后逐包累计原批次冻结用量，不把旧批次套数乘以新单耗。
         var targets = fullTarget ? new Dictionary<string, decimal>() :
             BomReleaseAggregation.PriorQuantities(IssuedBatches(kind, prior.Baselines), configuredItems);
-        return configuredItems.GroupBy(BomReleaseAggregation.MaterialKey)
+        return configuredItems.Where(row => !row.IsHistoricalRestricted).GroupBy(BomReleaseAggregation.MaterialKey)
             .Select(group =>
             {
                 var item = group.First();
-                var batch = group.Sum(row => row.Quantity) * sets;
+                var batch = group.Sum(row => row.TotalDemand(sets));
                 var target = targets.GetValueOrDefault(group.Key) + batch;
                 var published = prior.PublishedQuantity(group.Key);
                 var credit = Math.Min(target, published);
@@ -71,14 +75,14 @@ public static class BomSetReleaseCalculator
         {
             if (package.SetSelection?.Configuration is not null)
             {
-                foreach (var (row, item) in FrozenRows(package, ReleaseQuantityComparison.FrozenItems(package, kind)))
+                foreach (var (row, item) in FrozenRows(package, ReleaseQuantityComparison.FrozenDemandItems(package, kind)))
                     if (!replaced.Contains(BomReleaseAggregation.MaterialKey(item)))
                         yield return item with { Quantity = row.BatchQuantity };
             }
             else if (package.SetSelection?.AdjustedSetRevision is not null)
             {
                 var selected = package.SelectedBomItemIds.ToHashSet();
-                foreach (var group in ReleaseQuantityComparison.FrozenItems(package, kind)
+                foreach (var group in ReleaseQuantityComparison.FrozenDemandItems(package, kind)
                              .GroupBy(BomReleaseAggregation.MaterialKey, StringComparer.OrdinalIgnoreCase))
                 {
                     if (!group.Any(item => selected.Contains(item.Id)) || !replaced.Add(group.Key)) continue;
@@ -107,7 +111,7 @@ public static class BomSetReleaseCalculator
         if (prior.Baselines.Count != 0 || historicalVersion is not { State: BomVersionState.Released }
             || historicalVersion.ProjectId != projectId || historicalVersion.Kind != kind) return prior;
         var totals = BomReleaseAggregation.PriorQuantities(historicalVersion.Items.Select(item =>
-            item with { Quantity = item.Quantity * Math.Max(1, historicalVersion.WholeSetMultiplier) }), currentItems);
+            item with { Quantity = item.TotalDemand(historicalVersion.WholeSetMultiplier) }), currentItems);
         return prior with
         {
             BaselineTotals = totals,
@@ -126,7 +130,7 @@ public static class BomSetReleaseCalculator
             var scope = BomReleaseLock.From(package);
             if (!scope.Covers(kind) || package.SelectedBomItemIds.Count == 0 && package.ConfirmedRemovedBomItemIds.Count > 0)
                 continue;
-            var frozen = ReleaseQuantityComparison.FrozenItems(package, kind).Where(item => item.ProjectId == projectId
+            var frozen = ReleaseQuantityComparison.FrozenDemandItems(package, kind).Where(item => item.ProjectId == projectId
                 && (item.Kind == kind || kind == BomKind.NonStandard && item.Kind == BomKind.Mechanical)).ToArray();
             bool Selected(BomItem item) => package.SelectedBomItemIds.Count == 0 || scope.ItemIds.Contains(item.Id);
             // 配置行已冻结本批净增量。长交期也直接按本次申请量占用，不再减去之前的批次。

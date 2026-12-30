@@ -37,6 +37,8 @@ public sealed partial class PdmWorkflowService
         var required = ReleaseRequiredFields(kind, settings.ValidationRules);
         foreach (var row in included)
         {
+            if (row.IsHistoricalRestricted)
+                AddFormalReleaseIssue(issues, row.Id, HistoricalReleaseGuard.Issue(row));
             var missing = BomValidationFieldCatalog.MissingFields(row, required);
             if (missing.Count > 0) AddFormalReleaseIssue(issues, row.Id, $"缺少{string.Join('、', missing.Select(BomValidationFieldCatalog.Label))}");
             if (row.IsPendingClassification) AddFormalReleaseIssue(issues, row.Id, "物料待分类");

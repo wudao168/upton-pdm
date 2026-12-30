@@ -1,0 +1,11 @@
+import type { BomItem } from './types'
+
+// 状态由服务端随来源记录返回，不能通过当前主档、名称或可编辑料号推断。
+export function historicalRestriction(item: Pick<BomItem, 'isHistoricalRestricted' | 'historicalRestrictionLabel'>) {
+  return item.historicalRestrictionLabel?.trim() || (item.isHistoricalRestricted ? '历史受限' : '')
+}
+
+export function historicalRestrictionMessage(item: BomItem) {
+  const label = historicalRestriction(item)
+  return label ? `历史基线（${label}），禁止采购和正式发布。` : ''
+}

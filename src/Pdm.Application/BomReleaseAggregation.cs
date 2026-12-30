@@ -28,6 +28,10 @@ public sealed record U9ReleaseBomSummary(
 
 public static class BomReleaseAggregation
 {
+    // 历史受限行只供查阅。需求、制造和提前抵扣都要在按料号分组前排除，不能误抵同号的正常行。
+    internal static bool IsDemandItem(BomItem row) =>
+        !row.IsHistoricalRestricted && !row.IsManuallyExcluded && !row.IsReleaseExcluded && !row.IsPendingRemoval;
+
     public static U9ReleaseBomSummary BuildForHistory(ReleasePackage package, IEnumerable<ReleasePackage> history)
     {
         var packages=history.ToArray();
@@ -67,6 +71,11 @@ public static class BomReleaseAggregation
         return $"{item.DrawingNumber.Trim().ToUpperInvariant()}|{unit}";
     }
 
+    // U9 的历史总量是首次下发前已存在的需求，不能再次采购。已有 PLM 冻结量优先。
+    internal static decimal HistoricalTotal(IEnumerable<BomItem> rows) =>
+        rows.Sum(row => row.HistoricalOrigin is { IsRestricted: false } origin && origin.Code.Equals(row.DrawingNumber.Trim(), StringComparison.OrdinalIgnoreCase)
+            && origin.Unit == U9UnitCatalog.NormalizeBomUnit(row.Unit) ? origin.Total : 0m);
+
     public static IReadOnlyList<BomItem> PriorLongLeadItems(ReleasePackage package, IEnumerable<ReleasePackage> history)
     {
         var longLeadScope = package.Scope switch
@@ -83,21 +92,22 @@ public static class BomReleaseAggregation
                 && previous.PublishedAt.HasValue
                 && (!package.PublishedAt.HasValue || previous.PublishedAt <= package.PublishedAt))
             .SelectMany(previous => ReleasedItems(previous)
-                .Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval)
+                .Where(IsDemandItem)
                 .Select(item => item with { Quantity = previous.DemandQuantity(item) }))
             .ToArray();
     }
 
     public static IReadOnlyDictionary<string, decimal> PriorQuantities(IEnumerable<BomItem> items) =>
-        items.GroupBy(MaterialKey).ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity));
+        items.Where(item => !item.IsHistoricalRestricted).GroupBy(MaterialKey)
+            .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity));
 
     public static IReadOnlyDictionary<string, decimal> PriorQuantities(
         IEnumerable<BomItem> priorItems,
         IEnumerable<BomItem> currentItems)
     {
-        var priorRows = priorItems as IReadOnlyList<BomItem> ?? priorItems.ToArray();
+        var priorRows = DemandRows(priorItems);
         if (priorRows.Count == 0) return new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
-        var currentRows = currentItems as IReadOnlyList<BomItem> ?? currentItems.ToArray();
+        var currentRows = DemandRows(currentItems);
         var uniquePriorTrackingIds = priorRows.Where(item => item.ReleaseTrackingId != Guid.Empty)
             .GroupBy(item => item.ReleaseTrackingId)
             .Where(group => group.Select(item => item.Id).Distinct().Take(2).Count() == 1)
@@ -117,13 +127,17 @@ public static class BomReleaseAggregation
             .ToDictionary(group => group.Key, group => group.Sum(item => item.Quantity), StringComparer.OrdinalIgnoreCase);
     }
 
+    private static IReadOnlyList<BomItem> DemandRows(IEnumerable<BomItem> items) =>
+        items is IReadOnlyList<BomItem> list && !list.Any(row => row.IsHistoricalRestricted)
+            ? list : items.Where(row => !row.IsHistoricalRestricted).ToArray();
+
     public static U9ReleaseBomSummary Build(ReleasePackage package, IReadOnlyList<BomItem>? priorLongLeadItems = null) =>
         package.SetSelection?.Configuration is null ? BuildCore(package, priorLongLeadItems) : BuildForHistory(package, []);
 
     private static U9ReleaseBomSummary BuildCore(ReleasePackage package, IReadOnlyList<BomItem>? priorLongLeadItems)
     {
         var items = ReleasedItems(package)
-            .Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval)
+            .Where(IsDemandItem)
             .Where(item => !string.IsNullOrWhiteSpace(item.DrawingNumber) && item.Quantity > 0)
             .GroupBy(item => item.Id)
             .Select(group => group.First())
@@ -154,6 +168,8 @@ public static class BomReleaseAggregation
         var priorQuantities = package.Scope is ReleaseScope.StandardFormal or ReleaseScope.NonStandardWithDrawing or ReleaseScope.ElectricalFormal
             ? PriorQuantities(priorLongLeadItems ?? [], items)
             : new Dictionary<string, decimal>();
+        var creditHistory = package.Scope is ReleaseScope.StandardFormal or ReleaseScope.NonStandardWithDrawing or ReleaseScope.ElectricalFormal
+            or ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement;
         var purchase = items
             .GroupBy(item => new
             {
@@ -163,7 +179,7 @@ public static class BomReleaseAggregation
             .Select(group => new U9PurchaseDemandSummaryLine(
                 group.Key.MaterialCode,
                 group.Key.UnitCode,
-                Math.Max(0, group.Sum(item => item.Quantity) - priorQuantities.GetValueOrDefault($"{group.Key.MaterialCode}|{group.Key.UnitCode}")),
+                Math.Max(0, group.Sum(item => item.Quantity) - (creditHistory ? HistoricalTotal(group) : 0) - priorQuantities.GetValueOrDefault($"{group.Key.MaterialCode}|{group.Key.UnitCode}")),
                 group.Select(item => item.Id).Order().ToArray()))
             .Where(line => line.Quantity > 0)
             .OrderBy(line => line.MaterialCode, StringComparer.OrdinalIgnoreCase)

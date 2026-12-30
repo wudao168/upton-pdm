@@ -88,15 +88,60 @@ public sealed class U9MaterialFullSyncServiceTests
         var standard = (await materials.FindCategoryAsync("0102", default))!;
         await materials.SaveCategoryAsync(electrical with { IsVisible = false }, electrical.RowVersion, default);
         await materials.SaveCategoryAsync(standard with { IsActive = false }, standard.RowVersion, default);
-        foreach (var code in new[] { "", "01", "0101", "0102", "missing" })
+        foreach (var code in new[] { "", "0101", "0102", "missing" })
             await Assert.ThrowsAsync<PdmRuleException>(() => service.SaveSettingsAsync(settings with { CategoryCodes = ["0204", code] }, "admin", default));
         var status = await service.GetStatusAsync(default);
         Assert.Empty(status.Settings.CategoryCodes!);
         Assert.Empty((await service.GetSettingsAsync(default)).CategoryCodes!);
-        Assert.All(status.CategoryOptions.Where(option => option.Code is "01" or "0101" or "0102"), option => Assert.False(option.Selectable));
+        Assert.All(status.CategoryOptions.Where(option => option.Code is "0101" or "0102"), option => Assert.False(option.Selectable));
         await Assert.ThrowsAsync<PdmRuleException>(() => service.SynchronizeAsync("admin", "Scheduled", default, settings));
         Assert.Equal(0, client.AuthenticationCallCount);
         Assert.Null(await service.GetLatestRunAsync(default));
+    }
+
+    [Fact]
+    public async Task SynchronizeUnmappedCategoryAndSpecifiedCodes_KeepU9IdentityAndDoNotExpandExplicitScope()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        var client = new RecordingClient();
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(), client, clock);
+        await materials.SaveIntegrationConfigurationAsync(new("http://u9.test", "01", "7", "pdm", "PDM",
+            "protected:secret", U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        client.ExtraItems["01040000002"] = new("urn:two", "01040000002", "生产辅料", U9CategoryCode: "0104", U9UnitCode: "001");
+        client.ExtraItems["0000123"] = new("urn:other", "0000123", "未知目录中的料品", U9CategoryCode: "AB50", U9UnitCode: "001");
+        client.IncludeUnrequestedItem = true;
+
+        var status = await service.GetStatusAsync(default);
+        var unmapped = Assert.Single(status.CategoryOptions, item => item.Code == "0104");
+        Assert.True(unmapped.Selectable);
+        Assert.False(unmapped.AllowCreate);
+        Assert.False(unmapped.Selected);
+        Assert.Null(unmapped.PdmKind);
+        var settings = await service.SaveSettingsAsync(status.Settings with { CategoryCodes = ["0104"] }, "admin", default);
+        Assert.Equal(["0104"], settings.CategoryCodes);
+        var run = await service.SynchronizeAsync("admin", "Manual", default, settings);
+        Assert.Equal(1, run.CreatedCount);
+        var stored = (await materials.FindMaterialByCodeAsync("01040000002", default))!;
+        Assert.Equal(MaterialKind.Unclassified, stored.Kind);
+        Assert.Equal("0104", stored.CategoryCode);
+        Assert.Equal("urn:two", stored.U9ItemId);
+
+        client.QueriedCategories.Clear();
+        var results = await service.SynchronizeCodesAsync([" 0000123 ", "01040000002", "missing", "0000123"], "admin", default);
+        Assert.Equal(["Imported", "Reconciled", "Skipped"], results.Select(row => row.Status));
+        Assert.Empty(client.QueriedCategories);
+        Assert.Equal(0, client.PostCallCount);
+        Assert.Null(await materials.FindMaterialByCodeAsync("unrequested", default));
+        Assert.Equal(run.Id, (await service.GetLatestRunAsync(default))?.Id);
+        Assert.Equal(stored.Id, (await materials.FindMaterialByCodeAsync(stored.MaterialCode, default))!.Id);
+        var unknown = (await materials.FindMaterialByCodeAsync("0000123", default))!;
+        Assert.Equal("AB50", unknown.U9CategoryCode);
+        Assert.Null(unknown.CategoryCode);
+        Assert.Equal(MaterialKind.Unclassified, unknown.Kind);
+        var repeated = Assert.Single(await service.SynchronizeCodesAsync(["0000123"], "admin", default));
+        Assert.Equal("Reconciled", repeated.Status);
+        Assert.DoesNotContain("分类", repeated.Message ?? "");
     }
 
     [Fact]
@@ -395,8 +440,187 @@ public sealed class U9MaterialFullSyncServiceTests
         Assert.True(observed.LastU9SyncedAt > previousSync);
     }
 
+    [Fact]
+    public async Task Checkpoint_RevalidatesSourceAndScope_AndDoesNotMarkReusedRowsMissing()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        await materials.SaveIntegrationConfigurationAsync(new(
+            "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:secret",
+            U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        var settings = U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0102"], DetailBatchSize = 1 };
+        await materials.SaveU9MaterialFullSyncSettingsAsync(settings, default);
+        using var stop = new CancellationTokenSource();
+        var client = new RecordingClient { Versions = new() { ["01020000150"] = "1", ["01020000151"] = "1" } };
+        client.BeforeDetail = () => { if (client.DetailBatchSizes.Count == 1) stop.Cancel(); };
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(),
+            client, clock, new U9MaterialSyncTuning { DetailConcurrency = 1 });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.SynchronizeAsync("qa", "Manual", stop.Token));
+        var interrupted = (await service.GetLatestRunAsync(default))!;
+        Assert.Equal(U9MaterialFullSyncStatus.Interrupted, interrupted.Status);
+        Assert.Equal(1, interrupted.Progress!.Processed);
+        Assert.Null(await materials.FindMaterialByCodeAsync("01020000151", default));
+        client.BeforeDetail = null;
+        var resumed = await service.SynchronizeAsync("qa", "Manual", default);
+        Assert.True(resumed.Progress!.Resuming);
+        Assert.Equal(interrupted.Progress.CycleId, resumed.Progress.CycleId);
+        Assert.Equal(1, resumed.Progress.Reused);
+        Assert.Equal(1, resumed.CreatedCount);
+        var first = await materials.FindMaterialByCodeAsync("01020000150", default);
+        Assert.NotEqual(MaterialMasterReconciliation.MissingItem, first!.U9ReconciliationMessage);
+        client.Versions["01020000151"] = "2";
+        var changed = await service.SynchronizeAsync("qa", "Scheduled", default);
+        Assert.False(changed.Progress!.IsFull);
+        Assert.Equal(1, changed.Progress.Reused);
+        Assert.Equal(1, changed.RefreshedCount);
+        Assert.Equal(resumed.Progress.LastFullAt, changed.Progress.LastFullAt);
+        var unchanged = await service.SynchronizeAsync("qa", "Scheduled", default);
+        Assert.Equal(2, unchanged.Progress!.Reused);
+        Assert.Equal(0, unchanged.RefreshedCount);
+        Assert.Equal(first, await materials.FindMaterialByCodeAsync(first.MaterialCode, default));
+        await service.GetDifferencesAsync(unchanged.Id, default);
+        var aged = unchanged with { Progress = unchanged.Progress with { LastFullAt = clock.GetUtcNow().AddDays(-8) } };
+        await materials.SaveU9MaterialFullSyncRunAsync(aged, default);
+        var periodic = await service.SynchronizeAsync("qa", "Scheduled", default);
+        Assert.True(periodic.Progress!.IsFull);
+        Assert.Equal(2, periodic.RefreshedCount);
+        var config = await materials.GetIntegrationConfigurationAsync(default);
+        await materials.SaveIntegrationConfigurationAsync(config with { OrganizationCode = "8" }, default);
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.GetDifferencesAsync(periodic.Id, default));
+        var other = await service.SynchronizeAsync("qa", "Scheduled", default);
+        Assert.True(other.Progress!.IsFull);
+        Assert.Equal(0, other.Progress.Reused);
+        Assert.Equal(0, client.PostCallCount);
+    }
+
+    [Fact]
+    public async Task IncompletePage_LeavesPriorRecordsAlone_AndMissingDetailsAreExportable()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        await materials.SaveIntegrationConfigurationAsync(new(
+            "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:secret",
+            U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with { CategoryCodes = ["0102"] }, default);
+        var repository = new InMemoryPdmRepository(clock);
+        U9MaterialFullSyncService Service(RecordingClient client) => new(materials, repository, new TestProtector(), client, clock);
+        await Service(new()).SynchronizeAsync("qa", "Manual", default);
+        var original = await materials.FindMaterialByCodeAsync("01020000150", default);
+        var broken = await Service(new() { Incomplete = true }).SynchronizeAsync("qa", "Manual", default);
+        Assert.Equal(U9MaterialFullSyncStatus.Failed, broken.Status);
+        Assert.Equal(original, await materials.FindMaterialByCodeAsync("01020000150", default));
+        var incomplete = Service(new(missingDetailCode: "01020000152"));
+        var skipped = await incomplete.SynchronizeAsync("qa", "Manual", default);
+        Assert.NotEqual(skipped.CompletedAt, skipped.Progress!.LastFullAt);
+        Assert.Contains((await incomplete.GetDifferencesAsync(skipped.Id, default)).Rows,
+            x => x.Code == "01020000152" && x.Issue.Contains("明细"));
+        Assert.NotEqual(MaterialMasterReconciliation.MissingItem, (await materials.FindMaterialByCodeAsync("01020000150", default))!.U9ReconciliationMessage);
+    }
+
+    [Fact]
+    public async Task InterruptedFinalSave_DoesNotAdvanceFullTime_AndResumesCommittedRows()
+    {
+        var clock = TimeProvider.System;
+        var materials = new InMemoryMaterialRepository(clock);
+        await materials.SaveIntegrationConfigurationAsync(new(
+            "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:secret",
+            U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with
+            { CategoryCodes = ["0102"] }, default);
+        using var stop = new CancellationTokenSource();
+        var client = new RecordingClient
+        {
+            Versions = new() { ["01020000150"] = "1", ["01020000151"] = "1" },
+            BeforeStockPlans = stop.Cancel
+        };
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(), client, clock);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.SynchronizeAsync("qa", "Manual", stop.Token));
+        var interrupted = (await service.GetLatestRunAsync(default))!;
+        Assert.Equal(U9MaterialFullSyncStatus.Interrupted, interrupted.Status);
+        Assert.Null(interrupted.Progress!.LastFullAt);
+        Assert.Equal("核对库存规划", interrupted.Progress.Stage);
+        client.BeforeStockPlans = null;
+        var finished = await service.SynchronizeAsync("qa", "Scheduled", default);
+        Assert.True(finished.Progress!.Resuming);
+        Assert.Equal(2, finished.Progress.Reused);
+        Assert.Equal(finished.CompletedAt, finished.Progress.LastFullAt);
+    }
+
+    [Fact]
+    public async Task IdleTimeout_RenewsOnProgressPastTwoHours_AndPreservesLastFullOnStall()
+    {
+        var clock = new SyncClock();
+        var materials = new InMemoryMaterialRepository(clock);
+        await materials.SaveIntegrationConfigurationAsync(new(
+            "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:secret",
+            U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", clock.GetUtcNow()), default);
+        await materials.SaveU9MaterialFullSyncSettingsAsync(U9MaterialFullSyncSettings.Default with
+            { CategoryCodes = ["0102"], DetailBatchSize = 1 }, default);
+        var client = new RecordingClient { BeforeDetail = () => clock.Advance(61) };
+        var service = new U9MaterialFullSyncService(materials, new InMemoryPdmRepository(clock), new TestProtector(),
+            client, clock, new U9MaterialSyncTuning { IdleMinutes = 75, DetailConcurrency = 1 });
+        var completed = await service.SynchronizeAsync("qa", "Manual", default);
+        Assert.Equal(U9MaterialFullSyncStatus.Succeeded, completed.Status);
+        Assert.True(completed.CompletedAt - completed.StartedAt > TimeSpan.FromHours(2));
+        Assert.Equal(completed.CompletedAt, completed.Progress!.LastFullAt);
+
+        clock.Advance(1);
+        client.BeforeDetail = () => clock.Advance(76);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.SynchronizeAsync("qa", "Manual", default));
+        var stalled = (await service.GetLatestRunAsync(default))!;
+        Assert.Equal(U9MaterialFullSyncStatus.Interrupted, stalled.Status);
+        Assert.Contains("75 分钟无进展", stalled.LastError);
+        Assert.Equal(completed.CompletedAt, stalled.Progress!.LastFullAt);
+        Assert.Equal("0102", stalled.Progress.CategoryCode);
+        Assert.Equal(0, client.PostCallCount);
+    }
+
+    private sealed class SyncClock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UtcNow;
+        private readonly List<Deadline> deadlines = [];
+        public override DateTimeOffset GetUtcNow() => now;
+
+        public void Advance(int minutes)
+        {
+            now = now.AddMinutes(minutes);
+            foreach (var deadline in deadlines.ToArray()) deadline.Tick();
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var deadline = new Deadline(this, callback, state);
+            deadline.Change(dueTime, period);
+            deadlines.Add(deadline);
+            return deadline;
+        }
+
+        private sealed class Deadline(SyncClock clock, TimerCallback callback, object? state) : ITimer
+        {
+            private DateTimeOffset? end;
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Assert.Equal(Timeout.InfiniteTimeSpan, period);
+                end = dueTime == Timeout.InfiniteTimeSpan ? null : clock.now + dueTime;
+                return true;
+            }
+            public void Tick()
+            {
+                if (end is not { } due || due > clock.now) return;
+                end = null;
+                callback(state);
+            }
+            public void Dispose() => clock.deadlines.Remove(this);
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
+    }
+
     private sealed class RecordingClient : IU9OpenApiClient
     {
+        public Dictionary<string,string>? Versions { get; init; }
+        public Action? BeforeDetail { get; set; }
+        public Action? BeforeStockPlans { get; set; }
+        public bool Incomplete { get; init; }
         private readonly bool expireFirstDetailToken;
         private readonly bool failFirstReferenceRequest;
         private readonly string? missingDetailCode;
@@ -424,10 +648,12 @@ public sealed class U9MaterialFullSyncServiceTests
         public IReadOnlyList<MaterialStockPlan>? NonZeroStockPlans { get; init; }
         public Dictionary<string, MaterialStockPlan> RecheckedStockPlans { get; } = new();
         public Dictionary<string,U9ItemReference> ExtraItems { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool IncludeUnrequestedItem { get; set; }
         public List<string[]> StockPlanQueries { get; } = [];
         public Task<IReadOnlyList<MaterialStockPlan>?> QueryStockPlansAsync(string baseUrl, string token, string enterpriseCode,
             string organizationCode, DateTimeOffset syncedAt, CancellationToken cancellationToken, IReadOnlyList<string>? materialCodes = null)
         {
+            BeforeStockPlans?.Invoke();
             if (materialCodes is null) return Task.FromResult(NonZeroStockPlans);
             StockPlanQueries.Add(materialCodes.ToArray());
             return Task.FromResult<IReadOnlyList<MaterialStockPlan>?>(materialCodes.Where(RecheckedStockPlans.ContainsKey).Select(code => RecheckedStockPlans[code]).ToArray());
@@ -447,6 +673,8 @@ public sealed class U9MaterialFullSyncServiceTests
 
         public Task<U9ItemQueryResult> QueryItemsAsync(string baseUrl, string path, string token, string payloadJson, CancellationToken cancellationToken)
         {
+            BeforeDetail?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
             if (expireFirstDetailToken && !detailTokenExpired)
             {
                 detailTokenExpired = true;
@@ -466,7 +694,8 @@ public sealed class U9MaterialFullSyncServiceTests
                     9, "U9品牌", null, null, null, null, null, null)
                     { StockPlan = new("7", true, 10, 30, "001", "个") })
                 .ToArray();
-            return Task.FromResult(new U9ItemQueryResult(0, null, items));
+            return Task.FromResult(new U9ItemQueryResult(0, null, IncludeUnrequestedItem
+                ? [.. items, new("urn:extra", "unrequested", U9CategoryCode: "0104", U9UnitCode: "001")] : items));
         }
 
         public Task<U9UomQueryResult> QueryUomsAsync(string baseUrl, string token, string payloadJson, CancellationToken cancellationToken) =>
@@ -477,7 +706,7 @@ public sealed class U9MaterialFullSyncServiceTests
         {
             var page = await QueryCustomerReferencesAsync(baseUrl, U9MaterialContract.CustomerReferencePath, token,
                 U9MaterialPayloadFactory.ReferencePayload(organizationCode,categoryCode,pageSize,pageOffset), cancellationToken);
-            return new(page.ResponseCode, page.ResponseMessage, page.Customers.Select(row => row.Code).ToArray(), page.TotalCount);
+            return new(page.ResponseCode, page.ResponseMessage, page.Customers.Select(row => row.Code).ToArray(), Incomplete ? 100 : page.TotalCount, Versions);
         }
 
         public Task<U9CustomerQueryResult> QueryCustomerReferencesAsync(
@@ -517,6 +746,8 @@ public sealed class U9MaterialFullSyncServiceTests
                     ? [new("01020000150", "U9标准件150"), new("01020000151", "U9标准件151")]
                     : [new(missingDetailCode, "U9暂缺明细料品")]
                 : [];
+            if (categoryCode == "0104" && pageIndex == 0 && ExtraItems.ContainsKey("01040000002"))
+                rows = [new("01040000002", "生产辅料")];
             return Task.FromResult(new U9CustomerQueryResult(0, null, rows, rows.Count));
         }
     }

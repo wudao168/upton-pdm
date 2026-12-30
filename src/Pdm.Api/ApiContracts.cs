@@ -395,7 +395,7 @@ public sealed record EmergencyApprovalRequest(
     string Reason);
 
 public sealed record ReplaceBomRequest(IReadOnlyList<BomItemInput> Items, IReadOnlyList<BomSummaryEdit>? SummaryRows = null, IReadOnlyList<Guid>? SummaryOrder = null,
-    IReadOnlyList<BomConfigurationQuantityChange>? ConfigurationQuantities = null);
+    IReadOnlyList<BomConfigurationQuantityChange>? ConfigurationQuantities = null, string? EditBase = null);
 public sealed record UpdateBomMultiplierRequest(int Multiplier, int ExpectedMultiplier);
 public sealed record ConfirmBomReleaseRequest(IReadOnlyDictionary<Guid, string> Tokens, bool Confirmed, string? Reason);
 
@@ -423,11 +423,14 @@ public sealed record BatchUpdateBomItemsRequest(
     string? HeatTreatment = null,
     string? ImpactStage = null);
 
-public sealed record BatchDeleteBomItemsRequest(IReadOnlyList<Guid> ItemIds, string Reason);
+public sealed record BatchDeleteBomItemsRequest(IReadOnlyList<Guid> ItemIds, string Reason,
+    IReadOnlyDictionary<string, string>? EditBases = null);
 
-public sealed record BatchRestoreBomItemsRequest(IReadOnlyList<Guid> ItemIds, string Mode = "Original");
+public sealed record BatchRestoreBomItemsRequest(IReadOnlyList<Guid> ItemIds, string Mode = "Original",
+    IReadOnlyDictionary<string, string>? EditBases = null);
 
-public sealed record PermanentlyDeleteManualBomItemsRequest(IReadOnlyList<Guid> ItemIds);
+public sealed record PermanentlyDeleteManualBomItemsRequest(IReadOnlyList<Guid> ItemIds,
+    IReadOnlyDictionary<string, string>? EditBases = null);
 
 public sealed record SetBomReleaseExclusionRequest(
     IReadOnlyList<Guid> ItemIds,

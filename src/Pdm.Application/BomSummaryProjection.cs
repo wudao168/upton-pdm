@@ -50,6 +50,7 @@ public static class BomSummaryProjection
             }
             return new {
                 item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval, item.EngineeringKitReferenceId, item.RelationMainBomItemId,
+                History = item.HistoricalOrigin is null ? (Guid?)null : item.Id,
                 Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null,
                 ConfiguredMain = item.RelationAllocations.Count > 0 && !item.EngineeringKitReferenceId.HasValue ? item.Id : (Guid?)null,
                 DeletedSource = item.IsManuallyExcluded && item.SourceDocumentId.HasValue,
@@ -111,6 +112,10 @@ public static class BomSummaryProjection
         if (Fingerprint(expected) != Fingerprint(current))
             throw new PdmConflictException("BOM 已被其他操作修改，请刷新后重新选择物料。");
     }
+
+    // Bind the complete persisted working set, including the empty set, to its project and category.
+    public static string EditBase(Guid projectId, BomKind kind, string fingerprint) =>
+        $"{projectId:N}/{kind}/{fingerprint}";
 
     private sealed class SummaryBuffer : IDisposable
     {

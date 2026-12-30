@@ -119,6 +119,13 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.HistoricalBomSync)
         };
 
+    public static AuthorizationSettings EnableHistoricalBomDetailDefaults(AuthorizationSettings settings) =>
+        settings.HistoricalBomDetailDefaultsApplied ? settings : settings with
+        {
+            HistoricalBomDetailDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.HistoricalBomDetail)
+        };
+
     public static AuthorizationSettings EnablePurchaseCostDefaults(AuthorizationSettings settings) =>
         settings.PurchaseCostDefaultsApplied ? settings : settings with
         {

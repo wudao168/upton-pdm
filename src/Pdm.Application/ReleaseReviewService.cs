@@ -113,7 +113,7 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
             }
         }
         var grouped = package.Scope is not (ReleaseScope.PlannedOutsidePurchase or ReleaseScope.Nameplate);
-        decimal PreviousQuantity(BomItem item) => previousRelease?.DemandQuantity(item) ?? item.Quantity * previousMultiplier;
+        decimal PreviousQuantity(BomItem item) => previousRelease?.DemandQuantity(item) ?? item.TotalDemand(previousMultiplier);
         var configured = package.SetSelection?.Configuration?.Rows.SelectMany(row =>
             row.SourceBomItemIds.Select(id => (id, row))).ToDictionary(entry => entry.id, entry => entry.row);
         string Group(BomItem b) => !grouped || b.CopiedFromBomItemId.HasValue ? b.Id.ToString()

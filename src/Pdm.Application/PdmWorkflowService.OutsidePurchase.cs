@@ -80,18 +80,57 @@ public sealed partial class PdmWorkflowService
         }
     }
 
+    // 计划外申请既可引用 BOM 行，也可直接引用料品。按当前项目和类别核对历史原号、现号和来源行，
+    // 避免改号或切换引用入口后丢失限制。临近终审、发布时也重新读取，不能依赖草稿中的显示状态。
+    private sealed class OutsidePurchaseBom
+    {
+        public Dictionary<Guid, BomItem> Selectable { get; } = [];
+        private readonly Dictionary<(BomKind, Guid), BomItem> restricted = [];
+        private readonly Dictionary<(BomKind, string), BomItem> restrictedCodes = [];
+
+        public void Add(BomItem row, bool selectable)
+        {
+            if (row.HistoricalOrigin is { IsRestricted: true } origin)
+            {
+                restricted[(row.Kind, row.Id)] = row;
+                foreach (var code in new[] { origin.Code, row.DrawingNumber })
+                    if (!string.IsNullOrWhiteSpace(code)) restrictedCodes[(row.Kind, code.Trim().ToUpperInvariant())] = row;
+            }
+            else if (selectable && row.DeletedAt is null && IsPublishableBomItem(row) && !row.IsPendingClassification && !row.IsManualUnmatched)
+                Selectable[row.Id] = row;
+        }
+
+        public void RequireAllowed(int sequence, BomKind kind, Guid? sourceId, string? code)
+        {
+            var row = sourceId.HasValue ? restricted.GetValueOrDefault((kind, sourceId.Value)) : null;
+            if (row is null && !string.IsNullOrWhiteSpace(code))
+                row = restrictedCodes.GetValueOrDefault((kind, code.Trim().ToUpperInvariant()));
+            if (row is not null)
+                throw new PdmRuleException($"第{sequence}项：{HistoricalReleaseGuard.Issue(row)}");
+        }
+    }
+
+    private async Task<OutsidePurchaseBom> ReadOutsidePurchaseBomAsync(Guid projectId, IEnumerable<BomKind> kinds,
+        IReadOnlySet<BomKind>? referenced, CancellationToken ct)
+    {
+        var result = new OutsidePurchaseBom();
+        foreach (var kind in kinds.Distinct())
+        {
+            var selectable = referenced?.Contains(kind) == true;
+            var rows = selectable ? await repository.GetBomAsync(projectId, kind, ct)
+                : await repository.GetBomItemsForUpdateAsync(projectId, kind, ct);
+            foreach (var row in rows)
+                if (row.ProjectId == projectId && row.Kind == kind) result.Add(row, selectable);
+        }
+        return result;
+    }
+
     private async Task<BomItem[]> ResolveOutsideRowsAsync(Guid projectId, OutsidePurchaseInput input,
         AuthorizationPolicy.ProjectGrantSnapshot grant, string actor, UserRole role, CancellationToken ct)
     {
         if (input.Items is not { Count: > 0 } || input.Items.Any(row => row is null))
             throw new PdmRuleException("请至少选择一项购买物料。");
         RequireOutsideRows(grant, input.Items.Select(row => row.Kind));
-        var bom = new Dictionary<Guid, BomItem>();
-        foreach (var kind in input.Items.Where(row => row.BomItemId.HasValue).Select(row => row.Kind).Distinct())
-            foreach (var row in await repository.GetBomAsync(projectId, kind, ct))
-                if (row.ProjectId == projectId && row.Kind == kind && row.DeletedAt is null && IsPublishableBomItem(row)
-                    && !row.IsPendingClassification && !row.IsManualUnmatched) bom[row.Id] = row;
-
         var materialIds = input.Items.Where(row => row.MaterialId.HasValue).Select(row => row.MaterialId!.Value).Distinct().ToArray();
         var masters = materialRepository ?? throw new PdmRuleException("料品主档服务不可用，请联系管理员。");
         if (materialIds.Length > 0 && !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialView, ct)
@@ -100,6 +139,9 @@ public sealed partial class PdmWorkflowService
             throw new UnauthorizedAccessException("当前账号没有引用料品主档的权限。");
         var byId = materialIds.Length == 0 ? new Dictionary<Guid, PdmMaterial>()
             : (await masters.FindMaterialsByIdsAsync(materialIds, ct)).ToDictionary(m => m.Id);
+        var working = await ReadOutsidePurchaseBomAsync(projectId, input.Items.Select(row => row.Kind),
+            input.Items.Where(row => row.BomItemId.HasValue).Select(row => row.Kind).ToHashSet(), ct);
+        var bom = working.Selectable;
         var nonStandardIds = input.Items.Where(row => row.Kind == BomKind.NonStandard && row.BomItemId.HasValue
             && bom.ContainsKey(row.BomItemId.Value)).Select(row => row.BomItemId!.Value).Distinct().ToArray();
         var linkedCodes = nonStandardIds.Length > 0
@@ -141,10 +183,11 @@ public sealed partial class PdmWorkflowService
             if (line.BomItemId.HasValue == line.MaterialId.HasValue)
                 throw new PdmRuleException($"第{seq}项请从项目 BOM 或料品主档中选择一个来源。");
             var source = line.BomItemId is Guid rowId ? bom.GetValueOrDefault(rowId) : null;
+            var master = source is null ? byId.GetValueOrDefault(line.MaterialId ?? Guid.Empty)
+                : byCode.GetValueOrDefault(MasterCode(source));
+            working.RequireAllowed(seq, line.Kind, line.BomItemId, master?.MaterialCode);
             if (line.BomItemId.HasValue && (source is null || source.Kind != line.Kind))
                 throw new PdmConflictException($"第{seq}项已移除、分类不符或不属于当前项目，请重新选择。");
-            var master = source is null ? byId.GetValueOrDefault(line.MaterialId!.Value)
-                : byCode.GetValueOrDefault(MasterCode(source));
             var expected = line.Kind switch { BomKind.Standard => MaterialKind.Standard, BomKind.Electrical => MaterialKind.Electrical,
                 _ => MaterialKind.NonStandard };
             if (master is not { ApprovalStatus: MaterialApprovalStatus.Approved, IsArchived: false } || master.Kind != expected
@@ -177,11 +220,13 @@ public sealed partial class PdmWorkflowService
     private async Task CheckOutsideMasterStatusAsync(ReleasePackage package, CancellationToken ct)
     {
         var rows = OutsidePurchaseDetails.Rows(package).ToArray();
+        var working = await ReadOutsidePurchaseBomAsync(package.ProjectId, rows.Select(row => row.Kind), null, ct);
         var masters = materialRepository ?? throw new PdmRuleException("料品主档服务不可用，请联系管理员。");
         var current = (await masters.FindMaterialsByCodesAsync(rows.Select(row => row.DrawingNumber).ToArray(), ct))
             .ToLookup(master => master.MaterialCode, StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows)
         {
+            working.RequireAllowed(row.Sequence, row.Kind, row.OutsidePurchaseOrigin?.BomItemId, row.DrawingNumber);
             var matches = current[row.DrawingNumber].ToArray();
             if (matches.Length != 1 || matches[0] is not { ApprovalStatus: MaterialApprovalStatus.Approved, IsArchived: false,
                     U9SyncConfirmed: true } || matches[0].U9IsEffective == false || string.IsNullOrWhiteSpace(matches[0].U9ItemCode)

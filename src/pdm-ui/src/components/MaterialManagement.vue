@@ -28,6 +28,7 @@ import {
   archiveMaterial,
   approveMaterial,
   changeApprovedMaterial,
+  classifyU9Material,
   createMaterialSyncBatch,
   createMaterial,
   deleteMaterial,
@@ -73,6 +74,7 @@ import type {
   MaterialCategory,
   MaterialCodeApplication,
   MaterialImportPreview,
+  MaterialKind,
   MaterialDuplicateField,
   MaterialDuplicateRule,
   MaterialRemovalReadiness,
@@ -413,10 +415,7 @@ function openBrandFilter(visible: boolean) {
 type MaterialCategoryNode = CategoryTreeNode<MaterialCategory>
 const categoryTree = computed(() => buildCategoryTree(categories.value))
 const materialCategoryTree = computed(() => {
-  const prune = (items: MaterialCategoryNode[]): MaterialCategoryNode[] => items
-    .map(item => ({ ...item, children: prune(item.children) }))
-    .filter(item => item.allowCreate || item.pdmKind || item.children.length > 0)
-  return prune(buildCategoryTree(categories.value.filter(category => category.isVisible && category.isActive)))
+  return buildCategoryTree(categories.value.filter(category => category.isVisible && category.isActive))
 })
 type BrowseCategoryNode = { id: string; label: string; children: BrowseCategoryNode[] }
 const materialCategoryNodes = computed(() => {
@@ -604,6 +603,37 @@ const materialCodePlaceholder = computed(() => {
   return category ? `${category.numberPrefix} + ${category.sequenceLength}位流水（保存后生成）` : '选择开放分类后自动生成'
 })
 const selectedMaterial = computed(() => selectedMaterials.value.length === 1 ? selectedMaterials.value[0] : null)
+const classificationKinds = {
+  Electrical: '电气件', Standard: '标准件', NonStandard: '非标件', Product: '产品/组件',
+} satisfies Record<Exclude<MaterialKind, 'Unclassified'>, string>
+const classificationTarget = ref<PdmMaterial | null>(null)
+const classificationKind = ref<Exclude<MaterialKind, 'Unclassified'>>()
+const classifying = ref(false)
+
+function openClassification(item: PdmMaterial) {
+  classificationKind.value = undefined
+  classificationTarget.value = item
+}
+
+async function saveClassification() {
+  const item = classificationTarget.value, kind = classificationKind.value
+  if (!props.canEdit || !item || !kind || classifying.value) return
+  const token = props.token
+  classifying.value = true
+  try {
+    await classifyU9Material(item.id, kind, item.rowVersion, token)
+    if (token !== props.token || classificationTarget.value !== item) return
+    classificationTarget.value = null
+    ElMessage.success('PLM 业务分类已保存')
+    await loadMaterialPage()
+  } catch (error) {
+    if (token === props.token) ElMessage.error(error instanceof Error ? error.message : '料品归类失败，请刷新后重试。')
+  } finally {
+    classifying.value = false
+  }
+}
+
+watch([() => props.token, () => props.canEdit], () => { classificationTarget.value = null })
 const editingMaterial = computed(() => materials.value.find(item => item.id === editingId.value) ?? null)
 const relationByMaterialId = computed(() => new Map(materialRelations.value.filter(item => !item.isArchived)
   .flatMap(item => [...relationMains(item), ...relationMains(item, false)].map(main => [main.materialId, item] as const))))
@@ -1820,6 +1850,18 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
 <template>
   <MaterialBrandLibrary v-if="brandLibraryOpen" :token="token" :can-manage="canEdit" @close="brandLibraryOpen = false" />
   <ObjectInspector v-model="inspectionOpen" :title="inspection?.name || '料品详情'" :fields="inspectionFields" />
+  <el-dialog v-if="classificationTarget && canEdit" :model-value="true" title="设置 PLM 业务分类" width="min(440px, 96vw)"
+    class="pdm-fit-dialog" align-center append-to-body :close-on-click-modal="false" :close-on-press-escape="!classifying"
+    :show-close="!classifying" @close="classificationTarget = null">
+    <el-form label-position="top" :disabled="classifying" @submit.prevent="saveClassification">
+      <el-form-item :label="classificationTarget.materialCode + ' · ' + classificationTarget.name">
+        <el-select v-model="classificationKind" aria-label="PLM 业务分类" placeholder="选择分类">
+          <el-option v-for="(label, kind) in classificationKinds" :key="kind" :label="label" :value="kind" />
+        </el-select>
+      </el-form-item>
+      <el-button native-type="submit" type="primary" data-pdm-primary :disabled="!classificationKind" :loading="classifying">保存</el-button>
+    </el-form>
+  </el-dialog>
   <section class="material-page pdm-panel" :aria-busy="loading || materialPageLoading">
     <el-tabs v-model="activeTab" class="material-tabs">
       <el-tab-pane label="料品主档" name="materials">
@@ -1847,6 +1889,9 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
             <template #default="{ row }">
               <el-tag v-if="row.isRecommended" size="small" type="warning">推荐</el-tag>
               <button type="button" class="pdm-inspect-link pdm-text-action" v-stocked-material="row.materialCode" :aria-label="`查看料品 ${row.materialCode || row.name} 详情`" @click.stop="inspectMaterial(row)">{{ row.name || '详情' }}</button>
+              <button v-if="row.kind === 'Unclassified' && canEdit && !row.isArchived" type="button" class="pdm-text-action"
+                :aria-label="`归类料品 ${row.materialCode}`" @click.stop="openClassification(row)">未归类</button>
+              <span v-else-if="row.kind === 'Unclassified'" class="pdm-muted">未归类</span>
             </template>
           </el-table-column>
           <el-table-column align="center" header-align="center" v-if="canViewRelations" label="关联配置" min-width="88"><template #default="{ row }"><el-button link :type="relationStatus(row).type" :aria-label="`查看 ${row.materialCode} 的关联物料`" @click.stop="openRelationDetail(row)">{{ relationStatus(row).label }}</el-button></template></el-table-column>

@@ -16,7 +16,7 @@ public sealed partial class U9OpenApiClient
             EntityFullName = "UFIDA.U9.CBO.SCM.Item.ItemMaster",
             PageIndex = pageOffset + 1,
             PageSize = pageSize,
-            ReturnFields = new[] { "ID", "Code", "Org.Code", "MainItemCategory.Code" },
+            ReturnFields = new[] { "ID", "Code", "Org.Code", "MainItemCategory.Code", "SysVersion", "ModifiedOn" },
             Filters = new[]
             {
                 new { Field = "Org.Code", Operator = "eq", Value = organizationCode },
@@ -42,6 +42,7 @@ public sealed partial class U9OpenApiClient
         if (rows.ValueKind != JsonValueKind.Array)
             throw new PdmRuleException("U9C料品清单明细格式异常，无法确认数量。");
         var codes = new List<string>(rows.GetArrayLength());
+        var versions = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         foreach (var row in rows.EnumerateArray())
         {
             var materialCode = EntityText(row, "Code")?.Trim();
@@ -50,7 +51,10 @@ public sealed partial class U9OpenApiClient
                 || !string.Equals(EntityText(row, "MainItemCategory.Code"), categoryCode, StringComparison.OrdinalIgnoreCase))
                 throw new PdmRuleException($"U9C料品清单第 {pageOffset + 1} 页返回了空料号或组织、主分类不一致的记录，已停止该分类对账。");
             codes.Add(materialCode);
+            var version = EntityText(row, "SysVersion");
+            if (!string.IsNullOrWhiteSpace(version))
+                versions[materialCode] = $"{EntityText(row, "ID")}/{version}/{EntityText(row, "ModifiedOn")}";
         }
-        return new(0, null, codes, ReadInt(root, "TotalCount"));
+        return new(0, null, codes, ReadInt(root, "TotalCount"), versions);
     }
 }

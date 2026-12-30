@@ -87,10 +87,14 @@ public sealed class MaterialService(
         await RequireAnyPermissionAsync(actor, role, [PermissionCodes.MaterialView, PermissionCodes.BomEdit, PermissionCodes.StandardLibraryView], cancellationToken);
         if (field is not ("drawingNumber" or "specification" or "name")) throw new PdmRuleException("仅支持按物料编码、型号或名称精确匹配。");
         if (string.IsNullOrWhiteSpace(value)) return [];
-        if (field == "name") return await materials.FindApprovedMaterialsByNameAsync(value.Trim(), cancellationToken);
-        if (field == "specification") return await materials.FindApprovedMaterialsBySpecificationAsync(value.Trim(), cancellationToken);
+        if (field == "name" || field == "specification")
+        {
+            var matches = field == "name" ? await materials.FindApprovedMaterialsByNameAsync(value.Trim(), cancellationToken)
+                : await materials.FindApprovedMaterialsBySpecificationAsync(value.Trim(), cancellationToken);
+            return matches.Where(material => material.Kind != MaterialKind.Unclassified).ToArray();
+        }
         var material = await materials.FindMaterialByCodeAsync(value.Trim(), cancellationToken);
-        return material is { IsArchived: false, ApprovalStatus: MaterialApprovalStatus.Approved } ? [material] : [];
+        return material is { IsArchived: false, ApprovalStatus: MaterialApprovalStatus.Approved, Kind: not MaterialKind.Unclassified } ? [material] : [];
     }
 
     public async Task<MaterialPage> ListMaterialPageAsync(
@@ -1652,6 +1656,22 @@ public sealed class MaterialService(
     private static MaterialApprovalRule DefaultApprovalRule(string categoryCode) =>
         new(categoryCode, !string.Equals(categoryCode, "0204", StringComparison.OrdinalIgnoreCase));
 
+    public async Task<PdmMaterial> ClassifyU9MaterialAsync(Guid materialId, MaterialKind kind, long expectedRowVersion,
+        string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        await RequirePermissionAsync(actor, role, PermissionCodes.MaterialManage, cancellationToken);
+        if (!Enum.IsDefined(kind) || kind == MaterialKind.Unclassified) throw new PdmRuleException("请选择 PLM 业务分类。");
+        var existing = await materials.FindMaterialAsync(materialId, cancellationToken)
+            ?? throw new PdmNotFoundException("物料主档不存在。");
+        if (existing is not { Kind: MaterialKind.Unclassified, SourceSystem: MaterialDataSource.U9C,
+            ApprovalStatus: MaterialApprovalStatus.Approved, IsArchived: false })
+            throw new PdmRuleException("只有启用且未归类的 U9C 料品可以归类。");
+        var updated = existing with { Kind = kind, UpdatedBy = actor, UpdatedAt = timeProvider.GetUtcNow() };
+        var saved = await materials.ClassifyU9MaterialAsync(updated, expectedRowVersion, cancellationToken);
+        await AuditAsync(actor, "material.u9.classify", materialId, $"已为 U9C 料品 {saved.MaterialCode} 设置 PLM 业务分类。", cancellationToken);
+        return saved;
+    }
+
     public async Task<(PdmMaterial Material, MaterialSyncTask? Task)> ChangeApprovedAsync(
         Guid materialId,
         SaveMaterialCommand command,
@@ -1991,12 +2011,23 @@ public sealed class MaterialService(
     private static void RequireUsableBomMaterial(PdmMaterial material)
     {
         if (MaterialMasterReconciliation.UsageBlocker(material) is string blocker) throw new PdmRuleException(blocker);
+        if (material.Kind == MaterialKind.Unclassified) throw new PdmRuleException("请先设置该料品的 PLM 业务分类，再引用到 BOM。");
         if (material.IsArchived) throw new PdmRuleException("已归档料品不能建立新的BOM引用。");
         if (material.U9IsEffective == false) throw new PdmRuleException("U9C已停用的料品不能建立新的BOM引用。");
         if (material.ApprovalStatus != MaterialApprovalStatus.Approved) throw new PdmRuleException("BOM只能引用已批准的料品主档。");
     }
 
-    public async Task<PdmMaterial> LinkBomMaterialsAsync(Guid projectId, IReadOnlyList<Guid> itemIds, Guid materialId, string actor, UserRole role, CancellationToken cancellationToken)
+    // A reference saved by the picker must still point to the code just saved on the BOM.
+    // Older direct links can start from an unnumbered row.
+    private static void RequireCurrentBomLinkTarget(BomItem item, string? code, bool requireMatchingCode)
+    {
+        if (item.IsManuallyExcluded || item.IsPendingRemoval
+            || ((requireMatchingCode || !string.IsNullOrWhiteSpace(item.DrawingNumber))
+                && !string.Equals(item.DrawingNumber?.Trim() ?? "", code?.Trim() ?? "", StringComparison.OrdinalIgnoreCase)))
+            throw new PdmConflictException("BOM物料已变更或移除，未修改料品关联，请刷新后核对。");
+    }
+
+    public async Task<PdmMaterial> LinkBomMaterialsAsync(Guid projectId, IReadOnlyList<Guid> itemIds, Guid materialId, string actor, UserRole role, CancellationToken cancellationToken, bool requireMatchingCode = false)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.BomEdit, cancellationToken);
         await ProjectPermissionPolicy.RequireAsync(repository, projectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
@@ -2012,9 +2043,10 @@ public sealed class MaterialService(
         foreach (var item in items) RequireManualMaterialLinkAllowed(item);
         foreach (var kind in items.Select(item => item.Kind).Distinct())
             await RequireBomKindEditAsync(projectId, kind, actor, role, cancellationToken);
+        foreach (var item in items) RequireCurrentBomLinkTarget(item, material.MaterialCode, requireMatchingCode);
         foreach (var item in items.DistinctBy(item => (item.Kind, item.DrawingNumber, item.Specification, item.Brand)))
             EnsureStandardMaterialIdentity(item, material);
-        await materials.LinkBomItemsAsync(ids.ToArray(), material.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
+        await materials.LinkBomItemsAsync(ids.ToArray(), material.Id, actor, timeProvider.GetUtcNow(), cancellationToken, items);
         await AuditAsync(actor, "material.link-bom-batch", material.Id, $"BOM批量引用料品：{ids.Count} → {material.MaterialCode}", cancellationToken);
         return material;
     }
@@ -2030,8 +2062,9 @@ public sealed class MaterialService(
         var material = await materials.FindMaterialAsync(command.MaterialId, cancellationToken)
             ?? throw new PdmNotFoundException("料品主档不存在。");
         RequireUsableBomMaterial(material);
+        RequireCurrentBomLinkTarget(bomItem, material.MaterialCode, command.RequireMatchingCode);
         EnsureStandardMaterialIdentity(bomItem, material);
-        await materials.LinkBomItemAsync(command.BomItemId, material.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
+        await materials.LinkBomItemsAsync([command.BomItemId], material.Id, actor, timeProvider.GetUtcNow(), cancellationToken, [bomItem]);
         await AuditAsync(actor, "material.link-bom", material.Id, $"BOM引用料品：{command.BomItemId} → {material.MaterialCode}", cancellationToken);
         return material;
     }
@@ -2046,7 +2079,8 @@ public sealed class MaterialService(
         if (string.IsNullOrWhiteSpace(materialCode))
         {
             RequireManualMaterialLinkAllowed(bomItem);
-            await materials.UnlinkBomItemAsync(bomItemId, cancellationToken);
+            RequireCurrentBomLinkTarget(bomItem, null, true);
+            await materials.UnlinkBomItemAsync(bomItemId, cancellationToken, bomItem);
             await AuditAsync(actor, "material.unlink-bom", bomItemId, "型号或品牌已变更，解除原料品引用。", cancellationToken);
             return null;
         }
@@ -2054,7 +2088,8 @@ public sealed class MaterialService(
             ?? throw new PdmNotFoundException("自动匹配的料品主档不存在，请重新核对型号。");
         RequireUsableBomMaterial(material);
         EnsureStandardMaterialIdentity(bomItem, material);
-        await materials.LinkBomItemAsync(bomItemId, material.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
+        RequireCurrentBomLinkTarget(bomItem, material.MaterialCode, true);
+        await materials.LinkBomItemsAsync([bomItemId], material.Id, actor, timeProvider.GetUtcNow(), cancellationToken, [bomItem]);
         await AuditAsync(actor, "material.link-bom", material.Id, $"型号自动关联：{bomItemId} → {material.MaterialCode}", cancellationToken);
         return material;
     }
@@ -2311,6 +2346,7 @@ public sealed class MaterialService(
     public async Task<MaterialCategoryRule> SaveCategoryRuleAsync(SaveMaterialCategoryRuleCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken);
+        if (command.PdmKind == MaterialKind.Unclassified) throw new PdmRuleException("未归类的料品不使用取号规则。");
         var code = command.U9CategoryCode.Trim();
         if (code.Length is < 2 or > 20 || code.Any(character => !char.IsLetterOrDigit(character)))
             throw new PdmRuleException("U9C料品分类编码只能包含2到20位字母或数字。");
@@ -2324,6 +2360,7 @@ public sealed class MaterialService(
     public async Task<MaterialCategory> SaveCategoryAsync(SaveMaterialCategoryCommand command, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken);
+        if (command.PdmKind == MaterialKind.Unclassified) throw new PdmRuleException("未归类的目录请将 PLM 业务分类留空。");
         var code = Required(command.Code, "分类编码");
         if (code.Length > 20 || code.Any(character => !char.IsLetterOrDigit(character)))
             throw new PdmRuleException("分类编码只能包含1到20位字母或数字。");

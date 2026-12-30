@@ -320,6 +320,7 @@ public sealed partial class ProjectBomU9SyncService(
             {
                 var category = await ApprovedCategoryItemsAsync(project.Id, kind, cancellationToken);
                 if (!category.Approved) continue;
+                HistoricalReleaseGuard.RequireAllowed(category.Items);
                 approved = true;
                 if (category.Items.Count == 0) continue;
                 if (!bindings.TryGetValue(kind, out var binding))

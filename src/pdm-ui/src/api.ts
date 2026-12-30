@@ -1,6 +1,7 @@
 import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCenterPermissions, visibleReleasePackages } from './projectCenterAccess'
 import { classifyVersionAlignment } from './drawingRevision'
 import type { CalculatorReportType } from './designTools/calculatorPdfTitle'
+import type { MaterialKind, U9MaterialCodeSyncRow } from './types'
 import { documentViewHeader, folderIdHeader, nameplateViewHeader, plmHeader, requestIdHeader, sessionExpiredEvent, setPlmHeader } from './plmProtocol'
 import { activeCompanyKey, legacyPlmKey, readPlmStorage } from './plmStorage'
 import type { BonusView, BonusSettings, BonusSettingsView, BonusPerson, BonusEvidence, BonusScore, BonusBook } from './projectBonus'
@@ -593,6 +594,9 @@ interface ApiBomItem {
   sourceDocumentId?: string | null
   sourceConfiguration?: string | null
   sourceInstancePath?: string | null
+  isHistoricalRestricted?: boolean
+  historicalRestrictionLabel?: string | null
+  sourceQuantityState?: BomItem['sourceQuantityState']
   source?: string | null
   isManuallyOverridden?: boolean
   isPendingRemoval?: boolean
@@ -1077,7 +1081,8 @@ export function listMaterialPage(token: string, input: { query?: string; categor
     if (input.picker.type === 'bomReference') parameters.set('bomKind', input.picker.kind)
   }
   const suffix = parameters.size ? `?${parameters}` : ''
-  return requestJson<MaterialPage>(`/api/materials/page${suffix}`, { signal }, token, 15_000, '料品主档查询超时，请重试或缩小查询范围。')
+  const read = () => requestJson<MaterialPage>(`/api/materials/page${suffix}`, { signal }, token, 15_000, '料品主档查询超时，请重试或缩小查询范围。')
+  return input.picker?.type === 'bomReference' ? readBomData(read, signal) : read()
 }
 
 export function getMaterialDuplicateRules(token: string): Promise<MaterialDuplicateRule[]> {
@@ -1476,11 +1481,11 @@ export function applyMaterialRelations(projectId: string, mainMaterials: Array<{
 }
 
 export function linkBomMaterials(projectId: string, bomItemIds: string[], materialId: string, token: string): Promise<PdmMaterial> {
-  return requestJson('/api/materials/link-bom-batch', { method: 'POST', body: JSON.stringify({ projectId, bomItemIds, materialId }) }, token)
+  return requestJson('/api/materials/link-bom-batch', { method: 'POST', body: JSON.stringify({ projectId, bomItemIds, materialId, requireMatchingCode: true }) }, token)
 }
 
 export function linkBomMaterial(projectId: string, bomItemId: string, materialId: string, token: string): Promise<PdmMaterial> {
-  return requestJson<PdmMaterial>('/api/materials/link-bom', { method: 'POST', body: JSON.stringify({ projectId, bomItemId, materialId }) }, token)
+  return requestJson<PdmMaterial>('/api/materials/link-bom', { method: 'POST', body: JSON.stringify({ projectId, bomItemId, materialId, requireMatchingCode: true }) }, token)
 }
 
 export function resolveBomMaterialCodes(projectId: string, bomItemIds: string[], token: string, applyMatches = false): Promise<MaterialCodeResolution[]> {
@@ -1597,6 +1602,22 @@ export function getU9MaterialIntegration(token: string): Promise<U9MaterialInteg
   return requestJson<U9MaterialIntegrationSettings>('/api/u9-material-integration', {}, token)
 }
 
+export async function downloadU9MaterialDifferences(runId: string, token: string, signal: AbortSignal) {
+  const response = await fetch(`${apiBase}/api/u9-material-full-sync/differences/${encodeURIComponent(runId)}`, {
+    headers: authenticatedHeaders(token), cache: 'no-store', signal,
+  })
+  if (!response.ok) {
+    const message = response.status === 403 ? '当前账号没有导出对账差异的权限。'
+      : response.status === 401 ? '登录已失效，请重新登录。'
+      : response.status === 409 ? '接口、分类范围或最近任务有变化，请刷新并重新对账后导出。'
+      : '料品对账差异导出失败，请刷新后重试。'
+    throw new PdmApiError(message, response.status)
+  }
+  const name = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') ?? '')?.[1]
+  const blob = await response.blob()
+  if (!signal.aborted) await saveDownload(blob, name ? decodeURIComponent(name) : 'U9C_料品对账差异.xlsx', null)
+}
+
 export function getU9MaterialFullSyncStatus(token: string): Promise<U9MaterialFullSyncStatusResponse> {
   return requestJson<U9MaterialFullSyncStatusResponse>('/api/u9-material-full-sync/status', {}, token)
 }
@@ -1674,6 +1695,14 @@ export function startU9ProcurementFullSync(token: string): Promise<{ message: st
 
 export function startU9MaterialFullSync(token: string): Promise<{ message: string }> {
   return requestJson<{ message: string }>('/api/u9-material-full-sync/run', { method: 'POST' }, token)
+}
+
+export function synchronizeU9MaterialCodes(materialCodes: string[], token: string) {
+  return requestJson<U9MaterialCodeSyncRow[]>('/api/u9-material-full-sync/by-code', { method: 'POST', body: JSON.stringify({ materialCodes }) }, token)
+}
+
+export function classifyU9Material(id: string, kind: MaterialKind, expectedRowVersion: number, token: string) {
+  return requestJson<PdmMaterial>(`/api/materials/${id}/classify-u9`, { method: 'POST', body: JSON.stringify({ kind, expectedRowVersion }) }, token)
 }
 
 export function updateU9MaterialIntegration(input: UpdateU9MaterialIntegrationInput, token: string): Promise<U9MaterialIntegrationSettings> {
@@ -2385,15 +2414,42 @@ export async function previewBomConfigurationQuantity(projectId: string, changes
   const result = await requestJson<{changes: import('./types').BomQuantityDifference[]; items: ApiBomItem[];confirmationToken?:string}>(`/api/material-relations/projects/${projectId}/quantity-preview`, {method:'POST',body:JSON.stringify(changes)}, token)
   return {changes:result.changes,items:result.items.map(mapBomItem),confirmationToken:result.confirmationToken}
 }
-export async function loadBomSummary(projectId: string, kind: BomKind, token: string) {
-  return (await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/${kind}?summary=true`, {}, token)).map(mapBomItem)
+// Keep the edit base on the exact row set it describes, including an empty working BOM.
+// Summary reads for reports still return plain arrays and do not advance an editor's base.
+export type BomWorkingRows = BomItem[] & { editBase?: string; createdIds?: string[] }
+type BomWorkingResult = { items: ApiBomItem[]; editBase?: string; createdIds?: string[] }
+const bomEditHeaders = { 'X-UPLM-Bom-Edit': '1' }
+function mapWorkingRows(result: BomWorkingResult | ApiBomItem[]): BomWorkingRows {
+  if (Array.isArray(result)) return result.map(mapBomItem)
+  const rows: BomWorkingRows = result.items.map(mapBomItem)
+  if (result.editBase !== undefined) rows.editBase = result.editBase
+  if (result.createdIds) rows.createdIds = result.createdIds
+  return rows
 }
-export async function saveBom(projectId: string, kind: BomKind, items: BomItem[], token: string): Promise<{ items: BomItem[]; draftVersion?: BomVersion | null; relatedQuantitiesChanged?: boolean }> {
+
+// Only idempotent reads may retry once after a transient server or query timeout.
+async function readBomData<T>(read: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try { return await read() }
+  catch (error) {
+    if (signal?.aborted || !(error instanceof PdmApiError)
+      || (![500, 502, 503, 504].includes(error.status) && !(error.status === 0 && error.message.includes('查询超时')))) throw error
+    return read()
+  }
+}
+
+export async function loadBomSummary(projectId: string, kind: BomKind, token: string) {
+  const path = `/api/projects/${projectId}/boms/${kind}${kind === 'Unclassified' ? '' : '?summary=true'}`
+  const rows = await readBomData(() => requestJson<BomWorkingResult | ApiBomItem[]>(path, { headers: bomEditHeaders }, token))
+  return mapWorkingRows(rows)
+}
+export async function saveBom(projectId: string, kind: BomKind, items: BomItem[], token: string, editBase?: string): Promise<{ items: BomWorkingRows; draftVersion?: BomVersion | null; relatedQuantitiesChanged?: boolean }> {
+  const headers = editBase === undefined ? undefined : bomEditHeaders
   const configurationQuantities = items.flatMap(item => item.configurationQuantities ?? [])
   if (!items.length || items.some(item => item.summaryItemIds)) {
-    const saved = await requestJson<{ items: ApiBomItem[]; draft: ApiBomVersion | null }>(
+    const saved = await requestJson<BomWorkingResult & { draft: ApiBomVersion | null }>(
       `/api/projects/${projectId}/boms/${kind}?summary=true`, {
-        method: 'PUT', body: JSON.stringify({
+        method: 'PUT', headers, body: JSON.stringify({
+          editBase,
           ...(configurationQuantities.length ? {configurationQuantities} : {}),
           items: items.filter(item => !item.id).map(item => ({ ...item, isComplete: item.complete })),
           summaryOrder: items.filter(item => item.id && !item.editedFields?.includes('removeEngineeringKit')).map(item => item.id),
@@ -2404,18 +2460,18 @@ export async function saveBom(projectId: string, kind: BomKind, items: BomItem[]
           })),
         }),
       }, token, 60_000)
-    return { items: saved.items.map(mapBomItem), draftVersion: saved.draft ? mapBomVersion(saved.draft) : null,
+    return { items: mapWorkingRows(saved), draftVersion: saved.draft ? mapBomVersion(saved.draft) : null,
       ...(configurationQuantities.length ? {relatedQuantitiesChanged:true} : {}) }
   }
-  const saved = await requestJson<ApiBomItem[] | {
-    items: ApiBomItem[]; draft: ApiBomVersion | null; draftItemIds: string[]; draftItemOverrides: ApiBomItem[]
+  const saved = await requestJson<ApiBomItem[] | BomWorkingResult & {
+    draft: ApiBomVersion | null; draftItemIds: string[]; draftItemOverrides: ApiBomItem[]
   }>(`/api/projects/${projectId}/boms/${kind}?includeDraft=true`, {
-    method: 'PUT',
-    body: JSON.stringify({ items: items.map(item => ({ ...item, isComplete: item.complete })), ...(configurationQuantities.length ? {configurationQuantities} : {}) }),
+    method: 'PUT', headers,
+    body: JSON.stringify({ editBase, items: items.map(item => ({ ...item, isComplete: item.complete })), ...(configurationQuantities.length ? {configurationQuantities} : {}) }),
   }, token, 60_000)
   // Older servers still return the item array; the workspace then refreshes versions normally.
   if (Array.isArray(saved)) return { items: saved.map(mapBomItem) }
-  const mappedItems = saved.items.map(mapBomItem)
+  const mappedItems = mapWorkingRows(saved)
   if (!saved.draft) return { items: mappedItems, draftVersion: null }
   const byId = new Map(mappedItems.map(item => [item.id, item]))
   for (const item of saved.draftItemOverrides) byId.set(item.id, mapBomItem(item))
@@ -2443,8 +2499,8 @@ export function previewBomImport(projectId: string, kind: BomKind, file: File, t
 export async function importBom(projectId: string, kind: BomKind, file: File, token: string, confirmation: BomImportConfirmation): Promise<BomItem[]> {
   const form = new FormData()
   form.append('file', file, file.name)
-  const imported = await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/${kind}/import?summary=true&replace=${confirmation.replace}&version=${encodeURIComponent(confirmation.version)}`, { method: 'POST', body: form }, token)
-  return imported.map(mapBomItem)
+  const imported = await requestJson<BomWorkingResult | ApiBomItem[]>(`/api/projects/${projectId}/boms/${kind}/import?summary=true&replace=${confirmation.replace}&version=${encodeURIComponent(confirmation.version)}`, { method: 'POST', headers: bomEditHeaders, body: form }, token)
+  return mapWorkingRows(imported)
 }
 
 export async function exportBom(projectId: string, kind: BomKind, token: string): Promise<{ blob: Blob; fileName: string }> {
@@ -2510,26 +2566,28 @@ export async function batchUpdateBomItems(projectId: string, input: BatchUpdateB
   return saved.map(mapBomItem)
 }
 
-export async function batchDeleteBomItems(projectId: string, itemIds: string[], reason: string, token: string): Promise<BomItem[]> {
+export async function batchDeleteBomItems(projectId: string, itemIds: string[], reason: string, token: string, editBases?: Partial<Record<BomKind, string>>): Promise<BomItem[]> {
   const saved = await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/items/batch-delete`, {
-    method: 'POST', body: JSON.stringify({ itemIds, reason }),
+    method: 'POST', body: JSON.stringify({ itemIds, reason, editBases }),
   }, token)
   // Reads that started during the write may still contain the pre-delete rows.
   pendingJsonReads.clear()
   return saved.map(mapBomItem)
 }
 
-export async function batchRestoreBomItems(projectId: string, itemIds: string[], mode: 'Original' | 'AsManual', token: string): Promise<BomItem[]> {
+export async function batchRestoreBomItems(projectId: string, itemIds: string[], mode: 'Original' | 'AsManual', token: string, editBases?: Partial<Record<BomKind, string>>): Promise<BomItem[]> {
   const saved = await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/items/batch-restore`, {
-    method: 'POST', body: JSON.stringify({ itemIds, mode }),
+    method: 'POST', body: JSON.stringify({ itemIds, mode, editBases }),
   }, token)
+  pendingJsonReads.clear()
   return saved.map(mapBomItem)
 }
 
-export async function permanentlyDeleteManualBomItems(projectId: string, itemIds: string[], token: string): Promise<BomItem[]> {
+export async function permanentlyDeleteManualBomItems(projectId: string, itemIds: string[], token: string, editBases?: Partial<Record<BomKind, string>>): Promise<BomItem[]> {
   const saved = await requestJson<ApiBomItem[]>(`/api/projects/${projectId}/boms/items/permanently-delete-manual`, {
-    method: 'POST', body: JSON.stringify({ itemIds }),
+    method: 'POST', body: JSON.stringify({ itemIds, editBases }),
   }, token)
+  pendingJsonReads.clear()
   return saved.map(mapBomItem)
 }
 
@@ -3457,10 +3515,10 @@ export async function loadProjectWorkspace(projectId: string, token: string, inc
   const [documentWorkspace, folders, standard, nonStandard, unclassified, electrical, sourceData, bomEmptyDeclarations, bomVersions, bomBaselines, drawingReviews, materialCodeApplications, releasePackages] = await Promise.all([
     canView('documents') ? recover('图档工作区', 'documents', withApiContext('图档工作区', loadProjectDocumentWorkspace(project.id, token)), { root: emptyProjectRoot(project), hasDocuments: false, documents: [], documentRelations: [] } as ProjectDocumentWorkspaceData) : Promise.resolve({ root: emptyProjectRoot(project), hasDocuments: false, documents: [], documentRelations: [] } as ProjectDocumentWorkspaceData),
     canView('files') ? recover('项目文件夹', 'files', listProjectFolders(project.id, token), [] as ProjectFolder[]) : Promise.resolve([]),
-    mechanical ? recover('标准件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Standard?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
-    mechanical ? recover('非标件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/NonStandard?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
-    mechanical ? recover('待分类BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Unclassified`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
-    electricalAllowed ? recover('电气件BOM', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/boms/Electrical?summary=true`, {}, token), [] as ApiBomItem[]) : Promise.resolve([]),
+    mechanical ? recover('标准件BOM', 'bom', loadBomSummary(project.id, 'Standard', token), [] as BomItem[]) : Promise.resolve([]),
+    mechanical ? recover('非标件BOM', 'bom', loadBomSummary(project.id, 'NonStandard', token), [] as BomItem[]) : Promise.resolve([]),
+    mechanical ? recover('待分类BOM', 'bom', loadBomSummary(project.id, 'Unclassified', token), [] as BomItem[]) : Promise.resolve([]),
+    electricalAllowed ? recover('电气件BOM', 'bom', loadBomSummary(project.id, 'Electrical', token), [] as BomItem[]) : Promise.resolve([]),
     includeSourceData && mechanical ? recover('BOM源数据', 'bom', requestJson<ApiBomItem[]>(`/api/projects/${project.id}/bom-source-data`, {}, token), [] as ApiBomItem[]) : Promise.resolve([] as ApiBomItem[]),
     anyBom ? recover('空BOM声明', 'bom', requestJson<BomEmptyDeclaration[]>(`/api/projects/${project.id}/boms/empty-declarations`, {}, token), [] as BomEmptyDeclaration[]) : Promise.resolve([]),
     anyBom ? recover('BOM版本', 'bom', listBomVersions(project.id, token), [] as BomVersion[]) : Promise.resolve([]),
@@ -3475,10 +3533,10 @@ export async function loadProjectWorkspace(projectId: string, token: string, inc
     moduleErrors,
     ...documentWorkspace,
     folders,
-    standardBom: standard.map(mapBomItem),
-    nonStandardBom: nonStandard.map(mapBomItem),
-    unclassifiedBom: unclassified.map(mapBomItem),
-    electricalBom: electrical.map(mapBomItem),
+    standardBom: standard,
+    nonStandardBom: nonStandard,
+    unclassifiedBom: unclassified,
+    electricalBom: electrical,
     bomSourceData: sourceData.map(mapBomItem).filter(item => electricalAllowed || item.kind !== 'Electrical'),
     bomEmptyDeclarations: bomEmptyDeclarations.filter(item => item.kind === 'Electrical' ? electricalAllowed : mechanical),
     bomVersions: bomVersions.filter(item => item.kind === 'Electrical' ? electricalAllowed : mechanical),
@@ -3880,7 +3938,10 @@ function mapBomItem(item: ApiBomItem): BomItem {
     sourceDocumentId: item.sourceDocumentId ?? undefined,
     sourceConfiguration: item.sourceConfiguration ?? undefined,
     sourceInstancePath: item.sourceInstancePath ?? undefined,
-    source: ['Auto', 'MaterialRelation', 'EngineeringKit', 'Summary', 'MaterialCopy'].includes(item.source ?? '') ? item.source as BomItem['source'] : 'Manual',
+    isHistoricalRestricted: item.isHistoricalRestricted,
+    historicalRestrictionLabel: item.historicalRestrictionLabel ?? undefined,
+    sourceQuantityState: item.sourceQuantityState ?? undefined,
+    source: ['U9History', 'Auto', 'MaterialRelation', 'EngineeringKit', 'Summary', 'MaterialCopy'].includes(item.source ?? '') ? item.source as BomItem['source'] : 'Manual',
     relationMainBomItemId: item.relationMainBomItemId ?? undefined,
     relationAllocations: normalizedRelationAllocations(item.relationAllocations),
     engineeringKitRelationAllocations: normalizedRelationAllocations(item.engineeringKitRelationAllocations),

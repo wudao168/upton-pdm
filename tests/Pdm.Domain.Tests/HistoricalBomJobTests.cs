@@ -319,7 +319,53 @@ public sealed class HistoricalBomJobTests(ITestOutputHelper output) : IDisposabl
         output.WriteLine($"隔离 MySQL 2871 项，模拟 U9 及料品主档，48 批，结果 {JsonSerializer.SerializeToUtf8Bytes(final).Length} B。" +
             $"原分批 {baseline:F1} ms，入队 {enqueue:F1}、处理 {processed:F1}、48 次增量读取 {polls:F1}、" +
             $"失败 60 项重试含暂停恢复 {retryMs:F1}、全量读取 {load:F1} ms。");
+        await VerifyDetailSqlAsync(opts, store, projects[0].Id, user, config);
         await VerifySingleLinkSqlAsync(opts, store, projects.Single(p => p.Code == "P702245").Id, user, config);
+    }
+
+    private async Task VerifyDetailSqlAsync(IOptions<PdmDatabaseOptions> opts, MySqlPdmRepository store,
+        Guid project, UserAccount actor, U9MaterialIntegrationConfiguration config)
+    {
+        TenantContext.Set(await Resolve(actor, Company, default));
+        var mat = new MySqlMaterialRepository(opts);
+        await mat.SaveIntegrationConfigurationAsync(config, default);
+        var protector = new BomHeaderServiceTests.TestProtector();
+        var history = new HistoricalBomService(store, mat, source, protector, TimeProvider.System);
+        var review = new HistoricalBomProtectionService(store, mat, history, source, protector, TimeProvider.System);
+        static U9ItemReference Item(string code, string title) => new(code, code, title, "P701791", code[..4], U9UnitCode: "001")
+            { CreationAttributes = new Dictionary<string, string?> { ["Effective.IsEffective"] = "true" } };
+        const string mother = "02010007092";
+        source.BeforeHistoryRead = null;
+        source.History = new([Item("03020004716", "设备"), Item(mother, "机械外购件合集")], [new("03020004716", "A1", mother, true)]);
+        source.DetailItems = Enumerable.Range(1, 300).Select(n => Item($"0102{n:0000000}", $"外购件{n}")).ToArray();
+        var components = source.DetailItems.Select((x, i) => new U9BomComponentReference(i + 1, x.U9ItemId, x.U9ItemCode, x.U9ItemName, null,
+            12m, "001", null, 2, 0, true, null, null, "历史备注", null, 0, 0, false, false)).ToArray();
+        var remote = new BomHeaderServiceTests.ApprovalAutomationClient
+        {
+            RootBom = new(mother, mother, "机械外购件合集", "A1", "7", null, 0, 1, "001", null,
+                DateTimeOffset.UtcNow, null, 2, 0, 0, "P701791", null, null, false, 0, 0, components)
+        };
+        var details = new HistoricalDetailService(store, mat, history, review, remote, source, TimeProvider.System);
+        var request = new HistoryDetailRequest(Company, project, [BomKind.Standard]);
+        var watch = Stopwatch.StartNew();
+        var preview = Assert.Single(await details.RunAsync(request, actor.Username, actor.Role, false, default));
+        var previewMs = watch.ElapsedMilliseconds;
+        Assert.Null(preview.Issue);
+        Assert.Equal(300, preview.Rows.Count(r => r.Action == "新增"));
+        var command = request with { Choices = [new(preview.Kind, preview.Stamp!, preview.Rows.Select(r => r.Code).ToArray())] };
+        var saved = Assert.Single(await details.RunAsync(command, actor.Username, actor.Role, true, default));
+        var commitMs = watch.ElapsedMilliseconds - previewMs;
+        var persisted = await store.GetBomItemsForUpdateAsync(project, BomKind.Standard, default);
+        Assert.Equal(300, persisted.Count);
+        Assert.All(persisted, r => { Assert.True(HistoricalDetailService.Unchanged(r)); Assert.Equal(12, r.TotalDemand(3)); });
+        var check = Assert.Single(await details.RunAsync(request, actor.Username, actor.Role, false, default));
+        Assert.All(check.Rows, r => Assert.Equal("一致", r.Action));
+        var checkMs = watch.ElapsedMilliseconds - previewMs - commitMs;
+        await details.UndoAsync(request with { BatchId = saved.LastBatchId }, actor.Username, actor.Role, default);
+        Assert.Empty(await store.GetBomAsync(project, BomKind.Standard, default));
+        Assert.Equal(0, remote.BomWriteCount);
+        output.WriteLine($"历史明细 300 行 {JsonSerializer.SerializeToUtf8Bytes(components).Length} B，预览 {previewMs} ms，复核及事务 {commitMs} ms，复开及再核对 {checkMs} ms，含撤销合计 {watch.ElapsedMilliseconds} ms");
+        source.DetailItems = [];
     }
 
     private async Task VerifySingleLinkSqlAsync(IOptions<PdmDatabaseOptions> opts, MySqlPdmRepository store,

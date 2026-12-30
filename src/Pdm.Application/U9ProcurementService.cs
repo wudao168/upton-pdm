@@ -325,7 +325,7 @@ public sealed class U9ProcurementService(
             package => package.ElectricalBomSnapshot, ReleaseScope.ElectricalLongLead, retainCanceled: true);
         // 计划外单的数量已是本次购买总量，不乘整套数，也不受后续正式版本替换。
         foreach (var purchase in packages.Where(p => p.Scope == ReleaseScope.PlannedOutsidePurchase).DistinctBy(p => p.Id))
-            foreach (var row in OutsidePurchaseDetails.Rows(purchase))
+            foreach (var row in EffectiveItems(OutsidePurchaseDetails.Rows(purchase)))
                 lines.Add(new(row, row.Kind == BomKind.Standard ? "标准件" : row.Kind == BomKind.Electrical ? "电气件" : "非标件",
                     purchase.Number, row.Quantity));
         var published = lines
@@ -481,7 +481,7 @@ public sealed class U9ProcurementService(
     }
 
     private static IEnumerable<BomItem> EffectiveItems(IEnumerable<BomItem> items) =>
-        items.Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval);
+        items.Where(BomReleaseAggregation.IsDemandItem);
 
     private static void EnsureSuccessful(U9ProcurementQueryResult result)
     {

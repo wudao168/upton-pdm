@@ -731,8 +731,31 @@ public enum BomMasterFields
     Brand = 4
 }
 
+// 历史总量保留在已有来源快照内。历史行没有 CAD 来源，不参与按图档实例重新计算。
+public sealed record HistoricalBomOrigin(Guid BatchId, string Enterprise, string Organization, string Mother,
+    string Version, int? Lot, string Code, string Unit, decimal Total, string SourceRows, string Fields, DateTimeOffset ImportedAt)
+{
+    // 保留同步时的状态。历史来源随工作行和版本快照保存，普通编辑不能清除限制。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsArchived { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsPhantomPart { get; init; }
+    [JsonIgnore] public bool IsRestricted => IsArchived || IsPhantomPart;
+    [JsonIgnore] public string? RestrictionLabel => (IsArchived, IsPhantomPart) switch
+    {
+        (true, true) => "已归档、虚拟件",
+        (true, false) => "已归档",
+        (false, true) => "虚拟件",
+        _ => null
+    };
+}
+
 public sealed record BomSourceQuantityState(decimal? Previous, decimal Current, decimal? Maintained,
-    string? Decision = null, string? Reason = null);
+    string? Decision = null, string? Reason = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HistoricalBomOrigin? History { get; init; }
+}
 
 public sealed record BomItem(
     Guid Id,
@@ -764,6 +787,12 @@ public sealed record BomItem(
     public bool IsSummaryQuantity { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public BomSourceQuantityState? SourceQuantityState { get; init; }
+    [JsonIgnore] public HistoricalBomOrigin? HistoricalOrigin => SourceQuantityState?.History;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsHistoricalRestricted => HistoricalOrigin?.IsRestricted == true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HistoricalRestrictionLabel => HistoricalOrigin?.RestrictionLabel;
+    public decimal TotalDemand(int sets) => HistoricalOrigin is null ? Quantity * Math.Max(1, sets) : Quantity;
     public bool? IsPublishedInBom { get; init; }
 
     // Independent production material. The referenced CAD is read-only geometry.
@@ -1094,7 +1123,7 @@ public sealed record ReleasePackage(
     public ReleaseSetSelection? SetSelection { get; init; }
     public decimal DemandQuantity(BomItem item) =>
         SetSelection?.DemandQuantities?.TryGetValue(item.Id, out var frozen) == true
-            ? frozen : item.Quantity * Math.Max(1, WholeSetMultiplier);
+            ? frozen : item.TotalDemand(WholeSetMultiplier);
 
     public int DrawingDocumentCount { get; init; }
 

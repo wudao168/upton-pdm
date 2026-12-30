@@ -20,7 +20,21 @@ public sealed record HistoricalBomJob(Guid Id, Guid CompanyId, Guid? ProjectId, 
             Version, Message, UpdatedAt, ids, rows, incremental);
 }
 
-public sealed record HistoricalBomInput(HistoricalBomSelection Selection, string ProjectCode, string Name);
+public sealed record HistoricalBomInput(HistoricalBomSelection Selection, string ProjectCode, string Name,
+    HistoryDetailChoice[]? Details = null);
+
+public sealed class HistoryDetailSchedule
+{
+    public bool Enabled { get; init; }
+    public bool CheckOnly { get; init; } = true;
+    public Guid CompanyId { get; init; }
+    public Guid ActorId { get; init; }
+    public string Actor { get; init; } = "";
+    public Guid[] Projects { get; init; } = [];
+    public int IntervalMinutes { get; init; } = 1440;
+    public bool Ready => Enabled && CompanyId != Guid.Empty && ActorId != Guid.Empty
+        && !string.IsNullOrWhiteSpace(Actor) && Projects.Length > 0;
+}
 public interface IHistoricalBomJobs
 {
     Task<HistoricalBomJob?> FindHistoryJobAsync(Guid company, Guid user, Guid? project, Guid? job, CancellationToken ct);
@@ -33,8 +47,11 @@ public interface IHistoricalBomJobs
         bool retry, AuditEntry? audit, CancellationToken ct);
 }
 
-public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomService service, TimeProvider clock)
+public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomService service, TimeProvider clock,
+    HistoricalDetailService? details = null, HistoryDetailSchedule? schedule = null)
 {
+    // 独立队列范围，表头接口不能查看或控制明细任务。
+    private static readonly Guid DetailScope = new("6ed7f916-632a-438a-a5c8-e2af91563c45");
     private IHistoricalBomJobs Store => (IHistoricalBomJobs)repository;
     private DateTimeOffset Now => clock.GetUtcNow();
     private static readonly TimeSpan BatchTimeout = TimeSpan.FromMinutes(4);
@@ -56,6 +73,8 @@ public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomSe
 
     private async Task<Project[]> CheckAsync(Guid company, Guid? project, Guid[] ids, UserAccount user, CancellationToken ct)
     {
+        if (project == DetailScope && details is not null)
+            return (await details.AccessAsync(company, ids, user.Username, user.Role, ct)).Values.Select(pair => pair.Project).ToArray();
         var scope = project is Guid root && !ids.Contains(root) ? [.. ids, root] : ids;
         var resources = await service.AllowedAsync(company, user.Username, user.Role, scope, ct);
         if (project.HasValue && resources.Any(p => p.Id != project && p.RootProjectId != project && p.ParentProjectId != project))
@@ -64,14 +83,14 @@ public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomSe
     }
 
     private static AuditEntry Audit(HistoricalBomJob job, string action) =>
-        new(Guid.NewGuid(), job.UpdatedAt, job.Actor, $"bom.header.history.job.{action}", nameof(HistoricalBomJob), job.Id.ToString(),
-            $"公司 {job.CompanyId}，{(job.Action == "confirm" ? "关联" : "核对")}历史 BOM，" +
+        new(Guid.NewGuid(), job.UpdatedAt, job.Actor, job.ProjectId == DetailScope ? $"bom.history.detail.job.{action}" : $"bom.header.history.job.{action}", nameof(HistoricalBomJob), job.Id.ToString(),
+            $"公司 {job.CompanyId}，{(job.ProjectId == DetailScope ? "同步明细" : job.Action == "confirm" ? "关联" : "核对")}历史 BOM，" +
             $"共 {job.Total} 个项目，每批 {job.BatchSize} 个，已处理 {job.Processed} 个，失败 {job.Failed} 个。{job.Message}");
 
     public async Task<HistoricalBomProgress> StartAsync(HistoricalBomStart request, CancellationToken ct)
     {
         var user = await CallerAsync(request.CompanyId, ct);
-        if (request.Action is not ("preview" or "confirm") || request.BatchSize is < 1 or > HistoricalBomService.BatchSize)
+        if (request.ProjectId == DetailScope || request.Action is not ("preview" or "confirm") || request.BatchSize is < 1 or > HistoricalBomService.BatchSize)
             throw new PdmRuleException($"请选择核对或关联操作，每批 1 至 {HistoricalBomService.BatchSize} 个项目。");
         if (request.Projects is not { Length: > 0 } || request.Projects.Any(p => p is null || p.ProjectId == Guid.Empty ||
             p.Choices is not null && (p.Choices.Count > 4 || p.Choices.Any(k => k.Key.Length > 24 ||
@@ -95,6 +114,18 @@ public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomSe
     public async Task<HistoricalBomProgress?> QueryAsync(HistoricalBomQuery request, Guid? id, string? command, CancellationToken ct)
     {
         var user = await CallerAsync(request.CompanyId, ct);
+        if (request.ProjectId == DetailScope) throw new UnauthorizedAccessException("明细任务请从历史明细入口处理。");
+        return await ProgressAsync(request, id, command, user, ct);
+    }
+
+    public async Task<HistoricalBomProgress?> DetailProgressAsync(Guid company, Guid? id, string? command, CancellationToken ct)
+    {
+        var user = await CallerAsync(company, ct);
+        return await ProgressAsync(new(company, DetailScope), id, command, user, ct);
+    }
+
+    private async Task<HistoricalBomProgress?> ProgressAsync(HistoricalBomQuery request, Guid? id, string? command, UserAccount user, CancellationToken ct)
+    {
         var job = await Store.FindHistoryJobAsync(request.CompanyId, user.Id, request.ProjectId, id, ct);
         if (job is null)
         {
@@ -131,10 +162,68 @@ public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomSe
     private static HistoricalBomRow[] Fail(HistoricalBomInput[] inputs, string message) =>
         inputs.Select(p => new HistoricalBomRow(p.Selection.ProjectId, p.ProjectCode, p.Name, "failed", message, [], [], 0, null)).ToArray();
 
+    public async Task<HistoricalBomProgress> StartDetailsAsync(Guid company, HistoryDetailRequest[] requests, CancellationToken ct,
+        bool scheduled = false)
+    {
+        var user = await CallerAsync(company, ct);
+        if (details is null || requests is not { Length: > 0 } || requests.Any(r => r is null || r.CompanyId != company
+            || !scheduled && (r.Choices is not { Length: > 0 and <= 3 } || r.Choices.Any(c => c is null || c.Codes is not {Length: > 0}
+                || c.Stamp?.Length != 64 || c.Codes.Any(code => string.IsNullOrEmpty(code) || !HistoricalBomService.ValidKey(code))))))
+            throw new PdmRuleException("请先核对所选项目的明细。");
+        var ids = requests.Select(r => r.ProjectId).ToArray();
+        if (ids.Distinct().Count() != ids.Length || ids.Except(await ((IHistoricalBomStore)repository).HistoricalProjectIdsAsync(company, ct)).Any())
+            throw new PdmRuleException("请指定本公司的历史项目，不能重复选择。");
+        var allowed = await details.AccessAsync(company, ids, user.Username, user.Role, ct);
+        var inputs = requests.Select(r =>
+        {
+            var (project, grant) = allowed[r.ProjectId];
+            if (!scheduled && r.Choices!.Any(c => !HistoricalDetailService.Kinds.Contains(c.Kind) || !HistoricalDetailService.Allows(grant, c.Kind)))
+                throw new UnauthorizedAccessException("项目专业授权已变化。");
+            return new HistoricalBomInput(new(project.Id), project.Code, project.Name, r.Choices);
+        }).ToArray();
+        var action = !scheduled ? "details" : schedule?.CheckOnly == false ? "auto-details" : "check-details";
+        var job = new HistoricalBomJob(Guid.NewGuid(), company, DetailScope, user.Id, user.Username, action, 1, ids.Length, Now);
+        if (!await Store.SaveHistoryJobAsync(job, inputs, null, false, Audit(job, "start"), ct))
+            throw new PdmConflictException("已有明细任务正在运行或暂停，请先处理。");
+        return job.Progress(ids, []);
+    }
+
+    internal async Task<bool> ScheduleAsync(Func<UserAccount, Guid, CancellationToken, Task<CurrentTenant>> resolve, CancellationToken ct)
+    {
+        if (schedule is not { Ready: true } || details is null) return false;
+        var prior = await Store.FindHistoryJobAsync(schedule.CompanyId, schedule.ActorId, DetailScope, null, ct);
+        if (prior is not null && (prior.Active || prior.UpdatedAt.AddMinutes(Math.Clamp(schedule.IntervalMinutes, 15, 525600)) > Now)) return false;
+        var original = TenantContext.Current;
+        try
+        {
+            var user = await AccountAsync(schedule.Actor, schedule.ActorId, ct);
+            var tenant = await resolve(user, schedule.CompanyId, ct);
+            TenantContext.Set(tenant with { Authorization = null });
+            await StartDetailsAsync(schedule.CompanyId, schedule.Projects.Select(id => new HistoryDetailRequest(schedule.CompanyId, id)).ToArray(), ct, true);
+            return true;
+        }
+        finally { if (original is null) TenantContext.Clear(); else TenantContext.Set(original); }
+    }
+
     private async Task<HistoricalBomRow[]> ExecuteAsync(HistoricalBomJob job, HistoricalBomInput[] inputs, UserAccount user, CancellationToken ct)
     {
         try
         {
+            if (job.ProjectId == DetailScope)
+            {
+                var input = inputs.Single();
+                var id = input.Selection.ProjectId;
+                var automatic = job.Action is "auto-details" or "check-details";
+                if (details is null || automatic && (schedule is not { Ready: true } || schedule.ActorId != job.UserId
+                    || schedule.CompanyId != job.CompanyId || !schedule.Projects.Contains(id) || job.Action == "auto-details" && schedule.CheckOnly))
+                    return Fail(inputs, "自动同步已关闭或范围已变化，本项未执行。");
+                var result = await details.RunAsync(new(job.CompanyId, id, Choices: input.Details),
+                    user.Username, user.Role, job.Action != "check-details", ct, automatic);
+                var count = input.Details?.Sum(c => c.Codes.Length) ?? result.Sum(p => p.Rows.Count(r => r.Action == "新增"));
+                var note = job.Action == "check-details" ? $"只读核对，待新增 {count} 行，异常或差异 {result.Sum(p => p.Rows.Count(r => r.Action is "变化" or "异常" or "来源缺行") + (p.Issue is null ? 0 : 1))} 项。"
+                    : result.Length == 0 ? "无可安全自动导入的空表，请人工核对。" : $"已同步 {count} 行。";
+                return [new(id, input.ProjectCode, input.Name, "done", note, [], [], count, null)];
+            }
             return await service.RunAsync(new(job.CompanyId, inputs.Select(p => p.Selection).ToArray()),
                 job.Action == "confirm", user.Username, user.Role, ct);
         }
@@ -154,7 +243,7 @@ public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomSe
         CancellationToken ct)
     {
         var job = await Store.PendingHistoryJobAsync(Now, ct);
-        if (job is null) return false;
+        if (job is null) return await ScheduleAsync(resolve, ct);
         if (job.Status == "pausing")
         {
             var paused = job with { Status = "paused", Message = "已暂停", LeaseUntil = null, Version = job.Version + 1, UpdatedAt = Now };
@@ -209,6 +298,7 @@ public sealed class HistoricalBomJobs(IPdmRepository repository, HistoricalBomSe
             var message = error ?? (status switch
             {
                 "failed" => $"有 {failed} 个项目未成功，可单独重试失败项。",
+                "completed" when job.ProjectId == DetailScope => "明细任务已完成",
                 "completed" => job.Action == "confirm" ? "关联完成" : "核对完成，请预览后选择需要关联的项目。",
                 "paused" => "已暂停",
                 _ => "等待下一批"

@@ -1,4 +1,4 @@
-﻿using Rules = Upton.Pdm.SolidWorks.Drawing.DrawingAnnotationRules;
+using Rules = Upton.Pdm.SolidWorks.Drawing.DrawingAnnotationRules;
 namespace Upton.Pdm.Domain.Tests;
 
 public sealed class DrawingReviewRulesTests
@@ -609,7 +609,8 @@ public sealed class DrawingReviewRulesTests
     public void EveryDecisionHasOneEntry()
     {
         var expected=new[]{('D',57,80),('Z',53,62),('H',7,18),('Q',1,10),('D',81,193),('C',1,42),('D',194,263),('H',28,87),('Q',11,46)}
-            .SelectMany(g=>Enumerable.Range(g.Item2,g.Item3-g.Item2+1).Select(i=>$"{g.Item1}{i:00}"));
+            .SelectMany(g=>Enumerable.Range(g.Item2,g.Item3-g.Item2+1).Select(i=>$"{g.Item1}{i:00}"))
+            .SelectMany(code => code == "D130" ? new[] { "D130", "D130a", "D130b", "D130c", "D130d", "D130e", "D130f" } : new[] { code });
         Assert.Equal(expected,Rules.DrawingReviewRules.Select(s=>s.Split(' ')[0]));
     }
 

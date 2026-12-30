@@ -26,7 +26,7 @@ public static class FunctionPermissionCatalog
         or PermissionCodes.ProjectApplicationBudgetView or PermissionCodes.ProjectApplicationBudgetEdit or PermissionCodes.ProjectApplicationPresalesConfirm or AuthorizationActions.ProjectReporting
         or PermissionCodes.ProjectApplicationPresalesMaintain or PermissionCodes.ProductCategoryManage
         or PermissionCodes.ProjectBudgetExecutionEdit or ProjectMemberTodoView
-        or PermissionCodes.HistoricalBomSync or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
+        or PermissionCodes.HistoricalBomSync or PermissionCodes.HistoricalBomDetail or PermissionCodes.MaterialValidationManage or PermissionCodes.MaterialRelationDelete or PermissionCodes.EngineeringKitDelete or PermissionCodes.ProjectBudgetAssessmentEdit
         or PermissionCodes.ProjectBudgetPurchaseCorrectionEdit or PermissionCodes.BomMasterApply
         or PermissionCodes.ProjectProcurementReturnEdit
         or PurchaseCostPermissions.StandardView or PurchaseCostPermissions.Manage
@@ -180,6 +180,13 @@ public static class FunctionPermissionCatalog
         {
             Action = "edit", Dependencies = [PermissionCodes.MaterialRelationView, PermissionCodes.MaterialRelationPublish],
             Routes = [Route("PUT", "/material-relations/templates/{templateId}/active")]
+        });
+        result.Add(new(PermissionCodes.HistoricalBomDetail, "同步历史项目 BOM 明细", "项目中心",
+            "核对、导入或撤销当前公司历史项目三类 BOM 明细，按项目和专业校验，不写入 U9C。", Sensitive: true)
+        {
+            Scope = "company", Action = "edit", Dependencies = [PermissionCodes.MaterialView, PermissionCodes.ProjectView, PermissionCodes.ProjectContentView],
+            Routes = new[] { "targets", "preview", "confirm", "undo", "jobs", "progress" }
+                .Select(path => Route("POST", "/bom-history/details/" + path)).ToArray()
         });
         result.Add(new(PermissionCodes.HistoricalBomSync, "同步历史项目 BOM 料号", "料品管理",
             "在当前公司和有表头维护权限的项目内批量核对、关联 U9C 既有料号，管理本人批次，逐类确认无旧号后允许后续取号。关联不修改 U9C、BOM 明细和发布记录。", Sensitive: true)

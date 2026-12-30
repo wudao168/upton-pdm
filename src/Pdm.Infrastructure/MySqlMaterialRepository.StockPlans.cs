@@ -10,21 +10,24 @@ public sealed partial class MySqlMaterialRepository
         if (plans.Count == 0) return;
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition("""
+        foreach (var part in plans.Chunk(200))
+            await WriteStockPlansAsync(transaction, part, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static Task WriteStockPlansAsync(MySqlConnector.MySqlTransaction tx, IReadOnlyList<MaterialStockPlan> plans, CancellationToken ct) =>
+        WriteRowsAsync(tx, """
             INSERT INTO material_stock_plan(enterprise_code,organization_code,material_code,safety_stock_quantity,
                 reorder_quantity,is_effective,unit_code,unit_name,synced_at)
-            VALUES(@EnterpriseCode,@OrganizationCode,@MaterialCode,@SafetyStockQuantity,@ReorderQuantity,@IsEffective,@UnitCode,@UnitName,@SyncedAt)
+            """, plans, plan => [plan.EnterpriseCode, plan.OrganizationCode, plan.MaterialCode,
+                plan.SafetyStockQuantity, plan.ReorderQuantity, plan.IsEffective, plan.UnitCode, plan.UnitName,plan.SyncedAt.UtcDateTime], """
             ON DUPLICATE KEY UPDATE
                 safety_stock_quantity=IF(VALUES(synced_at)>=synced_at,VALUES(safety_stock_quantity),safety_stock_quantity),
                 reorder_quantity=IF(VALUES(synced_at)>=synced_at,VALUES(reorder_quantity),reorder_quantity),
                 is_effective=IF(VALUES(synced_at)>=synced_at,VALUES(is_effective),is_effective),
                 unit_code=IF(VALUES(synced_at)>=synced_at,VALUES(unit_code),unit_code),
                 unit_name=IF(VALUES(synced_at)>=synced_at,VALUES(unit_name),unit_name),synced_at=GREATEST(synced_at,VALUES(synced_at))
-            """, plans.Select(plan => new { plan.EnterpriseCode, plan.OrganizationCode, plan.MaterialCode,
-                plan.SafetyStockQuantity, plan.ReorderQuantity, plan.IsEffective, plan.UnitCode, plan.UnitName,
-                SyncedAt = plan.SyncedAt.UtcDateTime }), transaction, cancellationToken: cancellationToken));
-        await transaction.CommitAsync(cancellationToken);
-    }
+            """, ct);
 
     public async Task<IReadOnlyList<MaterialStockPlan>> ListStockedMaterialPlansAsync(string enterpriseCode, string organizationCode, CancellationToken cancellationToken)
     {

@@ -577,13 +577,15 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         DateTimeOffset synchronizedSince,
         string actor,
         DateTimeOffset archivedAt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string>? verifiedMissing = null)
     {
         lock (gate)
         {
             var affected = 0;
             foreach (var material in materials.Values.Where(item =>
-                         (item.U9SyncConfirmed || item.SourceSystem == MaterialDataSource.U9C)
+                         (verifiedMissing is null || verifiedMissing.Contains(item.MaterialCode))
+                         && (item.U9SyncConfirmed || item.SourceSystem == MaterialDataSource.U9C)
                          && string.Equals(item.CategoryCode, categoryCode, StringComparison.OrdinalIgnoreCase)
                          && (item.LastU9SyncedAt is null || item.LastU9SyncedAt < synchronizedSince)).ToArray())
             {
@@ -680,10 +682,32 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
-    public Task LinkBomItemsAsync(IReadOnlyList<Guid> bomItemIds, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken)
+    public Task<PdmMaterial> ClassifyU9MaterialAsync(PdmMaterial material, long expectedRowVersion, CancellationToken cancellationToken)
     {
-        foreach (var id in bomItemIds) bomLinks[id] = materialId;
-        (projectRepository as InMemoryPdmRepository)?.QueueValidationForBomItems(bomItemIds);
+        lock (gate)
+        {
+            if (!materials.TryGetValue(material.Id, out var existing) || existing.RowVersion != expectedRowVersion
+                || existing is not { Kind: MaterialKind.Unclassified, SourceSystem: MaterialDataSource.U9C,
+                    ApprovalStatus: MaterialApprovalStatus.Approved, IsArchived: false })
+                throw new PdmConflictException("料品状态已变化，请刷新后再归类。");
+            var saved = existing with { Kind = material.Kind, UpdatedBy = material.UpdatedBy, UpdatedAt = material.UpdatedAt,
+                RowVersion = expectedRowVersion + 1 };
+            materials[material.Id] = saved;
+            return Task.FromResult(saved);
+        }
+    }
+
+    public Task LinkBomItemsAsync(IReadOnlyList<Guid> bomItemIds, Guid materialId, string actor, DateTimeOffset linkedAt, CancellationToken cancellationToken, IReadOnlyList<BomItem>? expectedRows = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        void Write()
+        {
+            foreach (var id in bomItemIds) bomLinks[id] = materialId;
+            (projectRepository as InMemoryPdmRepository)?.QueueValidationForBomItems(bomItemIds);
+        }
+        if (expectedRows is not null && projectRepository is InMemoryPdmRepository projects)
+            projects.WithBomLinkTargets(bomItemIds, expectedRows, Write);
+        else Write();
         return Task.CompletedTask;
     }
 
@@ -694,10 +718,17 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         return Task.CompletedTask;
     }
 
-    public Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken)
+    public Task UnlinkBomItemAsync(Guid bomItemId, CancellationToken cancellationToken, BomItem? expectedRow = null)
     {
-        bomLinks.TryRemove(bomItemId, out _);
-        (projectRepository as InMemoryPdmRepository)?.QueueValidationForBomItems([bomItemId]);
+        cancellationToken.ThrowIfCancellationRequested();
+        void Write()
+        {
+            bomLinks.TryRemove(bomItemId, out _);
+            (projectRepository as InMemoryPdmRepository)?.QueueValidationForBomItems([bomItemId]);
+        }
+        if (expectedRow is not null && projectRepository is InMemoryPdmRepository projects)
+            projects.WithBomLinkTargets([bomItemId], [expectedRow], Write);
+        else Write();
         return Task.CompletedTask;
     }
 
@@ -864,9 +895,9 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
-    public Task<IReadOnlyList<PdmMaterial>> ListUnobservedU9MaterialsAsync(string categoryCode, DateTimeOffset synchronizedSince, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<PdmMaterial>>(materials.Values.Where(item => (item.U9SyncConfirmed || item.SourceSystem == MaterialDataSource.U9C)
-            && item.CategoryCode == categoryCode && (item.LastU9SyncedAt is null || item.LastU9SyncedAt < synchronizedSince)).ToArray());
+    public Task<IReadOnlyList<string>> ListUnobservedU9CodesAsync(string categoryCode, DateTimeOffset synchronizedSince, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<string>>(materials.Values.Where(item => (item.U9SyncConfirmed || item.SourceSystem == MaterialDataSource.U9C)
+            && item.CategoryCode == categoryCode && (item.LastU9SyncedAt is null || item.LastU9SyncedAt < synchronizedSince)).Select(item=>item.MaterialCode).ToArray());
 
     public Task<PdmMaterial> DeleteLocalMaterialAsync(Guid materialId, long expectedRowVersion, bool u9AbsenceConfirmed, CancellationToken cancellationToken)
     {
@@ -1274,10 +1305,19 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         lock (gate) return Task.FromResult(latestFullSyncRun);
     }
 
-    public Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken)
+    public Task<U9MaterialFullSyncRun> SaveU9MaterialFullSyncRunAsync(U9MaterialFullSyncRun run, CancellationToken cancellationToken,
+        IReadOnlyList<U9MissingCheck>? missing = null)
     {
         lock (gate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (missing is { Count: > 0 } && run.Status == U9MaterialFullSyncStatus.Succeeded && run.SkippedCount == 0)
+            {
+                var counts = missing.ToDictionary(m => m.Category, m =>
+                    RecordMissingU9MaterialsAsync(m.Category, m.Since, "", run.CompletedAt!.Value, default, m.Codes).Result);
+                run = run with { CategoryResults = run.CategoryResults.Select(c => c with
+                    { ConflictCount = c.ConflictCount + counts.GetValueOrDefault(c.CategoryCode) }).ToArray() };
+            }
             latestFullSyncRun = run;
             if (run.CompletedAt is not null && (latestCompletedFullSyncRun is null || run.StartedAt >= latestCompletedFullSyncRun.StartedAt))
                 latestCompletedFullSyncRun = run;

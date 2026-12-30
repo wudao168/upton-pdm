@@ -1,3 +1,4 @@
+import { releaseItemTotal } from './frozenBomChanges'
 import type { BomItem, BomVersion, ReleasePackageSummary } from './types'
 
 export interface BomRemovalHistoryEntry {
@@ -64,7 +65,7 @@ export function bomRemovalHistory(kind: BomVersion['kind'], versions: BomVersion
     const groups = new Map<string, BomItem>()
     for (const item of removed) {
       const key = groupKey(item)
-      const quantity = previous.package?.setSelection?.demandQuantities?.[item.id ?? ''] ?? item.quantity * previous.multiplier
+      const quantity = releaseItemTotal(item, previous.multiplier, previous.package?.setSelection?.demandQuantities)
       const old = groups.get(key)
       groups.set(key, { ...item, quantity: Number(((old?.quantity ?? 0) + quantity).toFixed(4)) })
     }

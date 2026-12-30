@@ -53,7 +53,7 @@ public sealed partial class PdmWorkflowService
     }
 
     private static bool IsQuantitySource(BomItem row) => row.Kind is BomKind.Standard or BomKind.NonStandard
-        && row.SourceDocumentId.HasValue && !row.IsManuallyExcluded && !row.CopiedFromBomItemId.HasValue;
+        && row.HistoricalOrigin is null && row.SourceDocumentId.HasValue && !row.IsManuallyExcluded && !row.CopiedFromBomItemId.HasValue;
 
     private static void TrackSourceQuantities(BomItem[] standard, BomItem[] nonStandard,
         IEnumerable<BomItem> generated, IEnumerable<BomItem> existing, string actor, DateTimeOffset now)

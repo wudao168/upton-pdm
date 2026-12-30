@@ -5,7 +5,8 @@ public enum MaterialKind
     Electrical = 0,
     Standard = 1,
     NonStandard = 2,
-    Product = 3
+    Product = 3,
+    Unclassified = 4
 }
 
 public enum MaterialSupplyMode
@@ -396,7 +397,13 @@ public sealed record U9MaterialFullSyncCategoryResult(
     int? DetailBatchSize = null,
     int? U9Count = null,
     string? EnterpriseCode = null,
-    string? OrganizationCode = null);
+    string? OrganizationCode = null,
+    int ReusedCount = 0);
+
+public sealed record U9MaterialSyncProgress(
+    string Scope, Guid CycleId, bool IsFull, bool Resuming, DateTimeOffset? LastFullAt,
+    string? CategoryCode, string Stage, int Processed, int? Total, int Reused,
+    DateTimeOffset UpdatedAt, long? RemainingSeconds = null);
 
 public sealed record U9MaterialFullSyncRun(
     Guid Id,
@@ -413,7 +420,8 @@ public sealed record U9MaterialFullSyncRun(
     int FailedCategoryCount,
     string? LastError,
     DateTimeOffset StartedAt,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    U9MaterialSyncProgress? Progress = null);
 
 public sealed record U9MaterialIntegrationConfiguration(
     string BaseUrl,

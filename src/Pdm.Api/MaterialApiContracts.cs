@@ -74,10 +74,13 @@ public sealed record U9MaterialSampleRequest(
     IReadOnlyList<string>? CategoryCodes,
     int LimitPerCategory = 10);
 
+public sealed record U9MaterialCodeSyncRequest(IReadOnlyList<string>? MaterialCodes);
+public sealed record ClassifyU9MaterialRequest(string Kind, long ExpectedRowVersion);
+
 public sealed record CreateMaterialSyncBatchRequest(IReadOnlyList<Guid> TaskIds);
 
-public sealed record LinkBomMaterialsRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds, Guid MaterialId);
-public sealed record LinkBomMaterialRequest(Guid ProjectId, Guid BomItemId, Guid MaterialId);
+public sealed record LinkBomMaterialsRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds, Guid MaterialId, bool RequireMatchingCode = false);
+public sealed record LinkBomMaterialRequest(Guid ProjectId, Guid BomItemId, Guid MaterialId, bool RequireMatchingCode = false);
 
 public sealed record ResolveMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Guid> BomItemIds, bool ApplyMatches = false);
 public sealed record ValidateBomMaterialCodesRequest(Guid ProjectId, IReadOnlyList<Upton.Pdm.Application.BomItemInput> Items, BomKind? Kind = null);

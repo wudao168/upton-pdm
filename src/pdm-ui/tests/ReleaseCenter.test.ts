@@ -309,6 +309,34 @@ describe('ReleaseCenter', () => {
     electricalBomSnapshot: scope === 'ElectricalSupplement' ? items : [],
   })
   const frozenProps = { username: 'reviewer', pending: false, progress: 0, error: '', canManage: true, canDecide: false }
+  const restrictedItem: BomItem = { ...frozenItem('history'), drawingNumber: 'OLD', isHistoricalRestricted: true, historicalRestrictionLabel: '已归档',
+    source: 'U9History', sourceQuantityState: { history: { code: 'OLD', total: 1, mother: 'M', version: 'A1', importedAt: '2026-12-30' } } }
+  it.each(['StandardFormal', 'StandardLongLead', 'StandardSupplement'] as const)('%s 禁止选中历史受限行，正常物料不受影响', async scope => {
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: null, bomMultiplier: 3,
+      standardItems: [restrictedItem, { ...frozenItem('ok'), drawingNumber: 'OK' }], allowedScopes:[scope], preferredScope:scope } })
+    try {
+      if (scope !== 'StandardSupplement') await wrapper.get('.pdm-formal-unavailable-toggle').trigger('click')
+      const rows = wrapper.findAll('.release-detail-picker tbody tr')
+      const blocked = rows.find(row => row.text().includes('OLD'))!
+      const normal = rows.find(row => row.text().includes('OK'))!
+      expect(blocked.get('input[type=checkbox]').attributes('disabled')).toBeDefined()
+      expect(blocked.text()).toContain('已归档')
+      expect(normal.get('input[type=checkbox]').attributes('disabled')).toBeUndefined()
+      if (scope === 'StandardFormal') {
+        expect(blocked.findAll('td')[6]!.text()).toBe('1')
+        expect(normal.findAll('td')[6]!.text()).toBe('3')
+        await wrapper.get('form').trigger('submit')
+        expect(wrapper.emitted('create')?.[0]?.[0]).toMatchObject({ selectedBomItemIds: ['ok'] })
+      }
+    } finally { wrapper.unmount() }
+  })
+  it('旧草稿含受限历史明细时显示原因并禁止提交', () => {
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: frozenPackage([restrictedItem]) } })
+    try {
+      expect(wrapper.text()).toContain('历史基线（已归档），禁止采购和正式发布。')
+      expect(wrapper.findAll('button').find(button => button.text()==='提交审批')!.attributes('disabled')).toBeDefined()
+    } finally { wrapper.unmount() }
+  })
   const configurationItem: BomItem = { ...frozenItem('cfg-1'), quantity: 2 }
   const configurationOther: BomItem = { ...frozenItem('cfg-2'), quantity: 3 }
   const configItems = [configurationItem, configurationOther]

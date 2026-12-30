@@ -4,6 +4,10 @@ namespace Upton.Pdm.Application;
 
 public sealed partial class PdmWorkflowService
 {
+    private static bool IsProjectElectricalBomRelease(ReleaseScope scope, Guid? rootDocumentId, Guid? referenceSnapshotId = null) =>
+        scope is (ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement)
+        && !rootDocumentId.HasValue && referenceSnapshotId.GetValueOrDefault() == Guid.Empty;
+
     private static void RequireCompleteReleaseIndex(CadReferenceSnapshot? snapshot)
     {
         if (snapshot?.Root.HasPendingStructureIndex == true)
@@ -33,7 +37,8 @@ public sealed partial class PdmWorkflowService
         var models = IsNonStandardScope(package.Scope)
             ? package.NonStandardBomSnapshot.Where(item => selected.Contains(item.Id) && item.SourceDocumentId.HasValue)
                 .Select(item => item.SourceDocumentId!.Value).Distinct().ToArray() : [];
-        var drawingPairs = await DrawingModelPairing.ReadAsync(repository, package.ProjectId, ct);
+        var drawingPairs = IsProjectElectricalBomRelease(package.Scope, package.RootDocumentId, package.ReferenceSnapshotId)
+            ? [] : await DrawingModelPairing.ReadAsync(repository, package.ProjectId, ct);
         var uncertain = drawingPairs.FirstOrDefault(pair => pair.Issue is not null && pair.ReferencedModelIds.Any(models.Contains));
         if (!drawingBomRelease && !IsLongLeadScope(package.Scope) && uncertain is not null) throw new PdmRuleException(uncertain.Issue!);
         var relations = drawingPairs.Where(pair => pair.ModelDocumentId.HasValue)

@@ -14,6 +14,61 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
 {
+    [Theory]
+    [InlineData(BomKind.Standard, ReleaseScope.StandardFormal, "01021000258", "0102")]
+    [InlineData(BomKind.NonStandard, ReleaseScope.NonStandardWithDrawing, "02041000318", "0204")]
+    [InlineData(BomKind.Electrical, ReleaseScope.ElectricalFormal, "01010004984", "0101")]
+    public async Task ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(
+        BomKind kind, ReleaseScope releaseScope, string originalCode, string category)
+    {
+        using var services = factory.Services.CreateScope();
+        var provider = services.ServiceProvider;
+        var repo = provider.GetRequiredService<IPdmRepository>();
+        var brand = "替换验证" + Guid.NewGuid().ToString("N")[..8];
+        await provider.GetRequiredService<IMaterialBrandRepository>().SaveAsync(new(Guid.NewGuid(), brand, true, 0, []), null, default);
+        var replacement = await provider.GetRequiredService<MaterialService>().CreateAsync(new(null, "替换目标",
+            Enum.Parse<MaterialKind>(kind.ToString()), MaterialSupplyMode.Purchase, "001", $"TEST-{Guid.NewGuid():N}",
+            "P20", null, brand, null, null, null, CategoryCode: category), "admin", UserRole.Administrator, default);
+        var project = await ApiTestAuthorization.CreateProjectAsync(repo,
+            new($"REPLACE-{Guid.NewGuid():N}", "换料与并发", "admin", "vault", "release"), "admin", default);
+        var old = new BomItem(Guid.NewGuid(), project.Id, kind, 1, originalCode, "原料品", 2, "001", null, "OLD", "W1", true)
+            { Source = "Manual", Brand = brand };
+        await repo.ReplaceBomAsync(project.Id, kind, [old], default);
+        var now = DateTimeOffset.UtcNow;
+        var package = new ReleasePackage(Guid.NewGuid(), project.Id, "RP-" + project.Code, ReleasePackageState.Published, null,
+            "", "E-TEST-B01", [], now, now, null)
+        {
+            Scope = releaseScope, StandardBomRevision = "S-TEST-B01", NonStandardBomRevision = "N-TEST-B01",
+            StandardBomSnapshot = kind == BomKind.Standard ? [old] : [],
+            NonStandardBomSnapshot = kind == BomKind.NonStandard ? [old] : [],
+            ElectricalBomSnapshot = kind == BomKind.Electrical ? [old] : []
+        };
+        await repo.CreateReleasePackageAsync(package, default);
+        var url = $"/api/projects/{project.Id}/boms/{kind}?summary=true";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Add("X-UPLM-Bom-Edit", "1");
+        using var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        var initial = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var group = initial.GetProperty("items")[0];
+        Assert.True(group.GetProperty("isPublishedInBom").GetBoolean());
+        var edit = new BomSummaryEdit([old.Id], group.GetProperty("summaryFingerprint").GetString()!,
+            ["drawingNumber", "name", "specification", "material"],
+            new(1, replacement.MaterialCode, replacement.Name, old.Quantity, old.Unit, replacement.Material,
+                replacement.Specification, "W1", true, Brand: brand));
+        var body = new { items = Array.Empty<BomItemInput>(), summaryRows = new[] { edit }, editBase = initial.GetProperty("editBase").GetString() };
+        using var save = await client.PutAsJsonAsync(url, body);
+        Assert.True(save.IsSuccessStatusCode, await save.Content.ReadAsStringAsync());
+        using var stale = await client.PutAsJsonAsync(url, body);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var working = Assert.Single(await repo.GetBomAsync(project.Id, kind, default));
+        Assert.Equal((old.Id, replacement.MaterialCode, old.Quantity), (working.Id, working.DrawingNumber, working.Quantity));
+        var published = await repo.FindReleasePackageAsync(package.Id, default);
+        Assert.NotNull(published);
+        var frozen = Assert.Single(published.StandardBomSnapshot.Concat(published.NonStandardBomSnapshot).Concat(published.ElectricalBomSnapshot));
+        Assert.Equal((old.Id, originalCode, old.Quantity, old.Specification), (frozen.Id, frozen.DrawingNumber, frozen.Quantity, frozen.Specification));
+    }
+
     [Fact]
     public async Task ExcelPreviewRequiresMatchingSourceThenMergesOrRecyclesWithoutChangingIds()
     {

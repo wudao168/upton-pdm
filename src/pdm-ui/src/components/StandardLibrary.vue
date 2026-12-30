@@ -105,7 +105,7 @@ const batchReadonlyFields: Array<{ key: keyof PdmMaterial; label: string }> = [
 ]
 function batchValue(key: keyof PdmMaterial) {
   const values = selectedRows.value.map(({ material }) => {
-    if (key === 'kind') return ({ Electrical: '电气件', Standard: '机械外购件', NonStandard: '非标机加件', Product: '产品/组件' })[material.kind]
+    if (key === 'kind') return ({ Electrical: '电气件', Standard: '机械外购件', NonStandard: '非标机加件', Product: '产品/组件', Unclassified: '未归类' })[material.kind]
     if (key === 'unitCode') return u9UnitOptions.find(unit => unit.code === material.unitCode)?.name ?? material.unitCode
     if (key === 'categoryCode') return material.categoryCode || material.u9CategoryCode || '—'
     if (key === 'isRecommended') return material.isRecommended ? '已推荐' : '未推荐'

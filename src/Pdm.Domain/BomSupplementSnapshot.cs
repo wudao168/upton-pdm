@@ -28,7 +28,7 @@ public static class BomSupplementSnapshot
         int multiplier = 1, int previousMultiplier = 1)
     {
         var matches = MatchPrevious(current, previous);
-        return current.Where(item => multiplier != previousMultiplier || !matches.TryGetValue(item.Id, out var old) || !SameValues(item, old)).ToArray();
+        return current.Where(item => (item.HistoricalOrigin is null && multiplier != previousMultiplier) || !matches.TryGetValue(item.Id, out var old) || !SameValues(item, old)).ToArray();
     }
 
     private static Dictionary<Guid, BomItem> MatchPrevious(IReadOnlyList<BomItem> current, IReadOnlyList<BomItem> previous)

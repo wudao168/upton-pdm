@@ -7,6 +7,13 @@ public static class MaterialMasterReconciliation
     public const string MissingItem = "U9C对账未找到同号料品；PLM资料及启停状态已保留。";
     private const string IdentityConflict = "U9C内部标识与已有映射不一致，保留原映射";
 
+    public static U9MaterialDifference Difference(string category,string code,string? message,bool archived,bool? effective,DateTimeOffset? at)
+    {
+        var issue = message == MissingItem ? "U9C 未查到" : archived && effective == true ? "PLM 停用、U9C 有效"
+            : !archived && effective == false ? "PLM 启用、U9C 停用" : message == null ? "映射未确认" : "字段或映射差异";
+        return new(category,code,issue,message,at);
+    }
+
     // 兼容历史对账结果。未返回启停字段本身不能证明料品已删除。
     public static string? UsageBlocker(PdmMaterial material) =>
         material.U9ReconciliationMessage == MissingItem ? "U9C 对账未找到该料号，请先重新核对料品档案。" :
@@ -36,7 +43,7 @@ public static class MaterialMasterReconciliation
                 differences.Add($"{field}：PLM={plm ?? "空"}，U9C={u9 ?? "空"}");
         }
         Compare("名称", existing.Name, incoming.Name);
-        Compare("分类", existing.CategoryCode ?? existing.U9CategoryCode, incoming.CategoryCode);
+        Compare("分类", existing.CategoryCode ?? existing.U9CategoryCode, incoming.CategoryCode ?? incoming.U9CategoryCode);
         Compare("单位", U9UnitCatalog.NormalizeInbound(existing.UnitCode), incoming.UnitCode);
         Compare("型号", existing.Specification, incoming.Specification);
         Compare("品牌", existing.Brand, incoming.Brand);
@@ -44,7 +51,7 @@ public static class MaterialMasterReconciliation
         Compare("表面处理", existing.SurfaceTreatment, incoming.SurfaceTreatment);
         Compare("备注", existing.Remark, incoming.Remark);
         Compare("采购链接", existing.PurchaseLink, incoming.PurchaseLink);
-        if (existing.Kind != incoming.Kind) differences.Add("物料类型不一致");
+        if (incoming.Kind != MaterialKind.Unclassified && existing.Kind != incoming.Kind) differences.Add("物料类型不一致");
         if (existing.SupplyMode != incoming.SupplyMode) differences.Add("供货方式不一致");
         if (existing.Weight != incoming.Weight) differences.Add("重量不一致");
         if (incoming.U9IsEffective is bool effective && effective == existing.IsArchived)

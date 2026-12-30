@@ -73,6 +73,28 @@ public sealed class U9MaterialSyncStorageTests(ITestOutputHelper output)
         Assert.Equal(result, Assert.Single(completed.CategoryResults));
     }
 
+    [Fact]
+    public void Workbook_UsesTemplateRetainsLeadingZerosAndTreatsExpressionsAsText()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var run = new U9MaterialFullSyncRun(Guid.NewGuid(), "Manual", U9MaterialFullSyncStatus.Succeeded,
+            ["0204"], [new("0204", "非标机加件", 2, 0, 2, 0, 2, true, null, EnterpriseCode: "001", OrganizationCode: "7")],
+            1, 1, 2, 0, 2, 0, 0, null, now, now);
+        var bytes = U9MaterialDifferenceWorkbook.Write(run,
+            [new("0204", "02040000153", "字段差异", "=SUM(A1:A2)", now),
+             new("0204", "02040000154", "U9C 未查到", null, now)], now, "验收人员", default);
+        using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(bytes));
+        Assert.NotNull(zip.GetEntry("xl/media/uplm-company-logo.png"));
+        using var xml = zip.GetEntry("xl/worksheets/sheet1.xml")!.Open();
+        var sheet = System.Xml.Linq.XDocument.Load(xml);
+        var ns = sheet.Root!.Name.Namespace;
+        Assert.Equal(9, sheet.Descendants(ns + "row").Count());
+        Assert.Empty(sheet.Descendants(ns + "f"));
+        Assert.Contains("02040000153", sheet.Root.Value);
+        Assert.Contains("=SUM(A1:A2)", sheet.Root.Value);
+        Assert.Equal("A7:H9", (string?)sheet.Descendants(ns + "autoFilter").Single().Attribute("ref"));
+    }
+
     [PrivateBomMySqlFact]
     public async Task IsolatedMySqlPreservesScopeAndGroupsAllMaterialsInOneRead()
     {
@@ -104,6 +126,20 @@ public sealed class U9MaterialSyncStorageTests(ITestOutputHelper output)
                 """);
             await CheckScopeAsync(repository);
             await CheckRunAsync(repository);
+            var locks = new U9ScheduledSyncRuns(options, TimeProvider.System, NullLogger<U9ScheduledSyncRuns>.Instance);
+            var running = (await repository.GetLatestU9MaterialFullSyncRunAsync(default))!;
+            Assert.True(await locks.WithRunAsync(U9ScheduledSyncKind.Materials, async ct =>
+            {
+                var active = running with { Id = Guid.NewGuid(), StartedAt = DateTimeOffset.UtcNow };
+                await repository.SaveU9MaterialFullSyncRunAsync(active, ct);
+                Assert.False(await locks.WithRunAsync(U9ScheduledSyncKind.Materials, null, ct));
+                Assert.Equal(U9MaterialFullSyncStatus.Running, (await repository.GetLatestU9MaterialFullSyncRunAsync(ct))!.Status);
+                // Simulate an outage preventing the final status save.
+            }, default));
+            Assert.True(await locks.WithRunAsync(U9ScheduledSyncKind.Materials, null, default));
+            var recovered = (await repository.GetLatestU9MaterialFullSyncRunAsync(default))!;
+            Assert.Equal(U9MaterialFullSyncStatus.Interrupted, recovered.Status);
+            Assert.NotNull(recovered.CompletedAt);
             await db.ExecuteAsync("DELETE FROM pdm_system_setting WHERE setting_key='u9_material_full_sync'");
             var settings = await repository.GetU9MaterialFullSyncSettingsAsync(default);
             var category = (await repository.ListCategoriesAsync(true, default)).First(item => item.AllowCreate);

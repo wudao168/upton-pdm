@@ -24,6 +24,8 @@ public sealed partial class PdmWorkflowService
         if (reviewingPackageId.HasValue)
             history = history.Where(package => package.Id != reviewingPackageId.Value).ToArray();
         var sheet = await LoadBomSetConfigurationsAsync(projectId, kind, ct, history);
+        if (sheet.AvailableItems.Any(item => item.HistoricalOrigin is not null))
+            throw new PdmRuleException("本类含按项目总量维护的历史明细，请按物料发布变更，不可按套换算。");
         var configuration = RequireReleaseConfiguration(sheet, request.ConfigurationId,
             request.Revision, request.BomFingerprint, request.Sets);
         var previous = LatestPublishedBaseline(history, kind, null);
@@ -107,7 +109,7 @@ public sealed partial class PdmWorkflowService
                     && BomReleaseAggregation.MaterialKey(item) == BomReleaseAggregation.MaterialKey(prior)))
                 totals[item.Id] = previous!.DemandQuantity(prior);
             else
-                totals[item.Id] = item.Quantity * multiplier;
+                totals[item.Id] = item.TotalDemand(multiplier);
         }
         if (selection?.Configuration is { } config)
         {

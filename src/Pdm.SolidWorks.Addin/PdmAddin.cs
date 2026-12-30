@@ -5497,8 +5497,9 @@ public sealed partial class PdmAddin : ISwAddin
 
         var initialProjectId = initialOperation == BatchOperationKind.CheckIn && session != null ? session.ArchiveProjectId
             : preferredProjectId ?? GetExplicitProjectId(currentTree.FullPath) ?? currentProjectId;
+        DocumentDto mainDrawingDocument = null;
         if (initialOperation == BatchOperationKind.CheckIn && initialProjectId.HasValue)
-            await RefreshArchiveSelectionAccessAsync(currentTree, initialProjectId.Value, operationToken);
+            mainDrawingDocument = await RefreshArchiveSelectionAccessAsync(currentTree, initialProjectId.Value, operationToken);
         if (initialOperation == BatchOperationKind.CheckIn && initialProjectId.HasValue)
             foreach (var item in items) RestoreCommittedSourceIdentity(item.Node, initialProjectId.Value);
         ArchiveSession.Current?.SetStage("正在核对图档归属，准备项目和文件选择…");
@@ -5508,7 +5509,7 @@ public sealed partial class PdmAddin : ISwAddin
         var selectionClient = apiClient;
         var selectionActor = authenticatedUsername;
         var selectionScope = selectionClient.EditJournalScope;
-        var mainDrawing = ReadArchiveMainDrawing(currentTree);
+        var mainDrawing = ReadArchiveMainDrawing(currentTree, mainDrawingDocument);
         var dialog = ShowArchiveSelection(() => CreateBatchOperationDialog(
             currentTree,
             items,
@@ -5559,11 +5560,10 @@ public sealed partial class PdmAddin : ISwAddin
                     if (selectionClient != apiClient || selectionActor != authenticatedUsername || selectionScope != apiClient.EditJournalScope
                         || !PathsEqual(currentTree.FullPath, (application.ActiveDoc as IModelDoc2)?.GetPathName()))
                         throw new InvalidOperationException("确认范围期间活动图档或登录身份已切换，请从目标图档重新存档。");
-                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId);
+                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId, mainDrawingDocument);
                     if (session != null)
                     {
                         session.ArchiveProjectId = selectedProjectId;
-                        session.ConfirmedMainDrawing = dialog.ConfirmedMainDrawing;
                         session.ArchiveRootPath = currentTree.FullPath;
                         session.ConfirmedSourcePaths = selectedItems.Select(item => item.Node.FullPath)
                             .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -5593,7 +5593,7 @@ public sealed partial class PdmAddin : ISwAddin
                     registrationDecisions = await ReviewRegistrationDuplicatesAsync(selectedItems, selectedProjectId);
                     if (registrationDecisions == null) return;
                     ValidateArchiveMetadataBeforePreparation(selectedItems);
-                    await ValidateBatchProjectAsync(selectedItems, selectedProjectId);
+                    mainDrawingDocument = await ValidateBatchProjectAsync(selectedItems, selectedProjectId);
                 }
             }
             catch (Exception exception)
@@ -5691,7 +5691,7 @@ public sealed partial class PdmAddin : ISwAddin
                             registrationDecisions = await ReviewRegistrationDuplicatesAsync(selectedItems, selectedProjectId);
                             if (registrationDecisions == null) return;
                             ValidateArchiveMetadataBeforePreparation(selectedItems);
-                            await ValidateBatchProjectAsync(selectedItems, selectedProjectId);
+                            mainDrawingDocument = await ValidateBatchProjectAsync(selectedItems, selectedProjectId);
                         }
                         // Pending renames are rejected by snapshot preparation; check-in never renames or saves sources.
 
@@ -5709,7 +5709,7 @@ public sealed partial class PdmAddin : ISwAddin
                     ValidateHistoricalReferenceScope(currentTree, checkInPlan.Items);
 
                     batchCancellation.Token.ThrowIfCancellationRequested();
-                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId);
+                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId, mainDrawingDocument);
                     reportBatchStage("正在准备全部文件权限…");
                     LogOperation(string.Concat("Batch check-in execution start items=", checkInPlan.Items.Count));
                     var result = await CheckInBatchAsync(
@@ -5721,7 +5721,7 @@ public sealed partial class PdmAddin : ISwAddin
                         null,
                         null,
                         registrationDecisions,
-                        checkInPlan.Preflights, dialog.KeepEditing, dialog.HandoffTo);
+                        checkInPlan.Preflights, dialog.KeepEditing, dialog.HandoffTo, dialog.ConfirmedMainDrawing);
                     foreach (var pendingDrawing in checkInPlan.DeferredDrawings)
                         result.BomWarnings.Add(pendingDrawing.FileName + "：关联工程图待更新，本次未提交该工程图；更新并审核后才能用于本次变更发布。原因：" + pendingDrawing.DrawingUpdatePendingReason);
                     LogOperation(string.Concat(
@@ -6039,26 +6039,25 @@ public sealed partial class PdmAddin : ISwAddin
             .ToArray();
     }
 
-    private async Task ValidateBatchProjectAsync(IReadOnlyList<BatchOperationItem> selectedItems, Guid projectId)
+    private async Task<DocumentDto> ValidateBatchProjectAsync(IReadOnlyList<BatchOperationItem> selectedItems, Guid projectId)
     {
         ValidateNewAssemblyReferenceLocations(selectedItems, projectId);
-        var projectDocuments = await apiClient.GetDocumentsAsync(projectId, ArchiveOperationToken);
+        var projectDocuments = (await apiClient.GetDocumentsAsync(projectId, ArchiveOperationToken))
+            .ToDictionary(document => document.Id);
         foreach (var node in DistinctBatchItems(selectedItems).SelectMany(item => new[] { item.Node }.Concat(item.Node.ReferencedModels)))
         {
             if (node.DocumentId.HasValue
                 || !PdmDocumentIdentityStore.TryReadArchiveMetadata(node.FullPath, projectId, out var metadata)
                 || metadata.ProjectId != projectId) continue;
-            var registered = projectDocuments.FirstOrDefault(candidate => candidate.Id == metadata.DocumentId);
-            if (registered == null) continue;
+            if (!projectDocuments.TryGetValue(metadata.DocumentId, out var registered)) continue;
             ApplyRegisteredDocumentToMatchingInstances(node, registered);
             node.OpenedVersionId = metadata.VersionId;
             node.CurrentRevision = metadata.Revision;
         }
         // Older add-ins stored a copyable ID only. Never silently adopt it at a new path.
         // Registration preflight resolves identities without trusting copied legacy metadata.
-        var projectDocumentIds = new HashSet<Guid>(projectDocuments.Select(document => document.Id));
         var mismatch = selectedItems.FirstOrDefault(item =>
-            item?.Node?.DocumentId != null && !projectDocumentIds.Contains(item.Node.DocumentId.Value));
+            item?.Node?.DocumentId != null && !projectDocuments.ContainsKey(item.Node.DocumentId.Value));
         if (mismatch != null)
         {
             throw new InvalidOperationException(string.Concat(
@@ -6066,6 +6065,9 @@ public sealed partial class PdmAddin : ISwAddin
                 "是其他项目的受控工作文件，不能直接改归属。请将整套图纸复制或打包到新目录，再作为新项目副本提交；原项目保持不变。"));
         }
         SynchronizeBatchFileIdentities(selectedItems);
+        // The root may be unchanged and absent from a drawings-only selection.
+        return currentTree?.DocumentId is Guid rootId && projectDocuments.TryGetValue(rootId, out var root)
+            && root.ProjectId == projectId ? root : null;
     }
 
     private static void SynchronizeBatchFileIdentities(IEnumerable<BatchOperationItem> items)
@@ -7211,7 +7213,8 @@ public sealed partial class PdmAddin : ISwAddin
         IReadOnlyDictionary<string, BatchDocumentIdentity> identities = null,
         IReadOnlyDictionary<Guid, Guid> drawingReviewWritebackIds = null,
         IReadOnlyDictionary<string, RegistrationDecision> registrationDecisions = null,
-        IReadOnlyDictionary<string, BatchCheckInPreflight> preflights = null, bool keepEditing = false, string handoffTo = null)
+        IReadOnlyDictionary<string, BatchCheckInPreflight> preflights = null, bool keepEditing = false, string handoffTo = null,
+        ArchiveMainDrawingReview mainDrawingConfirmation = null)
     {
         var confirmedSources = DistinctBatchItems(selectedItems);
         var preserveArchiveSourceHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -7223,7 +7226,7 @@ public sealed partial class PdmAddin : ISwAddin
                 {
                     return await CheckInBatchAttemptAsync(selectedItems, projectId, changeNote, reportProgress, cancellationToken,
                         confirmedSources, preserveArchiveSourceHashes, identities, drawingReviewWritebackIds, registrationDecisions,
-                        preflights, keepEditing, handoffTo);
+                        preflights, keepEditing, handoffTo, mainDrawingConfirmation);
                 }
                 catch (ArchiveLateEditsException late) when (attempt < 2)
                 {
@@ -7266,7 +7269,8 @@ public sealed partial class PdmAddin : ISwAddin
         IReadOnlyDictionary<string, BatchDocumentIdentity> identities,
         IReadOnlyDictionary<Guid, Guid> drawingReviewWritebackIds,
         IReadOnlyDictionary<string, RegistrationDecision> registrationDecisions,
-        IReadOnlyDictionary<string, BatchCheckInPreflight> preflights, bool keepEditing, string handoffTo)
+        IReadOnlyDictionary<string, BatchCheckInPreflight> preflights, bool keepEditing, string handoffTo,
+        ArchiveMainDrawingReview mainDrawingConfirmation)
     {
         var items = DistinctBatchItems(selectedItems);
         if (items.Count == 0) return new BatchCheckInResult();
@@ -7444,6 +7448,8 @@ public sealed partial class PdmAddin : ISwAddin
                 await Task.Yield();
             }
             ThrowArchivePreflightFailures(localFailures);
+            var latestMainDrawing = mainDrawingConfirmation == null ? default
+                : await ReadLatestArchiveMainDrawingAsync(mainDrawingConfirmation, projectId, cancellationToken);
             lateEdits.AddRange(orderedItems.Where(item => MemoryCopy(item.Node)?.MatchesMemory() == false && !lateEdits.Contains(item)));
             if (drawingReviewWritebackIds == null)
             {
@@ -7471,8 +7477,8 @@ public sealed partial class PdmAddin : ISwAddin
                     ArchiveWarningGate.Check(Upton.Pdm.Domain.ArchiveWarningPolicy.CodeOf(warning), item.Node.FileName + "：" + warning);
             if (items.Any(item => item.Node.ReferenceWarnings.Any(warning => !Upton.Pdm.Domain.ArchiveWarningPolicy.IsToolboxReferenceWarning(warning))))
                 await apiClient.RequireReferenceWarningsSupportAsync(cancellationToken);
-            if (ArchiveSession.Current?.ConfirmedMainDrawing is ArchiveMainDrawingReview mainDrawingConfirmation)
-                VerifyArchiveMainDrawing(mainDrawingConfirmation, projectId);
+            if (mainDrawingConfirmation != null)
+                VerifyArchiveMainDrawing(mainDrawingConfirmation, projectId, latestMainDrawing.Document, latestMainDrawing.Project);
             try { ArchiveBatchJournal.Begin(batchId, checkoutSessionId, apiClient.EditJournalScope, authenticatedUsername); }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             { throw new InvalidOperationException("无法保存本机存档恢复记录，尚未上传任何文件。请检查本机磁盘空间及缓存目录权限后重试。", error); }
@@ -7753,7 +7759,7 @@ public sealed partial class PdmAddin : ISwAddin
                             ProjectId = projectId,
                             ProjectCode = availableProjects.FirstOrDefault(project => project.Id == projectId)?.Code,
                             RootPath = originalDocumentPath,
-                            MainDrawing = ArchiveSession.Current?.ConfirmedMainDrawing,
+                            MainDrawing = mainDrawingConfirmation,
                             ConfirmedSourcePaths = ArchiveSession.Current?.ConfirmedSourcePaths,
                             Files = staged.Select(file => new PreparedArchiveSource
                             {

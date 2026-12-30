@@ -313,7 +313,8 @@ public sealed partial class ProjectCopyService(
                         EngineeringKitReferenceId = item.EngineeringKitReferenceId is Guid kit ? newBomIds[kit] : null,
                         RelationMainBomItemId = item.RelationMainBomItemId is Guid parentId && newBomIds.TryGetValue(parentId, out var newParentId)
                             ? newParentId : null,
-                        SourceQuantityState = null,
+                        // 复制不得把受限历史物料转换为可采购、可正式发布的普通行。
+                        SourceQuantityState = item.IsHistoricalRestricted ? item.SourceQuantityState : null,
                         LongLeadSourceQuantity = null,
                         MaintainedItem = null,
                         SummaryItemIds = null,

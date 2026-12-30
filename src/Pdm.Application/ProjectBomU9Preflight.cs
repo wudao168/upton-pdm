@@ -40,7 +40,8 @@ public sealed partial class ProjectBomU9SyncService
         {
             var matches = byCode[row.DrawingNumber.Trim()].ToArray();
             var material = matches.Length == 1 ? matches[0] : null;
-            var reason = row.IsManualUnmatched || row.IsPendingClassification || !row.IsComplete
+            var reason = row.IsHistoricalRestricted ? HistoricalReleaseGuard.Issue(row)
+                : row.IsManualUnmatched || row.IsPendingClassification || !row.IsComplete
                 ? "尚未完成分类或料号确认"
                 : matches.Length > 1 ? "冻结料号对应多份主档，请人工复核"
                 : material is null ? "尚未生成料品料号（缺料号）"

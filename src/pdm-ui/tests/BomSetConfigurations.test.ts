@@ -180,3 +180,14 @@ describe('BOM 单套配置', () => {
     wrapper.unmount()
   })
 })
+
+it('按套发布不得换算历史总量', async () => {
+  const source = sheet()
+  source.availableItems[0]!.sourceQuantityState = { history: { code:'A', mother:'M', version:'A1', importedAt:'2026-12-30', total:4 } }
+  const wrapper = open(source, 'release')
+  try {
+    expect(wrapper.text()).toContain('不可按套换算')
+    expect(button(wrapper, '预览抵扣').attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('按原始总量')
+  } finally { wrapper.unmount() }
+})

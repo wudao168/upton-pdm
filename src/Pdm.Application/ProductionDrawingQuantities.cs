@@ -18,7 +18,7 @@ public static class ProductionDrawingQuantities
         (package.NonStandardBomVersionId.HasValue || package.NonStandardBomSnapshot.Count > 0
             ? package.NonStandardBomSnapshot
             : package.MechanicalBomSnapshot.Where(item => item.Kind is BomKind.NonStandard or BomKind.Mechanical))
-        .Where(item => !item.IsManuallyExcluded && !item.IsReleaseExcluded && !item.IsPendingRemoval)
+        .Where(BomReleaseAggregation.IsDemandItem)
         .DistinctBy(item => item.Id)
         .OrderBy(item => item.Sequence)
         .ToArray();

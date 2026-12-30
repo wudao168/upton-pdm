@@ -12,7 +12,7 @@ import { inboxRefreshNotice, readInboxList, readMaterialNotificationPermission }
 import { deleteOrganizationUnit as deleteOrganizationUnitRequest } from '../organizationUnitDeletionApi'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { batchDeleteBomItems as batchDeleteBomItemsRequest, batchRestoreBomItems as batchRestoreBomItemsRequest, permanentlyDeleteManualBomItems as permanentlyDeleteManualBomItemsRequest, restoreBomItemsFromSource as restoreBomItemsFromSourceRequest, setBomReleaseExclusion as setBomReleaseExclusionRequest } from '../api'
-import { loadBomSummary } from '../api'
+import { loadBomSummary, type BomWorkingRows } from '../api'
 import { canAccessBomRows, canReadGeneralReleases, canViewProjectTab, projectCenterPermissions } from '../projectCenterAccess'
 import { copyProjectContent as copyProjectContentRequest, previewProjectCopy as previewProjectCopyRequest } from '../api'
 import { transferApproval } from '../api'
@@ -702,13 +702,13 @@ export function usePdmWorkspace() {
     }
   }
 
-  async function saveBomItems(kind: BomKind, items: BomItem[]) {
+  async function saveBomItems(kind: BomKind, items: BomItem[], editBase?: string) {
     const projectId = project.value.id
     const token = accessToken
     operationPending.value = true
     operationError.value = ''
     try {
-      const result = await saveBom(projectId, kind, items, token)
+      const result = await saveBom(projectId, kind, items, token, editBase)
       if (project.value.id !== projectId || token !== accessToken) return
       const saved = result.items
       if (kind === 'Standard') standardBom.value = saved
@@ -872,12 +872,23 @@ export function usePdmWorkspace() {
     }
   }
 
+  // Capture the displayed working sets, including hidden rows. Never re-read a fresh
+  // version before submitting an old selection. Only selected categories are checked.
+  function recycleEditBases() {
+    return {
+      Standard: (standardBom.value as BomWorkingRows).editBase,
+      NonStandard: (nonStandardBom.value as BomWorkingRows).editBase,
+      Electrical: (electricalBom.value as BomWorkingRows).editBase,
+      Unclassified: (unclassifiedBom.value as BomWorkingRows).editBase,
+    }
+  }
+
   async function batchDeleteBomItems(itemIds: string[], reason: string) {
     operationPending.value = true
     operationError.value = ''
     try {
       const projectId = project.value.id, token = accessToken
-      const updated = await batchDeleteBomItemsRequest(projectId, itemIds, reason, token)
+      const updated = await batchDeleteBomItemsRequest(projectId, itemIds, reason, token, recycleEditBases())
       if (project.value.id !== projectId || token !== accessToken) return
       applyConfirmedBomDeletes(itemIds, updated)
       await refreshAfterBomRecycle(projectId, '所选物料已移入回收站')
@@ -894,7 +905,7 @@ export function usePdmWorkspace() {
     operationError.value = ''
     try {
       const projectId = project.value.id
-      await batchRestoreBomItemsRequest(projectId, itemIds, mode, accessToken)
+      await batchRestoreBomItemsRequest(projectId, itemIds, mode, accessToken, recycleEditBases())
       await refreshAfterBomRecycle(projectId, '所选物料已恢复')
     } catch (error) {
       operationError.value = messageFrom(error)
@@ -909,7 +920,7 @@ export function usePdmWorkspace() {
     operationError.value = ''
     try {
       const projectId = project.value.id
-      await permanentlyDeleteManualBomItemsRequest(projectId, itemIds, accessToken)
+      await permanentlyDeleteManualBomItemsRequest(projectId, itemIds, accessToken, recycleEditBases())
       await refreshAfterBomRecycle(projectId, '所选物料已彻底删除')
     } catch (error) {
       operationError.value = messageFrom(error)

@@ -40,7 +40,6 @@ function toggleCategory(item: Node) {
 function disabledReason(item: Node) {
   if (!item.isActive) return 'U9C 无效'
   if (!item.isVisible) return 'PLM 不可见'
-  if (!item.pdmKind) return '未映射业务分类'
   return '暂不可选'
 }
 
@@ -56,7 +55,7 @@ function count(value?: number | null) {
       <span aria-live="polite">已选 {{ selected.size }} / {{ selectableCodes.length }} 个可用分类</span>
       <el-button native-type="button" :disabled="disabled || !selectableCodes.length || selectableCodes.every(code => selected.has(code))" @click="codes = [...selectableCodes]">全选</el-button>
       <el-button native-type="button" class="pdm-danger-action" :disabled="disabled || !selected.size" @click="codes = []">清空</el-button>
-      <span class="pdm-muted">父子分类独立勾选，全选包含已折叠的可用分类。更改同步范围不影响开放创建。</span>
+      <span class="pdm-muted">父子分类独立勾选。无业务映射的料品按原料号同步，显示为「未归类」。</span>
     </header>
     <div class="pdm-table-scroll">
       <table aria-label="同步范围及数量" data-pdm-column-layout="custom" data-pdm-min-width="620">

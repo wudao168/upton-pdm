@@ -1,3 +1,4 @@
+#nullable disable
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,6 +14,7 @@ internal sealed class ArchiveMainDrawingReview
     public string ProjectName { get; set; }
     public string Serial { get; set; }
     public string Path { get; set; }
+    public Guid? RegisteredDocumentId { get; set; }
     public string Configuration { get; set; }
     public string Name { get; set; }
     public string MaterialName { get; set; }
@@ -29,6 +31,19 @@ internal sealed class ArchiveMainDrawingReview
     internal bool NumberMatches => (UsesModelForNumber ? ModelCheck : DrawingNumberCheck) == ArchiveMainDrawingFieldCheck.Match;
     internal bool HasWarning => MaterialNameCheck != ArchiveMainDrawingFieldCheck.Match || !NumberMatches
         || (!UsesModelForNumber && ModelCheck != ArchiveMainDrawingFieldCheck.Empty && ModelCheck != ArchiveMainDrawingFieldCheck.Match);
+
+    // Tree display text can change from the PLM name to the native file stem on a rescan.
+    // Only a project record matched by document ID can supply the registered name.
+    internal static ArchiveMainDrawingReview ForSource(string path, string configuration, Guid? registeredDocumentId, string registeredName) =>
+        new ArchiveMainDrawingReview
+        {
+            Path = path,
+            Configuration = configuration?.Trim(),
+            RegisteredDocumentId = registeredDocumentId,
+            Name = registeredDocumentId.HasValue && !string.IsNullOrWhiteSpace(registeredName)
+                ? registeredName.Trim() : System.IO.Path.GetFileNameWithoutExtension(path),
+            HasComparisonFields = true
+        };
 
     internal ArchiveMainDrawingReview ForProject(Guid projectId, string projectName, IEnumerable<string> serialNumbers)
     {
@@ -61,15 +76,42 @@ internal sealed class ArchiveMainDrawingReview
     private static bool IsIdentifierCharacter(char value) =>
         char.IsDigit(value) || value is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
 
-    internal bool SameAs(ArchiveMainDrawingReview other) =>
-        other != null && HasComparisonFields && other.HasComparisonFields && DocumentLoaded && other.DocumentLoaded
-        && ProjectId == other.ProjectId
-        && string.Equals(ProjectName, other.ProjectName, StringComparison.Ordinal)
-        && string.Equals(Serial, other.Serial, StringComparison.Ordinal)
-        && string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase)
-        && string.Equals(Configuration, other.Configuration, StringComparison.Ordinal)
-        && string.Equals(Name, other.Name, StringComparison.Ordinal)
-        && string.Equals(MaterialName, other.MaterialName, StringComparison.Ordinal)
-        && string.Equals(DrawingNumber, other.DrawingNumber, StringComparison.Ordinal)
-        && string.Equals(Model, other.Model, StringComparison.Ordinal);
+    internal bool SameAs(ArchiveMainDrawingReview other) => !Differences(other).Any();
+
+    internal IEnumerable<string> Differences(ArchiveMainDrawingReview other) =>
+        Differences(other, RegisteredDocumentId != other?.RegisteredDocumentId);
+
+    internal IEnumerable<string> DifferencesForResume(ArchiveMainDrawingReview previous, Guid? stagedRootId)
+    {
+        // Older journals and first registrations may not know the ID until staging.
+        // Drawing-only legacy journals still require every original comparison field.
+        var changed = previous?.RegisteredDocumentId is Guid previousId
+            ? RegisteredDocumentId != previousId
+            : RegisteredDocumentId.HasValue && stagedRootId.HasValue && RegisteredDocumentId != stagedRootId;
+        return Differences(previous, changed);
+    }
+
+    private IEnumerable<string> Differences(ArchiveMainDrawingReview other, bool identityChanged)
+    {
+        if (other == null || !HasComparisonFields || !other.HasComparisonFields)
+        {
+            yield return "主图确认记录不完整";
+            yield break;
+        }
+        if (ProjectId != other.ProjectId) yield return "归属项目";
+        if (ProjectName != other.ProjectName) yield return "项目名称";
+        if (Serial != other.Serial) yield return "项目序列号";
+        if (!string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase)) yield return "主图路径";
+        if (identityChanged) yield return "主图登记身份";
+        if (Name != other.Name) yield return "主图名称";
+        if (!DocumentLoaded || !other.DocumentLoaded)
+        {
+            yield return "主图未加载";
+            yield break;
+        }
+        if (Configuration != other.Configuration) yield return "主图配置";
+        if (MaterialName != other.MaterialName) yield return "主图物料名称";
+        if (DrawingNumber != other.DrawingNumber) yield return "主图图号";
+        if (Model != other.Model) yield return "主图型号";
+    }
 }

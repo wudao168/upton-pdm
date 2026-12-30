@@ -27,14 +27,16 @@ public sealed partial class PdmAddin
         return result;
     }
 
-    private async Task RefreshArchiveSelectionAccessAsync(CadTreeNode root, Guid projectId, CancellationToken token)
+    private async Task<DocumentDto> RefreshArchiveSelectionAccessAsync(CadTreeNode root, Guid projectId, CancellationToken token)
     {
-        if (!EnumerateCadNodes(root).Any(node => node.DocumentId.HasValue)) return;
+        if (!EnumerateCadNodes(root).Any(node => node.DocumentId.HasValue)) return null;
         ArchiveSession.Current?.SetStage("正在核对当前项目图档的编辑权限…");
         var documents = await apiClient.GetDocumentsAsync(projectId, token);
         token.ThrowIfCancellationRequested();
-        ApplyPassiveDocumentAccess(root, documents.Where(document => document.ProjectId == projectId).ToDictionary(document => document.Id));
+        var byId = documents.Where(document => document.ProjectId == projectId).ToDictionary(document => document.Id);
+        ApplyPassiveDocumentAccess(root, byId);
         if (ReferenceEquals(root, currentTree)) taskPaneControl?.SetTree(root);
+        return root.DocumentId is Guid id && byId.TryGetValue(id, out var source) ? source : null;
     }
 
     private BatchOperationDialog CreateBatchOperationDialog(CadTreeNode root, IReadOnlyList<BatchOperationItem> items,

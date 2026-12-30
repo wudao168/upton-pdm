@@ -1085,6 +1085,14 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await ReplaceBomCoreAsync(connection, transaction, projectId, kind, items, cancellationToken, expectedFingerprint);
+        await transaction.CommitAsync(cancellationToken);
+        return items.OrderBy(item => item.Sequence).ToArray();
+    }
+
+    private async Task ReplaceBomCoreAsync(MySqlConnection connection, MySqlTransaction transaction,
+        Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken, string? expectedFingerprint)
+    {
         var exists = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM project WHERE id=@ProjectId AND is_active=1 FOR UPDATE",
             new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
@@ -1191,8 +1199,17 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         await WithdrawRemovedBomApplicationsAsync(connection, transaction, projectId, recycled.Select(item => item.Id), now, cancellationToken);
         if (changed.Length != 0 || removedIds.Length != 0)
             await MySqlValidationPlanRepository.QueueProjectAsync(connection, transaction, projectId, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return items.OrderBy(item => item.Sequence).ToArray();
+    }
+
+    internal static (BomItem[] Changed, Guid[] Reordered) PlanRecycleWrites(BomItem[] lockedRows, BomItem[] incoming)
+    {
+        var existing = lockedRows.ToDictionary(item => item.Id);
+        if (incoming.Length != existing.Count || incoming.Any(item => !existing.TryGetValue(item.Id, out var previous)
+            || previous.Kind != item.Kind || previous.ProjectId != item.ProjectId))
+            throw new PdmConflictException("BOM 的物料或分类已变化，请刷新后重新选择物料。");
+        var changed = incoming.Where(item => !SameBomRow(existing[item.Id], item)).ToArray();
+        var reordered = changed.Where(item => existing[item.Id].Sequence != item.Sequence).Select(item => item.Id).ToArray();
+        return (changed, reordered);
     }
 
     public async Task ApplyBomBatchAsync(Guid projectId, IReadOnlyList<BomItem> standardItems, IReadOnlyList<BomItem> nonStandardItems, IReadOnlyList<BomItem> unclassifiedItems, IReadOnlyList<BomItem> electricalItems, IReadOnlyList<BomItem> virtualItems, IReadOnlyList<BomItem> componentDrawingItems, IReadOnlyList<CadPropertyWriteback> writebacks, IReadOnlyList<AuditEntry> auditEntries, CancellationToken cancellationToken, IReadOnlySet<Guid>? explicitlyRemovedItems = null, ArchiveBomWrite? archive = null, IReadOnlySet<BomKind>? affectedKinds = null, MaterialRelationBomWrite? relationWrite = null, IReadOnlyList<BomItem>? expectedRows = null)
@@ -1260,19 +1277,36 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         BomMaterialCopyWrite.Protect(copies, allItems);
         if (relationWrite is null)
             await BomRelationOwnership.ProtectAsync(connection, transaction, projectId, kinds, allItems, cancellationToken);
-        await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE bom_item SET sequence_no=-sequence_no WHERE project_id=@ProjectId AND bom_kind IN @Kinds",
-            new { ProjectId = projectId, Kinds = kinds }, transaction, cancellationToken: cancellationToken));
-        foreach (var item in allItems)
-            await WriteBomItemAsync(connection, transaction, projectId, item, now, true, cancellationToken);
+        // Recycling never adds or removes physical rows. Only vacate sequence slots which
+        // actually move, otherwise a no-op upsert changes row_version and updated_at.
+        if (expectedRows is not null && lockedRows is not null && affectedKinds is { Count: > 0 }
+            && archive is null && relationWrite is null && writebacks.Count == 0
+            && auditEntries is [{ Action: "bom.batch-delete" or "bom.batch-restore" }])
+        {
+            var (changed, reordered) = PlanRecycleWrites(lockedRows, allItems);
+            if (reordered.Length > 0)
+                await connection.ExecuteAsync(new CommandDefinition(
+                    "UPDATE bom_item SET sequence_no=-sequence_no WHERE project_id=@ProjectId AND bom_kind IN @Kinds AND id IN @Ids",
+                    new { ProjectId = projectId, Kinds = kinds, Ids = reordered }, transaction, cancellationToken: cancellationToken));
+            foreach (var item in changed)
+                await WriteBomItemAsync(connection, transaction, projectId, item, now, true, cancellationToken);
+        }
+        else
+        {
+            await connection.ExecuteAsync(new CommandDefinition(
+                "UPDATE bom_item SET sequence_no=-sequence_no WHERE project_id=@ProjectId AND bom_kind IN @Kinds",
+                new { ProjectId = projectId, Kinds = kinds }, transaction, cancellationToken: cancellationToken));
+            foreach (var item in allItems)
+                await WriteBomItemAsync(connection, transaction, projectId, item, now, true, cancellationToken);
 
-        var retainedIds = allItems.Select(item => item.Id).ToArray();
-        var deleteSql = retainedIds.Length == 0
-            ? "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds"
-            : "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds AND id NOT IN @RetainedIds";
-        await connection.ExecuteAsync(new CommandDefinition(
-            deleteSql,
-            new { ProjectId = projectId, RetainedIds = retainedIds, Kinds = kinds }, transaction, cancellationToken: cancellationToken));
+            var retainedIds = allItems.Select(item => item.Id).ToArray();
+            var deleteSql = retainedIds.Length == 0
+                ? "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds"
+                : "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind IN @Kinds AND id NOT IN @RetainedIds";
+            await connection.ExecuteAsync(new CommandDefinition(
+                deleteSql,
+                new { ProjectId = projectId, RetainedIds = retainedIds, Kinds = kinds }, transaction, cancellationToken: cancellationToken));
+        }
 
         if (relationWrite is not null)
         {
@@ -1360,17 +1394,20 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return row is null ? null : MapBomItem(row);
     }
 
-    private static async Task CheckReviewRowsAsync(System.Data.IDbConnection connection, System.Data.IDbTransaction transaction,
-        Guid projectId, IReadOnlyCollection<Guid> ids, CancellationToken ct, Guid? publishingPackage = null)
+    internal static async Task CheckReviewRowsAsync(System.Data.IDbConnection connection, System.Data.IDbTransaction transaction,
+        Guid projectId, IReadOnlyCollection<Guid> ids, CancellationToken ct, Guid? publishingPackage = null,
+        IReadOnlyList<BomItem>? expectedRows = null)
     {
         await connection.ExecuteScalarAsync<Guid>(new CommandDefinition("SELECT id FROM project WHERE id=@projectId FOR UPDATE",
             new { projectId }, transaction, cancellationToken: ct));
         var locks = await ReadBomLocksAsync(connection, [projectId], ct, transaction);
-        if (locks.Count == 0) return;
+        if (locks.Count == 0 && expectedRows is null) return;
         var rows = await connection.QueryAsync<BomRow>(new CommandDefinition(
             "SELECT * FROM bom_item WHERE project_id=@projectId AND id IN @ids FOR UPDATE", new { projectId, ids },
             transaction, cancellationToken: ct));
-        BomReleaseLock.EnsureAvailable(locks, rows.Select(MapBomItem), publishingPackage);
+        var current = rows.Select(MapBomItem).ToArray();
+        BomReleaseLock.EnsureAvailable(locks, current, publishingPackage);
+        if (expectedRows is not null) BomLinkTargets.Verify(ids.Count, expectedRows, current);
     }
 
     public async Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage = null)

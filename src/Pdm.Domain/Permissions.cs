@@ -78,6 +78,7 @@ public static class PermissionCodes
     public const string DocumentLockForceRelease = "document.lock.force-release";
     public const string DocumentLockEmergencyRelease = "document.lock.emergency-release";
     public const string HistoricalBomSync = "material.bom-history.sync";
+    public const string HistoricalBomDetail = "bom.history-detail.sync";
     public const string BomEdit = "bom.edit";
     public const string BomMasterApply = "bom.master.apply";
     public const string BomEntryOptionsManage = "bom.entry-options.manage";

@@ -53,6 +53,7 @@ public sealed class BomFinalizationService(IPdmRepository repository, TimeProvid
             if (row.ProjectId != package.ProjectId || row.Kind != kind
                 && !(row.Kind == BomKind.Mechanical && kind == BomKind.NonStandard))
                 return $"{label}的发布快照与源项目或分类不一致，请联系管理员核对。";
+            if (row.IsHistoricalRestricted) return HistoricalReleaseGuard.Issue(row);
             if (row.OutsidePurchaseOrigin is not null
                 || string.Equals(row.Source?.Trim(), nameof(ReleaseScope.PlannedOutsidePurchase), StringComparison.OrdinalIgnoreCase))
                 return $"{label}的发布快照混入了独立计划外购买明细，请核对并选择正确的正式版本。";

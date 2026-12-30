@@ -61,6 +61,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProjectApplicationPresalesMaintenanceDefaultsApplied { get; init; }
     public bool ProductCategoryDefaultsApplied { get; init; }
     public bool HistoricalBomSyncDefaultsApplied { get; init; }
+    public bool HistoricalBomDetailDefaultsApplied { get; init; }
     public bool BomMasterApplyDefaultsApplied { get; init; }
     public bool PurchaseCostDefaultsApplied { get; init; }
     public bool BudgetPurchaseCorrectionDefaultsApplied { get; init; }

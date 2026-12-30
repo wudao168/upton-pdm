@@ -4,6 +4,7 @@ import {
   configurationFromBom, copyConfiguration, remainingSets, validateConfigurations,
   type BomSetConfigurationInput, type BomSetConfigurationSheet, type BomSetPreview, type BomSetRequest,
 } from '../bomSetConfigurations'
+import { historicalRestriction } from '../historicalBomRestrictions'
 import { createClientUuid } from '../clientId'
 import { vQuantity } from '../quantityInput'
 import { requiresWholeQuantity, u9UnitName } from '../u9Units'
@@ -58,6 +59,8 @@ const preview = computed(() => publishing.value && request.value && !props.pendi
 const canProceed = computed(() => !!preview.value?.rows.length && !preview.value.rows.some(hasReviewQuantity))
 const changedSource = computed(() => props.sheet.bomChanged ? 'BOM 或需求套数已变化，请核对并保存单套配置后再按套发布。' : '')
 const releaseIssue = computed(() => {
+  if (props.sheet.availableItems.some(row => row.sourceQuantityState?.history))
+    return '本类含按原始总量维护的历史明细，请按物料发布变更，不可按套换算。'
   if (changedSource.value) return changedSource.value
   if (!remainingSets(active.value)) return '此配置的套数已全部发布。'
   if (!requestedSets.value || !Number.isInteger(requestedSets.value) || requestedSets.value < 1 || requestedSets.value > remainingSets(active.value))
@@ -301,7 +304,7 @@ function release() {
                 </td>
                 <td :title="row.item?.sourceInstancePath">{{ row.item?.sequence ?? '—' }}</td>
                 <td>{{ row.code || '—' }}</td>
-                <td>{{ row.name || '—' }}<small v-if="row.previous" class="previous">原值 {{ row.previous }}</small></td>
+                <td>{{ row.name || '—' }}<small v-if="row.item?.sourceQuantityState?.history" class="previous">{{ historicalRestriction(row.item) || '历史基线' }} · 按原始总量</small><small v-if="row.previous" class="previous">原值 {{ row.previous }}</small></td>
                 <td>{{ row.specification || '—' }}</td><td>{{ row.brand || '—' }}</td>
                 <td>{{ u9UnitName(row.unit) || '—' }}</td>
                 <template v-if="updating">
@@ -316,7 +319,7 @@ function release() {
                       :aria-label="'单套数量 ' + row.label" :disabled="pending" min="0.0001">
                     <span v-else>{{ row.line?.quantity ?? '—' }}</span>
                   </td>
-                  <td>{{ row.line && displayedSets ? Number((row.line.quantity * displayedSets).toFixed(4)) : '—' }}</td>
+                  <td>{{ row.item?.sourceQuantityState?.history ? row.item.quantity : row.line && displayedSets ? Number((row.line.quantity * displayedSets).toFixed(4)) : '—' }}</td>
                 </template>
               </tr>
               <tr v-if="!total"><td :colspan="releaseMode ? 9 : 10">{{ keyword ? '没有匹配的物料' : '暂无物料' }}</td></tr>

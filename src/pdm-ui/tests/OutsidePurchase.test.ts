@@ -15,7 +15,8 @@ import type { MyApprovalTask, BomItem, OutsideKind, OutsidePurchase, PdmMaterial
 vi.mock('../src/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api')>(),
   requestJson: vi.fn(),
-  listBom: vi.fn(),
+  // 旧购买草稿可跨两个类别，未预载的类别在保存前须补查，空 BOM 返回空数组。
+  listBom: vi.fn().mockResolvedValue([]),
   getBomInstances: vi.fn().mockResolvedValue([{ id: 'real-a' }, { id: 'real-b' }]),
   listReleaseItemComments: vi.fn().mockResolvedValue([]),
   readAssignedBomRelease: vi.fn(),

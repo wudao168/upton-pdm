@@ -67,7 +67,7 @@ public sealed partial class MySqlPdmRepository
                 && stored.WorkHoursSettingsDefaultsApplied && stored.ProjectMemberTodoDefaultsApplied && stored.StockPurchaseCycleViewDefaultsApplied
                 && stored.NotificationReminderDefaultsApplied && stored.BudgetPurchaseCorrectionDefaultsApplied && stored.BomPurchaseReleaseDefaultsApplied
                 && stored.ProcurementReturnDefaultsApplied
-                && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied && stored.HistoricalBomSyncDefaultsApplied
+                && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied && stored.HistoricalBomSyncDefaultsApplied && stored.HistoricalBomDetailDefaultsApplied
                 && stored.ProjectApplicationPresalesMaintenanceDefaultsApplied
                 && stored.BudgetAdditionDefaultsApplied
                 && stored.ProductCategoryDefaultsApplied
@@ -99,6 +99,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProductCategoryDefaults(upgraded);
             upgraded = AuthorizationMigration.EnablePurchaseCostDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableHistoricalBomSyncDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableHistoricalBomDetailDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBomMasterApplyDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBudgetPurchaseCorrectionDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProcurementReturnDefaults(upgraded);
@@ -188,6 +189,7 @@ public sealed partial class MySqlPdmRepository
             BudgetAdditionDefaultsApplied = previous.BudgetAdditionDefaultsApplied || settings.BudgetAdditionDefaultsApplied,
             ProductCategoryDefaultsApplied = previous.ProductCategoryDefaultsApplied || settings.ProductCategoryDefaultsApplied,
             HistoricalBomSyncDefaultsApplied = previous.HistoricalBomSyncDefaultsApplied || settings.HistoricalBomSyncDefaultsApplied,
+            HistoricalBomDetailDefaultsApplied = previous.HistoricalBomDetailDefaultsApplied || settings.HistoricalBomDetailDefaultsApplied,
             BomMasterApplyDefaultsApplied = previous.BomMasterApplyDefaultsApplied || settings.BomMasterApplyDefaultsApplied,
             PurchaseCostDefaultsApplied = previous.PurchaseCostDefaultsApplied || settings.PurchaseCostDefaultsApplied,
             BudgetPurchaseCorrectionDefaultsApplied = previous.BudgetPurchaseCorrectionDefaultsApplied || settings.BudgetPurchaseCorrectionDefaultsApplied,

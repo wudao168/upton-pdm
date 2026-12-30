@@ -522,11 +522,14 @@ public sealed record BatchUpdateBomItemsCommand(
     string? ImpactStage = null,
     bool? IsWearPart = null);
 
-public sealed record BatchDeleteBomItemsCommand(IReadOnlyList<Guid> ItemIds, string Reason);
+public sealed record BatchDeleteBomItemsCommand(IReadOnlyList<Guid> ItemIds, string Reason,
+    IReadOnlyDictionary<string, string>? EditBases = null);
 
-public sealed record BatchRestoreBomItemsCommand(IReadOnlyList<Guid> ItemIds, string Mode = "Original");
+public sealed record BatchRestoreBomItemsCommand(IReadOnlyList<Guid> ItemIds, string Mode = "Original",
+    IReadOnlyDictionary<string, string>? EditBases = null);
 
-public sealed record PermanentlyDeleteManualBomItemsCommand(IReadOnlyList<Guid> ItemIds);
+public sealed record PermanentlyDeleteManualBomItemsCommand(IReadOnlyList<Guid> ItemIds,
+    IReadOnlyDictionary<string, string>? EditBases = null);
 
 public sealed record SetBomReleaseExclusionCommand(
     IReadOnlyList<Guid> ItemIds,

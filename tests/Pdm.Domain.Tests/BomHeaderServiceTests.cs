@@ -1662,6 +1662,7 @@ public sealed class BomHeaderServiceTests
     {
         public bool WritesPaused { get; set; }
         public HistoricalBomSnapshot History { get; set; } = new([], []);
+        public U9ItemReference[] DetailItems { get; set; } = [];
         public Func<IReadOnlyList<string>, HistoricalBomSnapshot>? BeforeHistoryRead { get; set; }
         public int HistoryReadCount { get; private set; }
         public Task<HistoricalBomSnapshot> ReadHistoricalHeadersAsync(U9AuthenticationRequest auth,
@@ -1687,7 +1688,7 @@ public sealed class BomHeaderServiceTests
         public Task<U9ItemQueryResult> QueryItemsAsync(string baseUrl, string path, string token, string payloadJson, CancellationToken cancellationToken)
         {
             ItemQueryCount++;
-            return Task.FromResult(new U9ItemQueryResult(0, null, []));
+            return Task.FromResult(new U9ItemQueryResult(0, null, DetailItems));
         }
 
         public Task<U9UomQueryResult> QueryUomsAsync(string baseUrl, string token, string payloadJson, CancellationToken cancellationToken)
@@ -1817,7 +1818,7 @@ public sealed class BomHeaderServiceTests
 
     internal sealed class ApprovalAutomationClient : IU9OpenApiClient, IU9BomQueryClient
     {
-        public U9BomReference? RootBom { get; init; }
+        public U9BomReference? RootBom { get; set; }
         private U9BomReference? bom;
         private U9ItemReference? createdItem;
 

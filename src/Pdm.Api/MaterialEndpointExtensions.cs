@@ -188,6 +188,14 @@ public static class MaterialEndpointExtensions
             return Results.Ok(MapMaterial(await service.UpdateAsync(materialId, ToCommand(request), actor, role, cancellationToken)));
         });
 
+        api.MapPost("/materials/{materialId:guid}/classify-u9", async (Guid materialId, ClassifyU9MaterialRequest request, HttpContext context,
+            MaterialService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(MapMaterial(await service.ClassifyU9MaterialAsync(materialId, Parse<MaterialKind>(request.Kind, "PLM业务分类"), request.ExpectedRowVersion,
+                actor, role, cancellationToken)));
+        });
+
         api.MapPost("/materials/{materialId:guid}/change", async (Guid materialId, SaveMaterialRequest request, HttpContext context, MaterialService service, MaterialSyncBatchService syncBatches, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -244,13 +252,13 @@ public static class MaterialEndpointExtensions
         api.MapPost("/materials/link-bom-batch", async (LinkBomMaterialsRequest request, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(MapMaterial(await service.LinkBomMaterialsAsync(request.ProjectId, request.BomItemIds, request.MaterialId, actor, role, cancellationToken)));
+            return Results.Ok(MapMaterial(await service.LinkBomMaterialsAsync(request.ProjectId, request.BomItemIds, request.MaterialId, actor, role, cancellationToken, request.RequireMatchingCode)));
         });
 
         api.MapPost("/materials/link-bom", async (LinkBomMaterialRequest request, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            return Results.Ok(MapMaterial(await service.LinkBomMaterialAsync(new(request.ProjectId, request.BomItemId, request.MaterialId), actor, role, cancellationToken)));
+            return Results.Ok(MapMaterial(await service.LinkBomMaterialAsync(new(request.ProjectId, request.BomItemId, request.MaterialId, request.RequireMatchingCode), actor, role, cancellationToken)));
         });
 
         api.MapPost("/materials/from-bom", async (CreateMaterialFromBomRequest request, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
@@ -554,11 +562,65 @@ public static class MaterialEndpointExtensions
             return Results.Ok(await service.GetIntegrationSettingsAsync(actor, role, cancellationToken));
         });
 
+        static object? PublicRun(U9MaterialFullSyncRun? latestRun) =>
+            latestRun is null ? null : new
+        {
+            latestRun.Id,
+            latestRun.TriggerKind,
+            Status = latestRun.Status.ToString(),
+            latestRun.CategoryCodes,
+            latestRun.CategoryResults,
+            latestRun.CategoryCount,
+            latestRun.CompletedCategoryCount,
+            latestRun.DiscoveredCount,
+            latestRun.CreatedCount,
+            latestRun.RefreshedCount,
+            latestRun.SkippedCount,
+            latestRun.FailedCategoryCount,
+            latestRun.LastError,
+            latestRun.StartedAt,
+            latestRun.CompletedAt,
+            Progress = latestRun.Progress is not { } progress ? null : new
+            {
+                progress.IsFull, progress.Resuming, progress.LastFullAt, progress.CategoryCode, progress.Stage,
+                progress.Processed, progress.Total, progress.Reused, progress.UpdatedAt, progress.RemainingSeconds
+            }
+        };
+
+        // Frequent progress checks only read the latest run, never recount all PLM materials.
+        api.MapGet("/u9-material-full-sync/progress", async (
+            HttpContext context, IPdmRepository repository, U9MaterialFullSyncService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, ct))
+                throw new UnauthorizedAccessException("当前账号无权查看料品对账进度。");
+            return Results.Ok(new { LatestRun = PublicRun(await service.GetLatestRunAsync(ct)) });
+        });
+
+        api.MapGet("/u9-material-full-sync/differences/{runId:guid}", async (
+            Guid runId, HttpContext context, IPdmRepository repository, U9MaterialFullSyncService service,
+            TimeProvider clock, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, ct)
+                || !await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialView, ct))
+                throw new UnauthorizedAccessException("导出对账差异需要系统接口设置和查看料品管理权限。");
+            var (run, rows) = await service.GetDifferencesAsync(runId, ct);
+            var at = clock.GetUtcNow().ToOffset(TimeSpan.FromHours(8));
+            var directory = await repository.GetOrganizationDirectoryAsync(ct);
+            var name = directory.Users.FirstOrDefault(u => u.Username.Equals(actor, StringComparison.OrdinalIgnoreCase))?.DisplayName;
+            var bytes = U9MaterialDifferenceWorkbook.Write(run, rows, at, string.IsNullOrWhiteSpace(name) ? "姓名待补充" : name, ct);
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.File(bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                $"U9C_料品对账差异_{at:yyyy-MM-dd}.xlsx");
+        });
+
         api.MapGet("/u9-material-full-sync/status", async (
             HttpContext context,
             IPdmRepository repository,
             U9MaterialFullSyncService service,
             Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
+            U9MaterialSyncTuning options,
             TimeProvider timeProvider,
             CancellationToken cancellationToken) =>
         {
@@ -581,24 +643,10 @@ public static class MaterialEndpointExtensions
                 LastSuccessAt = latestRun is { Status: U9MaterialFullSyncStatus.Succeeded, CompletedAt: not null }
                     ? latestRun.CompletedAt
                     : await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Materials, cancellationToken),
-                LatestRun = latestRun is null ? null : new
-                {
-                    latestRun.Id,
-                    latestRun.TriggerKind,
-                    Status = latestRun.Status.ToString(),
-                    latestRun.CategoryCodes,
-                    latestRun.CategoryResults,
-                    latestRun.CategoryCount,
-                    latestRun.CompletedCategoryCount,
-                    latestRun.DiscoveredCount,
-                    latestRun.CreatedCount,
-                    latestRun.RefreshedCount,
-                    latestRun.SkippedCount,
-                    latestRun.FailedCategoryCount,
-                    latestRun.LastError,
-                    latestRun.StartedAt,
-                    latestRun.CompletedAt
-                }
+                CanExportDifferences = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialView, cancellationToken),
+                FullIntervalHours = Math.Clamp(options.FullIntervalHours, 1, 8760),
+                IdleMinutes = Math.Clamp(options.IdleMinutes, 1, 1440),
+                LatestRun = PublicRun(latestRun)
             });
         });
 
@@ -636,6 +684,16 @@ public static class MaterialEndpointExtensions
             if (!coordinator.TryStart(actor, "Manual", settings))
                 return Results.Conflict(new { Message = "已有U9C料品全量同步正在运行，请刷新状态查看进度。" });
             return Results.Accepted("/api/u9-material-full-sync/status", new { Message = "U9C料品全量同步已在后台启动。" });
+        });
+
+        api.MapPost("/u9-material-full-sync/by-code", async (U9MaterialCodeSyncRequest request, HttpContext context,
+            IPdmRepository repository, U9MaterialFullSyncCoordinator coordinator, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken))
+                throw new UnauthorizedAccessException("当前角色无权按料号同步U9C料品。");
+            var result = await coordinator.SynchronizeCodesAsync(request.MaterialCodes, actor, cancellationToken);
+            return result is null ? Results.Conflict(new { Message = "已有U9C料品同步正在运行，请稍后重试。" }) : Results.Ok(result);
         });
 
         api.MapPut("/u9-material-integration", async (UpdateU9MaterialIntegrationRequest request, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>

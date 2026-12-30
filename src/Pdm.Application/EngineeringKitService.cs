@@ -190,6 +190,7 @@ public sealed class EngineeringKitService(
         {
             var material = await materials.FindMaterialAsync(component.MaterialId, cancellationToken)
                 ?? throw new PdmRuleException("套件子料必须来自料品主档，不能引用另一个套件。");
+            if (material.Kind == MaterialKind.Unclassified) throw new PdmRuleException($"请先设置料品“{material.MaterialCode}”的 PLM 业务分类。");
             U9UnitCatalog.RequireWholeQuantity(component.Quantity, material.UnitCode, $"套件子料“{material.MaterialCode}”的每套数量");
             if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved || string.IsNullOrWhiteSpace(material.MaterialCode))
                 throw new PdmRuleException($"物料“{material.Name}”不是有效的已批准真实料品。");
@@ -276,6 +277,7 @@ public sealed class EngineeringKitService(
         {
             var material = await materials.FindMaterialAsync(component.MaterialId, cancellationToken)
                 ?? throw new PdmRuleException($"套件子料“{component.MaterialCode}”已不存在。");
+            if (material.Kind == MaterialKind.Unclassified) throw new PdmRuleException($"请先设置料品“{material.MaterialCode}”的 PLM 业务分类。");
             if (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)
                 throw new PdmRuleException($"套件子料“{component.MaterialCode}”当前不可引用。");
             materialRows[component.MaterialId] = material;

@@ -153,7 +153,7 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, updated with { syncIntervalHours = 5 })).StatusCode);
         const string runPath = "/api/u9-material-full-sync/run";
         var options = configured.GetProperty("categoryOptions").EnumerateArray().ToArray();
-        Assert.Contains(options, category => category.GetProperty("code").GetString() == "01" && !category.GetProperty("selectable").GetBoolean());
+        Assert.Contains(options, category => category.GetProperty("code").GetString() == "01" && category.GetProperty("selectable").GetBoolean());
         var standard = Assert.Single(options, category => category.GetProperty("code").GetString() == "0102");
         Assert.Equal("01", standard.GetProperty("parentCode").GetString());
         Assert.True(standard.GetProperty("selected").GetBoolean());
@@ -166,7 +166,7 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
             updated.autoSyncEnabled, updated.scheduleTime, updated.syncIntervalHours, updated.referencePageSize,
             updated.detailBatchSize, categoryCodes = new[] { "0102" }
         };
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(settingsPath, scoped with { categoryCodes = ["01"] })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(settingsPath, scoped with { categoryCodes = ["01"] })).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(settingsPath, scoped)).StatusCode);
         var legacyResponse = await client.PutAsJsonAsync(settingsPath, updated);
         Assert.Equal("0102", Assert.Single((await legacyResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("categoryCodes").EnumerateArray()).GetString());
@@ -184,6 +184,7 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.GetAsync(statusPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync(settingsPath, scoped)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsync(runPath, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync("/api/u9-material-full-sync/by-code", new { materialCodes = new[] { "01040000001" } })).StatusCode);
     }
 
     [Fact]
@@ -208,6 +209,8 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         operatorClient.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
         var request = new { autoSyncEnabled = false, scheduleTime = "02:00", syncIntervalHours = 24, referencePageSize = 1000, detailBatchSize = 50, categoryCodes = Array.Empty<string>() };
         Assert.Equal(HttpStatusCode.OK, (await operatorClient.GetAsync(root + "/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await operatorClient.GetAsync(root + "/progress")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await operatorClient.GetAsync(root + "/differences/" + Guid.NewGuid())).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await operatorClient.PutAsJsonAsync(root + "/settings", request)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await operatorClient.PostAsync(root + "/run", null)).StatusCode);
         operatorClient.DefaultRequestHeaders.Remove("X-Company-Id");
@@ -224,9 +227,51 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         async Task AssertBlockedAsync(HttpStatusCode expected)
         {
             Assert.Equal(expected, (await operatorClient.GetAsync(root + "/status")).StatusCode);
+            Assert.Equal(expected, (await operatorClient.GetAsync(root + "/progress")).StatusCode);
+            Assert.Equal(expected, (await operatorClient.GetAsync(root + "/differences/" + Guid.NewGuid())).StatusCode);
             Assert.Equal(expected, (await operatorClient.PutAsJsonAsync(root + "/settings", request)).StatusCode);
             Assert.Equal(expected, (await operatorClient.PostAsync(root + "/run", null)).StatusCode);
+            Assert.Equal(expected, (await operatorClient.PostAsJsonAsync(root + "/by-code", new { materialCodes = new[] { "01040000001" } })).StatusCode);
         }
+    }
+
+    [Fact]
+    public async Task U9MaterialCodeSyncApi_ImportsUnmappedAndAllowsLocalClassification()
+    {
+        using var scope = factory.Services.CreateScope();
+        var materials = scope.ServiceProvider.GetRequiredService<IMaterialRepository>();
+        await materials.SaveIntegrationConfigurationAsync(new("http://u9.example.test/U9", "01", "7", "pdm", "PDM",
+            "protected:secret", U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", DateTimeOffset.UtcNow), default);
+        var erp = factory.Services.GetRequiredService<TestU9OpenApiClient>();
+        var writes = erp.PostCallCount;
+        var code = "010400" + Guid.NewGuid().ToString("N")[..8];
+        erp.QueryResult = new(0, null, [new("u9-id", code, "未映射辅料", U9CategoryCode: "0104", U9UnitCode: "001")]);
+        var result = await client.PostAsJsonAsync("/api/u9-material-full-sync/by-code", new { materialCodes = new[] { code } });
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.Equal("Imported", Assert.Single((await result.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()).GetProperty("status").GetString());
+        var imported = (await materials.FindMaterialByCodeAsync(code, default))!;
+        Assert.Equal("Unclassified", imported.Kind.ToString());
+        var page = await client.GetFromJsonAsync<JsonElement>($"/api/materials/page?query={code}&categoryCode=0104");
+        var visible = Assert.Single(page.GetProperty("items").EnumerateArray());
+        Assert.Equal(code, visible.GetProperty("materialCode").GetString());
+        Assert.Equal("Unclassified", visible.GetProperty("kind").GetString());
+        var body = new { kind = "Standard", expectedRowVersion = imported.RowVersion };
+        using var viewer = factory.CreateClient();
+        viewer.DefaultRequestHeaders.Authorization = new("Bearer", CreateToken("production", "ProductionViewer"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PostAsJsonAsync($"/api/materials/{imported.Id}/classify-u9", body)).StatusCode);
+
+        var classified = await client.PostAsJsonAsync($"/api/materials/{imported.Id}/classify-u9", body);
+        Assert.Equal(HttpStatusCode.OK, classified.StatusCode);
+        var updated = await classified.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Standard", updated.GetProperty("kind").GetString());
+        Assert.Equal("0104", updated.GetProperty("u9CategoryCode").GetString());
+        Assert.Equal(code, updated.GetProperty("materialCode").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/u9-material-full-sync/by-code", new { materialCodes = new[] { code } })).StatusCode);
+        var after = (await materials.FindMaterialByCodeAsync(code, default))!;
+        Assert.Equal(imported.Id, after.Id);
+        Assert.Equal("Standard", after.Kind.ToString());
+        Assert.Equal(writes, erp.PostCallCount);
     }
 
     [Fact]

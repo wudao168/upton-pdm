@@ -1455,7 +1455,7 @@ describe('BomManager', () => {
     seedTypedKit()
     const wrapper = mount(BomManager, { props: { standard: [], nonStandard: [], electrical: [], declarations: [], pending: false, editable: true, token: 'token', projectId: 'project' } })
     await wrapper.findAll('button[role="tab"]')[1]!.trigger('click')
-    await wrapper.findAll('button').find(button => button.text() === '新增引用')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '新增物料')!.trigger('click'); await flushPromises()
     await wrapper.get('.pdm-reference-kind-switch button:last-child').trigger('click'); await flushPromises()
     await wrapper.get('input[aria-label="搜索套件"]').setValue('mount');await flushPromises()
     expect(wrapper.get('.pdm-kit-reference-list').text()).toContain('PK-MOUNT-01');expect(wrapper.get('.pdm-kit-reference-list tbody').text()).toContain('UKIT-000001')
@@ -3639,76 +3639,29 @@ describe('BomManager', () => {
       .toEqual(['料品主档', '设计树图纸名称'])
   })
 
-  it.each(['Standard', 'Electrical'] as const)('按主档填入仅修改勾选的%s行及确认的字段，保留名称和数量', async kind => {
-    const items: BomItem[] = ['A', 'B', 'C', 'D', 'E'].map((id, index) => ({
-      id, summaryItemIds: id === 'A' ? ['A', 'A2'] : [id], sequence: index + 1, kind,
-      drawingNumber: id, name: '原名' + id, specification: '旧型号' + id, brand: id === 'B' ? '' : '原品牌',
-      quantity: index + 1, unit: '001', revision: 'W1', complete: true,
-    }))
-    materialApi.resolveBomMaterialCodes.mockResolvedValue(items.flatMap(item => item.summaryItemIds!.map(bomItemId => ({
-      bomItemId, status: 'ValidationFailed', issues: ['型号、品牌不一致'], candidates: [],
-      material: { id: 'master-' + item.id, materialCode: item.drawingNumber, name: '主档名称', specification: '新型号' + item.id,
-        brand: item.id === 'B' ? '乙品牌' : '新品牌', approvalStatus: 'Approved', isArchived: item.id === 'D' },
-    }))))
-    const wrapper = mount(BomManager, { props: { standard: kind === 'Standard' ? items : [], electrical: kind === 'Electrical' ? items : [],
-      nonStandard: [], declarations: [], requestedBomKind: kind, projectId: 'project', token: 'token', pending: false, editable: true } })
+  it.each(['Standard', 'Electrical'] as const)('%s 工具栏直接打开列设置，选行只切换新增和替换入口', async kind => {
+    const item: BomItem = { id: 'A', sequence: 1, kind, drawingNumber: 'A', name: '原名', specification: '旧型号',
+      brand: '原品牌', quantity: 1, unit: '001', revision: 'W1', complete: true }
+    const wrapper = mount(BomManager, {
+      props: { standard: kind === 'Standard' ? [item] : [], electrical: kind === 'Electrical' ? [item] : [],
+        nonStandard: [], declarations: [], requestedBomKind: kind, projectId: 'project', token: 'token', pending: false, editable: true },
+      global: { plugins: [ElementPlus] },
+    })
     await flushPromises()
-    const open = wrapper.get('.pdm-master-fill-action')
-    expect(open.attributes('disabled')).toBeDefined()
-    const boxes = wrapper.findAll('input[aria-label="选择物料"]')
-    for (const i of [0, 1, 3]) await boxes[i].setValue(true)
-    const calls = materialApi.resolveBomMaterialCodes.mock.calls.length
-    await open.trigger('click')
-    const dialog = () => wrapper.get('.pdm-master-fill')
-    expect(dialog().text()).toContain('已跳过 1 条')
-    expect(dialog().text()).not.toContain('新型号C')
-    expect(dialog().text()).not.toContain('新型号D')
-    expect(dialog().text()).toContain('未填写')
-    expect(dialog().findAll('[role="row"]')).toHaveLength(5)
-    await dialog().get('.pdm-secondary-action').trigger('click')
-    expect(wrapper.find('.pdm-bom-discard-action').exists()).toBe(false)
-    await open.trigger('click')
-    await dialog().get('[aria-label="全选差异"]').setValue(false)
-    expect(dialog().get('.pdm-primary-action').attributes('disabled')).toBeDefined()
-    await dialog().get('[aria-label="全选差异"]').setValue(true)
-    await dialog().get('[aria-label="填入 B 的型号"]').setValue(false)
-    await dialog().get('.pdm-primary-action').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.pdm-master-fill').exists()).toBe(false)
-    expect(wrapper.emitted('save')).toBeUndefined()
-    expect(materialApi.resolveBomMaterialCodes.mock.calls.length).toBe(calls)
-    expect(wrapper.get('.pdm-bom-table').text()).toContain('新型号A')
-    await wrapper.get('.pdm-bom-save-action').trigger('click')
-    const saved = wrapper.emitted('save')![0][1] as BomItem[]
-    expect(saved[0]).toMatchObject({ name: '原名A', specification: '新型号A', brand: '新品牌', quantity: 1,
-      editedFields: ['specification', 'brand'], summaryItemIds: ['A', 'A2'] })
-    expect(saved[1]).toMatchObject({ name: '原名B', specification: '旧型号B', brand: '乙品牌', quantity: 2, editedFields: ['brand'] })
-    for (const row of saved.slice(2)) expect(row).toMatchObject({ specification: '旧型号' + row.id, brand: '原品牌', editedFields: [] })
-    expect(items[0].brand).toBe('原品牌')
-    wrapper.unmount()
-  })
-
-  it('预览后勾选或编辑权限变化时不能填入', async () => {
-    materialApi.resolveBomMaterialCodes.mockResolvedValue([{ bomItemId: 'a', status: 'ValidationFailed', issues: ['品牌不一致'],
-      material: { id: 'master', materialCode: 'A', brand: '新品牌', approvalStatus: 'Approved', isArchived: false } }])
-    const wrapper = mount(BomManager, { props: { standard: [{ id: 'a', kind: 'Standard', sequence: 1, drawingNumber: 'A', name: '原名',
-      specification: '旧型号', brand: '旧品牌', quantity: 1, unit: '001', revision: 'W1', complete: true }],
-      nonStandard: [], electrical: [], declarations: [], requestedBomKind: 'Standard', projectId: 'project', token: 'token', pending: false, editable: true } })
-    await flushPromises()
-    const box = wrapper.get('input[aria-label="选择物料"]')
-    await box.setValue(true)
-    await wrapper.get('.pdm-master-fill-action').trigger('click')
-    await box.setValue(false)
-    await wrapper.get('.pdm-master-fill .pdm-primary-action').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.pdm-master-fill').exists()).toBe(false)
-    expect(wrapper.find('.pdm-bom-discard-action').exists()).toBe(false)
-    await box.setValue(true)
-    await wrapper.get('.pdm-master-fill-action').trigger('click')
-    await wrapper.setProps({ editable: false })
-    expect(wrapper.find('.pdm-master-fill').exists()).toBe(false)
-    expect(wrapper.find('.pdm-master-fill-action').exists()).toBe(false)
-    expect(wrapper.get('.pdm-bom-table').text()).toContain('旧品牌')
+    const toolbar = wrapper.get('.pdm-bom-selection-toolbar')
+    const settings = toolbar.get('.pdm-bom-filters > .pdm-bom-column-settings-action')
+    expect(settings.text()).toBe('列设置')
+    expect(toolbar.text()).not.toMatch(/查看设置|本页资料缺项|按主档填入|新增引用/)
+    const add = toolbar.get('.pdm-bom-material-code-toolbar-action')
+    expect(add.text()).toBe('新增物料')
+    const select = wrapper.get('input[aria-label="选择物料"]')
+    await select.setValue(true)
+    expect(add.text()).toBe('替换物料')
+    expect(toolbar.text()).not.toContain('按主档填入')
+    await select.setValue(false)
+    expect(add.text()).toBe('新增物料')
+    await settings.trigger('click')
+    expect(wrapper.get('.el-dialog').text()).toContain('BOM列设置')
     expect(wrapper.emitted('save')).toBeUndefined()
     wrapper.unmount()
   })
@@ -5278,7 +5231,7 @@ describe('BomManager', () => {
     await flushPromises()
 
     const materialCodeActions = wrapper.findAll('.pdm-bom-selection-actions .pdm-bom-material-code-toolbar-action')
-    expect(materialCodeActions.map(button => button.text())).toEqual(['新增引用', '关联物料', '核对料号', '申请料号'])
+    expect(materialCodeActions.map(button => button.text())).toEqual(['新增物料', '关联物料', '核对料号', '申请料号'])
     expect(materialCodeActions.every(button => button.classes().includes('pdm-bom-material-code-toolbar-action'))).toBe(true)
     expect(materialApi.resolveBomMaterialCodes).toHaveBeenCalledTimes(1)
 
@@ -5312,7 +5265,7 @@ describe('BomManager', () => {
       props: { standard: [], nonStandard: [], electrical: [], declarations: [], pending: false, editable: true, token: 'token', projectId: 'project-1' },
     })
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
-    await wrapper.findAll('button').find(button => button.text() === '新增引用')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '新增物料')!.trigger('click')
     await flushPromises()
     await wrapper.get('.pdm-reference-kind-switch button:last-child').trigger('click')
     await flushPromises()
@@ -5386,8 +5339,13 @@ describe('BomManager', () => {
     await dialog.findAll('button').find(button => button.text() === '引用')!.trigger('click')
     await flushPromises()
 
-    expect(materialApi.linkBomMaterials).toHaveBeenCalledWith('project-1', ['bom-1'], 'material-1', 'token')
+    expect(materialApi.linkBomMaterials).not.toHaveBeenCalled()
     expect(wrapper.emitted('save')?.[0]?.[1]).toEqual(expect.arrayContaining([expect.objectContaining({ drawingNumber: '01020000001', name: '标准轴承', quantity: 1 })]))
+    const saved = wrapper.emitted('save')?.[0]?.[1] as BomItem[]
+    await wrapper.setProps({ pending: true, standard: Object.assign(saved, { editBase: 'next', createdIds: [] }) })
+    await flushPromises()
+    expect(materialApi.linkBomMaterials).toHaveBeenCalledWith('project-1', ['bom-1'], 'material-1', 'token')
+    expect(materialApi.linkBomMaterials).toHaveBeenCalledTimes(1)
   })
 
   it('selects a newly inserted row and links its material after the save assigns a BOM id', async () => {
@@ -5413,7 +5371,7 @@ describe('BomManager', () => {
     expect((draftCheckbox.element as HTMLInputElement).disabled).toBe(false)
 
     await draftCheckbox.setValue(true)
-    const referenceButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '新增引用')!
+    const referenceButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '新增物料')!
     const editButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text().includes('编辑'))
     const deleteButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '删除')!
     expect((referenceButton.element as HTMLButtonElement).disabled).toBe(false)
@@ -5448,7 +5406,7 @@ describe('BomManager', () => {
     try {
       await wrapper.findAll('button[role="tab"]')[1]!.trigger('click')
       const actions = wrapper.get('.pdm-bom-selection-actions')
-      const add = actions.findAll('button').find(button => button.text() === '新增引用')!
+      const add = actions.findAll('button').find(button => button.text() === '新增物料')!
       expect(add.attributes('disabled')).toBeDefined()
       await add.trigger('click')
       await flushPromises()
@@ -5481,7 +5439,7 @@ describe('BomManager', () => {
     })
 
     await wrapper.findAll('button[role="tab"]')[1].trigger('click')
-    const referenceButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '新增引用')!
+    const referenceButton = wrapper.findAll('.pdm-bom-selection-actions button').find(button => button.text() === '新增物料')!
     expect((referenceButton.element as HTMLButtonElement).disabled).toBe(false)
     expect(referenceButton.classes()).toContain('pdm-secondary-action')
 
@@ -5496,7 +5454,13 @@ describe('BomManager', () => {
     const savedItems = wrapper.emitted('save')?.[0]?.[1] as BomItem[]
     expect(savedItems).toHaveLength(2)
     expect(savedItems[0]).toMatchObject({ id: 'bom-1', drawingNumber: 'S-001' })
-    expect(savedItems[1]).toMatchObject({ sequence: 2, drawingNumber: '01020000999', name: '新增引用料品', specification: 'NEW-999' })
+    expect(savedItems[1]).toMatchObject({ sequence: 2, drawingNumber: '01020000999', name: '新增引用料品', specification: 'NEW-999', quantity: 1 })
+    const saved = Object.assign([existing, { ...savedItems[1]!, id: 'other', sequence: 2 },
+      { ...savedItems[1]!, id: 'new-id', sequence: 3 }], { editBase: 'next', createdIds: ['new-id'] })
+    await wrapper.setProps({ pending: true, standard: saved })
+    await flushPromises()
+    expect(materialApi.linkBomMaterial).toHaveBeenCalledWith('project-1', 'new-id', 'material-new', 'token')
+    expect(materialApi.linkBomMaterial).toHaveBeenCalledTimes(1)
   })
 
   it('opens an ambiguous material review with the current row filters and only its candidates', async () => {
@@ -5781,6 +5745,88 @@ describe('BomManager', () => {
     await wrapper.get('tr:not(.is-quick-entry) input[aria-label="型号"]').trigger('blur')
     await flushPromises()
     expect((wrapper.get('tr:not(.is-quick-entry) input[aria-label="物料编码"]').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('opens only one duplicate confirmation for Enter followed by focus loss and allows an explicit retry', async () => {
+    const warning = vi.spyOn(ElMessage, 'warning').mockImplementation(() => undefined as never)
+    const model = 'S6-L-P124-10.0'
+    const candidates = ['01020137086', '01021000045', '01021000237'].map(materialCode => ({
+      id: materialCode, materialCode, name: '编码器线缆', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001',
+      specification: model, brand: '汇川', approvalStatus: 'Approved', isArchived: false,
+    }))
+    materialApi.matchApprovedMaterials.mockResolvedValue(candidates)
+    const draft = { sequence: 1, drawingNumber: '', name: '编码器线缆', specification: '', quantity: 1, unit: '001', revision: 'W1', complete: false, source: 'Manual' as const }
+    const wrapper = mount(BomManager, {
+      props: { standard: [draft], nonStandard: [], electrical: [], declarations: [], pending: false, editable: true, token: 'token', projectId: 'project-1' },
+    })
+    const row = () => wrapper.get('tbody tr:not(.is-quick-entry)')
+    const input = () => row().get('input[aria-label="型号"]')
+    const choice = () => wrapper.find('.pdm-duplicate-material-dialog')
+    await wrapper.findAll('button[role="tab"]')[1].trigger('click')
+    await input().setValue(model)
+    await input().trigger('keydown.enter')
+    await flushPromises()
+    expect(choice().exists()).toBe(true)
+    await input().trigger('blur')
+    await flushPromises()
+    expect(materialApi.matchApprovedMaterials).toHaveBeenCalledTimes(1)
+    expect(warning).not.toHaveBeenCalledWith('未确认重复料品，已保留本次手工输入')
+    await wrapper.get('button[aria-label="关闭重复料品确认"]').trigger('click')
+    await input().trigger('blur')
+    await flushPromises()
+    expect(choice().exists()).toBe(false)
+    expect(input().element).toHaveProperty('value', model)
+    expect(row().get('input[aria-label="物料编码"]').element).toHaveProperty('value', '')
+    expect(materialApi.matchApprovedMaterials).toHaveBeenCalledTimes(1)
+    await input().trigger('keydown.enter')
+    await flushPromises()
+    expect(choice().exists()).toBe(true)
+    await choice().findAll('tbody tr')[2]!.get('button').trigger('click')
+    await flushPromises()
+    expect(row().get('input[aria-label="物料编码"]').element).toHaveProperty('value', '01021000237')
+    await input().trigger('blur')
+    await flushPromises()
+    expect(choice().exists()).toBe(false)
+    expect(materialApi.matchApprovedMaterials).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('keeps the first duplicate confirmation open and leaves an explicit action on another row', async () => {
+    const makeMatches = (specification: string) => [1, 2].map(i => ({
+      id: `${specification}-${i}`, materialCode: `${specification}-${i}`, name: '模拟候选', kind: 'Standard',
+      specification, unitCode: '001', approvalStatus: 'Approved', isArchived: false,
+    }))
+    let finishAnother!: (candidates: ReturnType<typeof makeMatches>) => void
+    materialApi.matchApprovedMaterials.mockImplementation((_token, _field, specification: string) => specification === 'MODEL-B'
+      ? new Promise(resolve => { finishAnother = resolve }) : Promise.resolve(makeMatches(specification)))
+    const draft: BomItem = { sequence: 1, drawingNumber: '', name: '手工物料', specification: '', quantity: 1, unit: '001', revision: 'W1', complete: false, source: 'Manual' }
+    const wrapper = mount(BomManager, {
+      props: { standard: [draft, { ...draft, sequence: 2 }], nonStandard: [], electrical: [], declarations: [], pending: false, editable: true, token: 'token', projectId: 'project-1' },
+    })
+    await wrapper.findAll('button[role="tab"]')[1]!.trigger('click')
+    const models = () => wrapper.findAll('tbody tr:not(.is-quick-entry) input[aria-label="型号"]')
+    await models()[1]!.setValue('MODEL-B')
+    await models()[1]!.trigger('blur')
+    await flushPromises()
+    await models()[0]!.setValue('MODEL-A')
+    await models()[0]!.trigger('keydown.enter')
+    await flushPromises()
+    expect(wrapper.get('.pdm-duplicate-material-dialog').text()).toContain('MODEL-A')
+    finishAnother(makeMatches('MODEL-B'))
+    await flushPromises()
+    expect(wrapper.get('.pdm-duplicate-material-dialog').text()).toContain('MODEL-A')
+    await wrapper.get('button[aria-label="关闭重复料品确认"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.pdm-duplicate-material-dialog').exists()).toBe(false)
+    materialApi.matchApprovedMaterials.mockResolvedValueOnce(makeMatches('MODEL-B'))
+    const second = wrapper.findAll('tbody tr:not(.is-quick-entry)')[1]!
+    await second.get('.pdm-bom-inline-match button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.pdm-duplicate-material-dialog').text()).toContain('MODEL-B')
+    await wrapper.get('.pdm-duplicate-material-dialog tbody button').trigger('click')
+    await flushPromises()
+    expect(second.get('input[aria-label="物料编码"]').element).toHaveProperty('value', 'MODEL-B-1')
+    wrapper.unmount()
   })
 
   it('requires repeat confirmation for PH602 even when brand narrows the preferred duplicate', async () => {

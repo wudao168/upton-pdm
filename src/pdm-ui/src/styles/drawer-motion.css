@@ -3,6 +3,7 @@
  :root body .el-overlay-dialog:has(> .el-dialog:not(.is-fullscreen)) { padding:12px !important; box-sizing:border-box !important; }
  :root body .el-overlay-dialog > .el-dialog:not(.is-fullscreen), :root body .el-drawer.rtl, :root body .pdm-dialog-backdrop > .pdm-custom-drawer { border-radius:24px !important; overflow:hidden !important; max-width:calc(100vw - 24px) !important; max-height:calc(100dvh - 24px) !important; box-shadow:-12px 12px 60px var(--pdm-shadow-strong) !important; animation:none !important; transform:none !important; transition:none !important; }
  :root body .el-overlay-dialog > .el-dialog:not(.is-fullscreen) { height:100% !important; margin:0 !important; }
+ :root body .el-overlay-dialog > .el-dialog.pdm-fit-dialog:not(.is-fullscreen) { height:auto !important; align-self:center; justify-self:center; }
  :root body .el-drawer.rtl { top:12px !important; right:12px !important; bottom:12px !important; height:auto !important; }
  :root body .pdm-dialog-backdrop:has(> .pdm-custom-drawer) { padding:12px !important; box-sizing:border-box !important; }
  :root body .pdm-dialog-backdrop > .pdm-custom-drawer { height:100% !important; }
