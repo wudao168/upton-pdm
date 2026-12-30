@@ -5211,6 +5211,14 @@ test('system information shows versions and update history with navigation colla
   await expect(tasks).toBeVisible()
   const overview = sidebar.getByRole('button', { name: '项目总览', exact: true })
   const overviewLeft = (await overview.locator('span').boundingBox())!.x
+  const groups = sidebar.locator('.pdm-nav-group')
+  const indent = await groups.evaluateAll(elements => elements.flatMap(group => {
+    const label = group.querySelector('.pdm-nav-group__label')!
+    const start = label.getBoundingClientRect().left + parseFloat(getComputedStyle(label).paddingInlineStart)
+    return Array.from(group.querySelectorAll('button > svg'), icon => icon.getBoundingClientRect().left - start)
+  }))
+  expect([...new Set(indent)]).toEqual([5])
+  await expect(groups.first()).toHaveCSS('row-gap', '2px')
   const position = await tasks.evaluate(element => {
     const label = element.querySelector('span')!
     const badge = element.querySelector('em')!
@@ -5224,6 +5232,11 @@ test('system information shows versions and update history with navigation colla
   })
   expect(position).toEqual({ x: overviewLeft, noOverlap: true, labelFits: true, centered: true })
   await page.getByRole('button', { name: '折叠主导航', exact: true }).click()
+  const collapsedTasks = sidebar.getByRole('button', { name: '我的待办', exact: true })
+  await expect(collapsedTasks).toBeVisible()
+  expect(await collapsedTasks.evaluate(button =>
+    button.querySelector('em')!.getBoundingClientRect().bottom <= button.querySelector('svg')!.getBoundingClientRect().top
+  )).toBe(true)
   await sidebar.getByRole('button', { name: '系统设置', exact: true }).click()
   const tabs = page.getByRole('navigation', { name: '系统管理功能' })
   const version = tabs.getByRole('button', { name: '系统信息', exact: true })

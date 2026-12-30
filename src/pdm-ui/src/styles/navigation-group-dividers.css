@@ -3,7 +3,7 @@
 :root body .pdm-sidebar .pdm-nav-group + .pdm-nav-group::before {
   content: '';
   position: absolute;
-  top: -17px;
+  top: calc(-0.5 * var(--pdm-nav-group-gap) - 5px);
   left: 17px;
   right: 17px;
   height: 1px;
@@ -11,7 +11,7 @@
   pointer-events: none;
 }
 :root body .pdm-sidebar.is-collapsed .pdm-nav-group + .pdm-nav-group::before {
-  top: -10px;
+  top: calc(-0.5 * var(--pdm-nav-group-gap));
   left: 12px;
   right: 12px;
 }
