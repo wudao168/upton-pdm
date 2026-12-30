@@ -1819,6 +1819,7 @@ public sealed class BomHeaderServiceTests
     internal sealed class ApprovalAutomationClient : IU9OpenApiClient, IU9BomQueryClient
     {
         public U9BomReference? RootBom { get; set; }
+        public bool PreserveHistoricalRoot { get; set; }
         private U9BomReference? bom;
         private U9ItemReference? createdItem;
 
@@ -1895,6 +1896,20 @@ public sealed class BomHeaderServiceTests
                     IsCharge = component.GetProperty("IsCharge").GetBoolean(),
                     CostElementCode = component.GetProperty("CostElement").GetProperty("Code").GetString()
                 }).ToArray();
+            if (PreserveHistoricalRoot && RootBom is { } root && root.ItemCode == code)
+            {
+                Assert.Equal(U9BomContract.ModifyPath, path);
+                Assert.Equal(0, row.GetProperty("BOMMasterChangeDTOList").GetArrayLength());
+                Assert.Equal(root.Explain, row.GetProperty("Explain").GetString());
+                Assert.Equal(root.OtherId, row.GetProperty("OtherID").GetString());
+                var deleted = row.GetProperty("BOMComponents").EnumerateArray()
+                    .Where(component => component.GetProperty("IsDelete").GetBoolean())
+                    .Select(component => component.GetProperty("Sequence").GetInt32()).ToHashSet();
+                var changed = writtenComponents.Select(component => component.Sequence).ToHashSet();
+                RootBom = root with { Components = root.Components.Where(old => !changed.Contains(old.Sequence))
+                    .Concat(writtenComponents.Where(item => item.Sequence is int seq && !deleted.Contains(seq))).ToArray() };
+                return Task.FromResult(new U9BusinessBatchResult(0, null, [new(true, null, root.ItemId, code)]));
+            }
             var components = bom is null ? writtenComponents : bom.Components.Where(old => !writtenComponents.Any(row => row.Sequence == old.Sequence)).Concat(writtenComponents).ToArray();
             bom = new U9BomReference(
                 "bom-1", code, null, "A1", "7", null, 0, 1, uom, null,

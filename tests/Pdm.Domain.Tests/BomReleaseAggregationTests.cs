@@ -75,10 +75,10 @@ public sealed class BomReleaseAggregationTests
     }
 
     [Fact]
-    public void FormalRelease_UsesStableTrackingIdentityWhenMaterialCodeChanges()
+    public void FormalRelease_UsesStableTrackingIdentityForAnUnnumberedHistoricalRow()
     {
         var trackingId = Guid.NewGuid();
-        var prior = Item("TEMP-001", 2, null) with { ReleaseTrackingId = trackingId };
+        var prior = Item("", 2, null) with { ReleaseTrackingId = trackingId };
         var current = Item("01021000999", 5, null) with { ReleaseTrackingId = trackingId };
 
         var summary = BomReleaseAggregation.Build(Package([current]), [prior]);
@@ -86,6 +86,44 @@ public sealed class BomReleaseAggregationTests
         var demand = Assert.Single(summary.PurchaseDemand);
         Assert.Equal("01021000999", demand.MaterialCode);
         Assert.Equal(3, demand.Quantity);
+    }
+
+    [Theory]
+    [InlineData(BomKind.Standard, ReleaseScope.StandardFormal, ReleaseScope.StandardSupplement, ReleaseScope.StandardLongLead, "01021000258", "01020000006")]
+    [InlineData(BomKind.Electrical, ReleaseScope.ElectricalFormal, ReleaseScope.ElectricalSupplement, ReleaseScope.ElectricalLongLead, "01010004984", "01010000006")]
+    [InlineData(BomKind.NonStandard, ReleaseScope.NonStandardWithDrawing, ReleaseScope.NonStandardSupplement, ReleaseScope.NonStandardLongLead, "02041000319", "02040000015")]
+    public void ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(
+        BomKind kind, ReleaseScope formal, ReleaseScope supplement, ReleaseScope longLead, string originalCode, string replacementCode)
+    {
+        var original = Item(originalCode, 1, null) with { Kind = kind };
+        var replacement = original with { DrawingNumber = replacementCode };
+        ReleasePackage PackageFor(BomItem row, ReleaseScope scope) => Package([]) with
+        {
+            ProjectId = row.ProjectId, Scope = scope,
+            StandardBomSnapshot = kind == BomKind.Standard ? [row] : [],
+            ElectricalBomSnapshot = kind == BomKind.Electrical ? [row] : [],
+            NonStandardBomSnapshot = kind == BomKind.NonStandard ? [row] : []
+        };
+        var history = PackageFor(original, formal);
+        var previous = history with { PublishedAt = history.CreatedAt.AddDays(-1) };
+        var target = PackageFor(replacement, supplement) with { PublishedAt = null };
+
+        var demand = Assert.Single(BomSetReleaseCalculator.Calculate(original.ProjectId, kind, [replacement], 1, [previous]));
+        Assert.Equal(0, demand.PublishedQuantity);
+        Assert.Equal(1, demand.Quantity);
+        var difference = ReleaseQuantityComparison.Build(target, kind, [previous]);
+        Assert.Equal(1, Assert.Single(difference, row => row.MaterialCode == replacementCode).NewDemand);
+        Assert.Equal(1, Assert.Single(difference, row => row.MaterialCode == originalCode).ReducedDemand);
+        var early = previous with { Scope = longLead };
+        var formalTarget = PackageFor(replacement, formal) with { PublishedAt = null };
+        Assert.Equal(1, Assert.Single(BomReleaseAggregation.BuildForHistory(formalTarget, [early]).PurchaseDemand).Quantity);
+        var reviewing = early with { State = ReleasePackageState.Approval };
+        var whileReviewing = Assert.Single(BomSetReleaseCalculator.Calculate(original.ProjectId, kind, [replacement], 1, [reviewing]));
+        Assert.Equal(0, whileReviewing.InReviewQuantity);
+        Assert.Equal(1, whileReviewing.Quantity);
+        var restored = Assert.Single(BomSetReleaseCalculator.Calculate(original.ProjectId, kind, [original], 1, [previous]));
+        Assert.Equal(1, restored.PublishedQuantity);
+        Assert.Equal(0, restored.Quantity);
     }
 
     [Fact]

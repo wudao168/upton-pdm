@@ -1053,6 +1053,8 @@ public sealed record ReleasePackage(
     [System.Text.Json.Serialization.JsonIgnore]
     public long RowVersion { get; init; }
     public bool CanResumePreviewRetry => ReleasePreviewPolicy.CanResumeFailedPackage(this);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool EnablesHistoricalBomSync { get; init; }
     public string? ExecutionPhase { get; init; }
 
     public PdfTitleBlockSnapshot? PdfTitleBlockSnapshot { get; init; }

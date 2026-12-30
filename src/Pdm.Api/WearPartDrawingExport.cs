@@ -24,7 +24,8 @@ internal sealed class WearPartDrawingExport(IPdmRepository repository, PdmWorkfl
     {
         if (items.Count == 0) return [new("", "", null, null, null, "当前项目没有可导出的易损件")];
         if (!await AuthorizationPolicy.CanAsync(repository, project.Id, actor, ProductionCenterPermissions.DrawingDownload, ct))
-            return items.Select(row => Entry(row, NoDownloadPermission)).Distinct().ToArray();
+            return items.Select(row => Entry(row, HistoricalDetailService.IsUnpublishedRecord(row)
+                ? "历史基线，图档不适用" : NoDownloadPermission)).Distinct().ToArray();
 
         var currentDrawings = items.Any(row => row.Kind is BomKind.NonStandard or BomKind.Mechanical)
             ? await drawings.ListAsync(actor, role, false, project.Id, ct, packages) : [];
@@ -120,6 +121,9 @@ internal sealed class WearPartDrawingExport(IPdmRepository repository, PdmWorkfl
             }
         }
 
+        entries.AddRange(unbound.Where(HistoricalDetailService.IsUnpublishedRecord)
+            .Select(row => Entry(row, "历史基线，图档不适用")));
+        unbound.RemoveAll(HistoricalDetailService.IsUnpublishedRecord);
         var sourceIds = unbound.Where(row => row.SourceDocumentId.HasValue).Select(row => row.SourceDocumentId!.Value).Distinct().ToArray();
         var relations = sourceIds.Length == 0 ? [] : await repository.ListWorkspaceDocumentRelationsAsync(project.Id, sourceIds, ct);
         var linkedDocuments = relations.SelectMany(link => new[] { link.DrawingDocumentId, link.ModelDocumentId }).ToHashSet();

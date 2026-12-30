@@ -310,8 +310,8 @@ describe('BomHierarchyOverview', () => {
     try {
       await flushPromises()
       const cell = wrapper.get('.is-master-row td:last-child')
-      expect(cell.text()).toBe('历史只读')
-      expect(cell.attributes('title')).toContain('不自动写入')
+      expect(cell.text()).toBe('已关联历史料号')
+      expect(cell.attributes('title')).toContain('后续新增明细经审批发布后同步')
       expect(cell.find('button').exists()).toBe(false)
       expect(api.executeProjectBomU9Sync).not.toHaveBeenCalled()
     } finally { wrapper.unmount() }

@@ -50,6 +50,7 @@ public sealed class HistoricalDetailService(IPdmRepository repository, IMaterial
         quantity = row.Quantity.ToString("G29", CultureInfo.InvariantCulture), row.Material, row.Specification,
         row.Remark, row.Brand, row.SurfaceTreatment, row.HeatTreatment, row.Weight, row.IsWearPart, row.ImpactStage, row.Revision });
     public static bool Unchanged(BomItem row) => row.HistoricalOrigin is { } origin && origin.Fields == Fields(row);
+    public static bool IsUnpublishedRecord(BomItem row) => row.HistoricalOrigin is not null && row.IsPublishedInBom != true;
     private static string Prefix(BomKind kind) => kind == BomKind.Electrical ? "bom.electrical.row." : "bom.mechanical.row.";
     internal static bool Allows(AuthorizationPolicy.ProjectGrantSnapshot grant, BomKind kind) =>
         grant.Allows(kind == BomKind.Electrical ? PermissionCodes.BomElectricalEdit : PermissionCodes.BomMechanicalEdit)
@@ -288,8 +289,7 @@ public sealed class HistoricalDetailService(IPdmRepository repository, IMaterial
             };
             next = next with { SourceQuantityState = new(null, total, null) { History = origin },
                 IsComplete = BomValidationFieldCatalog.IsComplete(next, kind, rules) };
-            var note = kind == BomKind.NonStandard ? "图纸关联待核对。" : "";
-            if (!next.IsComplete) note += "资料待完善。";
+            var note = next.IsComplete ? "" : "资料待完善。";
             if (link.Insert) note += "同步时补入缺失主档。";
             string action;
             if (old is null) action = "新增";

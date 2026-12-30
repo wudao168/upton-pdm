@@ -59,6 +59,15 @@ public sealed class BomSetReleaseMySqlTests
             };
             await repository.CreateReleasePackageAsync(drawing, default);
             VerifyFrozen(drawing, Assert.Single(await reopened.ListProductionDrawingPackagesAsync(projectId, default)));
+
+            // 旧发布包沿用默认保护。只有实际完成发布事务的包具备历史 BOM 同步依据。
+            Assert.False((await reopened.FindReleasePackageAsync(drawing.Id, default))!.EnablesHistoricalBomSync);
+            Assert.False((await reopened.FindReleasePackageAsync(draft.Id, default))!.EnablesHistoricalBomSync);
+            await db.ExecuteAsync("UPDATE release_package SET state='Publishing' WHERE id=@Id", new { draft.Id });
+            await repository.MarkPublishedAsync(draft.Id, "release", DateTimeOffset.UtcNow, default);
+            var published = await reopened.ListReleasePackagesAsync(projectId, default);
+            Assert.True(published.Single(package => package.Id == draft.Id).EnablesHistoricalBomSync);
+            Assert.False(published.Single(package => package.Id == drawing.Id).EnablesHistoricalBomSync);
         }
         finally
         {

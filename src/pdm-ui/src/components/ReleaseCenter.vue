@@ -14,7 +14,7 @@ import BomSetReleaseTable from './BomSetReleaseTable.vue'
 import { bomQuantityColumns, hasReviewQuantity, indexBomQuantities } from '../bomQuantities'
 import BomQuantitySummary from './BomQuantitySummary.vue'
 import BomQuantityCells from './BomQuantityCells.vue'
-import { historicalRestriction, historicalRestrictionMessage } from '../historicalBomRestrictions'
+import { historicalRestriction, historicalRestrictionMessage, isUnpublishedHistoricalRecord } from '../historicalBomRestrictions'
 import { previousReleaseBaseline, changedRows, configuredSupplementTotals, frozenBomChanges, frozenMaterialKey, frozenNetChange, frozenSummaryKey, itemKey, releaseInstanceIds, releaseItemTotal, releaseQuantity } from '../frozenBomChanges'
 import PersonName from './PersonName.vue'
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
@@ -512,6 +512,7 @@ const itemDrawingReviewReady = (item: BomItem) => {
 }
 const releaseRowDrawingReviewReady = (row: { sourceItems: BomItem[] }) => row.sourceItems.length > 0 && row.sourceItems.every(itemDrawingReviewReady)
 const drawingReviewStatusForItem = (item: BomItem) => {
+  if (isUnpublishedHistoricalRecord(item) && !item.sourceDocumentId) return '历史基线'
   if (itemDrawingReviewReady(item)) return drawingsFor(item).length > 1 ? drawingsFor(item).length + ' 张随发布包审核' : '随发布包审核'
   return '缺少关联图纸'
 }
@@ -660,7 +661,12 @@ const releaseRowIssues = computed(() => {
     else if (isLongLeadRelease.value && row.sourceItems.some(item => item.sourceQuantityState?.history))
       reasons.unshift('历史基线已有原始需求，请使用正式或增补发布核对变化量。')
     if (reviewBlocked(row.item) && (!isLongLeadRelease.value || !row.item.quantity)) reasons.push(reviewBlockedText)
-    if (isNonStandardScope(scope.value) && !releaseRowDrawingReviewReady(row)) reasons.push('缺少关联图纸')
+    if (isNonStandardScope(scope.value)) {
+      const withoutDrawing = row.sourceItems.filter(item => !itemDrawingReviewReady(item))
+      if (withoutDrawing.some(item => !isUnpublishedHistoricalRecord(item) || item.sourceDocumentId)) reasons.push('缺少关联图纸')
+      if (withoutDrawing.some(item => isUnpublishedHistoricalRecord(item) && !item.sourceDocumentId))
+        reasons.push('历史基线仅供留档')
+    }
     if (reasons.length) issues.set(row.key, [...new Set(reasons)])
   }
   return issues

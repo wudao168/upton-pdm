@@ -356,23 +356,27 @@ public sealed class U9BomWriteService(
                 item.Template.ItemCode, item.Template.IssueUomCode, item.Template.ParentQty,
                 item.Total, 0, item.Total)).ToArray());
 
-        var existing = FindMatching(current, command)?.Components
+        var allExisting = FindMatching(current, command)?.Components
             .Where(component => component.IsDelete != true)
             .ToArray() ?? [];
-        if (existing.Any(component => component.Sequence is null))
+        if (allExisting.Any(component => component.Sequence is null))
             throw new PdmRuleException("U9C BOM返回了缺少项次的历史子件，不能安全计算追加数量，请人工复核。");
-        if (existing.GroupBy(component => component.Sequence).Any(group => group.Count() > 1))
+        if (allExisting.GroupBy(component => component.Sequence).Any(group => group.Count() > 1))
             throw new PdmRuleException("U9C BOM历史子件项次重复，不能安全定位修改或删除行，请人工复核。");
+        var managed = (command.PreviousApprovedComponents ?? []).Select(component => component.Sequence).ToHashSet();
+        var existing = command.PreserveHistoricalHeader
+            ? allExisting.Where(component => managed.Contains(component.Sequence!.Value)).ToArray() : allExisting;
+        var existingByCode = existing.ToLookup(component => component.ItemCode?.Trim(), StringComparer.OrdinalIgnoreCase);
+        var desiredKeys = desired.Select(item => item.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var previous in command.PreviousApprovedComponents ?? [])
         {
             var key = Key(previous.ItemCode, previous.IssueUomCode, previous.ParentQty);
-            if (!desired.Any(item => string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase)))
+            if (desiredKeys.Add(key))
                 desired.Add((key, previous, 0));
         }
         foreach (var item in desired)
         {
-            var related = existing.Where(component => string.Equals(
-                component.ItemCode?.Trim(), item.Template.ItemCode.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+            var related = existingByCode[item.Template.ItemCode.Trim()];
             if (related.Any(component => !component.UsageQty.HasValue
                 || !component.ParentQty.HasValue
                 || string.IsNullOrWhiteSpace(component.IssueUomCode)))
@@ -386,7 +390,7 @@ public sealed class U9BomWriteService(
             .Where(component => !string.IsNullOrWhiteSpace(component.ItemCode) && component.UsageQty.HasValue && component.ParentQty.HasValue)
             .GroupBy(component => Key(component.ItemCode!, component.IssueUomCode, component.ParentQty!.Value), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.Sum(component => component.UsageQty!.Value), StringComparer.OrdinalIgnoreCase);
-        var nextSequence = existing.Select(component => component.Sequence!.Value).DefaultIfEmpty(0).Max();
+        var nextSequence = allExisting.Select(component => component.Sequence!.Value).DefaultIfEmpty(0).Max();
         var additions = new List<U9BomComponentCommand>();
         var quantities = new List<U9BomQuantityReconciliation>();
         var previousTotals = (command.PreviousApprovedComponents ?? [])
@@ -400,7 +404,7 @@ public sealed class U9BomWriteService(
                 if (!previousTotals.TryGetValue(key, out var previousTotal) || previousTotal != existingTotal)
                     throw new PdmRuleException($"U9C BOM中子件{template.ItemCode}现有总用量{FormatQuantity(existingTotal)}大于PLM审核总量{FormatQuantity(total)}；与已核实的管理行不一致或缺少归属依据，不能安全减量/删除，请人工复核。");
                 var remaining = existingTotal - total;
-                foreach (var row in existing.Where(component => string.Equals(component.ItemCode?.Trim(), template.ItemCode.Trim(), StringComparison.OrdinalIgnoreCase)).OrderByDescending(component => component.Sequence))
+                foreach (var row in existingByCode[template.ItemCode.Trim()].OrderByDescending(component => component.Sequence))
                 {
                     if (row.UsageQty is null or <= 0 || row.ParentQty != template.ParentQty
                         || !string.Equals(row.IssueUomCode, template.IssueUomCode, StringComparison.OrdinalIgnoreCase))
@@ -430,12 +434,17 @@ public sealed class U9BomWriteService(
         var matching = FindMatching(current, command);
         if (command.Operation == U9BomWriteOperation.Create)
         {
+            if (command.PreserveHistoricalHeader) throw new U9BomReviewRequiredException("未找到已关联的历史 A1，不能自动新建，请复核。");
             if (matching is not null) throw new PdmRuleException("U9C中已存在相同母件和版本的BOM，不能重复创建。");
             return;
         }
 
         if (matching is null) throw new PdmRuleException("U9C中未找到要修改的A1 BOM。");
-        if (!IsPdmOwned(matching, command))
+        if (command.PreserveHistoricalHeader && (matching.Lot != command.Lot
+            || !U9UnitCatalog.TryNormalizeBomUnit(matching.ProductUomCode, out var oldUnit)
+            || oldUnit != U9UnitCatalog.NormalizeBomUnit(command.ProductUomCode)))
+            throw new U9BomReviewRequiredException("历史 A1 的母件批量或计量单位与本次发布口径不一致，请先复核。");
+        if (!command.PreserveHistoricalHeader && !IsPdmOwned(matching, command))
             throw new PdmRuleException("该BOM不是由PLM受控创建，当前仅允许查询，不能修改。");
         ValidateAppendOnlyModification(command, matching);
     }
@@ -454,7 +463,12 @@ public sealed class U9BomWriteService(
     {
         var matching = FindMatching(verification, command);
         if (matching is null) throw new PdmRuleException("U9C已返回写入成功，但自动回查未找到该BOM版本。");
-        if (!IsPdmOwned(matching, command))
+        var previousHeader = FindMatching(beforeWrite, command);
+        if (command.PreserveHistoricalHeader && (previousHeader is null
+            || !Equals(previousHeader with { Components = Array.Empty<U9BomComponentReference>() },
+                       matching with { Components = Array.Empty<U9BomComponentReference>() })))
+            throw new U9BomReviewRequiredException("U9C 回查发现历史 BOM 表头发生变化，已暂停同步，请人工复核。");
+        if (!command.PreserveHistoricalHeader && !IsPdmOwned(matching, command))
             throw new PdmRuleException("U9C自动回查的BOM缺少PLM来源标识。");
         if (command.InheritEffectiveDateForNewRows && command.Operation == U9BomWriteOperation.Create
             && matching.EffectiveDate?.Date != command.EffectiveDate?.ToDateTime(TimeOnly.MinValue))
@@ -462,34 +476,36 @@ public sealed class U9BomWriteService(
 
         var expected = command.Components.OrderBy(component => component.Sequence).ToArray();
         var actual = matching.Components.Where(component => component.IsDelete != true).OrderBy(component => component.Sequence).ToArray();
-        var baseline = FindMatching(beforeWrite, command)?.Components.Where(component => component.IsDelete != true).ToArray() ?? [];
+        var baseline = previousHeader?.Components.Where(component => component.IsDelete != true).ToArray() ?? [];
+        var actualBySequence = actual.ToLookup(row => row.Sequence);
+        var baselineBySequence = baseline.ToLookup(row => row.Sequence);
         if (command.InheritEffectiveDateForNewRows && expected.Where(component => !component.IsDelete
-            && !baseline.Any(row => row.Sequence == component.Sequence)).Any(component =>
-            !actual.Any(row => row.Sequence == component.Sequence && SameEffectiveDate(component, row))))
+            && !baselineBySequence.Contains(component.Sequence)).Any(component =>
+            !actualBySequence[component.Sequence].Any(row => SameEffectiveDate(component, row))))
             throw new PdmRuleException("U9C回查发现子件生效日期未与主项目一致，不能确认同步成功，请核对后重试。");
         if (command.Operation == U9BomWriteOperation.Create)
         {
             if (expected.Length == actual.Length && expected.All(component =>
-                    actual.Any(reference => SameCore(component, reference) && RequiredCreationFlags(reference, matching)))) return;
+                    actualBySequence[component.Sequence].Any(reference => SameCore(component, reference) && RequiredCreationFlags(reference, matching)))) return;
             throw new PdmRuleException(
                 $"U9C自动回查的BOM子件与PLM提交内容不一致：期望{DescribeComponents(expected)}；实际{DescribeComponents(actual)}。");
         }
 
         var changedSequences = expected.Select(component => component.Sequence).ToHashSet();
-        if (baseline.Where(component => !changedSequences.Contains(component.Sequence ?? 0)).Any(component => !actual.Any(reference => SameCore(component, reference) && SameAttributes(component, reference))))
+        if (baseline.Where(component => !changedSequences.Contains(component.Sequence ?? 0)).Any(component =>
+            !actualBySequence[component.Sequence].Any(reference => SameCore(component, reference) && SameAttributes(component, reference))))
             throw new PdmRuleException("U9C修改后回查发现非本次变更的历史子件被删除或变更，已停止确认本次同步成功。");
         foreach (var component in expected)
         {
-            if (component.IsDelete ? actual.Any(reference => reference.Sequence == component.Sequence)
-                : !actual.Any(reference => SameCore(component, reference)))
+            var actualRows = actualBySequence[component.Sequence];
+            if (component.IsDelete ? actualRows.Any() : !actualRows.Any(reference => SameCore(component, reference)))
                 throw new PdmRuleException($"U9C修改后回查不一致：子件{component.Sequence}/{component.ItemCode}应{(component.IsDelete ? "删除" : $"为数量{FormatQuantity(component.UsageQty)}")}，请人工复核；请勿盲目重试。");
-            var previous = baseline.FirstOrDefault(row => row.Sequence == component.Sequence);
-            if (!component.IsDelete && previous is not null && !actual.Any(row => SameCore(component, row) && SameAttributes(previous, row)))
+            var previous = baselineBySequence[component.Sequence].FirstOrDefault();
+            if (!component.IsDelete && previous is not null && !actualRows.Any(row => SameCore(component, row) && SameAttributes(previous, row)))
                 throw new PdmRuleException($"U9C修改后子件{component.Sequence}/{component.ItemCode}的有效状态、日期或其他属性发生非预期变化，请人工复核。");
         }
-        var baselineSequences = baseline.Select(component => component.Sequence).ToHashSet();
-        var additions = expected.Where(component => !component.IsDelete && !baselineSequences.Contains(component.Sequence)).ToArray();
-        if (additions.Any(component => !actual.Any(reference => SameCore(component, reference) && RequiredCreationFlags(reference, matching))))
+        var additions = expected.Where(component => !component.IsDelete && !baselineBySequence.Contains(component.Sequence)).ToArray();
+        if (additions.Any(component => !actualBySequence[component.Sequence].Any(reference => SameCore(component, reference) && RequiredCreationFlags(reference, matching))))
             throw new PdmRuleException($"U9C追加修改后回查缺少新增子件：{DescribeComponents(additions)}。");
         if (actual.Length != baseline.Length + additions.Length - expected.Count(component => component.IsDelete))
             throw new PdmRuleException("U9C回查子件行数与预期不一致，请人工复核。");
@@ -618,8 +634,22 @@ public sealed class U9BomWriteService(
             row["Status"] = existing.Status ?? throw new PdmRuleException("U9C BOM缺少审核状态，不能安全修改。");
             row["EffectiveDate"] = existing.EffectiveDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row["EffectiveDate"];
             row["DisableDate"] = existing.DisableDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? row["DisableDate"];
-            var changes = new List<Dictionary<string, string>> { Change("Explain", AddOwnershipStamp(command.Explain, command.ItemCode, command.BomVersionCode)) };
-            row["BOMMasterChangeDTOList"] = changes;
+            if (command.PreserveHistoricalHeader)
+            {
+                row["Explain"] = existing.Explain ?? string.Empty;
+                row["OtherID"] = existing.OtherId ?? string.Empty;
+                row["Lot"] = existing.Lot ?? throw new U9BomReviewRequiredException("历史 A1 缺少母件批量，请复核。");
+                row["ProductUOM"] = Archive(Required(existing.ProductUomCode, "历史 A1 产品计量单位"));
+                row["AlternateType"] = existing.AlternateType ?? row["AlternateType"];
+                row["BOMSort"] = existing.BomSort ?? row["BOMSort"];
+                row["BOMType"] = existing.BomType ?? row["BOMType"];
+                row["ProjectMapNum"] = existing.ProjectMapNum ?? string.Empty;
+                row["IsCostRoll"] = existing.IsCostRoll ?? row["IsCostRoll"];
+                row["ItemSource"] = existing.ItemSource ?? row["ItemSource"];
+                row["BOMMasterChangeDTOList"] = Array.Empty<Dictionary<string, string>>();
+            }
+            else
+                row["BOMMasterChangeDTOList"] = new[] { Change("Explain", AddOwnershipStamp(command.Explain, command.ItemCode, command.BomVersionCode)) };
         }
         return JsonSerializer.Serialize(new[] { row });
     }

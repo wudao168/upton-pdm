@@ -10,7 +10,8 @@ public sealed record U9BomLedgerKey(Guid ProjectId, ProjectBomHeaderKind Kind, s
 public sealed record U9BomIdentity(Guid MaterialId, string Code, string OfficialCode, string Unit);
 
 public sealed record U9BomPendingWrite(string RequestHash, U9BomWriteCommand Changes, U9BomQueryResult Before,
-    IReadOnlyList<U9BomIdentity> Identities, U9ReleaseScope? Source, DateTimeOffset StartedAt, bool InheritDate);
+    IReadOnlyList<U9BomIdentity> Identities, U9ReleaseScope? Source, DateTimeOffset StartedAt, bool InheritDate,
+    bool PreserveHistoricalHeader = false);
 
 public sealed record U9BomLedger(U9BomLedgerKey Key, long Revision, IReadOnlyList<U9BomComponentReference> Rows,
     IReadOnlyList<U9BomIdentity> Identities, U9ReleaseScope? Source, DateTimeOffset? VerifiedAt,

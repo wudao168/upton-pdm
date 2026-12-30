@@ -63,7 +63,7 @@ import type { CadPropertyWritebackVersion, DocumentVersionSummary } from '../typ
 import type { EngineeringKitExpansion } from '../types'
 import type { BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomGenerationResult, BomItem, BomKind, BomSourceReclassificationPreview, BomValidationField, BomValidationRules, BomVersion, CreateReleasePackageInput, DocumentModelDrawingRelation, DocumentNode, DrawingReviewCandidate, DrawingReviewPackage, EngineeringKit, FormalSupplementPolicies, ManagedDocument, ManufacturingBomBaseline, MaterialCodeResolution, MaterialRelationCompleteness, MaterialRelationGroupCheck, PdmMaterial, ProjectSummary, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
 import { u9UnitName, u9UnitOptions, requiresWholeQuantity } from '../u9Units'
-import { historicalRestriction, historicalRestrictionMessage } from '../historicalBomRestrictions'
+import { historicalRestriction, historicalRestrictionMessage, isUnpublishedHistoricalRecord } from '../historicalBomRestrictions'
 import HistoricalBomDetails from './HistoricalBomDetails.vue'
 import BomImportPreview from './BomImportPreview.vue'
 import BomHierarchyOverview from './BomHierarchyOverview.vue'
@@ -994,6 +994,9 @@ function saveMultiplier(event: Event) {
   input.value = String(demandSets.value)
 }
 const selectedVersion = computed(() => selectedVersionId.value === 'current' ? undefined : categoryVersions.value.find(version => version.id === selectedVersionId.value))
+function drawingsNotApplicable(row: BomItem) {
+  return selectedVersion.value?.state !== 'Released' && isUnpublishedHistoricalRecord(row)
+}
 function rowPublishedVersion(row: BomItem): string {
   const historical = selectedVersion.value
   if (historical?.state === 'Released') {
@@ -1006,7 +1009,7 @@ function rowPublishedVersion(row: BomItem): string {
     if (historical.kind === 'Standard' || historical.kind === 'Electrical') return bomRevisionLabel({ ...frozen, displayRevision: undefined }, [], [historical])
     return row.sourceDocumentId && /^(?:[A-Z]-)?W[1-9]\d*$/i.test(row.revision) ? '历史版次待核对' : bomRevisionLabel(row)
   }
-  if (row.sourceQuantityState?.history && !row.isPublishedInBom) return '历史基线'
+  if (isUnpublishedHistoricalRecord(row)) return '历史基线'
   return bomRevisionLabel({ ...row, kind: row.kind ?? (kind.value === 'Standard' || kind.value === 'Electrical' ? kind.value : undefined) }, props.releasePackages, props.versions)
 }
 const currentCategoryRows = computed(() => kind.value === 'Standard' ? standardRows.value
@@ -2387,6 +2390,7 @@ function baselineChangeLabel(baseline: ManufacturingBomBaseline) {
 }
 
 const comparisonFields: Array<{ field: keyof BomItem; label: string }> = [
+  { field: 'drawingNumber', label: '物料编码' },
   { field: 'kind', label: '物料分类' }, { field: 'unit', label: '单位' }, { field: 'name', label: '物料名称' },
   { field: 'parentDrawingNumber', label: '上级物料编码' }, { field: 'specification', label: '型号' }, { field: 'remark', label: '备注' },
   { field: 'brand', label: '品牌' }, { field: 'material', label: '材质' }, { field: 'surfaceTreatment', label: '表面处理' },
@@ -2463,6 +2467,8 @@ function compareBomRows(current: EditableBomRow[], previous: BomItem[], mode: Bo
     const changes = comparisonFields.flatMap(({ field, label }) => {
       const previousValue = comparisonValue(old[field])
       const currentValue = comparisonValue(item[field])
+      if (field === 'drawingNumber' && (!old.drawingNumber?.trim() || !item.drawingNumber?.trim()
+        || normalizedAggregationValue(old.drawingNumber) === normalizedAggregationValue(item.drawingNumber))) return []
       return previousValue === currentValue ? [] : [{ field: String(field), label, previous: previousValue, current: currentValue }]
     })
     if (changes.length) {
@@ -2491,7 +2497,7 @@ function compareBomRows(current: EditableBomRow[], previous: BomItem[], mode: Bo
 /** 该行当前版本是否由属性回写产生；数量或物料分类变化仍按真实修改处理。 */
 function isPropertyWritebackRow(row: EditableBomRow, changes: BomComparisonChange[]) {
   if (!row.sourceDocumentId || !row.revision) return false
-  if (changes.some(change => change.field === 'quantity' || change.field === 'kind')) return false
+  if (changes.some(change => ['quantity', 'kind', 'drawingNumber'].includes(change.field))) return false
   return propertyWritebackRevisions.value.has(`${row.sourceDocumentId}|${row.revision}`.toLocaleLowerCase())
 }
 
@@ -4450,6 +4456,19 @@ watch([() => props.projectId, () => props.token, kind], () => {
 })
 onBeforeUnmount(cancelMaterialReferenceSearch)
 
+function referenceWeight(candidate: PdmMaterial, row?: EditableBomRow) {
+  if (candidate.weight === null || candidate.weight === undefined) return ''
+  if (row) {
+    const previous = comparison.value.entries.get(comparisonRowReference(row))?.previous
+    for (const item of [row, previous]) {
+      if (!item?.weight || normalizedAggregationValue(item.drawingNumber) !== normalizedAggregationValue(candidate.materialCode)) continue
+      const weight = item.weight.trim()
+      if (/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(weight) && Number(weight) === candidate.weight) return item.weight
+    }
+  }
+  return String(candidate.weight)
+}
+
 function referenceDifference(candidate:PdmMaterial) {
   const row=selectedRows.value[0]
   if (!row) return ''
@@ -4461,9 +4480,9 @@ function referenceDifference(candidate:PdmMaterial) {
     ['单位', u9UnitName(row.unit), u9UnitName(candidate.unitCode)],
     ['材质', row.material, candidate.material],
     ['表面处理', row.surfaceTreatment, candidate.surfaceTreatment],
-    ['重量', row.weight, candidate.weight], ['备注', row.remark, candidate.remark]
+    ['重量', row.weight, referenceWeight(candidate, row)], ['备注', row.remark, candidate.remark]
   ].filter(([,before,after])=>String(before ?? '').trim()!==String(after ?? '').trim())
-  return differences.map(([label,before,after])=>`${label} ${before ?? '—'} → ${after ?? '—'}`).join('，')
+  return differences.map(([label,before,after])=>`${label} ${comparisonValue(before)} → ${comparisonValue(after)}`).join('，')
 }
 // 图档版次与 BOM 发布状态独立，旧接口未返回发布标记时才从版本信息判断。
 function isPublishedReference(row: EditableBomRow) {
@@ -4500,6 +4519,7 @@ async function applyMaterialReference(material: PdmMaterial) {
     if (isMaterialCopy(target)) { ElMessage.warning('非标件副本在终审后独立分配料号，不能手动关联料品。'); return }
     // Freeze the original members before the new code changes the grouping key.
     const itemIds = target.id ? [...operationItemIds(target)] : undefined
+    const weight = referenceWeight(material, target.id ? target : undefined)
     target.drawingNumber = material.materialCode
     target.name = material.name
     target.unit = material.unitCode
@@ -4508,7 +4528,7 @@ async function applyMaterialReference(material: PdmMaterial) {
     target.brand = material.brand ?? ''
     target.material = material.material ?? ''
     target.surfaceTreatment = material.surfaceTreatment ?? ''
-    target.weight = material.weight === null || material.weight === undefined ? '' : String(material.weight)
+    target.weight = weight
     markStagedEdits(target, ['drawingNumber', 'name', 'unit', 'specification', 'remark', 'brand', 'material', 'surfaceTreatment', 'weight'])
     const targetKey = rowSelectionKey(target)
     if (targetKey) unconfirmedDuplicateDraftRows.delete(targetKey)
@@ -7187,6 +7207,7 @@ async function submitBatchUpdate() {
               <input v-else-if="column.key === 'quantity' && configurationQuantityEditing?.key === structureKey" v-quantity="kitGroup || requiresWholeQuantity(row.unit)" v-model="configurationQuantityEditing.value" type="number" min="0" step="any" aria-label="配置汇总数量" @click.stop @blur="commitConfigurationQuantity" @keydown.enter.prevent="commitConfigurationQuantity" @keydown.esc.prevent="configurationQuantityEditing=null">
               <button v-else-if="column.key === 'quantity' && row._quantityMembers?.length && !row._configurationOutside && (canEditRow(row) && !row._configurationChild)" type="button" class="pdm-bom-cell-edit" :disabled="pending || !token || kitGroup && row.quantity <= 0 || !!row.relationMainBomItemId && !row.engineeringKitReferenceId" :title="row.relationMainBomItemId ? '数量由上级配套决定，请修改对应上级主料数量' : kitGroup ? '点击修改套数，核对子料和配件同步变化后确认保存' : row._configurationKitComponent ? '套件子料按整套联动，修改后整套数量须为整数' : '修改汇总数量并确认配件同步变化'" :aria-label="(kitGroup?'修改套件数量 ':'修改配置数量 ')+row.drawingNumber+' '+row._configurationName" @click.stop="configurationQuantityEditing={key:structureKey,value:row.quantity,row}">{{ groupParentValue(row,column.key,!!kitGroup,childCount??0) }}</button>
               <button v-else-if="column.key==='name' && !kitGroup && !row._configurationKitComponent && !row._configurationOutside && canEditRow(row)" type="button" v-stocked-material="row.drawingNumber" class="pdm-bom-cell-edit" :aria-label="'编辑配置主物料 '+row.drawingNumber" @click.stop="editConfigurationMain(row)">{{ groupParentValue(row,column.key,!!kitGroup,childCount??0) }}</button>
+              <span v-else-if="(column.key === 'attachments' || column.key === 'drawing') && drawingsNotApplicable(row)">不适用</span>
               <button v-else-if="column.key === 'attachments' && !kitGroup && !row._configurationOutside && row.id" type="button" class="pdm-bom-files-link" :aria-label="`${row.drawingNumber} · 图纸附件`" :disabled="row._previewNew || !row.drawingNumber?.trim()" :title="standardFileTitle(row)" @click.stop="selectedFileRow = row">{{ standardFileLabel(row) }}</button>
               <span v-else v-stocked-material="column.key === 'name' || column.key === 'specification' ? row.drawingNumber : undefined" class="pdm-bom-cell-value" :title="masterFieldTitle(row, column.key)">{{ groupParentValue(row, column.key, !!kitGroup, childCount ?? 0) }}</span>
             </td>
@@ -7352,10 +7373,12 @@ async function submitBatchUpdate() {
             </td>
             <BomQuantityReferenceCell v-else-if="column.key === 'quantityReference'" :reference="quantityReference(row)" :wear-part="isWearPartView" />
             <td v-else-if="column.key === 'attachments'" class="pdm-bom-standard-files-cell">
-              <button v-if="!row._quickEntry && row.id" type="button" class="pdm-bom-files-link" :aria-label="`${row.drawingNumber} · 图纸附件`" :disabled="row._previewNew || !row.drawingNumber?.trim()" :title="standardFileTitle(row)" @click="selectedFileRow = row">{{ standardFileLabel(row) }}</button>
+              <span v-if="drawingsNotApplicable(row)">不适用</span>
+              <button v-else-if="!row._quickEntry && row.id" type="button" class="pdm-bom-files-link" :aria-label="`${row.drawingNumber} · 图纸附件`" :disabled="row._previewNew || !row.drawingNumber?.trim()" :title="standardFileTitle(row)" @click="selectedFileRow = row">{{ standardFileLabel(row) }}</button>
             </td>
             <td v-else-if="column.key === 'drawing'" class="pdm-bom-drawing-audit-cell">
-              <div v-if="!row._quickEntry" class="pdm-bom-drawing-audit-content">
+              <span v-if="drawingsNotApplicable(row)">不适用</span>
+              <div v-else-if="!row._quickEntry" class="pdm-bom-drawing-audit-content">
                 <span v-if="kind === 'NonStandard' && !shouldShowDrawingApprovalStatus && selectedVersionId === 'current'" class="pdm-bom-drawing-review-status" :class="`is-${currentDrawingStatus(row).tone}`" :title="currentDrawingStatus(row).title">{{ currentDrawingStatus(row).label }}</span>
                 <span v-if="shouldShowDrawingApprovalStatus" class="pdm-bom-drawing-review-status" :class="`is-${drawingApprovalStatus(row).tone}`" :title="drawingApprovalStatus(row).title">{{ drawingApprovalStatus(row).label }}</span>
                 <div v-else class="pdm-bom-drawing-links">

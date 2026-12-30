@@ -1051,6 +1051,17 @@ public sealed class DrawingReviewWorkflowTests
         {
             Source = "Manual"
         });
+        var historical = new BomItem(Guid.NewGuid(), ProjectId, BomKind.NonStandard, 4,
+            "02040000011", "历史记录", 3, "件", "SUS304", null, "A1", true)
+        {
+            Source = "U9History",
+            SourceQuantityState = new(null, 3, null)
+            {
+                History = new(Guid.NewGuid(), "001", "7", "02010007092", "A1", 1,
+                    "02040000011", "件", 3, "[]", "", DateTimeOffset.UtcNow)
+            }
+        };
+        bomItems.Add(historical);
         await repository.ReplaceBomAsync(ProjectId, BomKind.NonStandard, bomItems, default);
 
         var package = await workflow.CreateDrawingReviewPackageAsync(ProjectId, "submitter", UserRole.Administrator, default);

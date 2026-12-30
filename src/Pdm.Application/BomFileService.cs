@@ -75,12 +75,18 @@ public sealed class BomFileService(IPdmRepository repository, IMaterialRepositor
             { CanEditFiles = canEdit, IsStandardLibraryMaterial = inLibrary };
     }
 
-    public async Task<IReadOnlyList<BomItem>> CaptureAsync(IReadOnlyList<BomItem> items, CancellationToken ct, bool refreshCurrent = false)
+    public async Task<IReadOnlyList<BomItem>> CaptureAsync(IReadOnlyList<BomItem> items, CancellationToken ct,
+        bool refreshCurrent = false, bool workspace = false)
     {
         var result = new List<BomItem>(items.Count);
         var cache = new Dictionary<Guid, IReadOnlyList<BomFileReference>>();
         foreach (var item in items)
         {
+            if (workspace && HistoricalDetailService.IsUnpublishedRecord(item))
+            {
+                result.Add(item with { Files = [] });
+                continue;
+            }
             if (item.Kind != BomKind.Standard || !refreshCurrent && item.Files is not null) { result.Add(item); continue; }
             if (string.IsNullOrWhiteSpace(item.DrawingNumber)) { result.Add(item with { Files = [] }); continue; }
             var scope = Scope(item.ProjectId, item.DrawingNumber);

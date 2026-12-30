@@ -39,6 +39,7 @@ import {
 } from '../api'
 import type { EngineeringKit, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, PdmMaterial, SaveMaterialInput, StandardLibraryCategory, StandardLibraryMaterial, StandardLibraryImportResult } from '../types'
 import { userErrorMessage } from '../userErrorMessage'
+import { copyText } from '../copyText'
 import { standardCategoryRevision } from '../standardLibraryCategories'
 import { useRememberedStandardCategory } from '../standardCategoryPreference'
 import { u9UnitOptions } from '../u9Units'
@@ -716,8 +717,24 @@ onBeforeUnmount(() => {
           <el-table-column type="selection" width="38" align="center" />
           <el-table-column label="名称" min-width="110" show-overflow-tooltip><template #default="{ row }"><el-tag v-if="row.material.isArchived || row.kit?.isActive === false" size="small" type="info">已停用</el-tag><el-tag v-if="row.material.isRecommended" size="small" type="warning">推荐</el-tag> <span v-stocked-material="row.material.materialCode">{{ row.material.name }}</span></template></el-table-column>
           <el-table-column label="图片" width="58"><template #default="{ row }"><button v-if="coverUrls[row.material.id]" class="cover-preview-button" type="button" :aria-label="`${row.material.materialCode} · 查看图片`" @click="imagePreview = { materialId: row.material.id, initialId: row.coverImage.id }"><el-image class="cover-thumb" :src="coverUrls[row.material.id]" fit="contain" /></button><span v-else>—</span></template></el-table-column>
-          <el-table-column label="料号" min-width="105" prop="material.materialCode" show-overflow-tooltip ><template #default="{ row }"><button v-if="row.relation" type="button" class="pdm-text-action" v-stocked-material.highlight="row.material.materialCode" :aria-label="`查看 ${row.material.materialCode} 的关联配置`" @click.stop="detailRelation = row.relation">{{ row.material.materialCode }} <el-tag size="small">关联</el-tag></button><span v-else v-stocked-material.highlight="row.material.materialCode">{{ row.material.materialCode }}</span></template></el-table-column>
-          <el-table-column label="型号" min-width="120" show-overflow-tooltip><template #default="{ row }">{{ row.material.specification || '—' }}</template></el-table-column>
+          <el-table-column label="料号" min-width="165" prop="material.materialCode" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="standard-library__code-actions">
+                <button v-if="row.material.materialCode" type="button" class="pdm-text-action standard-library__copy" v-stocked-material.highlight="row.material.materialCode"
+                  :aria-label="`复制料号 ${row.material.materialCode}`" title="点击复制料号" @click.stop="copyText(row.material.materialCode, '料号')"><span>{{ row.material.materialCode }}</span></button>
+                <span v-else>—</span>
+                <button v-if="row.relation" type="button" class="pdm-text-action" :aria-label="`查看 ${row.material.materialCode} 的关联配置`"
+                  @click.stop="detailRelation = row.relation"><el-tag size="small">关联</el-tag></button>
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="型号" min-width="120" show-overflow-tooltip>
+            <template #default="{ row }">
+              <button v-if="row.material.specification" type="button" class="pdm-text-action standard-library__copy" :aria-label="`复制型号 ${row.material.specification}`"
+                title="点击复制型号" @click.stop="copyText(row.material.specification, '型号')"><span>{{ row.material.specification }}</span></button>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
           <el-table-column label="品牌" min-width="78" show-overflow-tooltip><template #default="{ row }">{{ row.material.brand || '—' }}</template></el-table-column>
           <el-table-column label="备注" min-width="100" show-overflow-tooltip><template #default="{ row }">{{ row.libraryRemark || row.material.remark || '—' }}</template></el-table-column>
           <el-table-column label="选型建议" min-width="115" show-overflow-tooltip><template #default="{ row }">{{ row.material.selectionAdvice || '—' }}</template></el-table-column>
@@ -852,6 +869,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.standard-library__code-actions { display:inline-grid; grid-auto-flow:column; grid-template-columns:minmax(0, auto); grid-auto-columns:max-content; max-width:100%; align-items:center; gap:4px; vertical-align:middle }
+.standard-library__copy { min-width:0; max-width:100%; vertical-align:middle }
+.standard-library__copy > span { min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .standard-library .standard-library__category-label>svg{color:#b07c2c;fill:#f7e9ca}
 .standard-library .standard-library__category-label.is-selected>svg{color:#2563eb;fill:#dbeafe}
 .batch-material-note{margin:6px 0 12px;color:var(--pdm-muted);font-size:12px;line-height:1.6}.batch-material-images{margin-bottom:12px}.batch-material-images header,.batch-material-assets header{display:flex;align-items:center;gap:8px;margin-bottom:8px}.batch-material-images header strong,.batch-material-assets header strong{flex:1}.batch-material-image-cards{display:flex;flex-wrap:wrap;gap:8px}.batch-material-image-cards article{display:flex;flex-direction:column;align-items:center;box-sizing:border-box;width:112px;padding:4px;border:1px solid var(--pdm-border);border-radius:4px;gap:3px;overflow:hidden}.batch-material-image-cards img{width:102px;height:82px;object-fit:contain;background:var(--pdm-surface-muted)}.batch-material-image-cards article>span{width:100%;font-size:11px;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.batch-material-cover{display:flex;align-items:center;justify-content:center;height:24px; color:var(--pdm-text);font-size:12px}.batch-material-image-cards :deep(.el-button){height:24px;min-height:0}.batch-material-file-input{position:absolute;width:1px;height:1px;opacity:0}.batch-material-assets{display:flex;flex-direction:column;gap:12px;margin-top:12px}.batch-material-assets header>span{color:var(--pdm-muted);font-size:12px}.batch-material-assets table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}.batch-material-assets th,.batch-material-assets td{height:30px;padding:0 8px;border-bottom:1px solid var(--pdm-border-soft);text-align:left}.batch-material-assets th{background:var(--pdm-table-header)}.batch-material-assets th:last-child,.batch-material-assets td:last-child{width:128px;text-align:center}.material-editor-grid__wide{grid-column:span 2}.batch-material-error{margin-bottom:10px;text-align:left;overflow-wrap:anywhere}@media(max-width:760px){.material-editor-grid__wide{grid-column:auto}}

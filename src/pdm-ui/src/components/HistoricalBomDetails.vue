@@ -148,7 +148,7 @@ async function submit(undo?: Sheet) {
   </button>
   <el-drawer v-model="visible" title="从 U9 同步历史 BOM 明细" size="min(1120px, 98vw)" append-to-body destroy-on-close @close="clear">
     <div class="history-detail">
-      <p>按 U9 原始总量建立历史基线，不乘套数。默认只选新增行，已手工维护和来源缺失的行保留。不会写入 U9。</p>
+      <p>历史基线留存 U9 物料明细和原始总量，2D 工程图和 3D 模型均不适用。数量不乘套数。默认只选新增行，已手工维护和来源缺失的行保留。不会写入 U9。</p>
       <p v-if="sheets.some(s => s.rows.some(r => r.historicalRestrictionLabel))" class="pdm-inline-warning">已归档物料和虚拟件可纳入历史基线，禁止采购和正式发布。</p>
       <div class="history-actions">
         <el-select v-if="!projectId" v-model="picked" multiple filterable collapse-tags clearable :disabled="busy || running"

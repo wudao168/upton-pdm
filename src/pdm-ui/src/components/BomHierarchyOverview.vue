@@ -115,7 +115,7 @@ async function retryAutomatic(header: ProjectBomHeader) {
 type U9BomViewState = 'checking' | 'synced' | 'empty' | 'approval-pending' | 'waiting-components' | 'create-pending' | 'modify-pending' | 'blocked' | 'failed' | 'historical'
 const u9BomStates = ref<Record<string, U9BomViewState>>({})
 const u9Reasons = ref<Record<string, string>>({})
-const historicalNotice = '已关联历史料号，仅供查阅，不自动写入或接管 U9C 原 BOM。'
+const historicalNotice = '已关联 U9C 历史料号。后续新增明细经审批发布后同步，原历史明细的变更需复核。'
 let u9Scope = 0
 function u9Failure(reason: unknown) {
   return reason instanceof Error && /[\u3400-\u9fff]/.test(reason.message)
@@ -463,7 +463,7 @@ function u9BomStateText(row: (typeof overviewRows.value)[number]) {
     return `${blockers.every(item => item.reason.includes('料号')) ? '待补料号' : '待核对'}（${blockers.length}）`
   }
   if (state === 'checking') return '检查中…'
-  if (state === 'historical') return '历史只读'
+  if (state === 'historical') return '已关联历史料号'
   if (state === 'synced') return '已同步'
   if (state === 'empty') return '空BOM'
   if (state === 'approval-pending') return '待BOM审核'
@@ -527,7 +527,7 @@ async function refreshU9BomStates(viewportOnly = false) {
     try {
       const preview = await previewProjectBomU9Sync(row.project.id, row.headerKind, props.token)
       if (scope !== u9Scope) return
-      u9Reasons.value[row.key] = preview.state === 'HistoricalReadOnly' ? historicalNotice : ''
+      u9Reasons.value[row.key] = preview.state === 'HistoricalReadOnly' ? preview.message || historicalNotice : ''
       u9Blockers.value = { ...u9Blockers.value, [row.key]: [] }
       return [row.key, viewStateFromPreview(preview)] as const
     } catch (error) {
@@ -569,8 +569,8 @@ async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
     u9Blockers.value = { ...u9Blockers.value, [row.key]: [] }
     if (preview.state === 'HistoricalReadOnly') {
       u9BomStates.value[row.key] = 'historical'
-      u9Reasons.value[row.key] = historicalNotice
-      ElMessage.info(historicalNotice)
+      u9Reasons.value[row.key] = preview.message || historicalNotice
+      ElMessage.info(u9Reasons.value[row.key])
       return
     }
     if (preview.state === 'Empty') {
@@ -835,7 +835,7 @@ watch(() => props.active, (active, previous) => {
             </td>
             <td :title="row.master?.title ?? headerCodeTitle(row.header)"><span :class="row.header?.materialCode ? 'is-success' : row.header?.materialId ? 'is-warning' : 'is-muted'">{{ !isHeaderEligible(row) && !row.header?.materialId ? '不生成' : row.header?.materialCode ? '已回写' : row.header?.automaticStatus === 'Failed' || row.header?.automaticStatus === 'WaitingRetry' ? '未同步' : row.header?.materialId ? '待同步' : '待生成' }}</span></td>
             <td :title="u9Reasons[row.key]">
-              <span v-if="row.header?.materialCode && u9BomStates[row.key] === 'historical'" class="is-muted">历史只读</span>
+              <span v-if="row.header?.materialCode && u9BomStates[row.key] === 'historical'" class="is-muted">{{ u9BomStateText(row) }}</span>
               <button v-else-if="row.header?.materialCode && u9BomStates[row.key] === 'failed'" type="button" class="bom-overview__reason"
                 @click="ElMessage.error(u9Reasons[row.key])">{{ u9BomStateText(row) }}<small>{{ u9Reasons[row.key] }}</small></button>
               <button v-else-if="canEditRow(row.project, row.headerKind) && isHeaderEligible(row) && row.header?.materialCode" type="button" class="bom-overview__sync" :class="{ 'is-warning': u9BomStates[row.key] === 'blocked' }" :disabled="!!syncingRowKey" @click="syncU9Bom(row)">{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }}</button>

@@ -66,6 +66,7 @@ public sealed partial class ProjectBomU9SyncService(
 {
     internal static readonly ConcurrentDictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), SemaphoreSlim> AutomationLocks = new();
     private sealed record CommandBuild(U9BomWriteCommand Command, bool ComponentsApproved, U9ReleaseScope? SourceScope);
+    private sealed record HistoricalWindow(DateTimeOffset FirstPublishedAt, IReadOnlySet<Guid> Packages, IReadOnlyList<ReleasePackage> History);
     private sealed class WaitingForBomException(string message, U9ReleaseScope? scope) : PdmRuleException(message)
     {
         public U9ReleaseScope? SourceScope { get; } = scope;
@@ -81,9 +82,11 @@ public sealed partial class ProjectBomU9SyncService(
         CancellationToken cancellationToken)
     {
         await DemandAccessAsync(projectId, kind, actor, role, cancellationToken);
-        if (historyProtection is not null && await historyProtection.ReadOnlyCodeAsync(projectId, kind, cancellationToken) is string historicalCode)
+        var historicalCode = await HistoricalCodeAsync(projectId, kind, cancellationToken);
+        var window = historicalCode is null ? null : await HistoricalWindowAsync(projectId, kind, cancellationToken);
+        if (historicalCode is not null && window is null)
             return new(projectId, kind, historicalCode, 0, ProjectBomU9SyncState.HistoricalReadOnly, null, HistoricalBomProtectionService.ReadOnlyMessage);
-        var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true);
+        var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true, window);
         var command = build.Command;
         var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
         if (!build.ComponentsApproved)
@@ -121,8 +124,10 @@ public sealed partial class ProjectBomU9SyncService(
     private async Task<ProjectBomU9SyncExecution> ExecuteLockedAsync(Guid projectId, ProjectBomHeaderKind kind,
         string requestSha256, string confirmation, string actor, CancellationToken cancellationToken)
     {
-        if (historyProtection is not null && await historyProtection.ReadOnlyCodeAsync(projectId, kind, cancellationToken) is not null) throw new PdmRuleException(HistoricalBomProtectionService.ReadOnlyMessage);
-        var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true);
+        var historicalCode = await HistoricalCodeAsync(projectId, kind, cancellationToken);
+        var window = historicalCode is null ? null : await HistoricalWindowAsync(projectId, kind, cancellationToken);
+        if (historicalCode is not null && window is null) throw new PdmRuleException(HistoricalBomProtectionService.ReadOnlyMessage);
+        var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true, window);
         var command = build.Command;
         var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
         if (!build.ComponentsApproved && preview.Operation != U9BomWriteOperation.Create)
@@ -168,16 +173,19 @@ public sealed partial class ProjectBomU9SyncService(
             return new(projectId, kind, ProjectBomU9AutomaticState.UpToDate, null,
                 "主项目已有子项目，本级三类BOM不纳入U9C层级同步。");
 
-        if (historyProtection is not null && await historyProtection.ReadOnlyCodeAsync(projectId, kind, cancellationToken) is string historicalCode)
-            return new(projectId, kind, ProjectBomU9AutomaticState.HistoricalReadOnly, historicalCode, HistoricalBomProtectionService.ReadOnlyMessage);
         var syncLock = AutomationLocks.GetOrAdd((projectId, kind), _ => new SemaphoreSlim(1, 1));
         await syncLock.WaitAsync(cancellationToken);
         try
         {
+            var historicalCode = await HistoricalCodeAsync(projectId, kind, cancellationToken);
+            var window = historicalCode is null ? null : await HistoricalWindowAsync(projectId, kind, cancellationToken);
+            if (historicalCode is not null && window is null)
+                return new(projectId, kind, ProjectBomU9AutomaticState.HistoricalReadOnly, historicalCode, HistoricalBomProtectionService.ReadOnlyMessage);
             CommandBuild build;
             try
             {
-                build = await BuildCommandAsync(projectId, kind, cancellationToken);
+                build = window is null ? await BuildCommandAsync(projectId, kind, cancellationToken)
+                    : await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: false, window);
             }
             catch (WaitingForBomException waiting)
             {
@@ -185,7 +193,7 @@ public sealed partial class ProjectBomU9SyncService(
                 return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, null, waiting.Message,
                     SourceScope: waiting.SourceScope);
             }
-            catch (PdmRuleException exception)
+            catch (PdmRuleException exception) when (exception is not U9BomReviewRequiredException)
             {
                 return new(projectId, kind, ProjectBomU9AutomaticState.WaitingForDependencies, null, exception.Message,
                     SourceScope: await FindApprovedSourceAsync(projectId, kind, cancellationToken));
@@ -241,14 +249,19 @@ public sealed partial class ProjectBomU9SyncService(
     internal async Task<U9ReleaseScope?> FindApprovedSourceAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct)
     {
         if (kind == ProjectBomHeaderKind.Master || await HasDirectChildrenAsync(projectId, ct)) return null;
+        if (await HistoricalCodeAsync(projectId, kind, ct) is not null)
+        {
+            var window = await HistoricalWindowAsync(projectId, kind, ct);
+            return window is null ? null : (await ReadHistoricalReleaseAmountsAsync(projectId, kind, window, ct)).Scope;
+        }
         return (await ApprovedCategoryItemsAsync(projectId, kind, ct)).SourceScope;
     }
 
-    private Task<CommandBuild> BuildCommandAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken cancellationToken) =>
-        BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: false);
+    private Task<CommandBuild> BuildCommandAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct) =>
+        BuildSyncCommandAsync(projectId, kind, ct, manual: false, window: null);
 
     private async Task<CommandBuild> BuildSyncCommandAsync(Guid projectId, ProjectBomHeaderKind kind,
-        CancellationToken cancellationToken, bool manual)
+        CancellationToken cancellationToken, bool manual, HistoricalWindow? window)
     {
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
@@ -260,7 +273,9 @@ public sealed partial class ProjectBomU9SyncService(
             throw new PdmRuleException("请先申请并绑定本级BOM料号。");
         var headerMaterial = await RequireOfficialMaterialAsync(binding.MaterialId, "本级BOM料号", cancellationToken);
 
-        var approved = kind == ProjectBomHeaderKind.Master
+        var approved = window is not null
+            ? await BuildHistoricalCategoryAsync(projectId, kind, OfficialCode(headerMaterial), window, cancellationToken)
+            : kind == ProjectBomHeaderKind.Master
             ? await BuildMasterComponentsAsync(project, bindings, cancellationToken)
             : await BuildCategoryComponentsAsync(projectId, kind, cancellationToken);
         // No prior release means no approved request to reconcile. Do not read the hierarchy
@@ -280,7 +295,8 @@ public sealed partial class ProjectBomU9SyncService(
         var existing = (await store.ReadBomLedgersAsync(projectId, cancellationToken)).SingleOrDefault(row => row.Key == key)
             ?? new U9BomLedger(key, 0, [], [], null, null, null);
         var ids = approved.Identities ?? components.Select(row => new U9BomIdentity(Guid.Empty, row.ItemCode, row.ItemCode, row.IssueUomCode)).ToArray();
-        var session = new U9BomSyncSession(store, existing, ids, approved.SourceScope, approved.Historical ?? [], timeProvider, manual);
+        var session = new U9BomSyncSession(store, existing, ids, approved.SourceScope, approved.Historical ?? [], timeProvider, manual,
+            preserveHistoricalHeader: window is not null);
         var command = new U9BomWriteCommand(
             U9BomWriteOperation.Create,
             OfficialCode(headerMaterial),
@@ -297,6 +313,7 @@ public sealed partial class ProjectBomU9SyncService(
         {
             InheritEffectiveDateForNewRows = true,
             Session = session,
+            PreserveHistoricalHeader = window is not null,
             PreviousApprovedComponents = session.Previous
         };
         return new(command, approved.Approved, approved.SourceScope);
@@ -375,12 +392,25 @@ public sealed partial class ProjectBomU9SyncService(
         ProjectBomHeaderKind kind,
         CancellationToken cancellationToken)
     {
-        var released = await LatestReleasedAsync(projectId, kind, cancellationToken);
+        var released = LatestReleased(await repository.ListBomVersionsAsync(projectId, BomKindFor(kind), cancellationToken));
         var packages = await repository.ListReleasePackagesAsync(projectId, cancellationToken);
+        return SelectApprovedCategory(kind, released, packages);
+    }
+
+    private static (bool Approved, IReadOnlyList<BomItem> Items, U9ReleaseScope? SourceScope, HashSet<string> Historical) SelectApprovedCategory(
+        ProjectBomHeaderKind kind, BomVersion? released, IReadOnlyList<ReleasePackage> packages, bool includeLegacy = false)
+    {
         var categoryPackage = packages
             .Where(package => package.State == ReleasePackageState.Published
                 && package.PublishedAt.HasValue
-                && PackageMatchesKind(package.Scope, kind))
+                && (PackageMatchesKind(package.Scope, kind) || includeLegacy && package.Scope == ReleaseScope.LegacyCombined
+                    && (CategorySnapshot(package, kind).Count > 0 || package.EnablesHistoricalBomSync && (kind switch
+                    {
+                        ProjectBomHeaderKind.Standard => package.StandardBomVersionId.HasValue,
+                        ProjectBomHeaderKind.NonStandard => package.NonStandardBomVersionId.HasValue,
+                        ProjectBomHeaderKind.Electrical => package.ElectricalBomVersionId.HasValue,
+                        _ => false
+                    }))))
             .OrderByDescending(package => package.PublishedAt ?? package.CreatedAt)
             .FirstOrDefault();
         var usePackage = categoryPackage is not null
@@ -449,11 +479,8 @@ public sealed partial class ProjectBomU9SyncService(
         _ => []
     };
 
-    private async Task<BomVersion?> LatestReleasedAsync(
-        Guid projectId,
-        ProjectBomHeaderKind kind,
-        CancellationToken cancellationToken) =>
-        (await repository.ListBomVersionsAsync(projectId, BomKindFor(kind), cancellationToken))
+    private static BomVersion? LatestReleased(IEnumerable<BomVersion> versions) =>
+        versions
             .Where(version => version.State == BomVersionState.Released)
             .OrderByDescending(version => version.VersionNumber)
             .FirstOrDefault();

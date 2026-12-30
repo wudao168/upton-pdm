@@ -120,6 +120,8 @@ public sealed record U9BomWriteCommand(
     public bool InheritEffectiveDateForNewRows { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     internal U9BomSyncSession? Session { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool PreserveHistoricalHeader { get; init; }
 }
 
 public sealed record U9BomComponentChange(int Sequence, string ItemCode, string Change, decimal PreviousQuantity, decimal Quantity);

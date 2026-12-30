@@ -29,14 +29,12 @@ const downloadGroups = computed(() => downloadKinds.map(group => ({
 const downloading = ref(false)
 const index = ref(0)
 const url = ref('')
-const originalOpen = ref(false)
 const loading = ref(false)
 const errorMessage = ref('')
 const current = computed(() => images.value[index.value])
 let request = 0
 
 function releaseImage() {
-  originalOpen.value = false
   if (url.value.startsWith('blob:')) URL.revokeObjectURL(url.value)
   url.value = ''
 }
@@ -124,7 +122,7 @@ onBeforeUnmount(() => { ++request; releaseImage() })
       </div>
     </template>
     <div v-loading="loading" class="material-image-stage">
-      <img v-if="url" :src="url" :alt="current?.originalFileName" title="点击查看原图，可缩放和旋转" role="button" tabindex="0" @click="originalOpen = true" @keydown.enter.prevent="originalOpen = true" @keydown.space.prevent="originalOpen = true" @error="errorMessage = '图片无法显示，请重新加载或检查图片文件。'" />
+      <img v-if="url" :src="url" :alt="current?.originalFileName" @error="errorMessage = '图片无法显示，请重新加载或检查图片文件。'" />
       <div v-if="errorMessage" role="alert" class="material-image-error"><span>{{ errorMessage }}</span><el-button @click="images.length ? loadImage() : openImages()">重新加载</el-button></div>
       <span v-else-if="!loading && !images.length">暂无图片</span>
     </div>
@@ -134,7 +132,6 @@ onBeforeUnmount(() => { ++request; releaseImage() })
       <el-button :disabled="loading || index >= images.length - 1" @click="move(1)">下一张</el-button>
     </div>
   </el-dialog>
-  <el-image-viewer v-if="originalOpen && url" :url-list="[url]" teleported @close="originalOpen = false" />
 </template>
 
 <style scoped>
@@ -150,7 +147,7 @@ onBeforeUnmount(() => { ++request; releaseImage() })
 :global(.material-image-files-menu .el-dropdown-menu__item > span){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 :global(.material-image-files-menu .el-dropdown-menu__item > small){margin-inline-start:8px;white-space:nowrap}
 .material-image-stage{position:relative;display:flex;width:100%;min-height:0;aspect-ratio:1;max-height:calc(100dvh - 168px);align-items:center;justify-content:center;overflow:hidden;background:var(--pdm-surface-muted);color:var(--pdm-muted)}
-.material-image-stage>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;cursor:zoom-in}
+.material-image-stage>img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .material-image-error{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px;padding:20px;background:var(--pdm-surface);text-align:center}
 .material-image-navigation{display:flex;flex:none;align-items:center;gap:8px;margin-top:10px}
 .material-image-navigation>span{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}

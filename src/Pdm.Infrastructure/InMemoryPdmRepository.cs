@@ -3063,7 +3063,8 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             {
                 State = ReleasePackageState.Published,
                 PublishedPath = publishedPath,
-                PublishedAt = publishedAt
+                PublishedAt = publishedAt,
+                EnablesHistoricalBomSync = true
             };
             foreach (var versionId in PdmWorkflowService.ReviewVersions(package).Keys)
                 if (bomVersions.TryGetValue(versionId, out var version) && version.State == BomVersionState.InReview)
@@ -3113,7 +3114,8 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
                 current.Id, actor, publishedAt);
             SyncPublishedWearParts(current);
             manufacturingBomBaselines[baseline.Id] = baseline;
-            packages[current.Id] = current with { State = ReleasePackageState.Published, PublishedPath = publishedPath, PublishedAt = publishedAt, PublishError = null };
+            packages[current.Id] = current with { State = ReleasePackageState.Published, PublishedPath = publishedPath,
+                PublishedAt = publishedAt, PublishError = null, EnablesHistoricalBomSync = true };
             return Task.FromResult(baseline);
         }
     }

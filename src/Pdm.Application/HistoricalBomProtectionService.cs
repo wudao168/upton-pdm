@@ -274,7 +274,7 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
         new(config.BaseUrl, config.EnterpriseCode, config.OrganizationCode, config.UserCode, config.ClientId,
             protector.Unprotect(config.ClientSecretCiphertext));
 
-    internal const string ReadOnlyMessage = "已关联历史料号，仅供查阅，不自动写入或接管 U9C 原 BOM。";
+    internal const string ReadOnlyMessage = "已关联历史料号。原有 U9C 明细保留，已有发布包不补写，后续新增明细经审批发布后同步。";
 
     internal async Task<string?> ReadOnlyCodeAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct)
     {
@@ -470,7 +470,8 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
         }
     }
 
-    internal async Task CheckMaterialAsync(PdmMaterial material, CancellationToken ct, U9MaterialIntegrationConfiguration? session = null)
+    internal async Task CheckMaterialAsync(PdmMaterial material, CancellationToken ct, U9MaterialIntegrationConfiguration? session = null,
+        bool preserveHistoricalHeader = false)
     {
         if (material.Kind != MaterialKind.Product) return;
         var links = await materials.FindBomHeaderMaterialLinksAsync([material.Id], ct);
@@ -483,7 +484,7 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
         var project = await repository.FindProjectAsync(link.ProjectId, ct) ?? throw new PdmNotFoundException("历史项目不存在。");
         var check = (await InspectAsync([project], null, ct, selected: project.Id, kinds: [link.Kind])).Single();
         var row = check.Rows.SingleOrDefault(r => r.Kind == link.Kind);
-        if (row is not { Managed: true, View.State: "linked" } || row.View.CurrentCode != material.MaterialCode
+        if (row is not { View.State: "linked" } || row.Managed == preserveHistoricalHeader || row.View.CurrentCode != material.MaterialCode
             || session is not null && !HistoricalBomService.SameSource(check.Config, session))
             throw new PdmRuleException("历史项目 BOM 料号未复核、绑定冲突或组织已变化，已停止处理。请核对并关联原料号。");
     }
@@ -497,8 +498,10 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
         if (!(await Reviews.ReadHistoricalBomReviewsAsync(ids, ct)).Any(a => a.Action == Imported)) return;
         if (command.Session is null || bindings.Distinct().Count() != 1)
             throw new U9BomReviewRequiredException("历史项目 BOM 只能在核准的项目流程中处理，禁止直接写入。");
+        if (command.PreserveHistoricalHeader != command.Session.PreservesHistoricalHeader)
+            throw new U9BomReviewRequiredException("历史 BOM 写入范围与发布核对结果不一致。");
         var link = bindings.First();
-        await CheckMaterialAsync(local.Single(m => m.Id == link.MaterialId), ct);
+        await CheckMaterialAsync(local.Single(m => m.Id == link.MaterialId), ct, preserveHistoricalHeader: command.PreserveHistoricalHeader);
         command.Session.ValidateHistoricalTarget(link, current);
     }
 }

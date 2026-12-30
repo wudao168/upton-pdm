@@ -3497,7 +3497,7 @@ public sealed partial class PdmWorkflowService(
         var items = await BomDrawingRevision.CurrentAsync(repository,
             await ReadCurrentBomAsync(projectId, kind, cancellationToken, working), cancellationToken);
         if (includeFiles && kind == BomKind.Standard && bomFiles is not null)
-            items = await bomFiles.CaptureAsync(items, cancellationToken, refreshCurrent: true);
+            items = await bomFiles.CaptureAsync(items, cancellationToken, refreshCurrent: true, workspace: true);
         if (kind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
             return items.Select(item => item with { IsComplete = false }).ToArray();
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
@@ -3939,7 +3939,9 @@ public sealed partial class PdmWorkflowService(
                 System.Text.Json.JsonSerializer.Serialize(propertyChanges), cancellationToken);
         var current = await repository.GetBomAsync(projectId, kind, cancellationToken);
         return kind == BomKind.Standard && bomFiles is not null
-            ? await bomFiles.CaptureAsync(current, cancellationToken, refreshCurrent: true)
+            ? await bomFiles.CaptureAsync(current.Any(item => item.HistoricalOrigin is not null)
+                    ? await BomDrawingRevision.CurrentAsync(repository, current, cancellationToken) : current,
+                cancellationToken, refreshCurrent: true, workspace: true)
             : current;
     }
 
@@ -5194,7 +5196,8 @@ public sealed partial class PdmWorkflowService(
             .ToList();
 
         var result = effectiveBomItems
-            .Where(item => item.Kind == BomKind.NonStandard && !item.SourceDocumentId.HasValue)
+            .Where(item => item.Kind == BomKind.NonStandard && !item.SourceDocumentId.HasValue
+                && !HistoricalDetailService.IsUnpublishedRecord(item))
             .Select(item => new DrawingReviewCandidateBuild(item.Id, new DrawingReviewCandidate
             {
                 CandidateId = item.Id,

@@ -34,7 +34,9 @@ public sealed partial class HistoricalBomProtectionTests
         Assert.Single(await service.TargetsAsync(Company, id, "admin", Admin, default));
         var view = Assert.Single(await service.RunAsync(request, "admin", Admin, false, default));
         Assert.Null(view.Issue);
-        Assert.Equal("新增", Assert.Single(view.Rows).Action);
+        var previewRow = Assert.Single(view.Rows);
+        Assert.Equal("新增", previewRow.Action);
+        Assert.DoesNotContain("图纸", previewRow.Message);
         Assert.Empty(await repo.GetBomAsync(id, kind, default));
         var confirm = Choose(request, view);
         var result = Assert.Single(await service.RunAsync(confirm, "admin", Admin, true, default));
@@ -43,6 +45,12 @@ public sealed partial class HistoricalBomProtectionTests
         var row = Assert.Single(await repo.GetBomAsync(id, kind, default));
         Assert.Equal(2, row.TotalDemand(3));
         Assert.Equal(2, row.HistoricalOrigin!.Total);
+        Assert.Null(row.SourceDocumentId);
+        Assert.Null(row.SourceConfiguration);
+        Assert.Null(row.SourceInstancePath);
+        Assert.Empty(row.Files ?? []);
+        Assert.True(HistoricalDetailService.IsUnpublishedRecord(row));
+        Assert.False(HistoricalDetailService.IsUnpublishedRecord(row with { IsPublishedInBom = true }));
         Assert.True(HistoricalDetailService.Unchanged(row));
         Assert.Empty(UnreleasedMaterials.Compare(project, kind, [row], [], [], new(2026,12,30), false));
         var updated = row with { Quantity = 5 };

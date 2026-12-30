@@ -1660,7 +1660,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                standard_bom_snapshot_json, non_standard_bom_snapshot_json, change_number, change_reason, change_reason_selections_json,
                formal_supplement_policy_snapshotted, formal_supplement_maximum_count, formal_supplement_valid_days, effective_serial_from, effective_serial_to,
                drawing_priority, drawing_required_on, drawing_delivery_overrides_json, bom_item_delivery_overrides_json, release_set_selection_json,
-               published_at, published_path, publish_error, preview_state, preview_error, preview_attempts, preview_updated_at, created_at, row_version
+               published_at, published_path, publish_error, preview_state, preview_error, preview_attempts, preview_updated_at, created_at, row_version, enables_historical_bom_sync
         FROM release_package
         """;
 
@@ -2632,6 +2632,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         {
             RowVersion = row.RowVersion,
             RootDocumentId = row.ScopeRootDocumentId,
+            EnablesHistoricalBomSync = row.EnablesHistoricalBomSync,
             StandardBomVersionId = row.StandardBomVersionId,
             NonStandardBomVersionId = row.NonStandardBomVersionId,
             ElectricalBomVersionId = row.ElectricalBomVersionId,
@@ -2934,6 +2935,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     private sealed class ReleasePackageRow
     {
         public long RowVersion { get; init; }
+        public bool EnablesHistoricalBomSync { get; init; }
         public Guid Id { get; init; }
         public Guid ProjectId { get; init; }
         public string PackageNumber { get; init; } = string.Empty;

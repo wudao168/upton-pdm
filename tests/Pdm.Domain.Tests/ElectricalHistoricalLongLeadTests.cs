@@ -137,7 +137,7 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public async Task LongLeadFinalApprovalLinksUniqueHistoricalElectricalBomOnceWithoutWritingItsLines()
+    public async Task LongLeadFinalApprovalLinksHistoricalElectricalBomAndWaitsForOfficialPartsBeforeWriting()
     {
         var folder = Directory.CreateTempSubdirectory("P702245-");
         TenantContext.Set(new(Guid.NewGuid(), Company, Company, "admin", "Administrator", false, new HashSet<string>()));
@@ -235,6 +235,7 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
         foreach (var entry in audit.Where(a => a.EntityId == draft.Id.ToString() || a.Action.StartsWith("bom.header.history.")))
             output.WriteLine($"{entry.Action} {entry.Detail}");
         Assert.Equal(ReleasePackageState.Published, published.State);
+        Assert.True(published.EnablesHistoricalBomSync);
         Assert.Equal(ReleaseScope.ElectricalLongLead, published.Scope);
         Assert.Empty(published.StandardBomSnapshot);
         Assert.Empty(published.NonStandardBomSnapshot);
@@ -243,7 +244,7 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
         Assert.All(published.ApprovalTasks, step => Assert.Equal(ApprovalDecision.Approved, step.Decision));
         Assert.Equal(rows.Select(r => (r.DrawingNumber, r.Quantity)).Order(), published.ElectricalBomSnapshot.Select(r => (r.DrawingNumber, r.Quantity)).Order());
         Assert.Contains(audit, a => a.EntityId == draft.Id.ToString() && a.Action == "bom.header.application.auto-trigger");
-        Assert.Contains(audit, a => a.EntityId == draft.Id.ToString() && a.Action == "u9.bom-approval-automation" && a.Detail.Contains("已关联历史料号"));
+        Assert.Contains(audit, a => a.EntityId == draft.Id.ToString() && a.Action == "u9.bom-approval-automation" && a.Detail.Contains("缺料号"));
         Assert.DoesNotContain(audit, a => a.Action.EndsWith("-failed") || a.Action == "bom.header.history.absent");
         var links = await repo.ListProjectBomHeaderBindingsAsync(id, default);
         Assert.Equal(2, links.Count);
@@ -265,6 +266,16 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
             output.WriteLine($"{published.Number}: {published.State}, {material.MaterialCode} {material.U9ItemId}, workbook {stream.Length} B, {reopened.Count} items");
         }
 
+        foreach (var item in rows)
+            await BomHeaderServiceTests.AddMaterial(materials, MaterialKind.Electrical, MaterialApprovalStatus.Approved,
+                "0101", item.DrawingNumber, item.DrawingNumber, true);
+        u9.AllowBomUpdates = true;
+        var preview = await sync.PreviewAsync(id, Kind, "admin", UserRole.Administrator, default);
+        Assert.Equal(ProjectBomU9SyncState.ModifyRequired, preview.State);
+        Assert.Equal(47, preview.WritePreview!.AddedComponentCount);
+        Assert.Equal(Electrical, preview.ItemCode);
+        var oldLine = Assert.Single(u9.Reader.RootBom!.Components);
+
         watch.Restart();
         var retry = await workflow.RetryLongLeadU9Async(draft.Id, "admin", UserRole.Administrator, default);
         var retryMs = watch.Elapsed.TotalMilliseconds;
@@ -273,23 +284,20 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
         Assert.Equal(2, retry.HeaderApplications.ExistingCount);
         Assert.Equal(ApprovalU9AutomationStage.Completed, retry.Automation.Stage);
         Assert.Equal(new[] { ProjectBomHeaderKind.Master, Kind }.Order(), retry.Automation.Boms.Select(b => b.Kind).Order());
-        Assert.All(retry.Automation.Boms, b => Assert.Equal(ProjectBomU9AutomaticState.HistoricalReadOnly, b.State));
+        Assert.Equal(ProjectBomU9AutomaticState.HistoricalReadOnly, retry.Automation.Boms.Single(b => b.Kind == ProjectBomHeaderKind.Master).State);
+        Assert.Equal(ProjectBomU9AutomaticState.Modified, retry.Automation.Boms.Single(b => b.Kind == Kind).State);
         await headers.RecoverPublishedApplicationsAsync(default);
         watch.Stop();
         output.WriteLine($"ms draft={draftMs:F2}, submit={submitMs:F2}, approve+publish={publishMs:F2}, total={draftMs+submitMs+publishMs:F2}, retry={retryMs:F2}, recovery={watch.Elapsed.TotalMilliseconds-retryMs:F2}");
         Assert.Equal(links.OrderBy(b => b.Kind), (await repo.ListProjectBomHeaderBindingsAsync(id, default)).OrderBy(b => b.Kind));
         Assert.Equal(2, (await repo.ListProjectAuditAsync(id, 100, default)).Count(a => a.Action == "bom.header.history.sync"));
         Assert.Equal(draft.Id, Assert.Single(await repo.ListReleasePackagesAsync(id, default)).Id);
-        await CheckNoWritesAsync("retry and recovery");
-
-        var preview = await sync.PreviewAsync(id, Kind, "admin", UserRole.Administrator, default);
-        Assert.Equal(ProjectBomU9SyncState.HistoricalReadOnly, preview.State);
-        Assert.Null(preview.WritePreview);
-        Assert.Equal(Electrical, preview.ItemCode);
-        var blocked = await Assert.ThrowsAsync<PdmRuleException>(() => sync.ExecuteAsync(id, Kind, "", "", "admin", UserRole.Administrator, default));
-        Assert.Equal(preview.Message, blocked.Message);
-        await CheckNoWritesAsync("manual sync blocked");
-        output.WriteLine($"A1 01010000123 x 2, before={before}, after={await u9.ReadElectricalAsync()}");
+        Assert.Equal(U9BomContract.ModifyPath, Assert.Single(u9.Attempts));
+        Assert.Equal(oldLine, u9.Reader.RootBom.Components[0]);
+        Assert.Equal(rows.Select(row => (row.DrawingNumber, row.Quantity)).Order(),
+            u9.Reader.RootBom.Components.Skip(1).Select(row => (row.ItemCode!, row.UsageQty!.Value)).Order());
+        Assert.Equal(ProjectBomU9SyncState.UpToDate, (await sync.PreviewAsync(id, Kind, "admin", UserRole.Administrator, default)).State);
+        output.WriteLine($"A1 保留历史子件，新增 47 行，单次写入并回查，BOM 查询 {u9.Reader.BomQueryCount} 次。");
     }
 
     private static async Task PrepareApprovalAsync(IPdmRepository repo, Guid id)
@@ -323,12 +331,14 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
     private sealed class SimulatedU9 : IU9OpenApiClient
     {
         public readonly List<string> Attempts = [];
+        public bool AllowBomUpdates { get; set; }
         public int Reads { get; private set; }
         public readonly BomHeaderServiceTests.ApprovalAutomationClient Reader = new()
         {
+            PreserveHistoricalRoot = true,
             RootBom = new("old-" + Electrical, Electrical, "电气件BOM", "A1", "7", null, 0, 1, "001", null,
-                DateTimeOffset.UnixEpoch, null, 2, 0, 0, ProjectCode, null, null, false, 0, 0,
-                [new(10, "legacy", "01010000123", "历史继电器", null, 2, "001", null, 1, 0, true, null, null, null, null, 0, 0, false, false)])
+                DateTimeOffset.UnixEpoch, null, 2, 0, 0, ProjectCode, "历史说明", null, false, 0, 0,
+                [new(10, "legacy", "01010000123", "历史继电器", null, 2, "001", null, 1, 0, true, null, null, null, null, 0, 0, false, false)], "历史来源")
         };
 
         public async Task<string> ReadElectricalAsync()
@@ -357,6 +367,8 @@ public sealed class ElectricalHistoricalLongLeadTests(ITestOutputHelper output)
         public Task<U9BusinessBatchResult> PostBatchAsync(string url, string path, string token, string json, CancellationToken ct)
         {
             Attempts.Add(path);
+            if (AllowBomUpdates && path == U9BomContract.ModifyPath)
+                return Reader.PostBatchAsync(url, path, token, json, ct);
             throw new InvalidOperationException("模拟验收禁止写入");
         }
 

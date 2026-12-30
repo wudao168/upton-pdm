@@ -3,7 +3,7 @@ import ElementPlus, { ElMessageBox } from 'element-plus'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../src/api'
 import BomManager from '../src/components/BomManager.vue'
-import type { BomItem, PdmMaterial } from '../src/types'
+import type { BomItem, BomVersion, PdmMaterial } from '../src/types'
 
 vi.mock('../src/api', async importOriginal => ({
   ...await importOriginal<typeof import('../src/api')>(),
@@ -34,14 +34,14 @@ describe.each(cases)('%s 主档引用与发布记录', (kind, code) => {
     displayRevision: '未发布', bomPublishedVersion: 'V01',
   }
 
-  async function open(items: BomItem[], replace = false) {
+  async function open(items: BomItem[], replace = false, versions: BomVersion[] = [], materialChanges: Partial<PdmMaterial> = {}) {
     const material = { id: 'master', materialCode: replace ? 'NEW-CODE' : code, kind, name: '主档件',
-      unitCode: '001', material: '钢', approvalStatus: 'Approved', syncStatus: 'Succeeded' } as PdmMaterial
+      unitCode: '001', material: '钢', approvalStatus: 'Approved', syncStatus: 'Succeeded', ...materialChanges } as PdmMaterial
     vi.mocked(api.listMaterialPage).mockResolvedValue({ items: [material], page: 1, pageSize: 20, total: 1 })
     const wrapper = mount(BomManager, {
       props: { standard: kind === 'Standard' ? items : [], nonStandard: kind === 'NonStandard' ? items : [],
         electrical: kind === 'Electrical' ? items : [], declarations: [], pending: false, editable: true,
-        token: 'test', projectId: 'project', requestedBomKind: kind },
+        token: 'test', projectId: 'project', requestedBomKind: kind, versions },
       global: { plugins: [ElementPlus], stubs: { Teleport: true } },
     })
     await flushPromises()
@@ -120,6 +120,24 @@ describe.each(cases)('%s 主档引用与发布记录', (kind, code) => {
         { id: 'original', drawingNumber: 'NEW-CODE', quantity: 5, summaryItemIds: ['original', 'another'] },
       ])
       expect(original.drawingNumber).toBe(code)
+    } finally { wrapper.unmount() }
+  })
+
+  it('换回原料号时保留同一重量的历史文本，不把小数格式当成属性变更', async () => {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const before = { ...original, weight: '2.10' }
+    const swapped = { ...original, drawingNumber: 'NEW-CODE', name: '换入料品', weight: '58.3', isPublishedInBom: false }
+    const timestamp = '2026-12-30T00:00:00Z'
+    const version: BomVersion = {
+      id: 'released', projectId: 'project', kind, versionNumber: 1, label: 'V01', state: 'Released',
+      items: [before], createdBy: 'admin', updatedBy: 'admin', createdAt: timestamp, updatedAt: timestamp,
+    }
+    const wrapper = await open([swapped], true, [version], { materialCode: code, name: before.name, weight: 2.1 })
+    try {
+      await wrapper.get('.pdm-material-reference-dialog tbody button').trigger('click')
+      await flushPromises()
+      expect(wrapper.emitted('save')?.[0]?.[1]).toMatchObject([{ id: before.id, drawingNumber: code, weight: '2.10' }])
+      expect(before.weight).toBe('2.10')
     } finally { wrapper.unmount() }
   })
 })

@@ -902,7 +902,8 @@ public sealed partial class MySqlPdmRepository
         var affected = await connection.ExecuteAsync(new CommandDefinition(
             """
             UPDATE release_package
-            SET state = @State, published_at = @PublishedAt, published_path = @PublishedPath, publish_error = NULL, row_version = row_version + 1
+            SET state = @State, published_at = @PublishedAt, published_path = @PublishedPath, publish_error = NULL,
+                enables_historical_bom_sync = 1, row_version = row_version + 1
             WHERE id = @PackageId AND state = @ExpectedState
             """,
             new

@@ -106,7 +106,8 @@ public static class BomReleaseAggregation
         IEnumerable<BomItem> currentItems)
     {
         var priorRows = DemandRows(priorItems);
-        if (priorRows.Count == 0) return new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        if (priorRows.All(item => !string.IsNullOrWhiteSpace(item.DrawingNumber)))
+            return PriorQuantities(priorRows);
         var currentRows = DemandRows(currentItems);
         var uniquePriorTrackingIds = priorRows.Where(item => item.ReleaseTrackingId != Guid.Empty)
             .GroupBy(item => item.ReleaseTrackingId)
@@ -120,6 +121,8 @@ public static class BomReleaseAggregation
         return priorRows
             .GroupBy(item =>
             {
+                // 已取号的发布量属于冻结时的料号。只有未取号的历史行按来源承接首次取号。
+                if (!string.IsNullOrWhiteSpace(item.DrawingNumber)) return MaterialKey(item);
                 var current = currentById.GetValueOrDefault(item.Id) ?? currentByTrackingId.GetValueOrDefault(item.ReleaseTrackingId);
                 return current is not null && U9UnitCatalog.NormalizeBomUnit(current.Unit) == U9UnitCatalog.NormalizeBomUnit(item.Unit)
                     ? MaterialKey(current) : MaterialKey(item);
