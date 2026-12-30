@@ -1,0 +1,1765 @@
+﻿文件,末次批次,用例,结果,毫秒
+App.test.ts,regUI,PLM client workspace 有料品查看权限但没有消息权限时，打开管理页也不产生角标或待办提醒,passed,3343.45
+App.test.ts,regUI,PLM client workspace 无查看权限的导航和记忆页面不会显示，保留本人功能及已授权只读入口,passed,694.58
+App.test.ts,regUI,PLM client workspace 人工待办排除自动处理的BOM表头申请并保留普通审批（普通审批：false）,passed,959.08
+App.test.ts,regUI,PLM client workspace 人工待办排除自动处理的BOM表头申请并保留普通审批（普通审批：true）,passed,1213.92
+App.test.ts,regUI,PLM client workspace 料品角标排除BOM料号任务并在刷新后保持与页面一致（普通任务：false）,passed,1603.07
+App.test.ts,regUI,PLM client workspace 料品角标排除BOM料号任务并在刷新后保持与页面一致（普通任务：true）,passed,1863.11
+App.test.ts,regUI,PLM client workspace 系统设置入口及恢复按实际授权决定（桌面：false，授权：false）,passed,1186.52
+App.test.ts,regUI,PLM client workspace 系统设置入口及恢复按实际授权决定（桌面：false，授权：true）,passed,5967.2
+App.test.ts,regUI,PLM client workspace 系统设置入口及恢复按实际授权决定（桌面：true，授权：false）,passed,1135.18
+App.test.ts,regUI,PLM client workspace 系统设置入口及恢复按实际授权决定（桌面：true，授权：true）,passed,1526.07
+App.test.ts,regUI,PLM client workspace 管理员身份保留系统设置入口（Administrator）,passed,1430.84
+App.test.ts,regUI,PLM client workspace 管理员身份保留系统设置入口（platform_admin）,passed,1238.57
+App.test.ts,regUI,PLM client workspace 管理员身份保留系统设置入口（developer）,passed,1298.31
+App.test.ts,regUI,PLM client workspace 管理员身份保留系统设置入口（PlatformAdministrator）,passed,1230.67
+App.test.ts,regUI,PLM client workspace 管理员退出后切换非管理员会卸载系统设置并清除入口,passed,2031.9
+App.test.ts,regUI,PLM client workspace 进入系统设置后显示网页发布版本,passed,1516.92
+App.test.ts,regUI,PLM client workspace 空项目保留设计树和预览区，并可刷新显示图档，项目网页存档入口已移除,passed,981.59
+App.test.ts,regUI,PLM client workspace 项目计划模板已从系统管理移除（角色 Administrator）,passed,835.97
+App.test.ts,regUI,PLM client workspace 项目计划模板已从系统管理移除（角色 platform_admin）,passed,995.95
+App.test.ts,regUI,PLM client workspace 项目计划模板已从系统管理移除（角色 developer）,passed,944.31
+App.test.ts,regUI,PLM client workspace 项目计划模板已从系统管理移除（角色 PlanningManager）,passed,1099.78
+App.test.ts,regUI,PLM client workspace 项目计划模板已从系统管理移除（角色 Engineer）,passed,1311.21
+App.test.ts,regUI,PLM client workspace 密码重置待办被拒绝时仍可加载首页,passed,238.93
+App.test.ts,regUI,PLM client workspace 项目计划维护由独立权限控制，系统管理员保留完整权限,passed,3223.76
+App.test.ts,regUI,PLM client workspace applies saved theme a and synchronizes it to the Windows client,passed,16.04
+App.test.ts,regUI,PLM client workspace applies saved theme c and synchronizes it to the Windows client,passed,14.3
+App.test.ts,regUI,PLM client workspace applies saved theme g and synchronizes it to the Windows client,passed,15.07
+App.test.ts,regUI,PLM client workspace clears operation status when changing project tabs or main pages,passed,1470.98
+App.test.ts,regUI,PLM client workspace restores and toggles the collapsed main navigation,passed,929.0
+App.test.ts,regUI,PLM client workspace 已有审核单的图档页面默认折叠审核栏，切换后仍默认折叠（客户端：false）,passed,1064.62
+App.test.ts,regUI,PLM client workspace 已有审核单的图档页面默认折叠审核栏，切换后仍默认折叠（客户端：true）,passed,648.35
+App.test.ts,regUI,PLM client workspace does not grant a new workflow action from an administrator name or stale session permissions,passed,467.89
+App.test.ts,regUI,PLM client workspace restores valid remembered login without waiting for health checks or session renewal,passed,183.29
+App.test.ts,regUI,PLM client workspace opens independent standard-library while unrelated global data is still pending,passed,795.54
+App.test.ts,regUI,PLM client workspace opens independent program-templates while unrelated global data is still pending,passed,1083.27
+App.test.ts,regUI,PLM client workspace opens legacy independent page standard-library on request while unrelated global data is still pending,passed,520.81
+App.test.ts,regUI,PLM client workspace opens legacy independent page program-templates on request while unrelated global data is still pending,passed,533.82
+App.test.ts,regUI,PLM client workspace does not open an unauthorized independent remembered page while global data is pending,passed,173.06
+App.test.ts,regUI,PLM client workspace renews a still-valid restored session on startup so newly granted permissions are visible,passed,421.04
+App.test.ts,regUI,PLM client workspace ends session restoration after expired credentials renew even while project data is pending,passed,164.87
+App.test.ts,regUI,PLM client workspace opens standard materials and standard structures from the same navigation group,passed,1850.57
+App.test.ts,regUI,PLM client workspace 发布单直达图档，切换审图包后返回最初的发布单并更新状态（客户端：false，入口：'BOM'）,passed,7394.57
+App.test.ts,regUI,PLM client workspace 发布单直达图档，切换审图包后返回最初的发布单并更新状态（客户端：false，入口：'发布'）,passed,779.08
+App.test.ts,regUI,PLM client workspace 发布单直达图档，切换审图包后返回最初的发布单并更新状态（客户端：false，入口：'我的待办'）,passed,1294.67
+App.test.ts,regUI,PLM client workspace 发布单直达图档，切换审图包后返回最初的发布单并更新状态（客户端：true，入口：'BOM'）,passed,1311.8
+App.test.ts,regUI,PLM client workspace 发布单直达图档，切换审图包后返回最初的发布单并更新状态（客户端：true，入口：'发布'）,passed,979.87
+App.test.ts,regUI,PLM client workspace 发布单直达图档，切换审图包后返回最初的发布单并更新状态（客户端：true，入口：'我的待办'）,passed,1696.98
+App.test.ts,regUI,PLM client workspace loads review drawings without requesting submit-only reviewer options for a user without submit permission,passed,521.94
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：false，范围：'granted'）,passed,591.96
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：false，范围：'ungranted'）,passed,580.93
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：false，范围：'revoked'）,passed,918.37
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：false，范围：'other-project'）,passed,515.15
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：true，范围：'granted'）,passed,431.92
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：true，范围：'ungranted'）,passed,533.33
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：true，范围：'revoked'）,passed,790.3
+App.test.ts,regUI,PLM client workspace 图纸审核入口按审核单项目授权更新，主设名单不授予权限（桌面：true，范围：'other-project'）,passed,449.1
+App.test.ts,regUI,PLM client workspace does not reload the preview when the drawing review panel is opened,passed,525.58
+App.test.ts,regUI,PLM client workspace separates read-only review opening from the property writeback workflow,passed,477.6
+App.test.ts,regUI,PLM client workspace places password help on the left and remembered credentials on the right,passed,67.02
+App.test.ts,regUI,PLM client workspace starts my tasks with stale tab storage on a fresh homepage (navigate),passed,1768.93
+App.test.ts,regUI,PLM client workspace starts my tasks with stale tab storage on a fresh homepage (undefined),passed,1669.5
+App.test.ts,regUI,PLM client workspace uses tasks as the first home and restores the current page and project tab after refresh,passed,3076.61
+App.test.ts,regUI,PLM client workspace keeps the project available when only BOM versions fail to load,passed,425.51
+App.test.ts,regUI,PLM client workspace keeps project navigation available when an auxiliary startup feed fails,passed,442.93
+App.test.ts,regUI,PLM client workspace keeps the selected child project when an older focus refresh finishes later,passed,480.69
+App.test.ts,regUI,PLM client workspace switches with fresh project data without reloading unrelated global settings,passed,819.63
+App.test.ts,regUI,PLM client workspace keeps the child project when BOM and procurement are clicked during the first switch,passed,1320.24
+App.test.ts,regUI,PLM client workspace opens the recent project and tab on request for the active account (desktop: false),passed,1472.25
+App.test.ts,regUI,PLM client workspace opens the recent project and tab on request for the active account (desktop: true),passed,1423.02
+App.test.ts,regUI,PLM client workspace restores encrypted Windows client credentials without logging in automatically,passed,363.04
+App.test.ts,regUI,PLM client workspace waits for manual confirmation before submitting rejected remembered credentials,passed,79.19
+App.test.ts,regUI,PLM client workspace renews a persisted session when an access token is rejected,passed,2023.33
+App.test.ts,regUI,PLM client workspace clears a persisted session when its device token is invalid,passed,1592.55
+App.test.ts,regUI,PLM client workspace 把 Windows 客户端启动与工作区设置归入个人设置（系统设置里不再有客户端设置）,passed,1277.89
+App.test.ts,regUI,PLM client workspace 个人设置切换系统会写入账号并立即应用,passed,1026.98
+App.test.ts,regUI,PLM client workspace 个人设置切换深色会写入账号并立即应用,passed,1073.26
+App.test.ts,regUI,PLM client workspace 个人设置切换浅色会写入账号并立即应用,passed,1136.87
+App.test.ts,regUI,PLM client workspace keeps the latest theme while older profile saves finish,passed,972.98
+App.test.ts,regUI,PLM client workspace replays the current review state when the overlay becomes ready,passed,66.03
+App.test.ts,regUI,"PLM client workspace logs in and renders project, tree, BOM and release data returned by the API",passed,1833.27
+App.test.ts,regUI,PLM client workspace 通过待办的编辑权限入口查看占用，消息列表不显示占用,passed,761.52
+App.test.ts,regUI,PLM client workspace 同一发布审批通知不重复增加页眉和侧栏角标，全部已读后待审批仍保留,passed,966.35
+App.test.ts,regUI,PLM client workspace 工时催填不增加页眉消息和我的待办角标,passed,739.45
+App.test.ts,regUI,PLM client workspace keeps project navigation usable while the new workspace feeds are rolling out,passed,1066.56
+App.test.ts,regUI,PLM client workspace creates and manages projects before SolidWorks drawings are associated,passed,1987.99
+App.test.ts,regUI,"PLM client workspace configures U9C customer synchronization, role permissions and system settings without manual customer maintenance",passed,3931.69
+App.test.ts,regUI,PLM client workspace filters the real reference tree and shows a clear login error,passed,417.03
+App.test.ts,regUI,PLM client workspace shows a service connection error instead of the browser fetch error during login,passed,55.36
+App.test.ts,regUI,PLM client workspace filters real 3D and 2D documents and keeps the preview panel minimal,passed,558.79
+App.test.ts,regUI,PLM client workspace waits for an explicit drawing selection before loading a 2D preview,passed,576.13
+App.test.ts,regUI,PLM client workspace 仅允许查看装配场地时可从生产首位直接进入，无需打开项目或制造中心,passed,135.59
+App.test.ts,regUI,PLM client workspace shows the project report only when its independent permission is granted,passed,839.85
+App.test.ts,regUI,PLM client workspace orders grouped tabs and restores the last page when returning to each group,passed,1860.01
+App.test.ts,regUI,PLM client workspace keeps program templates accessible without granting access to standard library pages,passed,730.35
+App.test.ts,regUI,PLM client workspace opens only the authorized manufacturing tabs for [ 'production.status.view' ],passed,1247.74
+App.test.ts,regUI,PLM client workspace opens only the authorized manufacturing tabs for [ 'production.execute' ],passed,243.71
+App.test.ts,regUI,PLM client workspace keeps every visited navigation page mounted with its filters and active tab,passed,8377.08
+App.test.ts,regUI,PLM client workspace retains the BOM draft when leaving through the sidebar,passed,1252.49
+App.test.ts,regUI,PLM client workspace preserves the current project tab when returning from sidebar navigation,passed,1892.43
+App.test.ts,regUI,PLM client workspace switches the workbench and document pages and makes navigation buttons respond,passed,1867.93
+App.test.ts,regUI,"PLM client workspace uses occurrence ids, removes only exact duplicate instances, and marks unregistered references",passed,518.12
+App.test.ts,regUI,PLM client workspace shows lightweight previews on selection and keeps the interactive preview loaded,passed,1578.18
+App.test.ts,regUI,PLM client workspace shows an actionable fallback when a historical version has no STP/PDF preview,passed,787.23
+App.test.ts,regUI,PLM client workspace opens only PLM-controlled document identities in SolidWorks from the entity button and tree menu,passed,534.73
+App.test.ts,regUI,"PLM client workspace loads real version choices and renders property, reference and BOM differences",passed,492.07
+App.test.ts,regUI,PLM client workspace keeps a SolidWorks comparison request until login and real workspace loading finish,passed,389.79
+App.test.ts,regUI,PLM client workspace keeps the requested file and versions separate from the selected tree row,passed,653.56
+App.test.ts,regUI,PLM client workspace keeps a SolidWorks project request until login and opens that project on the documents tab,passed,293.69
+ApprovalConditions.test.ts,uiApproval,独立条件分支 converts old conditions without changing their meaning or linking rules to approvers,passed,7.38
+ApprovalConditions.test.ts,uiApproval,独立条件分支 moves existing approvals into either branch and merges back to the main sequence,passed,2.67
+ApprovalConditions.test.ts,uiApproval,独立条件分支 preserves role AND any-field legacy rules as nested independent conditions,passed,1.06
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings 可配置审批允许添加条件分支，电气固定流程保持锁定，未填写判断条件时不得提交,passed,1179.08
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings 发布审核时长支持旧设置，保存时只更新时长并保留其他审批规则,passed,1026.04
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings 计划外购买沿用标准件模板后独立保存，互不覆盖,passed,833.01
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings 仅电气主管可选同岗审核，保存后不泄漏到其他流程或残留于更换来源的节点,passed,809.28
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings 仅费用审批可选项目执行事业部主负责人，保存后清除指定人员和部门,passed,914.22
+ApprovalWorkflowSettings.test.ts,uiApproval,"ApprovalWorkflowSettings edits the active canvas node and round-trips routing, signature, note and copy settings",passed,1102.72
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings shows fixed specific reasons and saves formal supplement limits by BOM type,passed,783.48
+ApprovalWorkflowSettings.test.ts,uiApproval,"ApprovalWorkflowSettings edits BOM chains independently, reorders and removes nodes, and preserves settings after reload",passed,771.66
+ApprovalWorkflowSettings.test.ts,uiApproval,"ApprovalWorkflowSettings selects fixed people and department managers, validates required targets, and clears stale targets",passed,892.03
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings configures validation-plan nodes like BOM approvals and preserves its independent settings,passed,807.68
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings saves independent emergency roles and a material role-pool workflow,passed,762.54
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings switches sections through tabs without losing unsaved workflow edits,passed,794.32
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings saves only one workflow while retaining other unsaved drafts after the parent updates,passed,840.02
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings adds and removes reasons and saves their stable keys and display labels,passed,763.21
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings persists reason order and keeps move controls within group bounds,passed,646.24
+ApprovalWorkflowSettings.test.ts,uiApproval,ApprovalWorkflowSettings saves assessment choices by reason key and synchronizes the saved rules,passed,652.65
+ApprovalWorkflowSettings.test.ts,uiApproval,"ApprovalWorkflowSettings adds, reorders and saves a custom reason under the unplanned category",passed,696.12
+ArchiveRecycleDialog.test.ts,regUI,存档批次回收 打开后仅读取当前项目批次，预览后仍须填写原因及勾选确认,passed,403.98
+ArchiveRecycleDialog.test.ts,regUI,存档批次回收 存在范围外引用时展示具体原因并禁止回收,passed,80.29
+ArchiveRecycleDialog.test.ts,regUI,存档批次回收 切换项目后丢弃旧项目迟到的预览,passed,42.69
+ArchiveWarningSettings.test.ts,regUI,存档警告管理员策略 只给已支持的可选警告提供开关，提交版本供并发保护,passed,92.72
+ArchiveWarningSettings.test.ts,regUI,存档警告管理员策略 普通用户不能保存或改变策略,passed,9.85
+ArchiveWarningSettings.test.ts,regUI,存档警告管理员策略 严格模式显示有效阻止状态但保留单项配置,passed,17.05
+ArchiveWarningSettings.test.ts,regUI,存档警告管理员策略 无法加载时禁止保存，不显示假成功,passed,11.49
+AuditLog.test.ts,regUI,AuditLog 按目标项目权限维护记录与推送待办，撤销授权后停止保存,passed,756.55
+AuditLog.test.ts,regUI,AuditLog 项目记录只显示备注、待办推送、BOM发布和已完成任务,passed,223.81
+AuditLog.test.ts,regUI,AuditLog 可按关键词筛选主项目及子项目的统一记录,passed,176.09
+AuditLog.test.ts,regUI,AuditLog 项目日志分列显示内容、待办人和截止日期，只折叠明确关联或唯一同秒的备注与待办,passed,161.44
+BomClassificationCheck.test.ts,regUI,机械 BOM 分类异常检查 机械分类只有四类，未分类是状态，电气件独立维护,passed,3.01
+BomClassificationCheck.test.ts,regUI,机械 BOM 分类异常检查 按需只读加载，显示总装和每个排除实例，区分零与未核实，筛选不重复请求,passed,136.29
+BomClassificationCheck.test.ts,regUI,机械 BOM 分类异常检查 限定所选装配体，切换范围后无快照时提示先存档,passed,18.16
+BomClassificationCheck.test.ts,regUI,机械 BOM 分类异常检查 切换项目和登录身份后，迟到的旧结果不能覆盖新项目,passed,11.51
+BomClassificationCheck.test.ts,regUI,机械 BOM 分类异常检查 读取失败显示中文并允许重试，大项目只渲染当前页,passed,58.87
+BomFieldChildren.test.ts,uiApproval,1 图档搜索提交、滤除空格、切换图档类型清空查询、刷新,passed,108.68
+BomFieldChildren.test.ts,uiApproval,39/51/58 标准件流程画布、嵌套条件新增与优先级、选择、未填规则禁止保存,passed,1633.16
+BomFieldChildren.test.ts,uiApproval,203 文件替换二次确认、阻塞、冲突与取消,passed,290.04
+BomFieldChildren.test.ts,uiApproval,229 下拉菜单只传递允许的归类指令,passed,358.11
+BomFieldChildren.test.ts,uiApproval,313 切换结构展开状态，1240 图片添加按钮禁用不触发,passed,5.7
+BomFieldChildren.test.ts,uiApproval,575 发布记录选择、忙碌时不允许切换、新建发空选择,passed,6.43
+BomFilesDialogRace.test.ts,regUI,标准库物料依据服务端维护权限显示只读，既有附件仍可查看,passed,496.38
+BomFilesDialogRace.test.ts,regUI,切换行和关闭后，旧附件请求不能回写到新行,passed,68.52
+BomFilesDialogRace.test.ts,regUI,确认采用时切换行，不向新行提交旧行的操作,passed,260.94
+BomFilesDialogRace.test.ts,regUI,批量上传中切换项目，中止剩余文件且不回写旧附件,passed,200.99
+BomHeaderMaterialDirectory.test.ts,regUI,"separates header states, keeps refresh read-only, filters and navigates to the linked project",passed,486.31
+BomHeaderMaterialDirectory.test.ts,regUI,keeps load errors visible inside the header directory,passed,113.64
+BomHeaderMaterialDirectory.test.ts,regUI,"checks DeleteBoth, requires an exact code and consumes the preview only once",passed,246.54
+BomHeaderMaterialDirectory.test.ts,regUI,"checks DeleteLocal, requires an exact code and consumes the preview only once",passed,193.36
+BomHeaderMaterialDirectory.test.ts,regUI,"checks UnlinkOnly, requires an exact code and consumes the preview only once",passed,143.24
+BomHeaderMaterialDirectory.test.ts,regUI,"rejects a blocked, incomplete or changed result 0",passed,124.6
+BomHeaderMaterialDirectory.test.ts,regUI,"rejects a blocked, incomplete or changed result 1",passed,125.29
+BomHeaderMaterialDirectory.test.ts,regUI,"rejects a blocked, incomplete or changed result 2",passed,116.89
+BomHeaderMaterialDirectory.test.ts,regUI,"rejects a blocked, incomplete or changed result 3",passed,123.3
+BomHeaderMaterialDirectory.test.ts,regUI,requires a new preview and manual confirmation after an ambiguous submission,passed,199.16
+BomHeaderMaterialDirectory.test.ts,regUI,discards pending previews on company switch and ignores a late response,passed,137.43
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 按需加载同步记录，展示待核对删除，切换账号立即清空,passed,116.86
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 批量摘要保持各类数量和版本，隐藏时不加载，不预检查未显示的行,passed,45.5
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 可见U9预检查最多并行3项，隐藏后停止继续排队,passed,76.64
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 停止无权限项目自动预览，403不继续请求阻塞项（editable=false）,passed,46.05
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 停止无权限项目自动预览，403不继续请求阻塞项（editable=true）,passed,40.94
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 仅有独立申请权限、没有 BOM 编辑权限时可批量申请，四个空项目只提交一次并刷新一份摘要,passed,101.45
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 主项目下只申请指定子项目，子项目顶部也仅申请本项目，保留历史核对提示,passed,72.12
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 缺少或撤销 project.view 时禁止申请，跨公司和不可读项目不展示,passed,16.43
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 缺少或撤销 project.content.view 时禁止申请，跨公司和不可读项目不展示,passed,16.45
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 缺少或撤销 project.tab.bom.view 时禁止申请，跨公司和不可读项目不展示,passed,14.31
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 缺少或撤销 project.content.write 时禁止申请，跨公司和不可读项目不展示,passed,15.69
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 缺少或撤销 bom.master.apply 时禁止申请，跨公司和不可读项目不展示,passed,18.9
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 只保留 BOM 编辑权限时不能重试一级料号，三类重试仍按原权限处理,passed,17.33
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 按实际项目权限处理，已有、处理中、原申请失败、无分类及只读行均不能新建，退回的原草稿可再申请,passed,58.69
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 已有草稿且没有申请记录时允许申请，U9C 暂停后不重复提交，子项目分类非设备时提示配置,passed,46.45
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 项目主BOM一级料号 请求中断后核对持久化状态，切换账号后不展示旧请求返回的历史提示,passed,43.21
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 历史 A1 只读，展示保护原因且不提供发起写入的入口,passed,20.68
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 选中子项目只显示并读取该项目，切回主项目恢复完整总览,passed,93.4
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 快速切换子项目时，较晚返回的旧请求不覆盖当前项目状态,passed,29.55
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview automatically refreshes failed applications and rechecks BOM after U9 recovers without browser writes,passed,50.4
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview keeps the healthy projects visible when one child BOM version request fails,passed,69.17
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview applies the toolbar action to every project and keeps it synchronized with individual row actions,passed,189.01
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview keeps a child expanded before and after its Master receives a material code,passed,59.11
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview keeps a child expanded before and after its Standard receives a material code,passed,37.75
+BomHierarchyOverview.test.ts,regUI,"BomHierarchyOverview shows 未发布/长交期发布/正式发布 and only completed long-lead release dates (已发布, 2026-09-08T08:21:00Z)",passed,36.08
+BomHierarchyOverview.test.ts,regUI,"BomHierarchyOverview shows 未发布/长交期发布/正式发布 and only completed long-lead release dates (已发布, 2026-09-08T08:21:00Z)",passed,18.05
+BomHierarchyOverview.test.ts,regUI,"BomHierarchyOverview shows 未发布/长交期发布/正式发布 and only completed long-lead release dates (已发布, 2026-09-09T08:21:00Z)",passed,18.67
+BomHierarchyOverview.test.ts,regUI,"BomHierarchyOverview shows 未发布/长交期发布/正式发布 and only completed long-lead release dates (审批中, 2026-09-08T08:21:00Z)",passed,26.77
+BomHierarchyOverview.test.ts,regUI,"BomHierarchyOverview shows 未发布/长交期发布/正式发布 and only completed long-lead release dates (发布失败, 2026-09-08T08:21:00Z)",passed,20.51
+BomHierarchyOverview.test.ts,regUI,"BomHierarchyOverview shows 未发布/长交期发布/正式发布 and only completed long-lead release dates (已发布, undefined)",passed,17.16
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview aggregates 长交期发布 and 正式发布 across the three category BOMs for the master row,passed,53.09
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview opens the selected project and category even for an empty read-only BOM,passed,28.16
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview shows one status row per hierarchy BOM without rendering material details,passed,42.04
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview refreshes cached BOM data and U9 state without writes and blocks repeat clicks,passed,31.32
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview does not reload the hierarchy when background summaries only replace non-hierarchy fields,passed,17.98
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 旧版权限摘要缺少写入授权时保留只读状态,passed,41.29
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview excludes the main project category BOMs when child projects exist,passed,46.9
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview shows an unfinished automatic empty-BOM creation without requiring a second manual operation,passed,45.38
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview shows the automatic empty-BOM result without requiring a second operation,passed,35.76
+BomHierarchyOverview.test.ts,regUI,"BomHierarchyOverview shows the PLM total, U9C total, and upload delta before synchronization",passed,67.61
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview previews reductions and deletions and does not write when cancelled,passed,64.68
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 失败状态显示原因，仅确认后重试原申请，取消和只读查看不发起写入,passed,57.69
+BomHierarchyOverview.test.ts,regUI,BomHierarchyOverview 已发布版本缺料号时把U9C BOM状态显示为待补料号清单，不把原文报错挂成失败,passed,108.5
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations shows only BOM items with inventory candidates and automatically selects the first match,passed,152.04
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations keeps the requested matching BOM item selected when opened from its row badge,passed,26.39
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations shows no zero-candidate rows after a successful scan with no matches,passed,15.39
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations selects a remaining recommended item after refreshed stock removes the selected one,passed,66.68
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations scans identical models once, preserves warehouse details and requires explicit confirmation",passed,52.06
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations reads all inventory pages rather than truncating matches at 200,passed,40.52
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations blocks unsuitable master data: { id: 'mat-1', materialCode: 'MAT-1', name: '候选气缸', kind: 'Electrical', specification: 'ABC-110', brand: 'SMC', unitCode: '个', approvalStatus: 'Approved', isArchived: false }",passed,27.06
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations blocks unsuitable master data: { id: 'mat-1', materialCode: 'MAT-1', name: '候选气缸', kind: 'Standard', specification: 'ABC-110', brand: 'SMC', unitCode: '个', approvalStatus: 'Approved', isArchived: true }",passed,37.71
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations blocks unsuitable master data: { id: 'mat-1', materialCode: 'MAT-1', name: '候选气缸', kind: 'Standard', specification: 'ABC-110', brand: 'SMC', unitCode: '个', approvalStatus: 'Draft', isArchived: false }",passed,28.03
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations blocks unsuitable master data: { id: 'mat-1', materialCode: 'MAT-1', name: '候选气缸', kind: 'Standard', specification: 'ABC-110', brand: 'SMC', unitCode: 'kg', approvalStatus: 'Approved', isArchived: false }",passed,167.38
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations blocks unsuitable master data: { id: 'mat-1', materialCode: 'MAT-1', name: '候选气缸', kind: 'Standard', specification: 'DIFFERENT', brand: 'SMC', unitCode: '个', approvalStatus: 'Approved', isArchived: false }",passed,121.7
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations supports electrical materials using the same explicit review flow,passed,23.24
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations retains the original material without emitting a replacement,passed,27.97
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations hides a material that already has positive stock under its original code,passed,14.84
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations matches the exact model and specified brand when the original code is missing,passed,9.71
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations filters unselected warehouses before grouping stock and counts,passed,31.92
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations ignores original stock outside the selected warehouses,passed,15.35
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations saves warehouse choices and rescans, retaining an explicit empty selection",passed,62.24
+BomInventoryRecommendations.test.ts,regUI,"BomInventoryRecommendations hides empty, too short and kit models and shows the unified empty state",passed,9.07
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations translates request errors to Chinese and permits retry,passed,16.62
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations invalidates adoption when refreshed stock is gone,passed,32.19
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations ignores a material lookup completed after selecting a different BOM row,passed,35.57
+BomInventoryRecommendations.test.ts,regUI,BomInventoryRecommendations cancels queued scans and ignores results after closing,passed,11.36
+BomManager.test.ts,uiLast,从图档定位到工作 BOM 的第二页，且不会勾选或保存目标行,passed,578.36
+BomManager.test.ts,uiLast,在当前汇总BOM状态显示本次计划外数量，并可查看各次发布记录,passed,140.77
+BomManager.test.ts,uiLast,非标件图档工作版本更新不进入明细状态或异常筛选,passed,117.45
+BomManager.test.ts,uiLast,BOM 默认每五分钟保存，提交中或编辑权限撤回时跳过自动保存,passed,528.93
+BomManager.test.ts,uiLast,回收站恢复非标件后在当前页刷新审核候选，并忽略更早的请求结果,passed,137.06
+BomManager.test.ts,uiLast,移除发布后本轮归零，历史仍可筛选分页且不修改冻结快照,passed,250.57
+BomManager.test.ts,uiLast,空白录入与未匹配草稿显示录入状态，物料匹配后切换展示状态,passed,251.58
+BomManager.test.ts,uiLast,输入型号关联已有发布物料后收起录入边框且不修改发布数量,passed,247.75
+BomManager.test.ts,uiLast,已发布物料移除后显示冻结基线明细，回收记录存在：false,passed,133.19
+BomManager.test.ts,uiLast,已发布物料移除后显示冻结基线明细，回收记录存在：true,passed,128.91
+BomManager.test.ts,uiLast,历史删除不重复计入新发布基线的已移除，并说明回收站入口,passed,84.45
+BomManager.test.ts,uiLast,套件分组可独立勾选，删除仅移除当前发布状态分组的整套引用,passed,225.55
+BomManager.test.ts,uiLast,关联主物料的多个组合可联动勾选，取消任一组合时清除主料选择,passed,201.78
+BomManager.test.ts,uiLast,套件内关联主料勾选时联动所属整套子料,passed,184.54
+BomManager.test.ts,uiLast,同版套件多次引用汇总为一行，整套数量合计且保留每次来源及新增未发布状态,passed,198.01
+BomManager.test.ts,uiLast,Standard新增同料号只合并未发布行，不增加旧发布行数量,passed,248.87
+BomManager.test.ts,uiLast,Electrical新增同料号只合并未发布行，不增加旧发布行数量,passed,245.53
+BomManager.test.ts,uiLast,NonStandard新增同料号只合并未发布行，不增加旧发布行数量,passed,462.2
+BomManager.test.ts,uiLast,数量为1的计件组合不能再拆分或复制出小数,passed,190.86
+BomManager.test.ts,uiLast,保存的配件数量已不匹配时左侧必须显示待核对,passed,141.82
+BomManager.test.ts,uiLast,套件默认折叠，主行按各列展示套件自身资料和整套数量,passed,126.7
+BomManager.test.ts,uiLast,可选配的主料箭头跟随本行明细展开和折叠,passed,142.84
+BomManager.test.ts,uiLast,未选配主料箭头打开分组页签，切换后保留选项,passed,166.73
+BomManager.test.ts,uiLast,同一主料按数量拆分两种配置，分配总数错误时阻止保存,passed,200.73
+BomManager.test.ts,uiLast,同料号汇总包含两个来源时逐行显示真实数量，并支持勾选统一应用,passed,165.73
+BomManager.test.ts,uiLast,默认只看待处理，批量全选不覆盖已核对的同配置主料，保存后定位下一项,passed,197.96
+BomManager.test.ts,uiLast,配置升级后回显仍有效的历史选配，保存前显示待保存，保存后显示已核对,passed,207.64
+BomManager.test.ts,uiLast,保存核对时自动应用到勾选主料，数量各自计算且不提交未勾选主料,passed,279.29
+BomManager.test.ts,uiLast,未勾选时只保存当前编辑行，不重写另一个同料号未核对实例,passed,232.04
+BomManager.test.ts,uiLast,当前选配可只应用到另一个勾选实例，未勾选的来源主料不保存,passed,283.45
+BomManager.test.ts,uiLast,关联revision不一致时禁止同时勾选,passed,160.5
+BomManager.test.ts,uiLast,关联material不一致时禁止同时勾选,passed,205.37
+BomManager.test.ts,uiLast,关联quantity不一致时禁止同时勾选,passed,149.66
+BomManager.test.ts,uiLast,同配置两条实例选配不同时反复切换仍显示各自的真实单选值,passed,183.75
+BomManager.test.ts,uiLast,批量组合会产生计件小数时阻止保存，目标实例原配置和数量不变,passed,172.4
+BomManager.test.ts,uiLast,保存关联核对期间锁定选项、数量和主料切换，避免新编辑被返回结果覆盖,passed,175.71
+BomManager.test.ts,uiLast,BOM倍率默认使用当前项目数量，允许手动保存，并显示手动值及精简分类页签,passed,138.38
+BomManager.test.ts,uiLast,Standard 表格只在多选时显示批量编辑，按套设置集中在同一处,passed,166.69
+BomManager.test.ts,uiLast,NonStandard 表格只在多选时显示批量编辑，按套设置集中在同一处,passed,232.46
+BomManager.test.ts,uiLast,Electrical 表格只在多选时显示批量编辑，按套设置集中在同一处,passed,138.67
+BomManager.test.ts,uiLast,倍率修改前二次确认 默认只读，直接触发变更和取消确认都不保存,passed,95.91
+BomManager.test.ts,uiLast,倍率修改前二次确认 确认未完成时不解锁且不重复弹窗，项目变化后旧确认失效,passed,152.63
+BomManager.test.ts,uiLast,倍率修改前二次确认 确认未完成时不解锁且不重复弹窗，工作版变化后旧确认失效,passed,123.56
+BomManager.test.ts,uiLast,倍率修改前二次确认 确认后可编辑，Esc取消并恢复原值，权限或类别变化重新锁定,passed,286.71
+BomManager.test.ts,uiLast,倍率修改前二次确认 确认后仍拒绝无效倍率 0，不改写原值,passed,106.85
+BomManager.test.ts,uiLast,倍率修改前二次确认 确认后仍拒绝无效倍率 2.5，不改写原值,passed,114.85
+BomManager.test.ts,uiLast,倍率修改前二次确认 确认后仍拒绝无效倍率 1001，不改写原值,passed,109.47
+BomManager.test.ts,uiLast,发布历史比较使用上一发布包的冻结数量和倍率，即使多次发布复用同一BOM版本,passed,63.93
+BomManager.test.ts,uiLast,Standard 保留列顺序，旧版不再自动添加数量明细，个人选择可保存和恢复默认,passed,360.69
+BomManager.test.ts,uiLast,NonStandard 保留列顺序，旧版不再自动添加数量明细，个人选择可保存和恢复默认,passed,347.13
+BomManager.test.ts,uiLast,Electrical 保留列顺序，旧版不再自动添加数量明细，个人选择可保存和恢复默认,passed,371.65
+BomManager.test.ts,uiLast,Standard 按套分批发布和单套用量差异分别着色,passed,124.91
+BomManager.test.ts,uiLast,NonStandard 按套分批发布和单套用量差异分别着色,passed,125.0
+BomManager.test.ts,uiLast,Electrical 按套分批发布和单套用量差异分别着色,passed,119.1
+BomManager.test.ts,uiLast,分类默认展示发布总量与单套和源用量，悬停及顶部保留四项数量，切换类别后丢弃旧响应,passed,110.78
+BomManager.test.ts,uiLast,BomManager kit父行可整组拖动和插入独立物料，共用组合、配件和数量保持不变,passed,310.08
+BomManager.test.ts,uiLast,BomManager relation父行可整组拖动和插入独立物料，共用组合、配件和数量保持不变,passed,327.99
+BomManager.test.ts,uiLast,BomManager 普通物料拖到已展开套件子料处按整组定位，不会加入套件,passed,244.56
+BomManager.test.ts,uiLast,BomManager 只读BOM和保存期间不允许操作分组拖拽与插入,passed,157.42
+BomManager.test.ts,uiLast,BomManager 套件父行不等待整页关联检查即可改套数，二次确认后提交整套联动,passed,198.08
+BomManager.test.ts,uiLast,BomManager 项目写权限异步就绪后重新加载关联检查,passed,71.08
+BomManager.test.ts,uiLast,BomManager 关联配置数量先展示配件变化，取消不改值，确认后暂存并随保存提交,passed,294.89
+BomManager.test.ts,uiLast,BomManager Standard物料行发布版本同步发布记录，并在新记录返回后更新,passed,64.01
+BomManager.test.ts,uiLast,BomManager Electrical物料行发布版本同步发布记录，并在新记录返回后更新,passed,64.51
+BomManager.test.ts,uiLast,BomManager keeps Standard actions beside the difference filters and available when filters close,passed,81.91
+BomManager.test.ts,uiLast,BomManager keeps NonStandard actions beside the difference filters and available when filters close,passed,74.53
+BomManager.test.ts,uiLast,BomManager keeps Electrical actions beside the difference filters and available when filters close,passed,75.14
+BomManager.test.ts,uiLast,BomManager 发布包多选对比只读，退出后保留工作区草稿，切换分类清空对比,passed,468.99
+BomManager.test.ts,uiLast,BomManager Standard关闭对比恢复原版本，单版选择立即退出对比,passed,191.64
+BomManager.test.ts,uiLast,BomManager NonStandard关闭对比恢复原版本，单版选择立即退出对比,passed,214.49
+BomManager.test.ts,uiLast,BomManager Electrical关闭对比恢复原版本，单版选择立即退出对比,passed,175.82
+BomManager.test.ts,uiLast,BomManager 第一页快捷录入插入当前页附近并自动定位高亮，不再追加到整个BOM末尾,passed,674.05
+BomManager.test.ts,uiLast,BomManager 分页末行下方插入立即定位并显示新增空白行,passed,494.15
+BomManager.test.ts,uiLast,BomManager 已停用套件不能通过物料编码新增引用，已有套件子料保留,passed,188.07
+BomManager.test.ts,uiLast,BomManager 已停用套件不能通过型号新增引用，已有套件子料保留,passed,178.98
+BomManager.test.ts,uiLast,BomManager 通过套件型号识别已发布套件并保留真实子料及套数（分类页1）,passed,225.06
+BomManager.test.ts,uiLast,BomManager 通过套件型号识别已发布套件并保留真实子料及套数（分类页2）,passed,532.58
+BomManager.test.ts,uiLast,BomManager 通过套件型号识别已发布套件并保留真实子料及套数（分类页3）,passed,242.88
+BomManager.test.ts,uiLast,BomManager 同型号多个套件须选择，取消后保留原行并阻止误保存，再次选择替换原行,passed,303.44
+BomManager.test.ts,uiLast,BomManager 套件引用列表支持按型号片段筛选并显示完整型号,passed,121.55
+BomManager.test.ts,uiLast,BomManager 型号查询延迟时重复失焦只请求一次且迟到响应不覆盖新型号,passed,177.57
+BomManager.test.ts,uiLast,BomManager 已展开的套件子料不再次按型号识别为另一套件,passed,176.35
+BomManager.test.ts,uiLast,BomManager 普通料品在数量尚未填写时仍可按型号匹配,passed,181.24
+BomManager.test.ts,uiLast,BomManager 无套件查看权限时仍执行普通料品型号匹配,passed,170.7
+BomManager.test.ts,uiLast,BomManager 输入套件料号后按已发布版本展开，保留来源并仅保存真实子料（分类页1）,passed,264.54
+BomManager.test.ts,uiLast,BomManager 输入套件料号后按已发布版本展开，保留来源并仅保存真实子料（分类页2）,passed,466.35
+BomManager.test.ts,uiLast,BomManager 输入套件料号后按已发布版本展开，保留来源并仅保存真实子料（分类页3）,passed,233.73
+BomManager.test.ts,uiLast,BomManager 套件按输入套数乘算，保留上级和易损件标记，回车也可触发展开,passed,231.5
+BomManager.test.ts,uiLast,BomManager 不存在或未发布的套件保留输入并阻止虚拟料号保存,passed,153.11
+BomManager.test.ts,uiLast,BomManager 重复子料须确认，取消不增加行，确认后保留独立套件来源,passed,246.92
+BomManager.test.ts,uiLast,BomManager 汇总Standard重复添加同一套件时不修改已有引用,passed,249.99
+BomManager.test.ts,uiLast,BomManager 汇总NonStandard重复添加同一套件时不修改已有引用,passed,480.97
+BomManager.test.ts,uiLast,BomManager 汇总Electrical重复添加同一套件时不修改已有引用,passed,482.7
+BomManager.test.ts,uiLast,BomManager 汇总Standard新增同料号普通物料时只累加已有行数量,passed,275.58
+BomManager.test.ts,uiLast,BomManager 汇总NonStandard新增同料号普通物料时只累加已有行数量,passed,345.58
+BomManager.test.ts,uiLast,BomManager 汇总Electrical新增同料号普通物料时只累加已有行数量,passed,165.84
+BomManager.test.ts,uiLast,BomManager 识别中重复失焦只展开一次，并阻止保存，迟到响应不覆盖新输入,passed,165.3
+BomManager.test.ts,uiLast,BomManager 套件展开失败保留确认框并允许重新确认重试,passed,227.2
+BomManager.test.ts,uiLast,BomManager stages reviewed Standard inventory replacements and links only after BOM save,passed,396.9
+BomManager.test.ts,uiLast,BomManager stages reviewed Electrical inventory replacements and links only after BOM save,passed,373.64
+BomManager.test.ts,uiLast,"BomManager scans the full BOM despite search filters, and hides recommendations for read-only views",passed,165.49
+BomManager.test.ts,uiLast,BomManager keeps nonexistent Standard codes until explicit verification and permits applications before saving,passed,157.56
+BomManager.test.ts,uiLast,BomManager keeps nonexistent Electrical codes until explicit verification and permits applications before saving,passed,189.56
+BomManager.test.ts,uiLast,BomManager shows Standard material application failures on the affected BOM row,passed,158.65
+BomManager.test.ts,uiLast,BomManager shows Electrical material application failures on the affected BOM row,passed,176.25
+BomManager.test.ts,uiLast,BomManager flags Standard duplicates and archived codes when checking materials,passed,183.8
+BomManager.test.ts,uiLast,BomManager flags Electrical duplicates and archived codes when checking materials,passed,168.34
+BomManager.test.ts,uiLast,BomManager 切换项目时保留原始料号,passed,168.55
+BomManager.test.ts,uiLast,BomManager 撤销编辑权限时保留原始料号,passed,125.9
+BomManager.test.ts,uiLast,BomManager 主档校验失败时保留原始料号,passed,113.84
+BomManager.test.ts,uiLast,BomManager fills a uniquely matched code only on explicit verification and saves it as an edited field,passed,141.4
+BomManager.test.ts,uiLast,BomManager removes deleted summary rows during refresh while retaining unrelated unsaved edits,passed,166.73
+BomManager.test.ts,uiLast,BomManager 全部异常筛选与品牌叠加，排除正常及仅不发布的物料，切换无需重新核对,passed,173.43
+BomManager.test.ts,uiLast,BomManager 多项缺失按物料行去重，异常类型切换和零结果保持同步,passed,283.28
+BomManager.test.ts,uiLast,BomManager checks every summary instance without selecting the row when a hidden instance fails,passed,202.44
+BomManager.test.ts,uiLast,BomManager does not hide a failed summary instance behind a matched instance,passed,107.36
+BomManager.test.ts,uiLast,BomManager confirms selected U9 attributes into BOM working rows without changing unselected properties,passed,83.03
+BomManager.test.ts,uiLast,BomManager marks only fields filled by the material master on the standard BOM,passed,56.41
+BomManager.test.ts,uiLast,BomManager 发布行锁 部分来源在审时整行只读，另一实例及其他BOM仍可编辑，倍率按类别拦截,passed,220.52
+BomManager.test.ts,uiLast,BomManager 发布行锁 混选需确认未锁定数量，取消不改变勾选，无明细权限仅提示原因,passed,151.24
+BomManager.test.ts,uiLast,BomManager 发布行锁 源数据混选归类只提交确认后的未锁定实例,passed,177.68
+BomManager.test.ts,uiLast,BomManager 发布行锁 切换项目后忽略前一项目迟到的锁定信息,passed,223.62
+BomManager.test.ts,uiLast,BomManager 发布行锁 保存时新进入审批，保留现场并重新取锁，发布结束后可继续保存,passed,308.11
+BomManager.test.ts,uiLast,BomManager 各类BOM均按可见列预留单行表头宽度，切换时不复用上一页签的手动列宽,passed,113.23
+BomManager.test.ts,uiLast,BomManager retains Standard edits after a save timeout and a later source refresh,passed,201.94
+BomManager.test.ts,uiLast,BomManager retains NonStandard edits after a save timeout and a later source refresh,passed,174.22
+BomManager.test.ts,uiLast,BomManager searches library brands as text is entered and keeps the selected brand for saving,passed,539.55
+BomManager.test.ts,uiLast,BomManager indexes library brands on unsaved new rows and fills a selected brand once,passed,561.4
+BomManager.test.ts,uiLast,BomManager opens a requested category after project initialization and consumes the request,passed,93.26
+BomManager.test.ts,uiLast,BomManager 源数据视图也不显示图纸列,passed,75.65
+BomManager.test.ts,uiLast,BomManager 切换独立装配体范围同时刷新源数据表格和统计，不残留上一棵树,passed,110.9
+BomManager.test.ts,uiLast,BomManager 标准件合并显示图纸附件；电气件保持原列；非标件显示图纸审批列,passed,133.86
+BomManager.test.ts,uiLast,BomManager 配置主料直接显示附件数量，保存回填后仍可打开且不误触折叠,passed,276.6
+BomManager.test.ts,uiLast,BomManager places the orange source-data view before categorized BOM tabs and treats empty BOMs automatically,passed,68.11
+BomManager.test.ts,uiLast,BomManager shows heat treatment as a read-only column in source data,passed,44.77
+BomManager.test.ts,uiLast,BomManager aggregates duplicate source instances into one material row and keeps categorized BOM counts,passed,30.1
+BomManager.test.ts,uiLast,BomManager collects automatic and manual wear parts without exposing release actions,passed,60.77
+BomManager.test.ts,uiLast,BomManager uses an explicit yes-or-no selector for wear parts and saves the selected value,passed,205.36
+BomManager.test.ts,uiLast,BomManager allows a source-backed formal BOM row to select whether it is a wear part,passed,125.76
+BomManager.test.ts,uiLast,BomManager batch edits wear-part state for source-backed and manual mechanical BOM rows only,passed,340.39
+BomManager.test.ts,uiLast,BomManager compares standard summary quantities with source totals while preserving per-instance differences,passed,107.27
+BomManager.test.ts,uiLast,BomManager compares nonStandard summary quantities with source totals while preserving per-instance differences,passed,98.52
+BomManager.test.ts,uiLast,BomManager compares electrical summary quantities with source totals while preserving per-instance differences,passed,95.3
+BomManager.test.ts,uiLast,BomManager 没有当前需求时仅显示历史数值，手工行缺少图档源数据不标红,passed,82.91
+BomManager.test.ts,uiLast,BomManager 直接保存standard汇总总数，不再分配到结构,passed,93.04
+BomManager.test.ts,uiLast,BomManager 直接保存nonStandard汇总总数，不再分配到结构,passed,81.81
+BomManager.test.ts,uiLast,BomManager 直接保存electrical汇总总数，不再分配到结构,passed,83.23
+BomManager.test.ts,uiLast,BomManager preserves unedited instance attributes when saving Standard summary rows,passed,77.36
+BomManager.test.ts,uiLast,BomManager preserves unedited instance attributes when saving NonStandard summary rows,passed,77.67
+BomManager.test.ts,uiLast,BomManager edits a summarized material without confirmation and preserves each instance quantity when saving,passed,86.4
+BomManager.test.ts,uiLast,BomManager 非均匀来源只维护新的总数，不产生比例小数,passed,88.76
+BomManager.test.ts,uiLast,BomManager requires a second confirmation before staging zero as a structure-position deletion,passed,92.01
+BomManager.test.ts,uiLast,BomManager keeps the original quantity when zero-deletion confirmation is cancelled,passed,85.45
+BomManager.test.ts,uiLast,BomManager offers a safe reconciliation for legacy multiplied quantities and clears it after repair,passed,106.63
+BomManager.test.ts,uiLast,BomManager 来源数量从 4 到 0 但保留人工 6，预览不写入，确认时携带版本及原因,passed,51.38
+BomManager.test.ts,uiLast,BomManager previews mechanical BOM differences as a read-only reminder,passed,52.01
+BomManager.test.ts,uiLast,BomManager safely aggregates uncoded rows only when they come from the same 3D document and configuration,passed,57.49
+BomManager.test.ts,uiLast,BomManager classifies every source instance represented by an aggregated material row,passed,42.69
+BomManager.test.ts,uiLast,BomManager previews and confirms source-backed reclassification before writing,passed,75.34
+BomManager.test.ts,uiLast,BomManager 所有BOM采用汇总展示，旧的结构显示偏好不再生效,passed,84.08
+BomManager.test.ts,uiLast,BomManager 发布首页常驻总览，点击单据才打开抽屉，关闭后刷新数据仍保留总览,passed,62.92
+BomManager.test.ts,uiLast,BomManager merges instances that miss the material code into the same part in the summary view,passed,122.95
+BomManager.test.ts,uiLast,BomManager shows the actual parent assembly drawing number when the stored parent code is empty,passed,116.19
+BomManager.test.ts,uiLast,"BomManager keeps parent lookup path priority, configuration ambiguity and refreshed source identity",passed,192.11
+BomManager.test.ts,uiLast,BomManager 源数据与三类BOM均汇总展示，原存档来源保持只读,passed,48.1
+BomManager.test.ts,uiLast,BomManager keeps release actions out of source data and shows per-BOM release state,passed,313.51
+BomManager.test.ts,uiLast,BomManager 发布窗口沿用已勾选的非标件，源数据待处理项不阻止创建草稿,passed,271.78
+BomManager.test.ts,uiLast,BomManager limits standard and non-standard BOM publishing without restricting electrical publishing,passed,67.8
+BomManager.test.ts,uiLast,BomManager C3 电气件只读时不能沿用机械维护、导出或发布权限，撤权后隐藏分类,passed,98.01
+BomManager.test.ts,uiLast,BomManager C3 仅当前项目硬件工程师可用电气维护，未获机械、导出、发布授权时不显示相应入口,passed,29.27
+BomManager.test.ts,uiLast,BomManager 电气专属发布不需要通用发布管理，不可发起机械发布，单项授权和写入前置均单独核验,passed,106.4
+BomManager.test.ts,uiLast,BomManager 发布入口按当前项目的创建发布包权限显示,passed,62.34
+BomManager.test.ts,uiLast,BomManager 直接导出标准件、非标件和电气件的汇总清单,passed,62.06
+BomManager.test.ts,uiLast,BomManager 长交期发布后新建默认正式发布，首次正式发布后仅允许增补/变更,passed,196.17
+BomManager.test.ts,uiLast,BomManager shows the complete material property columns in the required order,passed,52.42
+BomManager.test.ts,uiLast,"BomManager merges saved legacy file columns into one entry: ""standard2d""",passed,57.09
+BomManager.test.ts,uiLast,"BomManager merges saved legacy file columns into one entry: ""standard2d""",passed,43.28
+BomManager.test.ts,uiLast,BomManager defaults heat treatment by BOM type and saves personal column visibility,passed,226.43
+BomManager.test.ts,uiLast,BomManager keeps the three-category BOM toolbar labels compact,passed,56.76
+BomManager.test.ts,uiLast,BomManager keeps one quick-entry row at the top and excludes an untouched row from save,passed,124.55
+BomManager.test.ts,uiLast,BomManager counts pending materials with the same distinct-material rule as source data,passed,28.15
+BomManager.test.ts,uiLast,BomManager warns beside the model when it differs from the linked design-tree drawing name,passed,21.33
+BomManager.test.ts,uiLast,BomManager shows drawing approval status instead of 2D and 3D before the first non-standard BOM release,passed,77.27
+BomManager.test.ts,uiLast,BomManager keeps 2D and 3D in the drawing column after the non-standard BOM is formally released,passed,62.54
+BomManager.test.ts,uiLast,BomManager 只从已发布非标件原件复制，沿用正式属性且单独保存、选择和编辑新物料,passed,349.35
+BomManager.test.ts,uiLast,BomManager edits one impact stage on formal BOMs and hides the field from wear parts,passed,98.69
+BomManager.test.ts,uiLast,BomManager opens the full issue comparison from the problem column while keeping the model warning passive,passed,24.21
+BomManager.test.ts,uiLast,BomManager attributes issue fields to the data source that actually differs,passed,123.12
+BomManager.test.ts,uiLast,BomManager Standard 工具栏直接打开列设置，选行只切换新增和替换入口,passed,134.29
+BomManager.test.ts,uiLast,BomManager Electrical 工具栏直接打开列设置，选行只切换新增和替换入口,passed,135.29
+BomManager.test.ts,uiLast,"BomManager confirms master model and brand independently, clears resolved warnings and retains quantity issues",passed,176.01
+BomManager.test.ts,uiLast,BomManager 核对Standard重新启用的料品后立即清除历史编码提示，无需改号或保存,passed,160.45
+BomManager.test.ts,uiLast,BomManager 核对Electrical重新启用的料品后立即清除历史编码提示，无需改号或保存,passed,162.82
+BomManager.test.ts,uiLast,BomManager 重新启用后只清除编码旧提示，保留型号及数量差异,passed,101.04
+BomManager.test.ts,uiLast,BomManager fills archived master model and brand while retaining the archived material code warning,passed,176.11
+BomManager.test.ts,uiLast,"BomManager fills brand and uses master name ""接头"" when available",passed,143.33
+BomManager.test.ts,uiLast,"BomManager fills brand and uses master name ""  "" when available",passed,139.43
+BomManager.test.ts,uiLast,BomManager keeps the source-data basis when the drawing source really differs,passed,110.13
+BomManager.test.ts,uiLast,BomManager reports a quantity difference against the design tree as a source mismatch,passed,175.57
+BomManager.test.ts,uiLast,BomManager marks stocked material codes and keeps only issue details in status cells,passed,925.6
+BomManager.test.ts,uiLast,"BomManager paginates source and categorized BOM rows at 50 by default with 30, 100 and 200 choices",passed,552.32
+BomManager.test.ts,uiLast,BomManager selects and clears only the current source-data page from the header checkbox,passed,384.16
+BomManager.test.ts,uiLast,BomManager keeps the full material name as a tooltip while the column is visually truncated,passed,58.11
+BomManager.test.ts,uiLast,BomManager counts deleted summary groups and restores all members of the selected group,passed,60.73
+BomManager.test.ts,uiLast,BomManager 服务端汇总数量直接提交总数，不读取和分配结构明细,passed,133.23
+BomManager.test.ts,uiLast,BomManager shows downloadable 2D and 3D drawings for released non-standard BOM rows,passed,104.02
+BomManager.test.ts,uiLast,BomManager 历史BOM图纸版本 同一A版的当前BOM显示累计3，预览最新发布2件；历史BOM仍取首批1件,passed,108.25
+BomManager.test.ts,uiLast,BomManager 历史BOM图纸版本 B01取用对应PDF与STEP，增补未变化项沿用此前绑定,passed,102.89
+BomManager.test.ts,uiLast,BomManager 历史BOM图纸版本 B02取用对应PDF与STEP，增补未变化项沿用此前绑定,passed,93.21
+BomManager.test.ts,uiLast,BomManager 历史BOM图纸版本 B03取用对应PDF与STEP，增补未变化项沿用此前绑定,passed,100.99
+BomManager.test.ts,uiLast,BomManager 历史BOM图纸版本 旧版预览缺失时明确提示该版，不取新版或更旧版替代,passed,75.96
+BomManager.test.ts,uiLast,BomManager 历史BOM图纸版本 冻结版本被其他包复用时按版本ID取用，缺少对应版本时不回退新版,passed,86.49
+BomManager.test.ts,uiLast,BomManager allows an empty reason when deleting selected categorized rows,passed,76.79
+BomManager.test.ts,uiLast,BomManager keeps drawing items in source data while classification is edited in the batch editor,passed,41.98
+BomManager.test.ts,uiLast,BomManager recognizes and filters component drawings without adding them to purchase BOMs,passed,55.88
+BomManager.test.ts,uiLast,BomManager filters source data to pending items only,passed,40.13
+BomManager.test.ts,uiLast,BomManager routes quantity changes to quantity repair without reporting excluded reconciliation fields,passed,39.27
+BomManager.test.ts,uiLast,BomManager keeps no-publish items visible and exposes only the matching publish action,passed,145.03
+BomManager.test.ts,uiLast,BomManager keeps unsaved edits when a read-only BOM refresh returns newer data,passed,86.73
+BomManager.test.ts,uiLast,BomManager asks before discarding unsaved edits when switching BOM categories,passed,104.03
+BomManager.test.ts,uiLast,BomManager does not request reconciliation for a legacy standard-item name-only mismatch,passed,26.88
+BomManager.test.ts,uiLast,BomManager shows raw drawing values and reconciliation columns in the read-only source view,passed,71.26
+BomManager.test.ts,uiLast,BomManager shows the persisted reconciliation status and concrete explanation,passed,61.63
+BomManager.test.ts,uiLast,BomManager confirms manual unmatched rows directly from the reconciliation cell,passed,64.02
+BomManager.test.ts,uiLast,BomManager requires the matching delete grant through confirmation for Standard manual rows,passed,88.13
+BomManager.test.ts,uiLast,BomManager requires the matching delete grant through confirmation for NonStandard manual rows,passed,94.58
+BomManager.test.ts,uiLast,BomManager requires the matching delete grant through confirmation for Electrical manual rows,passed,91.26
+BomManager.test.ts,uiLast,BomManager offers merge or retain for a manual row matching a source material code,passed,72.52
+BomManager.test.ts,uiLast,BomManager batch confirms retainable rows while rejecting a mixed ordinary selection,passed,156.23
+BomManager.test.ts,uiLast,BomManager treats a restored classification-only difference as reconciled,passed,82.85
+BomManager.test.ts,uiLast,BomManager restores selected maintained properties from source while keeping classification and order server-side,passed,122.87
+BomManager.test.ts,uiLast,BomManager shows source differences only in the reconciliation status,passed,80.59
+BomManager.test.ts,uiLast,BomManager keeps source rows read-only and exposes maintained and virtual classifications,passed,38.44
+BomManager.test.ts,uiLast,"BomManager preserves virtual source classifications in summary, structure and filters without saving",passed,61.25
+BomManager.test.ts,uiLast,BomManager marks Standard text consistently for category colors in source and editable BOMs,passed,77.23
+BomManager.test.ts,uiLast,BomManager marks NonStandard text consistently for category colors in source and editable BOMs,passed,82.53
+BomManager.test.ts,uiLast,BomManager marks Electrical text consistently for category colors in source and editable BOMs,passed,61.73
+BomManager.test.ts,uiLast,BomManager 源数据机械权限允许只读检查，撤权后隐藏检查，分类维护还需更新权限,passed,72.57
+BomManager.test.ts,uiLast,BomManager keeps a consistently classified source group classified before it is synchronized to a maintained BOM,passed,29.58
+BomManager.test.ts,uiLast,BomManager does not hide pending or mixed classifications when virtual source rows are summarized,passed,28.9
+BomManager.test.ts,uiLast,BomManager uses maintained BOM classification for source-row status,passed,42.88
+BomManager.test.ts,uiLast,BomManager keeps excluded drawing rows in source data but hides them from categorized BOM counts,passed,97.24
+BomManager.test.ts,uiLast,BomManager lists deleted source and manual rows in the recycle bin and restores both by their original source,passed,38.12
+BomManager.test.ts,uiLast,BomManager permanently deletes only selected manual recycle-bin rows after explicit confirmation,passed,38.96
+BomManager.test.ts,uiLast,BomManager drags whole rows from the left handle and removes arrow ordering controls,passed,209.27
+BomManager.test.ts,uiLast,BomManager inserts a new material directly below the clicked row from the plus column,passed,159.94
+BomManager.test.ts,uiLast,BomManager keeps duplicate material codes as separate relationship rows,passed,161.65
+BomManager.test.ts,uiLast,BomManager keeps an inserted material while its fields are edited and parent BOM data refreshes,passed,184.57
+BomManager.test.ts,uiLast,BomManager edits clicked cells inline and reserves the dialog for checkbox-driven editing,passed,168.63
+BomManager.test.ts,uiLast,BomManager 在两行间切换编辑并取消时，其他物料的单元格保持原状,passed,103.97
+BomManager.test.ts,uiLast,BomManager does not rematch or stage an unchanged inline material-code edit,passed,140.88
+BomManager.test.ts,uiLast,BomManager allows an unclassified drawing item to select non-standard on the first attempt,passed,47.54
+BomManager.test.ts,uiLast,"BomManager filters materials by searchable fields, classification, brand and material",passed,108.62
+BomManager.test.ts,uiLast,BomManager shows fixed material-code actions in order and rechecks the standard BOM on demand,passed,135.1
+BomManager.test.ts,uiLast,BomManager references a released UKIT and expands every fixed component into real materials,passed,197.3
+BomManager.test.ts,uiLast,BomManager searches approved material masters by code and links the selected BOM row after save saved,passed,271.11
+BomManager.test.ts,uiLast,BomManager searches approved material masters by code and links the selected BOM row after save failed,passed,176.24
+BomManager.test.ts,uiLast,BomManager searches approved material masters by code and links the selected BOM row after save mismatch,passed,232.97
+BomManager.test.ts,uiLast,BomManager selects a newly inserted row and links its material after the save assigns a BOM id,passed,305.32
+BomManager.test.ts,uiLast,BomManager 仅有更新权限时，未选行不能新增引用或误替换末行，选行后可以替换,passed,109.09
+BomManager.test.ts,uiLast,BomManager opens material references without a selected row and appends the chosen material at the bottom,passed,160.85
+BomManager.test.ts,uiLast,BomManager opens an ambiguous material review with the current row filters and only its candidates,passed,124.62
+BomManager.test.ts,uiLast,BomManager places brand first and only applies its filter after querying,passed,152.68
+BomManager.test.ts,uiLast,BomManager paginates material references by 20 items by default and supports 50 or 100 items per page,passed,188.85
+BomManager.test.ts,uiLast,BomManager autofills material-master properties after an exact material-code edit,passed,148.6
+BomManager.test.ts,uiLast,BomManager autofills by model only when the approved material-master match is unique,passed,140.79
+BomManager.test.ts,uiLast,BomManager requires an explicit choice when an inline model edit matches duplicate material masters,passed,167.81
+BomManager.test.ts,uiLast,BomManager requires the same duplicate choice before a batch model edit is applied,passed,234.54
+BomManager.test.ts,uiLast,BomManager reuses an existing uncoded BOM row when a new row has the same model and brand,passed,197.98
+BomManager.test.ts,uiLast,BomManager autofills a new unsaved standard row when its model uniquely matches,passed,237.21
+BomManager.test.ts,uiLast,BomManager opens only one duplicate confirmation for Enter followed by focus loss and allows an explicit retry,passed,201.29
+BomManager.test.ts,uiLast,BomManager keeps the first duplicate confirmation open and leaves an explicit action on another row,passed,241.75
+BomManager.test.ts,uiLast,BomManager requires repeat confirmation for PH602 even when brand narrows the preferred duplicate,passed,220.97
+BomManager.test.ts,uiLast,BomManager uses the same duplicate confirmation for new standard BOM rows,passed,191.15
+BomManager.test.ts,uiLast,BomManager uses the same duplicate confirmation for new nonStandard BOM rows,passed,311.96
+BomManager.test.ts,uiLast,BomManager uses the same duplicate confirmation for new electrical BOM rows,passed,226.34
+BomManager.test.ts,uiLast,BomManager checks unsaved new rows and displays nonexistent codes before save,passed,228.9
+BomManager.test.ts,uiLast,BomManager validates manually added standard codes without requiring a drawing source,passed,118.93
+BomManager.test.ts,uiLast,BomManager keeps the manual code when the material master has no exact match,passed,173.48
+BomManager.test.ts,uiLast,BomManager clears a removed row pending match and saves the remaining edits,passed,188.83
+BomManager.test.ts,uiLast,BomManager clears a removed row failed match and saves the remaining edits,passed,203.35
+BomManager.test.ts,uiLast,BomManager clears a removed row duplicate match and saves the remaining edits,passed,208.36
+BomManager.test.ts,uiLast,BomManager matches and saves an edited material from quantity preview instead of reusing its own display copy,passed,178.38
+BomManager.test.ts,uiLast,BomManager keeps duplicate matching visible in quantity preview until an explicit material choice,passed,198.01
+BomManager.test.ts,uiLast,BomManager 浏览 Standard 的 130 行物料仅核对，29 个料号差异不拦截切换或自动保存,passed,1075.54
+BomManager.test.ts,uiLast,BomManager 浏览 Electrical 的 130 行物料仅核对，29 个料号差异不拦截切换或自动保存,passed,994.05
+BomManager.test.ts,uiLast,BomManager 汇总行逐项改回原值后解除切换限制，保留其他真正修改的字段,passed,155.61
+BomManager.test.ts,uiLast,BomManager counts unsaved material rows once across multiple field edits and material autofill,passed,275.29
+BomManager.test.ts,uiLast,BomManager counts a summary material once when multiple source instances and fields change,passed,90.26
+BomManager.test.ts,uiLast,BomManager shows edits immediately during slow matching and protects subsequent manual fields (quantity preview: false),passed,217.46
+BomManager.test.ts,uiLast,BomManager shows edits immediately during slow matching and protects subsequent manual fields (quantity preview: true),passed,215.9
+BomManager.test.ts,uiLast,BomManager ignores out-of-order matches after editing model and brand again,passed,245.79
+BomManager.test.ts,uiLast,BomManager keeps failed matches editable and requires retry or explicit manual retention before saving (quantity preview: false),passed,165.39
+BomManager.test.ts,uiLast,BomManager keeps failed matches editable and requires retry or explicit manual retention before saving (quantity preview: true),passed,180.57
+BomManager.test.ts,uiLast,BomManager preserves the active input when a background BOM refresh arrives,passed,189.63
+BomManager.test.ts,uiLast,BomManager does not apply a pending match after discarding edits,passed,256.39
+BomManager.test.ts,uiLast,BomManager derives data status automatically and does not require material for electrical items,passed,127.37
+BomManager.test.ts,uiLast,BomManager requires non-standard material when saving instead of deferring the error to release,passed,66.84
+BomManager.test.ts,uiLast,BomManager reports material code verification results without automatically selecting rows,passed,187.58
+BomManager.test.ts,uiLast,BomManager clears checked Standard BOM rows after verification and leaves failure selections intact,passed,272.69
+BomManager.test.ts,uiLast,BomManager clears checked Electrical BOM rows after verification and leaves failure selections intact,passed,286.42
+BomManager.test.ts,uiLast,BomManager validates drawing material codes against model and brand without rewriting the code,passed,143.09
+BomManager.test.ts,uiLast,BomManager shows a row-level brand warning while applying a uniquely matched material code,passed,240.2
+BomManager.test.ts,uiLast,BomManager hides material-code application when any summarized instance is already pending approval,passed,193.66
+BomManager.test.ts,uiLast,BomManager lets the original requester withdraw a pending BOM material-code application from its row,passed,188.21
+BomManager.test.ts,uiLast,"BomManager blocks standard material-code applications until name, model, and brand are complete",passed,142.41
+BomManager.test.ts,uiLast,BomManager uses configured rules for the working BOM and the stored rule snapshot for history,passed,100.35
+BomManager.test.ts,uiLast,BomManager shows the selected released quantity independently of its previous comparison baseline,passed,105.36
+BomManager.test.ts,uiLast,BomManager shows independent BOM history as read-only and displays the three-version manufacturing baseline,passed,187.29
+BomManager.test.ts,uiLast,BomManager 已发布Standard套件子料与同料号普通行保持独立对比，新增和修改为空,passed,139.3
+BomManager.test.ts,uiLast,BomManager 已发布NonStandard套件子料与同料号普通行保持独立对比，新增和修改为空,passed,125.16
+BomManager.test.ts,uiLast,BomManager 已发布Electrical套件子料与同料号普通行保持独立对比，新增和修改为空,passed,125.57
+BomManager.test.ts,uiLast,BomManager 同料号套件来源变化仍识别真实新增、移除及数量修改,passed,106.97
+BomManager.test.ts,uiLast,BomManager defaults the workspace to the latest released comparison and identifies quantity changes,passed,110.53
+BomManager.test.ts,uiLast,BomManager matches existing CAD rows after code loss and counts two edited work versions (missing codes: false),passed,77.43
+BomManager.test.ts,uiLast,BomManager matches existing CAD rows after code loss and counts two edited work versions (missing codes: true),passed,81.71
+BomManager.test.ts,uiLast,BomManager classifies revision-only differences as version updates instead of modifications,passed,87.92
+BomManager.test.ts,uiLast,BomManager classifies property-writeback versions as property updates instead of modifications,passed,141.05
+BomManager.test.ts,uiLast,BomManager uses the latest published package snapshot when a long-lead release has no released BOM version,passed,72.72
+BomManager.test.ts,uiLast,BomManager shows the cumulative published quantity across repeated long-lead releases,passed,90.07
+BomManager.test.ts,uiLast,BomManager keeps related material unselected and records an explicit no-accessory review (required=true),passed,268.71
+BomManager.test.ts,uiLast,BomManager keeps related material unselected and records an explicit no-accessory review (required=false),passed,230.81
+BomManager.test.ts,uiLast,BomManager opens the related-material drawer for electrical BOM and scopes the lists and save payload to the current BOM,passed,321.57
+BomManager.test.ts,uiLast,BomManager refreshes related-material reminders after a BOM save completes,passed,189.7
+BomManager.test.ts,uiLast,BomManager does not publish a stale related-material warning when a newer refresh supersedes the save check,passed,254.08
+BomManager.test.ts,uiLast,BomManager 套件展开子料在关联物料中仅显示一次整套主料及整套数量,passed,159.29
+BomManager.test.ts,uiLast,BomManager invalidates the green relation button when BOM props change and ignores stale requests,passed,232.97
+BomManager.test.ts,uiLast,BomManager shows orange immediately for unsaved BOM edits,passed,131.43
+BomManager.test.ts,uiLast,BomManager blocks release submission and identifies each unhandled main material and group,passed,56.35
+BomManager.test.ts,uiLast,BomManager release relation preflight handles Selected without a bypass confirmation,passed,42.5
+BomManager.test.ts,uiLast,BomManager release relation preflight handles NoAccessory without a bypass confirmation,passed,45.62
+BomManager.test.ts,uiLast,BomManager release relation preflight handles ReadFailed without a bypass confirmation,passed,46.94
+BomManager.test.ts,uiLast,BomManager uses the release-scoped relation response for outside references,passed,56.05
+BomManager.test.ts,uiLast,BomManager uses the release-scoped relation response for kit references,passed,46.53
+BomManager.test.ts,uiLast,BomManager uses the release-scoped relation response for accessory references,passed,43.38
+BomManager.test.ts,uiLast,配套行紧跟主料，共用配件分别归属，套件二级折叠不改变保存数量,passed,172.32
+BomManager.test.ts,uiLast,重复添加跨页物料后定位并高亮原行，数量累加且不吸收套件和关联来源,passed,783.6
+BomManager.test.ts,uiLast,跨分类配套显示只读主料分组，折叠不混入实际BOM行,passed,75.42
+BomManager.test.ts,uiLast,保存重复物料后，迟到的料品匹配不得重新留下未保存修改,passed,283.78
+BomManager.test.ts,uiLast,"restores legacy BOM status column settings [""drawingNumber"",""dataStatus""]",passed,66.53
+BomManager.test.ts,uiLast,"restores legacy BOM status column settings [""drawingNumber"",""issue""]",passed,60.6
+BomManager.test.ts,uiLast,"restores legacy BOM status column settings [""drawingNumber"",""issue"",""dataStatus""]",passed,88.62
+BomManager.test.ts,uiLast,"restores legacy BOM status column settings [""drawingNumber""]",passed,50.0
+BomPreviewApproval.test.ts,regUI,BOM 导入预览 快速切换整表替换时旧响应不覆盖新范围，明确确认且没有并发编辑才允许提交,passed,86.1
+BomPreviewApproval.test.ts,regUI,BOM 导入预览 只有冲突行时没有写入，缺少删除权限不能整表替换,passed,12.23
+BomPreviewApproval.test.ts,regUI,BOM 导入预览 只有保留行时没有写入，缺少删除权限不能整表替换,passed,10.53
+BomPreviewApproval.test.ts,regUI,BOM 导入预览 网络错误提供中文重试，取消不提交,passed,16.54
+BomPreviewApproval.test.ts,regUI,桌面及移动审批共用的冻结差异 分开应用前后倍率，确认移除的明细归零，隔离其他根装配,passed,8.24
+BomPreviewApproval.test.ts,regUI,桌面及移动审批共用的冻结差异 缺少前版不推测增量，历史无需配套结论明确标记原因缺失,passed,3.24
+BomQuantities.test.ts,regUI,BOM 分类数量 按实际需求判定发布进度，未取得数据、无需求和仅在审时不标记为已全部发布,passed,3.16
+BomQuantities.test.ts,regUI,BOM 分类数量 相同料号同单位只计一次，不同单位独立，配置按来源实例去重,passed,0.87
+BomQuantities.test.ts,regUI,BOM 分类数量 未取号的同名实例分别占用，超发不冲减其他物料的待发量，小数合计不产生浮点尾数,passed,1.27
+BomReleaseComparison.test.ts,regUI,BOM发布包多选对比 按日期显示四个版本，默认过滤仅版号不同的物料，基准可切换,passed,116.8
+BomReleaseComparison.test.ts,regUI,BOM发布包多选对比 物料一致时提示无差异，单独打开一个版本仍显示物料,passed,15.2
+BomSelectionContext.test.ts,regUI,独立发布页按可见性读取变更统计，离开后停止，再进入重新读取,passed,319.93
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 彻底删除人工项遇到权限撤销时保留回收站记录,passed,290.28
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 彻底删除人工项遇到选中项变化时保留回收站记录,passed,111.61
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 彻底删除人工项遇到项目切换时保留回收站记录,passed,216.87
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 待审批料号申请在确认撤回时撤销授权或切换会话，不得发出请求,passed,467.56
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 暂不发布 等待确认期间失去编辑权限不得提交,passed,243.15
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 恢复发布 等待确认期间失去编辑权限不得提交,passed,218.0
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 恢复旧的不发布设置 等待确认期间失去编辑权限不得提交,passed,233.54
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 恢复至源 等待确认期间失去编辑权限不得提交,passed,210.66
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 删除 等待确认期间失去编辑权限不得提交,passed,180.53
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 数量或版本已刷新时不得把旧确认用于新令牌,passed,176.84
+BomSelectionContext.test.ts,regUI,工作 BOM 确认期间的选择和授权 正常恢复旧设置及恢复源数据只作用于原物料,passed,217.91
+BomSelectionContext.test.ts,regUI,对比源数据中的数量裁决 跟随来源 遇到读取失败可重试，不因筛选而写入,passed,346.25
+BomSelectionContext.test.ts,regUI,对比源数据中的数量裁决 待确认 遇到读取失败可重试，不因筛选而写入,passed,281.96
+BomSelectionContext.test.ts,regUI,来源视图保持只读，切回工作 BOM 才提供加入备件操作,passed,350.63
+BomSelectionContext.test.ts,regUI,批量编辑的输入与异步确认 分类与数量互斥，批改只提交勾选行和启用字段,passed,567.66
+BomSelectionContext.test.ts,regUI,批量编辑的输入与异步确认 料品匹配返回前取消，核对提交目标,passed,477.33
+BomSelectionContext.test.ts,regUI,批量编辑的输入与异步确认 料品匹配返回前切换项目，核对提交目标,passed,541.19
+BomSelectionContext.test.ts,regUI,批量编辑的输入与异步确认 料品匹配返回前撤销权限，核对提交目标,passed,588.1
+BomSelectionContext.test.ts,regUI,批量编辑的输入与异步确认 料品匹配返回前修改输入，核对提交目标,passed,459.56
+BomSelectionContext.test.ts,regUI,批量编辑的输入与异步确认 料品匹配返回前正常提交，核对提交目标,passed,568.29
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 从配置返回时丢弃未保存修改并作废旧的抵扣预览,passed,135.81
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 没有建单权限时仍按配置总套数查看，按原有权限维护单套配置,passed,33.6
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 分配套数后独立保存每套选料和数量，保留原 BOM 与已发配置,passed,41.94
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 更新预览只采纳勾选的差异，保留手工单套量，确认移除失效行,passed,28.57
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 只读时仅展示配置，已按套发布的数量不可少配,passed,13.38
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 更换料号后展示原值并阻断旧配置发布，须在 BOM 重新核对保存,passed,25.33
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 仅在核对当前配置和套数后继续发布，已全额抵扣也可确认,passed,27.28
+BomSetConfigurations.test.ts,regUI,BOM 单套配置 审批占用与已满足分开，整批暂不可继续，重新预览后恢复,passed,20.81
+BrowserCadArchive.test.ts,regUI,网页存档入口 only shows the requested label and needs no local SolidWorks capability,passed,194.59
+BrowserCadArchive.test.ts,regUI,网页存档入口 hides the entry when the administrator disables it and disables unauthorized users,passed,12.0
+BrowserCadArchive.test.ts,regUI,"网页存档入口 receives files, confirms the root, starts a durable job and refreshes only after success",passed,64.68
+BrowserCadArchive.test.ts,regUI,网页存档入口 uploads selected CAD companions together and only offers SolidWorks files as roots,passed,35.9
+BrowserCadArchive.test.ts,regUI,网页存档入口 preserves folder relative paths and reports ignored metadata without uploading it,passed,26.43
+BrowserCadArchive.test.ts,regUI,网页存档入口 does not upload companions alone or let them become a root,passed,21.52
+BrowserCadArchive.test.ts,regUI,网页存档入口 lets a ZIP upload obtain its valid native root from the server,passed,27.71
+BrowserCadArchive.test.ts,regUI,网页存档入口 administrator setting controls standard structure archives and is absent for ordinary users,passed,15.23
+BrowserCadArchive.test.ts,regUI,"网页存档入口 announces native success immediately, keeps archiving available and refreshes once previews finish",passed,31.33
+BrowserCadArchive.test.ts,regUI,网页存档入口 keeps native success when optional previews finish with warnings,passed,22.29
+BrowserCadArchive.test.ts,regUI,"网页存档入口 keeps polling after closing, and reopening reads the latest preview result",passed,28.81
+BrowserCadArchive.test.ts,regUI,网页存档入口 resumes preview polling from the durable ticket after a page remount,passed,40.09
+BrowserCadArchive.test.ts,regUI,网页存档入口 deduplicates native and preview completion events across repeated status reads,passed,24.29
+BrowserCadArchive.test.ts,regUI,网页存档入口 does not restore a previous task when an in-flight preview read finishes after continue archiving,passed,37.89
+BrowserCadArchive.test.ts,regUI,网页存档入口 ignores an old preview response after its context changes: { token: 'another-token' },passed,24.57
+BrowserCadArchive.test.ts,regUI,网页存档入口 ignores an old preview response after its context changes: { projectId: 'another-project' },passed,26.77
+BrowserCadArchive.test.ts,regUI,网页存档入口 does not continue polling legacy or standard structure results without a preview flag,passed,25.06
+BrowserCadArchive.test.ts,regUI,"网页存档入口 retries only previews, prevents duplicate requests and refreshes when the retry completes",passed,23.4
+BrowserCadArchive.test.ts,regUI,网页存档入口 keeps native success and reports a Chinese retry error: 当前账号没有项目存档权限。,passed,22.51
+BrowserCadArchive.test.ts,regUI,网页存档入口 keeps native success and reports a Chinese retry error: Failed to fetch,passed,20.93
+BrowserCadArchive.test.ts,regUI,网页存档入口 ignores an old retry response after reset changes the context,passed,20.71
+BrowserCadArchive.test.ts,regUI,网页存档入口 ignores an old retry response after token changes the context,passed,24.26
+BrowserCadArchive.test.ts,regUI,网页存档入口 ignores an old retry response after project changes the context,passed,22.59
+DocumentTree.test.ts,uiApproval,DocumentTree 仅提交搜索后更新筛选词，清空也等待提交,passed,104.9
+DocumentTree.test.ts,uiApproval,DocumentTree 嵌入组件的菜单提示打开父装配，不要求独立登记,passed,33.03
+DocumentTree.test.ts,uiApproval,DocumentTree 虚拟汇总节点使用分组图标且不显示未入库，真实子节点仍提示,passed,31.0
+DocumentTree.test.ts,uiApproval,DocumentTree 搜索时展开已折叠的根节点及所有匹配层级，切换关键词或刷新结果后再次展开,passed,86.35
+DocumentTree.test.ts,uiApproval,DocumentTree 大树的图标与状态常驻，视口只控制行详情和客户端缩略图,passed,172.61
+DocumentTree.test.ts,uiApproval,DocumentTree renders large 2D drawing lists in bounded pages,passed,259.07
+DocumentTree.test.ts,uiApproval,DocumentTree rotates the refresh icon and blocks duplicate refresh clicks,passed,8.17
+DocumentTree.test.ts,uiApproval,DocumentTree emits one refresh request when idle,passed,15.45
+DocumentTree.test.ts,uiApproval,DocumentTree shows local workspace state and opens the controlled folder from the context menu,passed,15.85
+DocumentTree.test.ts,uiApproval,DocumentTree offers version selection from the design tree context menu,passed,14.39
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode 当前图纸版本已发布时标绿，升档后从悬停说明查看上次发布版本,passed,58.35
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode 优先显示结构待补全，悬停保留审核状态和引用版本说明,passed,9.08
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode 红色异常优先于橙色提示，仍保留全部状态,passed,6.56
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode 嵌入组件显示随父装配存档，不显示缺失或未入库,passed,4.96
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode 收到客户端本地轻量预览缩略图后在图标前显示小图，未返回时只显示原图标,passed,8.48
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode initially expands only the root level and allows deeper levels to be opened manually,passed,24.04
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode does not repeat the drawing number as a meaningless second line,passed,6.09
+DocumentTreeNode.test.ts,uiApproval,DocumentTreeNode 未命中后随只读缓存到达重新取图，过期回包不显示，切换会话后清除旧图,passed,9.5
+ElectricalApprovalTask.test.ts,uiLast,当前节点单据审批 只读取本单，按版本签署并清除金额,passed,64.43
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 仅发单笔查询和一次决策，处理完立即清除快照，退回须有原因,passed,28.55
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 保留移除项、缺失提示与节点必填意见,passed,16.25
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 撤权、同岗已处理等失效响应 403 清空详情,passed,9.45
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 撤权、同岗已处理等失效响应 404 清空详情,passed,9.29
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 撤权、同岗已处理等失效响应 409 清空详情,passed,8.51
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 越项目快照不可显示、不可办理,passed,3.06
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 跨公司切换后忽略上一令牌未完成的响应,passed,3.13
+ElectricalApprovalTask.test.ts,uiLast,电气专属待办 中断时先重新核对资格后才能再次签批,passed,21.33
+ElectricalDrawingReleasePanel.test.ts,regUI,电气图纸统一发布工作区 新建、草稿、提交和撤回共用工作区，保留创建时的版本，实际提交仍走授权接口,passed,187.08
+ElectricalDrawingReleasePanel.test.ts,regUI,电气图纸统一发布工作区 仅当前发布单匹配本人待办时允许签批，不将源目录候选当作历史冻结图纸,passed,132.54
+ElectricalDrawingReleasePanel.test.ts,regUI,电气图纸统一发布工作区 待办只读送审版本，未完成审阅禁止通过，退回必填原因，撤权清空,passed,32.6
+ElectricalDrawingReleasePanel.test.ts,regUI,电气图纸统一发布工作区 归档仅按项目权限和发布单加载，切换记录时旧响应不得串入,passed,27.13
+EngineeringKitActivityButton.test.ts,regUI,套件启停维护 停用时提交当前数据版本，保留发布和引用信息并回传保存结果,passed,94.22
+EngineeringKitActivityButton.test.ts,regUI,套件启停维护 恢复启用和取消操作使用相同入口，取消不提交,passed,23.99
+EngineeringKitActivityButton.test.ts,regUI,套件启停维护 无管理权限不显示操作，保存失败不伪造状态变化,passed,16.57
+EngineeringKitAssets.test.ts,regUI,"套件资料维护 uploads against the kit identity, reloads attachments and keeps its released composition untouched",passed,551.8
+EngineeringKitAssets.test.ts,regUI,套件资料维护 retains already uploaded files when a later file fails,passed,239.85
+EngineeringKitAssets.test.ts,regUI,套件资料维护 lets view-only users download without showing upload or category changes,passed,108.19
+EngineeringKitAssets.test.ts,regUI,套件资料维护 uses the material editor while keeping kit identity read-only and saves only library metadata,passed,227.31
+EngineeringKitAssets.test.ts,regUI,套件资料维护 uploads a picture using kit identity and selects the first cover without saving draft text,passed,213.92
+EngineeringKitAssets.test.ts,regUI,套件资料维护 rejects a sixth picture and preserves entered text after a version conflict,passed,189.42
+EngineeringKitDetails.test.ts,regUI,套件只读明细 工程师仅查看已发布版本及完整明细字段,passed,270.72
+EngineeringKitDetails.test.ts,regUI,套件只读明细 标准化可切换草稿和历史已发布版本，不修改明细,passed,110.52
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 料号和型号复制原文，不触发套件展开,passed,501.49
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 点击套件整行在行下展开当前版本的物料、单位和每套数量，再点收起,passed,297.51
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 只读账号展开已发布版本，不显示草稿物料或维护入口,passed,199.92
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 多个套件可分别展开，箭头与料号的展开状态保持一致,passed,233.07
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 刷新后展开行展示新明细，撤销维护权限后切回已发布版本,passed,216.67
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 手输小数按数值保存草稿，重新打开保留小数且不补零,passed,1087.62
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 分类筛选沿用套件已调整的归属而非发布版本中的旧分类,passed,204.58
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary shows the virtual kit fields and synchronized standard material classification,passed,147.56
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary uses one fixed detail group with a 200px name field and no add-group control,passed,314.5
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary publishes the current draft from the full-page editor,passed,529.37
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 套件列表与维护页共用启停状态，恢复后才能发布,passed,528.43
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 工程师可点击数量查看已发布明细，且无维护入口,passed,283.85
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 识别实际接口的数字草稿状态，保留手动型号并在发布后显示已发布,passed,661.89
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary searches the server for real material outside the initial list and keeps selected details across searches,passed,463.51
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary 新查询只显示本次匹配物料，前面已添加行保留料号名称和明细,passed,633.18
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary does not replace newer search results with a late response or offer unapproved and archived material,passed,489.09
+EngineeringKitLibrary.test.ts,regUI,EngineeringKitLibrary loads existing kit component details even when they are outside the initial material list,passed,505.4
+ExpenseRequests.test.ts,regUI,费用申请 刷新后不再显示失效申请的详情、金额和审批入口 empty,passed,151.5
+ExpenseRequests.test.ts,regUI,费用申请 刷新后不再显示失效申请的详情、金额和审批入口 denied,passed,28.18
+ExpenseRequests.test.ts,regUI,费用申请 旧项目审批延迟返回不解除新项目加载，切换项目和申请只查一次,passed,30.84
+ExpenseRequests.test.ts,regUI,费用申请 审批成功后目录读取失败时提示刷新，禁止重复审批,passed,18.87
+ExpenseRequests.test.ts,regUI,费用申请 masks every amount for an approver without financial access,passed,11.34
+ExpenseRequests.test.ts,regUI,费用申请 withdraws the current revision and refreshes the closed approval state,passed,17.9
+ExpenseRequests.test.ts,regUI,"费用申请 requires a demand date and retains department when changing purpose, with strict 2000 threshold",passed,100.05
+ExpenseRequests.test.ts,regUI,费用申请 renders network failures as Chinese messages,passed,11.88
+HistoricalBomSync.test.ts,regUI,无授权公司隐藏入口,passed,39.17
+HistoricalBomSync.test.ts,regUI,公司范围跨页选择，只有完整唯一匹配默认勾选，取消确认不写入,passed,1705.16
+HistoricalBomSync.test.ts,regUI,支持批量粘贴精确项目号，过滤未授权或不存在的项目，仅核对筛选结果,passed,503.76
+HistoricalBomSync.test.ts,regUI,刷新服务端快照后不沿用部分匹配项目的人工勾选,passed,417.22
+HistoricalBomSync.test.ts,regUI,同项目多个候选须人工选择并重新核对，之后仅提交勾选项和新的核对标识,passed,684.75
+HistoricalBomSync.test.ts,regUI,只允许缺号且有标识的类型明示放行，保留已关联项和冲突项,passed,707.83
+HistoricalBomSync.test.ts,regUI,按类型单独关联，取消不写入，确认只发本项目的非标件及原始料号,passed,417.59
+HistoricalBomSync.test.ts,regUI,关闭不停止后台，重开恢复进度，增量核对、暂停继续、失败重试均保留已完成项,passed,813.62
+HistoricalBomSync.test.ts,regUI,切换账号公司丢弃旧任务的迟到结果,passed,345.08
+HistoricalBomSync.test.ts,regUI,按事业部、建项日、订单日、主子项目、状态过滤，缺日期的记录不匹配范围,passed,0.95
+HistoricalBomSync.test.ts,regUI,导出异常沿用 Excel 模板，保留料号前导零、原值与业务日期，不将文本识别成公式,passed,127.08
+MaterialBrandLibrary.test.ts,regUI,默认50条，沿用全局50/100/200选项，换页和切换每页条数正确,passed,1492.75
+MaterialBrandLibrary.test.ts,regUI,搜索品牌和曾用名称，忽略大小写与首尾空格，搜索及清空回到第一页,passed,771.37
+MaterialBrandLibrary.test.ts,regUI,翻页后仍保存原选中的品牌，曾用名称搜索能找到改名结果,passed,785.54
+MaterialBrandLibrary.test.ts,regUI,只读人员也可搜索和分页，不能维护品牌,passed,260.31
+MaterialBrandSelect.test.ts,regUI,只允许选择库内品牌，停用品牌保留显示并禁止新选,passed,242.19
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments 计量单位选项仅显示名称，选择时仍保存U9编码,passed,1087.55
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments removes the numbering explanation and places pictures above the form and file lists below it,passed,608.91
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments 标准化可在详情中单独上传2D，普通维护权限不开放2D上传且旧图不可删除,passed,592.41
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments rejects the whole batch when existing pictures plus selected files exceed five,passed,634.19
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments marks the selected cover and requests a switch to another existing image,passed,465.02
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments preserves historical pictures beyond the limit while preventing new uploads,passed,512.67
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments allows read-only attachment downloads while disabling uploads and cover changes,passed,423.7
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments releases thumbnails returned after the editor closes,passed,428.51
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments confirms the selected attachment before deleting and locks other mutations until completion,passed,482.77
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments keeps the attachment when deletion is cancelled or fails,passed,524.14
+MaterialEditorDialog.test.ts,regUI,MaterialEditorDialog attachments hides deletion when permission or the entry capability is absent,passed,459.84
+MaterialImagePreview.test.ts,regUI,"MaterialImagePreview loads original images and starts at the selected cover, then browses all pictures",passed,159.55
+MaterialImagePreview.test.ts,regUI,MaterialImagePreview uses editor attachment metadata and excludes documents from the image gallery,passed,22.23
+MaterialImagePreview.test.ts,regUI,MaterialImagePreview releases a late original image after the preview closes,passed,28.93
+MaterialImagePreview.test.ts,regUI,MaterialImagePreview does not fetch an image after closing while the attachment list is pending,passed,14.78
+MaterialImagePreview.test.ts,regUI,MaterialImagePreview shows a Chinese error and retries the failed original,passed,32.84
+MaterialInventory.test.ts,regUI,MaterialInventory 按确认顺序显示库存快照字段和最近刷新时间,passed,531.01
+MaterialInventory.test.ts,regUI,MaterialInventory 修改筛选条件后应用搜索时才请求库存,passed,316.13
+MaterialInventory.test.ts,regUI,MaterialInventory 品牌和项目索引可检索并按项目联动子项目,passed,280.04
+MaterialInventory.test.ts,regUI,MaterialInventory 在同一个入口提交型号和筛选，分页沿用已提交的关键词，清空时恢复默认,passed,318.32
+MaterialInventory.test.ts,regUI,MaterialInventory 短型号仍可提交给服务端进行完整匹配,passed,256.13
+MaterialInventory.test.ts,regUI,MaterialInventory 收到料品行查询请求后实时刷新该料号并显示零库存,passed,279.57
+MaterialManagement.test.ts,regUI,MaterialManagement 隐藏无查看权限页签，并阻止记忆或外部请求打开它们,passed,1199.48
+MaterialManagement.test.ts,regUI,MaterialManagement 品牌筛选独立查询全部品牌，已选品牌不限制下一次候选,passed,682.48
+MaterialManagement.test.ts,regUI,MaterialManagement 品牌筛选打字和选择时保留当前页，点击搜索后才按新品牌查询第一页,passed,628.02
+MaterialManagement.test.ts,regUI,MaterialManagement 品牌筛选忽略晚到的旧候选，快速输入后保留最新搜索结果,passed,435.34
+MaterialManagement.test.ts,regUI,MaterialManagement loads only the material directory on entry and defers approval payloads until the tab opens,passed,616.05
+MaterialManagement.test.ts,regUI,"MaterialManagement shares an in-flight material query across initialization, sort and repeated searches",passed,555.74
+MaterialManagement.test.ts,regUI,MaterialManagement cancels an older query and keeps the latest result when old responses arrive late,passed,627.13
+MaterialManagement.test.ts,regUI,MaterialManagement shows and searches the master list while background approval data is still pending,passed,561.44
+MaterialManagement.test.ts,regUI,MaterialManagement 点击料号和规格复制原值，点击名称查看同一料品详情,passed,785.06
+MaterialManagement.test.ts,regUI,MaterialManagement keeps the newest search result when an older search responds later,passed,1546.83
+MaterialManagement.test.ts,regUI,MaterialManagement 上传Excel后先预检，确认后按分类审核规则导入,passed,815.01
+MaterialManagement.test.ts,regUI,MaterialManagement opens the selected material association from the material master list,passed,1291.97
+MaterialManagement.test.ts,regUI,MaterialManagement summarizes configured materials on the association tab and keeps the requested tab order,passed,1667.45
+MaterialManagement.test.ts,regUI,MaterialManagement 工程师可新增或批量导入草稿，但不显示维护和批准操作,passed,980.6
+MaterialManagement.test.ts,regUI,MaterialManagement 新增草稿处理筛选 旧料品 →  并返回第一页置顶高亮，保留附件上传弹窗,passed,6365.81
+MaterialManagement.test.ts,regUI,MaterialManagement 新增草稿处理筛选 料品 → 料品 并返回第一页置顶高亮，保留附件上传弹窗,passed,7451.45
+MaterialManagement.test.ts,regUI,MaterialManagement 仅在点击搜索或按回车时应用主档搜索与工具栏筛选,passed,1052.32
+MaterialManagement.test.ts,regUI,MaterialManagement 保存冲突在弹窗内显示且保留输入，重试及重新打开清除旧错误,passed,1230.38
+MaterialManagement.test.ts,regUI,MaterialManagement 料号审批刷新同时加载最新待审批和同步内容，不执行审批或同步,passed,645.43
+MaterialManagement.test.ts,regUI,MaterialManagement 标准化审批料号时可选择任一开放分类并将选择的分类提交给后端,passed,738.64
+MaterialManagement.test.ts,regUI,MaterialManagement 新增料品的品牌从品牌库筛选选择，不允许绕过品牌库创建,passed,463.78
+MaterialManagement.test.ts,regUI,MaterialManagement 主档指定列排序传给后端，翻页保留排序，取消后恢复默认,passed,655.99
+MaterialManagement.test.ts,regUI,MaterialManagement 主档页外的普通草稿进入第一步，批准后在第二步保留统一信息且不自动同步,passed,897.02
+MaterialManagement.test.ts,regUI,MaterialManagement 普通草稿与BOM申请按料品去重，BOM审批权限不能批准普通主档,passed,591.26
+MaterialManagement.test.ts,regUI,MaterialManagement 只高亮未停用草稿，批准后重新加载列表并取消黄色标记,passed,793.09
+MaterialManagement.test.ts,regUI,MaterialManagement queries inventory in place and displays the sum of 2.5 and 3 as integer 6,passed,334.11
+MaterialManagement.test.ts,regUI,MaterialManagement queries inventory in place and displays the sum of 2.4 and 3 as integer 5,passed,367.69
+MaterialManagement.test.ts,regUI,MaterialManagement queries inventory in place and displays the sum of 0 and 0 as integer 0,passed,376.0
+MaterialManagement.test.ts,regUI,"MaterialManagement queries inventory in place and displays the sum of 1000 and 234 as integer 1,234",passed,314.25
+MaterialManagement.test.ts,regUI,MaterialManagement 一键只勾选本页未停用草稿，清除非草稿选择，重复点击不取消,passed,2775.88
+MaterialManagement.test.ts,regUI,MaterialManagement 多选库存原列回填整数和零，失败可重试，临时编号跳过且不切换页面,passed,777.3
+MaterialManagement.test.ts,regUI,MaterialManagement 没有本页草稿时禁用勾选按钮，未选料品的库存查询保留库存页入口,passed,736.34
+MaterialManagement.test.ts,regUI,MaterialManagement 加载料品且不在主档顶部显示U9C写入提示,passed,524.01
+MaterialManagement.test.ts,regUI,MaterialManagement 料号审批页签汇总待审批和待同步数量,passed,944.26
+MaterialManagement.test.ts,regUI,MaterialManagement U9C重量为零时按未填写显示且不拼接重量单位代码,passed,897.39
+MaterialManagement.test.ts,regUI,MaterialManagement 可按品牌筛选料品列表,passed,512.91
+MaterialManagement.test.ts,regUI,MaterialManagement 料品列表默认每页50条并可切换为100或200条,passed,4971.3
+MaterialManagement.test.ts,regUI,MaterialManagement 料品主档左侧显示启用分类并可快速筛选,passed,1260.11
+MaterialManagement.test.ts,regUI,MaterialManagement 未开放创建和未映射的有效分类可在主档查询，新增料品只显示开放分类,passed,950.6
+MaterialManagement.test.ts,regUI,MaterialManagement U9C接口设置已迁移到系统管理，不再出现在料品管理,passed,536.31
+MaterialManagement.test.ts,regUI,MaterialManagement 取号设置可按料品分类维护审核和查重规则,passed,633.68
+MaterialManagement.test.ts,regUI,MaterialManagement 料号审批表使用固定自适应列宽且右侧操作列保留在表格内,passed,849.06
+MaterialManagement.test.ts,regUI,MaterialManagement 将审批与同步合并为单表，批准后可在同一行同步,passed,1504.48
+MaterialManagement.test.ts,regUI,MaterialManagement 料号审批默认只显示待审批，并将审批和同步历史合并为与当前处理一致的只读列表,passed,790.8
+MaterialManagement.test.ts,regUI,MaterialManagement 当前处理统一列表每页50条并可翻页,passed,5796.34
+MaterialManagement.test.ts,regUI,MaterialManagement 人工行项目申请仍留在当前处理，完成U9C与A1 BOM后才进入历史,passed,742.24
+MaterialManagement.test.ts,regUI,MaterialManagement 自动BOM同步任务 Succeeded 不进入人工处理及批量选择,passed,843.12
+MaterialManagement.test.ts,regUI,MaterialManagement 自动BOM同步任务 Failed 不进入人工处理及批量选择,passed,875.71
+MaterialManagement.test.ts,regUI,MaterialManagement 自动BOM同步任务 PreviewReady 不进入人工处理及批量选择,passed,582.88
+MaterialManagement.test.ts,regUI,MaterialManagement 自动BOM同步任务 Running 不进入人工处理及批量选择,passed,568.71
+MaterialManagement.test.ts,regUI,MaterialManagement 自动BOM料号不进入人工审批列表及数量，也不能被残留选择批量批准,passed,552.2
+MaterialManagement.test.ts,regUI,MaterialManagement 批量批准逐项处理并显示失败原因,passed,1154.36
+MaterialManagement.test.ts,regUI,MaterialManagement 批准遇到来源BOM删除时刷新待办并显示撤回原因,passed,832.31
+MaterialManagement.test.ts,regUI,MaterialManagement 批量批准遇到来源BOM删除时刷新待办并显示撤回原因,passed,700.11
+MaterialManagement.test.ts,regUI,MaterialManagement 等待U9C返回正式料号时持续显示当前处理进度,passed,930.77
+MaterialManagement.test.ts,regUI,MaterialManagement 批量退回只填写一次统一原因并逐项提交,passed,900.45
+MaterialManagement.test.ts,regUI,MaterialManagement 普通料品申请选中后可批量退回,passed,742.26
+MaterialManagement.test.ts,regUI,MaterialManagement 单项退回要求填写原因并在审批历史中供只读用户查看,passed,858.75
+MaterialManagement.test.ts,regUI,MaterialManagement 新增料品时必须主动选择分类后才生成料号,passed,1025.65
+MaterialManagement.test.ts,regUI,MaterialManagement 编辑已保存料品时加载附件并允许下载,passed,1126.28
+MaterialManagement.test.ts,regUI,MaterialManagement 料品主档删除附件后更新列表数量且保留其他附件,passed,2737.72
+MaterialManagement.test.ts,regUI,MaterialManagement 在料品主档切换封面时更新版本，并拒绝超出五张的图片批次,passed,1313.56
+MaterialManagement.test.ts,regUI,MaterialManagement 料品操作移到列表上方并通过复选框选择,passed,441.94
+MaterialManagement.test.ts,regUI,MaterialManagement 已停用但未确认写入U9C的料品仍可删除,passed,465.26
+MaterialManagement.test.ts,regUI,MaterialManagement 选择单个已停用料品后可保留原料号直接启用,passed,462.18
+MaterialManagement.test.ts,regUI,MaterialManagement 启用保存排队期间锁定入口，避免重复提交,passed,458.77
+MaterialManagement.test.ts,regUI,MaterialManagement 对账差异可按PLM已批准基线同步，保留U9C来源,passed,437.27
+MaterialManagement.test.ts,regUI,MaterialManagement 启停同步失败可在主档行重试，不重新修改PLM状态,passed,590.72
+MaterialManagement.test.ts,regUI,MaterialManagement 安全删除会把所选料品逐条交给后端校验,passed,608.28
+MaterialManagement.test.ts,regUI,MaterialManagement 安全删除失败后保留失败料品的选择状态以便重试,passed,734.4
+MaterialManagement.test.ts,regUI,MaterialManagement 历史已同步但实时U9可能缺失的料品允许提交安全删除校验,passed,388.95
+MaterialManagement.test.ts,regUI,MaterialManagement supports on-demand read-only U9C lookup from the material list,passed,745.88
+MaterialManagement.test.ts,regUI,MaterialManagement U9C存在且同步删除合同已启用时显示可同步删除,passed,527.22
+MaterialManagement.test.ts,regUI,MaterialManagement 多选料品后逐条查询U9C并分别显示校验结果,passed,480.79
+MaterialManagement.test.ts,regUI,MaterialManagement 查询U9C时显示历史来源限制并保留原系统关联,passed,469.0
+MaterialManagement.test.ts,regUI,MaterialManagement 查询U9C时同时显示PLM引用数量,passed,558.91
+MaterialManagement.test.ts,regUI,MaterialManagement 删除预检接口不可用时保留U9查询结果并关闭删除判定,passed,493.29
+MaterialManagement.test.ts,regUI,MaterialManagement 查询U9C时对同编码料品校验规格并显示冲突,passed,776.12
+MaterialManagement.test.ts,regUI,MaterialManagement 编辑 NeedsReview 料品，U9确认 false 时锁定为 false,passed,1237.18
+MaterialManagement.test.ts,regUI,MaterialManagement 编辑 Pending 料品，U9确认 false 时锁定为 true,passed,1262.29
+MaterialManagement.test.ts,regUI,MaterialManagement 编辑 NeedsReview 料品，U9确认 true 时锁定为 false,passed,1116.59
+MaterialManagement.test.ts,regUI,MaterialManagement 已批准但未同步成功的料品可编辑并生成新的创建预览,passed,1412.87
+MaterialManagement.test.ts,regUI,MaterialManagement 勾选多行后可批量修改指定字段,passed,1586.1
+MaterialManagement.test.ts,regUI,MaterialManagement 没有BOM和料品编辑权限时不显示编辑操作,passed,503.04
+MaterialManagement.test.ts,regUI,MaterialManagement 旧同步任务入口重定向到料号审批且不显示已废止任务,passed,547.3
+MaterialManagement.test.ts,regUI,MaterialManagement 可多选任务创建后台批次并按固定状态显示最终结果,passed,832.03
+MaterialManagement.test.ts,regUI,MaterialManagement 批量同步只提交后端允许的任务状态并在结束后清除勾选,passed,731.08
+MaterialManagement.test.ts,regUI,MaterialManagement PLM已生效修改可重试同步完整任务范围，无需重新勾选字段,passed,679.76
+MaterialManagement.test.ts,regUI,MaterialManagement 重复料号失败任务保持原料号并提示不覆盖U9,passed,550.13
+MaterialManagement.test.ts,regUI,MaterialManagement 只读工程师不请求受限的同步批次，也不显示权限错误,passed,456.97
+MaterialManagement.test.ts,regUI,MaterialManagement 刷新页面后恢复本人运行中的后台批次并显示最终结果,passed,571.12
+MaterialRelationDirectory.test.ts,regUI,关联配置统一分类 料号和型号只复制对应原文，不改变整行展开状态,passed,391.32
+MaterialRelationDirectory.test.ts,regUI,关联配置统一分类 父分类包含子分类，多分类匹配，未分类仅包含无归属项,passed,0.68
+MaterialRelationDirectory.test.ts,regUI,关联配置统一分类 按继承分类筛选，点击整行展开已发布配件，重复点击收起,passed,239.28
+MaterialRelationDirectory.test.ts,regUI,关联配置统一分类 标准化人员补选写回主料分类，已有分类只显示继承信息,passed,91.01
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor 只读旧版配置保留主物料型号品牌备注，不依赖维护人员专用搜索接口,passed,642.18
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor 精确料号搜索只显示命中项，已选料号仍保留正确显示,passed,754.73
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor 无匹配结果时不显示历史已选项，并丢弃迟到的旧查询,passed,597.71
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor 料品套件可按型号搜索并作为共享主料保存,passed,832.03
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor 新增配置直接维护多主料，统一保存同一份配件规则,passed,721.25
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor 主料已归属其他配置时不可直接覆盖，未保存的范围修改不可发布,passed,741.92
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor maintains association data directly for the selected material without template wording,passed,711.46
+MaterialRelationEditor.test.ts,regUI,MaterialRelationEditor shows the effective association read-only to engineers,passed,222.5
+OutsidePurchase.test.ts,regUI,读写接口按 BomKind 枚举发送并解析原始项目单据，新建与修改使用不同路由,passed,29.31
+OutsidePurchase.test.ts,regUI,独立使用项目权限和申请人，撤权、其他账号、缺失分类权限均不能维护,passed,1.85
+OutsidePurchase.test.ts,regUI,非标仅能从BOM引用，排除删除和未批准料品；控制来源、重复料号和额外数量,passed,1.6
+OutsidePurchase.test.ts,regUI,按来源搜索并一次提交混合清单，不带入原数量和倍率，其他原因必须填写说明,passed,276.93
+OutsidePurchase.test.ts,regUI,草稿回填后编辑不修改原记录，接口失败保留编辑，重试更新同单,passed,66.54
+OutsidePurchase.test.ts,regUI,审批记录显示混合清单与费用归属，申请人可撤回，无设备基线和增补影响,passed,56.92
+OutsidePurchase.test.ts,regUI,移动端查看同一份计划外快照，清单不可用时不能批准,passed,71.33
+OutsidePurchase.test.ts,regUI,从项目发布进入计划外购买，移除权限后只能查看原记录,passed,226.33
+OutsidePurchase.test.ts,regUI,Release 入口保存中撤销购买权限时解锁记录和导航，过期响应不得触发提交,passed,426.7
+OutsidePurchase.test.ts,regUI,Standard 入口保存中撤销购买权限时解锁记录和导航，过期响应不得触发提交,passed,994.77
+OutsidePurchase.test.ts,regUI,混单三类物料只保存一次，非标引用真实行，额外数量不乘倍率，按页查询不重复读取,passed,139.66
+OutsidePurchase.test.ts,regUI,保存非标遇到图纸变化时保留输入，不能进入审批，核对后允许重试,passed,40.86
+OutsidePurchase.test.ts,regUI,申请人自检可以撤回，驳回后可原单重新提交或撤回草稿，已发布仅可查看,passed,40.02
+OutsidePurchase.test.ts,regUI,被指派待办和移动审批保留同人跳过记录，将实际办理人定位到后续节点,passed,79.69
+OutsidePurchase.test.ts,regUI,桌面与移动共用的被指派审批页展示三类物料和受控版本，退回须有意见，提交携带单据版本,passed,42.42
+OutsidePurchase.test.ts,regUI,移动审批无完整清单时隐藏操作，正常清单退回要求意见，失败重试保留意见,passed,50.37
+OutsidePurchaseEditor.test.ts,regUI,购买信息和记录同列，操作与物料清单分开，取消新建返回历史,passed,152.15
+OutsidePurchaseEditor.test.ts,regUI,主档引用权限撤销时隐藏主档入口并阻止保存，移除主档项后仍能用项目 BOM,passed,41.74
+OutsidePurchaseEditor.test.ts,regUI,共用发布页不重复购买原因和说明，权限不足告警和移动端摘要保留,passed,7.64
+PermissionCenter.test.ts,regUI,统一权限中心 一级料号申请归入项目中心 BOM 公共维护，独立于 BOM 编辑授权，保留已有范围（已授权=false）,passed,195.48
+PermissionCenter.test.ts,regUI,统一权限中心 一级料号申请归入项目中心 BOM 公共维护，独立于 BOM 编辑授权，保留已有范围（已授权=true）,passed,89.09
+PermissionCenter.test.ts,regUI,统一权限中心 申请一级料号保存范围 'company' → 'MainDesigner'，撤销保存后重勾仅限主设计,passed,336.69
+PermissionCenter.test.ts,regUI,统一权限中心 申请一级料号保存范围 'MainDesigner' → 'role-project.assigned'，撤销保存后重勾仅限主设计,passed,208.09
+PermissionCenter.test.ts,regUI,统一权限中心 申请一级料号保存范围 undefined → 'MainDesigner'，撤销保存后重勾仅限主设计,passed,163.57
+PermissionCenter.test.ts,regUI,统一权限中心 申请一级料号保存范围 undefined → 'role-project.assigned'，撤销保存后重勾仅限主设计,passed,194.46
+PermissionCenter.test.ts,regUI,统一权限中心 仅保留只读先展示增减和敏感项，取消无变化，应用后仅改草稿,passed,111.12
+PermissionCenter.test.ts,regUI,统一权限中心 电气主管审核与终审归入我的待办，公司资格不带出项目或发布授权,passed,40.33
+PermissionCenter.test.ts,regUI,统一权限中心 电气专属发布目录独立分组，授权时仅补电气前置，不引入通用管理、机械或审批权限,passed,51.63
+PermissionCenter.test.ts,regUI,统一权限中心 C3 仅本项目硬件工程师范围只读展示，不增加可选择的分工条件,passed,51.9
+PermissionCenter.test.ts,regUI,统一权限中心 历史项目范围只读显示，预览切换影响并在版本失效后重试,passed,82.24
+PermissionCenter.test.ts,regUI,统一权限中心 撤回范围选择时中止原预览，迟到结果不影响当前选择,passed,66.62
+PermissionCenter.test.ts,regUI,统一权限中心 提示历史事业部范围和本角色缺少的业务组合权限，不自动补授,passed,38.92
+PermissionCenter.test.ts,regUI,统一权限中心 授权发起立项不会联动预算，审批明确提示本人回避,passed,70.58
+PermissionCenter.test.ts,regUI,统一权限中心 费用审批复用目录的金额说明和申请查看前置，不联动项目写入或通用审批,passed,44.6
+PermissionCenter.test.ts,regUI,统一权限中心 说明常驻可检索，并区分两项下载和两类 BOM,passed,51.3
+PermissionCenter.test.ts,regUI,统一权限中心 分工权限独立展示，项目经理旧范围只读，新增六项计划权限默认按项目分工,passed,165.97
+PermissionCenter.test.ts,regUI,统一权限中心 分配设计人员显示现有适用关系并提供范围编辑,passed,37.64
+PermissionCenter.test.ts,regUI,统一权限中心 铭牌分项补选同范围前置权限，修复已有授权：true,passed,90.56
+PermissionCenter.test.ts,regUI,统一权限中心 铭牌分项补选同范围前置权限，修复已有授权：false,passed,77.42
+PermissionCenter.test.ts,regUI,统一权限中心 项目权限在不限分工与按分工限制之间互斥，完成前可取消,passed,64.21
+PermissionCenter.test.ts,regUI,统一权限中心 角色未对应具体项目岗位也能选择独立的项目分工限制,passed,50.89
+PermissionCenter.test.ts,regUI,统一权限中心 只提交独立范围，不使用角色的推荐岗位或修改岗位配置,passed,85.64
+PermissionCenter.test.ts,regUI,统一权限中心 旧适用关系只显示一个标签，确认其他权限时保留旧范围,passed,149.45
+PermissionCenter.test.ts,regUI,统一权限中心 新授权存档图档默认选择独立的项目分工范围，已有岗位配置：true,passed,49.55
+PermissionCenter.test.ts,regUI,统一权限中心 新授权存档图档默认选择独立的项目分工范围，已有岗位配置：false,passed,45.17
+PermissionCenter.test.ts,regUI,统一权限中心 新勾选和全选应用建议范围，已授权的项目操作及跨项目审批沿用各自范围,passed,86.04
+PermissionCenter.test.ts,regUI,统一权限中心 为项目模板手动勾选场地分配不会附带公司的场地查看权限,passed,32.97
+PermissionCenter.test.ts,regUI,统一权限中心 装配场地首行查看，分配与布局管理分开授权，撤销查看会移除两项操作,passed,54.87
+PermissionCenter.test.ts,regUI,统一权限中心 预算页签首行用于查看授权，按业务组搜索时仍显示匹配组,passed,41.84
+PermissionCenter.test.ts,regUI,统一权限中心 父导航下先显示子分类标题，再显示该子分类的查看权限和业务分组,passed,34.45
+PermissionCenter.test.ts,regUI,统一权限中心 显示工作台视角的使用位置和岗位范围，并支持组合搜索,passed,33.46
+PermissionCenter.test.ts,regUI,统一权限中心 在工时管理的说明列显示三项管理权限的人员范围、操作及共同授权条件,passed,28.29
+PermissionCenter.test.ts,regUI,统一权限中心 预算权限显示各阶段术语并兼容按原名称检索,passed,40.65
+PermissionCenter.test.ts,regUI,统一权限中心 撤销前置查看会同步撤销依赖操作，确认后保存,passed,62.12
+PermissionCenter.test.ts,regUI,统一权限中心 只读账号不能编辑和保存，检查结果显示来源,passed,42.6
+PermissionCenter.test.ts,regUI,统一权限中心 保存作废图档时只添加权限中心可以配置的前置权限,passed,63.41
+PermissionCenter.test.ts,regUI,统一权限中心 按侧栏顺序及子页分类，跨分类搜索保留待保存授权,passed,79.68
+PermissionCenter.test.ts,regUI,统一权限中心 切换检查项目保留人员，较早的请求不会覆盖当前结果,passed,40.93
+ProcurementTracking.test.ts,regUI,ProcurementTracking 已取消物料保留在备料中，请购状态优先于常备件并与筛选导出一致,passed,826.98
+ProcurementTracking.test.ts,regUI,ProcurementTracking 常备件替换两列采购状态，筛选和导出一致且不修改采购数量,passed,340.0
+ProcurementTracking.test.ts,regUI,ProcurementTracking 列设置可添加图纸附件，采购只读已发布文件并保留个人设置,passed,1648.09
+ProcurementTracking.test.ts,regUI,ProcurementTracking 备料补显当前BOM附件时明确说明来源且保持只读,passed,499.98
+ProcurementTracking.test.ts,regUI,ProcurementTracking 非标件仅查询制造数据，批次可展开，导出合格领用口径且刷新不访问U9C,passed,3357.93
+ProcurementTracking.test.ts,regUI,ProcurementTracking 使用当前BOM影响属性覆盖已发布备料快照且不改变其他字段,passed,243.89
+ProcurementTracking.test.ts,regUI,ProcurementTracking 统计按有效需求行计算齐套率，购买数到齐但不足需求不能计齐套,passed,242.69
+ProcurementTracking.test.ts,regUI,ProcurementTracking 混合BOM统计和卡片筛选共用需求范围，待确认单列显示,passed,4667.48
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存右侧显示项目计划主任务的装配、调试日期,passed,330.77
+ProcurementTracking.test.ts,regUI,ProcurementTracking 导出文件优先用子项目号，日期按中国时区且流水刷新保留、次日重置,passed,1108.74
+ProcurementTracking.test.ts,regUI,ProcurementTracking 关键词支持料号、名称、型号，五项筛选组合且采购员可匹配合并姓名,passed,1763.52
+ProcurementTracking.test.ts,regUI,ProcurementTracking 品牌后可按标准件、非标件、电气件筛选，兼容中英文类别值且重置生效,passed,1595.65
+ProcurementTracking.test.ts,regUI,ProcurementTracking 材料出库和杂发共用两列、独立两行，保留日期数量来源且导出不重复采购数量,passed,817.74
+ProcurementTracking.test.ts,regUI,ProcurementTracking 超期筛选沿用后端逐单判定，缺失交期不判超期且不重复计算数量,passed,785.71
+ProcurementTracking.test.ts,regUI,ProcurementTracking 未入库、未出库按当前行是否存在对应仓库记录筛选，下拉单选支持交集且可重置,passed,824.01
+ProcurementTracking.test.ts,regUI,ProcurementTracking 默认保持原始顺序且移除关键物料筛选,passed,564.49
+ProcurementTracking.test.ts,regUI,ProcurementTracking 筛选回首页，导出全部匹配记录并保留排序，切换项目清空条件,passed,7625.5
+ProcurementTracking.test.ts,regUI,ProcurementTracking 默认每页50条，翻页不重编序号，切换条数或项目回首页且刷新后限制页码,passed,15028.27
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按确认顺序显示默认列和发布后的PR、PO状态,passed,319.55
+ProcurementTracking.test.ts,regUI,ProcurementTracking 日期、数量、状态和标识列使用指定固定宽度，其他列保持自适应,passed,1284.35
+ProcurementTracking.test.ts,regUI,ProcurementTracking 导出全部分页记录，遵循固定列顺序及排序，补齐库存且保留数值,passed,1286.73
+ProcurementTracking.test.ts,regUI,ProcurementTracking 空记录禁用导出；库存失败不导出误导性空值,passed,347.73
+ProcurementTracking.test.ts,regUI,ProcurementTracking 等待库存期间切换项目则取消旧项目导出,passed,330.26
+ProcurementTracking.test.ts,regUI,ProcurementTracking 同料号多个PR批次保留分行，延续行不重复显示总量，单元格按显示日期着色,passed,395.57
+ProcurementTracking.test.ts,regUI,ProcurementTracking 五个标识列保留全文及溢出提示并按比例自适应列宽,passed,266.46
+ProcurementTracking.test.ts,regUI,ProcurementTracking purchaseRequisitionDeliveryDate按日期排序，空日期始终置后，取消恢复原顺序,passed,587.18
+ProcurementTracking.test.ts,regUI,ProcurementTracking purchaseDeliveryDate按日期排序，空日期始终置后，取消恢复原顺序,passed,707.11
+ProcurementTracking.test.ts,regUI,ProcurementTracking latestDeliveryDate按日期排序，空日期始终置后，取消恢复原顺序,passed,588.51
+ProcurementTracking.test.ts,regUI,ProcurementTracking 项目号、子项目号和PR默认隐藏，手动开启后保存偏好，恢复默认后重新隐藏,passed,1850.49
+ProcurementTracking.test.ts,regUI,ProcurementTracking 立即刷新只调用只读采购刷新接口,passed,317.81
+ProcurementTracking.test.ts,regUI,ProcurementTracking 空数据只显示一条提示（已发布BOM：false）,passed,241.97
+ProcurementTracking.test.ts,regUI,ProcurementTracking 空数据只显示一条提示（已发布BOM：true）,passed,233.27
+ProcurementTracking.test.ts,regUI,ProcurementTracking 仅预计交期晚于需求日期时标记该单元格（2026-09-08T00:00:00 / 2026-09-07T00:00:00）,passed,307.64
+ProcurementTracking.test.ts,regUI,ProcurementTracking 仅预计交期晚于需求日期时标记该单元格（2026-09-07T23:00:00 / 2026-09-07T01:00:00）,passed,298.07
+ProcurementTracking.test.ts,regUI,ProcurementTracking 仅预计交期晚于需求日期时标记该单元格（2026-09-06 / 2026-09-07）,passed,281.66
+ProcurementTracking.test.ts,regUI,ProcurementTracking 仅预计交期晚于需求日期时标记该单元格（null / 2026-09-07）,passed,278.35
+ProcurementTracking.test.ts,regUI,ProcurementTracking 仅预计交期晚于需求日期时标记该单元格（2026-09-08 / null）,passed,261.35
+ProcurementTracking.test.ts,regUI,ProcurementTracking 仅预计交期晚于需求日期时标记该单元格（invalid / 2026-09-07）,passed,276.59
+ProcurementTracking.test.ts,regUI,ProcurementTracking 仅预计交期晚于需求日期时标记该单元格（2026-09-08 / invalid）,passed,223.78
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/2026-09-13/0）,passed,357.96
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/2026-09-08/0）,passed,223.88
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/2026-09-11/0）,passed,296.67
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/2026-09-12/0）,passed,306.17
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-07/2026-09-08/0）,passed,369.8
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/2026-09-13/2）,passed,365.77
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/2026-09-13/4）,passed,780.56
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/2026-09-13/5）,passed,248.01
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/null/2026-09-13/0）,passed,241.94
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（null/2026-09-12/2026-09-13/0）,passed,279.44
+ProcurementTracking.test.ts,regUI,ProcurementTracking 按需求、预计和最新日期着色，实际全部入库才消除提示（2026-09-09/2026-09-12/invalid/0）,passed,310.01
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存入库按服务端去重汇总结果决定全部完成（false，TRANSFER）,passed,303.8
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存入库按服务端去重汇总结果决定全部完成（true，TRANSFER）,passed,297.46
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存入库按服务端去重汇总结果决定全部完成（false，STOCKIN）,passed,347.74
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存入库按服务端去重汇总结果决定全部完成（true，STOCKIN）,passed,345.0
+ProcurementTracking.test.ts,regUI,ProcurementTracking 累计同批次分次入库，重复收货不累加、其他采购批次和出库不用于取消红色,passed,443.03
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存逐页合计含负库存，同料号不同采购批次只查询一次,passed,348.95
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存状态zero不把未知或不完整结果显示为零,passed,259.56
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存状态missing不把未知或不完整结果显示为零,passed,389.64
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存状态failure不把未知或不完整结果显示为零,passed,306.31
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存状态partial不把未知或不完整结果显示为零,passed,323.02
+ProcurementTracking.test.ts,regUI,ProcurementTracking 旧列设置自动在数量后加入库存，用户隐藏后不再自动开启,passed,557.23
+ProcurementTracking.test.ts,regUI,ProcurementTracking 切换项目后忽略上一项目未完成的库存响应,passed,407.06
+ProcurementTracking.test.ts,regUI,ProcurementTracking 库存设置默认全选，取消不影响库存，保存勾选后更新并按账号记忆,passed,1583.4
+ProcurementTracking.test.ts,regUI,ProcurementTracking 每次打开设置动态获取全部仓库，新出现的非默认仓库也可选择,passed,786.13
+ProductionAllocationDialog.test.ts,regUI,修改已有生产分配 按单位 001 校验手输小数及减量后的分配上限,passed,310.26
+ProductionAllocationDialog.test.ts,regUI,修改已有生产分配 按单位 件 校验手输小数及减量后的分配上限,passed,66.12
+ProductionAllocationDialog.test.ts,regUI,修改已有生产分配 按单位 005 校验手输小数及减量后的分配上限,passed,55.06
+ProductionAllocationDialog.test.ts,regUI,修改已有生产分配 需求已分完仍可修改原批次方式，负责人和原因可留空，失败重试保持同一请求,passed,139.44
+ProductionAllocationDialog.test.ts,regUI,修改已有生产分配 外协改自制时清除供应商引用，冻结或已开工批次不允许提交,passed,89.32
+ProductionBatchDialog.test.ts,regUI,生产批量操作 数量只读随BOM，已分配完也可整批修改，未确认响应时使用同一请求重试,passed,110.55
+ProductionBatchDialog.test.ts,regUI,生产批量操作 只批量调整日期时保留每项原有紧急程度,passed,33.99
+ProductionBatchDialog.test.ts,regUI,生产批量操作 外协信息不完整时阻止整批提交，并跳过无剩余数量的物料,passed,26.0
+ProductionBatchDialog.test.ts,regUI,生产批量操作 包含已加工批次时显示原因并阻止整批提交,passed,16.18
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 内网HTTP使用后置相机拍照入口，照片识别后只发出定位内容,passed,75.59
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 HTTP也显示摄像头扫码，点击后提供HTTPS入口和手机证书配置，不伪装为拍照,passed,37.09
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 安全扫码入口读取失败时展示中文原因，保留摄像头和拍照入口,passed,13.57
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 照片没有二维码时给出中文提示，取消拍照不发出定位,passed,9.15
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 拒绝实时相机授权后可以改用拍照，不展示英文原始异常,passed,17.44
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 实时识别成功只定位一次并释放摄像头,passed,12.46
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 关闭授权等待窗口后，迟到的摄像头流立即关闭,passed,11.56
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 页面卸载时停止取景和摄像头,passed,8.12
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 异步识别期间关闭相机，不使用迟到的结果定位任务,passed,8.87
+ProductionCameraScanner.test.ts,regUI,移动生产摄像头扫码 支持的相机启用连续对焦，放大倍率只在支持的设备上显示和调整,passed,14.86
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter shows progress and blocks repeated package downloads until the request finishes,passed,620.22
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter loads only an index initially and selects the entire package across pages,passed,1232.6
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter exports the full package and cross-page selection as frozen BOM without requiring PDF conversion,passed,1209.46
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter shows frozen BOM fields by default and saves optional columns per user,passed,534.87
+ProductionDrawingCenter.test.ts,regUI,"ProductionDrawingCenter filters projects and release packages by publisher, division and project manager",passed,422.83
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter shows only the current formal version by default and never offers an older PDF while conversion is pending,passed,488.65
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter 同包同版次原件与副本分别扫码、勾选和下载,passed,335.13
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter 同一图号同一版次的副本扫码按发布包定位，旧码遇到多包提示核对,passed,241.17
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter resolves a scanned model and revision to the immutable historical version,passed,178.27
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter downloads selected formal STEP files as an archive and blocks pending PDFs,passed,188.83
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter shows pending STEP state and never falls back to the native SolidWorks source,passed,237.96
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter downloads the published model preview as STEP from the matching row,passed,195.75
+ProductionDrawingCenter.test.ts,regUI,"ProductionDrawingCenter places packages under the selected project and downloads STEP, PDF and full frozen BOM together",passed,239.61
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter does not download a partial bundle when a same-package STEP is not ready,passed,216.93
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter shows material-specific frozen totals and exports shared materials once without mixing units,passed,286.89
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter refuses to export raw single-set quantities when frozen quantity information is missing,passed,195.14
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter shows the server obsolescence reason when cached drawings are no longer allowed for production,passed,194.94
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter rechecks cached drawings and blocks 下载BOM after obsolescence,passed,176.63
+ProductionDrawingCenter.test.ts,regUI,ProductionDrawingCenter rechecks cached drawings and blocks 下载本包 after obsolescence,passed,195.51
+ProductionDrawingQr.test.ts,regUI,右侧正式图纸二维码 铭牌使用设备序列号直接画码，无需正式图纸,passed,52.07
+ProductionDrawingQr.test.ts,regUI,右侧正式图纸二维码 只用当前发布包的正式版次，PDF尚未生成时也能画码,passed,7.32
+ProductionDrawingQr.test.ts,regUI,右侧正式图纸二维码 对应多份图纸时先选择，避免默认使用错误的二维码,passed,19.95
+ProductionDrawingQr.test.ts,regUI,右侧正式图纸二维码 快速切换物料时清除旧二维码，并忽略旧请求的迟到结果,passed,6.73
+ProductionInspectionMobile.test.ts,regUI,手机与安卓生产执行共用检验表单 待检列表只读选择，同一批次按实际数量检验，返工须填写原因,passed,120.44
+ProductionInspectionMobile.test.ts,regUI,手机与安卓生产执行共用检验表单 扫批次直接进入模板，超差、缺少必填附件和无异常上报权限均不能放行,passed,92.99
+ProductionInspectionMobile.test.ts,regUI,手机与安卓生产执行共用检验表单 装配四种判定，异常自动返工，网络重试使用相同请求，问题关联待办不重复提交,passed,35.24
+ProductionInspectionMobile.test.ts,regUI,手机与安卓生产执行共用检验表单 复检保留原模板的合格值，仅重填不合格项,passed,26.31
+ProductionInspectionMobile.test.ts,regUI,手机与安卓生产执行共用检验表单 退出或会话失效时关闭相机，Android 仅启用视频采集,passed,8.93
+ProductionLineDrawingDialog.test.ts,regUI,批次列表正式图纸 取消历史图二次确认时不下载,passed,177.18
+ProductionLineDrawingDialog.test.ts,regUI,批次列表正式图纸 铭牌直接显示定版内容，不请求图纸、PDF或STEP,passed,76.42
+ProductionLineDrawingDialog.test.ts,regUI,批次列表正式图纸 只预览所属正式发布包冻结的图纸，关闭时释放预览地址,passed,40.99
+ProductionLineDrawingDialog.test.ts,regUI,批次列表正式图纸 单行下载先选择PDF或STEP，使用相同冻结版本，没有同包图纸时不退回新版,passed,70.61
+ProductionLineDrawingDialog.test.ts,regUI,批次列表正式图纸 PDF 待转换时显示状态，不读取其他版本,passed,24.54
+ProductionLineDrawingDialog.test.ts,regUI,批次列表正式图纸 PDF未就绪仍可独立下载STEP，STEP未就绪保留明确状态且不使用PDF替代,passed,44.3
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 网页端登录发送 JSON，读取会话和扫码数据时不声明空的 JSON 请求体,passed,289.45
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 只操作扫码绑定的第二批，保留本批暂停优先抵扣提示,passed,92.34
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 扫码批次没有异常操作时不借用同一物料其他批次的权限和数量,passed,30.36
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 图纸码有多个批次时必须明确选择，未选择时不默认第一批,passed,48.58
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 旧页提交确定被 Paused 拒绝后立即只读，其他批次可继续,passed,39.42
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 旧页提交确定被 Offline 拒绝后立即只读，其他批次可继续,passed,30.76
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 旧页提交确定被 Cancelled 拒绝后立即只读，其他批次可继续,passed,33.61
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 旧版接口首次明确拒绝后清除待核对记录，刷新时恢复线上办理,passed,99.7
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 网络中断后重启仍按原编号核对，旧版拒绝不丢掉未知回执，明确未执行才释放,passed,39.65
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 回执丢失后转线下，核对成功和当前只读状态都要能看到,passed,23.68
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 已办理但丢回执，核对原批次不能把后来扫码的另一批标为完成,passed,42.49
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 升级前的挂单继续核对原请求，回执错批时不清记录,passed,18.15
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 同账号换公司后不带出、重发或清除其他公司的挂单,passed,48.7
+ProductionMobileMovement.test.ts,regUI,生产执行 PDA 的批次与待核对操作 异常取消在核对期间被整包冻结时，不留可误触的确认弹窗,passed,57.13
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 旧批次保留原数量，同时提示已发布增补需求并允许查看,passed,105.33
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 无批次时也可取消未分配需求，响应丢失后沿用同一编号重试,passed,43.23
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 按环节部分取消需求，要求原因和确认且不冒充工位,passed,54.22
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 外协支持Pause，拦截超量并传递发生环节,passed,29.22
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 外协支持Resume，拦截超量并传递发生环节,passed,27.9
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 外协支持TaskCancelled，拦截超量并传递发生环节,passed,23.9
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 外协支持StageScrap，拦截超量并传递发生环节,passed,21.57
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 只显示服务端允许的步骤，多批次不默认选择第一批,passed,21.81
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 多个工位时必须明确选择工位，超量不发送请求,passed,14.84
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 保存后刷新记录仍保留本次批次，不跳到下一可办理批次,passed,50.25
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 响应丢失后锁定输入并沿用相同操作编号重试，保存成功后清除重试状态,passed,21.57
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 明确拒绝保存时允许刷新后重新选择，不把过期步骤锁死为重试,passed,17.35
+ProductionOperationPanel.test.ts,regUI,按岗位扫码办理 未绑定时没有步骤表单，历史记录完整显示服务器记录的工位与前后状态,passed,59.09
+ProductionPackageControl.test.ts,regUI,发布包操作 跨包预览，原因和实物说明必填，部分成功后仅重试失败包且操作号不变,passed,106.98
+ProductionPackageControl.test.ts,regUI,发布包操作 恢复时提示实际恢复为暂停，预览受阻时不能提交,passed,22.83
+ProductionPackageControl.test.ts,regUI,发布包操作 未接收时可操作整包，明细筛选为空不改变范围，无授权包不可勾选，线下可单独查找,passed,892.44
+ProductionPackageControl.test.ts,regUI,发布包操作 扫码查看 Offline 仅读，不能补录或重打,passed,5.55
+ProductionPackageControl.test.ts,regUI,发布包操作 扫码查看 Paused 仅读，不能补录或重打,passed,3.8
+ProductionPackageControl.test.ts,regUI,发布包操作 扫码查看 Cancelled 仅读，不能补录或重打,passed,3.61
+ProductionPackageControl.test.ts,regUI,发布包操作 公司开关按读取的版本保存,passed,8.65
+ProductionPackageControl.test.ts,regUI,发布包操作 整包取消需求按已领用保留，抵扣历史暂停后新的环节暂停仍然可见,passed,1.46
+ProductionRevisionDisposition.test.ts,regUI,变更处置指引 将冻结批次单位编码显示为名称，同时保留原数量和业务数据,passed,47.72
+ProductionRevisionDisposition.test.ts,regUI,变更处置指引 展示冻结原因和待处置数量，必须明确选择方式及填写原因,passed,30.39
+ProductionRevisionDisposition.test.ts,regUI,变更处置指引 转新版提示先接收、再分配，取消数量必须在剩余范围内,passed,25.68
+ProductionRevisionDisposition.test.ts,regUI,变更处置指引 无权限或缺少变更包时说明找谁处理，不提供提交表单,passed,5.19
+ProductionRevisionDisposition.test.ts,regUI,变更处置指引 可拆分卷材取消时默认扣除已领用、已取消和已转版数量，允许手动修改为小数,passed,17.18
+ProductionRevisionDisposition.test.ts,regUI,变更处置指引 提交期间不重复提交，切换批次清空旧的处置选择,passed,9.17
+ProductionScanPage.test.ts,regUI,生产现场记住账号和密码 默认不勾选，登录成功后不保存密码,passed,69.1
+ProductionScanPage.test.ts,regUI,生产现场记住账号和密码 勾选后仅在登录成功时保存，重新打开和过期后回填但不自动登录,passed,24.67
+ProductionScanPage.test.ts,regUI,生产现场记住账号和密码 取消勾选立即删除保存的凭据,passed,6.77
+ProductionScanPage.test.ts,regUI,生产现场记住账号和密码 登录失败不保存密码，保存失败也不阻止成功登录,passed,13.24
+ProductionScanPage.test.ts,regUI,生产现场记住账号和密码 不支持加密保存时提供HTTPS提示并保留手动登录,passed,3.6
+ProductionScanPage.test.ts,regUI,同版本已发布增量扫码 图纸扫码显示原10件及增补2件，选择增补进入其真实需求,passed,28.14
+ProductionScanPage.test.ts,regUI,同版本已发布增量扫码 旧批次二维码直接定位原批次，并可从增补提示跳转,passed,31.01
+ProductionScanSettings.test.ts,regUI,生产扫码设置 可生成七环节初版流程，并引导到权限中心管理暂停、恢复和取消,passed,153.8
+ProductionScanSettings.test.ts,regUI,生产扫码设置 无固定账号或角色绑定，可配置工位和角色岗位并保存版本,passed,569.51
+ProductionScanSettings.test.ts,regUI,生产扫码设置 同一岗位多选角色后保存、回读和取消选择均保留原绑定编号与固定用户,passed,399.13
+ProductionScanSettings.test.ts,regUI,生产扫码设置 部门流程可新增、编辑、排序和删除，包装也可按多角色绑定,passed,422.03
+ProductionScanSettings.test.ts,regUI,生产扫码设置 新增工位可保存回读，删除已引用工位须确认并阻止留下无工位绑定,passed,188.33
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 三个追溯列表使用相同列宽与表头，生产资料列固定90px,passed,2158.8
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 默认跨项目按发布时间排序，支持按项目号分组并保留选中包,passed,545.26
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 阶段筛选合并具体状态，保留状态文字与父子选中联动,passed,466.96
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 展开折叠总控只调整项目列表，保留当前发布包,passed,395.64
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 未接收包和所属项目显示绿框，供应链接收后停止，其他包保持原状,passed,447.42
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 红框优先于绿框，筛选隐藏异常包时仍保留项目提醒,passed,469.43
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 其他客户端接收后静默清除边框，保留选择且不重新加载明细,passed,301.08
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 发布跟踪按项目折叠，展开不切换发布包，刷新和搜索保留选择,passed,789.49
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 外协追溯按项目折叠，展开不切换发布包，刷新和搜索保留选择,passed,957.32
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 自制追溯按项目折叠，展开不切换发布包，刷新和搜索保留选择,passed,955.07
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 小数交付与分配不会因浮点求和误差残留在筛选结果中,passed,472.63
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 默认仅显示未完工，两个勾选项取交集，部分分配保留且取消数量不再算待交付,passed,346.95
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 切换不同项目和发布包，重复物料ID不混淆，图纸与办理入口使用各自原发布包,passed,571.95
+ProductionSchedule.test.ts,regUI,发布跟踪快捷筛选与发布包切换 读取发布包期间切换回原包，迟到的结果不能覆盖当前选择,passed,532.36
+ProductionSchedule.test.ts,regUI,三栏自制排程 独立生产状态权限只读三个页签，撤销后立即清除数据,passed,822.9
+ProductionSchedule.test.ts,regUI,三栏自制排程 没有制造查看权限时隐藏全部页签并且不读取生产数据,passed,5.15
+ProductionSchedule.test.ts,regUI,三栏自制排程 自制追溯保留明细，不再显示右侧发布包汇总卡片,passed,489.99
+ProductionSchedule.test.ts,regUI,三栏自制排程 右侧完整记录包含所选批次全部流转，不截断也不混入其他批次,passed,707.34
+ProductionSchedule.test.ts,regUI,三栏自制排程 没有操作记录的批次仍保留可展开入口和空记录提示,passed,446.18
+ProductionSchedule.test.ts,regUI,三栏自制排程 点击自制变更状态直接办理选中批次，保存后解除冻结并保留该批次选择,passed,720.04
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪与外协追溯提供同一处置入口，无权限者收到明确联系指引,passed,441.74
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪按减量后需求显示交期，计件新分配拦截小数,passed,616.63
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪包含自制及供应商类型，组合条件匹配同一批次且保留完整BOM需求和剩余分配数量,passed,682.41
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪保留未分配物料，需求和发布日期覆盖无批次物料，预计完成日期只匹配有承诺的批次,passed,495.96
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪的自制筛选不带入外协追溯，外协不增加自制选项且切回后保留发布跟踪筛选,passed,1005.65
+ProductionSchedule.test.ts,regUI,三栏自制排程 自制按同一批次的多资源组、负责人、环节和交期组合筛选，数量、勾选及右侧安排同步,passed,716.64
+ProductionSchedule.test.ts,regUI,三栏自制排程 自制支持未分配资源和未指定负责人、需求及发布日期范围，筛选不串到外协且空结果不保留旧安排,passed,1791.3
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪按勾选下载PDF、STEP及冻结BOM，下载本包不受搜索或勾选影响且包含包内所有正式图纸,passed,625.83
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪BOM可独立于转换状态下载；本包未就绪或在导出前失效时不下载任何文件,passed,470.23
+ProductionSchedule.test.ts,regUI,三栏自制排程 只读账号可勾选未签收、冻结和跨页自制批次，按本包正式版去重后分别下载 PDF 和 STEP,passed,1011.81
+ProductionSchedule.test.ts,regUI,三栏自制排程 有图纸权限的排程账号勾选未签收批次后仅可下载，不能用批量排程越过签收,passed,505.35
+ProductionSchedule.test.ts,regUI,三栏自制排程 外协勾选支持格式分开下载，无同包图纸、PDF或STEP未就绪均阻止部分下载,passed,842.06
+ProductionSchedule.test.ts,regUI,三栏自制排程 准备下载期间防止重复提交，网络失败显示中文并恢复下载按钮,passed,500.6
+ProductionSchedule.test.ts,regUI,三栏自制排程 外协组合筛选限定同一批次，数量和右侧明细随筛选更新，支持重置,passed,691.88
+ProductionSchedule.test.ts,regUI,三栏自制排程 外协单个日期区间筛选需求和发布日，包含边界，清除后取消限制，缺少交期不匹配,passed,812.63
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布跟踪默认隐藏已结束包，已领用只匹配实际领料的发布包,passed,24.13
+ProductionSchedule.test.ts,regUI,三栏自制排程 当前包纯外协时进入排程自动切到其他自制包，并显示其批次安排,passed,474.87
+ProductionSchedule.test.ts,regUI,三栏自制排程 生产执行嵌入生产执行 App 并随账号切换重置,passed,59.04
+ProductionSchedule.test.ts,regUI,三栏自制排程 外协追溯位于自制追溯左侧，混合物料仅统计外协数量、交期和质量记录,passed,674.1
+ProductionSchedule.test.ts,regUI,三栏自制排程 仅供应商查看权限可进入只读供应商库，不读取项目或暴露维护按钮,passed,31.01
+ProductionSchedule.test.ts,regUI,三栏自制排程 快速切回发布跟踪时忽略晚到的自制发布包响应,passed,795.83
+ProductionSchedule.test.ts,regUI,三栏自制排程 自制追溯可打开尚未分配批次的发布包,passed,387.35
+ProductionSchedule.test.ts,regUI,三栏自制排程 排程只显示自制发布包和批次，混合物料不混入外协数量、状态与交期，刷新后清除外协选择,passed,749.28
+ProductionSchedule.test.ts,regUI,三栏自制排程 图号使用BOM型号，保留料号搜索并显示同一物料的名称,passed,583.4
+ProductionSchedule.test.ts,regUI,三栏自制排程 发布包跟踪默认选择首项，刷新和切包恢复选择，失效选择回到首个可见物料,passed,1699.58
+ProductionSchedule.test.ts,regUI,三栏自制排程 没有当前物料也可从列表批量分配，主动选择后右侧入口同样可用，数量不可编辑,passed,360.89
+ProductionSchedule.test.ts,regUI,三栏自制排程 搜索旁不显示统计文字，搜索和状态可组合筛选发布包,passed,341.57
+ProductionSchedule.test.ts,regUI,三栏自制排程 分配数量已满时提供修改已有批次入口，发生交付后禁用该入口,passed,612.08
+ProductionSchedule.test.ts,regUI,三栏自制排程 使用真实的项目内容查看权限开放两个页签的预览下载，没有该权限时显示明确的禁用原因,passed,669.5
+ProductionSchedule.test.ts,regUI,三栏自制排程 勾选跨页批次时排除冻结项，切换发布包清空批量选择,passed,7029.88
+ProductionSchedule.test.ts,regUI,三栏自制排程 进入页签选择自制批次，跨物料选择不回到首批，全部改外协后清空旧表单,passed,759.87
+ProductionSchedule.test.ts,regUI,三栏自制排程 右侧保存指定批次的资源、日期、工时和调整原因，刷新后回显已保存安排,passed,693.73
+ProductionSchedule.test.ts,regUI,三栏自制排程 冻结批次和无排程权限的账号均不能提交排程,passed,852.72
+ProductionSchedule.test.ts,regUI,外协与自制的未完工筛选及项目切换 外协追溯默认只显示未交付批次，可查看完工数据并切换项目发布包,passed,950.16
+ProductionSchedule.test.ts,regUI,外协与自制的未完工筛选及项目切换 自制追溯默认只显示未交付批次，可查看完工数据并切换项目发布包,passed,780.8
+ProductionSchedule.test.ts,regUI,外协与自制的未完工筛选及项目切换 三页的未完工勾选状态独立，外协和自制不显示仅未分配,passed,1485.44
+ProductionScheduleBatchDialog.test.ts,regUI,批量排程 每个批次使用独立请求，工时分别提交，丢失响应后仅重试未确认项且不改变请求内容,passed,234.46
+ProductionScheduleBatchDialog.test.ts,regUI,批量排程 已有排程必须填写原因，冻结批次不能提交,passed,78.82
+ProductionSupplierManager.test.ts,regUI,供应商分类维护 移除顶部说明行，新建与刷新在列表筛选栏中保留原操作,passed,367.61
+ProductionSupplierManager.test.ts,regUI,供应商分类维护 只读权限可查看台账但没有新增、编辑、停用和分类维护入口，撤销维护权限会关闭表单,passed,91.97
+ProductionSupplierManager.test.ts,regUI,供应商分类维护 从维护弹窗新增分类，保存后保持维护列表打开，并使用最新版本编辑已有分类,passed,323.53
+ProductionSupplierManager.test.ts,regUI,供应商分类维护 取消不改分类，保存失败保留草稿并沿用同一分类编号重试,passed,288.08
+ProductionSupplierManager.test.ts,regUI,供应商分类维护 同一供应商保存多个分类，重新编辑保留勾选，并出现在每个所属分类中,passed,74.02
+ProductionSupplierPicker.test.ts,regUI,生产供应商选择 排除停用供应商，按分类筛选，并在原选择不再符合时清空编号和名称,passed,74.5
+ProductionWorkbench.test.ts,regUI,发布跟踪右侧只为已勾选物料读取可办动作，并在整批回执后更新发布包,passed,1006.48
+ProjectApplications.test.ts,regUI,立项申请 提交时逐行核对名称分类和标签，草稿允许暂缺，型号选填,passed,6.79
+ProjectApplications.test.ts,regUI,立项申请 分类上下移动后取消不保存，保存以当前顺序传递原标识和状态，筛选采用相同顺序,passed,444.36
+ProjectApplications.test.ts,regUI,立项申请 产品列表位于附件前，默认保留一行并可添加多行，未授权时隐藏分类管理,passed,2066.4
+ProjectApplications.test.ts,regUI,立项申请 指定协同人员可在售前资料页补技术协议，保存进入项目归档,passed,120.7
+ProjectApplications.test.ts,regUI,立项申请 待审批从结算预算页签进入修改并保留原申请,passed,1121.33
+ProjectApplications.test.ts,regUI,立项申请 建项后仅向目标项目导航，保留快照且不提交修改,passed,151.36
+ProjectApplications.test.ts,regUI,立项申请 兼有发起和审批资格也不能批准或退回自己的申请，仍可撤回,passed,122.19
+ProjectApplications.test.ts,regUI,立项申请 列表逐单核验，撤销审批权后的详情不再允许操作,passed,126.38
+ProjectApplications.test.ts,regUI,立项申请 只获发起权限的申请人可以新建并提交，预算字段完全省略,passed,2013.21
+ProjectApplications.test.ts,regUI,立项申请 待补合同仅向仍有发起权的原申请人开放，账号 assistant，发起权限 true,passed,100.2
+ProjectApplications.test.ts,regUI,立项申请 待补合同仅向仍有发起权的原申请人开放，账号 planner，发起权限 true,passed,78.28
+ProjectApplications.test.ts,regUI,立项申请 待补合同仅向仍有发起权的原申请人开放，账号 assistant，发起权限 false,passed,64.29
+ProjectApplications.test.ts,regUI,立项申请 售前文件统一上传，拖入资料项后保存关联并保留确认状态,passed,1541.05
+ProjectApplications.test.ts,regUI,立项申请 切换页签保留输入，校验失败时返回待填写的页签,passed,927.66
+ProjectApplications.test.ts,regUI,立项申请 详情分页展示原申请、最终建项预算和售前资料，重新打开回到立项信息,passed,371.72
+ProjectApplications.test.ts,regUI,立项申请 取消售前上传时中止余下文件，保留已完成的资料,passed,1207.4
+ProjectApplications.test.ts,regUI,立项申请 无预算权限时隐藏录入及历史金额，仍可提交完整业务资料,passed,1369.07
+ProjectApplications.test.ts,regUI,立项申请 预算查看授权在新建和修改界面只读，保存草稿或提交都省略预算金额,passed,2184.57
+ProjectApplications.test.ts,regUI,立项申请 可审批且只能查看预算时展示已存预算，批准不发送预算字段,passed,447.41
+ProjectApplications.test.ts,regUI,立项申请 预算可编辑且未要求填齐时允许提交部分预算,passed,1442.35
+ProjectApplications.test.ts,regUI,立项申请 切换会话时关闭原预算表单并忽略上一会话正在读取的详情,passed,981.6
+ProjectApplications.test.ts,regUI,立项申请 半填结算可存草稿并重新编辑，补齐后才允许提交且保留原快照,passed,2640.52
+ProjectApplications.test.ts,regUI,立项申请 预算草稿可留空，提交须补齐，输入不会改写原申请快照,passed,1642.91
+ProjectApplications.test.ts,regUI,立项申请 展示特殊立项、空订单日期及可筛选列表,passed,64.53
+ProjectApplications.test.ts,regUI,立项申请 申请表支持特殊立项、多位售前工程师及空订单日期提交,passed,1475.99
+ProjectApplications.test.ts,regUI,立项申请 审批引用原资料，未关联正式客户时阻止建项，已选后发送版本号,passed,650.44
+ProjectApplications.test.ts,regUI,立项申请 退回必须填写原因，历史内容保持展示,passed,112.75
+ProjectApplications.test.ts,regUI,立项申请 申请人可直接修改待审批资料并生成新的提交版本,passed,1391.21
+ProjectApplications.test.ts,regUI,立项申请 引用后可修改项目、日期、人员、备注及立项方式，并单独显示最终快照,passed,697.2
+ProjectPermissionSettings.test.ts,regUI,ProjectPermissionSettings 后端目录新增模块后自动显示，并可给新岗位授权而不改原规则,passed,219.85
+ProjectPermissionSettings.test.ts,regUI,ProjectPermissionSettings 目录标为角色控制的功能只展示控制来源，不产生岗位授权框,passed,17.68
+ProjectPermissionSettings.test.ts,regUI,ProjectPermissionSettings 矩阵完整显示原配置，跨岗位保存修改并保留预算和其他岗位,passed,82.09
+ProjectPermissionSettings.test.ts,regUI,ProjectPermissionSettings 会话切换后忽略旧请求，退出后清除已加载的权限,passed,43.12
+ProjectPermissionSettings.test.ts,regUI,ProjectPermissionSettings 撤销只恢复未保存草稿，不修改原始规则或发起保存,passed,32.42
+ProjectPermissionSettings.test.ts,regUI,ProjectPermissionSettings 保存失败时保留草稿，重试仍提交完整规则,passed,59.99
+ProjectPermissionSettings.test.ts,regUI,ProjectPermissionSettings 会话切换后忽略旧保存响应，不覆盖新会话规则,passed,53.04
+PurchaseCostSettings.test.ts,regUI,浏览器接受 1.2，界面显示 1.20 并可保存,passed,385.97
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 同人自动跳过保留节点、原因和时间，不算本人手签，流转到下一人（Approved）,passed,80.91
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 同人自动跳过保留节点、原因和时间，不算本人手签，流转到下一人（0）,passed,16.81
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 退回后区分同人自动跳过、本轮未到达和历史同人手签,passed,15.34
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 同一发布包交接后显示已审核、当前审批人，生产下发不计入审批总数,passed,13.93
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 代批只认实际签署人，姓名缺失不显示账号，草稿不沿用旧状态,passed,5.77
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 会签本人已完成之后仍显示其余待审人,passed,12.52
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 区分退回、发布中、失败和已发布，终态没有当前办理人,passed,14.86
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 长流程按实际节点排列，尚未到达的节点不标为已审核,passed,10.18
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 只用电气受限接口提供的显示字段判断本人和当前节点,passed,5.82
+ReleaseApprovalProgress.test.ts,regUI,发布审批进度 只在对应发布任务显示本人处理结果,passed,0.53
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 电气专属任务即使兼具通用签批，也只引导到我的待办，不能在旧入口签批、转交或代批,passed,69.57
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 新建NonStandardLongLead按模型配置汇总空料号结构实例,passed,509.08
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 新建NonStandardWithDrawing按模型配置汇总空料号结构实例,passed,172.26
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 空料号长交期汇总扣除此前发布量，保留实际结构位置和剩余上限,passed,140.81
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 装配图的引用零件不进入正式发布选择，有独立工程图的零件仍可发布,passed,93.12
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 发布明细仍按料号汇总，不按配套主料或套件层级拆行,passed,12.63
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 已发布标准件版本列显示本次冻结的BOM发布版本,passed,9.48
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 发布记录显示整包日期和汇总物料的逐项交付要求，旧记录显示未设置,passed,16.63
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 全选和取消全选保留已单独确认的删除项，筛选不改变提交内容,passed,275.07
+ReleaseCenter.test.ts,uiLast,ReleaseCenter requires an explicit deletion choice and never expands an empty selection to the whole BOM,passed,112.48
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 同一原图同版可一同增补，取消原件后只提交新物料的标识,passed,181.35
+ReleaseCenter.test.ts,uiLast,ReleaseCenter does not reselect twenty formally promoted items when only one item is new,passed,149.25
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 草稿汇总同一来源的空料号垫块，保留不同零件,passed,9.44
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 空料号独立选择，默认及全选仅纳入审批完成的三项,passed,481.34
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 多个独立装配体统一按项目汇总创建发布草稿,passed,229.59
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 电气件BOM为空时不回退标准件且禁止创建草稿，有电气物料时仅发布电气项,passed,124.41
+ReleaseCenter.test.ts,uiLast,ReleaseCenter restores a compact draft selection only when all instance IDs are selected: true,passed,88.87
+ReleaseCenter.test.ts,uiLast,ReleaseCenter restores a compact draft selection only when all instance IDs are selected: false,passed,96.92
+ReleaseCenter.test.ts,uiLast,ReleaseCenter expands compact instances when creating StandardFormal and keeps deferred groups excluded,passed,199.49
+ReleaseCenter.test.ts,uiLast,ReleaseCenter expands compact instances when creating NonStandardWithDrawing and keeps deferred groups excluded,passed,121.23
+ReleaseCenter.test.ts,uiLast,ReleaseCenter expands compact instances when creating ElectricalFormal and keeps deferred groups excluded,passed,192.87
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 标准配置已发两套，特殊配置已发一套，增补只提交勾选的 5 → 7，不将另一行 8 → 7 同时下发,passed,192.23
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 部分已发时依据已发布的配置套数减量，不把未发套数纳入目标，删除须另行确认,passed,182.29
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 同料号移除第三个实例后按整组从 8 减至 6，其他单位保留冻结值（汇总显示 true）,passed,141.34
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 同料号移除第三个实例后按整组从 8 减至 6，其他单位保留冻结值（汇总显示 false）,passed,129.49
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 增补单冻结后仅查看冻结前后数量，不再依赖现行配置和单套数量,passed,42.35
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 已发配置读取失败时禁止提交，重试后恢复正确的配置变更,passed,174.03
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 长交期可发布上限同时扣除既有发布和在审量，超出时不创建草稿,passed,121.08
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 正式发布不能勾选在审物料，核对失败不沿用过期数量,passed,100.69
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 已勾选的增补在审批占用出现后移出范围，减量仍可选,passed,109.48
+ReleaseCenter.test.ts,uiLast,ReleaseCenter C3 发布冻结电气BOM导出需本品类权限，机械权限不可替代,passed,15.82
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 电气专属发布五项操作按单项显示，不加载未授权的通用发布功能或项目计划,passed,47.23
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 草稿各操作使用单独授权，撤销编辑后关闭编辑表单,passed,60.58
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 联合发布只在图档页审核，发布页保留入口而不重复通过,passed,8.78
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 非标仅删除保留空审核轮次，网页和移动端按原任务权限直接审核 BOM，允许审批 true,passed,24.89
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 非标仅删除保留空审核轮次，网页和移动端按原任务权限直接审核 BOM，允许审批 false,passed,22.84
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 提前4首次纳入目标6只新增2，后续增加与删除恢复不重复抵扣，并按单位分开合计,passed,20.28
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 冻结增补只展示本次选中图纸，不把其余二十张当前工作图的变化混入发布记录,passed,25.65
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 发布失败可退回草稿，已发布和发布处理中不能使用该入口,passed,12.45
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 电气长交期编辑保留打开时基准，刷新后重新打开才采用新版本,passed,286.28
+ReleaseCenter.test.ts,uiLast,ReleaseCenter StandardLongLead 逐项需求日期写入草稿并保留紧急度,passed,150.7
+ReleaseCenter.test.ts,uiLast,ReleaseCenter StandardFormal 逐项需求日期写入草稿并保留紧急度,passed,142.79
+ReleaseCenter.test.ts,uiLast,ReleaseCenter StandardSupplement 逐项需求日期写入草稿并保留紧急度,passed,178.14
+ReleaseCenter.test.ts,uiLast,ReleaseCenter ElectricalLongLead 逐项需求日期写入草稿并保留紧急度,passed,144.06
+ReleaseCenter.test.ts,uiLast,ReleaseCenter ElectricalFormal 逐项需求日期写入草稿并保留紧急度,passed,141.06
+ReleaseCenter.test.ts,uiLast,ReleaseCenter ElectricalSupplement 逐项需求日期写入草稿并保留紧急度,passed,178.24
+ReleaseCenter.test.ts,uiLast,ReleaseCenter NonStandardLongLead 逐项需求日期写入草稿并保留紧急度,passed,142.88
+ReleaseCenter.test.ts,uiLast,ReleaseCenter NonStandardWithDrawing 逐项需求日期写入草稿并保留紧急度,passed,143.5
+ReleaseCenter.test.ts,uiLast,ReleaseCenter NonStandardSupplement 逐项需求日期写入草稿并保留紧急度,passed,175.52
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for StandardLongLead,passed,13.67
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for StandardFormal,passed,11.12
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for StandardSupplement,passed,10.95
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for ElectricalLongLead,passed,12.84
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for ElectricalFormal,passed,10.93
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for ElectricalSupplement,passed,11.42
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for NonStandardLongLead,passed,10.56
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for NonStandardWithDrawing,passed,11.0
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps nodes above the BOM and details in the side column for NonStandardSupplement,passed,11.3
+ReleaseCenter.test.ts,uiLast,ReleaseCenter shows the OPL selector only for StandardSupplement and restores its draft selections,passed,148.99
+ReleaseCenter.test.ts,uiLast,ReleaseCenter shows the OPL selector only for ElectricalSupplement and restores its draft selections,passed,172.17
+ReleaseCenter.test.ts,uiLast,ReleaseCenter shows the OPL selector only for NonStandardSupplement and restores its draft selections,passed,184.47
+ReleaseCenter.test.ts,uiLast,ReleaseCenter defaults StandardSupplement to two additions and preserves the full snapshot toggle,passed,53.82
+ReleaseCenter.test.ts,uiLast,ReleaseCenter defaults ElectricalSupplement to two additions and preserves the full snapshot toggle,passed,57.26
+ReleaseCenter.test.ts,uiLast,ReleaseCenter defaults NonStandardSupplement to two additions and preserves the full snapshot toggle,passed,71.08
+ReleaseCenter.test.ts,uiLast,"ReleaseCenter shows original and new values, explicitly marks deletions and has an unchanged empty state",passed,46.95
+ReleaseCenter.test.ts,uiLast,ReleaseCenter does not treat wear-part or impact annotations as release changes,passed,6.65
+ReleaseCenter.test.ts,uiLast,ReleaseCenter paginates changes independently and resets pagination when switching the full BOM,passed,68.01
+ReleaseCenter.test.ts,uiLast,"ReleaseCenter shows total, previously released and new issue quantities and highlights existing comments",passed,15.74
+ReleaseCenter.test.ts,uiLast,ReleaseCenter renders rejected and skipped approval steps with their real decision details,passed,12.97
+ReleaseCenter.test.ts,uiLast,ReleaseCenter shows the completed approval state while publication continues in the background,passed,7.63
+ReleaseCenter.test.ts,uiLast,ReleaseCenter shows the completed approval state while publication waits for conversion and supports retry,passed,11.31
+ReleaseCenter.test.ts,uiLast,ReleaseCenter requires a rejection reason and defaults blank approval comments to agreed,passed,19.74
+ReleaseCenter.test.ts,uiLast,ReleaseCenter creates a scoped release and delegates assignees to the configured workflow,passed,179.08
+ReleaseCenter.test.ts,uiLast,ReleaseCenter directs new outside purchases to their own workflow and keeps the previous draft editable,passed,260.78
+ReleaseCenter.test.ts,uiLast,ReleaseCenter limits release types per BOM and submits the selected frozen package,passed,10.71
+ReleaseCenter.test.ts,uiLast,ReleaseCenter shows long-lead batch revision without unrelated internal BOM hashes,passed,5.65
+ReleaseCenter.test.ts,uiLast,ReleaseCenter lets release managers retry U9C automation for a published long-lead package,passed,5.69
+ReleaseCenter.test.ts,uiLast,"ReleaseCenter shows non-standard long-lead, formal and supplement scopes with the same controls as standard parts",passed,90.3
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 缺少关联图纸的物料可顺延，其余随包审核,passed,164.88
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 缺少关联图纸的空料号物料默认隐藏，合格物料可提交,passed,105.8
+ReleaseCenter.test.ts,uiLast,ReleaseCenter defaults the formal drawing delivery date to the assembly task start date,passed,78.97
+ReleaseCenter.test.ts,uiLast,ReleaseCenter defaults long-lead delivery dates to the assembly task start date,passed,70.19
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps the four formal drawing release controls in the release parameter pane,passed,35.29
+ReleaseCenter.test.ts,uiLast,ReleaseCenter defaults the drawing delivery date to ten days from today when no assembly start date is available,passed,50.26
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 未关联图纸的非标件不能纳入审核包,passed,97.94
+ReleaseCenter.test.ts,uiLast,ReleaseCenter does not override current review status with a historical approved package,passed,88.85
+ReleaseCenter.test.ts,uiLast,ReleaseCenter lets the current assignee decide or transfer without showing the withdraw action,passed,9.12
+ReleaseCenter.test.ts,uiLast,ReleaseCenter lets a rejected package be withdrawn back to draft so the BOM can be re-bound,passed,9.19
+ReleaseCenter.test.ts,uiLast,ReleaseCenter places the withdraw action in the top workflow area used by approval decisions,passed,7.84
+ReleaseCenter.test.ts,uiLast,ReleaseCenter uses the preferred scope and limits creation to supplements after formal release,passed,61.09
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 首次发布可选增补/变更，正式发布后不再提供长交期与正式发布,passed,60.09
+ReleaseCenter.test.ts,uiLast,ReleaseCenter Standard 无正式版时增补始终由用户勾选，草稿只回填原单范围，首次增补成功后不再显示长交期或正式发布,passed,793.01
+ReleaseCenter.test.ts,uiLast,ReleaseCenter Electrical 无正式版时增补始终由用户勾选，草稿只回填原单范围，首次增补成功后不再显示长交期或正式发布,passed,835.95
+ReleaseCenter.test.ts,uiLast,ReleaseCenter NonStandard 无正式版时增补始终由用户勾选，草稿只回填原单范围，首次增补成功后不再显示长交期或正式发布,passed,677.19
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 已有 StandardFormal 发布基准时直接进入增补，不触发长交期或正式发布的物料校验,passed,111.2
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 已有 StandardSupplement 发布基准时直接进入增补，不触发长交期或正式发布的物料校验,passed,102.11
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 首次增补直接抵扣已发长交期，第二次以首次增补总量比较，不重复抵扣,passed,13.95
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps one fixed header and detail table while switching standard release types,passed,176.7
+ReleaseCenter.test.ts,uiLast,ReleaseCenter places draft action beside release type and renders long-lead items as a selectable list,passed,110.95
+ReleaseCenter.test.ts,uiLast,"ReleaseCenter summarizes long-lead candidates, subtracts published quantities, and submits only the remainder",passed,187.05
+ReleaseCenter.test.ts,uiLast,ReleaseCenter edits only a draft package and keeps the release scope immutable,passed,177.6
+ReleaseCenter.test.ts,uiLast,ReleaseCenter confirms before deleting a draft package,passed,9.03
+ReleaseCenter.test.ts,uiLast,ReleaseCenter paginates long-lead items at 50 rows per page,passed,2579.53
+ReleaseCenter.test.ts,uiLast,ReleaseCenter defaults formal items to selected and can defer a whole summarized material group,passed,201.39
+ReleaseCenter.test.ts,uiLast,ReleaseCenter locks parts already published in full so they are not published again,passed,156.61
+ReleaseCenter.test.ts,uiLast,ReleaseCenter takes demand from the BOM without a set editor on the release form,passed,130.38
+ReleaseCenter.test.ts,uiLast,ReleaseCenter formal release deducts prior quantity after applying the BOM multiplier and normalizing unit aliases,passed,74.87
+ReleaseCenter.test.ts,uiLast,ReleaseCenter StandardLongLead does not deduct quantities from a different unit even when tracking identity matches,passed,88.67
+ReleaseCenter.test.ts,uiLast,ReleaseCenter StandardFormal does not deduct quantities from a different unit even when tracking identity matches,passed,83.47
+ReleaseCenter.test.ts,uiLast,ReleaseCenter long-lead release expands compact instances and allocates total quantities using the BOM multiplier,passed,170.65
+ReleaseCenter.test.ts,uiLast,ReleaseCenter a new kit instance of an already published material is the only selected supplement instance,passed,144.12
+ReleaseCenter.test.ts,uiLast,"ReleaseCenter frozen supplement and export use the same prior, net and resulting material quantities",passed,11.44
+ReleaseCenter.test.ts,uiLast,ReleaseCenter drawing-only supplement records zero quantity change instead of treating the frozen total as a new issue,passed,12.31
+ReleaseCenter.test.ts,uiLast,ReleaseCenter retains previously published excluded rows without presenting a false removal,passed,152.08
+ReleaseCenter.test.ts,uiLast,ReleaseCenter retains previously published confirmed rows without presenting a false removal,passed,150.5
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps a deletion-only material supplement independent of a larger demand,passed,139.21
+ReleaseCenter.test.ts,uiLast,ReleaseCenter submits the fixed BOM configuration preview without a mutable set count or unrelated rows,passed,64.13
+ReleaseCenter.test.ts,uiLast,ReleaseCenter paginates every formal release list at 50 summarized rows per page,passed,3094.24
+ReleaseCenter.test.ts,uiLast,"ReleaseCenter shows only added, modified and deleted items for a supplement",passed,237.88
+ReleaseCenter.test.ts,uiLast,ReleaseCenter lets electrical formal releases select the parts published this time,passed,186.79
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps the whole supplement scope by default and defers unchecked additions,passed,278.13
+ReleaseCenter.test.ts,uiLast,ReleaseCenter 历史批准不制造修改或覆盖待审核，2D新存档在批准前后都纳入变更,passed,235.63
+ReleaseCenter.test.ts,uiLast,ReleaseCenter matches repeated material instances one to one and shows only real field changes,passed,199.18
+ReleaseCenter.test.ts,uiLast,ReleaseCenter compares frozen instances against a summarized baseline without false additions or quantity changes,passed,11.94
+ReleaseCenter.test.ts,uiLast,ReleaseCenter keeps approval snapshots summarized with per-material comments and no structure switch,passed,18.76
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 StandardSupplement导出新增、增加、减少、属性修改和删除的净数量,passed,223.12
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 NonStandardSupplement导出新增、增加、减少、属性修改和删除的净数量,passed,106.58
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 ElectricalSupplement导出新增、增加、减少、属性修改和删除的净数量,passed,76.82
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 按物料及单位汇总实例并应用各自发布倍率，保留小数净变化,passed,62.45
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 换料号和换单位分别导出新旧物料的正负数量，不被相同实例标识抵消,passed,55.93
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 第二页和完整BOM视图都导出全部51条变更，排除未变更物料,passed,625.35
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 导出失败显示中文并可重试，取消保存不显示失败,passed,69.61
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 防止重复导出；等待期间切换发布包不下载旧包,passed,38.78
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 StandardLongLead导出本包冻结的完整BOM及发布数量,passed,70.72
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 NonStandardLongLead导出本包冻结的完整BOM及发布数量,passed,61.38
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 ElectricalLongLead导出本包冻结的完整BOM及发布数量,passed,62.15
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 StandardFormal按汇总导出BOM总量、前期长交期已发布及本次新增下发,passed,63.5
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 NonStandardWithDrawing按汇总导出BOM总量、前期长交期已发布及本次新增下发,passed,64.42
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 ElectricalFormal按汇总导出BOM总量、前期长交期已发布及本次新增下发,passed,52.92
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 正式发布第二页仍导出全部冻结物料，不只导出当前页,passed,236.1
+ReleaseChangeExport.test.ts,regUI,发布BOM变更导出 无变更时禁用变更导出，正式与长交期为空时禁用，旧合并类型不增加入口,passed,39.66
+ReleaseDrawingNodeApi.test.ts,regUI,图档节点决定沿用服务端审批枚举并携带本轮与节点标识,passed,21.3
+ReleaseDrawingNodeApi.test.ts,regUI,发布状态1仅表示审批中，实际节点名称来自审批流,passed,2.77
+ReleaseDrawingNodeApi.test.ts,regUI,发布状态2仅表示审批中，实际节点名称来自审批流,passed,1.81
+ReleaseDrawingNodeApi.test.ts,regUI,发布状态ProcessReview仅表示审批中，实际节点名称来自审批流,passed,2.71
+ReleaseDrawingNodeApi.test.ts,regUI,发布状态Approval仅表示审批中，实际节点名称来自审批流,passed,1.33
+ReleaseDrawingNodeApi.test.ts,regUI,没有保存节点名称时不按旧阶段代码另造节点名称,passed,1.49
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 同一发布包和节点更换冻结图纸后，重新核对目标版本，不沿用旧版已审时间,passed,127.06
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 复用图纸也按实际节点逐张确认，下一位审核人仅看得到进度和受限说明,passed,66.18
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 所有图纸已确认但还有BOM待审时，禁止整节点通过,passed,20.23
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 无PDF时原图就绪可以提交冻结版本审核,passed,24.6
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 未加载原图不能确认，问题说明必填,passed,17.45
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 只读与已完成审批只保留翻图，不能提交,passed,15.4
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 复用外部原图和树选择,passed,21.93
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 浏览器不能通过PDF替代原图审核,passed,17.45
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 紧急代批使用明确入口且原因必填,passed,38.81
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 退回节点使用下方同一意见，失败后保留输入供修改,passed,22.15
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 没有送审图纸的发布仍可填写意见并完成节点,passed,14.28
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 翻图、外部选择和更换发布包都更新当前位置及图纸总数,passed,25.61
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 独立审核筛选后按可翻阅列表显示位置,passed,21.55
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 BOM明细与图纸分别计数，同图多明细不合并或丢失数量,passed,12.61
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 同版同包审批只审一张图，原件和两条未分配料号的副本分别显示工艺和净变更,passed,37.24
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 变更审核按发布基线逐物料显示带符号的需求净变更,passed,15.37
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 刷新相同版本保留未提交意见，切换图纸清空避免误用,passed,18.14
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 通过和不通过配合翻图按钮，成功后自动定位下一张未通过图纸,passed,20.16
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 退回当前图纸保留原因，同一节点可继续审核其他图纸,passed,19.65
+ReleaseDrawingReviewPanel.test.ts,regUI,原图与冻结BOM联合审核 审核请求失败不自动跳图，也不清空原因,passed,15.62
+ReleaseDrawingWorkspace.test.ts,regUI,图档页发布审核入口 定位当前发布包并按实际节点提供审核操作,passed,98.04
+ReleaseDrawingWorkspace.test.ts,regUI,图档页发布审核入口 撤销审批权限后立即只读，撤销资料权限后停止展示,passed,14.7
+ReleaseDrawingWorkspace.test.ts,regUI,图档页发布审核入口 再次进入原单优先定位尚未确认的必审图纸，明确指定退回图纸时按指定项定位,passed,11.31
+ReleaseDrawingWorkspace.test.ts,regUI,图档页发布审核入口 收到退回提醒后定位对应图纸,passed,7.52
+ReleaseDrawingWorkspace.test.ts,regUI,图档页发布审核入口 主设复审只标记新版待确认，保留未升版结论并显示主管退回尚待存档,passed,8.22
+ReleaseDrawingWorkspace.test.ts,regUI,图档页发布审核入口 跨项目切换时不把上一项目响应显示到当前项目,passed,12.31
+ReleaseDrawingWorkspace.test.ts,regUI,图档页发布审核入口 发布中轮询到完成后仍保留该记录,passed,9.43
+ReleaseExecutionPanel.test.ts,regUI,标准和电气发布隐藏整个生产图纸转图状态，不展示无需转图文字,passed,59.71
+ReleaseExecutionPanel.test.ts,regUI,显示审批通知队列的助理接收状态，不误报未配置通知,passed,19.1
+ReleaseExecutionPanel.test.ts,regUI,"separates publication from U9, drawing and notification completion and shows the pinned scope",passed,53.6
+ReleaseExecutionPanel.test.ts,regUI,requires an execution note and only exposes acknowledgements allowed for the current department member,passed,30.46
+ReleaseExecutionPanel.test.ts,regUI,stops background refresh when the release panel is closed,passed,9.6
+ReleaseOplPicker.test.ts,regUI,"release OPL picker supports multiple issues, search and completed issues while restricting sibling project scope",passed,190.6
+ReleaseOplPicker.test.ts,regUI,"release OPL picker shows actual project codes and plain names, and combines owner, status and search without changing saved selections",passed,71.68
+ReleaseOplPicker.test.ts,regUI,release OPL picker preserves saved selections on load failure and displays readonly historical associations,passed,21.92
+ReleaseOverview.test.ts,regUI,ReleaseOverview 待处理标题右侧显示对应发布包的进度，草稿无进度，切换账号后更新本人状态,passed,110.65
+ReleaseOverview.test.ts,regUI,"ReleaseOverview sets a design revision without a new order, and excludes early and unplanned orders",passed,64.16
+ReleaseOverview.test.ts,regUI,ReleaseOverview 允许改定为五次发布之前的历史版本，收起历史和新增发布后仍固定原定版,passed,53.05
+ReleaseOverview.test.ts,regUI,ReleaseOverview 电气定版取消不提交，并发冲突后重读最新定版，确认时撤权不会发送旧请求,passed,31.62
+ReleaseOverview.test.ts,regUI,ReleaseOverview 电气专属发布仅展示电气卡片，不读取机械转图，也不保留上一项目的发布记录,passed,17.59
+ReleaseOverview.test.ts,regUI,ReleaseOverview 电气图纸总览仅转到统一发布工作区，不创建第二个抽屉,passed,21.19
+ReleaseOverview.test.ts,regUI,ReleaseOverview 在各类 BOM 卡片统计已发布次数和按实际条数计算的增补占比,passed,19.43
+ReleaseOverview.test.ts,regUI,ReleaseOverview 按考核原因合计物料变更和实际升版图档，沿用的图档只累计发布条数,passed,10.25
+ReleaseOverview.test.ts,regUI,ReleaseOverview 转图完成但实际投放失败时发出项目异常，明细恢复后清除,passed,11.11
+ReleaseOverview.test.ts,regUI,ReleaseOverview 已发布的非标失败包直接显示重试按钮，点击只重试对应发布包,passed,20.65
+ReleaseOverview.test.ts,regUI,ReleaseOverview 标准和电气历史异常状态不显示任何转图提示，较早的非标失败包仍可直接处理,passed,16.98
+ReleaseOverview.test.ts,regUI,ReleaseOverview 只读取一次初始明细，相同发布状态和顺序变化不触发重复刷新,passed,19.87
+ReleaseOverview.test.ts,regUI,ReleaseOverview 切换项目后丢弃上一项目晚返回的明细,passed,8.11
+ReleaseOverview.test.ts,regUI,ReleaseOverview shows a Chinese explanation for an unmapped technical release failure,passed,1.21
+ReleaseOverview.test.ts,regUI,ReleaseOverview explains a publishing conversion blocker and clears the old reason when conversion recovers,passed,31.02
+ReleaseOverview.test.ts,regUI,ReleaseOverview shows the publishing failure reason and an explicit published state independently of conversion,passed,12.78
+ReleaseOverview.test.ts,regUI,ReleaseOverview is read-only and routes a package back to its BOM page,passed,10.48
+ReleaseOverview.test.ts,regUI,ReleaseOverview still shows the change number when the package has its own one,passed,9.58
+ReleaseOverview.test.ts,regUI,ReleaseOverview 铭牌记录合并到非标卡片，保留全部铭牌历史、最近五项BOM及原详情入口,passed,15.83
+ReleaseReasonPicker.test.ts,regUI,发布变更原因 同一份选中值跨分类保留，键盘跳过空分类，移除标签只删除指定的原因,passed,144.53
+ReleaseReasonPicker.test.ts,regUI,发布变更原因 草稿默认显示已选分类，额度、保存中、已下架选项与计划外入口独立处理,passed,20.94
+ReleaseReasonPicker.test.ts,regUI,发布变更原因 按已存原因编码合并同类并保留草稿原值，兼容历史正文、自由输入及旧计划外原因,passed,1.54
+ReleaseReviewProgress.test.ts,regUI,发布审核服务端进度 原图按版本与实际图页计时，不把旧客户端或其他图的信号当成已查看,passed,88.26
+ReleaseReviewProgress.test.ts,regUI,发布审核服务端进度 只向服务器上报当前可见的一条，翻页、遮挡、失焦、空闲暂停；组件卸载后停止请求,passed,52.82
+ReleaseReviewProgress.test.ts,regUI,发布审核服务端进度 服务器允许逐张确认且保留未完成的BOM，节点通过须等待全量完成,passed,14.27
+ReleaseReviewProgress.test.ts,regUI,发布审核服务端进度 切换账号或审批节点后丢弃旧服务器响应；失败不允许通过，重试后恢复进度,passed,9.54
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 同版原件和多个同名待分配料号复制件按行独立勾选，分别记录总量和交期,passed,1066.42
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 原件工艺相同提示直接改原件数量，不阻止不同工艺副本,passed,600.66
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 限定总装的同版草稿按原模型保留副本，编辑时不纳入另一总装的副本,passed,337.58
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 移动审批与桌面冻结明细显示相同的原件与两条未分配料号的工艺和数量,passed,41.71
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 从原件或副本勾选，自动纳入有效副本和首次发布件，取消一项时阻止提交,passed,495.81
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 历史副本落后时只联动原件与落后副本，累计快照不推高旧副本版次,passed,364.88
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 B 版已共同交付，单独增加复制件数量时不连带原件或要求再次升版,passed,220.91
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 候选图迟于物料加载时仍能关联勾选，不纳入已排除的副本,passed,415.26
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 跨页勾选全部需升版物料，保留每个汇总行的实例，其他模型不随同纳入,passed,6568.85
+ReleaseSharedDrawing.test.ts,regUI,非标件增补共用图纸升版 已有部分勾选的草稿不允许提交，编辑时自动纳入变更组且保留倍率和逐行需求,passed,369.21
+ReleaseTaskContext.test.ts,regUI,BOM 审批办理上下文 同一发布包进入下一节点时关闭转交、清空审批意见，迟到的候选不能进入新节点,passed,338.56
+ReleaseTaskContext.test.ts,regUI,BOM 审批办理上下文 取消、关闭和撤权后不能提交上次选择，重新读取失败显示中文,passed,103.32
+ReleaseTaskContext.test.ts,regUI,BOM 审批办理上下文 紧急代批原因不能沿用到下一审批，未读完不能批准，代退回只提交当前原因,passed,44.47
+ReleaseTaskContext.test.ts,regUI,切换发布包后，历史批注的保存响应不能污染新包或清空新输入,passed,72.57
+ReleaseTaskContext.test.ts,regUI,会话续期后丢弃旧会话迟到的物料批注列表,passed,35.83
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 在消息提示列独立配置料品提醒，保留必要的查看权限,passed,402.37
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 drawing-review.decide 补齐读取前提，撤销读取时清除依赖操作,passed,129.48
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 quality.inspection.upload 补齐读取前提，撤销读取时清除依赖操作,passed,119.69
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 document.recycle 补齐读取前提，撤销读取时清除依赖操作,passed,102.5
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 production.drawing.manage 补齐读取前提，撤销读取时清除依赖操作,passed,97.77
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 approval.emergency-substitute 补齐读取前提，撤销读取时清除依赖操作,passed,114.71
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 project.budget.settlement.edit 补齐读取前提，撤销读取时清除依赖操作,passed,78.96
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 material.manage 补齐读取前提，撤销读取时清除依赖操作,passed,94.03
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 system.project-permission.edit 补齐读取前提，撤销读取时清除依赖操作,passed,84.89
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 program-template.approve 补齐读取前提，撤销读取时清除依赖操作,passed,74.17
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 standard-library.manage 补齐读取前提，撤销读取时清除依赖操作,passed,93.26
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 production.supplier.manage 补齐读取前提，撤销读取时清除依赖操作,passed,71.23
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 授权 material-relation.publish 补齐读取前提，撤销读取时清除依赖操作,passed,80.94
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 平台管理员展示固定管理权限且不能用作复制来源,passed,154.45
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 可复制非管理员角色创建自定义角色,passed,95.6
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 按系统功能目录显示单一权限入口并自动纳入新增模块,passed,88.83
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 自定义角色的权限设置保留安全删除入口,passed,102.09
+RolePermissionSettings.test.ts,regUI,RolePermissionSettings 保存权限后保留当前弹窗以便继续编辑,passed,76.07
+ServerStorageSettings.test.ts,regUI,集中存储设置 sets only fixed runtime directories to read-only for mode undefined,passed,100.31
+ServerStorageSettings.test.ts,regUI,集中存储设置 sets only fixed runtime directories to read-only for mode false,passed,61.16
+ServerStorageSettings.test.ts,regUI,集中存储设置 sets only fixed runtime directories to read-only for mode true,passed,22.04
+ServerStorageSettings.test.ts,regUI,集中存储设置 keeps backup unconfigured and saves migration targets without executing a backup,passed,78.91
+ServerStorageSettings.test.ts,regUI,集中存储设置 shows actual historical backup sources and the pending destination message,passed,24.16
+SparePartWorkbench.test.ts,regUI,无料号手工备件按服务端返回的可补录状态展示，不依赖售价字段 true,passed,332.57
+SparePartWorkbench.test.ts,regUI,无料号手工备件按服务端返回的可补录状态展示，不依赖售价字段 false,passed,59.53
+SparePartWorkbench.test.ts,regUI,备件表格与详情的数量去掉单位编码，保留零与空值显示,passed,55.34
+SparePartWorkbench.test.ts,regUI,"按独立权限显示备件售价、成本与清单入口 { canViewPrice: false, canSeeCost: true }",passed,80.47
+SparePartWorkbench.test.ts,regUI,"按独立权限显示备件售价、成本与清单入口 { canViewPrice: true, canSeeCost: false }",passed,58.39
+SparePartWorkbench.test.ts,regUI,从当前未发布 BOM 按项目和分类加入已保存的零件,passed,96.63
+StandardLibrary.test.ts,regUI,StandardLibrary 标准物料未税成本显示整数，省略人民币标记，并区分零价和无记录,passed,1191.21
+StandardLibrary.test.ts,regUI,StandardLibrary 封面读取期间允许选择和切换列表，并释放迟到的旧封面,passed,651.17
+StandardLibrary.test.ts,regUI,StandardLibrary 封面读取失败后列表仍可操作，普通刷新可重试并显示封面,passed,492.55
+StandardLibrary.test.ts,regUI,StandardLibrary 请求筛选结果期间放行旧列表时仍保留新结果和封面状态,passed,645.32
+StandardLibrary.test.ts,regUI,StandardLibrary shows only nonempty asset icons and previews PDF while retaining downloads for other formats,passed,679.07
+StandardLibrary.test.ts,regUI,StandardLibrary reports preview failure in Chinese and releases late responses after closing,passed,519.04
+StandardLibrary.test.ts,regUI,StandardLibrary shows kits in the same table and routes their maintenance away from the material master editor,passed,855.99
+StandardLibrary.test.ts,regUI,StandardLibrary 普通标准物料维护页支持停用恢复，停用时只读并保留原料号与数据版本,passed,1266.23
+StandardLibrary.test.ts,regUI,StandardLibrary removes selected real materials from every returned membership in the all-categories view,passed,555.23
+StandardLibrary.test.ts,regUI,StandardLibrary only removes memberships returned within the selected category scope and does nothing on cancel,passed,598.67
+StandardLibrary.test.ts,regUI,StandardLibrary prevents kit or unauthorized removal and refreshes after a partial failure without reporting success,passed,499.73
+StandardLibrary.test.ts,regUI,StandardLibrary renders the category tree and engineer selection fields without creating selection records,passed,508.14
+StandardLibrary.test.ts,regUI,StandardLibrary keeps the compact toolbar order and category tree data stable while selecting a category,passed,478.05
+StandardLibrary.test.ts,regUI,StandardLibrary keeps the material entry visible but disabled for view-only users,passed,382.12
+StandardLibrary.test.ts,regUI,StandardLibrary opens the original-image gallery from the table thumbnail,passed,712.66
+StandardLibrary.test.ts,regUI,StandardLibrary uploads every selected image and retains them in the editor gallery,passed,1511.19
+StandardLibrary.test.ts,regUI,StandardLibrary updates attachment counts after a model or document is removed,passed,1442.9
+StandardLibrary.test.ts,regUI,StandardLibrary rejects picture uploads past the limit in the parent handler too,passed,1213.17
+StandardLibrary.test.ts,regUI,StandardLibrary moves maintenance above the table and opens PLM-only batch editing for multiple selections,passed,728.02
+StandardLibrary.test.ts,regUI,StandardLibrary replaces images and the selected cover for every material including those with an existing cover,passed,858.47
+StandardLibrary.test.ts,regUI,StandardLibrary replaces an already full gallery without counting the old images towards the new limit,passed,794.67
+StandardLibrary.test.ts,regUI,StandardLibrary retries an interrupted batch without uploading completed images twice,passed,896.03
+StandardLibrary.test.ts,regUI,StandardLibrary applies only changed metadata and preserves image sets when the image option is not enabled,passed,784.11
+StandardLibrary.test.ts,regUI,StandardLibrary clears all selected image sets and covers only when explicitly enabled with no images,passed,755.06
+StandardLibrary.test.ts,regUI,StandardLibrary does not upload when batch maintenance is cancelled or editing permission is absent,passed,1275.88
+StandardLibrary.test.ts,regUI,StandardLibrary still opens single-material maintenance when the attachment list cannot be loaded,passed,846.5
+StandardLibrary.test.ts,regUI,StandardLibrary shows available materials on the left and mirrors the batch selection on the right,passed,2186.07
+StandardLibrary.test.ts,regUI,"StandardLibrary ignores stale search responses after typing, clearing, closing and reopening",passed,1779.97
+StandardLibrary.test.ts,regUI,StandardLibrary shows a Chinese search error and retries on Enter without fetching short input,passed,1789.51
+StandardLibrary.test.ts,regUI,StandardLibrary keeps all classification actions in one manager and hides the manual sort number,passed,550.71
+StandardLibrary.test.ts,regUI,StandardLibrary 仅顶级分类可选图标，并按名称匹配默认图标,passed,1811.45
+StandardLibrary.test.ts,regUI,StandardLibrary filters uncategorized and imports only deduplicated codes with ERP results on the same page,passed,440.82
+StandardLibrary.test.ts,regUI,StandardLibrary 标准化在料品明细的3D上方上传2D新版本，不自动启用或覆盖旧图,passed,822.0
+StandardLibrary.test.ts,regUI,StandardLibrary downloads the template and saves the selected Excel preview,passed,474.34
+StandardLibrary.test.ts,regUI,StandardLibrary reads code-only Excel through the parser and preserves text after an import error,passed,406.28
+StandardMaterialDrawings.test.ts,regUI,标准物料图纸版本与BOM资料 上传自动升版后仍保留原启用版本，启用需要标准化明确选择,passed,389.5
+StandardMaterialDrawings.test.ts,regUI,标准物料图纸版本与BOM资料 历史BOM只读取其固定文件版本，不出现更新引用和上传入口,passed,85.2
+StandardStructureLibrary.test.ts,regUI,"StandardStructureLibrary renders only drawing and BOM tabs, loads independent categories, and filters descendants",passed,584.75
+StandardStructureLibrary.test.ts,regUI,StandardStructureLibrary shows automatic model folders below unclassified and permits editing their existing parent,passed,524.39
+StandardStructureLibrary.test.ts,regUI,"StandardStructureLibrary disables, recycles, restores and enables the whole structure without changing snapshots",passed,322.98
+StandardStructureLibrary.test.ts,regUI,StandardStructureLibrary blocks deletion with references and disables the reference button for an inactive parent,passed,498.89
+StandardStructureLibrary.test.ts,regUI,StandardStructureLibrary filters drawing rows and keeps embedded hierarchy without demanding independent registration,passed,171.42
+StandardStructureLibrary.test.ts,regUI,StandardStructureLibrary shows exactly standard and nonstandard BOM and retains request identity when a reference is retried,passed,582.88
+StandardStructureLibrary.test.ts,regUI,StandardStructureLibrary gates category maintenance and project reference controls with server and project permissions,passed,328.09
+StandardStructureLibrary.test.ts,regUI,StandardStructureLibrary reports load failures in Chinese and can recover using the retry button,passed,202.08
+StandardStructureLibrary.test.ts,regUI,StandardStructureLibrary moves a complete root and its BOM to the selected category while preserving its number and version,passed,695.96
+StockedMaterials.test.ts,regUI,常备件 保留跨页选料和品牌筛选后的一次性提交,passed,1597.46
+StockedMaterials.test.ts,regUI,常备件 shows inventory while thumbnails load and limits simultaneous image requests,passed,530.3
+StockedMaterials.test.ts,regUI,常备件 分类筛选和列表刷新保留手动展开及折叠，分类变动时按编号更新,passed,563.7
+StockedMaterials.test.ts,regUI,常备件 按公司记忆常备件分类，已删除的分类恢复为全部并只读取一次列表,passed,1474.86
+StockedMaterials.test.ts,regUI,常备件 cancels stock globally even from a selected category and refreshes the shared stock flags,passed,408.09
+StockedMaterials.test.ts,regUI,常备件 keeps the row and displays the cancellation failure when U9 readback does not confirm zero,passed,401.25
+StockedMaterials.test.ts,regUI,常备件 shows the low stock warning and keeps the name as plain text,passed,273.74
+StockedMaterials.test.ts,regUI,常备件 preserves list data and displays a Chinese failure when readback fails,passed,452.06
+StockedMaterials.test.ts,regUI,常备件 shows requisition and outstanding purchase totals and keeps both low-stock colors pinned,passed,295.22
+StockedMaterials.test.ts,regUI,常备件 disables immediate sync without the assistant role and only reloads the list on refresh,passed,294.13
+StockedMaterials.test.ts,regUI,常备件 defaults to four hours and directs users to grant the notification permission,passed,50.57
+StockedMaterials.test.ts,regUI,常备件 shows zero-parameter records as drafts and allows their parameters to be maintained without editing the material information,passed,453.51
+StockedMaterials.test.ts,regUI,常备件 synchronizes immediately with a busy state while preserving unsaved settings and updating the data version,passed,76.55
+StockedMaterials.test.ts,regUI,常备件 shows readback failure and restores the immediate sync button for retry,passed,44.46
+StockedMaterials.test.ts,regUI,常备件 does not adopt a new settings version when another user changes settings during sync,passed,114.58
+StorageSettings.test.ts,regUI,selects equipment types and sends only statuses that need changing,passed,409.24
+StorageSettings.test.ts,regUI,StorageSettings BOM property mappings edits the long-held checkout reminder and grace period independently,passed,119.36
+StorageSettings.test.ts,regUI,StorageSettings BOM property mappings loads the conversion server list when its settings tab opens,passed,193.92
+StorageSettings.test.ts,regUI,StorageSettings BOM property mappings shows the project storage directories without instructional copy,passed,55.45
+StorageSettings.test.ts,regUI,StorageSettings BOM property mappings saves an independently configurable material attachment root,passed,71.8
+StorageSettings.test.ts,regUI,StorageSettings BOM property mappings renders the server mapping directory and saves a manually selected SolidWorks property,passed,151.5
+StorageSettings.test.ts,regUI,StorageSettings BOM property mappings places folder templates after storage and hides the retired drawing QR settings,passed,80.78
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 把接口设置放在基础设置右侧，并统一展示客户料品和BOM接口,passed,1322.77
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 历史同步保存的连接和命令超时分别显示中文原因,passed,651.62
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 显示续传进度和剩余时间，导出仅用于有权限的已完成任务,passed,773.35
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 料品同步显示动态分类的定时全量同步状态，不再提供样本导入,passed,544.91
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 同步范围独立于开放创建，父子分别勾选，全选含折叠分类，明确空范围且刷新不覆盖草稿,passed,1012.65
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 按料号同步保留前导零，去除重复，不改分类设置,passed,875.79
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 切换公司后忽略旧响应，撤销权限后不再展示或加载同步范围,passed,525.96
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 保存基础设置时保留料品接口参数,passed,903.95
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 保存统一接口设置时同时提交客户料品库存和BOM路径,passed,643.43
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement 料品同步内的BOM维护可查询U9C并展示请求预览和子项,passed,622.47
+U9IntegrationManagement.test.ts,regUI,U9IntegrationManagement BOM真实写入必须先预览并输入完全一致的确认文字,passed,1011.88
+UserSelect.test.ts,regUI,共用人员选择 多选后清空搜索，显示完整姓名并保留账号值（旧折叠参数：false）,passed,389.2
+UserSelect.test.ts,regUI,共用人员选择 多选后清空搜索，显示完整姓名并保留账号值（旧折叠参数：true）,passed,128.95
+UserSelect.test.ts,regUI,共用人员选择 filters Chinese names by initials and returns the original account (native options: false),passed,140.86
+UserSelect.test.ts,regUI,共用人员选择 filters Chinese names by initials and returns the original account (native options: true),passed,142.19
+UserSelect.test.ts,regUI,共用人员选择 已选账号不在当前候选项中时使用中文姓名缺失提示,passed,53.61
+UserSelect.test.ts,regUI,共用人员选择 retains selected people during filtering and resets the query after closing,passed,87.51
+WorkflowNotificationSettings.test.ts,regUI,完成抄送 retains old role scopes and permits selecting a receiving department and its role,passed,110.59
+WorkflowNotificationSettings.test.ts,regUI,"完成抄送 combines nested department roles, project roles and the submitter and reloads saved settings",passed,276.95
+WorkflowNotificationSettings.test.ts,regUI,完成抄送 validates incomplete selections and keeps edits after a version conflict,passed,81.52
+WorkflowNotificationSettings.test.ts,regUI,完成抄送 does not broaden old position assignments or silently accept deleted roles,passed,20.12
+WorkflowNotificationSettings.test.ts,regUI,完成抄送 opens completion copies outside the flow canvas without changing approval nodes,passed,1228.11
+api.test.ts,uiLast,API JSON response handling 同一父节点的工程图及辅助清单重复投影只显示一次，普通零件实例保留,passed,29.64
+api.test.ts,uiLast,API JSON response handling 一次读取精简工作区并保留嵌入层级和历史版本，不额外读取整套目录,passed,2.87
+api.test.ts,uiLast,API JSON response handling 合并同时读取且每个页面得到独立数据，完成后重新读取,passed,1.81
+api.test.ts,uiLast,API JSON response handling 不同账号和公司不共用进行中的读取,passed,1.29
+api.test.ts,uiLast,API JSON response handling 写入后重新读取，旧请求完成不会删除新的进行中请求,passed,1.18
+api.test.ts,uiLast,API JSON response handling 失败的共同读取可重试,passed,1.98
+api.test.ts,uiLast,API JSON response handling 嵌入组件保留虚拟状态，不因没有独立图档编号误报未入库（4）,passed,2.25
+api.test.ts,uiLast,API JSON response handling 嵌入组件保留虚拟状态，不因没有独立图档编号误报未入库（Virtual）,passed,1.56
+api.test.ts,uiLast,API JSON response handling 关联树工程图与2D列表统一使用正式版本数，登记不等于存档,passed,1.81
+api.test.ts,uiLast,API JSON response handling 恢复版本携带固定操作号、原基准与编辑会话,passed,1.16
+api.test.ts,uiLast,API JSON response handling 保留服务端BOM实例所属装配根路径，供独立树统计和发布范围筛选使用,passed,1.23
+api.test.ts,uiLast,API JSON response handling bounds a stalled BOM save headers without retrying the write,passed,5.27
+api.test.ts,uiLast,API JSON response handling bounds a stalled BOM save body without retrying the write,passed,0.88
+api.test.ts,uiLast,API JSON response handling rebuilds the saved draft in snapshot order and preserves snapshot overrides without refetching versions,passed,1.8
+api.test.ts,uiLast,API JSON response handling requests a normal version refresh for old responses or missing snapshot references,passed,1.04
+api.test.ts,uiLast,API JSON response handling saves an empty BOM through the summary contract and handles a missing draft,passed,0.66
+api.test.ts,uiLast,API JSON response handling saves summary edits with all instance ids and maps the returned draft independently,passed,1.21
+api.test.ts,uiLast,API JSON response handling loads project paths when the browser does not support Array.at,passed,0.8
+api.test.ts,uiLast,API JSON response handling 将成功的空响应作为空项目验证计划处理,passed,0.4
+api.test.ts,uiLast,API JSON response handling 保留发布包的转图（STEP/PDF）状态字段,passed,0.68
+api.test.ts,uiLast,API JSON response handling names Pdf archive with release package number,passed,3.42
+api.test.ts,uiLast,API JSON response handling names Step archive with release package number,passed,0.97
+api.test.ts,uiLast,API JSON response handling 生产图纸批量下载携带登录令牌和企业范围,passed,0.73
+api.test.ts,uiLast,API JSON response handling 发布转图批量下载携带登录令牌和企业范围,passed,0.58
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 质量验收返回 403 时只清除该来源，保留其他有效审批,passed,66.77
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 质量验收返回 404 时只清除该来源，保留其他有效审批,passed,13.08
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 料品同步和验证计划失败不影响其他分组，重试后消除过期提示,passed,15.33
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 刷新权限拒绝后即使消息失败也清空料品数据，不再请求两份明细,passed,14.82
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 慢请求期间先展示已返回的消息，重叠轮询不重复查询，退出后忽略迟到结果,passed,13.31
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 跨账号或公司切换后拒绝迟到的权限及数据 first company2,passed,16.35
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 跨账号或公司切换后拒绝迟到的权限及数据 second company1,passed,12.27
+approvalInboxRefresh.test.ts,regUI,待办与消息分组刷新 登录失效时停止沿用旧列表,passed,9.61
+authorizationPermissionGroups.test.ts,regUI,permission groups in role management 过程检验权限归入项目中心的质量页，其他质量闭环权限保持原位,passed,4.62
+authorizationPermissionGroups.test.ts,regUI,permission groups in role management 两项报表权限归入统计下的独立项目报表入口,passed,1.3
+authorizationPermissionGroups.test.ts,regUI,permission groups in role management 全部模块为单层导航的入口权限保留标题，并区分具体业务组,passed,0.64
+authorizationPermissionGroups.test.ts,regUI,permission groups in role management places the tab permission first and keeps the four budget functions separate,passed,1.05
+authorizationPermissionGroups.test.ts,regUI,permission groups in role management orders operations within their group and keeps file and form functions distinct,passed,0.52
+authorizationPermissionGroups.test.ts,regUI,permission groups in role management preserves each page boundary when a search spans several pages,passed,0.39
+authorizationRelations.test.ts,regUI,指定公司适用关系 当前公司的单一指定授权可以改为通用范围,passed,3.44
+authorizationRelations.test.ts,regUI,指定公司适用关系 保留其他公司的限定，且不能在当前公司转换成通用授权,passed,0.8
+authorizationRelations.test.ts,regUI,指定公司适用关系 普通项目权限不提供指定公司选项,passed,0.78
+authorizationRelations.test.ts,regUI,项目适用范围模式 切换模式只保存单一范围，历史细项收起为一个标签,passed,0.66
+authorizationRelations.test.ts,regUI,项目适用范围模式 打开旧的混合授权时保持原有范围，主动切换时才应用单一模式,passed,0.39
+authorizationRelations.test.ts,regUI,按项目分工的选项 项目经理合并为一项，设计和其他条件直接显示,passed,0.63
+authorizationRelations.test.ts,regUI,按项目分工的选项 旧条件只在已保存时回显，单独的主项目或子项目负责人维持原范围,passed,0.68
+authorizationRelations.test.ts,regUI,按项目分工的选项 销售和售前只通过角色分工的统一范围添加，保留等效的已保存范围,passed,0.75
+authorizationRelations.test.ts,regUI,按项目分工的选项 主项目和直接项目独立选择，单独的旧子项目条件仍然可核对,passed,0.41
+bomConfigurationGroups.test.ts,regUI,每个折叠栏只显示一种配置 同版未选配套件合并，已发布和不同套件版本分开,passed,4.16
+bomConfigurationGroups.test.ts,regUI,每个折叠栏只显示一种配置 一个主料有两种组合时分为两个折叠栏，各自只含自己的配件,passed,2.27
+bomConfigurationGroups.test.ts,regUI,每个折叠栏只显示一种配置 组合名称与内部编号不同但实际配件用量相同可以汇总,passed,0.78
+bomConfigurationGroups.test.ts,regUI,每个折叠栏只显示一种配置 待选配可以汇总，已确认无需配套单独显示,passed,0.9
+bomInventoryMatching.test.ts,regUI,"inventory model comparison recognizes stock by original code, using exact model and brand only without a code",passed,3.14
+bomInventoryMatching.test.ts,regUI,"inventory model comparison normalizes width, case and separators, preserving numeric model variants",passed,66.33
+bomInventoryMatching.test.ts,regUI,inventory model comparison groups one code across warehouses and preserves ownership and location detail,passed,1.89
+bomInventoryMatching.test.ts,regUI,"inventory model comparison excludes nonpositive stock and scores below 80, sorting the remaining matches",passed,0.6
+bomInventoryMatching.test.ts,regUI,inventory model comparison preserves text and highlights changed model characters: ABC-100 → ABC-110,passed,1.07
+bomInventoryMatching.test.ts,regUI,inventory model comparison preserves text and highlights changed model characters: ABC100 → ABC100A,passed,0.43
+bomInventoryMatching.test.ts,regUI,inventory model comparison preserves text and highlights changed model characters: ABC100A → ABC100,passed,0.36
+bomInventoryMatching.test.ts,regUI,inventory model comparison preserves text and highlights changed model characters: ＡＢＣ－１００ → abc-100,passed,0.31
+bomInventoryMatching.test.ts,regUI,inventory model comparison preserves text and highlights changed model characters: ABC100 → ABC200,passed,0.4
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 每个已发布包使用独立快照，过滤草稿及其他分类，保留无关联包的历史正式版本,passed,4.48
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 同料号汇总且不修改源数据，各容器使用相同行键,passed,23.48
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 以最早选择项标记增删改，空快照保留占位,passed,2.57
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 StandardLongLead仅比较实际包含的物料，不能按单套量判断变化,passed,1.53
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 NonStandardLongLead仅比较实际包含的物料，不能按单套量判断变化,passed,0.88
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 ElectricalLongLead仅比较实际包含的物料，不能按单套量判断变化,passed,0.69
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 相同总装范围的正式快照统计增删，不同范围只比较可比字段,passed,0.57
+bomReleaseComparisonData.test.ts,regUI,发布包冻结BOM比较 按发布时间升序排列,passed,0.31
+bomRemovalHistory.test.ts,regUI,已发布移除历史 U9 历史基线按原始总量维护，项目套数变化不影响差异和移除数量,passed,4.73
+bomRemovalHistory.test.ts,regUI,已发布移除历史 保留移除前冻结信息与当时倍率，后续发布不重复记载,passed,2.85
+bomRemovalHistory.test.ts,regUI,已发布移除历史 补充发布未勾选、草稿、长交期及其他BOM分类不误报移除,passed,0.55
+bomRemovalHistory.test.ts,regUI,已发布移除历史 旧记录缺少发布时间时不将创建时间冒充移除时间,passed,0.47
+bomRemovalHistory.test.ts,regUI,已发布移除历史 相同料号的配置分别保留，恢复后再次移除保留两次发布,passed,1.02
+bomRemovalHistory.test.ts,regUI,已发布移除历史 已发布版本与发布包只计一次，多个原始实例合计移除前总量,passed,0.96
+bomSourceRead.test.ts,regUI,只读图档源数据 C3 仅有电气件查看时不读取机械源数据,passed,45.41
+bomSourceRead.test.ts,regUI,只读图档源数据 显示已授权的单位提醒，独立重试区分空数据，刷新失败不隐藏工作 BOM,passed,15.51
+bomSourceRead.test.ts,regUI,只读图档源数据 关闭切换后丢弃晚到结果,passed,8.64
+bomSourceRead.test.ts,regUI,只读图档源数据 项目切换后丢弃晚到结果,passed,8.7
+bomSourceRead.test.ts,regUI,只读图档源数据 撤权切换后丢弃晚到结果,passed,7.86
+bomSourceRead.test.ts,regUI,只读图档源数据 公司切换后丢弃晚到结果,passed,7.62
+bomSourceRead.test.ts,regUI,只读图档源数据 状态码 400 不展示原始异常或无权查看的消息,passed,8.81
+bomSourceRead.test.ts,regUI,只读图档源数据 状态码 403 不展示原始异常或无权查看的消息,passed,8.38
+bomSourceRead.test.ts,regUI,只读图档源数据 状态码 500 不展示原始异常或无权查看的消息,passed,7.11
+bomWorkingRows.test.ts,regUI,BOM 工作版读取与保存 Standard 空表首行与后续汇总编辑分别提交对应的工作版,passed,19.54
+bomWorkingRows.test.ts,regUI,BOM 工作版读取与保存 NonStandard 空表首行与后续汇总编辑分别提交对应的工作版,passed,2.96
+bomWorkingRows.test.ts,regUI,BOM 工作版读取与保存 Electrical 空表首行与后续汇总编辑分别提交对应的工作版,passed,2.65
+bomWorkingRows.test.ts,regUI,BOM 工作版读取与保存 兼容数组响应，读取失败至多重试一次，冲突不会自动重提,passed,6.51
+bomWorkingRows.test.ts,regUI,BOM 工作版读取与保存 权限失败和已取消的选料请求不重试,passed,3.89
+engineeringKitApi.test.ts,regUI,"套件接口状态转换 列表兼容数字和文字状态，保留草稿、手动型号及明细：{""draft"":0,""released"":1,""manual"":1,""auto"":0}",passed,17.79
+engineeringKitApi.test.ts,regUI,"套件接口状态转换 列表兼容数字和文字状态，保留草稿、手动型号及明细：{""draft"":""Draft"",""released"":""Released"",""manual"":""Manual"",""auto"":""Auto""}",passed,1.8
+engineeringKitApi.test.ts,regUI,套件接口状态转换 新建、保存和发布均转换响应状态，并保留发布版本和并发校验值,passed,4.22
+materialCopy.test.ts,regUI,非标件复制为新物料 传入独立的请求标识，保存时只更新副本汇总行,passed,13.45
+materialCopy.test.ts,regUI,非标件复制为新物料 原件保持不变，副本不能借用原件的发布状态或抵掉原件删除,passed,26.6
+materialCopy.test.ts,regUI,非标件复制为新物料 同一图纸同一版本，按物料和发布包分别打开生产 PDF,passed,2.37
+materialCopy.test.ts,regUI,非标件复制为新物料 同包同版按生产图交付标识分别匹配原件与两个副本,passed,0.52
+materialCopy.test.ts,regUI,非标件复制为新物料 拒绝工艺无变化和小数超限，提交锁定，网络失败后重试不重复新增,passed,79.04
+materialCopy.test.ts,regUI,非标件复制为新物料 只改工艺或将材质改回原值时，无需再次确认材质变更,passed,13.67
+materialImportWorkbook.test.ts,regUI,料品批量导入 Excel 模板 生成可解析的OOXML，含必填列、分类与单位下拉，并默认单位为个,passed,858.82
+materialRelationDrafts.test.ts,regUI,历史选配恢复为新版待保存草稿 内部编号变化时按组名、料号和数量规则恢复选择，保留各组合数量并冻结原记录,passed,4.68
+materialRelationDrafts.test.ts,regUI,"历史选配恢复为新版待保存草稿 不恢复已变化的规则 {""quantityPerSet"":3}",passed,0.57
+materialRelationDrafts.test.ts,regUI,"历史选配恢复为新版待保存草稿 不恢复已变化的规则 {""quantityMode"":""Fixed""}",passed,0.39
+materialRelationDrafts.test.ts,regUI,"历史选配恢复为新版待保存草稿 不恢复已变化的规则 {""unitCode"":""002""}",passed,0.4
+materialRelationDrafts.test.ts,regUI,"历史选配恢复为新版待保存草稿 不恢复已变化的规则 {""materialCode"":""OTHER""}",passed,0.41
+materialRelationDrafts.test.ts,regUI,历史选配恢复为新版待保存草稿 不猜测重名组、重名候选或已移除配件,passed,0.58
+materialRelationDrafts.test.ts,regUI,历史选配恢复为新版待保存草稿 当前配置已有记录、数量不一致或无历史记录时不覆盖,passed,0.54
+materialStockPlans.test.ts,regUI,常备件显示 库存提示中的单位编码显示名称，原快照保持不变,passed,37.56
+materialStockPlans.test.ts,regUI,常备件显示 keeps the current cell title when a table reuses the element for another material,passed,39.98
+materialStockPlans.test.ts,regUI,"常备件显示 colors only exact real codes without appending labels, preserves values and clears after a successful zero snapshot",passed,20.28
+materialStockPlans.test.ts,regUI,常备件显示 rejects different organization records and stale requests after a context switch,passed,0.49
+materialStockWorkbook.test.ts,regUI,exports stock labels and purple literal codes without changing quantities or duplicating classification,passed,110.38
+mobileOfficeLayout.test.ts,regUI,filters project navigation and chooses a permitted default without changing configured order,passed,4.62
+mobileOfficeLayout.test.ts,regUI,renders selected home blocks in configured order and hides project data without permission,passed,44.94
+mobileOfficeLayout.test.ts,regUI,renders renamed navigation with the actual visible column count and emits navigation,passed,17.67
+mobileOfficeLayout.test.ts,regUI,"previews edits immediately, blocks publishing unsaved changes, saves then publishes the draft",passed,135.11
+mobileOfficeLayout.test.ts,regUI,preserves unsaved inputs on conflict and asks before replacing them,passed,73.94
+mobileOfficeLayout.test.ts,regUI,reorders modules using keyboard-accessible buttons and does not edit the saved snapshot,passed,42.11
+mobileOfficeLayout.test.ts,regUI,previews a historical version and confirms rollback without discarding the current draft,passed,89.97
+procurementGapRows.test.ts,regUI,按物料统计补购缺口，按需求行筛选 原单退款，已收齐的补购单排首行 true,passed,5.51
+procurementGapRows.test.ts,regUI,按物料统计补购缺口，按需求行筛选 原单退款，已收齐的补购单排首行 false,passed,0.64
+procurementGapRows.test.ts,regUI,按物料统计补购缺口，按需求行筛选 一项缺口分两行，排除冲回、已取消、制造和其他子项目，汇总只展示一次,passed,0.79
+procurementGapRows.test.ts,regUI,按物料统计补购缺口，按需求行筛选 待核实不触发补购，尚无采购单时仍能点击缺口,passed,0.53
+procurementInventory.test.ts,regUI,备料库存汇总范围 默认仅含五类仓库，项目号精确匹配且包含同项目子项目,passed,4.22
+procurementInventory.test.ts,regUI,备料库存汇总范围 勾选范围只计一次，未勾选不计入,passed,0.56
+procurementInventory.test.ts,regUI,备料库存汇总范围 保留负库存和小数，不变更输入数据,passed,0.4
+procurementManufacturing.test.ts,regUI,非标件制造跟踪口径 转线下保留实际领用和已检数量，未检部分不算齐套,passed,4.26
+procurementManufacturing.test.ts,regUI,非标件制造跟踪口径 同一非标分类按业务来源区分计划外采购与制造，兼容旧版数据和出入库续行,passed,0.62
+procurementManufacturing.test.ts,regUI,非标件制造跟踪口径 交检、合格、领用分别取制造记录，不采用采购数或到货数,passed,0.76
+procurementManufacturing.test.ts,regUI,非标件制造跟踪口径 未完全分配且整行交期待确认时，仍检查已有未完成批次的过期承诺,passed,0.34
+procurementManufacturing.test.ts,regUI,非标件制造跟踪口径 制造齐套统计排除标准件、仓库明细和零需求记录,passed,0.45
+procurementReturns.test.ts,regUI,备料退货核实 原单先后顺序不影响超购预览，退货待核实、旧版未给需求量时不推算,passed,5.52
+procurementReturns.test.ts,regUI,备料退货核实 退款改换货即时显示超购，切换采购单不合并未保存编辑，超购时仍能保存,passed,244.58
+procurementReturns.test.ts,regUI,备料退货核实 非标件购买行与制造行混合 false，筛选非标件后列表、退货核实与导出只提示一次超购,passed,707.68
+procurementReturns.test.ts,regUI,备料退货核实 非标件购买行与制造行混合 true，筛选非标件后列表、退货核实与导出只提示一次超购,passed,553.79
+procurementReturns.test.ts,regUI,备料退货核实 退货待核实时，历史到货和同料号的续行不计齐套、待采购，其他项目不受影响,passed,1.69
+procurementReturns.test.ts,regUI,备料退货核实 退货仅影响原单，独立单按有效到货计算齐套，原单排首行 true,passed,0.87
+procurementReturns.test.ts,regUI,备料退货核实 退货仅影响原单，独立单按有效到货计算齐套，原单排首行 false,passed,0.56
+procurementReturns.test.ts,regUI,备料退货核实 旧接口缺少行级标记时同料待核实仍按未齐套，空数量和入库续行不参与齐套,passed,0.59
+procurementReturns.test.ts,regUI,备料退货核实 备料卡片与筛选导出保留独立已收齐采购行，料号仍提示待核实,passed,526.05
+procurementReturns.test.ts,regUI,备料退货核实 按首行缺口统计一次，使用有效到货，不用历史到货判定齐套，首行可以是空数量,passed,1.24
+procurementReturns.test.ts,regUI,备料退货核实 待核实、数值和空白分别导出，撤权无写入入口，按项目授权和行权限交叉校验,passed,438.37
+procurementReturns.test.ts,regUI,备料退货核实 无来源只提示核对，有行但不可核实时不能登记,passed,51.32
+procurementReturns.test.ts,regUI,备料退货核实 换货改退款时预览已保存值与本次补发数，切回时不丢原数，保存与预览一致,passed,42.49
+procurementReturns.test.ts,regUI,备料退货核实 没有冲回也能登记，换货校验上限和精度；切为退款清零补发数，并发失败不抹掉核实依据,passed,61.22
+procurementWorkbook.test.ts,regUI,采购跟踪 Excel 工作簿 生成真实 OOXML，料号及公式形态文本保持文本，数量保持数字,passed,49.46
+productionCameraAccess.test.ts,regUI,摄像头安全入口配置 读取内网配置，并阻止非HTTPS入口及非网页证书下载地址,passed,22.61
+productionCameraAccess.test.ts,regUI,摄像头安全入口配置 没有配置时说明缺少HTTPS入口,passed,0.85
+productionDrawingApi.test.ts,regUI,生产图纸专用下载 同一张图的预览、单份下载和打包均携带选中交付键,passed,13.34
+productionDrawingApi.test.ts,regUI,生产图纸专用下载 PDF 每次经生产有效性接口读取，并禁止使用缓存,passed,4.65
+productionDrawingApi.test.ts,regUI,生产图纸专用下载 STEP 携带所属图纸和模型正式版本，供服务端核对同包关系,passed,1.33
+productionDrawingApi.test.ts,regUI,生产图纸专用下载 服务端发现图纸已作废时保留中文原因且不保存文件,passed,2.22
+productionDrawingQrSource.test.ts,regUI,用服务端共用规则生成的二维码数据直接画码 完整保留服务端编码内容和正式版次，不读取PDF,passed,6.21
+productionDrawingQrSource.test.ts,regUI,用服务端共用规则生成的二维码数据直接画码 数据缺失时不猜测版次,passed,1.95
+productionDrawingQrSource.test.ts,regUI,用服务端共用规则生成的二维码数据直接画码 生成失败时只显示中文原因,passed,0.62
+productionFlowSettings.test.ts,regUI,部门交接初版流程 只合并同岗位、同工位和同启用状态的角色，保存保持每个角色原编号,passed,5.74
+productionFlowSettings.test.ts,regUI,部门交接初版流程 使用现有角色编号生成可编辑绑定，包装PDA待指定，资源组仅追溯,passed,7.52
+productionFlowSettings.test.ts,regUI,部门交接初版流程 主管接图、包装接收和检验结果决定阶段，资源组追溯不推进,passed,1.66
+productionLabel.test.ts,regUI,按设置尺寸打印批次码，业务文字不作为HTML执行，打印不登记生产数量,passed,29.73
+productionQr.test.ts,regUI,生产二维码解码 保留图号与版次的换行，正常识别不重复裁剪,passed,10.37
+productionQr.test.ts,regUI,生产二维码解码 全图失败后重试中央原始像素，再保留旧识别器兜底,passed,2.25
+productionQr.test.ts,regUI,生产二维码解码 没有相机帧时等待下一帧，空白或无二维码画面不产生定位内容,passed,0.98
+productionQr.test.ts,regUI,生产二维码解码 普通识别失败后自动增强，校验未通过的普通解码结果不用于定位,passed,1.41
+productionQr.test.ts,regUI,生产二维码解码 拒绝非图片及超过大小限制的照片，显示中文原因,passed,4.16
+productionQrEnhance.test.ts,regUI,真实低画质二维码回归（实际解码器） 普通识别失败的屏幕拍摄样本，经增强读出准确图号和版本,passed,89.65
+productionQrEnhance.test.ts,regUI,真实低画质二维码回归（实际解码器） 二维码旋转后仍通过校验，不依赖样本的固定方向,passed,12.43
+productionQrEnhance.test.ts,regUI,真实低画质二维码回归（实际解码器） 二维码位于大画面边缘时自动定位其区域，空白画面不产生内容,passed,41.99
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 支持线下执行和已取消的独立筛选,passed,2.61
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 部分分配可以通过待分配定位，具体状态不改写,passed,0.76
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 数量不足，待补齐可以通过待分配定位，具体状态不改写,passed,0.38
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 待生产经理接图可以通过待排产定位，具体状态不改写,passed,0.27
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 待生产签收可以通过待排产定位，具体状态不改写,passed,0.31
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 排产可以通过进行中定位，具体状态不改写,passed,0.29
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 机加可以通过进行中定位，具体状态不改写,passed,0.29
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 包装可以通过进行中定位，具体状态不改写,passed,0.31
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 分批流转可以通过进行中定位，具体状态不改写,passed,0.35
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 外协待交货可以通过进行中定位，具体状态不改写,passed,0.32
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 已排产待执行可以通过进行中定位，具体状态不改写,passed,0.15
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 执行中可以通过进行中定位，具体状态不改写,passed,0.11
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 待质检收料可以通过待质检定位，具体状态不改写,passed,0.1
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 质检中可以通过待质检定位，具体状态不改写,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 质检可以通过待质检定位，具体状态不改写,passed,0.1
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 质检完成可以通过待领用定位，具体状态不改写,passed,0.1
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 质检完成／合格待领可以通过待领用定位，具体状态不改写,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 已齐套待领用可以通过待领用定位，具体状态不改写,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 待接收可以通过待接收定位，具体状态不改写,passed,0.08
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 变更待处理可以通过变更待处理定位，具体状态不改写,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 已暂停可以通过已暂停定位，具体状态不改写,passed,0.08
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已完结的控制,passed,0.15
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对变更已结案的控制,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对领料完成的控制,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已领用的控制,passed,0.1
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已领用／含报废的控制,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已取消的控制,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已取消／转版的控制,passed,0.08
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已取消剩余流程的控制,passed,0.08
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已报废的控制,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 保留已完结勾选对已转版的控制,passed,0.09
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 发布跟踪只把已领用状态和实际有领用记录的结案发布包归入已领用,passed,0.24
+productionStatusFilter.test.ts,regUI,生产状态快捷筛选 全部状态仍能看到新状态及无新增需求，已完结勾选不清除阶段筛选,passed,0.2
+productionTracking.test.ts,regUI,生产跟踪明细 报废释放补产数量，取消需求和转版不重复扣减尚未分配数量,passed,2.62
+productionTracking.test.ts,regUI,生产跟踪明细 取消加工任务仍需补齐，补货领用后需求才能结案,passed,0.88
+productionTracking.test.ts,regUI,生产跟踪明细 合格待领环节报废后，合格数量扣除损失而保留历史检验数,passed,0.49
+productionTracking.test.ts,regUI,生产跟踪明细 区分外协交货、质检合格和项目领用,passed,0.89
+productionTracking.test.ts,regUI,生产跟踪明细 在没有 randomUUID 的内网 HTTP 页面仍生成有效的请求标识,passed,0.5
+releaseFailureMessage.test.ts,regUI,转图启动错误提示 合并同一批的重复错误并保留首次失败原因,passed,2.77
+releaseFailureMessage.test.ts,regUI,转图启动错误提示 发布排序内存不足时说明中文原因并给出退回草稿的处理方式,passed,0.57
+releaseFailureMessage.test.ts,regUI,转图启动错误提示 把SolidWorks启动和RPC连接失败转换为中文处理建议,passed,0.37
+releasePreviewState.test.ts,uiLast,StandardFormal 完全不产生转图标签或重试提醒,passed,2.41
+releasePreviewState.test.ts,uiLast,StandardSupplement 完全不产生转图标签或重试提醒,passed,0.33
+releasePreviewState.test.ts,uiLast,StandardLongLead 完全不产生转图标签或重试提醒,passed,0.28
+releasePreviewState.test.ts,uiLast,ElectricalFormal 完全不产生转图标签或重试提醒,passed,0.27
+releasePreviewState.test.ts,uiLast,ElectricalSupplement 完全不产生转图标签或重试提醒,passed,0.24
+releasePreviewState.test.ts,uiLast,ElectricalLongLead 完全不产生转图标签或重试提醒,passed,0.22
+releasePreviewState.test.ts,uiLast,非标件仅删除仍审核变更，但没有待转图提醒或转图重试入口,passed,0.38
+releasePreviewState.test.ts,uiLast,非标件长交期不锁图档也显示转图状态,passed,0.21
+releasePreviewState.test.ts,uiLast,发布失败以服务端恢复能力为准，残留排队状态不显示为自动排队,passed,0.4
+releasePreviewState.test.ts,uiLast,巡检误留Pending但次数耗尽时按暂停处理，不再承诺后台自动重试,passed,0.33
+releasePreviewState.test.ts,uiLast,服务器不可用时说明等待且不消耗次数，恢复排队后显示实际重试规则,passed,0.25
+releasePreviewState.test.ts,uiLast,已发布非标包的Pending状态持续提醒，完成、草稿和其他BOM不提醒,passed,0.21
+releasePreviewState.test.ts,uiLast,已发布非标包的WaitingForServer状态持续提醒，完成、草稿和其他BOM不提醒,passed,0.15
+releasePreviewState.test.ts,uiLast,已发布非标包的Running状态持续提醒，完成、草稿和其他BOM不提醒,passed,0.13
+releasePreviewState.test.ts,uiLast,已发布非标包的Failed状态持续提醒，完成、草稿和其他BOM不提醒,passed,0.15
+releasePreviewState.test.ts,uiLast,新发布绿灯以正式发布时间计算，24小时到期、草稿和重试不延长，异常优先,passed,0.7
+releasePreviewState.test.ts,uiLast,非标绿灯不按24小时清除，实际供应链接收后停止，红色异常仍优先,passed,0.28
+stockCycle.test.ts,regUI,常备件采购周期 按日期差显示间隔，最后一条不补零,passed,2.97
+stockCycle.test.ts,regUI,常备件采购周期 没有交期或缓冲不改安全库存，优先采用实际用量，满足起订和整包,passed,0.82
+stockCycle.test.ts,regUI,常备件采购周期 不为单位混用、数据不足和无效包装量自动计算,passed,0.35
+stockCycle.test.ts,regUI,常备件采购周期 拒绝未变更、零库存、计件小数、回读异常的规划,passed,0.54
+u9Units.test.ts,regUI,U9C计量单位目录 使用确认的001至013编码和名称显示,passed,4.26
+unreleasedMaterials.test.ts,regUI,未发布物料 项目完整合计包括足量及审批物料，筛选只改变当前清单合计,passed,103.58
+unreleasedMaterials.test.ts,regUI,未发布物料 报表展示四项数量，审批锁定的余额不再提示遗漏或允许操作,passed,15.61
+unreleasedMaterials.test.ts,regUI,未发布物料 只提示目标专业中没有完整纳入的物料,passed,0.63
+unreleasedMaterials.test.ts,regUI,未发布物料 终验收可返回核对或继续，空清单无需确认,passed,1.63
+unreleasedMaterials.test.ts,regUI,未发布物料 离线后首次登录也提醒，同日不重复，次日可再次显示,passed,1.47
+usePdmWorkspace.test.ts,uiApproval,countUniqueDocumentKinds counts one controlled document once even when the design tree contains repeated instances,passed,4.09
+usePdmWorkspace.test.ts,uiApproval,buildDocumentDisplayRoot shows stored 3D documents as a flat fallback when no assembly reference root exists,passed,17.77
+usePdmWorkspace.test.ts,uiApproval,buildDocumentDisplayRoot keeps the archived assembly hierarchy when a reference root exists,passed,0.39
+usePdmWorkspace.test.ts,uiApproval,buildDocumentDisplayRoot reuses an unfiltered tree snapshot and restores the full tree after search and issue filtering,passed,10.45

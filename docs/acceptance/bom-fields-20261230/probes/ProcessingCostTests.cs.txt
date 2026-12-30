@@ -1,0 +1,47 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Security.Cryptography;
+using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
+using static Upton.Pdm.Application.BomSummaryProjection;
+namespace Upton.Pdm.Api.Tests;
+public class ProcessingCostTests
+{
+    public static string Original(IEnumerable<BomItem> items) => Convert.ToHexString(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(items.OrderBy(item => item.Id).Select(item => new {
+            Values = Input(item), item.Kind, item.PropertyWritebackStatus, item.ReconciliationStatus,
+            item.ReconciliationNote, item.ReconciliationUpdatedBy, item.ReconciliationUpdatedAt,
+            item.DeletedAt, item.DeletedBy, item.DeleteReason, item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
+            item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded
+        }))));
+
+    [Fact] public void CompareFingerprintAndGroups()
+    {
+        var project=Guid.NewGuid();
+        var seed=Enumerable.Range(0,3100).Select(i=>new BomItem(Guid.NewGuid(),project,BomKind.Standard,i+1,"P"+(i/2),"轴承 · 中文\""+i,1.25m,"001","铝","组装","W1",true)
+            { Source="Manual",SourceInstancePath="project/"+i,Remark=new string('甲',i%133),PropertyWritebackStatus=CadPropertyWritebackStatus.Pending,
+              RelationAllocations=i%70==0?[new MaterialRelationAllocation(Guid.NewGuid(),"配置",1,Guid.NewGuid(),1,[])]:[],
+              SourceQuantityState=new BomSourceQuantityState(null,2,1) }).ToArray();
+        foreach(var count in new[]{0,1,2,3,63,64,65,200,1200,3100}){
+            var rows=seed.Take(count).ToArray();
+            var full=Original(rows);
+            Assert.Equal(full,Fingerprint(rows));
+            Assert.Equal(full,Fingerprint(rows.Reverse()));
+            var groups=Group(rows);
+            var lookup=rows.ToDictionary(x=>x.Id);
+            foreach(var it in groups)Assert.Equal(Original(it.SummaryItemIds!.Select(id=>lookup[id])),it.SummaryFingerprint);
+            if(count<200)continue;
+            foreach(var op in new[]{"baseline","group"}){
+                for(var pass=0;pass<15;pass++){
+                    var before=GC.GetAllocatedBytesForCurrentThread();
+                    var clock=Stopwatch.StartNew();
+                    if(op=="baseline")Assert.Equal(full,Fingerprint(rows));
+                    else Assert.Equal(groups.Count,Group(rows).Count);
+                    var ms=clock.Elapsed.TotalMilliseconds;
+                    var bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+                    File.AppendAllText(Environment.GetEnvironmentVariable("QA_LOAD")!,JsonSerializer.Serialize(new{stage=op,pass,count,clients=1,wall=ms,responses=new[]{new{code=200,bytes,ms}}})+"\n");
+                }
+            }
+        }
+    }
+}

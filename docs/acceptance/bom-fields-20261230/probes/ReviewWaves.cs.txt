@@ -1,0 +1,78 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Text.Json;
+using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
+namespace Upton.Pdm.Api.Tests;
+
+public sealed class ReviewWaves
+{
+    public class DrawingSource : DispatchProxy
+    {
+        public List<DocumentModelDrawingRelation> Links = [];
+        public Dictionary<Guid,Guid> Versions = [];
+        public int Requests;
+        protected override object? Invoke(MethodInfo? method,object?[]? args)
+        {
+            Interlocked.Increment(ref Requests);
+            return method!.Name switch
+            {
+                nameof(IPdmRepository.ListDocumentRelationsAsync)=>Task.FromResult<IReadOnlyList<DocumentModelDrawingRelation>>(Links),
+                nameof(IPdmRepository.LatestDocumentVersionIdsAsync)=>Task.FromResult<IReadOnlyDictionary<Guid,Guid>>(Versions),
+                _=>throw new NotSupportedException(method.Name)
+            };
+        }
+    }
+
+    [Fact] public async Task ConfirmationsTrackCurrentModelAndDrawingOnly()
+    {
+        var store=DispatchProxy.Create<IPdmRepository,DrawingSource>();
+        var source=(DrawingSource)store;
+        var project=Guid.NewGuid();
+        var models=Enumerable.Range(0,1200).Select(_=>Guid.NewGuid()).ToArray();
+        foreach(var model in models){
+            source.Versions[model]=Guid.NewGuid();
+            foreach(var i in new[]{1,2}) {
+                var drawing=Guid.NewGuid();
+                source.Links.Add(new(model,drawing));
+                if(i==1)source.Versions[drawing]=Guid.NewGuid();
+            }
+        }
+        source.Links.Add(source.Links[0]);
+        var items=Enumerable.Range(0,3100).Select(i=>new BomItem(Guid.NewGuid(),project,BomKind.Standard,i+1,"S"+i,"件"+i,1,"001",null,null,"W1",true)
+            {SourceDocumentId=models[i%models.Length]}).ToArray();
+        var confirmed=new Dictionary<Guid,BomReleaseConfirmation>();
+        string Reference(BomItem item)=>BomReleaseReview.Token(item,source.Links.Where(r=>r.ModelDocumentId==item.SourceDocumentId)
+            .Select(r=>r.DrawingDocumentId).Append(item.SourceDocumentId!.Value).Distinct().ToDictionary(k=>k,k=>source.Versions.GetValueOrDefault(k)));
+        foreach(var i in new[]{0,1,2,1200,3099})
+            confirmed[items[i].Id]=new(Reference(items[i]),"核对人",DateTimeOffset.UtcNow,"确认");
+        Task<IReadOnlyList<BomItem>> Get(BomItem[] rows)=>BomReleaseReviewReader.AttachAsync(store,project,rows,confirmed,default);
+        foreach(var size in new[]{200,1200,3100}){
+            var set=items.Take(size).ToArray();
+            var rows=await Get(set);
+            foreach(var x in rows.Where(t=>confirmed.ContainsKey(t.Id)))Assert.Equal(confirmed[x.Id],x.ReleaseConfirmation);
+            foreach(var users in new[]{1,4})for(int pass=0;pass<5;pass++){
+                var go=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var tasks=Enumerable.Range(0,users).Select(async index=>{
+                    await go.Task;
+                    var sw=Stopwatch.StartNew();
+                    var ret=await Get(set);
+                    return new {index,code=200,bytes=ret.Count,ms=sw.Elapsed.TotalMilliseconds};
+                }).ToArray();
+                var clock=Stopwatch.StartNew();go.SetResult();var responses=await Task.WhenAll(tasks);
+                File.AppendAllText(Environment.GetEnvironmentVariable("QA_LOAD")!,JsonSerializer.Serialize(new {stage="review",count=size,clients=users,pass,wall=clock.Elapsed.TotalMilliseconds,responses})+"\n");
+            }
+        }
+        source.Versions[source.Links[0].DrawingDocumentId]=Guid.NewGuid();
+        source.Versions[models[1]]=Guid.NewGuid();
+        var changed=await Get(items);
+        foreach(int i in new[]{0,1,1200})Assert.Null(changed[i].ReleaseConfirmation);
+        Assert.Equal(confirmed[items[2].Id],changed[2].ReleaseConfirmation);
+        foreach(int i in new[]{0,1,2,1200,3099})Assert.Equal(Reference(items[i]),changed[i].ReleaseReviewToken);
+        source.Requests=0;
+        var manual=await Get([items[0] with{SourceDocumentId=null}]);
+        Assert.Null(manual[0].ReleaseConfirmation);
+        Assert.Equal(BomReleaseReview.Token(manual[0],new Dictionary<Guid,Guid>()),manual[0].ReleaseReviewToken);
+        File.AppendAllText(Environment.GetEnvironmentVariable("QA_LOAD")!,JsonSerializer.Serialize(new {stage="manual-reads",count=source.Requests})+"\n");
+    }
+}

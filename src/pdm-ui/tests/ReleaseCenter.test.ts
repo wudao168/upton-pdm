@@ -1,6 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { computed, ref } from 'vue'
-import { ElDatePicker } from 'element-plus'
 import { projectCenterAccessKey, projectCenterSchema } from '../src/projectCenterAccess'
 import { describe, expect, it, vi } from 'vitest'
 import ReleaseCenter from '../src/components/ReleaseCenter.vue'
@@ -672,6 +671,65 @@ describe('ReleaseCenter', () => {
     id: `published-${scope}`, number: `RP-${scope}`, state: '已发布', scope, workflowVersion: 1, selectedBomItemIds: [],
     createsManufacturingBaseline: false, locksDocuments: false, publishedAt: '2026-09-01T00:00:00Z',
     standardBomSnapshot: [], nonStandardBomSnapshot: [], electricalBomSnapshot: [], steps: [],
+  })
+
+  it('电气长交期编辑保留打开时基准，刷新后重新打开才采用新版本', async () => {
+    const item: BomItem = { ...frozenItem('E-1'), kind: 'Electrical' }
+    const draft = { ...publishedFormal('ElectricalLongLead'), id: 'draft-e', state: '草稿', changeReason: '备货',
+      selectedBomItemIds: [item.id!], electricalBomSnapshot: [item], electricalDraftEditBase: 'draft-e.1' }
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: draft,
+      allowedScopes: ['ElectricalLongLead'], preferredScope: 'ElectricalLongLead', releaseItems: [item] } })
+    try {
+      for (const version of [1, 2]) {
+        await wrapper.findAll('button').find(button => button.text() === '编辑草稿')!.trigger('click')
+        await flushPromises()
+        await wrapper.setProps({ releasePackage: { ...draft, electricalDraftEditBase: 'draft-e.2' } })
+        const row = wrapper.get('.release-detail-picker tbody tr')
+        const check = row.get('input[type="checkbox"]')
+        if (!(check.element as HTMLInputElement).checked) await check.setValue(true)
+        await wrapper.get('input[aria-label="整包需求日期"]').setValue('2027-01-30')
+        await wrapper.get('form').trigger('submit')
+        await flushPromises()
+        expect(wrapper.emitted('updateDraft')?.[version - 1]?.[1]).toMatchObject({
+          electricalDraftEditBase: 'draft-e.' + version, selectedBomItemIds: ['E-1'],
+        })
+      }
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['StandardLongLead', 'StandardFormal', 'StandardSupplement', 'ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement',
+    'NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement'] as const)('%s 逐项需求日期写入草稿并保留紧急度', async scope => {
+    const kind = scope.startsWith('Non') ? 'NonStandard' : scope.startsWith('Electrical') ? 'Electrical' : 'Standard'
+    const item: BomItem = { ...frozenItem('BOM-D1'), kind }
+    const formal = kind === 'Standard' ? 'StandardFormal' : kind === 'Electrical' ? 'ElectricalFormal' : 'NonStandardWithDrawing'
+    const supplement = scope.endsWith('Supplement')
+    const draft = { ...publishedFormal(formal), id: 'date-draft', scope, state: '草稿', changeReason: '设计问题 / 设计变更',
+      selectedBomItemIds: [item.id!], standardBomSnapshot: [item], nonStandardBomSnapshot: [item], electricalBomSnapshot: [item] }
+    const wrapper = mount(ReleaseCenter, { props: { ...frozenProps, releasePackage: supplement ? draft : null,
+      releasePackages: supplement ? [publishedFormal(formal)] : [], allowedScopes: [scope], preferredScope: scope,
+      releaseItems: [item], drawingReviewCandidates: [{ candidateId: 'review', bomItemId: item.id,
+        drawingDocumentId: 'drawing', drawingNumber: item.drawingNumber, name: item.name, modelRevision: 'W1', bomKinds: [kind], state: 'ApprovedCurrent', selectable: false }] } })
+    try {
+      if (supplement) {
+        await wrapper.findAll('button').find(button => button.text() === '编辑草稿')!.trigger('click')
+        await flushPromises()
+      }
+      await wrapper.get('input[aria-label="整包需求日期"]').setValue('2027-01-30')
+      const row = wrapper.get('.release-detail-picker tbody tr')
+      const check = row.get('input[type="checkbox"]')
+      if (!(check.element as HTMLInputElement).checked) await check.setValue(true)
+      await row.get('select[aria-label="BOM-D1紧急程度"]').setValue('Urgent')
+      const field = row.get('input[aria-label="BOM-D1需求时间"]')
+      expect(field.attributes('disabled')).toBeUndefined()
+      await field.trigger('focus')
+      await field.setValue('2027-01-16')
+      await field.trigger('keydown', { key: 'Enter', code: 'Enter' })
+      await field.trigger('blur')
+      await flushPromises()
+      await wrapper.get('form').trigger('submit')
+      const input = supplement ? wrapper.emitted('updateDraft')?.[0]?.[1] : wrapper.emitted('create')?.[0]?.[0]
+      expect(input).toMatchObject({ bomItemDeliveryOverrides: { 'BOM-D1': { priority: 'Urgent', requiredOn: '2027-01-16' } } })
+    } finally { wrapper.unmount() }
   })
 
   it.each(['StandardLongLead', 'StandardFormal', 'StandardSupplement', 'ElectricalLongLead', 'ElectricalFormal', 'ElectricalSupplement', 'NonStandardLongLead', 'NonStandardWithDrawing', 'NonStandardSupplement'] as const)('keeps nodes above the BOM and details in the side column for %s', async scope => {
@@ -1669,8 +1727,11 @@ describe('ReleaseCenter', () => {
     expect(rows.at(0)!.findAll('td').at(7)!.text()).toBe('—')
     expect(rows.at(0)!.text()).toContain('本次不发布')
     await wrapper.get('select[aria-label="STD-002紧急程度"]').setValue('Urgent')
-    const date = wrapper.findAllComponents(ElDatePicker).find(picker => picker.find('input[aria-label="STD-002需求时间"]').exists())!
-    date.vm.$emit('change', '2026-11-03')
+    const date = wrapper.get('input[aria-label="STD-002需求时间"]')
+    await date.trigger('focus')
+    await date.setValue('2026-11-03')
+    await date.trigger('keydown', { key: 'Enter', code: 'Enter' })
+    await date.trigger('blur')
     await flushPromises()
     await wrapper.get('.pdm-release-draft-actions .pdm-primary-action').trigger('submit')
     expect(wrapper.emitted('create')?.at(0)?.at(0)).toMatchObject({

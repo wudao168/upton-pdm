@@ -641,6 +641,7 @@ interface ApiApprovalTask {
 }
 
 interface ApiReleasePackage {
+  electricalDraftEditBase?: string | null
   setSelection?: ReleasePackageSummary['setSelection']
   mechanicalBomSnapshot?: ApiBomItem[]
   plannedOutsidePurchase?: ReleasePackageSummary['plannedOutsidePurchase']
@@ -4028,6 +4029,7 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
     drawingRequiredOn: releasePackage.drawingRequiredOn ?? null,
     drawingDeliveryOverrides: releasePackage.drawingDeliveryOverrides ?? {},
     bomItemDeliveryOverrides: releasePackage.bomItemDeliveryOverrides ?? {},
+    electricalDraftEditBase: releasePackage.electricalDraftEditBase,
     changeReasonSelections: releasePackage.changeReasonSelections ?? [],
     formalSupplementPolicySnapshotted: releasePackage.formalSupplementPolicySnapshotted ?? false,
     formalSupplementMaximumCount: releasePackage.formalSupplementMaximumCount ?? null,

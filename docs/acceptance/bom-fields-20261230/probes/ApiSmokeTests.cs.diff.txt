@@ -1,0 +1,17 @@
+--- a/tests/Pdm.Api.Tests/ApiSmokeTests.cs
++++ b/tests/Pdm.Api.Tests/ApiSmokeTests.cs
+@@ -668,3 +668,3 @@
+         var input = new BomItemInput(1, master.MaterialCode, "原名称", 2, "001", null, "MODEL", "W1", true);
+-        var legacyResponse = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", new { items = new[] { input } });
++        var legacyResponse = await client.PutWorking($"/api/projects/{project.Id}/boms/Standard", new { items = new[] { input } });
+         legacyResponse.EnsureSuccessStatusCode();
+@@ -673,3 +673,3 @@
+         // Wear-part flags are not part of release comparison, so the old draft snapshot is retained.
+-        var response = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard?includeDraft=true",
++        var response = await client.PutWorking($"/api/projects/{project.Id}/boms/Standard?includeDraft=true",
+             new { items = new[] { input with { Id = original.Id, IsWearPart = true } } });
+@@ -682,3 +682,3 @@
+
+-        response = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard?includeDraft=true",
++        response = await client.PutWorking($"/api/projects/{project.Id}/boms/Standard?includeDraft=true",
+             new { items = new[] { input with { Id = original.Id, Name = "新名称", IsWearPart = true } } });

@@ -1,0 +1,7 @@
+--- a/tests/Pdm.Api.Tests/MaterialApiTests.BomApplicationWithdrawal.cs
++++ b/tests/Pdm.Api.Tests/MaterialApiTests.BomApplicationWithdrawal.cs
+@@ -81,3 +81,3 @@
+         using var deleted = deleteByZeroQuantity
+-            ? await isolatedClient.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", replacement)
++            ? await isolatedClient.PutWorking($"/api/projects/{project.Id}/boms/Standard", replacement)
+             : await isolatedClient.PostAsJsonAsync($"{bomEndpoint}/batch-delete",

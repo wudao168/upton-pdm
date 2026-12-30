@@ -27,6 +27,8 @@ const props = defineProps<{
 
 const activeTab = ref('standard-release')
 const isExpense = (flow: ApprovalWorkflowTemplate) => flow.code.startsWith('expense-')
+// Fixed electrical routes require self-check and final approval on every path.
+const allowsBranches = (flow: ApprovalWorkflowTemplate) => flow.code !== 'electrical-release' && flow.code !== 'electrical-drawing-release'
 const isTwoStepElectrical = (flow: ApprovalWorkflowTemplate) => flow.code === 'electrical-drawing-release'
   || flow.code === 'electrical-release' && flow.steps.length === 2
 const releaseSubjects: Record<string, string> = {
@@ -365,7 +367,7 @@ async function save(code: string) {
 }
 
 function addStep(flow: ApprovalWorkflowTemplate, nodes:ApprovalFlowNode[]=flow.layout!, index=nodes.length, kind:'Approval'|'Condition'='Approval') {
-  if (isTwoStepElectrical(flow)) return
+  if (isTwoStepElectrical(flow) || (kind === 'Condition' && !allowsBranches(flow))) return
   if (kind==='Condition') { const node=makeCondition();nodes.splice(index,0,node);selectedNodes[flow.code]=node.branches![0]!.id;return }
   if (flow.steps.length >= (isExpense(flow) ? 21 : 6)) return
   const step = (isExpense(flow) ? expenseNodeDefaults : nodeDefaults).find(item => !flow.steps.some(current => current.stage === item.stage))
@@ -423,6 +425,7 @@ function reasonCategoryLabel(category: string) {
         <div class="designer-body">
         <ApprovalFlowCanvas :flow="flow" :selected="selectedNode(flow)" :descriptions="flow.steps.map(describeStep)" :role-name="roleName"
           :disabled="pending || saving" :show-notification="!isExpense(flow) && !!token && !!companyId"
+          :allow-conditions="allowsBranches(flow)"
           :lock-route="isTwoStepElectrical(flow)"
           @select="selectedNodes[flow.code] = $event" @insert="(nodes,index,kind)=>addStep(flow,nodes,index,kind)" @move-node="(id,nodes,index)=>moveGraphNode(flow,id,nodes,index)" @add-branch="addBranch(flow,$event)" @shift-branch="(node,index,offset)=>shiftBranch(node,index,offset)" />
         <section class="designer-inspector" aria-label="节点属性">

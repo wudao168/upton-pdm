@@ -1,0 +1,476 @@
+{
+  "Previous": "2026.12.30.075010",
+  "Version": "2026.12.30.084155",
+  "Checks": {
+    "Version": "2026.12.30.084155",
+    "MatchedClientUiDirectories": 4,
+    "VerifiedFilesPerDirectory": 94,
+    "VerifiedOnly": true
+  },
+  "Targets": 5,
+  "AssetsPerTarget": 402,
+  "ReusedWithSourceMap": 190,
+  "Copied": 450,
+  "Online": [
+    {
+      "Address": "http://192.168.2.8:5173",
+      "Version": "2026.12.30.084155",
+      "IndexAndSettingsMatched": true
+    },
+    {
+      "Address": "https://192.168.2.8:5443",
+      "Version": "2026.12.30.084155",
+      "IndexAndSettingsMatched": true
+    }
+  ],
+  "Backup": ".local/backup/bom-fields-2026.12.30.084155",
+  "PrecheckMs": 7869,
+  "AssetsMs": 24042,
+  "TotalMs": 53627,
+  "Health": [
+    {
+      "Base": "http://127.0.0.1:5080",
+      "Health": "ok",
+      "U9": "read-only",
+      "Version": "2026.12.30.084155",
+      "Copies": 4
+    },
+    {
+      "Base": "http://192.168.2.8:5173",
+      "Health": "ok",
+      "U9": "read-only",
+      "Version": "2026.12.30.084155",
+      "Copies": 4
+    },
+    {
+      "Base": "https://192.168.2.8:5443",
+      "Health": "ok",
+      "U9": "read-only",
+      "Version": "2026.12.30.084155",
+      "Copies": 4
+    }
+  ],
+  "AuthorizationUnchanged": true,
+  "ChromeFirst": [
+    {
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 7054,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 704,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 692,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    }
+  ],
+  "ChromeRepeat": [
+    {
+      "sample": 1,
+      "contentBytes": 5109223,
+      "ttfb": 5,
+      "htmlMs": 6,
+      "domReady": 210,
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 537,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 1,
+      "contentBytes": 4985043,
+      "ttfb": 11,
+      "htmlMs": 12,
+      "domReady": 225,
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 511,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 1,
+      "contentBytes": 5109101,
+      "ttfb": 3,
+      "htmlMs": 3,
+      "domReady": 185,
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 466,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 2,
+      "contentBytes": 5109223,
+      "ttfb": 3,
+      "htmlMs": 3,
+      "domReady": 213,
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 547,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 2,
+      "contentBytes": 4985043,
+      "ttfb": 10,
+      "htmlMs": 10,
+      "domReady": 263,
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 580,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 2,
+      "contentBytes": 5109223,
+      "ttfb": 7,
+      "htmlMs": 7,
+      "domReady": 253,
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 597,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 3,
+      "contentBytes": 5109101,
+      "ttfb": 4,
+      "htmlMs": 5,
+      "domReady": 243,
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 515,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 3,
+      "contentBytes": 4985043,
+      "ttfb": 10,
+      "htmlMs": 10,
+      "domReady": 234,
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 550,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 3,
+      "contentBytes": 5109101,
+      "ttfb": 3,
+      "htmlMs": 4,
+      "domReady": 237,
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 543,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 4,
+      "contentBytes": 5109223,
+      "ttfb": 6,
+      "htmlMs": 6,
+      "domReady": 198,
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 490,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 4,
+      "contentBytes": 4984925,
+      "ttfb": 12,
+      "htmlMs": 13,
+      "domReady": 305,
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 577,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 4,
+      "contentBytes": 5109101,
+      "ttfb": 3,
+      "htmlMs": 3,
+      "domReady": 203,
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 705,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 5,
+      "contentBytes": 5109101,
+      "ttfb": 2,
+      "htmlMs": 3,
+      "domReady": 216,
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 470,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 5,
+      "contentBytes": 4985043,
+      "ttfb": 9,
+      "htmlMs": 9,
+      "domReady": 219,
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 535,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 5,
+      "contentBytes": 5109101,
+      "ttfb": 4,
+      "htmlMs": 5,
+      "domReady": 283,
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 590,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 6,
+      "contentBytes": 5109101,
+      "ttfb": 12,
+      "htmlMs": 12,
+      "domReady": 239,
+      "protocol": "http",
+      "width": 1366,
+      "height": 900,
+      "status": 200,
+      "timeToLoginMs": 532,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 6,
+      "contentBytes": 4985043,
+      "ttfb": 30,
+      "htmlMs": 31,
+      "domReady": 274,
+      "protocol": "https",
+      "width": 1280,
+      "height": 720,
+      "status": 200,
+      "timeToLoginMs": 619,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    },
+    {
+      "sample": 6,
+      "contentBytes": 5109101,
+      "ttfb": 2,
+      "htmlMs": 3,
+      "domReady": 210,
+      "protocol": "http",
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "timeToLoginMs": 499,
+      "scriptErrors": 0,
+      "failedAssets": 0,
+      "bomChunkBytes": 122887
+    }
+  ],
+  "Api": {
+    "Pdm.Application.dll": "C62A1F01809909458B5179F07FD0981EC46F8A45707A0CFF0EB34B42F5EE5B9C",
+    "Pdm.Domain.dll": "7CBE6111266166F342026E71FB8133D099915965783305AD6970B09217D1ACBB",
+    "Pdm.Api.dll": "302C6C4D5C05D9321FEF8CA5AA6FC84469968301321342507D3A15545CC15577",
+    "Pdm.Api.pdb": "5226C4C5C5BD6C084A8E609BEE63E013F7ED1FD577A0FB749FE95DE17357AB6B",
+    "Pdm.Domain.pdb": "EF2FD6CD178517334664D2CC9AF81F8D1B7C0427D4B7F5CC8820B7FFABA3BB33",
+    "Pdm.Infrastructure.dll": "840147FC2BDFFC484B426741920C4F20AA88A51E1B131673ADEF35FECCE4A611",
+    "Pdm.Infrastructure.pdb": "27F6878B0B54BF36E09A9210B8CBFEDCED016EE7B2DF41481297B3309C3DBB68",
+    "Pdm.Application.pdb": "ABC783EDA00FBD747611C8B3E46F3BC2818CC3CEBEB7CCDCA7417278C86DFBE3"
+  },
+  "Entries": {
+    "index.html": "0DB8AB51E9A84065903A4309FC158E990900823EEF5D78D73CB7AF547FA8855F",
+    "review-overlay.html": "2A2DB91652FB44A25BE982824EE9AD2298850810D93DE2DB4D2FFAD0790F0C2B",
+    "server-settings.html": "4B45D0622E5F823C77475AAB9E16EBC23134410042A366B1B6D9BAEA52D70058",
+    "assembly-board.html": "013211E66906D67F6132186E551D630855CEA51057C4EA1AF7CB660D4E094016"
+  },
+  "ChromeE2e": [
+    "[1/5] tests\\e2e\\workspace.spec.ts:11643:43 › direct BOM entry loads release history before choosing new materials: nine additions",
+    "[2/5] tests\\e2e\\workspace.spec.ts:11643:43 › direct BOM entry loads release history before choosing new materials: read failure",
+    "[3/5] tests\\e2e\\workspace.spec.ts:11736:1 › first supplement without a formal release requires explicit selection over LAN HTTP",
+    "旧项目增补初始选择 43 行 1480 ms",
+    "[4/5] tests\\e2e\\workspace.spec.ts:11793:1 › supplement release links multiple OPL issues and exposes complete publication history over LAN HTTP",
+    "[5/5] tests\\e2e\\workspace.spec.ts:15770:1 › nonstandard supplement selects only two approved drawing updates against instance baseline",
+    "  5 passed (24.1s)"
+  ],
+  "WebChunks": [
+    "assets/BomManager-BreJ9SJw.js",
+    "assets/ReleaseSurface-BP5HeCIU.js",
+    "assets/SystemManagement-BoRTZ2F3.js"
+  ],
+  "ParallelVerification": {
+    "Version": "2026.12.30.091228",
+    "PriorVersion": "2026.12.30.084155",
+    "Health": [
+      {
+        "Base": "http://127.0.0.1:5080",
+        "Health": "ok",
+        "U9": "read-only",
+        "Version": "2026.12.30.091228",
+        "Copies": 4
+      },
+      {
+        "Base": "http://192.168.2.8:5173",
+        "Health": "ok",
+        "U9": "read-only",
+        "Version": "2026.12.30.091228",
+        "Copies": 4
+      },
+      {
+        "Base": "https://192.168.2.8:5443",
+        "Health": "ok",
+        "U9": "read-only",
+        "Version": "2026.12.30.091228",
+        "Copies": 4
+      }
+    ],
+    "WebRetry": [
+      {
+        "ttfb": 1789,
+        "contentLoaded": 14765,
+        "protocol": "http",
+        "width": 390,
+        "height": 844,
+        "status": 200,
+        "timeToLoginMs": 18955,
+        "scriptErrors": 0,
+        "failedAssets": 0,
+        "bomChunkBytes": 124157
+      },
+      {
+        "ttfb": 79,
+        "contentLoaded": 1025,
+        "protocol": "http",
+        "width": 1366,
+        "height": 900,
+        "status": 200,
+        "timeToLoginMs": 4825,
+        "scriptErrors": 0,
+        "failedAssets": 0,
+        "bomChunkBytes": 124157
+      },
+      {
+        "ttfb": 131,
+        "contentLoaded": 404,
+        "protocol": "https",
+        "width": 1280,
+        "height": 720,
+        "status": 200,
+        "timeToLoginMs": 1450,
+        "scriptErrors": 0,
+        "failedAssets": 0,
+        "bomChunkBytes": 124157
+      }
+    ],
+    "FirstWebLoginMs": [
+      21792,
+      2099,
+      "390×844 等待登录按钮超过 30 秒"
+    ],
+    "EqualSource": [
+      "src/Pdm.Application/BomSummaryProjection.cs",
+      "src/Pdm.Infrastructure/MySqlPdmRepository.cs",
+      "src/Pdm.Application/BomReleaseReviewReader.cs",
+      "src/pdm-ui/src/components/ApprovalWorkflowSettings.vue",
+      "src/Pdm.Application/AuthorizationMigration.cs",
+      "src/Pdm.Application/PdmWorkflowService.BomSetConfigurations.cs"
+    ],
+    "DraftBaseFields": true,
+    "ThreeDateUpdates": true,
+    "ApiCompared": true,
+    "AuthorizationUnchanged": true,
+    "Checks": {
+      "Version": "2026.12.30.091228",
+      "MatchedClientUiDirectories": 4,
+      "VerifiedFilesPerDirectory": 94,
+      "VerifiedOnly": true
+    }
+  }
+}

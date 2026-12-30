@@ -1,9 +1,29 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import ApprovalFlowCanvas from '../src/components/ApprovalFlowCanvas.vue'
 import ApprovalWorkflowSettings from '../src/components/ApprovalWorkflowSettings.vue'
 import type { OrganizationDirectory, PdmSystemSettings, ReleaseApprovalSettings } from '../src/types'
 
 describe('ApprovalWorkflowSettings', () => {
+  it('可配置审批允许添加条件分支，电气固定流程保持锁定，未填写判断条件时不得提交', async () => {
+    const onSave = vi.fn(async (value: PdmSystemSettings) => value)
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: {} as PdmSystemSettings, pending: false, onSave } })
+    try {
+      const canvases = wrapper.findAllComponents(ApprovalFlowCanvas)
+      const codes = canvases.filter(canvas => canvas.props('allowConditions')).map(canvas => canvas.props('flow').code)
+      expect(codes).toEqual(expect.arrayContaining(['standard-release', 'nonstandard-release', 'material-code-application', 'planned-outside-purchase']))
+      expect(codes).not.toContain('electrical-release')
+      expect(codes).not.toContain('electrical-drawing-release')
+      const standard = canvases.find(canvas => canvas.props('flow').code === 'standard-release')!
+      standard.vm.$emit('insert', standard.props('flow').layout!, 1, 'Condition')
+      await flushPromises()
+      expect(standard.findAll('.branch-path')).toHaveLength(2)
+      await wrapper.get('[aria-label="标准件BOM审批"] .workflow-card-title .pdm-primary-action').trigger('click')
+      expect(onSave).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('请为每个条件分支填写完整的判断规则')
+    } finally { wrapper.unmount() }
+  })
+
   it('发布审核时长支持旧设置，保存时只更新时长并保留其他审批规则', async () => {
     const onSave = vi.fn(async (value: PdmSystemSettings) => value)
     const settings = {} as PdmSystemSettings

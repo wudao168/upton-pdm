@@ -1,0 +1,17 @@
+const {chromium}=require('@playwright/test');
+const assert=require('node:assert/strict');
+(async()=>{const browser=await chromium.launch({channel:'chrome',headless:true});const results=[];
+try {
+ for(let sample=1;sample<=6;sample++) for (const [url,w,h] of [['http://192.168.2.8:5173',1366,900],['https://192.168.2.8:5443',1280,720],['http://192.168.2.8:5173',390,844]]){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:w,height:h}});
+  const page=await ctx.newPage();const errors=[],failed=[];page.on('pageerror',e=>errors.push(e.message));page.on('response',r=>{if(r.status()>=400&&/\.(css|js)(\?|$)/.test(r.url()))failed.push(r.status())})
+  const t=Date.now();const response=await page.goto(url+'/?v=2026.12.30.084155',{waitUntil:'domcontentloaded'});assert.equal(response.status(),200)
+  await page.getByRole('button',{name:'登录',exact:true}).first().waitFor({state:'visible',timeout:30000})
+  const ms=Date.now()-t;const m=await ctx.request.get(url+'/client-bootstrap.json');assert.equal((await m.json()).ConfigurationVersion,'2026.12.30.084155')
+  const chunk=await ctx.request.get(url+'/assets/ReleaseSurface-BP5HeCIU.js');assert.equal(chunk.status(),200)
+  for(const asset of ['SystemManagement-BoRTZ2F3.js','BomManager-BreJ9SJw.js']){const extra=await ctx.request.get(url+'/assets/'+asset);assert.equal(extra.status(),200);assert((await extra.body()).length>5000)}const nav=await page.evaluate(()=>{const n=performance.getEntriesByType('navigation')[0];const bytes=performance.getEntriesByType('resource').map(r=>r.encodedBodySize).reduce((a,b)=>a+b,0);return {contentBytes:bytes,ttfb:Math.round(n.responseStart),htmlMs:Math.round(n.responseEnd),domReady:Math.round(n.domContentLoadedEventEnd)}})
+  const rec={sample,...nav,protocol:url.split(':')[0],width:w,height:h,status:response.status(),timeToLoginMs:ms,scriptErrors:errors.length,failedAssets:failed.length,bomChunkBytes:(await chunk.body()).length};results.push(rec);console.log(sample,w,ms,nav.ttfb,nav.domReady);assert.equal(errors.length+failed.length,0);await ctx.close()
+ }
+ require('node:fs').writeFileSync(process.env.QA_DIR+'/post-repeat.json',JSON.stringify(results,null,2))
+} finally {await browser.close()}
+})().catch(e=>{console.error(e.message.slice(0,280));process.exitCode=1})

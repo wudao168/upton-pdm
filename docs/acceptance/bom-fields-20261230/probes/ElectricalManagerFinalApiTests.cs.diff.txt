@@ -1,0 +1,52 @@
+--- a/tests/Pdm.Api.Tests/ElectricalManagerFinalApiTests.cs
++++ b/tests/Pdm.Api.Tests/ElectricalManagerFinalApiTests.cs
+@@ -253,2 +253,49 @@
+     }
++    [Theory]
++    [InlineData(false)]
++    [InlineData(true)]
++    public async Task RaceFinalAndWithdraw(bool withdraw)
++    {
++        await using var factory = new PdmApiFactory();
++        using var applicant = Client(factory, Author);
++        using var lead = Client(factory, Lead);
++        var f = await Prepare(factory, Author);
++        var id = await ReadId(await f.Draft(applicant));
++        var route = $"/api/release-packages/{id}";
++        async Task<int[]> Race(string stage,Func<int,Task<HttpResponseMessage>> request){
++            var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++            var tasks=Enumerable.Range(0,8).Select(async i=>{
++                await begin.Task;
++                var clock=Stopwatch.StartNew();
++                using var result=await request(i);
++                return new {index=i,code=(int)result.StatusCode,bytes=(await result.Content.ReadAsByteArrayAsync()).Length,ms=clock.Elapsed.TotalMilliseconds};
++            }).ToArray();
++            var wall=Stopwatch.StartNew();
++            begin.SetResult();
++            var responses=await Task.WhenAll(tasks);
++            File.AppendAllText(Environment.GetEnvironmentVariable("QA_LOAD")!,JsonSerializer.Serialize(new {stage,count=2,clients=8,pass=withdraw?1:0,wall=wall.Elapsed.TotalMilliseconds,responses})+"\n");
++            Assert.All(responses,x=>Assert.True(x.code<500));
++            Assert.Single(responses,x=>x.code is >=200 and <300);
++            return responses.Select(t=>t.code).ToArray();
++        }
++        await Race("submit",_=>applicant.PostAsync(route+"/submit",null));
++        var package=(await f.Store.FindReleasePackageAsync(id,default))!;
++        Assert.Equal(ReleasePackageState.Approval,package.State);
++        Assert.Equal(2,package.ApprovalTasks.Count);
++        var task=package.ApprovalTasks[1];
++        Assert.Single((await f.Store.ListUnreadReleaseNotificationsAsync(null,default)),n=>n.Category=="ReleaseApprovalPending");
++        await ReleaseReviewTestClient.ViewAsync(lead,task.Id);
++        var codes=await Race(withdraw?"decide-withdraw":"decide",i=>withdraw&&i%2==0?
++            applicant.PostAsJsonAsync(route+"/withdraw",new { comment="撤回重核" }):
++            lead.PostAsJsonAsync($"/api/electrical-approval-tasks/{task.Id}/decision",new{decision="Approved",comment="审核"+i}));
++        var done=(await f.Store.FindReleasePackageAsync(id,default))!;
++        int winner=Array.FindIndex(codes,c=>c>=200&&c<300);
++        if(!withdraw||winner%2==1){
++            Assert.Equal(Lead,done.ApprovalTasks[1].DecisionBy);
++            Assert.Equal(ApprovalDecision.Approved,done.ApprovalTasks[1].Decision);
++            Assert.Equal("审核"+winner,done.ApprovalTasks[1].Comment);
++        }else{
++            Assert.DoesNotContain(done.ApprovalTasks,x=>x.Id==task.Id&&x.Decision==ApprovalDecision.Approved);
++        }
++    }
+ }

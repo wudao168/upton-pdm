@@ -1,0 +1,19 @@
+using System.Text.Json;
+using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
+namespace Upton.Pdm.Api.Tests;
+public class HistoricalRowIdentityTests
+{
+    [Fact]public void DistinctHistoricalRowsWithSameCodeStaySeparate()
+    {
+        var project=Guid.NewGuid();
+        var origin=new HistoricalBomOrigin(Guid.NewGuid(),"E","O","M","01",1,"P","001",4,"1","{}",DateTimeOffset.UtcNow);
+        var item=new BomItem(Guid.NewGuid(),project,BomKind.Electrical,1,"P","端子",4,"001",null,null,"W1",true)
+            {SourceQuantityState=new BomSourceQuantityState(null,4,null){History=origin}};
+        var second=item with {Id=Guid.NewGuid(),Sequence=2,SourceQuantityState=item.SourceQuantityState with{History=origin with{SourceRows="2"}}};
+        var manual=item with{Id=Guid.NewGuid(),Sequence=3,SourceQuantityState=null};
+        var grouped=BomSummaryProjection.Group([item,second,manual,manual with{Id=Guid.NewGuid(),Sequence=4}],false);
+        Assert.Equal(new decimal[]{4,4,8},grouped.Select(x=>x.Quantity).ToArray());
+        Assert.Equal(new[]{1,1,2},grouped.Select(x=>x.SummaryItemIds!.Count).ToArray());
+    }
+}

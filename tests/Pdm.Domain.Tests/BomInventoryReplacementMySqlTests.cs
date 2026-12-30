@@ -67,6 +67,34 @@ public sealed class BomInventoryReplacementMySqlTests(ITestOutputHelper output)
             var timer = Stopwatch.StartNew();
             await repository.ReplaceBomAsync(projectId, BomKind.Standard, rows, default);
             var baselineSaveMs = timer.Elapsed.TotalMilliseconds;
+            // Reading includes review evidence in addition to the actual bom_item fields.
+            // Saving the same snapshot must not change source row versions.
+            async Task<long> RevisionSum() => await db.QuerySingleAsync<long>(
+                "SELECT SUM(row_version) FROM bom_item WHERE project_id=@projectId AND bom_kind='Standard'", new { projectId });
+            var referenceRows = (await repository.GetBomAsync(projectId, BomKind.Standard, default)).ToArray();
+            var initialVersions = await RevisionSum();
+            await repository.ReplaceBomAsync(projectId, BomKind.Standard, referenceRows, default);
+            Assert.Equal(initialVersions, await RevisionSum());
+            var allocation = new MaterialRelationAllocation(Guid.NewGuid(), "组合", 1, Guid.NewGuid(), 1,
+                [new MaterialRelationAllocationGroup(Guid.NewGuid(), "附件", [Guid.NewGuid(), Guid.NewGuid()])]);
+            referenceRows[0] = referenceRows[0] with { RelationAllocations = [allocation] };
+            referenceRows[1] = referenceRows[1] with { EngineeringKitRelationAllocations = [allocation] };
+            await repository.ReplaceBomAsync(projectId, BomKind.Standard, referenceRows, default);
+            Assert.Equal(initialVersions + 2, await RevisionSum());
+            var sameRows = (await repository.GetBomAsync(projectId, BomKind.Standard, default)).ToArray();
+            var originalGroup = allocation.Groups[0];
+            sameRows[0] = sameRows[0] with
+            {
+                RelationAllocations = [allocation with
+                {
+                    Groups = [originalGroup with { OptionIds = originalGroup.OptionIds.Reverse().ToArray() }]
+                }]
+            };
+            await repository.ReplaceBomAsync(projectId, BomKind.Standard, sameRows, default);
+            Assert.Equal(initialVersions + 3, await RevisionSum());
+            var reloadedAllocations = await repository.GetBomAsync(projectId, BomKind.Standard, default);
+            Assert.Equal(originalGroup.OptionIds.Reverse(), reloadedAllocations[0].RelationAllocations.Single().Groups.Single().OptionIds);
+            await repository.ReplaceBomAsync(projectId, BomKind.Standard, rows, default);
             timer.Restart();
             var baseline = await repository.GetBomAsync(projectId, BomKind.Standard, default);
             var baselineReadMs = timer.Elapsed.TotalMilliseconds;

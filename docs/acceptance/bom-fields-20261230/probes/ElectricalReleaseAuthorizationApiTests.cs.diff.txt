@@ -1,0 +1,22 @@
+--- a/tests/Pdm.Api.Tests/ElectricalReleaseAuthorizationApiTests.cs
++++ b/tests/Pdm.Api.Tests/ElectricalReleaseAuthorizationApiTests.cs
+@@ -76,2 +76,3 @@
+
++        string? editBase = null;
+         async Task<Guid> Success(HttpResponseMessage response)
+@@ -83,2 +84,3 @@
+             var body = result.RootElement;
++            if (body.TryGetProperty("electricalDraftEditBase",out var version)) editBase=version.GetString();
+             Assert.Equal("", body.GetProperty("mechanicalBomRevision").GetString());
+@@ -92,4 +94,9 @@
+         var url = $"{route}/{id}";
+-        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url + "/draft", command with { selectedBomItemIds = new[] { mechanical.Id } })).StatusCode);
+-        Assert.Equal(id, await Success(await client.PutAsJsonAsync(url + "/draft", command with { changeReason = "电气长交期调整" })));
++        Assert.False(string.IsNullOrWhiteSpace(editBase));
++        var edit = new { command.projectId, command.scope, command.selectedBomItemIds, command.changeReason, electricalDraftEditBase = editBase };
++        Assert.Equal(HttpStatusCode.Conflict,(await client.PutAsJsonAsync(url + "/draft", command)).StatusCode);
++        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url + "/draft", edit with { selectedBomItemIds = new[] { mechanical.Id } })).StatusCode);
++        Assert.Equal(id, await Success(await client.PutAsJsonAsync(url + "/draft", edit with { changeReason = "电气长交期调整" })));
++        Assert.NotEqual(edit.electricalDraftEditBase,editBase);
++        Assert.Equal(HttpStatusCode.Conflict,(await client.PutAsJsonAsync(url + "/draft",edit)).StatusCode);
+         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync($"/api/material-relations/projects/{child.Id}/completeness?releasePackageId={id}")).StatusCode);

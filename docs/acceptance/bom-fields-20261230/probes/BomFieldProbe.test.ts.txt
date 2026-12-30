@@ -1,0 +1,263 @@
+// @ts-nocheck
+import {test,expect,vi} from 'vitest'
+import * as Vue from 'vue'
+import {nextTick,reactive,h,defineComponent} from 'vue'
+import {mount,flushPromises} from '@vue/test-utils'
+import {readFileSync,writeFileSync,appendFileSync} from 'node:fs'
+import ElementPlus,{ElSelect,ElDatePicker,ElInputNumber} from 'element-plus'
+import UserSelect from '../src/components/UserSelect'
+const base=process.env.QA_DIR+'/'
+const snippets=JSON.parse(readFileSync(base+'snippets.json','utf8'))
+const log=base+'observations.jsonl'
+writeFileSync(log,'')
+const port=defineComponent({name:'FieldPort',inheritAttrs:false,render:()=>h('span')})
+const wait=async()=>{await nextTick();await flushPromises();await nextTick()}
+const pairs=[['A','选项甲'],['B','选项乙']],names=['样本甲','样本乙'],dict=Object.fromEntries(pairs)
+const entries=()=>pairs.map(([id,label],i)=>({id,materialId:id,documentId:id,drawingNumber:'图'+id,materialCode:'料'+id,versionNumber:i+1,version:i+1,key:id,label,code:id,value:id,role:id,username:id,name:label,displayName:label,isActive:true,steps:[],number:id,state:'Draft'}))
+function fixture(id,src){
+ const calls=[],call=(k,v?)=>(...args)=>{calls.push([k,...args]);return v}
+ const rec=entries(), first=rec[0], temp=()=>({name:'临时'})
+ const sub=temp(),node=temp(),flow={name:'审批',code:'A'}
+ const s:any={
+   item:first,field:{key:'tags',label:'材质'},row:{name:'零件',tags:[],key:'y',item:first,approval:{id:'A',status:'Pending',canDecide:true},pendingClassification:true,change:'修改'},step:{stage:'first',conditions:{},policy:{},assigneeSource:'FixedUnitManager',fixedAssignee:'old',fixedUnitId:'old'},branch:{},rule:{categoryCode:'A',fields:[]},flow,index:0,conditionOperators:dict,
+   definitions:rec,definition:()=>({type:'text'}),operators:()=>['A','B'],choices:id===1477?rec:id===1154?[]:id>600?{}:()=>pairs,
+   sources:pairs,departments:id>1000?names:rec,notificationDepartmentPath:(_,v)=>dict[v],destinations:()=>rec,isExpense:()=>true,
+   unitManager:v=>v==='A',unitLabel:u=>u.name,hasLegacyEmergency:()=>true,emergencyValue:()=>'',sourceLabel:()=>'提交人',
+   selectedBranch:()=>s.sub,selectedCondition:()=>s.node,selectedNode:()=>node,sub,node,selectedNodes:{},nodes:rec,
+   value:{settings:{useStandardAssistant:id===1360,recipients:[],cycle:{}},users:rec},key:'days',
+   formalSupplementPolicies:{A:{validDays:3,maximumCount:2}},text:{},page:1,pageSize:10,disabled:id===1154?()=>false:false,
+   workspace:{searchQuery:{value:''},setDocumentFilter:call('filter'),openDocument:call('open'),selectNode:call('node')},
+   releaseReview:{packages:rec,selected:true,selectPackage:call('package'),setQuery:call('query'),setFilter:call('filter'),selectDocument:call('select'),reload:call('reload')},
+   statuses:pairs,activeDraftVersion:first,selectedBaseline:first,baseline:first,baselineChangeLabel:()=>'',exceptionOptions:pairs,autoSaveIntervals:[0,5,10],isSourceView:id===265||id===266,kind:id===330?'NonStandard':'Electrical',
+   canEditRow:()=>true,hasBomOperation:()=>true,isInlineEditing:()=>true,isMaterialCopy:()=>false,mechanicalCategoryLabels:dict,mechanicalCategoryHints:dict,displayVersionLabel:v=>v,versionStateLabel:v=>v,formatBomVersionDate:()=>'2026-12-30',
+   checked:[],check:'check',checkedPackages:[],selected:id===614?{request:{}}:id===512?rec:[],formal:'正式补充',
+   drawingPreviewUrl:'/drawing.pdf',drawingPreviewFileName:'样图.pdf',displayMode:'Structure',structureKey:'key',url:'/a.png',
+   importFile:new File(['BOM'],'导入.xlsx'),rowWindow:Object.fromEntries(['revealAll','onTextSelection','rememberFocus','forgetFocus'].map(k=>[k,call(k)])),
+   batchDraft:{kindEnabled:true,wearPartEnabled:true,unitEnabled:true,impactEnabled:true},batchFields:src.includes('el-checkbox-group')?[]:['supplyMode','unitCode','specification','material','surfaceTreatment','remark'],
+   form:{modelMode:id===594?'Manual':id===595?'Auto':'Manual',materialCode:'P1',brand:'甲'},editing:id===597?{currentReleasedRevisionId:'v',model:'M'}:null,materialLabel:m=>m.name,materialOptions:id===602||id===603?rec:names,
+   line:{},result:{candidates:{Electrical:names}},kindLabels:{Electrical:'电气'},maxBatch:100,filters:{},resultLabels:dict,counts:{A:1,B:2},legacyValue:'旧品牌',kitMode:id===689,classificationKinds:dict,
+   approvalCategoryCode:()=>'',approvalRules:[],categoryDraft:{},categoryForm:{code:'分类甲'},batchForm:{},data:{catalog:{categories:rec}},mainOwner:id=>id==='B'?'已关联':null,group:{},option:{materialId:'old'},relationMaterial:()=>first,selectOption:call('selectOption'),
+   draft:id===53?'':{},current:{},kinds:['Electrical','Standard'],outsideKinds:{Electrical:'电气',Standard:'标准'},outsideReasons:dict,categories:id===986?pairs:rec,approval:{},copyInput:{},filter:id===1122?'':{},scope:id>1300?{row:{}}:'',releaseRowIssues:new Set(),itemDeliveryOverride:()=>({priority:'Normal',requiredOn:'2026-12-01'}),deliveryItemLabel:v=>v.name,
+   manual:{},detail:{},batchImageInput:{click:call('image')},batchValue:k=>'只读'+k,isUncategorized:()=>false,filterCategoryNode:()=>true,revision:{version:3},structureVersion:n=>'V'+n,moveIds:[],catalog:{structures:rec},targetIds:[],
+   storageDraft:{},editor:{bomVersionCode:'V01'},organizationCode:'测试组织',integration:{},inventorySyncForm:{},procurementSyncForm:{},fullSyncForm:{},purchaseSettings:{},isExistingComponent:()=>false,pane:'start',a:{},directory:{},view:'table',itemCommentTarget:first,
+ }
+ for(const k of 'canAct canAddItemComment canDecideMaterialCode canEdit canEditCurrentView canManage canManageBase canManageIntegration canManageStorage canViewU9 electricalVisible mechanicalVisible projectDownload relationTabVisible allowMaster panelVisible reclassifyPreview reclassifyPreviewOpen itemCommentOpen transferOpen report'.split(' '))s[k]=true
+ for(const k of 'fields users roles activeUsers activeUnits projectPersonnelRoles roleOptions historyProjects baselines independentAssemblies categoryVersions u9UnitOptions selectable revisions brands creatableCategories duplicateFieldOptions categoryTree approvedMaterials mainOptions bomRootNodeTypes visibleTabs visibleReleaseTypes ownerOptions managedCategories eligibleMaterials filteredDrawingTree visibleStructures flatCategories projects tree engineers'.split(' '))s[k]=rec
+ for(const k of 'brandOptions materialReferenceBrandOptions warehouseOptions projectOptions indexedSubprojectOptions brandFilterOptions eligibleBrands visibleEligibleBrands reasons divisions'.split(' '))s[k]=names
+ for(const k of 'emit drop change source update moveTo changeSource changeEmergency toggleUnlimited loadHistory importSelected chooseClassification stopComponentBomAutoScroll commitInlineEdit cancelInlineEdit changeAutoSaveMinutes selectSingleVersion setWearPart setImpactStage loadMaterialReferencePage toggleStructureRow toggleBomGroup toggle selectRelease searchMaterialOptions handleProjectChange openBrandFilter loadBrandFilterOptions setApprovalCategoryCode updateApprovalRequirement selectCategory searchMainOptions normalizeGroup find changeMode refreshCopyPreview setBomItemDeliveryOverride updateAddCategories selectNode selectStructure searchEligible save saveClassification submit saveItemComment addBranch addMain addStep shiftBranch moveGraphNode cancelReleaseEdit switchReleaseTab refreshQuantities submitReleaseWithRelationReminder openVersionDocument openWorkspaceFolder refreshDocumentTree'.split(' '))s[k]=call(k)
+ for(const [,k] of src.matchAll(/_ctx\.(\w+)/g))if(!(k in s))s[k]=undefined
+ if(id===615||id===616)s.choices={}
+ Object.assign(s,{report:{items:rec},exceptionIndex:{byRow:new Map()},selectedMaterial:id=>rec.find(r=>r.id===id),hasScope:true,batchSelectionAdviceEnabled:true,categoryActive:()=>true,a:{row:{material:first}},reason:'其他'})
+ if(id===269||id===270)s.kind='Standard'
+ return {s:reactive(s),calls}
+}
+function assertChange(state,calls,last,prior,id){
+ expect(JSON.stringify(state)!==prior||calls.length>last,'未触发模型或业务事件 '+id).toBe(true)
+}
+const selector=id=>'[data-bom-field="'+id+'"]'
+const lockedIds=[71,597,600,676,680,681,682,683,684,689,1084,1189,1241,1246,1247,1248,1251,1375,1380]
+for(const [label,entry] of Object.entries(snippets)){
+ const id=+label
+ test('控件 '+id+' '+entry.child,async()=>{
+ const {s,calls}=fixture(id,entry.output)
+ Object.assign(s,{tab:'tracking',max:100,selectedCount:0})
+ Object.assign(s.item,{allowedPackageActions:['Offline'],releasePackageId:'rp',packageNumber:'包'})
+ const render=new Function('Vue',entry.output+';return make(Vue)')(Vue)
+ const w=mount(defineComponent({setup:()=>s,render}),{attachTo:document.body,slots:{'dingtalk':'钉钉','stocked-materials':'常备件','purchase-cost':'采购'},global:{plugins:[ElementPlus],components:{UserSelect,FieldPort:port}}})
+ const {tag,child,src}=entry,sel=selector(id),trace=[]
+ const record=(name,v?)=>trace.push([name,v])
+ const snap=()=>JSON.stringify(s),start=snap()
+ const model=src.match(/v-model(?:\.\w+)?="([^"]+)"/)?.[1]
+ const getModel=()=>model&&new Function('s','with(s){return '+model.replace(/!\./g,'.').replace(/ as keyof \w+/g,'')+'}')(s)
+ try{
+ await wait()
+ if(tag==='datalist'){
+  const opts=w.findAll(sel)
+  expect(opts).toHaveLength(2)
+  for(const op of opts){await w.get('input').setValue(op.element.value);expect(s.referenceBrand).toBe(op.element.value);record('建议值输入',s.referenceBrand)}
+ }else if(tag==='select'){
+  const select=w.get('select'),options=select.findAll(child==='option'?sel:'option')
+  expect(options.length).toBeGreaterThan(0);expect(select.element.disabled).toBe(false)
+  if(id===1288)options.reverse()
+  for(const op of options){
+   const v=op.element.value,raw='_value' in op.element?op.element._value:v
+   if(op.element.disabled){
+    expect([15,22,25,28,31,66,82,83,92,93,94,111,309,928].includes(id)||child==='select').toBe(true)
+    expect(op.element.matches(':disabled')).toBe(true);record('禁选',op.text());continue
+   }
+   const n=calls.length
+   if(model&&getModel()===raw){
+    const other=select.findAll('option').find(x=>!x.element.disabled&&x.element.value!==v)
+    if(other)await select.setValue(other.element.value)
+   }
+   await select.setValue(v);await wait()
+   if(model)expect(getModel()).toEqual(raw)
+   else if([98,99].includes(id))expect(s.step.requireAllApprovers).toBe(v==='all')
+   else if(id===228)expect(s.selectedBaselineId).toBe(v)
+   else if(id===512)expect(s.baselineId).toBe(v)
+   else expect(calls.length,'change '+id).toBeGreaterThan(n)
+   record(model?'选中回读':'选择事件',v)
+  }
+ }else if(['el-select','UserSelect'].includes(tag)){
+  const select=w.findComponent(ElSelect)
+  expect(select.exists()).toBe(true)
+  const key=child.includes('option')?sel:'.el-select-dropdown__item'
+  const open=async()=>{if(!select.vm.expanded) await select.get('.el-select__wrapper').trigger('click');await wait()}
+  await open()
+  const options=()=>Array.from(document.querySelectorAll('.el-select-dropdown__item')).filter(o=>o.matches(key))
+  if(select.props('disabled')){
+    expect(lockedIds).toContain(id);expect(select.find('.is-disabled').exists()).toBe(true)
+    const nodes=w.findAllComponents({name:'ElOption'}).filter(x=>child==='el-select'||x.attributes('data-bom-field')===label)
+    expect(nodes.length).toBeGreaterThan(0)
+    for(const x of nodes)record('父级禁选',x.props('value'))
+    expect(select.emitted('update:modelValue')).toBeUndefined()
+  }else{
+   const count=options().length
+   expect(count).toBeGreaterThan(0)
+   for(let k=0;k<count;k++){
+    if(k)await open()
+    const op=options()[k], n=select.emitted('update:modelValue')?.length||0,prev=calls.length
+    const text=op.textContent
+    op.click();await wait()
+    const ev=select.emitted('update:modelValue')||[]
+    if(op.classList.contains('is-disabled')){
+     expect([22,82,83,666,850]).toContain(id);expect(ev.length).toBe(n);record('禁选',text);continue
+    }
+    expect(ev.length,'选项 '+text).toBeGreaterThan(n)
+    const val=ev.at(-1)[0];expect(val).toBeDefined()
+    if(model)expect(getModel()).toEqual(val)
+    else expect(calls.length).toBeGreaterThan(prev)
+    record(model?'选中回读':'选择事件',val)
+   }
+  }
+ }else if(tag==='el-tab-pane'){
+  const tabs=w.findAll('[role="tab"]');expect(tabs.length).toBeGreaterThan(1)
+  for(const tab of tabs.slice(1)){
+   await tab.trigger('click');await wait();expect(tab.attributes('aria-selected')).toBe('true')
+   expect(tab.attributes('id')).toBe('tab-'+s.pane);record('切换页签',s.pane)
+  }
+ }else if(tag==='el-tree'){
+  const check=src.includes('show-checkbox'), target=w.get(check?'.el-tree-node input[type="checkbox"]':'.el-tree-node__content')
+  if(check)target.element.click();else await target.trigger('click')
+  await wait();assertChange(s,calls,0,start,id)
+  if(id===1346)expect(s.targetIds).toEqual(['A'])
+  if(id===1268)expect(s.categoryId).toBe('A')
+  record(check?'树勾选':'树选中')
+ }else if(tag==='el-date-picker'||tag==='ElDatePicker'){
+  const node=w.findComponent(ElDatePicker)
+  const range=src.includes('daterange')
+  const picked=range?['2026-12-23','2026-12-29']:'2026-12-23'
+  expect(node.props('valueFormat')).toBe('YYYY-MM-DD')
+  const inputs=w.findAll('input');expect(inputs.length).toBe(range?2:1)
+  if(range){
+    inputs[0].element.focus();await wait()
+    for(const day of [23,29]){
+      const cal=document.querySelector('.el-date-range-picker .el-date-table')
+      const target=[...cal.querySelectorAll('td.available')].find(x=>x.textContent.trim()===String(day))
+      target.querySelector('span').click();await wait()
+    }
+  }else for(const [j,input] of inputs.entries()){
+   expect(input.element.disabled).toBe(false);await input.trigger('focus')
+   await input.setValue(range?picked[j]:picked);await input.trigger('keydown',{key:'Enter',code:'Enter'});await input.trigger('blur')
+  }
+  await wait()
+  if(model)expect(getModel()).toEqual(picked)
+  else {expect(node.emitted('update:modelValue')?.[0]?.[0]).toBe(picked);expect(calls).toContainEqual(['setBomItemDeliveryOverride','A','Normal',picked])}
+  record('日期回读',picked)
+ }else if(tag==='el-input-number'){
+  const num=w.findComponent(ElInputNumber),input=w.get('input')
+  expect(input.element.disabled).toBe(false)
+  const min=num.props('min'),max=num.props('max'),v=Math.min(max,Math.max(min,37))
+  await input.setValue(String(v));await input.trigger('blur');await wait()
+  expect(getModel()).toEqual(v);record('数字回读',v)
+  if(Number.isFinite(min)){
+   await input.setValue(String(min-1));await input.trigger('blur');await wait()
+   expect(getModel()).toBeGreaterThanOrEqual(min);record('下限',getModel())
+  }
+  if(Number.isFinite(max)){
+   await input.setValue(String(max+1));await input.trigger('blur');await wait()
+   expect(getModel()).toBeLessThanOrEqual(max);record('上限',getModel())
+  }
+ }else if(['el-switch','el-checkbox','el-radio','el-radio-button'].includes(tag)){
+  for(const input of w.findAll('input')){
+   expect(input.element.disabled).toBe(false)
+   const before=snap(),n=calls.length
+   if(tag==='el-switch')await w.get('.el-switch').trigger('click')
+   else input.element.click()
+   await wait();assertChange(s,calls,n,before,id)
+   if(model&&tag.startsWith('el-radio'))expect(getModel()).toBe(({594:'Auto',595:'Manual',1359:true,1360:false})[id])
+   if(model&&tag==='el-checkbox')expect(input.element.checked).toBe(true)
+   record('切换',getModel())
+  }
+ }else if(['input','textarea','el-input'].includes(tag)){
+  const input=w.get('input,textarea'),el=input.element
+  if(el.disabled||el.readOnly){
+   expect(lockedIds).toContain(id)
+   expect(el.disabled||el.readOnly).toBe(true)
+   el.click();await wait();expect(snap()).toBe(start);record(el.disabled?'禁用':'只读',el.value)
+  }else if(el.type==='file'){
+   expect(el.accept).toBe('.xlsx')
+   Object.defineProperty(el,'files',{value:[s.importFile]});await input.trigger('change')
+   expect(calls[0][1].target.files[0].name).toBe('导入.xlsx');record('选择文件')
+  }else if(id===147){
+   expect(el.checked).toBe(false);s.row.tags=['A'];await wait();expect(el.checked).toBe(true);record('联动回显')
+  }else if(el.type==='checkbox'){
+   const val=el.checked;el.click();await wait()
+   expect(el.checked).toBe(!val);assertChange(s,calls,0,start,id);record('勾选',!val)
+  }else{
+   const val=el.type==='number'||[344,125].includes(id)?'40':el.type==='url'?'https://example.test/':'测试甲'
+   await input.setValue(val);await wait()
+   if(model)expect(String(getModel())).toBe(val)
+   else assertChange(s,calls,0,start,id)
+   if(id===939||id===1342||id===335||id===338){
+    await input.trigger(id===1342?'keyup':'keydown',{key:'Enter'})
+    expect(calls.length).toBeGreaterThan(0)
+   }
+   if(id===335||id===338){
+    await input.trigger('keydown',{key:'Escape'});await input.trigger('blur')
+    expect(calls.map(c=>c[0])).toEqual(['commitInlineEdit','cancelInlineEdit','commitInlineEdit'])
+   }
+   record('输入回读',val)
+   if(el.type!=='number'){await input.setValue('');await wait();expect(el.value).toBe('');record('清空')}
+  }
+ }else if(tag==='form'||tag==='el-form'){
+  const ev=new Event('submit',{bubbles:true,cancelable:true});w.get('form').element.dispatchEvent(ev);await wait()
+  expect(calls.length).toBe(1);expect(ev.defaultPrevented).toBe(true);record('表单提交',calls[0][0])
+ }else if(tag==='a'){
+  const a=w.get(sel);expect(a.attributes('download')).toBe(s.drawingPreviewFileName);expect(a.attributes('href')).toBe(s.drawingPreviewUrl)
+  let ok=false;a.element.addEventListener('click',e=>{ok=true;e.preventDefault()});a.element.click();expect(ok).toBe(true);record('下载链接')
+ }else if(tag==='img'){
+  const img=w.get(sel)
+  for(const k of ['Enter',' ','click']){
+   s.originalOpen=false
+   await img.trigger(k==='click'?'click':'keydown',{key:k})
+   expect(s.originalOpen).toBe(true);record('查看原图',k)
+  }
+  await img.trigger('error');expect(s.errorMessage).toMatch(/图片无法显示/);record('错误提示')
+ }else if(tag==='div'){
+  const el=w.get(sel)
+  if(id===43||id===52){
+   for(const name of ['dragover','drop']){const ev=new Event(name,{cancelable:true,bubbles:true});el.element.dispatchEvent(ev);expect(ev.defaultPrevented).toBe(true)}
+   expect(calls[0][2]).toBe(id===43?0:2);record('拖放',calls[0][2])
+  }else if(id===291){
+   for(const ev of ['wheel','pointerdown','keydown','contextmenu','selectstart','focusin','focusout'])await el.trigger(ev)
+   expect(calls.length).toBe(7);record('滚动、焦点、选择、右键',calls.map(c=>c[0]))
+  }else{
+   if(id===187){await el.trigger('keydown',{key:'Escape'});expect(s.panelVisible).toBe(false);s.panelVisible=true;await wait()}
+   if(id===434){s.reclassifyPending=true;await el.trigger('click');expect(s.reclassifyPreviewOpen).toBe(true);s.reclassifyPending=false}
+   await w.get(sel).trigger('click');expect(s[({187:'panelVisible',434:'reclassifyPreviewOpen',1099:'itemCommentOpen',1106:'transferOpen'})[id]]).toBe(false);record('关闭浮层')
+  }
+ }else{
+  const p=w.findComponent(port)
+  for(const [,ev] of src.matchAll(/@([\w:-]+)=/g)){
+   if(id===203)s.importFile=new File(['x'],'导入.xlsx')
+   const a=snap(),n=calls.length
+   p.vm.$emit(ev,{documentId:'D',id:'A'},'B',1,'说明');await wait()
+   assertChange(s,calls,n,a,id);record('子组件事件转发',ev)
+  }
+ }
+ expect(trace.length).toBeGreaterThan(0)
+ appendFileSync(log,JSON.stringify({id,trace})+'\n')
+ }finally{w.unmount();document.body.replaceChildren()}
+ },15000)
+}

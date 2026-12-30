@@ -1,0 +1,29 @@
+--- a/src/pdm-ui/tests/BomManager.test.ts
++++ b/src/pdm-ui/tests/BomManager.test.ts
+@@ -5290,3 +5290,3 @@
+
+-  it('searches approved material masters by code and links the selected BOM row', async () => {
++  it.each(['saved', 'failed', 'mismatch'] as const)('searches approved material masters by code and links the selected BOM row after save %s', async result => {
+     mockMaterialPickerPage([{
+@@ -5341,4 +5341,20 @@
+
+-    expect(materialApi.linkBomMaterials).toHaveBeenCalledWith('project-1', ['bom-1'], 'material-1', 'token')
++    expect(materialApi.linkBomMaterials).not.toHaveBeenCalled()
++    const saved = wrapper.emitted('save')?.[0]?.[1] as BomItem[]
++    await wrapper.setProps({ pending: true })
++    if (result !== 'failed') {
++      const rows = saved.map(item => ({ ...item, id: result === 'mismatch' ? 'other' : 'bom-1' }))
++      await wrapper.setProps({ standard: Object.assign(rows, { editBase: 'saved', createdIds: [] }) })
++    }
++    await wrapper.setProps({ pending: false })
++    await flushPromises()
++    if (result === 'saved') {
++      expect(materialApi.linkBomMaterials).toHaveBeenCalledTimes(1)
++      expect(materialApi.linkBomMaterials).toHaveBeenCalledWith('project-1', ['bom-1'], 'material-1', 'token')
++    } else {
++      expect(materialApi.linkBomMaterials).not.toHaveBeenCalled()
++    }
++
+     expect(wrapper.emitted('save')?.[0]?.[1]).toEqual(expect.arrayContaining([expect.objectContaining({ drawingNumber: '01020000001', name: '标准轴承', quantity: 1 })]))
++    wrapper.unmount()
+   })

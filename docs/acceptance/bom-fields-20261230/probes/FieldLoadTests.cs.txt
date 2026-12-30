@@ -1,0 +1,207 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Dapper;
+using MySqlConnector;
+using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
+using Upton.Pdm.Infrastructure;
+namespace Upton.Pdm.Api.Tests;
+public class FieldLoadTests
+{
+    static readonly string FileName = Environment.GetEnvironmentVariable("QA_LOAD")!;
+    static readonly int Repeats = int.Parse(Environment.GetEnvironmentVariable("QA_ROUNDS") ?? "5");
+    static readonly Guid Company = Guid.Parse("70000000-0000-0000-0000-000000000001");
+    static void Log(object row) => File.AppendAllText(FileName, JsonSerializer.Serialize(row)+"\n");
+    static BomItem[] Seed(Guid project,int n) => Enumerable.Range(0,n).Select(i=>new BomItem(Guid.NewGuid(), project, BomKind.Electrical,
+        i+1,$"P-{i/2:D5}","电气端子",1,"001",null,"PLC","W1",true){Source="Manual",SourceInstancePath=$"ROOT/{i}"}).ToArray();
+    static async Task<int[]> Wave(string stage,int count,int clients,int pass,Func<int,Task<(int status,long size)>> run)
+    {
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var all = Enumerable.Range(0,clients).Select(async index=>{
+            await go.Task;
+            var clock=Stopwatch.StartNew();
+            var (code,bytes)=await run(index);
+            return new {index,code,bytes,ms=Math.Round(clock.Elapsed.TotalMilliseconds,3)};
+        }).ToArray();
+        var wall=Stopwatch.StartNew();go.SetResult();
+        var responses=await Task.WhenAll(all);
+        Log(new {stage,count,clients,pass,wall=Math.Round(wall.Elapsed.TotalMilliseconds,3),responses});
+        return responses.Select(a=>a.code).ToArray();
+    }
+    static async Task<(int status,long size)> Result(HttpResponseMessage r)
+    {
+        using(r){
+            var blob=await r.Content.ReadAsByteArrayAsync();
+            if(!r.IsSuccessStatusCode && r.StatusCode!=HttpStatusCode.Conflict)
+                throw new Exception($"{r.RequestMessage!.RequestUri!.AbsolutePath} {(int)r.StatusCode} "+System.Text.Encoding.UTF8.GetString(blob[..Math.Min(230,blob.Length)]));
+            return ((int)r.StatusCode,blob.Length);
+        }
+    }
+    [Fact]public async Task ManyEditors()
+    {
+        await using var factory=new PdmApiFactory();
+        var repo=factory.Services.GetRequiredService<IPdmRepository>();
+        var clients=new List<HttpClient>();
+        var projects=new List<Guid>();
+        for(int k=0;k<16;k++){
+            var actor="qaeditor"+k;
+            await ApiTestAuthorization.CreateUserAsync(repo,new(Guid.NewGuid(),actor,"并发验收"+k,"unused",UserRole.Administrator,true,CompanyId:Company),default);
+            var http=factory.CreateClient();
+            HistoricalProjectImportApiTests.Authenticate(http,actor,UserRole.Administrator);
+            http.DefaultRequestHeaders.Add("X-UPLM-Bom-Edit","1");
+            clients.Add(http);
+            var pj=await ApiTestAuthorization.CreateProjectAsync(repo,new($"LOAD-{k}", "合成项目"+k,"admin","vault","release"),"admin",default);
+            projects.Add(pj.Id);
+            await repo.ReplaceBomAsync(pj.Id,BomKind.Electrical,Seed(pj.Id,200),default);
+        }
+        string PathOf(int j)=> $"/api/projects/{projects[j]}/boms/Electrical";
+        async Task<(string editBase,JsonElement[] rows)> Read(int actor,int project){
+            using var resp=await clients[actor].GetAsync(PathOf(project)+"?summary=true");
+            Assert.True(resp.IsSuccessStatusCode,(int)resp.StatusCode+" "+(resp.IsSuccessStatusCode?"":await resp.Content.ReadAsStringAsync()));
+            var json=await resp.Content.ReadFromJsonAsync<JsonElement>();
+            return (json.GetProperty("editBase").GetString()!,json.GetProperty("items").EnumerateArray().ToArray());
+        }
+        static object Change((string editBase,JsonElement[] rows) state,int actor,decimal q){
+            var g=state.rows[actor%state.rows.Length];
+            var edit=new BomSummaryEdit(g.GetProperty("summaryItemIds").EnumerateArray().Select(t=>t.GetGuid()).ToArray(),
+                g.GetProperty("summaryFingerprint").GetString()!,["quantity"],
+                new BomItemInput(1,g.GetProperty("drawingNumber").GetString()!,"电气端子",q,"001",null,"PLC","W1",true));
+            return new {state.editBase,items=Array.Empty<BomItemInput>(),summaryRows=new[]{edit}};
+        }
+        var initial=await Read(0,0);Assert.Equal(100,initial.rows.Length);
+        await Result(await clients[0].GetAsync(PathOf(0)+"/export"));
+        foreach(var k in new[]{1,4,8,16}){
+            for(var p=0;p<Repeats;p++){
+                var codes=await Wave("summary",200,k,p,async i=>{
+                    using var resp=await clients[i].GetAsync(PathOf(0)+"?summary=true");
+                    var bytes=await resp.Content.ReadAsByteArrayAsync();
+                    using var json=JsonDocument.Parse(bytes);
+                    Assert.Equal(100,json.RootElement.GetProperty("items").GetArrayLength());
+                    return ((int)resp.StatusCode,bytes.Length);
+                });
+                Assert.All(codes,n=>Assert.Equal(200,n));
+                var prior=await Task.WhenAll(Enumerable.Range(0,k).Select(i=>Read(i,i)));
+                var values=prior.Select((x,i)=>x.rows[i].GetProperty("quantity").GetDecimal()+1).ToArray();
+                codes=await Wave("parallel-write",200,k,p,async i=>await Result(await clients[i].PutAsJsonAsync(PathOf(i)+"?summary=true",Change(prior[i],i,values[i]))));
+                Assert.All(codes,n=>Assert.Equal(200,n));
+                for(int i=0;i<k;i++)Assert.Equal(values[i],(await Read(i,i)).rows[i].GetProperty("quantity").GetDecimal());
+                var baseline=await Read(0,0);
+                decimal Total(JsonElement[] rows)=>rows.Sum(x=>x.GetProperty("quantity").GetDecimal());
+                var sum=Total(baseline.rows);
+                codes=await Wave("same-base",200,k,p,async i=>await Result(await clients[i].PutAsJsonAsync(PathOf(0)+"?summary=true",Change(baseline,i,baseline.rows[i].GetProperty("quantity").GetDecimal()+1))));
+                Assert.Equal(1,codes.Count(c=>c==200));Assert.Equal(k-1,codes.Count(c=>c==409));
+                var again=await Read(0,0);Assert.Equal(sum+1,Total(again.rows));
+                if(k>1){
+                    var loser=Array.IndexOf(codes,409);
+                    var retry=await Result(await clients[loser].PutAsJsonAsync(PathOf(0)+"?summary=true",Change(again,loser,again.rows[loser].GetProperty("quantity").GetDecimal()+1)));
+                    Assert.Equal(200,retry.status);Assert.Equal(sum+2,Total((await Read(0,0)).rows));
+                }
+                var mixed=await Wave("inbox-export",200,k,p,async i=>await Result(await clients[i].GetAsync(((i+p)%3) switch {
+                    0=>PathOf(0)+"/export",1=>"/api/approval-tasks/mine",_=>PathOf(i)+"?summary=true"})));
+                Assert.All(mixed,n=>Assert.Equal(200,n));
+            }
+        }
+        foreach(var n in new[]{1200,3100}){
+            await repo.ReplaceBomAsync(projects[0],BomKind.Electrical,Seed(projects[0],n),default);
+            foreach(var k in new[]{1,4,8}) for(int j=0;j<3;j++){
+                var read=await Wave("large-read",n,k,j,async i=>await Result(await clients[i].GetAsync(PathOf(0)+"?summary=true")));
+                Assert.All(read,x=>Assert.Equal(200,x));
+            }
+        }
+        foreach(var c in clients)c.Dispose();
+    }
+    [Fact]public async Task TransactionWaves()
+    {
+        var pipe=Environment.GetEnvironmentVariable("QA_FIELD_PIPE")!;
+        Assert.StartsWith("UPLM_FIELD_",pipe);
+        var conn = new MySqlConnectionStringBuilder { Server=".", ConnectionProtocol=MySqlConnectionProtocol.NamedPipe,
+            PipeName=pipe,UserID="root",AllowUserVariables=true,GuidFormat=MySqlGuidFormat.Binary16,SslMode=MySqlSslMode.Disabled,Pooling=true,MaximumPoolSize=20};
+        await using var server=new MySqlConnection(conn.ConnectionString);
+        await server.OpenAsync();
+        Assert.Equal(1,await server.QuerySingleAsync<int>("SELECT @@skip_networking"));
+        var root=Path.GetFullPath(Environment.GetEnvironmentVariable("QA_FIELD_DATA")!).TrimEnd('\\','/');
+        Assert.Equal(root,Path.GetFullPath(await server.QuerySingleAsync<string>("SELECT @@datadir")).TrimEnd('\\','/'),ignoreCase:true);
+        conn.Database="qa_field_"+Guid.NewGuid().ToString("N");
+        await server.ExecuteAsync("CREATE DATABASE "+conn.Database);
+        var options=Options.Create(new PdmDatabaseOptions{Provider="MySql",ConnectionString=conn.ConnectionString});
+        await new MySqlMigrationRunner(options,NullLogger<MySqlMigrationRunner>.Instance,TimeProvider.System).RunAsync(default);
+        var storage=new MySqlPdmRepository(options,TimeProvider.System);
+        await using var db=new MySqlConnection(conn.ConnectionString);
+        await db.OpenAsync();
+        var ids=Enumerable.Range(0,16).Select(i=>Guid.NewGuid()).ToArray();
+        for(int i=0;i<ids.Length;i++){
+            await db.ExecuteAsync("INSERT INTO project(id,code,name,owner,vault_location,release_location,is_active,row_version,quantity,created_at,updated_at) VALUES(@Id,@Code,'隔离项目','qa','vault','release',1,1,1,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))",
+                new{Id=ids[i],Code="CON-"+i});
+            await storage.ReplaceBomAsync(ids[i],BomKind.Electrical,Seed(ids[i],200),default);
+        }
+        const BomKind kind=BomKind.Electrical;
+        async Task<(int,long)> Write(int user, Guid project, IReadOnlyList<BomItem> before){
+            var arr=before.ToArray(); arr[user]=arr[user] with { Quantity=arr[user].Quantity+1 };
+            try{
+                await storage.ReplaceBomAsync(project,kind,arr,default,BomSummaryProjection.Fingerprint(before));
+                return (200,arr.Length);
+            }catch(PdmConflictException){return (409,0);}
+        }
+        for(int p=0;p<Repeats;p++)foreach(var k in new[]{1,4,8,16}){
+            var all=await Task.WhenAll(ids.Take(k).Select(id=>storage.GetBomAsync(id,kind,default)));
+            var concurrent=await Wave("mysql-independent",200,k,p,i=>Write(i,ids[i],all[i]));
+            Assert.All(concurrent,n=>Assert.Equal(200,n));
+            for(int i=0;i<k;i++)Assert.Equal(all[i][i].Quantity+1,(await storage.GetBomAsync(ids[i],kind,default))[i].Quantity);
+            var prior=await storage.GetBomAsync(ids[0],kind,default);
+            var result=await Wave("mysql-compete",200,k,p,i=>Write(i,ids[0],prior));
+            Assert.Equal(1,result.Count(n=>n==200));Assert.Equal(k-1,result.Count(n=>n==409));
+            var verify=await storage.GetBomAsync(ids[0],kind,default);
+            Assert.Equal(prior.Sum(t=>t.Quantity)+1,verify.Sum(t=>t.Quantity));
+            Assert.Equal(prior.Select(t=>t.Id),verify.Select(t=>t.Id));
+            using var cancelled = new CancellationTokenSource();cancelled.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async()=>await storage.ReplaceBomAsync(ids[0],kind,[],cancelled.Token));
+            Assert.Equal(BomSummaryProjection.Fingerprint(verify),BomSummaryProjection.Fingerprint(await storage.GetBomAsync(ids[0],kind,default)));
+        }
+        var sample = ids[^1];
+        async Task<long> Versions() => await db.QuerySingleAsync<long>("SELECT SUM(row_version) FROM bom_item WHERE project_id=@id",new{id=sample});
+        var template = (await storage.GetBomAsync(sample,kind,default)).Select((row,i)=>{
+            var group = new MaterialRelationAllocationGroup(Guid.NewGuid(),"分组"+i,[Guid.NewGuid(),Guid.NewGuid()]);
+            var allocation=new MaterialRelationAllocation(Guid.NewGuid(),"配置"+i,1,Guid.NewGuid(),1,[group]);
+            return (i%4) switch {
+                0=>row with {RelationAllocations=[allocation]},
+                1=>row with {EngineeringKitRelationAllocations=[allocation]},
+                2=>BomInventoryReplacement.WithOriginals(row with{InventoryReplacementMaterialCode=row.DrawingNumber}, ["OLD-"+i,"ALT-"+i]),
+                _=>row
+            };
+        }).ToArray();
+        await storage.ReplaceBomAsync(sample,kind,template,default);
+        var error=0;
+        for (int i=0;i<Repeats*2;i++){
+            var rows = (await storage.GetBomAsync(sample,kind,default)).ToArray();
+            var startVersion=await Versions();
+            if (i%2==1) rows[i]=rows[i] with{Remark="单行改动"+i};
+            await Wave(i%2==0?"unchanged-config":"one-row-config",200,1,i/2,async _=>{
+                await storage.ReplaceBomAsync(sample,kind,rows,default);return (200,200);
+            });
+            var diff = await Versions()-startVersion;
+            Log(new { stage="row-versions",expected=i%2,actual=diff });
+            if (diff!=i%2) error++;
+        }
+        var modified=(await storage.GetBomAsync(sample,kind,default)).ToArray();
+        var m0=modified[0].RelationAllocations.Single();
+        var m1=modified[1].EngineeringKitRelationAllocations.Single();
+        var g0=m0.Groups.Single();
+        modified[0]=modified[0] with{RelationAllocations=[m0 with{Groups=[g0 with{OptionIds=g0.OptionIds.Reverse().ToArray()}]}]};
+        modified[1]=modified[1] with{EngineeringKitRelationAllocations=[m1 with{Quantity=m1.Quantity+1}]};
+        modified[2]=BomInventoryReplacement.WithOriginals(modified[2],["NEW-A","NEW-B"]);
+        var originalVersion=await Versions();
+        await storage.ReplaceBomAsync(sample,kind,modified,default);
+        var readback=await storage.GetBomAsync(sample,kind,default);
+        Assert.Equal(g0.OptionIds.Reverse(),readback[0].RelationAllocations.Single().Groups.Single().OptionIds);
+        Assert.Equal(m1.Quantity+1,readback[1].EngineeringKitRelationAllocations.Single().Quantity);
+        Assert.Equal(new[]{"NEW-A","NEW-B"},BomInventoryReplacement.ReadOriginals(readback[2]));
+        Assert.Equal(3,await Versions()-originalVersion);
+        Assert.Equal(0,error);
+        await MySqlConnection.ClearAllPoolsAsync();
+    }
+}

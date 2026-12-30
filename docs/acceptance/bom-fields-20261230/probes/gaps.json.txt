@@ -1,0 +1,3514 @@
+{
+  "1": {
+    "file": "App.vue",
+    "line": 2236,
+    "tag": "DocumentTree",
+    "label": "",
+    "event": "update:query value => releaseReview.selected ? releaseReview.setQuery(value) : workspace.searchQuery.value=value / update:filter value => releaseReview.selected ? releaseReview.setFilter(value) : workspace.setDocumentFilter(value) / select node => releaseReview.selected ? releaseReview.selectDocument(node.documentId ?? '') : workspace.selectNode(node) / refresh () => { releaseReview.reload(); if(!releaseReview.selected) refreshDocumentTree() } / open workspace.openDocument / open-folder openWorkspaceFolder / versions node => node.documentId && openVersionDocument(node.documentId)",
+    "condition": ""
+  },
+  "3": {
+    "file": "App.vue",
+    "line": 2255,
+    "tag": "option",
+    "label": "{{ item.number }}  ·  {{ item.steps.find(step => step.status === 'current' && step.id !== 'production-release')?.stage || item.state }}",
+    "event": "",
+    "condition": ""
+  },
+  "7": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 25,
+    "tag": "select",
+    "label": "条件关系",
+    "event": "v-model step.conditions.match",
+    "condition": ""
+  },
+  "8": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 25,
+    "tag": "option",
+    "label": "全部满足",
+    "event": "",
+    "condition": ""
+  },
+  "9": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 25,
+    "tag": "option",
+    "label": "任一满足",
+    "event": "",
+    "condition": ""
+  },
+  "10": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 27,
+    "tag": "select",
+    "label": "条件字段",
+    "event": "change change(rule) / v-model rule.field",
+    "condition": ""
+  },
+  "11": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 27,
+    "tag": "option",
+    "label": "{{ field.label }}",
+    "event": "",
+    "condition": ""
+  },
+  "12": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 28,
+    "tag": "select",
+    "label": "比较方式",
+    "event": "v-model rule.operator",
+    "condition": ""
+  },
+  "13": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 28,
+    "tag": "option",
+    "label": "{{ conditionOperators[op] }}",
+    "event": "",
+    "condition": ""
+  },
+  "14": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 30,
+    "tag": "select",
+    "label": "条件比较值",
+    "event": "v-model rule.value",
+    "condition": "choices(rule)"
+  },
+  "15": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 30,
+    "tag": "option",
+    "label": "请选择",
+    "event": "",
+    "condition": ""
+  },
+  "16": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 30,
+    "tag": "option",
+    "label": "{{ label }}",
+    "event": "",
+    "condition": ""
+  },
+  "17": {
+    "file": "components\\ApprovalConditionEditor.vue",
+    "line": 31,
+    "tag": "input",
+    "label": "条件比较值",
+    "event": "input rule.value = ($event.target as HTMLInputElement).value",
+    "condition": ""
+  },
+  "20": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 20,
+    "tag": "select",
+    "label": "`抄送对象${index+1}范围`",
+    "event": "change source(index,($event.target as HTMLSelectElement).value as ApprovalCopyRecipient['source'])",
+    "condition": "disabled"
+  },
+  "21": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 20,
+    "tag": "option",
+    "label": "{{label}}",
+    "event": "",
+    "condition": ""
+  },
+  "22": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 21,
+    "tag": "option",
+    "label": "请选择人员",
+    "event": "",
+    "condition": ""
+  },
+  "23": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 21,
+    "tag": "option",
+    "label": "{{ user.displayName }}",
+    "event": "",
+    "condition": ""
+  },
+  "24": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 22,
+    "tag": "select",
+    "label": "`抄送对象${index+1}部门`",
+    "event": "change update(index,{target:($event.target as HTMLSelectElement).value})",
+    "condition": "disabled"
+  },
+  "25": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 22,
+    "tag": "option",
+    "label": "请选择部门",
+    "event": "",
+    "condition": ""
+  },
+  "26": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 22,
+    "tag": "option",
+    "label": "{{notificationDepartmentPath(directory,unit.id)}}",
+    "event": "",
+    "condition": ""
+  },
+  "27": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 23,
+    "tag": "select",
+    "label": "`抄送对象${index+1}角色`",
+    "event": "change update(index,{target:($event.target as HTMLSelectElement).value})",
+    "condition": "disabled"
+  },
+  "28": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 23,
+    "tag": "option",
+    "label": "请选择角色",
+    "event": "",
+    "condition": ""
+  },
+  "29": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 23,
+    "tag": "option",
+    "label": "{{role.name}}",
+    "event": "",
+    "condition": ""
+  },
+  "30": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 24,
+    "tag": "select",
+    "label": "`抄送对象${index+1}项目角色`",
+    "event": "change update(index,{target:($event.target as HTMLSelectElement).value})",
+    "condition": "disabled"
+  },
+  "31": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 24,
+    "tag": "option",
+    "label": "请选择项目角色",
+    "event": "",
+    "condition": ""
+  },
+  "32": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 24,
+    "tag": "option",
+    "label": "{{role.label}}",
+    "event": "",
+    "condition": ""
+  },
+  "33": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 25,
+    "tag": "select",
+    "label": "`抄送对象${index+1}角色`",
+    "event": "change update(index,{roleCode:($event.target as HTMLSelectElement).value||null})",
+    "condition": "disabled"
+  },
+  "34": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 25,
+    "tag": "option",
+    "label": "全部有效成员",
+    "event": "",
+    "condition": ""
+  },
+  "35": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 25,
+    "tag": "option",
+    "label": "{{role.name}}",
+    "event": "",
+    "condition": ""
+  },
+  "36": {
+    "file": "components\\ApprovalCopyRecipientsEditor.vue",
+    "line": 26,
+    "tag": "input",
+    "label": "`抄送对象${index+1}包含下级部门`",
+    "event": "change update(index,{includeSubdepartments:($event.target as HTMLInputElement).checked})",
+    "condition": "disabled"
+  },
+  "39": {
+    "file": "components\\ApprovalFlowCanvas.vue",
+    "line": 10,
+    "tag": "ApprovalFlowSequence",
+    "label": "",
+    "event": "select emit('select',$event) / insert (nodes,index,kind)=>emit('insert',nodes,index,kind) / drop (id,nodes,index)=>emit('moveNode',id,nodes,index) / add-branch emit('addBranch',$event) / shift-branch (node,index,offset)=>emit('shiftBranch',node,index,offset)",
+    "condition": "disabled"
+  },
+  "43": {
+    "file": "components\\ApprovalFlowSequence.vue",
+    "line": 17,
+    "tag": "div",
+    "label": "",
+    "event": "dragover undefined / drop drop($event,index)",
+    "condition": "!root||index>0"
+  },
+  "51": {
+    "file": "components\\ApprovalFlowSequence.vue",
+    "line": 35,
+    "tag": "ApprovalFlowSequence",
+    "label": "",
+    "event": "select emit('select',$event) / insert (list,index,kind)=>emit('insert',list,index,kind) / drop (id,list,index)=>emit('drop',id,list,index) / add-branch emit('addBranch',$event) / shift-branch (node,index,offset)=>emit('shiftBranch',node,index,offset)",
+    "condition": "disabled"
+  },
+  "52": {
+    "file": "components\\ApprovalFlowSequence.vue",
+    "line": 41,
+    "tag": "div",
+    "label": "",
+    "event": "dragover undefined / drop drop($event,nodes.length)",
+    "condition": ""
+  },
+  "53": {
+    "file": "components\\ApprovalNoteEditor.vue",
+    "line": 25,
+    "tag": "textarea",
+    "label": "",
+    "event": "input draft = ($event.target as HTMLTextAreaElement).value",
+    "condition": ""
+  },
+  "54": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 411,
+    "tag": "el-tab-pane",
+    "label": "项目奖金规则",
+    "event": "",
+    "condition": ""
+  },
+  "58": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 424,
+    "tag": "ApprovalFlowCanvas",
+    "label": "",
+    "event": "select selectedNodes[flow.code] = $event / insert (nodes,index,kind)=>addStep(flow,nodes,index,kind) / move-node (id,nodes,index)=>moveGraphNode(flow,id,nodes,index) / add-branch addBranch(flow,$event) / shift-branch (node,index,offset)=>shiftBranch(node,index,offset)",
+    "condition": "pending || saving"
+  },
+  "59": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 433,
+    "tag": "input",
+    "label": "分支名称",
+    "event": "v-model selectedBranch(flow)!.name",
+    "condition": ""
+  },
+  "61": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 439,
+    "tag": "input",
+    "label": "条件节点名称",
+    "event": "v-model selectedCondition(flow)!.name",
+    "condition": ""
+  },
+  "65": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 442,
+    "tag": "select",
+    "label": "条件节点移动到",
+    "event": "change moveTo(flow,selectedNode(flow),($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value='' ",
+    "condition": ""
+  },
+  "66": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 442,
+    "tag": "option",
+    "label": "请选择位置",
+    "event": "",
+    "condition": ""
+  },
+  "67": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 442,
+    "tag": "option",
+    "label": "{{target.name}}",
+    "event": "",
+    "condition": ""
+  },
+  "71": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 459,
+    "tag": "input",
+    "label": "",
+    "event": "",
+    "condition": "index === 0"
+  },
+  "73": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 461,
+    "tag": "option",
+    "label": "指定角色",
+    "event": "",
+    "condition": ""
+  },
+  "74": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 462,
+    "tag": "option",
+    "label": "指定部门成员",
+    "event": "",
+    "condition": ""
+  },
+  "75": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 463,
+    "tag": "option",
+    "label": "多部门并行审批",
+    "event": "",
+    "condition": ""
+  },
+  "76": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 464,
+    "tag": "option",
+    "label": "项目主设计",
+    "event": "",
+    "condition": ""
+  },
+  "77": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 465,
+    "tag": "option",
+    "label": "项目执行事业部主负责人",
+    "event": "",
+    "condition": "isExpense(flow)"
+  },
+  "78": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 466,
+    "tag": "option",
+    "label": "提交人主部门负责人",
+    "event": "",
+    "condition": ""
+  },
+  "79": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 467,
+    "tag": "option",
+    "label": "上级部门负责人",
+    "event": "",
+    "condition": ""
+  },
+  "80": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 468,
+    "tag": "option",
+    "label": "指定人员",
+    "event": "",
+    "condition": ""
+  },
+  "81": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 469,
+    "tag": "option",
+    "label": "指定部门负责人",
+    "event": "",
+    "condition": ""
+  },
+  "82": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 474,
+    "tag": "option",
+    "label": "请选择人员",
+    "event": "",
+    "condition": ""
+  },
+  "83": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 475,
+    "tag": "option",
+    "label": "原指定人员已停用或不存在，请重新选择",
+    "event": "",
+    "condition": "step.fixedAssignee && !activeUsers.some(user => user.username === step.fixedAssignee)"
+  },
+  "85": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 482,
+    "tag": "select",
+    "label": "并行审批部门",
+    "event": "v-model branch.unitId",
+    "condition": ""
+  },
+  "86": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 482,
+    "tag": "option",
+    "label": "请选择部门",
+    "event": "",
+    "condition": ""
+  },
+  "87": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 482,
+    "tag": "option",
+    "label": "{{ unit.name }}",
+    "event": "",
+    "condition": ""
+  },
+  "88": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 483,
+    "tag": "input",
+    "label": "",
+    "event": "v-model branch.requireAll",
+    "condition": ""
+  },
+  "92": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 490,
+    "tag": "option",
+    "label": "请选择部门",
+    "event": "",
+    "condition": ""
+  },
+  "93": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 491,
+    "tag": "option",
+    "label": "原指定部门已停用或不存在，请重新选择",
+    "event": "",
+    "condition": "step.fixedUnitId && !activeUnits.some(unit => unit.id === step.fixedUnitId)"
+  },
+  "94": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 492,
+    "tag": "option",
+    "label": "{{ step.assigneeSource === 'DepartmentMembers' ? unit.name : unitLabel(unit) }}",
+    "event": "",
+    "condition": "step.assigneeSource === 'FixedUnitManager' && !unitManager(unit.id)"
+  },
+  "98": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 513,
+    "tag": "option",
+    "label": "或签（任一人通过）",
+    "event": "",
+    "condition": ""
+  },
+  "99": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 513,
+    "tag": "option",
+    "label": "会签（所有人通过）",
+    "event": "",
+    "condition": ""
+  },
+  "100": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 518,
+    "tag": "input",
+    "label": "",
+    "event": "change step.policy = { ...step.policy, requireOpinion: ($event.target as HTMLInputElement).checked }",
+    "condition": "pending || saving"
+  },
+  "101": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 520,
+    "tag": "input",
+    "label": "",
+    "event": "change step.policy = { ...step.policy, disableTransfer: ($event.target as HTMLInputElement).checked }",
+    "condition": "pending || saving"
+  },
+  "103": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 527,
+    "tag": "select",
+    "label": "无处理人时",
+    "event": "v-model step.emptyFallbackUser",
+    "condition": "pending || saving"
+  },
+  "104": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 528,
+    "tag": "option",
+    "label": "阻止提交并提示原因",
+    "event": "",
+    "condition": ""
+  },
+  "105": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 529,
+    "tag": "option",
+    "label": "转给 {{ user.displayName }}",
+    "event": "",
+    "condition": ""
+  },
+  "110": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 538,
+    "tag": "select",
+    "label": "审核节点移动到",
+    "event": "change moveTo(flow,step.stage,($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value='' ",
+    "condition": "pending||saving"
+  },
+  "111": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 538,
+    "tag": "option",
+    "label": "请选择位置",
+    "event": "",
+    "condition": ""
+  },
+  "112": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 538,
+    "tag": "option",
+    "label": "{{target.name}}",
+    "event": "",
+    "condition": ""
+  },
+  "114": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 546,
+    "tag": "option",
+    "label": "未启用",
+    "event": "",
+    "condition": ""
+  },
+  "115": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 546,
+    "tag": "option",
+    "label": "默认（事业部经理）",
+    "event": "",
+    "condition": "hasLegacyEmergency(flow)"
+  },
+  "116": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 547,
+    "tag": "option",
+    "label": "{{ role.name }}",
+    "event": "",
+    "condition": ""
+  },
+  "118": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 557,
+    "tag": "el-tab-pane",
+    "label": "发布审核时长",
+    "event": "",
+    "condition": ""
+  },
+  "121": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 576,
+    "tag": "el-tab-pane",
+    "label": "增补/变更规则",
+    "event": "",
+    "condition": ""
+  },
+  "124": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 583,
+    "tag": "input",
+    "label": "",
+    "event": "change toggleUnlimited(item.key as keyof FormalSupplementPolicies, 'maximumCount', ($event.target as HTMLInputElement).checked)",
+    "condition": ""
+  },
+  "125": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 584,
+    "tag": "input",
+    "label": "",
+    "event": "v-model formalSupplementPolicies[item.key as keyof FormalSupplementPolicies].validDays",
+    "condition": "formalSupplementPolicies[item.key as keyof FormalSupplementPolicies].validDays == null"
+  },
+  "126": {
+    "file": "components\\ApprovalWorkflowSettings.vue",
+    "line": 585,
+    "tag": "input",
+    "label": "",
+    "event": "change toggleUnlimited(item.key as keyof FormalSupplementPolicies, 'validDays', ($event.target as HTMLInputElement).checked)",
+    "condition": ""
+  },
+  "135": {
+    "file": "components\\AuditLog.vue",
+    "line": 148,
+    "tag": "el-option",
+    "label": "BOM发布",
+    "event": "",
+    "condition": ""
+  },
+  "141": {
+    "file": "components\\BomClassificationCheck.vue",
+    "line": 116,
+    "tag": "option",
+    "label": "全部状态（ {{ report.items.length }} ）",
+    "event": "",
+    "condition": ""
+  },
+  "142": {
+    "file": "components\\BomClassificationCheck.vue",
+    "line": 117,
+    "tag": "option",
+    "label": "{{ label }} （ {{ count }} ）",
+    "event": "",
+    "condition": ""
+  },
+  "144": {
+    "file": "components\\BomEntryOptionsEditor.vue",
+    "line": 74,
+    "tag": "form",
+    "label": "",
+    "event": "submit save",
+    "condition": ""
+  },
+  "146": {
+    "file": "components\\BomEntryOptionsEditor.vue",
+    "line": 89,
+    "tag": "input",
+    "label": "'材质名称 ' + ((page - 1) * pageSize + index + 1)",
+    "event": "v-model row.material",
+    "condition": "saving"
+  },
+  "147": {
+    "file": "components\\BomEntryOptionsEditor.vue",
+    "line": 98,
+    "tag": "input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "148": {
+    "file": "components\\BomEntryOptionsEditor.vue",
+    "line": 105,
+    "tag": "textarea",
+    "label": "材质备注",
+    "event": "v-model row.note",
+    "condition": "saving"
+  },
+  "150": {
+    "file": "components\\BomEntryOptionsEditor.vue",
+    "line": 118,
+    "tag": "textarea",
+    "label": "每行一项",
+    "event": "v-model text[field.key]",
+    "condition": "saving"
+  },
+  "152": {
+    "file": "components\\BomFilesDialog.vue",
+    "line": 124,
+    "tag": "el-select",
+    "label": "项目附件用途",
+    "event": "v-model purpose",
+    "condition": "busy"
+  },
+  "153": {
+    "file": "components\\BomFilesDialog.vue",
+    "line": 124,
+    "tag": "el-option",
+    "label": "item",
+    "event": "",
+    "condition": ""
+  },
+  "178": {
+    "file": "components\\BomHierarchyOverview.vue",
+    "line": 855,
+    "tag": "el-select",
+    "label": "查看项目",
+    "event": "change loadHistory",
+    "condition": ""
+  },
+  "179": {
+    "file": "components\\BomHierarchyOverview.vue",
+    "line": 856,
+    "tag": "el-option",
+    "label": "item.code + ' · ' + item.name",
+    "event": "",
+    "condition": ""
+  },
+  "187": {
+    "file": "components\\BomInventoryRecommendations.vue",
+    "line": 272,
+    "tag": "div",
+    "label": "",
+    "event": "click panelVisible = false / keydown panelVisible = false",
+    "condition": "panelVisible"
+  },
+  "203": {
+    "file": "components\\BomManager.vue",
+    "line": 6813,
+    "tag": "BomImportPreview",
+    "label": "",
+    "event": "close importFile = undefined / confirm value => { if(importFile && !hasStagedEdits && hasBomOperation('import')) emit('import', kind as BomKind, importFile, value); importFile = undefined }",
+    "condition": "importFile && projectId && token && (kind === 'Standard' || kind === 'NonStandard' || kind === 'Electrical')"
+  },
+  "204": {
+    "file": "components\\BomManager.vue",
+    "line": 6817,
+    "tag": "input",
+    "label": "",
+    "event": "change importSelected",
+    "condition": ""
+  },
+  "228": {
+    "file": "components\\BomManager.vue",
+    "line": 6922,
+    "tag": "option",
+    "label": "{{ baseline.label }} {{ baselineChangeLabel(baseline) }}",
+    "event": "",
+    "condition": ""
+  },
+  "229": {
+    "file": "components\\BomManager.vue",
+    "line": 6937,
+    "tag": "ElDropdown",
+    "label": "",
+    "event": "command chooseClassification",
+    "condition": "classificationDisabled"
+  },
+  "254": {
+    "file": "components\\BomManager.vue",
+    "line": 6978,
+    "tag": "option",
+    "label": "异常类型",
+    "event": "",
+    "condition": ""
+  },
+  "255": {
+    "file": "components\\BomManager.vue",
+    "line": 6979,
+    "tag": "option",
+    "label": "全部异常 ( {{ exceptionIndex.byRow.size }} )",
+    "event": "",
+    "condition": ""
+  },
+  "256": {
+    "file": "components\\BomManager.vue",
+    "line": 6980,
+    "tag": "option",
+    "label": "{{ type }}  ( {{ count }} )",
+    "event": "",
+    "condition": ""
+  },
+  "259": {
+    "file": "components\\BomManager.vue",
+    "line": 6988,
+    "tag": "option",
+    "label": "{{ minutes ? `自动保存 ${minutes} 分钟` : '关闭自动保存' }}",
+    "event": "",
+    "condition": ""
+  },
+  "265": {
+    "file": "components\\BomManager.vue",
+    "line": 6999,
+    "tag": "option",
+    "label": "项目汇总",
+    "event": "",
+    "condition": ""
+  },
+  "266": {
+    "file": "components\\BomManager.vue",
+    "line": 7000,
+    "tag": "option",
+    "label": "{{ assembly.drawingNumber || assembly.fileName }}",
+    "event": "",
+    "condition": ""
+  },
+  "268": {
+    "file": "components\\BomManager.vue",
+    "line": 7003,
+    "tag": "option",
+    "label": "全部分类",
+    "event": "",
+    "condition": ""
+  },
+  "269": {
+    "file": "components\\BomManager.vue",
+    "line": 7005,
+    "tag": "option",
+    "label": "{{ label }}",
+    "event": "",
+    "condition": ""
+  },
+  "270": {
+    "file": "components\\BomManager.vue",
+    "line": 7006,
+    "tag": "option",
+    "label": "待分类",
+    "event": "",
+    "condition": ""
+  },
+  "271": {
+    "file": "components\\BomManager.vue",
+    "line": 7008,
+    "tag": "option",
+    "label": "电气件",
+    "event": "",
+    "condition": "electricalVisible && (kind === 'Electrical' || isWearPartView)"
+  },
+  "273": {
+    "file": "components\\BomManager.vue",
+    "line": 7010,
+    "tag": "option",
+    "label": "全部品牌",
+    "event": "",
+    "condition": ""
+  },
+  "274": {
+    "file": "components\\BomManager.vue",
+    "line": 7010,
+    "tag": "option",
+    "label": "{{ brand }}",
+    "event": "",
+    "condition": ""
+  },
+  "276": {
+    "file": "components\\BomManager.vue",
+    "line": 7011,
+    "tag": "option",
+    "label": "全部材质",
+    "event": "",
+    "condition": ""
+  },
+  "277": {
+    "file": "components\\BomManager.vue",
+    "line": 7011,
+    "tag": "option",
+    "label": "{{ material }}",
+    "event": "",
+    "condition": ""
+  },
+  "287": {
+    "file": "components\\BomManager.vue",
+    "line": 7031,
+    "tag": "option",
+    "label": "当前工作区 {{ activeDraftVersion ? ` · ${displayVersionLabel(activeDraftVersion.label)} 工作中 · ${formatBomVersionDate(activeDraftVersion)}` : ' · 修改后创建下一工作版' }}",
+    "event": "",
+    "condition": ""
+  },
+  "288": {
+    "file": "components\\BomManager.vue",
+    "line": 7032,
+    "tag": "option",
+    "label": "{{ displayVersionLabel(version.label) }}  ·  {{ versionStateLabel(version.state) }}  ·  {{ formatBomVersionDate(version) }}",
+    "event": "",
+    "condition": ""
+  },
+  "291": {
+    "file": "components\\BomManager.vue",
+    "line": 7049,
+    "tag": "div",
+    "label": "",
+    "event": "wheel stopComponentBomAutoScroll / pointerdown stopComponentBomAutoScroll / keydown stopComponentBomAutoScroll / contextmenu rowWindow.revealAll / selectstart rowWindow.onTextSelection / focusin rowWindow.rememberFocus / focusout rowWindow.forgetFocus",
+    "condition": ""
+  },
+  "309": {
+    "file": "components\\BomManager.vue",
+    "line": 7137,
+    "tag": "option",
+    "label": "请选择分类",
+    "event": "",
+    "condition": "row.pendingClassification"
+  },
+  "310": {
+    "file": "components\\BomManager.vue",
+    "line": 7138,
+    "tag": "option",
+    "label": "mechanicalCategoryHints[category]",
+    "event": "",
+    "condition": ""
+  },
+  "313": {
+    "file": "components\\BomManager.vue",
+    "line": 7151,
+    "tag": "BomStructureToggle",
+    "label": "`${expanded ? '折叠' : '展开'} ${row.drawingNumber || row.name}`",
+    "event": "click displayMode === 'Structure' ? toggleStructureRow(structureKey) : toggleBomGroup(structureKey)",
+    "condition": "hasChildren"
+  },
+  "330": {
+    "file": "components\\BomManager.vue",
+    "line": 7201,
+    "tag": "input",
+    "label": "版本",
+    "event": "v-model row.revision",
+    "condition": ""
+  },
+  "333": {
+    "file": "components\\BomManager.vue",
+    "line": 7207,
+    "tag": "input",
+    "label": "备注信息",
+    "event": "v-model row.remark",
+    "condition": ""
+  },
+  "335": {
+    "file": "components\\BomManager.vue",
+    "line": 7217,
+    "tag": "input",
+    "label": "内联编辑材质",
+    "event": "blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue",
+    "condition": "isInlineEditing(row, 'material')"
+  },
+  "338": {
+    "file": "components\\BomManager.vue",
+    "line": 7224,
+    "tag": "input",
+    "label": "内联编辑表面处理",
+    "event": "blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue",
+    "condition": "isInlineEditing(row, 'surfaceTreatment')"
+  },
+  "340": {
+    "file": "components\\BomManager.vue",
+    "line": 7227,
+    "tag": "input",
+    "label": "表面处理",
+    "event": "v-model row.surfaceTreatment",
+    "condition": ""
+  },
+  "343": {
+    "file": "components\\BomManager.vue",
+    "line": 7234,
+    "tag": "input",
+    "label": "热处理",
+    "event": "v-model row.heatTreatment",
+    "condition": ""
+  },
+  "344": {
+    "file": "components\\BomManager.vue",
+    "line": 7238,
+    "tag": "input",
+    "label": "重量",
+    "event": "v-model row.weight",
+    "condition": "!row.id && hasBomOperation('create') && !isSourceView"
+  },
+  "349": {
+    "file": "components\\BomManager.vue",
+    "line": 7251,
+    "tag": "option",
+    "label": "否",
+    "event": "",
+    "condition": ""
+  },
+  "350": {
+    "file": "components\\BomManager.vue",
+    "line": 7251,
+    "tag": "option",
+    "label": "是",
+    "event": "",
+    "condition": ""
+  },
+  "352": {
+    "file": "components\\BomManager.vue",
+    "line": 7256,
+    "tag": "option",
+    "label": "—",
+    "event": "",
+    "condition": ""
+  },
+  "353": {
+    "file": "components\\BomManager.vue",
+    "line": 7256,
+    "tag": "option",
+    "label": "装配",
+    "event": "",
+    "condition": ""
+  },
+  "354": {
+    "file": "components\\BomManager.vue",
+    "line": 7256,
+    "tag": "option",
+    "label": "调试",
+    "event": "",
+    "condition": ""
+  },
+  "365": {
+    "file": "components\\BomManager.vue",
+    "line": 7334,
+    "tag": "option",
+    "label": "30条/页",
+    "event": "",
+    "condition": ""
+  },
+  "366": {
+    "file": "components\\BomManager.vue",
+    "line": 7334,
+    "tag": "option",
+    "label": "50条/页",
+    "event": "",
+    "condition": ""
+  },
+  "367": {
+    "file": "components\\BomManager.vue",
+    "line": 7334,
+    "tag": "option",
+    "label": "100条/页",
+    "event": "",
+    "condition": ""
+  },
+  "368": {
+    "file": "components\\BomManager.vue",
+    "line": 7334,
+    "tag": "option",
+    "label": "200条/页",
+    "event": "",
+    "condition": ""
+  },
+  "376": {
+    "file": "components\\BomManager.vue",
+    "line": 7380,
+    "tag": "a",
+    "label": "下载 PDF",
+    "event": "",
+    "condition": "drawingPreviewUrl && projectDownload"
+  },
+  "407": {
+    "file": "components\\BomManager.vue",
+    "line": 7499,
+    "tag": "option",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "412": {
+    "file": "components\\BomManager.vue",
+    "line": 7502,
+    "tag": "option",
+    "label": "20条/页",
+    "event": "",
+    "condition": ""
+  },
+  "413": {
+    "file": "components\\BomManager.vue",
+    "line": 7502,
+    "tag": "option",
+    "label": "50条/页",
+    "event": "",
+    "condition": ""
+  },
+  "414": {
+    "file": "components\\BomManager.vue",
+    "line": 7502,
+    "tag": "option",
+    "label": "100条/页",
+    "event": "",
+    "condition": ""
+  },
+  "434": {
+    "file": "components\\BomManager.vue",
+    "line": 7545,
+    "tag": "div",
+    "label": "",
+    "event": "click !reclassifyPending && (reclassifyPreviewOpen = false)",
+    "condition": "reclassifyPreviewOpen && reclassifyPreview"
+  },
+  "446": {
+    "file": "components\\BomManager.vue",
+    "line": 7579,
+    "tag": "option",
+    "label": "mechanicalCategoryHints[category]",
+    "event": "",
+    "condition": ""
+  },
+  "449": {
+    "file": "components\\BomManager.vue",
+    "line": 7580,
+    "tag": "option",
+    "label": "否",
+    "event": "",
+    "condition": ""
+  },
+  "450": {
+    "file": "components\\BomManager.vue",
+    "line": 7580,
+    "tag": "option",
+    "label": "是",
+    "event": "",
+    "condition": ""
+  },
+  "453": {
+    "file": "components\\BomManager.vue",
+    "line": 7581,
+    "tag": "option",
+    "label": "{{ unit.name }}",
+    "event": "",
+    "condition": ""
+  },
+  "472": {
+    "file": "components\\BomManager.vue",
+    "line": 7590,
+    "tag": "option",
+    "label": "不设置",
+    "event": "",
+    "condition": ""
+  },
+  "473": {
+    "file": "components\\BomManager.vue",
+    "line": 7590,
+    "tag": "option",
+    "label": "装配",
+    "event": "",
+    "condition": ""
+  },
+  "474": {
+    "file": "components\\BomManager.vue",
+    "line": 7590,
+    "tag": "option",
+    "label": "调试",
+    "event": "",
+    "condition": ""
+  },
+  "503": {
+    "file": "components\\BomManager.vue",
+    "line": 7777,
+    "tag": "ReleaseCenter",
+    "label": "",
+    "event": "edit-outside outsideEditing = true / cancel-new cancelReleaseEdit / create-outside switchReleaseTab('Outside', '') / review-documents (id, documentId) => { releaseDrawerOpen = false; emit('releaseReviewDocuments', id, documentId) } / retry-quantities refreshQuantities / create emit('releaseCreate', $event) / update-draft (releasePackageId, input) => emit('releaseUpdateDraft', releasePackageId, input) / delete-draft releasePackageId => emit('releaseDeleteDraft', releasePackageId) / upload (releasePackageId, file) => emit('releaseUpload', releasePackageId, file) / submit id => outsideMode ? emit('releaseSubmit', id) : submitReleaseWithRelationReminder(id) / withdraw releasePackageId => emit('releaseWithdraw', releasePackageId) / retry-u9 releasePackageId => emit('releaseRetryU9', releasePackageId) / retry-preview releasePackageId => emit('releaseRetryPreview', releasePackageId) / decide (taskId, decision, comment, note) => emit('releaseDecide', taskId, decision, comment, note) / transfer (taskId, targetUsername, comment) => emit('releaseTransfer', taskId, targetUsername, comment) / emergency-decide (taskId, decision, reason) => emit('releaseEmergencyDecide', taskId, decision, reason)",
+    "condition": ""
+  },
+  "512": {
+    "file": "components\\BomReleaseComparison.vue",
+    "line": 66,
+    "tag": "option",
+    "label": "{{ snapshot.label }} {{ snapshot.packageNumber && snapshot.packageNumber !== snapshot.label ? ` · ${snapshot.packageNumber}` : '' }}",
+    "event": "",
+    "condition": ""
+  },
+  "530": {
+    "file": "components\\BomSetConfigurations.vue",
+    "line": 283,
+    "tag": "input",
+    "label": "全选筛选结果",
+    "event": "change toggle(selectable.map(row => row.id), ($event.target as HTMLInputElement).checked)",
+    "condition": "pending || !selectable.length"
+  },
+  "548": {
+    "file": "components\\ElectricalApprovalTask.vue",
+    "line": 191,
+    "tag": "input",
+    "label": "",
+    "event": "v-model checked",
+    "condition": "saving"
+  },
+  "575": {
+    "file": "components\\ElectricalDrawingReleasePanel.vue",
+    "line": 337,
+    "tag": "ReleasePackageHistory",
+    "label": "",
+    "event": "select selectRelease",
+    "condition": ""
+  },
+  "579": {
+    "file": "components\\EngineeringKitDetails.vue",
+    "line": 21,
+    "tag": "el-select",
+    "label": "套件版本",
+    "event": "v-model revisionId",
+    "condition": ""
+  },
+  "580": {
+    "file": "components\\EngineeringKitDetails.vue",
+    "line": 21,
+    "tag": "el-option",
+    "label": "`V${String(item.versionNumber).padStart(2, '0')} ${item.state === 'Draft' ? '草稿' : '已发布'}`",
+    "event": "",
+    "condition": ""
+  },
+  "583": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 294,
+    "tag": "el-select",
+    "label": "筛选品牌",
+    "event": "v-model brandFilter",
+    "condition": ""
+  },
+  "584": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 294,
+    "tag": "el-option",
+    "label": "brand",
+    "event": "",
+    "condition": ""
+  },
+  "593": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 337,
+    "tag": "el-input",
+    "label": "请输入套件名称",
+    "event": "v-model form.name",
+    "condition": ""
+  },
+  "594": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 342,
+    "tag": "el-radio-button",
+    "label": "Auto",
+    "event": "",
+    "condition": ""
+  },
+  "595": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 343,
+    "tag": "el-radio-button",
+    "label": "Manual",
+    "event": "",
+    "condition": ""
+  },
+  "596": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 346,
+    "tag": "el-input",
+    "label": "请输入套件型号",
+    "event": "v-model form.model",
+    "condition": "!!editing?.currentReleasedRevisionId"
+  },
+  "597": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 347,
+    "tag": "el-input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "598": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 351,
+    "tag": "el-input",
+    "label": "备注信息（可选）",
+    "event": "v-model form.description",
+    "condition": ""
+  },
+  "599": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 355,
+    "tag": "el-input",
+    "label": "说明本次套件变化",
+    "event": "v-model form.changeNote",
+    "condition": ""
+  },
+  "600": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 358,
+    "tag": "el-input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "602": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 363,
+    "tag": "el-select",
+    "label": "输入料号、名称或型号搜索",
+    "event": "v-model row.materialId",
+    "condition": ""
+  },
+  "603": {
+    "file": "components\\EngineeringKitLibrary.vue",
+    "line": 363,
+    "tag": "el-option",
+    "label": "materialLabel(material)",
+    "event": "",
+    "condition": ""
+  },
+  "609": {
+    "file": "components\\ExpenseRequests.vue",
+    "line": 174,
+    "tag": "option",
+    "label": "物料",
+    "event": "",
+    "condition": ""
+  },
+  "610": {
+    "file": "components\\ExpenseRequests.vue",
+    "line": 175,
+    "tag": "input",
+    "label": "`第${index + 1}行物料编码`",
+    "event": "v-model line.materialCode",
+    "condition": "busy"
+  },
+  "614": {
+    "file": "components\\ExpenseRequests.vue",
+    "line": 207,
+    "tag": "textarea",
+    "label": "审批意见",
+    "event": "v-model comment",
+    "condition": "busy"
+  },
+  "615": {
+    "file": "components\\HistoricalBomReview.vue",
+    "line": 113,
+    "tag": "el-select",
+    "label": "'选择' + kindLabels[kind] + '候选料号'",
+    "event": "v-model choices[kind]",
+    "condition": "busy"
+  },
+  "616": {
+    "file": "components\\HistoricalBomReview.vue",
+    "line": 114,
+    "tag": "el-option",
+    "label": "code",
+    "event": "",
+    "condition": ""
+  },
+  "626": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 222,
+    "tag": "el-select",
+    "label": "事业部",
+    "event": "v-model filters.division",
+    "condition": ""
+  },
+  "627": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 223,
+    "tag": "el-option",
+    "label": "division",
+    "event": "",
+    "condition": ""
+  },
+  "628": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 225,
+    "tag": "el-select",
+    "label": "项目层级",
+    "event": "v-model filters.level",
+    "condition": ""
+  },
+  "629": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 226,
+    "tag": "el-option",
+    "label": "主项目",
+    "event": "",
+    "condition": ""
+  },
+  "630": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 226,
+    "tag": "el-option",
+    "label": "子项目",
+    "event": "",
+    "condition": ""
+  },
+  "631": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 228,
+    "tag": "el-select",
+    "label": "日期口径",
+    "event": "v-model filters.dateField",
+    "condition": ""
+  },
+  "632": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 229,
+    "tag": "el-option",
+    "label": "建项日期",
+    "event": "",
+    "condition": ""
+  },
+  "633": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 229,
+    "tag": "el-option",
+    "label": "订单日期",
+    "event": "",
+    "condition": ""
+  },
+  "634": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 231,
+    "tag": "el-date-picker",
+    "label": "",
+    "event": "v-model filters.dates",
+    "condition": ""
+  },
+  "635": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 233,
+    "tag": "el-select",
+    "label": "核对结果",
+    "event": "v-model filters.state",
+    "condition": ""
+  },
+  "636": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 234,
+    "tag": "el-option",
+    "label": "label + ' ' + counts[key]",
+    "event": "",
+    "condition": ""
+  },
+  "640": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 244,
+    "tag": "el-checkbox",
+    "label": "仅本次任务",
+    "event": "v-model filters.jobOnly",
+    "condition": "hasScope"
+  },
+  "641": {
+    "file": "components\\HistoricalBomSync.vue",
+    "line": 246,
+    "tag": "el-input-number",
+    "label": "每批项目数",
+    "event": "v-model batchSize",
+    "condition": "!canAct"
+  },
+  "666": {
+    "file": "components\\MaterialBrandSelect.vue",
+    "line": 13,
+    "tag": "el-option",
+    "label": "legacyValue",
+    "event": "",
+    "condition": "legacyValue"
+  },
+  "668": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 179,
+    "tag": "el-tab-pane",
+    "label": "料品信息",
+    "event": "",
+    "condition": ""
+  },
+  "669": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 180,
+    "tag": "el-tab-pane",
+    "label": "关联物料",
+    "event": "",
+    "condition": "relationTabVisible"
+  },
+  "670": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 181,
+    "tag": "el-tab-pane",
+    "label": "验证内容",
+    "event": "",
+    "condition": ""
+  },
+  "676": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 207,
+    "tag": "el-input",
+    "label": "materialCodePlaceholder",
+    "event": "v-model form.materialCode",
+    "condition": ""
+  },
+  "678": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 209,
+    "tag": "el-select",
+    "label": "请选择U9C对应分类",
+    "event": "change emit('categoryChange', String($event)) / v-model form.categoryCode",
+    "condition": "u9FieldsLocked"
+  },
+  "679": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 209,
+    "tag": "el-option",
+    "label": "`${category.code} ${category.name}`",
+    "event": "",
+    "condition": ""
+  },
+  "680": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 210,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model form.kind",
+    "condition": ""
+  },
+  "681": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 210,
+    "tag": "el-option",
+    "label": "电气件",
+    "event": "",
+    "condition": ""
+  },
+  "682": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 210,
+    "tag": "el-option",
+    "label": "机械外购件",
+    "event": "",
+    "condition": ""
+  },
+  "683": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 210,
+    "tag": "el-option",
+    "label": "非标机加件",
+    "event": "",
+    "condition": ""
+  },
+  "684": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 210,
+    "tag": "el-option",
+    "label": "产品/组件",
+    "event": "",
+    "condition": ""
+  },
+  "685": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 211,
+    "tag": "el-select",
+    "label": "请选择U9C计量单位",
+    "event": "v-model form.unitCode",
+    "condition": "u9FieldsLocked"
+  },
+  "686": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 211,
+    "tag": "el-option",
+    "label": "unit.name",
+    "event": "",
+    "condition": ""
+  },
+  "687": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 212,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model form.specification",
+    "condition": "kitMode || u9FieldsLocked"
+  },
+  "688": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 213,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model form.material",
+    "condition": "u9FieldsLocked"
+  },
+  "689": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 214,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model form.brand",
+    "condition": "kitMode"
+  },
+  "690": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 215,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model form.surfaceTreatment",
+    "condition": "u9FieldsLocked"
+  },
+  "691": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 216,
+    "tag": "el-input-number",
+    "label": "",
+    "event": "v-model form.weight",
+    "condition": "u9FieldsLocked"
+  },
+  "692": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 217,
+    "tag": "el-input-number",
+    "label": "",
+    "event": "v-model form.referencePrice",
+    "condition": ""
+  },
+  "694": {
+    "file": "components\\MaterialEditorDialog.vue",
+    "line": 220,
+    "tag": "el-input",
+    "label": "https://...",
+    "event": "v-model form.purchaseLink",
+    "condition": "u9FieldsLocked"
+  },
+  "711": {
+    "file": "components\\MaterialImagePreview.vue",
+    "line": 127,
+    "tag": "img",
+    "label": "点击查看原图，可缩放和旋转",
+    "event": "click originalOpen = true / keydown originalOpen = true / keydown originalOpen = true / error errorMessage = '图片无法显示，请重新加载或检查图片文件。'",
+    "condition": "url"
+  },
+  "716": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 169,
+    "tag": "el-select",
+    "label": "存储地点名称",
+    "event": "v-model filters.warehouse",
+    "condition": ""
+  },
+  "717": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 170,
+    "tag": "el-option",
+    "label": "warehouse",
+    "event": "",
+    "condition": ""
+  },
+  "718": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 172,
+    "tag": "el-select",
+    "label": "库存品牌",
+    "event": "v-model filters.brand",
+    "condition": ""
+  },
+  "719": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 173,
+    "tag": "el-option",
+    "label": "brand",
+    "event": "",
+    "condition": ""
+  },
+  "721": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 176,
+    "tag": "el-option",
+    "label": "projectCode",
+    "event": "",
+    "condition": ""
+  },
+  "722": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 178,
+    "tag": "el-select",
+    "label": "库存子项目号",
+    "event": "v-model filters.subproject",
+    "condition": ""
+  },
+  "723": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 179,
+    "tag": "el-option",
+    "label": "subproject",
+    "event": "",
+    "condition": ""
+  },
+  "724": {
+    "file": "components\\MaterialInventory.vue",
+    "line": 183,
+    "tag": "el-checkbox",
+    "label": "仅显示现存量大于0",
+    "event": "v-model filters.positiveStockOnly",
+    "condition": ""
+  },
+  "726": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1856,
+    "tag": "el-form",
+    "label": "",
+    "event": "submit saveClassification",
+    "condition": "classifying"
+  },
+  "727": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1858,
+    "tag": "el-select",
+    "label": "PLM 业务分类",
+    "event": "v-model classificationKind",
+    "condition": ""
+  },
+  "728": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1859,
+    "tag": "el-option",
+    "label": "label",
+    "event": "",
+    "condition": ""
+  },
+  "744": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1874,
+    "tag": "el-select",
+    "label": "筛选品牌",
+    "event": "visible-change openBrandFilter / v-model brandFilter",
+    "condition": ""
+  },
+  "745": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1874,
+    "tag": "el-option",
+    "label": "brand",
+    "event": "",
+    "condition": ""
+  },
+  "758": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1929,
+    "tag": "el-tab-pane",
+    "label": "料品库存",
+    "event": "",
+    "condition": ""
+  },
+  "768": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1975,
+    "tag": "el-select",
+    "label": "",
+    "event": "update:model-value setApprovalCategoryCode(row.approval, String($event))",
+    "condition": "decidingApplicationId === row.approval.id || batchDecidingApplications"
+  },
+  "769": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 1975,
+    "tag": "el-option",
+    "label": "`${category.code} ${category.name}`",
+    "event": "",
+    "condition": ""
+  },
+  "779": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2029,
+    "tag": "el-input-number",
+    "label": "PLM料号起始流水",
+    "event": "v-model numberingStartSequence",
+    "condition": ""
+  },
+  "782": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2033,
+    "tag": "el-checkbox",
+    "label": "{{ field.label }}",
+    "event": "",
+    "condition": ""
+  },
+  "783": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2034,
+    "tag": "el-switch",
+    "label": "",
+    "event": "update:model-value updateApprovalRequirement(rule.categoryCode, $event)",
+    "condition": ""
+  },
+  "784": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2047,
+    "tag": "el-tab-pane",
+    "label": "分类维护",
+    "event": "",
+    "condition": ""
+  },
+  "787": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2052,
+    "tag": "el-tree",
+    "label": "",
+    "event": "node-click selectCategory",
+    "condition": ""
+  },
+  "790": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2062,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model categoryDraft.parentCode",
+    "condition": "!canManageIntegration"
+  },
+  "791": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2062,
+    "tag": "el-option",
+    "label": "`${item.code} ${item.name}`",
+    "event": "",
+    "condition": ""
+  },
+  "793": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2064,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model categoryDraft.pdmKind",
+    "condition": "!canManageIntegration"
+  },
+  "794": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2064,
+    "tag": "el-option",
+    "label": "电气件",
+    "event": "",
+    "condition": ""
+  },
+  "795": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2064,
+    "tag": "el-option",
+    "label": "机械外购件",
+    "event": "",
+    "condition": ""
+  },
+  "796": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2064,
+    "tag": "el-option",
+    "label": "非标机加件",
+    "event": "",
+    "condition": ""
+  },
+  "797": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2064,
+    "tag": "el-option",
+    "label": "产品/组件",
+    "event": "",
+    "condition": ""
+  },
+  "798": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2065,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model categoryDraft.defaultSupplyMode",
+    "condition": "!canManageIntegration"
+  },
+  "799": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2065,
+    "tag": "el-option",
+    "label": "采购",
+    "event": "",
+    "condition": ""
+  },
+  "800": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2065,
+    "tag": "el-option",
+    "label": "自制",
+    "event": "",
+    "condition": ""
+  },
+  "801": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2065,
+    "tag": "el-option",
+    "label": "委外",
+    "event": "",
+    "condition": ""
+  },
+  "811": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2133,
+    "tag": "el-checkbox",
+    "label": "供给方式",
+    "event": "",
+    "condition": ""
+  },
+  "812": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2133,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model batchForm.supplyMode",
+    "condition": "!batchFields.includes('supplyMode')"
+  },
+  "813": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2133,
+    "tag": "el-option",
+    "label": "采购",
+    "event": "",
+    "condition": ""
+  },
+  "814": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2133,
+    "tag": "el-option",
+    "label": "自制",
+    "event": "",
+    "condition": ""
+  },
+  "815": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2133,
+    "tag": "el-option",
+    "label": "委外",
+    "event": "",
+    "condition": ""
+  },
+  "816": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2134,
+    "tag": "el-checkbox",
+    "label": "计量单位",
+    "event": "",
+    "condition": ""
+  },
+  "817": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2134,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model batchForm.unitCode",
+    "condition": "!batchFields.includes('unitCode')"
+  },
+  "818": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2134,
+    "tag": "el-option",
+    "label": "unit.name",
+    "event": "",
+    "condition": ""
+  },
+  "819": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2135,
+    "tag": "el-checkbox",
+    "label": "规格",
+    "event": "",
+    "condition": ""
+  },
+  "820": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2135,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model batchForm.specification",
+    "condition": "!batchFields.includes('specification')"
+  },
+  "821": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2136,
+    "tag": "el-checkbox",
+    "label": "材质",
+    "event": "",
+    "condition": ""
+  },
+  "822": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2136,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model batchForm.material",
+    "condition": "!batchFields.includes('material')"
+  },
+  "824": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2138,
+    "tag": "el-checkbox",
+    "label": "表面处理",
+    "event": "",
+    "condition": ""
+  },
+  "825": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2138,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model batchForm.surfaceTreatment",
+    "condition": "!batchFields.includes('surfaceTreatment')"
+  },
+  "826": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2140,
+    "tag": "el-checkbox",
+    "label": "备注",
+    "event": "",
+    "condition": ""
+  },
+  "827": {
+    "file": "components\\MaterialManagement.vue",
+    "line": 2140,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model batchForm.remark",
+    "condition": "!batchFields.includes('remark')"
+  },
+  "837": {
+    "file": "components\\MaterialRelationDirectory.vue",
+    "line": 165,
+    "tag": "el-select",
+    "label": "筛选品牌",
+    "event": "v-model brandFilter",
+    "condition": ""
+  },
+  "838": {
+    "file": "components\\MaterialRelationDirectory.vue",
+    "line": 166,
+    "tag": "el-option",
+    "label": "brand",
+    "event": "",
+    "condition": ""
+  },
+  "850": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 276,
+    "tag": "el-option",
+    "label": "`${material.isEngineeringKit ? '【料品套件】' : ''}${material.materialCode} · ${material.materialName} · ${material.specification || '—'}`",
+    "event": "",
+    "condition": "!!mainOwner(material.materialId)"
+  },
+  "854": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 297,
+    "tag": "el-checkbox",
+    "label": "需要工程师核对",
+    "event": "change normalizeGroup(group) / v-model group.isRequired",
+    "condition": "!canManage"
+  },
+  "855": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 298,
+    "tag": "el-checkbox",
+    "label": "只有一个有效候选时预选，工程师保存后生效",
+    "event": "v-model group.autoSelectUnique",
+    "condition": "!canManage"
+  },
+  "856": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 299,
+    "tag": "el-select",
+    "label": "工程师选择方式",
+    "event": "change normalizeGroup(group) / v-model group.selectionMode",
+    "condition": "!canManage"
+  },
+  "857": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 299,
+    "tag": "el-option",
+    "label": "只能选 1 项",
+    "event": "",
+    "condition": ""
+  },
+  "858": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 299,
+    "tag": "el-option",
+    "label": "可同时选多项",
+    "event": "",
+    "condition": ""
+  },
+  "861": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 307,
+    "tag": "el-option",
+    "label": "item.materialCode",
+    "event": "",
+    "condition": ""
+  },
+  "863": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 316,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model option.quantityMode",
+    "condition": "!canManage || !option.materialId"
+  },
+  "864": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 316,
+    "tag": "el-option",
+    "label": "按主物料数量",
+    "event": "",
+    "condition": ""
+  },
+  "865": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 316,
+    "tag": "el-option",
+    "label": "固定数量",
+    "event": "",
+    "condition": ""
+  },
+  "866": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 317,
+    "tag": "el-input-number",
+    "label": "",
+    "event": "v-model option.quantityPerSet",
+    "condition": "!canManage || !option.materialId"
+  },
+  "867": {
+    "file": "components\\MaterialRelationEditor.vue",
+    "line": 318,
+    "tag": "el-checkbox",
+    "label": "默认候选",
+    "event": "v-model option.isDefault",
+    "condition": "!canManage || !option.materialId"
+  },
+  "872": {
+    "file": "components\\MaterialReminderSettings.vue",
+    "line": 41,
+    "tag": "form",
+    "label": "",
+    "event": "submit submit",
+    "condition": "current"
+  },
+  "882": {
+    "file": "components\\MaterialValidationLinks.vue",
+    "line": 54,
+    "tag": "el-select",
+    "label": "验证分类",
+    "event": "v-model category",
+    "condition": ""
+  },
+  "883": {
+    "file": "components\\MaterialValidationLinks.vue",
+    "line": 54,
+    "tag": "el-option",
+    "label": "c.name",
+    "event": "",
+    "condition": ""
+  },
+  "928": {
+    "file": "components\\OutsidePurchaseEditor.vue",
+    "line": 152,
+    "tag": "option",
+    "label": "请选择原因",
+    "event": "",
+    "condition": ""
+  },
+  "929": {
+    "file": "components\\OutsidePurchaseEditor.vue",
+    "line": 153,
+    "tag": "option",
+    "label": "{{ name }}",
+    "event": "",
+    "condition": ""
+  },
+  "935": {
+    "file": "components\\OutsidePurchaseEditor.vue",
+    "line": 185,
+    "tag": "option",
+    "label": "{{ outsideKinds[type] }}",
+    "event": "",
+    "condition": ""
+  },
+  "937": {
+    "file": "components\\OutsidePurchaseEditor.vue",
+    "line": 188,
+    "tag": "option",
+    "label": "项目 BOM",
+    "event": "",
+    "condition": ""
+  },
+  "938": {
+    "file": "components\\OutsidePurchaseEditor.vue",
+    "line": 189,
+    "tag": "option",
+    "label": "料品主档",
+    "event": "",
+    "condition": "allowMaster && kind !== 'NonStandard'"
+  },
+  "939": {
+    "file": "components\\OutsidePurchaseEditor.vue",
+    "line": 191,
+    "tag": "input",
+    "label": "搜索物料",
+    "event": "keydown find / search !search && find() / v-model search",
+    "condition": "busy"
+  },
+  "957": {
+    "file": "components\\ProductionWorkbench.vue",
+    "line": 974,
+    "tag": "input",
+    "label": "`勾选发布包 ${item.packageNumber}`",
+    "event": "v-model checkedPackages",
+    "condition": "tab === 'tracking' && item.allowedPackageActions?.includes('Offline')"
+  },
+  "967": {
+    "file": "components\\ProgramTemplateLibrary.vue",
+    "line": 791,
+    "tag": "el-input",
+    "label": "审批意见（退回时必填）",
+    "event": "v-model decisionComment",
+    "condition": ""
+  },
+  "974": {
+    "file": "components\\ProjectApplications.vue",
+    "line": 567,
+    "tag": "select",
+    "label": "BOM根节点类型",
+    "event": "v-model approval.bomItemCategoryCode",
+    "condition": ""
+  },
+  "977": {
+    "file": "components\\ProjectBonusApprovalEditor.vue",
+    "line": 74,
+    "tag": "option",
+    "label": "多部门并行审批",
+    "event": "",
+    "condition": ""
+  },
+  "979": {
+    "file": "components\\ProjectBonusManager.vue",
+    "line": 110,
+    "tag": "textarea",
+    "label": "填写发货单 / 终验收报告编号、实际日期及完成情况；批准延期请注明审批记录。",
+    "event": "v-model milestone",
+    "condition": ""
+  },
+  "982": {
+    "file": "components\\ProjectFileForms.vue",
+    "line": 313,
+    "tag": "input",
+    "label": "'物料名称 ' + (row + 1)",
+    "event": "v-model item.materialName",
+    "condition": ""
+  },
+  "983": {
+    "file": "components\\ProjectManager.vue",
+    "line": 588,
+    "tag": "select",
+    "label": "",
+    "event": "v-model form.bomItemCategoryCode",
+    "condition": ""
+  },
+  "986": {
+    "file": "components\\ProjectReleaseChangeOverview.vue",
+    "line": 59,
+    "tag": "option",
+    "label": "{{ label }}",
+    "event": "",
+    "condition": ""
+  },
+  "989": {
+    "file": "components\\ProjectSettingsDrawer.vue",
+    "line": 274,
+    "tag": "el-checkbox",
+    "label": "BOM",
+    "event": "change refreshCopyPreview() / v-model copyInput.copyBom",
+    "condition": ""
+  },
+  "992": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 81,
+    "tag": "el-date-picker",
+    "label": "开始日期",
+    "event": "v-model filter.from",
+    "condition": ""
+  },
+  "993": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 82,
+    "tag": "el-date-picker",
+    "label": "结束日期",
+    "event": "v-model filter.through",
+    "condition": ""
+  },
+  "1003": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 95,
+    "tag": "el-input-number",
+    "label": "采购次数下限",
+    "event": "v-model filter.minOrders",
+    "condition": ""
+  },
+  "1004": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 95,
+    "tag": "el-input-number",
+    "label": "采购次数上限",
+    "event": "v-model filter.maxOrders",
+    "condition": ""
+  },
+  "1005": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 97,
+    "tag": "el-input-number",
+    "label": "金额下限",
+    "event": "v-model filter.minAmount",
+    "condition": ""
+  },
+  "1006": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 97,
+    "tag": "el-input-number",
+    "label": "金额上限",
+    "event": "v-model filter.maxAmount",
+    "condition": ""
+  },
+  "1007": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 98,
+    "tag": "el-input-number",
+    "label": "价格涨幅下限",
+    "event": "v-model filter.minPriceChange",
+    "condition": ""
+  },
+  "1008": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 98,
+    "tag": "el-input-number",
+    "label": "小额订单阈值",
+    "event": "v-model filter.smallOrderAmount",
+    "condition": ""
+  },
+  "1009": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 99,
+    "tag": "el-input-number",
+    "label": "高频采购次数",
+    "event": "v-model filter.frequentOrders",
+    "condition": ""
+  },
+  "1010": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 99,
+    "tag": "el-input-number",
+    "label": "零散采购窗口",
+    "event": "v-model filter.fragmentDays",
+    "condition": ""
+  },
+  "1011": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 100,
+    "tag": "el-select",
+    "label": "排名数量",
+    "event": "v-model filter.top",
+    "condition": ""
+  },
+  "1012": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 100,
+    "tag": "el-option",
+    "label": "`${n}项`",
+    "event": "",
+    "condition": ""
+  },
+  "1013": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 101,
+    "tag": "el-select",
+    "label": "金额分析维度",
+    "event": "v-model filter.dimension",
+    "condition": ""
+  },
+  "1014": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 101,
+    "tag": "el-option",
+    "label": "物料",
+    "event": "",
+    "condition": ""
+  },
+  "1015": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 101,
+    "tag": "el-option",
+    "label": "物料分类",
+    "event": "",
+    "condition": ""
+  },
+  "1016": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 101,
+    "tag": "el-option",
+    "label": "供应商",
+    "event": "",
+    "condition": ""
+  },
+  "1017": {
+    "file": "components\\PurchaseAnalysis.vue",
+    "line": 111,
+    "tag": "el-tab-pane",
+    "label": "tab.label",
+    "event": "",
+    "condition": ""
+  },
+  "1025": {
+    "file": "components\\PurchaseCostSettings.vue",
+    "line": 126,
+    "tag": "el-form",
+    "label": "",
+    "event": "submit save",
+    "condition": "saving || loading"
+  },
+  "1031": {
+    "file": "components\\PurchaseCostSettings.vue",
+    "line": 135,
+    "tag": "el-input-number",
+    "label": "每批料号数",
+    "event": "v-model form.batchSize",
+    "condition": ""
+  },
+  "1056": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1608,
+    "tag": "option",
+    "label": "{{ item.label }}",
+    "event": "",
+    "condition": ""
+  },
+  "1058": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1613,
+    "tag": "option",
+    "label": "普通",
+    "event": "",
+    "condition": ""
+  },
+  "1059": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1613,
+    "tag": "option",
+    "label": "优先",
+    "event": "",
+    "condition": ""
+  },
+  "1060": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1613,
+    "tag": "option",
+    "label": "紧急",
+    "event": "",
+    "condition": ""
+  },
+  "1073": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1748,
+    "tag": "option",
+    "label": "普通",
+    "event": "",
+    "condition": ""
+  },
+  "1074": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1748,
+    "tag": "option",
+    "label": "优先",
+    "event": "",
+    "condition": ""
+  },
+  "1075": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1748,
+    "tag": "option",
+    "label": "紧急",
+    "event": "",
+    "condition": ""
+  },
+  "1076": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1749,
+    "tag": "ElDatePicker",
+    "label": "`${deliveryItemLabel(row.item)}需求时间`",
+    "event": "change setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)",
+    "condition": "pending || releaseRowIssues.has(row.key)"
+  },
+  "1079": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1758,
+    "tag": "option",
+    "label": "普通",
+    "event": "",
+    "condition": ""
+  },
+  "1080": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1758,
+    "tag": "option",
+    "label": "优先",
+    "event": "",
+    "condition": ""
+  },
+  "1081": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1758,
+    "tag": "option",
+    "label": "紧急",
+    "event": "",
+    "condition": ""
+  },
+  "1082": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1759,
+    "tag": "ElDatePicker",
+    "label": "`${deliveryItemLabel(row.item)}需求时间`",
+    "event": "change setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)",
+    "condition": "pending || releaseRowIssues.has(row.key)"
+  },
+  "1084": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1764,
+    "tag": "input",
+    "label": "row.change === '修改' ? '已发布物料的修改随本次变更单一起发布，不能单独顺延' : '删除项必须明确确认后才生效'",
+    "event": "",
+    "condition": ""
+  },
+  "1086": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1768,
+    "tag": "option",
+    "label": "普通",
+    "event": "",
+    "condition": ""
+  },
+  "1087": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1768,
+    "tag": "option",
+    "label": "优先",
+    "event": "",
+    "condition": ""
+  },
+  "1088": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1768,
+    "tag": "option",
+    "label": "紧急",
+    "event": "",
+    "condition": ""
+  },
+  "1089": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1769,
+    "tag": "ElDatePicker",
+    "label": "`${deliveryItemLabel(row.item)}需求时间`",
+    "event": "change setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)",
+    "condition": ""
+  },
+  "1099": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1866,
+    "tag": "div",
+    "label": "",
+    "event": "click itemCommentOpen = false",
+    "condition": "itemCommentOpen && itemCommentTarget"
+  },
+  "1101": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1874,
+    "tag": "form",
+    "label": "",
+    "event": "submit saveItemComment",
+    "condition": "canAddItemComment"
+  },
+  "1102": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1875,
+    "tag": "textarea",
+    "label": "物料审批批注",
+    "event": "v-model itemCommentText",
+    "condition": ""
+  },
+  "1106": {
+    "file": "components\\ReleaseCenter.vue",
+    "line": 1883,
+    "tag": "div",
+    "label": "",
+    "event": "click transferOpen = false",
+    "condition": "transferOpen"
+  },
+  "1122": {
+    "file": "components\\ReleaseDrawingReviewPanel.vue",
+    "line": 204,
+    "tag": "option",
+    "label": "全部图纸",
+    "event": "",
+    "condition": ""
+  },
+  "1123": {
+    "file": "components\\ReleaseDrawingReviewPanel.vue",
+    "line": 204,
+    "tag": "option",
+    "label": "待确认",
+    "event": "",
+    "condition": ""
+  },
+  "1124": {
+    "file": "components\\ReleaseDrawingReviewPanel.vue",
+    "line": 204,
+    "tag": "option",
+    "label": "已确认",
+    "event": "",
+    "condition": ""
+  },
+  "1125": {
+    "file": "components\\ReleaseDrawingReviewPanel.vue",
+    "line": 204,
+    "tag": "option",
+    "label": "待修改",
+    "event": "",
+    "condition": ""
+  },
+  "1135": {
+    "file": "components\\ReleaseOplPicker.vue",
+    "line": 67,
+    "tag": "option",
+    "label": "未完成",
+    "event": "",
+    "condition": ""
+  },
+  "1136": {
+    "file": "components\\ReleaseOplPicker.vue",
+    "line": 67,
+    "tag": "option",
+    "label": "全部有效状态",
+    "event": "",
+    "condition": ""
+  },
+  "1137": {
+    "file": "components\\ReleaseOplPicker.vue",
+    "line": 67,
+    "tag": "option",
+    "label": "已完成",
+    "event": "",
+    "condition": ""
+  },
+  "1138": {
+    "file": "components\\ReleaseOplPicker.vue",
+    "line": 68,
+    "tag": "select",
+    "label": "关联OPL问题责任人",
+    "event": "v-model ownerFilter",
+    "condition": ""
+  },
+  "1139": {
+    "file": "components\\ReleaseOplPicker.vue",
+    "line": 69,
+    "tag": "option",
+    "label": "全部责任人",
+    "event": "",
+    "condition": ""
+  },
+  "1140": {
+    "file": "components\\ReleaseOplPicker.vue",
+    "line": 70,
+    "tag": "option",
+    "label": "{{ owner.name }}",
+    "event": "",
+    "condition": ""
+  },
+  "1143": {
+    "file": "components\\ReleaseOplPicker.vue",
+    "line": 83,
+    "tag": "input",
+    "label": "移除不可用OPL关联",
+    "event": "change toggle(id, false)",
+    "condition": "disabled"
+  },
+  "1154": {
+    "file": "components\\ReleaseReasonPicker.vue",
+    "line": 55,
+    "tag": "input",
+    "label": "变更原因 正式补充",
+    "event": "v-model selected",
+    "condition": "disabled(formal)"
+  },
+  "1174": {
+    "file": "components\\SparePartWorkbench.vue",
+    "line": 477,
+    "tag": "input",
+    "label": "",
+    "event": "v-model manual.materialCode",
+    "condition": ""
+  },
+  "1175": {
+    "file": "components\\SparePartWorkbench.vue",
+    "line": 484,
+    "tag": "input",
+    "label": "",
+    "event": "v-model manual.material",
+    "condition": ""
+  },
+  "1176": {
+    "file": "components\\SparePartWorkbench.vue",
+    "line": 490,
+    "tag": "input",
+    "label": "搜索当前BOM",
+    "event": "v-model bomQuery",
+    "condition": ""
+  },
+  "1179": {
+    "file": "components\\SparePartWorkbench.vue",
+    "line": 540,
+    "tag": "input",
+    "label": "",
+    "event": "v-model detail.materialCode",
+    "condition": ""
+  },
+  "1189": {
+    "file": "components\\StandardCategoryManager.vue",
+    "line": 205,
+    "tag": "el-input",
+    "label": "categoryForm.parentId ? '沿用所属一级分类编号' : '保存时自动生成，如 UTJ-01'",
+    "event": "",
+    "condition": ""
+  },
+  "1190": {
+    "file": "components\\StandardCategoryManager.vue",
+    "line": 206,
+    "tag": "el-select",
+    "label": "顶级分类",
+    "event": "v-model categoryForm.parentId",
+    "condition": ""
+  },
+  "1191": {
+    "file": "components\\StandardCategoryManager.vue",
+    "line": 206,
+    "tag": "el-option",
+    "label": "item.name",
+    "event": "",
+    "condition": ""
+  },
+  "1194": {
+    "file": "components\\StandardCategoryManager.vue",
+    "line": 219,
+    "tag": "el-switch",
+    "label": "",
+    "event": "v-model categoryForm.isActive",
+    "condition": ""
+  },
+  "1221": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 762,
+    "tag": "el-select",
+    "label": "选择标准物料分类",
+    "event": "v-model moveCategoryId",
+    "condition": ""
+  },
+  "1222": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 762,
+    "tag": "el-option",
+    "label": "item.code ? `${item.name}（${item.code}）` : item.name",
+    "event": "",
+    "condition": ""
+  },
+  "1226": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 775,
+    "tag": "el-select",
+    "label": "筛选品牌",
+    "event": "v-model eligibleBrand",
+    "condition": "!eligibleMaterials.length"
+  },
+  "1231": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 803,
+    "tag": "el-tree",
+    "label": "",
+    "event": "check updateAddCategories",
+    "condition": ""
+  },
+  "1240": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 820,
+    "tag": "MaterialImageAdd",
+    "label": "",
+    "event": "click batchImageInput?.click()",
+    "condition": "!batchCanUploadImages || batchSaving"
+  },
+  "1241": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 826,
+    "tag": "el-input",
+    "label": "batchValue(field.key)",
+    "event": "",
+    "condition": ""
+  },
+  "1242": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 827,
+    "tag": "el-select",
+    "label": "",
+    "event": "v-model batchRecommendation",
+    "condition": "batchSaving"
+  },
+  "1243": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 827,
+    "tag": "el-option",
+    "label": "保持不变",
+    "event": "",
+    "condition": ""
+  },
+  "1244": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 827,
+    "tag": "el-option",
+    "label": "设为推荐",
+    "event": "",
+    "condition": ""
+  },
+  "1245": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 827,
+    "tag": "el-option",
+    "label": "取消推荐",
+    "event": "",
+    "condition": ""
+  },
+  "1246": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 827,
+    "tag": "el-input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "1247": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 828,
+    "tag": "el-input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "1248": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 829,
+    "tag": "el-input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "1250": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 830,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model batchSelectionAdvice",
+    "condition": "batchSelectionAdviceEnabled && canEdit"
+  },
+  "1251": {
+    "file": "components\\StandardLibrary.vue",
+    "line": 830,
+    "tag": "el-input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "1268": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 294,
+    "tag": "el-tree",
+    "label": "",
+    "event": "node-click categoryId = $event.id",
+    "condition": ""
+  },
+  "1275": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 306,
+    "tag": "option",
+    "label": "正常",
+    "event": "",
+    "condition": ""
+  },
+  "1276": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 306,
+    "tag": "option",
+    "label": "已停用",
+    "event": "",
+    "condition": ""
+  },
+  "1277": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 306,
+    "tag": "option",
+    "label": "回收站",
+    "event": "",
+    "condition": ""
+  },
+  "1287": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 327,
+    "tag": "el-tree",
+    "label": "",
+    "event": "node-click selectNode",
+    "condition": "filteredDrawingTree.length"
+  },
+  "1288": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 334,
+    "tag": "select",
+    "label": "标准结构版本",
+    "event": "v-model revisionId",
+    "condition": "!revisions.length"
+  },
+  "1289": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 334,
+    "tag": "option",
+    "label": "{{ structureVersion(rev.version) }}",
+    "event": "",
+    "condition": ""
+  },
+  "1290": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 334,
+    "tag": "option",
+    "label": "{{ structureVersion(revision.version) }}",
+    "event": "",
+    "condition": "!revisionId && revision"
+  },
+  "1295": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 344,
+    "tag": "el-select",
+    "label": "选择标准结构",
+    "event": "update:model-value selectStructure",
+    "condition": ""
+  },
+  "1296": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 344,
+    "tag": "el-option",
+    "label": "`${s.code} · ${s.name}`",
+    "event": "",
+    "condition": ""
+  },
+  "1297": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 344,
+    "tag": "el-select",
+    "label": "BOM来源版本",
+    "event": "v-model revisionId",
+    "condition": ""
+  },
+  "1298": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 344,
+    "tag": "el-option",
+    "label": "structureVersion(rev.version)",
+    "event": "",
+    "condition": ""
+  },
+  "1303": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 364,
+    "tag": "el-select",
+    "label": "选择一份或多份根图档",
+    "event": "v-model moveIds",
+    "condition": "moveSaving"
+  },
+  "1304": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 364,
+    "tag": "el-option",
+    "label": "`${s.code} · ${s.name}`",
+    "event": "",
+    "condition": ""
+  },
+  "1314": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 369,
+    "tag": "el-select",
+    "label": "顶级分类",
+    "event": "clear categoryForm.parentId = null / v-model categoryForm.parentId",
+    "condition": ""
+  },
+  "1315": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 369,
+    "tag": "el-option",
+    "label": "c.name",
+    "event": "",
+    "condition": ""
+  },
+  "1318": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 371,
+    "tag": "el-select",
+    "label": "选择有BOM维护权限的项目",
+    "event": "v-model targetProjectId",
+    "condition": "referenceSaving"
+  },
+  "1319": {
+    "file": "components\\StandardStructureLibrary.vue",
+    "line": 371,
+    "tag": "el-option",
+    "label": "`${p.code} · ${p.name}`",
+    "event": "",
+    "condition": ""
+  },
+  "1326": {
+    "file": "components\\StockCycleDialog.vue",
+    "line": 124,
+    "tag": "input",
+    "label": "'调整 ' + a.row.material.materialCode",
+    "event": "v-model a.selected",
+    "condition": ""
+  },
+  "1342": {
+    "file": "components\\StockedMaterials.vue",
+    "line": 326,
+    "tag": "el-input",
+    "label": "搜索可选料品",
+    "event": "keyup searchEligible / v-model eligibleQuery",
+    "condition": ""
+  },
+  "1343": {
+    "file": "components\\StockedMaterials.vue",
+    "line": 326,
+    "tag": "el-select",
+    "label": "筛选可选料品品牌",
+    "event": "v-model eligibleBrand",
+    "condition": ""
+  },
+  "1346": {
+    "file": "components\\StockedMaterials.vue",
+    "line": 331,
+    "tag": "el-tree",
+    "label": "",
+    "event": "check (_node: unknown, checked: { checkedKeys: string[] }) => targetIds = checked.checkedKeys",
+    "condition": ""
+  },
+  "1349": {
+    "file": "components\\StockedMaterials.vue",
+    "line": 338,
+    "tag": "el-input-number",
+    "label": "安全库存量",
+    "event": "v-model form.safetyStockQuantity",
+    "condition": ""
+  },
+  "1350": {
+    "file": "components\\StockedMaterials.vue",
+    "line": 338,
+    "tag": "el-input-number",
+    "label": "再订货量",
+    "event": "v-model form.reorderQuantity",
+    "condition": ""
+  },
+  "1355": {
+    "file": "components\\StockedMaterialSettings.vue",
+    "line": 62,
+    "tag": "el-form",
+    "label": "",
+    "event": "submit save",
+    "condition": "synchronizing"
+  },
+  "1357": {
+    "file": "components\\StockedMaterialSettings.vue",
+    "line": 69,
+    "tag": "el-input-number",
+    "label": "label",
+    "event": "v-model value.settings.cycle[key]",
+    "condition": ""
+  },
+  "1359": {
+    "file": "components\\StockedMaterialSettings.vue",
+    "line": 76,
+    "tag": "el-radio",
+    "label": "所有获授权人员",
+    "event": "",
+    "condition": ""
+  },
+  "1360": {
+    "file": "components\\StockedMaterialSettings.vue",
+    "line": 76,
+    "tag": "el-radio",
+    "label": "从获授权人员中指定",
+    "event": "",
+    "condition": ""
+  },
+  "1361": {
+    "file": "components\\StockedMaterialSettings.vue",
+    "line": 78,
+    "tag": "el-option",
+    "label": "user.displayName || '姓名待补充'",
+    "event": "",
+    "condition": ""
+  },
+  "1364": {
+    "file": "components\\StorageSettings.vue",
+    "line": 288,
+    "tag": "input",
+    "label": "",
+    "event": "v-model storageDraft.checkoutAutoReleaseEnabled",
+    "condition": ""
+  },
+  "1365": {
+    "file": "components\\StorageSettings.vue",
+    "line": 289,
+    "tag": "input",
+    "label": "",
+    "event": "v-model storageDraft.checkoutIdleReleaseMinutes",
+    "condition": ""
+  },
+  "1366": {
+    "file": "components\\StorageSettings.vue",
+    "line": 290,
+    "tag": "input",
+    "label": "",
+    "event": "v-model storageDraft.checkoutReleaseCountdownSeconds",
+    "condition": ""
+  },
+  "1369": {
+    "file": "components\\StorageSettings.vue",
+    "line": 354,
+    "tag": "el-tab-pane",
+    "label": "BOM资料校验",
+    "event": "",
+    "condition": "canManageStorage !== false"
+  },
+  "1375": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 154,
+    "tag": "el-input",
+    "label": "",
+    "event": "",
+    "condition": ""
+  },
+  "1380": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 203,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model editor.bomVersionCode",
+    "condition": ""
+  },
+  "1382": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 206,
+    "tag": "el-date-picker",
+    "label": "",
+    "event": "v-model editor.effectiveDate",
+    "condition": ""
+  },
+  "1383": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 207,
+    "tag": "el-date-picker",
+    "label": "",
+    "event": "v-model editor.disableDate",
+    "condition": ""
+  },
+  "1387": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 213,
+    "tag": "el-input-number",
+    "label": "",
+    "event": "v-model scope.row.sequence",
+    "condition": "isExistingComponent(scope.row)"
+  },
+  "1388": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 214,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model scope.row.itemCode",
+    "condition": "isExistingComponent(scope.row)"
+  },
+  "1389": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 216,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model scope.row.issueUomCode",
+    "condition": "isExistingComponent(scope.row)"
+  },
+  "1390": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 218,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model scope.row.remark",
+    "condition": "isExistingComponent(scope.row)"
+  },
+  "1394": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 232,
+    "tag": "el-checkbox",
+    "label": "我已核对母件、版本、子件、用量和接口路径",
+    "event": "v-model confirmed",
+    "condition": ""
+  },
+  "1395": {
+    "file": "components\\U9BomQuery.vue",
+    "line": 233,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model confirmation",
+    "condition": ""
+  },
+  "1398": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 646,
+    "tag": "el-tab-pane",
+    "label": "基础设置",
+    "event": "",
+    "condition": "canViewU9 !== false"
+  },
+  "1399": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 655,
+    "tag": "el-input",
+    "label": "http://服务器/U9",
+    "event": "v-model integration.baseUrl",
+    "condition": "!canManageBase"
+  },
+  "1400": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 656,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.clientId",
+    "condition": "!canManageBase"
+  },
+  "1401": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 657,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.enterpriseCode",
+    "condition": "!canManageBase"
+  },
+  "1403": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 659,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.userCode",
+    "condition": "!canManageBase"
+  },
+  "1404": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 661,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.clientSecret",
+    "condition": "!canManageBase"
+  },
+  "1407": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 672,
+    "tag": "el-tab-pane",
+    "label": "接口设置",
+    "event": "",
+    "condition": "canManageBase"
+  },
+  "1408": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 678,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.customerQueryPath",
+    "condition": ""
+  },
+  "1409": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 684,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.itemCreatePath",
+    "condition": ""
+  },
+  "1410": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 685,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.itemQueryPath",
+    "condition": ""
+  },
+  "1411": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 686,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.itemModifyPath",
+    "condition": ""
+  },
+  "1412": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 687,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.itemDeletePath",
+    "condition": ""
+  },
+  "1413": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 693,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model inventorySyncForm.queryPath",
+    "condition": ""
+  },
+  "1414": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 694,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model procurementSyncForm.queryPath",
+    "condition": ""
+  },
+  "1415": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 700,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.bomCreatePath",
+    "condition": ""
+  },
+  "1416": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 701,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.bomQueryPath",
+    "condition": ""
+  },
+  "1417": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 702,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.bomModifyPath",
+    "condition": ""
+  },
+  "1418": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 703,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.bomDeletePath",
+    "condition": ""
+  },
+  "1419": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 704,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.bomBatchUnapprovePath",
+    "condition": ""
+  },
+  "1420": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 705,
+    "tag": "el-input",
+    "label": "",
+    "event": "v-model integration.bomBipQueryPagePath",
+    "condition": ""
+  },
+  "1421": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 708,
+    "tag": "el-checkbox",
+    "label": "启用人工确认后的真实写入",
+    "event": "v-model integration.writeEnabled",
+    "condition": ""
+  },
+  "1437": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 792,
+    "tag": "el-input-number",
+    "label": "料号每页上限",
+    "event": "v-model fullSyncForm.referencePageSize",
+    "condition": ""
+  },
+  "1453": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 898,
+    "tag": "el-input-number",
+    "label": "历史范围（月）",
+    "event": "v-model purchaseSettings.historyMonths",
+    "condition": ""
+  },
+  "1454": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 899,
+    "tag": "el-input-number",
+    "label": "同步间隔（分钟）",
+    "event": "v-model purchaseSettings.intervalMinutes",
+    "condition": ""
+  },
+  "1455": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 900,
+    "tag": "el-switch",
+    "label": "自动同步",
+    "event": "v-model purchaseSettings.autoSync",
+    "condition": ""
+  },
+  "1457": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 909,
+    "tag": "el-tab-pane",
+    "label": "钉钉应用",
+    "event": "",
+    "condition": "canManageBase && $slots.dingtalk"
+  },
+  "1458": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 912,
+    "tag": "el-tab-pane",
+    "label": "常备件设置",
+    "event": "",
+    "condition": "$slots['stocked-materials']"
+  },
+  "1459": {
+    "file": "components\\U9IntegrationManagement.vue",
+    "line": 915,
+    "tag": "el-tab-pane",
+    "label": "未税成本同步",
+    "event": "",
+    "condition": "$slots['purchase-cost']"
+  },
+  "1469": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 90,
+    "tag": "option",
+    "label": "全部部门",
+    "event": "",
+    "condition": ""
+  },
+  "1470": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 91,
+    "tag": "option",
+    "label": "{{ unit }}",
+    "event": "",
+    "condition": ""
+  },
+  "1472": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 92,
+    "tag": "option",
+    "label": "全部工程师",
+    "event": "",
+    "condition": ""
+  },
+  "1473": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 93,
+    "tag": "option",
+    "label": "{{ engineer.name }}",
+    "event": "",
+    "condition": ""
+  },
+  "1477": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 113,
+    "tag": "input",
+    "label": "全选可延期物料",
+    "event": "change toggle",
+    "condition": ""
+  },
+  "1482": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 140,
+    "tag": "option",
+    "label": "请选择",
+    "event": "",
+    "condition": ""
+  },
+  "1483": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 140,
+    "tag": "option",
+    "label": "{{ r }}",
+    "event": "",
+    "condition": ""
+  },
+  "1484": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 141,
+    "tag": "input",
+    "label": "其他延期原因",
+    "event": "v-model other",
+    "condition": "reason === '其他'"
+  },
+  "1485": {
+    "file": "components\\UnreleasedMaterials.vue",
+    "line": 142,
+    "tag": "el-date-picker",
+    "label": "选择预计发布日期",
+    "event": "v-model until",
+    "condition": ""
+  }
+}

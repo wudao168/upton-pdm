@@ -1038,6 +1038,47 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             new { ProjectId = projectId, Kinds = kinds }, forUpdate,
             cancellationToken: cancellationToken));
 
+    // Records compare collection properties by identity. Reading two identical snapshots
+    // from JSON produces different arrays, including nested kit groups and source codes.
+    private static bool SameBomRow(BomItem stored, BomItem incoming)
+    {
+        if (stored != incoming with
+        {
+            ReleaseTrackingId = incoming.Id,
+            // GetBomAsync adds these after the row query. Confirmations live in their own table.
+            ReleaseReviewToken = stored.ReleaseReviewToken,
+            ReleaseReviewTokens = stored.ReleaseReviewTokens,
+            ReleaseConfirmation = stored.ReleaseConfirmation,
+            RelationAllocations = stored.RelationAllocations,
+            EngineeringKitRelationAllocations = stored.EngineeringKitRelationAllocations,
+            InventoryReplacementOriginalMaterialCodes = stored.InventoryReplacementOriginalMaterialCodes
+        }) return false;
+
+        return SameSequence(stored.InventoryReplacementOriginalMaterialCodes, incoming.InventoryReplacementOriginalMaterialCodes)
+            && SameSequence(stored.RelationAllocations, incoming.RelationAllocations, SameAllocation)
+            && SameSequence(stored.EngineeringKitRelationAllocations, incoming.EngineeringKitRelationAllocations, SameAllocation);
+
+        static bool SameAllocation(MaterialRelationAllocation a, MaterialRelationAllocation b)
+            => a == (b with { Groups = a.Groups }) && SameSequence(a.Groups, b.Groups, SameGroup);
+
+        static bool SameGroup(MaterialRelationAllocationGroup a, MaterialRelationAllocationGroup b)
+            => a == (b with { OptionIds = a.OptionIds, Options = a.Options })
+                && SameSequence(a.OptionIds, b.OptionIds) && SameSequence(a.Options, b.Options);
+
+        static bool SameSequence<T>(IReadOnlyList<T>? a, IReadOnlyList<T>? b, Func<T, T, bool>? equal = null)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a is null || b is null || a.Count != b.Count) return false;
+            for (var i = 0; i < a.Count; i++)
+            {
+                if (ReferenceEquals(a[i], b[i])) continue;
+                if (a[i] is null || b[i] is null || !(equal?.Invoke(a[i], b[i]) ?? EqualityComparer<T>.Default.Equals(a[i], b[i])))
+                    return false;
+            }
+            return true;
+        }
+    }
+
     public async Task<IReadOnlyList<BomItem>> ReplaceBomAsync(Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken, string? expectedFingerprint = null)
     {
         items = items.Select(BomInventoryReplacement.Normalize).ToArray();
@@ -1060,7 +1101,7 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             await BomRelationOwnership.ProtectAsync(connection, transaction, projectId, [kind.ToString()], items, cancellationToken);
         var removedIds = existing.Keys.Where(id => !retainedIds.Contains(id)).ToArray();
         var changed = items.Where(item => !existing.TryGetValue(item.Id, out var previous)
-            || previous != item with { ReleaseTrackingId = item.Id }).ToArray();
+            || !SameBomRow(previous, item)).ToArray();
         if (removedIds.Length > 0)
             await connection.ExecuteAsync(new CommandDefinition(
                 "DELETE FROM bom_item WHERE project_id=@ProjectId AND bom_kind=@Kind AND id IN @Ids",
@@ -2469,8 +2510,8 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             MasterFilledFields = (BomMasterFields)row.MasterFilledFields,
             CopiedFromBomItemId = row.CopiedFromBomItemId,
             CopiedFromReleasePackageId = row.CopiedFromReleasePackageId,
-            EngineeringKitRelationAllocations = string.IsNullOrWhiteSpace(row.EngineeringKitRelationAllocationsJson) ? [] : JsonSerializer.Deserialize<MaterialRelationAllocation[]>(row.EngineeringKitRelationAllocationsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
-            RelationAllocations = string.IsNullOrWhiteSpace(row.RelationAllocationsJson) ? [] : JsonSerializer.Deserialize<MaterialRelationAllocation[]>(row.RelationAllocationsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
+            EngineeringKitRelationAllocations = string.IsNullOrWhiteSpace(row.EngineeringKitRelationAllocationsJson) ? [] : JsonSerializer.Deserialize<MaterialRelationAllocation[]>(row.EngineeringKitRelationAllocationsJson, JsonSerializerOptions.Web) ?? [],
+            RelationAllocations = string.IsNullOrWhiteSpace(row.RelationAllocationsJson) ? [] : JsonSerializer.Deserialize<MaterialRelationAllocation[]>(row.RelationAllocationsJson, JsonSerializerOptions.Web) ?? [],
             EngineeringKitReferenceId = row.EngineeringKitReferenceId,
             EngineeringKitId = row.EngineeringKitId,
             EngineeringKitRevisionId = row.EngineeringKitRevisionId,
@@ -2559,24 +2600,24 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             ElectricalBomVersionId = row.ElectricalBomVersionId,
             StandardBomRevision = row.StandardBomRevision,
             NonStandardBomRevision = row.NonStandardBomRevision,
-            StandardBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.StandardBomSnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
-            NonStandardBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.NonStandardBomSnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
+            StandardBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.StandardBomSnapshotJson, JsonSerializerOptions.Web) ?? [],
+            NonStandardBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.NonStandardBomSnapshotJson, JsonSerializerOptions.Web) ?? [],
             ChangeNumber = row.ChangeNumber,
             ChangeReason = row.ChangeReason,
             DrawingPriority = row.DrawingPriority,
             DrawingRequiredOn = row.DrawingRequiredOn.HasValue ? DateOnly.FromDateTime(row.DrawingRequiredOn.Value) : null,
             DrawingDeliveryOverrides = JsonSerializer.Deserialize<Dictionary<Guid, DrawingDeliveryOverride>>(
-                row.DrawingDeliveryOverridesJson ?? "{}", new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new Dictionary<Guid, DrawingDeliveryOverride>(),
+                row.DrawingDeliveryOverridesJson ?? "{}", JsonSerializerOptions.Web) ?? new Dictionary<Guid, DrawingDeliveryOverride>(),
             BomItemDeliveryOverrides = JsonSerializer.Deserialize<Dictionary<Guid, DrawingDeliveryOverride>>(
-                row.BomItemDeliveryOverridesJson ?? "{}", new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new Dictionary<Guid, DrawingDeliveryOverride>(),
+                row.BomItemDeliveryOverridesJson ?? "{}", JsonSerializerOptions.Web) ?? new Dictionary<Guid, DrawingDeliveryOverride>(),
             ChangeReasonSelections = ReadChangeReasonSelections(row.ChangeReasonSelectionsJson),
             FormalSupplementPolicySnapshotted = row.FormalSupplementPolicySnapshotted,
             FormalSupplementMaximumCount = row.FormalSupplementMaximumCount,
             FormalSupplementValidDays = row.FormalSupplementValidDays,
             EffectiveSerialFrom = row.EffectiveSerialFrom,
             EffectiveSerialTo = row.EffectiveSerialTo,
-            MechanicalBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.MechanicalBomSnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
-            ElectricalBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.ElectricalBomSnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
+            MechanicalBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.MechanicalBomSnapshotJson, JsonSerializerOptions.Web) ?? [],
+            ElectricalBomSnapshot = JsonSerializer.Deserialize<List<BomItem>>(row.ElectricalBomSnapshotJson, JsonSerializerOptions.Web) ?? [],
             PublishError = row.PublishError,
             PreviewState = string.IsNullOrWhiteSpace(row.PreviewState) ? "None" : row.PreviewState,
             PreviewError = row.PreviewError,
@@ -2585,21 +2626,21 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             Scope = Enum.Parse<ReleaseScope>(row.ReleaseScope),
             WorkflowCode = row.WorkflowCode,
             WorkflowVersion = row.WorkflowVersion,
-            EmergencyRoleCodes = string.IsNullOrWhiteSpace(row.EmergencyRolesJson) ? null : JsonSerializer.Deserialize<string[]>(row.EmergencyRolesJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-            SelectedBomItemIds = JsonSerializer.Deserialize<List<Guid>>(row.SelectedBomItemIdsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
-            ConfirmedRemovedBomItemIds = JsonSerializer.Deserialize<List<Guid>>(row.ConfirmedRemovedBomItemIdsJson ?? "[]", new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
-            ElectricalDrawingFiles = row.ElectricalDrawingFilesJson is null ? [] : JsonSerializer.Deserialize<ElectricalDrawingReleaseFile[]>(row.ElectricalDrawingFilesJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? [],
-            VersionBindings = row.VersionBindingsJson is null ? null : JsonSerializer.Deserialize<List<ReleaseVersionBinding>>(row.VersionBindingsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+            EmergencyRoleCodes = string.IsNullOrWhiteSpace(row.EmergencyRolesJson) ? null : JsonSerializer.Deserialize<string[]>(row.EmergencyRolesJson, JsonSerializerOptions.Web),
+            SelectedBomItemIds = JsonSerializer.Deserialize<List<Guid>>(row.SelectedBomItemIdsJson, JsonSerializerOptions.Web) ?? [],
+            ConfirmedRemovedBomItemIds = JsonSerializer.Deserialize<List<Guid>>(row.ConfirmedRemovedBomItemIdsJson ?? "[]", JsonSerializerOptions.Web) ?? [],
+            ElectricalDrawingFiles = row.ElectricalDrawingFilesJson is null ? [] : JsonSerializer.Deserialize<ElectricalDrawingReleaseFile[]>(row.ElectricalDrawingFilesJson, JsonSerializerOptions.Web) ?? [],
+            VersionBindings = row.VersionBindingsJson is null ? null : JsonSerializer.Deserialize<List<ReleaseVersionBinding>>(row.VersionBindingsJson, JsonSerializerOptions.Web),
             RelatedOplIssueIds = row.RelatedOplIssueIdsJson is null ? [] : JsonSerializer.Deserialize<List<Guid>>(row.RelatedOplIssueIdsJson) ?? [],
             DrawingDocumentCount = row.DrawingDocumentCount,
             CreatesManufacturingBaseline = row.CreatesManufacturingBaseline,
             LocksDocuments = row.LocksDocuments,
-            DrawingReview = row.DrawingReviewJson is null ? null : JsonSerializer.Deserialize<ReleaseDrawingReview>(row.DrawingReviewJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-            PdfTitleBlockSnapshot = row.PdfTitleBlockSnapshotJson is null ? null : JsonSerializer.Deserialize<PdfTitleBlockSnapshot>(row.PdfTitleBlockSnapshotJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-            PdfDeliveryArtifacts = row.PdfDeliveryArtifactsJson is null ? new Dictionary<Guid, DocumentPreviewArtifact>() : JsonSerializer.Deserialize<Dictionary<Guid, DocumentPreviewArtifact>>(row.PdfDeliveryArtifactsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new(),
-            ModelDeliveryArtifacts = row.ModelDeliveryArtifactsJson is null ? new Dictionary<Guid, DocumentPreviewArtifact>() : JsonSerializer.Deserialize<Dictionary<Guid, DocumentPreviewArtifact>>(row.ModelDeliveryArtifactsJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? new(),
+            DrawingReview = row.DrawingReviewJson is null ? null : JsonSerializer.Deserialize<ReleaseDrawingReview>(row.DrawingReviewJson, JsonSerializerOptions.Web),
+            PdfTitleBlockSnapshot = row.PdfTitleBlockSnapshotJson is null ? null : JsonSerializer.Deserialize<PdfTitleBlockSnapshot>(row.PdfTitleBlockSnapshotJson, JsonSerializerOptions.Web),
+            PdfDeliveryArtifacts = row.PdfDeliveryArtifactsJson is null ? new Dictionary<Guid, DocumentPreviewArtifact>() : JsonSerializer.Deserialize<Dictionary<Guid, DocumentPreviewArtifact>>(row.PdfDeliveryArtifactsJson, JsonSerializerOptions.Web) ?? new(),
+            ModelDeliveryArtifacts = row.ModelDeliveryArtifactsJson is null ? new Dictionary<Guid, DocumentPreviewArtifact>() : JsonSerializer.Deserialize<Dictionary<Guid, DocumentPreviewArtifact>>(row.ModelDeliveryArtifactsJson, JsonSerializerOptions.Web) ?? new(),
             WholeSetMultiplier = row.WholeSetMultiplier,
-            SetSelection = row.ReleaseSetSelectionJson is null ? null : JsonSerializer.Deserialize<ReleaseSetSelection>(row.ReleaseSetSelectionJson, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+            SetSelection = row.ReleaseSetSelectionJson is null ? null : JsonSerializer.Deserialize<ReleaseSetSelection>(row.ReleaseSetSelectionJson, JsonSerializerOptions.Web)
         };
     }
 

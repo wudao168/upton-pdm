@@ -1,0 +1,39 @@
+const path=require('node:path'),fs=require('node:fs')
+const lib=name=>require(path.resolve(__dirname,'ui/node_modules',name))
+const {parse}=lib('vue/compiler-sfc'),{compile}=require('node:module').createRequire(require.resolve(path.join(__dirname,'ui/node_modules/vue')))('@vue/compiler-dom'),ts=lib('typescript')
+const data=require('./meta.json'), snippets={},byfile={}
+for (const [id,x] of Object.entries(data)) (byfile[x.file]??=[]).push(+id)
+for(const [file,targets] of Object.entries(byfile)){
+ const content=fs.readFileSync(path.join(__dirname,'ui/src',file),'utf8'),tree=parse(content,{filename:file}).descriptor.template.ast
+ function walk(n,parents){
+  if(n.type===1){
+   const id=Number(n.props.find(a=>a.name==='data-bom-field')?.value?.content)
+   if(id) {
+    let root=n
+    if(n.tag.includes('option'))root=parents.slice().reverse().find(x=>['UserSelect','select','el-select','datalist'].includes(x.tag))
+    let src=root.loc.source, tag=root.tag
+    const head='<'+tag+' '+root.props.map(a=>a.loc.source).join(' ')
+    if(['form','el-form','div','el-tab-pane'].includes(tag))src=head+'></'+tag+'>'
+    if(tag==='el-tab-pane')src='<el-tabs v-model="pane"><el-tab-pane name="start" label="初始"/>'+src+'</el-tabs>'
+    if(['el-radio','el-radio-button','el-checkbox'].includes(tag)){
+     let g=parents.slice().reverse().find(x=>['el-radio-group','el-checkbox-group'].includes(x.tag))
+     if(g)src='<'+g.tag+' '+g.props.map(a=>a.loc.source).join(' ')+'>'+src+'</'+g.tag+'>'
+    }
+    if(['DocumentTree','ApprovalFlowSequence','ApprovalFlowCanvas','BomImportPreview','ElDropdown','BomStructureToggle','ReleaseCenter','ReleasePackageHistory','MaterialImageAdd'].includes(tag)){
+     src='<FieldPort '+root.props.filter(a=>a.name==='on'||a.name==='data-bom-field').map(a=>a.loc.source).join(' ')+'/>'
+    }
+    if(tag==='datalist')src='<div><input list="pdm-material-reference-brands" v-model="referenceBrand">'+src+'</div>'
+    src=src.replace(/^(<[^>]*?)\bv-else-if=/,'$1v-if=').replace(/^(<[^>]*?)\bv-else(?=[ >\n/])/,'$1')
+    try{
+     const {code}=compile(src,{mode:'function',prefixIdentifiers:true,expressionPlugins:['typescript'],isTS:true})
+     const output=ts.transpile('function make(Vue:any){'+code+'}',{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None})
+     snippets[id]={src,tag:root.tag,child:n.tag,output}
+    }catch(e){console.error(id,e.message)}
+   }
+  }
+  for(const c of n.children||[])walk(c,[...parents,n])
+ }
+ walk(tree,[])
+}
+fs.writeFileSync(path.join(__dirname,'snippets.json'),JSON.stringify(snippets))
+console.log(Object.keys(snippets).length)

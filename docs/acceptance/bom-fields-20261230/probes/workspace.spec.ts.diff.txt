@@ -1,0 +1,20 @@
+--- a/src/pdm-ui/tests/e2e/workspace.spec.ts
++++ b/src/pdm-ui/tests/e2e/workspace.spec.ts
+@@ -11714,2 +11714,13 @@
+       (input as HTMLInputElement).value === '2026-11-12' && input.scrollWidth <= input.clientWidth + 1))).toBe(true)
++    const changed = rowDates.nth(1)
++    await changed.click()
++    await changed.fill('2026-12-07')
++    await changed.press('Enter')
++    await expect(changed).toHaveValue('2026-12-07')
++    await rowDates.nth(2).click()
++    await rowDates.nth(2).press('Escape')
++    await expect(changed).toHaveValue('2026-12-07')
++    await expect(rowDates.first()).toHaveValue('2026-11-12')
++    await release.locator('.release-detail-picker tbody tr').nth(1).getByRole('combobox').first().selectOption('Urgent')
++    await expect(changed).toHaveValue('2026-12-07')
+     await page.screenshot({ path: testInfo.outputPath('nine-new-materials-only.png') })
+@@ -11717,2 +11728,3 @@
+     await expect.poll(() => submitted?.selectedBomItemIds).toEqual(items.slice(14).map(item => item.id))
++    expect((submitted as any)?.bomItemDeliveryOverrides).toEqual({[items[15]!.id]: {priority:'Urgent',requiredOn:'2026-12-07'}})
+     expect(submitted?.scope).toBe('StandardSupplement')

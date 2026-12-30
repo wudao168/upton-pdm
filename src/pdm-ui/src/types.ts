@@ -1335,6 +1335,7 @@ export interface CreateReleasePackageInput {
 }
 
 export interface UpdateReleasePackageDraftInput {
+  electricalDraftEditBase?: string | null
   releaseSets?: number
   expectedPublishedSets?: number
   relatedOplIssueIds?: string[]
@@ -1387,6 +1388,7 @@ export interface ReleaseSetSelection {
 }
 
 export interface ReleasePackageSummary {
+  electricalDraftEditBase?: string | null
   setSelection?: ReleaseSetSelection | null
   plannedOutsidePurchase?: OutsidePurchase | null
   drawingReview?: ReleaseDrawingReview | null

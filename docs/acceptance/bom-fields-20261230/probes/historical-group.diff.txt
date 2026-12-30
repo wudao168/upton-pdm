@@ -1,0 +1,20 @@
+--- a/src/Pdm.Application/BomSummaryProjection.cs
++++ b/src/Pdm.Application/BomSummaryProjection.cs
+@@ -15,8 +15,7 @@
+     private static string Normalize(string? value) => value?.Trim().ToUpperInvariant() ?? string.Empty;
+
+     private static object AttributeKey(BomItem item) => new {
+-        History = item.HistoricalOrigin is null ? (Guid?)null : item.Id,
+-                Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null, Heat = Normalize(item.HeatTreatment),
++        Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null, Heat = Normalize(item.HeatTreatment),
+         item.SourceDocumentId, Configuration = Normalize(item.SourceConfiguration), item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval,
+         Name = Normalize(item.Name), Model = Normalize(item.Specification), Brand = Normalize(item.Brand), Material = Normalize(item.Material),
+         Unit = Normalize(item.Unit), Surface = Normalize(item.SurfaceTreatment), Weight = Normalize(item.Weight), Remark = Normalize(item.Remark), Revision = Normalize(item.Revision)
+@@ -49,6 +48,7 @@
+             }
+             return new {
+                 item.Kind, item.IsManuallyExcluded, item.IsPendingRemoval, item.EngineeringKitReferenceId, item.RelationMainBomItemId,
++                History = item.HistoricalOrigin is null ? (Guid?)null : item.Id,
+                 Copy = item.CopiedFromBomItemId.HasValue ? item.Id : (Guid?)null,
+                 ConfiguredMain = item.RelationAllocations.Count > 0 && !item.EngineeringKitReferenceId.HasValue ? item.Id : (Guid?)null,
+                 DeletedSource = item.IsManuallyExcluded && item.SourceDocumentId.HasValue,

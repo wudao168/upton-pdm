@@ -37,6 +37,8 @@ public static class BomSummaryProjection
             }
         }
 
+        // Only reuse the JSON buffer within this projection, never the content or result.
+        using var buffer = includeFingerprint ? new SummaryBuffer() : null;
         return items.GroupBy(item =>
         {
             var code = Normalize(item.DrawingNumber);
@@ -66,7 +68,7 @@ public static class BomSummaryProjection
                 SummaryItemIds = members.Select(item => item.Id).ToArray(),
                 ReleaseReviewTokens = members.SelectMany(item => item.ReleaseReviewTokens ?? Enumerable.Empty<KeyValuePair<Guid, string>>()).ToDictionary(pair => pair.Key, pair => pair.Value),
                 ReleaseConfirmation = members.All(item => item.ReleaseConfirmation is not null) ? members[0].ReleaseConfirmation : null,
-                SummaryFingerprint = includeFingerprint ? Fingerprint(members) : null
+                SummaryFingerprint = includeFingerprint ? Fingerprint(members, buffer) : null
             };
             return BomInventoryReplacement.WithOriginals(summary, members.SelectMany(BomInventoryReplacement.ReadOriginals));
         }).ToArray();
@@ -110,13 +112,47 @@ public static class BomSummaryProjection
             throw new PdmConflictException("BOM 已被其他操作修改，请刷新后重新选择物料。");
     }
 
-    public static string Fingerprint(IEnumerable<BomItem> items) => Convert.ToHexString(SHA256.HashData(
-        JsonSerializer.SerializeToUtf8Bytes(items.OrderBy(item => item.Id).Select(item => new {
+    private sealed class SummaryBuffer : IDisposable
+    {
+        private readonly System.Buffers.ArrayBufferWriter<byte> bytes = new();
+        private readonly Utf8JsonWriter writer;
+
+        public SummaryBuffer() => writer = new Utf8JsonWriter(bytes);
+
+        public string Compute<T>(T rows)
+        {
+            bytes.Clear();
+            writer.Reset(bytes);
+            JsonSerializer.Serialize(writer, rows);
+            writer.Flush();
+            return Convert.ToHexString(SHA256.HashData(bytes.WrittenSpan));
+        }
+
+        public void Dispose() => writer.Dispose();
+    }
+
+    public static string Fingerprint(IEnumerable<BomItem> items) => Fingerprint(items, null);
+
+    private static string Fingerprint(IEnumerable<BomItem> items, SummaryBuffer? buffer)
+    {
+        var rows = items.OrderBy(item => item.Id).Select(item => new {
             Values = Input(item), item.Kind, item.PropertyWritebackStatus, item.ReconciliationStatus,
             item.ReconciliationNote, item.ReconciliationUpdatedBy, item.ReconciliationUpdatedAt,
             item.DeletedAt, item.DeletedBy, item.DeleteReason, item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
             item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded
-        }))));
+        });
+        // Stream a whole BOM instead of allocating and copying a multi-megabyte byte array.
+        const int streamThreshold = 64;
+        if (items.TryGetNonEnumeratedCount(out var count) && count >= streamThreshold)
+        {
+            using var digest = SHA256.Create();
+            using var sink = new CryptoStream(Stream.Null, digest, CryptoStreamMode.Write);
+            JsonSerializer.Serialize(sink, rows);
+            sink.FlushFinalBlock();
+            return Convert.ToHexString(digest.Hash!);
+        }
+        return buffer?.Compute(rows) ?? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(rows)));
+    }
 
     public static IReadOnlyList<BomItemInput> Expand(IReadOnlyList<BomItem> existing,
         IReadOnlyList<BomSummaryEdit> edits, IReadOnlyList<BomItemInput> additions, IReadOnlyList<Guid>? order = null,

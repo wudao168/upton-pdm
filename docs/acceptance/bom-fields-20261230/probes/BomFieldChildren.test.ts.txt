@@ -1,0 +1,83 @@
+import {mount,flushPromises,enableAutoUnmount} from '@vue/test-utils'
+import {afterEach,describe,expect,it,vi} from 'vitest'
+import ElementPlus,{ElDropdown,ElDropdownItem,ElDropdownMenu} from 'element-plus'
+import DocumentTree from '../src/components/DocumentTree.vue'
+import ApprovalWorkflowSettings from '../src/components/ApprovalWorkflowSettings.vue'
+import BomImportPreview from '../src/components/BomImportPreview.vue'
+import Toggle from '../src/components/BomStructureToggle.vue'
+import MaterialImageAdd from '../src/components/MaterialImageAdd.vue'
+import ReleasePackageHistory from '../src/components/ReleasePackageHistory.vue'
+const preview=vi.hoisted(()=>vi.fn())
+vi.mock('../src/api',async importOriginal=>({...await importOriginal(),previewBomImport:preview}))
+enableAutoUnmount(afterEach)
+const opts={plugins:[ElementPlus]}
+const wait=async()=>{await flushPromises();await new Promise(r=>setTimeout(r,80));await flushPromises()}
+it('1 图档搜索提交、滤除空格、切换图档类型清空查询、刷新',async()=>{
+ const w=mount(DocumentTree,{props:{query:'旧',filter:'all',drawings:[],selectedId:'',allCount:2,modelCount:1,drawingCount:1,warningCount:0}})
+ await w.get('input[type=search]').setValue('  BOM-2  ');await w.get('form').trigger('submit')
+ expect(w.emitted('update:query')).toEqual([['BOM-2']]);await w.setProps({query:'BOM-2'})
+ await w.findAll('.pdm-document-filters button').find(t=>t.text().includes('3D'))!.trigger('click')
+ expect(w.emitted('update:filter')).toEqual([['model']]);expect(w.emitted('update:query')!.at(-1)).toEqual([''])
+ await w.get('.pdm-tree-search-row button[type=button]').trigger('click');expect(w.emitted('refresh')).toHaveLength(1)
+})
+it('39/51/58 标准件流程画布、嵌套条件新增与优先级、选择、未填规则禁止保存',async()=>{
+ const onSave=vi.fn()
+ const w=mount(ApprovalWorkflowSettings,{attachTo:document.body,global:opts,props:{settings:{} as any,pending:false,onSave}})
+ const c=w.get('[aria-label="标准件BOM审批"]')
+ const insert=async root=>{
+  await root.get('button.add-point').trigger('click');await wait()
+  const trigger=root.get('button.add-point')
+  const id=trigger.attributes('aria-controls')||trigger.attributes('aria-describedby')
+  const popup=document.getElementById(id)
+  const b=[...(popup||document).querySelectorAll<HTMLButtonElement>('.add-menu button')].find(x=>x.textContent==='条件分支' && x.closest('.el-popover')?.style.display!=='none')
+  if(!b) console.log(trigger.html(),id,popup?.outerHTML.slice(0,400))
+  expect(b).toBeTruthy();b.click();await wait()
+ }
+ await insert(c);expect(c.findAll('.branch-path')).toHaveLength(2)
+ await c.get('.add-branch').trigger('click');expect(c.findAll('.branch-path')).toHaveLength(3)
+ const order=()=>c.findAll('.branch-condition').map(t=>t.attributes('aria-label'))
+ const prev=order()
+ await c.findAll('button[aria-label="提高分支优先级"]')[1].trigger('click')
+ expect(order()).toEqual([prev[1],prev[0],prev[2]])
+ await insert(c.get('.branch-path'));expect(c.findAll('.branch-group')).toHaveLength(2)
+ await c.get('.branch-path .condition-node').trigger('click')
+ expect(c.get('.branch-path .condition-node').attributes('aria-pressed')).toBe('true')
+ await c.get('.workflow-card-title .pdm-primary-action').trigger('click')
+ expect(onSave).not.toHaveBeenCalled();expect(w.text()).toContain('请为每个条件分支填写完整')
+})
+it('203 文件替换二次确认、阻塞、冲突与取消',async()=>{
+ preview.mockImplementation(async(...args)=>({version:'v'+Number(args[4]),hasConflicts:false,rows:[{action:args[4]?'删除':'新增',code:'001'}]}))
+ const w=mount(BomImportPreview,{props:{projectId:'p1',kind:'Standard',file:new File(['a'],'BOM.xlsx'),token:'demo',allowReplace:true,blocked:false},global:{stubs:{ElDialog:{template:'<div><slot/><slot name="footer"/></div>'}}}})
+ await wait();const submit=w.get('button.pdm-primary-action')
+ expect(submit.element.disabled).toBe(false);await w.get('input').setValue(true);await wait()
+ expect(submit.element.disabled).toBe(true);await w.findAll('input')[1].setValue(true)
+ await w.setProps({blocked:true});expect(submit.element.disabled).toBe(true)
+ await w.setProps({blocked:false});await submit.trigger('click')
+ expect(w.emitted('confirm')).toEqual([[{version:'v1',replace:true}]])
+ preview.mockResolvedValueOnce({version:'v3',hasConflicts:true,rows:[{action:'冲突'},{action:'新增'}]})
+ await w.get('input').setValue(false);await wait();expect(submit.element.disabled).toBe(true)
+ expect(w.findAll('tbody tr')).toHaveLength(1);expect(w.get('tbody tr').text()).toContain('冲突')
+ await w.get('.pdm-secondary-action').trigger('click');expect(w.emitted('close')).toHaveLength(1)
+})
+it('229 下拉菜单只传递允许的归类指令',async()=>{
+ const w=mount({components:{ElDropdown,ElDropdownItem,ElDropdownMenu},template:'<ElDropdown trigger="click" @command="emit"><button>归类</button><template #dropdown><ElDropdownMenu><ElDropdownItem disabled command="Standard">锁定</ElDropdownItem><ElDropdownItem command="Virtual">归虚拟</ElDropdownItem></ElDropdownMenu></template></ElDropdown>',methods:{emit(value){this.$emit("classify",value)}}},{attachTo:document.body})
+ await w.get('button').trigger('click');await wait()
+ const items=[...document.querySelectorAll<HTMLElement>('.el-dropdown-menu__item')].slice(-2)
+ items[0].click();await wait();expect(w.emitted('classify')).toBeUndefined()
+ items[1].click();await wait();expect(w.emitted('classify')).toEqual([['Virtual']])
+})
+it('313 切换结构展开状态，1240 图片添加按钮禁用不触发',async()=>{
+ const click=vi.fn();const w=mount(Toggle,{props:{expanded:false,onClick:click}})
+ await w.get('button').trigger('click');expect(click).toHaveBeenCalledTimes(1)
+ await w.setProps({expanded:true});expect(w.get('button').attributes('aria-expanded')).toBe('true')
+ const a=mount(MaterialImageAdd,{props:{disabled:true}})
+ await a.get('button').trigger('click');expect(a.emitted('click')).toBeUndefined()
+ await a.setProps({disabled:false});await a.get('button').trigger('click');expect(a.emitted('click')).toHaveLength(1)
+})
+it('575 发布记录选择、忙碌时不允许切换、新建发空选择',async()=>{
+ const w=mount(ReleasePackageHistory,{props:{records:[{id:'a',number:'FA',state:'已发布',description:'电气'}],selected:'b',outside:false,canCreate:true,busy:true}})
+ const go=()=>w.get('button.release-record').trigger('click');await go();expect(w.emitted('select')).toBeUndefined()
+ await w.setProps({busy:false});await go();await w.setProps({selected:'a'})
+ expect(w.get('button.release-record').attributes('aria-current')).toBe('true')
+ await w.get('header button').trigger('click');expect(w.emitted('select')).toEqual([['a'],['']])
+})
