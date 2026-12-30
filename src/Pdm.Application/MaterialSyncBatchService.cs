@@ -19,6 +19,13 @@ public sealed class MaterialSyncBatchService(
         return await CreateCoreAsync(taskIds, actor, role, cancellationToken);
     }
 
+    public async Task<MaterialSyncBatch?> QueueApprovedBomItemAsync(MaterialCodeApplication application,
+        MaterialSyncTask? task, string actor, CancellationToken ct) =>
+        application is { Status: MaterialCodeApplicationStatus.Approved, BomItemId: not null, BomHeaderKind: null }
+            && task is not null && task.MaterialId == application.MaterialId
+            ? await CreateAutomaticAsync([task.Id], actor, ct)
+            : null;
+
     public Task<MaterialSyncBatch> CreateAutomaticAsync(
         IReadOnlyList<Guid> taskIds,
         string actor,

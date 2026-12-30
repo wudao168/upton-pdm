@@ -1755,6 +1755,14 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
+    internal Guid? FindMaterialSourceProject(Guid itemId)
+    {
+        lock (gate)
+            return bomItems.FirstOrDefault(item => item.Id == itemId
+                && item.Kind is (BomKind.Standard or BomKind.Electrical or BomKind.NonStandard)
+                && !BomMaterialCodeApplicationRules.IsRemoved(item) && !item.IsPendingRemoval)?.ProjectId;
+    }
+
     public Task<BomItem?> FindBomItemAsync(Guid projectId, Guid itemId, CancellationToken cancellationToken)
     {
         lock (gate)
@@ -1763,7 +1771,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
-    public Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage = null)
+    public Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage = null, BomItem? expectedItem = null)
     {
         lock (gate)
         {
@@ -1771,6 +1779,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             if (index < 0) throw new PdmNotFoundException("BOM物料不存在。");
             var current = BomInventoryReplacement.Normalize(bomItems[index]);
             BomReleaseLock.EnsureAvailable(ActiveBomLocks(projectId), [current], publishingPackage);
+            if (expectedItem is not null) BomLinkTargets.Verify(1, [expectedItem], [current]);
             if (current.CopiedFromBomItemId.HasValue && (string.IsNullOrWhiteSpace(materialCode)
                 || !string.IsNullOrWhiteSpace(current.DrawingNumber) && current.DrawingNumber != materialCode.Trim()))
                 throw new PdmConflictException("非标件副本已有独立料号，不能清空或替换。");

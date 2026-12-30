@@ -238,7 +238,7 @@ public sealed class MaterialCodeSynchronizationService(
                 .Where(application => application.MaterialId == material.Id)
                 .ToArray();
             foreach (var application in applications.Where(application => application.BomItemId is not null))
-                await workflow.ApplyMaterialCodeToBomAsync(
+                await workflow.CompleteApprovedMaterialCodeAsync(
                     application.ProjectId, application.BomItemId!.Value, material.MaterialCode, actor, cancellationToken);
 
             var automationResults = new List<ApprovalU9AutomationResult>();

@@ -373,6 +373,18 @@ public interface IU9OpenApiClient
         CancellationToken cancellationToken);
 }
 
+/// <summary>终审事务中需要复核并回填的来源行。内存实现与项目仓库共用同一把项目锁。</summary>
+public sealed record BomMaterialCodeWriteback(BomItem Item, IPdmRepository Projects)
+{
+    public void Validate(MaterialCodeApplicationStatus status, Guid? materialId, string? code)
+    {
+        if (status != MaterialCodeApplicationStatus.Approved || materialId is null || string.IsNullOrWhiteSpace(code)
+            || Item.Kind is not (BomKind.Standard or BomKind.Electrical) || Item.EngineeringKitReferenceId.HasValue
+            || BomMaterialCodeApplicationRules.IsRemoved(Item) || Item.IsPendingRemoval)
+            throw new PdmRuleException("料号申请的来源行不可回填，请刷新后核对。");
+    }
+}
+
 public interface IMaterialRepository
 {
     Task<MaterialAttachment> EnableMaterialAttachmentAsync(Guid materialId, Guid attachmentId, Guid? expectedEnabledId, string actor, DateTimeOffset at, CancellationToken cancellationToken);
@@ -399,6 +411,7 @@ public interface IMaterialRepository
         return result;
     }
     Task<PdmMaterial?> FindMaterialByCodeAsync(string materialCode, CancellationToken cancellationToken);
+    Task<IReadOnlyList<string>> FindUnconfirmedApplicationCodesAsync(IReadOnlyList<string> codes, CancellationToken ct);
     Task<IReadOnlyList<PdmMaterial>> FindMaterialsByCodesAsync(IReadOnlyList<string> materialCodes, CancellationToken cancellationToken);
     Task<IReadOnlyList<PdmMaterial>> FindMaterialsByDuplicateFieldsAsync(string? name, string? specification, string? brand, IReadOnlyList<string> fields, CancellationToken cancellationToken);
     Task<PdmMaterial?> FindMaterialBySourceBomItemAsync(Guid bomItemId, CancellationToken cancellationToken);
@@ -433,7 +446,7 @@ public interface IMaterialRepository
     Task<MaterialCodeApplication?> FindMaterialCodeApplicationAsync(Guid applicationId, CancellationToken cancellationToken);
     Task<MaterialCodeApplication?> FindPendingMaterialCodeApplicationByBomItemAsync(Guid bomItemId, CancellationToken cancellationToken);
     Task<MaterialCodeApplication> CreateMaterialCodeApplicationAsync(MaterialCodeApplication application, CancellationToken cancellationToken);
-    Task<MaterialCodeApplication> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, MaterialCodeApplicationStatus status, string actor, string? comment, Guid? materialId, string? materialCode, DateTimeOffset decidedAt, CancellationToken cancellationToken, MaterialCodeApprovalSnapshot? approvalWorkflow = null);
+    Task<MaterialCodeApplication> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, MaterialCodeApplicationStatus status, string actor, string? comment, Guid? materialId, string? materialCode, DateTimeOffset decidedAt, CancellationToken cancellationToken, MaterialCodeApprovalSnapshot? approvalWorkflow = null, BomMaterialCodeWriteback? writeback = null);
     Task<MaterialCodeApplication> AdvanceMaterialCodeApprovalAsync(Guid applicationId, long expectedRowVersion, MaterialCodeApprovalSnapshot approvalWorkflow, CancellationToken cancellationToken);
     Task RecordMaterialCodeApplicationWorkflowAsync(Guid applicationId, MaterialCodeWorkflowState state, string actor, DateTimeOffset occurredAt, string detail, CancellationToken cancellationToken);
     Task<bool> HasMaterialReferencesAsync(Guid materialId, CancellationToken cancellationToken);

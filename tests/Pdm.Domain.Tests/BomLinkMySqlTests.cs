@@ -12,6 +12,57 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class BomLinkMySqlTests(ITestOutputHelper output)
 {
+    private async Task VerifyApprovalWritebackAsync(Guid project, Guid master, MySqlPdmRepository repository,
+        MySqlMaterialRepository materials, MySqlConnection db)
+    {
+        const string code = "01010000001";
+        await db.ExecuteAsync("UPDATE material_master SET u9_sync_confirmed=0,u9_item_code=NULL,sync_status='PreviewReady' WHERE id=@master", new { master });
+        var rows = Enumerable.Range(1, 48).Select(n => new BomItem(Guid.NewGuid(), project, BomKind.Standard, n, "",
+            "待回填" + n, 1, "001", null, "QA-" + n, "W1", false) { Brand = "TEST" }).ToArray();
+        await repository.ReplaceBomAsync(project, BomKind.Standard, rows, default);
+        var source = await repository.GetBomAsync(project, BomKind.Standard, default);
+        Assert.Equal(project, await materials.FindMaterialSourceProjectAsync(source[0].Id, default));
+        Assert.Null(await materials.FindMaterialSourceProjectAsync(Guid.NewGuid(), default));
+        var apps = new List<MaterialCodeApplication>();
+        foreach (var item in source)
+            apps.Add(await materials.CreateMaterialCodeApplicationAsync(new(Guid.NewGuid(), project, item.Id,
+                MaterialCodeApplicationStatus.Pending, "request", DateTimeOffset.UtcNow, null, null, null, null, null, 1), default));
+
+        Task<MaterialCodeApplication> Decide(int index, long version, BomItem? target) =>
+            materials.DecideMaterialCodeApplicationAsync(apps[index].Id, version, MaterialCodeApplicationStatus.Approved, "qa",
+                "同意", master, code, DateTimeOffset.UtcNow, default, writeback: target is null ? null : new(target, repository));
+        // 晚到的审批版本、错误的行绑定均须回滚同一事务内的料号更新。
+        await Assert.ThrowsAsync<PdmConflictException>(() => Decide(0, 2, source[0]));
+        await Assert.ThrowsAsync<PdmConflictException>(() => Decide(0, 1, source[1]));
+        Assert.All(await repository.GetBomAsync(project, BomKind.Standard, default), row => Assert.Empty(row.DrawingNumber));
+        Assert.Equal(MaterialCodeApplicationStatus.Pending, (await materials.FindMaterialCodeApplicationAsync(apps[0].Id, default))!.Status);
+
+        var before = new List<double>();
+        var after = new List<double>();
+        var checks = new List<double>();
+        var codes = Enumerable.Range(1, 47).Select(n => $"QA-{n}").Append(code).ToArray();
+        for (var n = 0; n < 20; ++n)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var decision = await Decide(n, 1, n % 2 == 0 ? null : source[n]);
+            (n % 2 == 0 ? before : after).Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            Assert.Equal(MaterialCodeApplicationStatus.Approved, decision.Status);
+            start = Stopwatch.GetTimestamp();
+            Assert.Equal(code, Assert.Single(await materials.FindUnconfirmedApplicationCodesAsync(codes, default)));
+            checks.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+        }
+        output.WriteLine($"48 行热缓存，审批事务不回填 {before.Order().ElementAt(5):F2} ms，同事务回填 {after.Order().ElementAt(5):F2} ms，各 10 次；48 个料号批查 {checks.Order().ElementAt(10):F2} ms，20 次。");
+        var afterRows = (await repository.GetBomAsync(project, BomKind.Standard, default)).ToDictionary(row => row.Id);
+        for (var n = 0; n < 20; ++n) Assert.Equal(n % 2 == 0 ? "" : code, afterRows[source[n].Id].DrawingNumber);
+        var changed = source[20];
+        await repository.UpdateBomMaterialCodeAsync(project, changed.Id, "01010000002", default);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Decide(20, 1, changed));
+        Assert.Equal("01010000002", (await repository.FindBomItemAsync(project, changed.Id, default))!.DrawingNumber);
+        Assert.Equal(MaterialCodeApplicationStatus.Pending, (await materials.FindMaterialCodeApplicationAsync(apps[20].Id, default))!.Status);
+        await db.ExecuteAsync("UPDATE material_master SET u9_sync_confirmed=1,u9_item_code=material_code,sync_status='Succeeded' WHERE id=@master", new { master });
+        Assert.Empty(await materials.FindUnconfirmedApplicationCodesAsync(codes, default));
+    }
+
     [PrivateBomMySqlFact]
     public async Task LateBomLinkCannotOverwriteConcurrentReplacementOrPartiallyLinkBatch()
     {
@@ -53,6 +104,7 @@ public sealed class BomLinkMySqlTests(ITestOutputHelper output)
             await repository.ReplaceBomAsync(project, row.Kind, rows, default);
             var ids = rows.Select(item => item.Id).ToArray();
             var original = await repository.GetBomAsync(project, row.Kind, default);
+            Assert.Equal(project, await materials.FindMaterialSourceProjectAsync(original[0].Id, default));
             await materials.LinkBomItemsAsync(ids, oldMaterial, "qa", DateTimeOffset.UtcNow, default, original);
             // Same warm rows and connection settings. Alternate both paths to avoid charging cold setup to either one.
             foreach (var count in new[] { 1, ids.Length })
@@ -85,6 +137,7 @@ public sealed class BomLinkMySqlTests(ITestOutputHelper output)
             Assert.Equal(0, await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM bom_material_link WHERE linked_by='late'"));
             await materials.LinkBomItemsAsync([ids[0]], oldMaterial, "retry", DateTimeOffset.UtcNow, default, [original[0]]);
             Assert.Equal(50, await db.QuerySingleAsync<int>("SELECT COUNT(*) FROM bom_material_link"));
+            await VerifyApprovalWritebackAsync(project, oldMaterial, repository, materials, db);
         }
         finally
         {

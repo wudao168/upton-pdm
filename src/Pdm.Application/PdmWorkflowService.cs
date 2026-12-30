@@ -2987,6 +2987,7 @@ public sealed partial class PdmWorkflowService(
             throw new PdmRuleException("历史项目请按专业分类发布变化明细，不能使用旧版合并发布。");
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
         var validationRules = settings.ValidationRules;
+        await EnsureApprovedCodesSyncedAsync(standard.Concat(electrical).Where(IsPublishableBomItem), cancellationToken);
         await RequireReleaseSourceUnitsAsync(projectId, mechanical, settings, cancellationToken, snapshot);
         var legacyMode = legacyMechanical.Count > 0 && standard.Count == 0 && nonStandard.Count == 0;
         if (!legacyMode) await EnsureStandardMaterialMasterReadyAsync(standard, cancellationToken);
@@ -3155,6 +3156,7 @@ public sealed partial class PdmWorkflowService(
         }
         else
             targetItems = await SelectScopedReleaseItemsAsync(projectId, scope, targetKind, targetItems, selectedBomItemIds, confirmedRemovedBomItemIds, wholeSetMultiplier, previousRelease, cancellationToken, setRequest is not null);
+        await EnsureApprovedCodesSyncedAsync(targetItems, cancellationToken);
         await RequireReleaseSourceUnitsAsync(projectId, targetItems, settings, cancellationToken, snapshot);
         if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(targetItems, cancellationToken);
         await EnsureReleaseScopeAvailableAsync(projectId, scope, targetItems,
@@ -3342,6 +3344,7 @@ public sealed partial class PdmWorkflowService(
             var capacityMultiplier = await CurrentBomMultiplierAsync(package.ProjectId, targetKind, cancellationToken);
             currentItems = currentItems.Select(item => item with { LongLeadSourceQuantity = item.Quantity, Quantity = item.TotalDemand(capacityMultiplier) }).ToArray();
             var selectedItems = SelectLongLeadItems(targetKind, currentItems, selectedBomItemIds, selectedBomItemQuantities);
+            await EnsureApprovedCodesSyncedAsync(selectedItems, cancellationToken);
             await RequireReleaseSourceUnitsAsync(package.ProjectId, selectedItems, settings, cancellationToken, snapshot);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(selectedItems, cancellationToken);
             await EnsureReleaseScopeAvailableAsync(package.ProjectId, package.Scope, selectedItems, currentItems, cancellationToken, package.Id, package.RootDocumentId);
@@ -3384,6 +3387,7 @@ public sealed partial class PdmWorkflowService(
                 .Where(IsPublishableBomItem).ToArray();
             if (releaseSets is null) await ValidateDraftReleaseSetsAsync(updated, previousRelease, cancellationToken);
             var selectedItems = await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, currentItems, selectedBomItemIds, updated.ConfirmedRemovedBomItemIds, updated.WholeSetMultiplier, previousRelease, cancellationToken, updated.SetSelection?.Configuration is not null);
+            await EnsureApprovedCodesSyncedAsync(selectedItems, cancellationToken);
             await RequireReleaseSourceUnitsAsync(package.ProjectId, selectedItems, settings, cancellationToken, snapshot);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(selectedItems, cancellationToken);
             await EnsureReleaseScopeAvailableAsync(package.ProjectId, package.Scope, selectedItems, currentItems, cancellationToken, package.Id, package.RootDocumentId, updated.ConfirmedRemovedBomItemIds.Count > 0);
@@ -3536,13 +3540,16 @@ public sealed partial class PdmWorkflowService(
     public Task<BomItem> ApplyAutomaticallyMatchedMaterialCodeToBomAsync(Guid projectId, Guid itemId, string materialCode, string actor, CancellationToken cancellationToken) =>
         ApplyMaterialCodeToBomCoreAsync(projectId, itemId, materialCode, actor, true, cancellationToken);
 
+    internal Task<BomItem> CompleteApprovedMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, string actor, CancellationToken ct) =>
+        ApplyMaterialCodeToBomCoreAsync(projectId, itemId, materialCode, actor, false, ct, afterApprovalSync: true);
+
     private async Task<BomItem> ApplyMaterialCodeToBomCoreAsync(
         Guid projectId,
         Guid itemId,
         string materialCode,
         string actor,
         bool allowMissingDrawingIdentity,
-        CancellationToken cancellationToken, Guid? publishingPackage = null)
+        CancellationToken cancellationToken, Guid? publishingPackage = null, bool afterApprovalSync = false)
     {
         if (string.IsNullOrWhiteSpace(materialCode)) throw new PdmRuleException("料号不能为空。");
         materialCode = materialCode.Trim();
@@ -3559,7 +3566,13 @@ public sealed partial class PdmWorkflowService(
             MaterialService.RequireCopyMaterial(current, material);
         }
         await EnsureStandardMaterialIdentityAsync(current, materialCode, allowMissingDrawingIdentity, cancellationToken);
-        var item = await repository.UpdateBomMaterialCodeAsync(projectId, itemId, materialCode, cancellationToken, publishingPackage);
+        // 旧申请可能仍为空。晚到的同步结果不得替换工程师后来选择的料号。
+        var item = current;
+        if (!afterApprovalSync || string.IsNullOrWhiteSpace(current.DrawingNumber))
+            item = await repository.UpdateBomMaterialCodeAsync(projectId, itemId, materialCode, cancellationToken, publishingPackage,
+                afterApprovalSync ? current : null);
+        else if (!string.Equals(current.DrawingNumber.Trim(), materialCode, StringComparison.OrdinalIgnoreCase))
+            throw new PdmConflictException("U9C 已同步，来源行料号已变化，未覆盖当前料号，请核对。");
         if (!item.CopiedFromBomItemId.HasValue)
             item = await RefreshBomItemReconciliationAsync(item, actor, cancellationToken);
         if (!item.CopiedFromBomItemId.HasValue && item.Kind != BomKind.Electrical)
@@ -5715,6 +5728,7 @@ public sealed partial class PdmWorkflowService(
             var nonStandard = (await repository.GetBomAsync(package.ProjectId, BomKind.NonStandard, cancellationToken)).Where(IsPublishableBomItem).ToArray();
             var electrical = (await ReadCurrentBomAsync(package.ProjectId, BomKind.Electrical, cancellationToken)).Where(IsPublishableBomItem).ToArray();
             HistoricalReleaseGuard.RequireAllowed(standard.Concat(nonStandard).Concat(electrical));
+            await EnsureApprovedCodesSyncedAsync(standard.Concat(electrical).Where(IsPublishableBomItem), cancellationToken);
             reviewedSources = await RequireReleaseSourceUnitsAsync(package.ProjectId, standard.Concat(nonStandard), settings, cancellationToken, draft: package);
             await EnsureStandardMaterialMasterReadyAsync(standard, cancellationToken);
             if (!BomReady(BomKind.Standard, standard, validationRules)
@@ -5741,6 +5755,7 @@ public sealed partial class PdmWorkflowService(
             var targetKind = ReleaseScopeBomKind(package.Scope);
             var items = PackageBomSnapshot(package, targetKind);
             await CheckLongLeadSourceAsync(package, cancellationToken);
+            await EnsureApprovedCodesSyncedAsync(items, cancellationToken);
             await RequireReleaseSourceUnitsAsync(package.ProjectId, items, settings, cancellationToken, draft: package);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(items, cancellationToken);
             if (!BomReady(targetKind, items, validationRules))
@@ -5753,6 +5768,7 @@ public sealed partial class PdmWorkflowService(
             await ValidateDraftReleaseSetsAsync(package, previousRelease, cancellationToken);
             targetItems = WithCurrentCompleteness(
                 await SelectScopedReleaseItemsAsync(package.ProjectId, package.Scope, targetKind, targetItems, package.SelectedBomItemIds, package.ConfirmedRemovedBomItemIds, package.WholeSetMultiplier, previousRelease, cancellationToken, package.SetSelection?.Configuration is not null), targetKind, validationRules);
+            await EnsureApprovedCodesSyncedAsync(targetItems, cancellationToken);
             await RequireReleaseSourceUnitsAsync(package.ProjectId, targetItems, settings, cancellationToken, draft: package);
             if (targetKind == BomKind.Standard) await EnsureStandardMaterialMasterReadyAsync(targetItems, cancellationToken);
             if (!BomReady(targetKind, targetItems, validationRules))

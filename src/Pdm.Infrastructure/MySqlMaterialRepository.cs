@@ -226,6 +226,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return row is null ? null : MapMaterial(row);
     }
 
+    public async Task<IReadOnlyList<string>> FindUnconfirmedApplicationCodesAsync(IReadOnlyList<string> codes, CancellationToken ct)
+    {
+        if (codes.Count == 0) return [];
+        await using var connection = await OpenAsync(ct);
+        var results = await connection.QueryAsync<string>(new CommandDefinition(
+            """
+            SELECT DISTINCT a.material_code FROM material_code_application a
+            LEFT JOIN material_master m ON m.id=a.material_id AND m.material_code=a.material_code
+            WHERE a.material_code IN @codes AND a.status='Approved' AND a.bom_item_id IS NOT NULL
+              AND (m.id IS NULL OR m.u9_sync_confirmed=0 OR NULLIF(TRIM(m.u9_item_code),'') IS NULL)
+            """, new { codes }, cancellationToken: ct));
+        return results.ToArray();
+    }
+
     public async Task<IReadOnlyList<PdmMaterial>> FindMaterialsByCodesAsync(IReadOnlyList<string> materialCodes, CancellationToken cancellationToken)
     {
         var requested = materialCodes.Where(code => !string.IsNullOrWhiteSpace(code)).Select(code => code.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -298,7 +312,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         return await connection.QuerySingleOrDefaultAsync<Guid?>(new CommandDefinition(
-            "SELECT project_id FROM bom_item WHERE id=@BomItemId AND bom_kind='NonStandard'",
+            "SELECT project_id FROM bom_item WHERE id=@BomItemId AND bom_kind IN ('Standard','Electrical','NonStandard') AND deleted_at IS NULL AND is_manually_excluded=0 AND is_pending_removal=0",
             new { BomItemId = bomItemId }, cancellationToken: cancellationToken));
     }
 
@@ -489,13 +503,21 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return application;
     }
 
-    public async Task<MaterialCodeApplication> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, MaterialCodeApplicationStatus status, string actor, string? comment, Guid? materialId, string? materialCode, DateTimeOffset decidedAt, CancellationToken cancellationToken, MaterialCodeApprovalSnapshot? approvalWorkflow = null)
+    public async Task<MaterialCodeApplication> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, MaterialCodeApplicationStatus status, string actor, string? comment, Guid? materialId, string? materialCode, DateTimeOffset decidedAt, CancellationToken cancellationToken, MaterialCodeApprovalSnapshot? approvalWorkflow = null, BomMaterialCodeWriteback? writeback = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (writeback is { Item: var item })
+        {
+            writeback.Validate(status, materialId, materialCode);
+            await MySqlPdmRepository.WriteBomMaterialCodeAsync(connection, transaction,
+                item.ProjectId, item.Id, materialCode!, cancellationToken, null, item);
+        }
         var affected = await connection.ExecuteAsync(new CommandDefinition(
-            "UPDATE material_code_application SET status=@Status,decided_by=@Actor,decided_at=@DecidedAt,decision_comment=@Comment,material_id=@MaterialId,material_code=@MaterialCode,approval_workflow_json=COALESCE(@ApprovalWorkflowJson,approval_workflow_json),row_version=row_version+1 WHERE id=@ApplicationId AND status='Pending' AND row_version=@ExpectedRowVersion",
-            new { ApplicationId = applicationId, ExpectedRowVersion = expectedRowVersion, Status = status.ToString(), Actor = actor, DecidedAt = decidedAt.UtcDateTime, Comment = comment, MaterialId = materialId, MaterialCode = materialCode, ApprovalWorkflowJson = approvalWorkflow is null ? null : JsonSerializer.Serialize(approvalWorkflow, jsonOptions) }, cancellationToken: cancellationToken));
+            "UPDATE material_code_application SET status=@Status,decided_by=@Actor,decided_at=@DecidedAt,decision_comment=@Comment,material_id=@MaterialId,material_code=@MaterialCode,approval_workflow_json=COALESCE(@ApprovalWorkflowJson,approval_workflow_json),row_version=row_version+1 WHERE id=@ApplicationId AND status='Pending' AND row_version=@ExpectedRowVersion AND (@ItemId IS NULL OR (project_id=@ProjectId AND bom_item_id=@ItemId AND bom_header_kind IS NULL))",
+            new { ItemId = writeback?.Item.Id, ProjectId = writeback?.Item.ProjectId, ApplicationId = applicationId, ExpectedRowVersion = expectedRowVersion, Status = status.ToString(), Actor = actor, DecidedAt = decidedAt.UtcDateTime, Comment = comment, MaterialId = materialId, MaterialCode = materialCode, ApprovalWorkflowJson = approvalWorkflow is null ? null : JsonSerializer.Serialize(approvalWorkflow, jsonOptions) }, transaction, cancellationToken: cancellationToken));
         if (affected != 1) throw new PdmConflictException("料号申请已由其他标准化人员处理，请刷新后重试。");
+        await transaction.CommitAsync(cancellationToken);
         return await FindMaterialCodeApplicationAsync(applicationId, cancellationToken) ?? throw new PdmNotFoundException("料号申请不存在。");
     }
 

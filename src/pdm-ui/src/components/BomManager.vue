@@ -2242,6 +2242,13 @@ function reportMaterialCodeResolution(resolutions: MaterialCodeResolution[]) {
   const problems = resolutions.filter(item => item.status !== 'Verified' && item.status !== 'Matched'
     && item.status !== 'ApplicationPending' && item.status !== 'ApplicationApproved')
   if (problems.length === 0) {
+    const pending = resolutions.filter(item => item.status === 'ApplicationPending').length
+    const syncing = resolutions.filter(item => item.status === 'ApplicationApproved' && item.application?.workflowState !== 'Completed').length
+    if (pending || syncing) {
+      const details = [pending && `${pending} 行料号申请中`, syncing && `${syncing} 行尚未同步 U9C，暂不能发布`].filter(Boolean)
+      ElMessage.info(`已核对 ${resolutions.length} 行，${details.join('，')}。`)
+      return
+    }
     ElMessage.success(`已核对 ${resolutions.length} 行BOM料号，全部通过料品主档型号、品牌校验。`)
     return
   }
@@ -3087,8 +3094,13 @@ const comparisonSections = computed(() => {
 })
 
 function materialMasterIssues(row: BomItem) {
-  if (!props.token || !props.projectId || kind.value !== 'Standard' || rowKind(row) !== 'Standard') return []
-  if (materialCodeApplicationInProgress(row)) return ['料号申请中']
+  if (!props.token || !props.projectId || !supportsMaterialCodes.value) return []
+  if (materialCodeApplicationInProgress(row)) {
+    const resolution = materialResolution(row)
+    if (resolution?.status === 'ApplicationPending') return ['料号申请中']
+    return [resolution?.application?.workflowState === 'MaterialSyncFailed' ? 'U9C 同步失败' : '待同步 U9C']
+  }
+  if (kind.value !== 'Standard' || rowKind(row) !== 'Standard') return []
   if (!row.drawingNumber.trim()) return []
   const resolution = materialResolution(row)
   if (!resolution) return materialCodeResolving.value ? ['料品主档校验中'] : ['待校验料品主档']
@@ -3405,7 +3417,9 @@ function collectBomRowStatuses(row: EditableBomRow): BomRowStatus[] {
       || (difference.comparison?.basis === 'materialMaster' && issue.includes(difference.comparison.field)))
   })
   for (const description of new Set(checks)) {
-    statuses.push({ label: description, description, tone: 'is-warning' })
+    const sync = description === '待同步 U9C' || description === 'U9C 同步失败'
+    statuses.push({ label: description, description: sync
+      ? `料号已批准，${description}。请在料品同步列表核对，同步成功后才能发布。` : description, tone: 'is-warning' })
   }
 
   const missing = missingRequiredFields(row)
@@ -7255,7 +7269,9 @@ async function submitBatchUpdate() {
               <input v-stocked-material.highlight="row.drawingNumber" v-if="isInlineEditing(row, 'drawingNumber')" v-model="inlineValue" class="pdm-bom-inline-editor" aria-label="内联编辑物料编码" autofocus @blur="commitInlineEdit(row)" @keydown.enter.prevent="commitInlineEdit(row)" @keydown.esc.prevent="cancelInlineEdit">
               <button v-else-if="supportsMaterialCodes && row.id && !materialCodeApplicationInProgress(row) && !row.drawingNumber.trim() && canEditRow(row) && materialResolution(row)?.status === 'Ambiguous'" type="button" class="pdm-material-code-action is-review" @click="openMaterialCandidates(row)">匹配到 {{ materialResolution(row)?.candidates.length }} 个，请选择</button>
               <template v-else-if="supportsMaterialCodes && row.id && materialCodeApplicationInProgress(row)">
-                <button v-if="withdrawableMaterialCodeApplication(row)" type="button"
+                <span v-if="materialResolution(row)?.status === 'ApplicationApproved'" v-stocked-material.highlight="row.drawingNumber"
+                  class="pdm-bom-cell-value pdm-bom-code-text" :title="row.drawingNumber">{{ displayValue(row.drawingNumber) }}</span>
+                <button v-else-if="withdrawableMaterialCodeApplication(row)" type="button"
                   class="pdm-bom-code-request-action pdm-material-code-withdraw"
                   :aria-label="`撤回${row.name}的料号申请`" :disabled="pending || withdrawingMaterialCodeApplicationId !== null"
                   @click.stop="withdrawMaterialCodeRequest(row)">撤回</button>

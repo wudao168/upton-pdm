@@ -1364,9 +1364,75 @@ public sealed partial class MaterialServiceTests
             new(ProjectId, [application.BomItemId!.Value]), "admin", UserRole.Administrator, default));
         Assert.Equal(MaterialCodeResolutionStatus.ApplicationApproved, awaitingSync.Status);
         Assert.Equal(MaterialCodeWorkflowState.PendingMaterialSync, awaitingSync.Application?.WorkflowState);
-        var updated = await workflow.ApplyMaterialCodeToBomAsync(
-            ProjectId, application.BomItemId!.Value, decision.Material!.MaterialCode, "standardizer", default);
-        Assert.Equal(decision.Material.MaterialCode, updated.DrawingNumber);
+        var updated = await repository.FindBomItemAsync(ProjectId, application.BomItemId.Value, default);
+        Assert.Equal(decision.Material!.MaterialCode, updated?.DrawingNumber);
+        Assert.False(decision.Material.U9SyncConfirmed);
+        Assert.Equal(MaterialSyncStatus.PreviewReady, decision.Task?.Status);
+        var sync = new MaterialSyncBatchService(materials, repository, TimeProvider.System);
+        var batch = await sync.QueueApprovedBomItemAsync(decision.Application, decision.Task, "standardizer", default);
+        Assert.NotNull(batch);
+        Assert.Single(await materials.ListSyncBatchItemsForTaskAsync(decision.Task!.Id, default));
+        await Assert.ThrowsAsync<PdmConflictException>(() => service.DecideMaterialCodeApplicationAsync(
+            application.Id, application.RowVersion, true, "重复提交", "standardizer", UserRole.ProcessReviewer, default));
+    }
+
+    [Theory]
+    [InlineData(BomKind.Standard)]
+    [InlineData(BomKind.Electrical)]
+    public async Task ApprovedBomCodeBlocksOnlySelectedItemsUntilMaterialSyncSucceeds(BomKind kind)
+    {
+        var service = CreateService(out var materials, out var repository, out var client);
+        var workflow = new PdmWorkflowService(repository, null!, new MaterialPreparationPublisher(), TimeProvider.System, materialRepository: materials);
+        var settings = await repository.GetSystemSettingsAsync(default);
+        var flows = settings.ApprovalWorkflows;
+        ApprovalWorkflowTemplate WithReviewer(ApprovalWorkflowTemplate flow) => flow with
+        {
+            Layout = null, Steps = [flow.Steps[0], new(ApprovalStage.StandardizationSupervisor, "审核", ApprovalAssigneeSource.FixedUser, "standardizer")]
+        };
+        await repository.UpdateSystemSettingsAsync(settings with { ApprovalWorkflows = flows with
+            { Standard = WithReviewer(flows.Standard!), Electrical = WithReviewer(flows.Electrical) } }, default);
+        var draft = await service.CreateAsync(new(null, "其他料品", kind == BomKind.Standard ? MaterialKind.Standard : MaterialKind.Electrical,
+            MaterialSupplyMode.Purchase, "001", "QA-02", null, null, "TEST", null, null, null,
+            CategoryCode: kind == BomKind.Standard ? "0102" : "0101"), "admin", UserRole.Administrator, default);
+        var existing = await service.ApproveAsync(draft.Id, draft.RowVersion, "admin", UserRole.Administrator, default);
+        await materials.BeginSyncTaskAsync(existing.Task.Id, DateTimeOffset.UtcNow, default);
+        await materials.CompleteSyncTaskAsync(existing.Task.Id, "existing", existing.Material.MaterialCode, "{}",
+            new(Guid.NewGuid(), DateTimeOffset.UtcNow, "admin", "test", nameof(PdmMaterial), draft.Id.ToString(), "test"), default);
+        var rows = await workflow.ReplaceBomAsync(ProjectId, kind,
+        [
+            new BomItemInput(1, "", "申请件", 1, "001", null, "QA-01", "W1", true, Brand: "TEST"),
+            new BomItemInput(2, existing.Material.MaterialCode, "其他料品", 1, "001", null, "QA-02", "W1", true, Brand: "TEST")
+        ], "admin", UserRole.Administrator, default);
+        var item = rows.Single(row => row.Specification == "QA-01");
+        var other = rows.Single(row => row.Id != item.Id);
+        var app = Assert.Single(await service.ApplyForMaterialCodesAsync(new(ProjectId, [item.Id]), "admin", UserRole.Administrator, default)).Application!;
+        var decision = await service.DecideMaterialCodeApplicationAsync(app.Id, app.RowVersion, true, "同意", "standardizer", UserRole.ProcessReviewer, default);
+        var code = decision.Material!.MaterialCode;
+        var task = decision.Task!;
+        var formal = kind == BomKind.Standard ? ReleaseScope.StandardFormal : ReleaseScope.ElectricalFormal;
+        var longLead = kind == BomKind.Standard ? ReleaseScope.StandardLongLead : ReleaseScope.ElectricalLongLead;
+        Task<ReleasePackage> Draft(ReleaseScope scope, Guid id) => workflow.CreateScopedReleasePackageAsync(
+            ProjectId, null, "", "", "测试发布", "", null, scope, [id], "admin", UserRole.Administrator, default);
+        var issues = await workflow.ReadFormalReleaseIssuesAsync(ProjectId, kind, null, "admin", default);
+        Assert.Contains(issues[item.Id], msg => msg.Contains("U9C"));
+        Assert.DoesNotContain(issues[other.Id], msg => msg.Contains("U9C"));
+        foreach (var scope in new[] { formal, longLead })
+            Assert.Contains(code, (await Assert.ThrowsAsync<PdmRuleException>(() => Draft(scope, item.Id))).Message);
+        Assert.Equal(ReleasePackageState.Draft, (await Draft(longLead, other.Id)).State);
+
+        var audit = new AuditEntry(Guid.NewGuid(), DateTimeOffset.UtcNow, "qa", "test", nameof(PdmMaterial), decision.Material.Id.ToString(), "test");
+        Assert.Equal(ProjectId, await materials.FindMaterialSourceProjectAsync(item.Id, default));
+        var integration = new U9MaterialIntegrationService(materials, repository, new TestProtector(), client, TimeProvider.System);
+        var sync = new MaterialCodeSynchronizationService(materials, repository, service, integration, null!, workflow, TimeProvider.System);
+        var paused = await Assert.ThrowsAsync<PdmRuleException>(() => sync.SynchronizeAutomaticTaskAsync(task.Id, "system:test", default));
+        Assert.Contains("真实写入尚未启用", paused.Message);
+        Assert.Equal(MaterialSyncStatus.Failed, (await materials.FindSyncTaskAsync(task.Id, default))!.Status);
+        Assert.Contains("U9C", (await Assert.ThrowsAsync<PdmRuleException>(() => Draft(formal, item.Id))).Message);
+        Assert.Equal(code, (await repository.FindBomItemAsync(ProjectId, item.Id, default))!.DrawingNumber);
+        await materials.BeginSyncTaskAsync(task.Id, DateTimeOffset.UtcNow, default);
+        await materials.CompleteSyncTaskAsync(task.Id, "test-id", code, "{}", audit with { Id = Guid.NewGuid() }, default);
+        Assert.Empty(await materials.FindUnconfirmedApplicationCodesAsync([code], default));
+        Assert.Equal(ReleasePackageState.Draft, (await Draft(formal, item.Id)).State);
     }
 
     [Fact]
@@ -2330,7 +2396,7 @@ public sealed partial class MaterialServiceTests
         repository = BusinessTestRepository.CreateWithDeveloper(timeProvider);
         PermissionTestUsers.Ensure(repository, ("admin", UserRole.Administrator), ("engineer", UserRole.Engineer), ("viewer", UserRole.ProductionViewer), ("standardizer", UserRole.ProcessReviewer)).GetAwaiter().GetResult();
         PermissionTestUsers.Grant(repository, "ProcessReviewer", PermissionCodes.MaterialManage).GetAwaiter().GetResult();
-        materials = new InMemoryMaterialRepository(timeProvider);
+        materials = new InMemoryMaterialRepository(timeProvider, repository);
         materials.SaveIntegrationConfigurationAsync(new(
             "http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:test-secret",
             U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "admin", timeProvider.GetUtcNow(),

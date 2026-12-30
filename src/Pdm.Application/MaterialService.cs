@@ -360,9 +360,12 @@ public sealed class MaterialService(
                 continue;
             }
             if (approvedByBomItem.TryGetValue(item.Id, out var approvedApplication)
-                && approvedApplication.WorkflowState != MaterialCodeWorkflowState.Completed)
+                && approvedApplication.WorkflowState != MaterialCodeWorkflowState.Completed
+                && (string.IsNullOrWhiteSpace(item.DrawingNumber) || SameCode(item.DrawingNumber, approvedApplication.MaterialCode)))
             {
-                var approvedMaterial = approvedApplication.MaterialId is Guid materialId ? await materials.FindMaterialAsync(materialId, cancellationToken) : null;
+                var approvedMaterial = materialsByCode.GetValueOrDefault(item.DrawingNumber.Trim());
+                if (approvedApplication.MaterialId is Guid materialId && approvedMaterial?.Id != materialId)
+                    approvedMaterial = await materials.FindMaterialAsync(materialId, cancellationToken);
                 results.Add(new(item.Id, MaterialCodeResolutionStatus.ApplicationApproved, approvedMaterial, approvedMaterial is null ? [] : [approvedMaterial], approvedApplication));
                 continue;
             }
@@ -954,7 +957,9 @@ public sealed class MaterialService(
             ?? throw new PdmNotFoundException("申请对应的BOM物料不存在。");
         if (item.Kind is not (BomKind.Standard or BomKind.Electrical)) throw new PdmRuleException("只有标准件和电气件使用料号申请审批。");
         BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(application.ProjectId, cancellationToken), [item]);
-        var material = await CreateFromBomCoreAsync(new CreateMaterialFromBomCommand(application.ProjectId, bomItemId), actor, cancellationToken, categoryCode);
+        if (item.EngineeringKitReferenceId.HasValue || BomMaterialCodeApplicationRules.IsRemoved(item) || item.IsPendingRemoval)
+            throw new PdmRuleException("料号申请的来源行已移除或不可单独更换料号，请刷新后核对。");
+        var material = await CreateFromBomCoreAsync(item, actor, cancellationToken, categoryCode);
         MaterialSyncTask? materialSyncTask = null;
         if (material.ApprovalStatus == MaterialApprovalStatus.Draft)
             (material, materialSyncTask) = await ApproveCoreAsync(material.Id, material.RowVersion, actor, cancellationToken);
@@ -962,8 +967,9 @@ public sealed class MaterialService(
             materialSyncTask = (await materials.ListSyncTasksAsync(cancellationToken))
                 .FirstOrDefault(task => task.MaterialId == material.Id && task.Status == MaterialSyncStatus.PreviewReady);
         var decided = await materials.DecideMaterialCodeApplicationAsync(application.Id, expectedRowVersion, MaterialCodeApplicationStatus.Approved,
-            actor, normalizedComment, material.Id, material.MaterialCode, timeProvider.GetUtcNow(), cancellationToken, approvalWorkflow);
-        await AuditAsync(actor, "material-code.application.approve", decided.Id, $"批准BOM物料料号：{material.MaterialCode}", cancellationToken);
+            actor, normalizedComment, material.Id, material.MaterialCode, timeProvider.GetUtcNow(), cancellationToken, approvalWorkflow,
+            new BomMaterialCodeWriteback(item, repository));
+        await AuditAsync(actor, "material-code.application.approve", decided.Id, $"批准并回填BOM物料料号：{material.MaterialCode}，来源行 {item.Id}", cancellationToken);
         return (decided, material, materialSyncTask);
     }
 
@@ -1194,13 +1200,6 @@ public sealed class MaterialService(
             ?? throw new PdmNotFoundException("BOM物料不存在。");
         await RequireBomKindEditAsync(command.ProjectId, item.Kind, actor, role, cancellationToken);
         return await CreateFromBomCoreAsync(item, actor, cancellationToken);
-    }
-
-    private async Task<PdmMaterial> CreateFromBomCoreAsync(CreateMaterialFromBomCommand command, string actor, CancellationToken cancellationToken, string? categoryCode = null)
-    {
-        var item = await repository.FindBomItemAsync(command.ProjectId, command.BomItemId, cancellationToken)
-            ?? throw new PdmNotFoundException("BOM物料不存在。");
-        return await CreateFromBomCoreAsync(item, actor, cancellationToken, categoryCode);
     }
 
     private static void RequireBomMaterialSource(BomItem item)

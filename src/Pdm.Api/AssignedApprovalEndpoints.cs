@@ -214,7 +214,8 @@ internal static class AssignedApprovalEndpoints
                 await Check(item.ProjectId, item.RowVersion);
                 if (input is null) return Results.Ok(new Sheet("料号申请",node.Name,item.RowVersion,item.Remark,
                     ["名称","申请料号","分类","规格","品牌"],[[item.ApplicationName ?? item.BomItemName,item.RequestedMaterialCode,item.CategoryCode,item.Specification,item.Brand]]));
-                await Get<MaterialService>().DecideMaterialCodeApplicationAsync(recordId,input.Version,approve,input.Comment,actor,role,ct);
+                var result = await Get<MaterialService>().DecideMaterialCodeApplicationAsync(recordId,input.Version,approve,input.Comment,actor,role,ct);
+                await Get<MaterialSyncBatchService>().QueueApprovedBomItemAsync(result.Application, result.Task, actor, ct);
                 break;
             }
             case "validation":

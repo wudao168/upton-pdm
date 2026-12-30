@@ -14,6 +14,10 @@ namespace Upton.Pdm.Api.Tests;
 
 public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
 {
+    private static async Task<string> EditBaseAsync(IPdmRepository repository, Guid projectId, BomKind kind) =>
+        BomSummaryProjection.EditBase(projectId, kind,
+            BomSummaryProjection.Fingerprint(await repository.GetBomAsync(projectId, kind, default)));
+
     [Theory]
     [InlineData(BomKind.Standard, ReleaseScope.StandardFormal, "01021000258", "0102")]
     [InlineData(BomKind.NonStandard, ReleaseScope.NonStandardWithDrawing, "02041000318", "0204")]
@@ -166,7 +170,7 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(file.Id,Assert.Single(initial[0].GetProperty("files").EnumerateArray()).GetProperty("id").GetGuid());
         var values=new BomItemInput(1,material.MaterialCode,material.Name,2,"001",null,material.Specification,"W1",true,Brand:brand,Id:item.Id);
         var edits=summary?new[]{new BomSummaryEdit([item.Id],initial[0].GetProperty("summaryFingerprint").GetString()!,["quantity"],values)}:null;
-        var response=await client.PutAsJsonAsync(url,new{items=summary?Array.Empty<BomItemInput>():new[]{values},summaryRows=edits});
+        var response=await client.PutAsJsonAsync(url,new{editBase=await EditBaseAsync(repository, project.Id, BomKind.Standard),items=summary?Array.Empty<BomItemInput>():new[]{values},summaryRows=edits});
         Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync());
         var saved=await response.Content.ReadFromJsonAsync<JsonElement>();
         var returned=saved.GetProperty("items")[0];
@@ -221,7 +225,7 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
         var edit = new BomSummaryEdit(group.GetProperty("summaryItemIds").EnumerateArray().Select(value => value.GetGuid()).ToArray(),
             group.GetProperty("summaryFingerprint").GetString()!, ["quantity"],
             new(2, material.MaterialCode, material.Name, 3, "001", null, material.Specification, "W1", true, Brand: brand));
-        var response = await client.PutAsJsonAsync(url, new { items = Array.Empty<BomItemInput>(), summaryRows = new[] { edit } });
+        var response = await client.PutAsJsonAsync(url, new { editBase = await EditBaseAsync(repository, project.Id, kind), items = Array.Empty<BomItemInput>(), summaryRows = new[] { edit } });
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var returned = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2, returned.GetProperty("items").GetArrayLength());
@@ -261,13 +265,13 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
             InventoryReplacementOriginalMaterialCode: "CLIENT-SUPPLIED");
         var edit = new BomSummaryEdit(group.SummaryItemIds!, group.SummaryFingerprint!,
             ["drawingNumber", "name", "specification", "brand", "inventoryReplacementMaterialCode", "inventoryReplacementOriginalMaterialCode"], values);
-        var saved = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}?summary=true", new { items = Array.Empty<BomItemInput>(), summaryRows = new[] { edit } });
+        var saved = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}?summary=true", new { editBase = await EditBaseAsync(repository, project.Id, kind), items = Array.Empty<BomItemInput>(), summaryRows = new[] { edit } });
         saved.EnsureSuccessStatusCode();
         var reloaded = await client.GetFromJsonAsync<JsonElement>($"/api/projects/{project.Id}/boms/{kind}?summary=true");
         Assert.Equal(material.MaterialCode, reloaded[0].GetProperty("inventoryReplacementMaterialCode").GetString());
         Assert.Equal(original.DrawingNumber, reloaded[0].GetProperty("inventoryReplacementOriginalMaterialCode").GetString());
         Assert.Equal(original.Remark, reloaded[0].GetProperty("remark").GetString());
-        var olderClient = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}", new { items = new[] { values with { Id = original.Id,
+        var olderClient = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}", new { editBase = await EditBaseAsync(repository, project.Id, kind), items = new[] { values with { Id = original.Id,
             InventoryReplacementMaterialCode = null, InventoryReplacementOriginalMaterialCode = null } } });
         olderClient.EnsureSuccessStatusCode();
         var retained = Assert.Single(await repository.GetBomAsync(project.Id, kind, default));
@@ -276,12 +280,12 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
         var replacement = await AddStock();
         var second = values with { Id = original.Id, DrawingNumber = replacement.MaterialCode, Specification = replacement.Specification,
             InventoryReplacementMaterialCode = replacement.MaterialCode };
-        var secondSave = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}", new { items = new[] { second } });
+        var secondSave = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}", new { editBase = await EditBaseAsync(repository, project.Id, kind), items = new[] { second } });
         secondSave.EnsureSuccessStatusCode();
         var replaced = Assert.Single(await repository.GetBomAsync(project.Id, kind, default));
         Assert.Equal(replacement.MaterialCode, replaced.InventoryReplacementMaterialCode);
         Assert.Equal(original.DrawingNumber, replaced.InventoryReplacementOriginalMaterialCode);
-        var cleared = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}", new { items = new[] { values with { Id = original.Id, DrawingNumber = "", InventoryReplacementMaterialCode = null } } });
+        var cleared = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}", new { editBase = await EditBaseAsync(repository, project.Id, kind), items = new[] { values with { Id = original.Id, DrawingNumber = "", InventoryReplacementMaterialCode = null } } });
         cleared.EnsureSuccessStatusCode();
         var clearedItem = Assert.Single(await repository.GetBomAsync(project.Id, kind, default));
         Assert.Null(clearedItem.InventoryReplacementMaterialCode);
@@ -290,7 +294,7 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
 
         var stagedCode = new string('A', 255);
         var staged = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/{kind}",
-            new { items = new[] { values with { Id = original.Id, InventoryReplacementOriginalMaterialCode = stagedCode } } });
+            new { editBase = await EditBaseAsync(repository, project.Id, kind), items = new[] { values with { Id = original.Id, InventoryReplacementOriginalMaterialCode = stagedCode } } });
         staged.EnsureSuccessStatusCode();
         Assert.Equal(stagedCode, Assert.Single(await repository.GetBomAsync(project.Id, kind, default)).InventoryReplacementOriginalMaterialCode);
     }
@@ -316,7 +320,7 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
         Assert.Equal(new[] { "ORIGINAL-A", "ORIGINAL-B" }, initial.GetProperty("inventoryReplacementOriginalMaterialCodes").EnumerateArray().Select(x => x.GetString()));
         var edit = new BomSummaryEdit(initial.GetProperty("summaryItemIds").EnumerateArray().Select(x => x.GetGuid()).ToArray(), initial.GetProperty("summaryFingerprint").GetString()!, ["quantity"],
             new(1, first.DrawingNumber, first.Name, 6, first.Unit, null, first.Specification, first.Revision, true));
-        var response = await client.PutAsJsonAsync(url, new { items = Array.Empty<BomItemInput>(), summaryRows = new[] { edit } });
+        var response = await client.PutAsJsonAsync(url, new { editBase = await EditBaseAsync(repository, project.Id, BomKind.Standard), items = Array.Empty<BomItemInput>(), summaryRows = new[] { edit } });
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
         var saved = Assert.Single(await repository.GetBomAsync(project.Id, BomKind.Standard, default));
         Assert.Equal(6, saved.Quantity);
@@ -425,14 +429,14 @@ public sealed class BomSummaryApiTests : IClassFixture<PdmApiFactory>
         var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
         var project = await ApiTestAuthorization.CreateProjectAsync(repository, new CreateProjectCommand($"MANUAL-{Guid.NewGuid():N}", "人工料号验证", "admin", "vault", "release"), "admin", default);
         var input = new BomItemInput(1, $"ABSENT-{Guid.NewGuid():N}", "手动新增物料", 1, "001", null, "MODEL", "W1", true, Brand: "TEST");
-        var rejected = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", new { items = new[] { input } });
+        var rejected = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", new { editBase = await EditBaseAsync(repository, project.Id, BomKind.Standard), items = new[] { input } });
         Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
         Assert.Contains("料号不存在于料品主档", await rejected.Content.ReadAsStringAsync());
         Assert.Empty(await repository.GetBomAsync(project.Id, BomKind.Standard, default));
-        var saved = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", new { items = new[] { input with { DrawingNumber = "" } } });
+        var saved = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", new { editBase = await EditBaseAsync(repository, project.Id, BomKind.Standard), items = new[] { input with { DrawingNumber = "" } } });
         saved.EnsureSuccessStatusCode();
         var original = Assert.Single(await repository.GetBomAsync(project.Id, BomKind.Standard, default));
-        rejected = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", new { items = new[] { input with { Id = original.Id } } });
+        rejected = await client.PutAsJsonAsync($"/api/projects/{project.Id}/boms/Standard", new { editBase = await EditBaseAsync(repository, project.Id, BomKind.Standard), items = new[] { input with { Id = original.Id } } });
         Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
         Assert.Equal("", Assert.Single(await repository.GetBomAsync(project.Id, BomKind.Standard, default)).DrawingNumber);
     }

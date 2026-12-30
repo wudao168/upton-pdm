@@ -93,12 +93,14 @@ public sealed partial class PdmWorkflowService
 
     private async Task CheckFrozenWorkingRowsAsync(ReleasePackage package, CancellationToken ct)
     {
+        var scope = BomReleaseLock.From(package);
+        var removedIds = package.ConfirmedRemovedBomItemIds.ToHashSet();
+        await EnsureApprovedCodesSyncedAsync(scope.SelectedItems.Where(item => !removedIds.Contains(item.Id)), ct);
         if (IsLongLeadScope(package.Scope) && package.State == ReleasePackageState.PublishFailed)
         {
             await CheckLongLeadSourceAsync(package, ct);
             return;
         }
-        var scope = BomReleaseLock.From(package);
         if (scope.ItemIds.Count == 0)
         {
             HistoricalReleaseGuard.RequireAllowed(package);

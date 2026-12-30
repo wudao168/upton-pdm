@@ -6404,6 +6404,29 @@ describe('BomManager', () => {
     expect(applyButton?.attributes('disabled')).toBeDefined()
   })
 
+  it.each([
+    ['Standard', 'PendingMaterialSync', '待同步 U9C'],
+    ['Electrical', 'MaterialSyncFailed', 'U9C 同步失败'],
+  ] as const)('shows the approved code for %s during %s without offering withdrawal', async (kind, workflowState, label) => {
+    const item: BomItem = { id: 'approved-item', sequence: 1, kind, drawingNumber: '01021000280', name: '开关',
+      specification: 'TEST', brand: '示例', quantity: 1, unit: '001', revision: 'W1', complete: true, source: 'Manual' }
+    const application = { id: 'app', projectId: 'project-1', bomItemId: item.id, requestedBy: 'engineer', status: 'Approved', workflowState }
+    materialApi.resolveBomMaterialCodes.mockResolvedValue([{ bomItemId: item.id, status: 'ApplicationApproved', application,
+      material: { materialCode: item.drawingNumber, approvalStatus: 'Approved', specification: item.specification, brand: item.brand }, candidates: [], issues: [] }])
+    const wrapper = mount(BomManager, {
+      props: { standard: kind === 'Standard' ? [item] : [], nonStandard: [], electrical: kind === 'Electrical' ? [item] : [],
+        declarations: [], pending: false, editable: true, token: 'token', projectId: 'project-1', username: 'engineer' },
+    })
+    await wrapper.findAll('button[role="tab"]').find(tab => tab.text().includes(kind === 'Standard' ? '标准件' : '电气件'))!.trigger('click')
+    await flushPromises()
+    const row = wrapper.get('.pdm-bom-table tbody tr:not(.is-quick-entry)')
+    expect(row.get('.pdm-bom-code-text').text()).toBe(item.drawingNumber)
+    expect(row.text()).toContain(label)
+    expect(row.text()).not.toContain('料号申请中')
+    expect(row.find('.pdm-bom-code-request-action').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('lets the original requester withdraw a pending BOM material-code application from its row', async () => {
     const item: BomItem = { id: 'standard-switch', sequence: 1, drawingNumber: '', name: '磁性开关', specification: 'D-M9BL', brand: '亿格', quantity: 2, unit: '001', revision: 'W1', complete: true, source: 'Auto', sourceDocumentId: 'document-1' }
     const application = { id: 'application-1', projectId: 'project-1', bomItemId: item.id, requestedBy: 'engineer', status: 'Pending', rowVersion: 3 }

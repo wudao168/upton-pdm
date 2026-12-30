@@ -195,6 +195,21 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
     public Task<PdmMaterial?> FindMaterialByCodeAsync(string materialCode, CancellationToken cancellationToken) =>
         Task.FromResult(materials.Values.FirstOrDefault(item => item.MaterialCode.Equals(materialCode, StringComparison.OrdinalIgnoreCase)));
 
+    public Task<Guid?> FindMaterialSourceProjectAsync(Guid bomItemId, CancellationToken cancellationToken) =>
+        Task.FromResult((projectRepository as InMemoryPdmRepository)?.FindMaterialSourceProject(bomItemId));
+
+    public Task<IReadOnlyList<string>> FindUnconfirmedApplicationCodesAsync(IReadOnlyList<string> codes, CancellationToken ct)
+    {
+        var requested = codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        lock (gate)
+            return Task.FromResult<IReadOnlyList<string>>(applications.Values
+                .Where(a => a.Status == MaterialCodeApplicationStatus.Approved && a.BomItemId.HasValue && a.MaterialCode is not null
+                    && requested.Contains(a.MaterialCode) && (a.MaterialId is not Guid id || !materials.TryGetValue(id, out var master)
+                        || !string.Equals(master.MaterialCode, a.MaterialCode, StringComparison.OrdinalIgnoreCase)
+                        || !master.U9SyncConfirmed || string.IsNullOrWhiteSpace(master.U9ItemCode)))
+                .Select(a => a.MaterialCode!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
     public Task<IReadOnlyList<PdmMaterial>> FindMaterialsByCodesAsync(IReadOnlyList<string> materialCodes, CancellationToken cancellationToken)
     {
         var requested = materialCodes.Where(code => !string.IsNullOrWhiteSpace(code)).Select(code => code.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -369,16 +384,30 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
-    public Task<MaterialCodeApplication> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, MaterialCodeApplicationStatus status, string actor, string? comment, Guid? materialId, string? materialCode, DateTimeOffset decidedAt, CancellationToken cancellationToken, MaterialCodeApprovalSnapshot? approvalWorkflow = null)
+    public Task<MaterialCodeApplication> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, MaterialCodeApplicationStatus status, string actor, string? comment, Guid? materialId, string? materialCode, DateTimeOffset decidedAt, CancellationToken cancellationToken, MaterialCodeApprovalSnapshot? approvalWorkflow = null, BomMaterialCodeWriteback? writeback = null)
     {
-        lock (gate)
+        if (writeback is null) return Task.FromResult(Decide(null));
+        writeback.Validate(status, materialId, materialCode);
+        if (writeback.Projects is not InMemoryPdmRepository projects)
+            throw new PdmRuleException("项目仓库不支持在审批时回填料号。");
+        MaterialCodeApplication? result = null;
+        projects.WithBomLinkTargets([writeback.Item.Id], [writeback.Item], () => result = Decide(projects));
+        return Task.FromResult(result!);
+
+        MaterialCodeApplication Decide(InMemoryPdmRepository? target)
         {
-            if (!applications.TryGetValue(applicationId, out var current)) throw new PdmNotFoundException("料号申请不存在。");
-            if (current.Status != MaterialCodeApplicationStatus.Pending || current.RowVersion != expectedRowVersion)
-                throw new PdmConflictException("料号申请已由其他标准化人员处理，请刷新后重试。");
-            var saved = current with { ApprovalWorkflow = approvalWorkflow ?? current.ApprovalWorkflow, Status = status, DecidedBy = actor, DecidedAt = decidedAt, DecisionComment = comment, MaterialId = materialId, MaterialCode = materialCode, RowVersion = current.RowVersion + 1 };
-            applications[applicationId] = saved;
-            return Task.FromResult(saved);
+            lock (gate)
+            {
+                if (!applications.TryGetValue(applicationId, out var current)) throw new PdmNotFoundException("料号申请不存在。");
+                if (current.Status != MaterialCodeApplicationStatus.Pending || current.RowVersion != expectedRowVersion
+                    || writeback is not null && (current.ProjectId != writeback.Item.ProjectId || current.BomItemId != writeback.Item.Id || current.BomHeaderKind is not null))
+                    throw new PdmConflictException("料号申请已由其他标准化人员处理，请刷新后重试。");
+                var saved = current with { ApprovalWorkflow = approvalWorkflow ?? current.ApprovalWorkflow, Status = status, DecidedBy = actor, DecidedAt = decidedAt, DecisionComment = comment, MaterialId = materialId, MaterialCode = materialCode, RowVersion = current.RowVersion + 1 };
+                if (target is not null)
+                    target.UpdateBomMaterialCodeAsync(current.ProjectId, writeback!.Item.Id, materialCode!, cancellationToken).GetAwaiter().GetResult();
+                applications[applicationId] = saved;
+                return saved;
+            }
         }
     }
 

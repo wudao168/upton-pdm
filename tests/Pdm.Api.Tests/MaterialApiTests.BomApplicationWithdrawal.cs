@@ -70,6 +70,8 @@ public sealed partial class MaterialApiTests
 
         var replacement = new
         {
+            editBase = BomSummaryProjection.EditBase(project.Id, BomKind.Standard,
+                BomSummaryProjection.Fingerprint(await repository.GetBomAsync(project.Id, BomKind.Standard, default))),
             items = new[]
             {
                 new BomItemInput(1, "", item.Name, 0, item.Unit, null, item.Specification, item.Revision, true,

@@ -350,9 +350,9 @@ public static class MaterialEndpointExtensions
             else if (finalApproved)
             {
                 // 普通料品：批准后同样自动排队同步U9C，失败项仍留在第二步列表可人工重试。
-                if (result.Task is not null)
+                automaticBatch = await syncBatches.QueueApprovedBomItemAsync(result.Application, result.Task, actor, cancellationToken);
+                if (automaticBatch is not null)
                 {
-                    automaticBatch = await syncBatches.CreateAutomaticAsync([result.Task.Id], actor, cancellationToken);
                     automationResult = new ApprovalU9AutomationResult(
                         ApprovalU9AutomationStage.NotRequested,
                         "PLM料号已批准，U9C料品同步已自动排队；进度与失败原因见第二步列表。",
@@ -363,7 +363,8 @@ public static class MaterialEndpointExtensions
                 {
                     automationResult = new ApprovalU9AutomationResult(
                         ApprovalU9AutomationStage.NotRequested,
-                        "PLM料号已批准，但未找到可执行的U9C同步任务；请刷新后核对。",
+                        result.Material?.U9SyncConfirmed == true ? "料号已回填，U9C 已同步。"
+                            : "料号已回填，尚未确认 U9C 同步，请在料品同步列表核对。",
                         null,
                         []);
                 }

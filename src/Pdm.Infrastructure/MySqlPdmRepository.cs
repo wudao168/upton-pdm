@@ -1410,11 +1410,20 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         if (expectedRows is not null) BomLinkTargets.Verify(ids.Count, expectedRows, current);
     }
 
-    public async Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage = null)
+    public async Task<BomItem> UpdateBomMaterialCodeAsync(Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage = null, BomItem? expectedItem = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await CheckReviewRowsAsync(connection, transaction, projectId, [itemId], cancellationToken, publishingPackage);
+        await WriteBomMaterialCodeAsync(connection, transaction, projectId, itemId, materialCode, cancellationToken, publishingPackage, expectedItem);
+        await transaction.CommitAsync(cancellationToken);
+        return await FindBomItemAsync(projectId, itemId, cancellationToken) ?? throw new PdmNotFoundException("BOM物料不存在。");
+    }
+
+    internal static async Task WriteBomMaterialCodeAsync(MySqlConnection connection, MySqlTransaction transaction,
+        Guid projectId, Guid itemId, string materialCode, CancellationToken cancellationToken, Guid? publishingPackage, BomItem? expectedItem)
+    {
+        await CheckReviewRowsAsync(connection, transaction, projectId, [itemId], cancellationToken, publishingPackage,
+            expectedItem is null ? null : [expectedItem]);
         var affected = await connection.ExecuteAsync(new CommandDefinition(
             """
             UPDATE bom_item SET
@@ -1441,8 +1450,6 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             throw new PdmNotFoundException("BOM物料不存在。");
         }
         await MySqlValidationPlanRepository.QueueProjectAsync(connection, transaction, projectId, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return await FindBomItemAsync(projectId, itemId, cancellationToken) ?? throw new PdmNotFoundException("BOM物料不存在。");
     }
 
     public async Task<BomItem> UpdateBomReconciliationAsync(

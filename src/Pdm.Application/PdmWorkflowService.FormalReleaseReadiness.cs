@@ -54,6 +54,8 @@ public sealed partial class PdmWorkflowService
                     : "来源已删除，待确认处理");
         }
 
+        foreach (var item in await UnconfirmedApplicationRowsAsync(included, cancellationToken))
+            AddFormalReleaseIssue(issues, item.Id, PendingApplicationSync);
         if (kind == BomKind.Standard)
             foreach (var (item, failures) in await ReadStandardMaterialMasterIssuesAsync(included, cancellationToken))
                 foreach (var failure in failures) AddFormalReleaseIssue(issues, item.Id, failure);
@@ -70,6 +72,29 @@ public sealed partial class PdmWorkflowService
             await RequireReleaseSourceUnitsAsync(projectId, included, settings, cancellationToken, snapshot, releaseIssues: issues);
         }
         return issues;
+    }
+
+    private const string PendingApplicationSync = "料号已批准，须同步 U9C 成功后才能发布";
+
+    private async Task<BomItem[]> UnconfirmedApplicationRowsAsync(IEnumerable<BomItem> rows, CancellationToken ct)
+    {
+        if (materialRepository is null) return [];
+        var selected = rows.Where(row => row.Kind is (BomKind.Standard or BomKind.Electrical)
+            && !row.IsPendingRemoval && !BomMaterialCodeApplicationRules.IsRemoved(row)
+            && !string.IsNullOrWhiteSpace(row.DrawingNumber)).ToArray();
+        if (selected.Length == 0) return [];
+        var codes = selected.Select(row => row.DrawingNumber.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var blocked = (await materialRepository.FindUnconfirmedApplicationCodesAsync(codes, ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return selected.Where(row => blocked.Contains(row.DrawingNumber.Trim())).ToArray();
+    }
+
+    private async Task EnsureApprovedCodesSyncedAsync(IEnumerable<BomItem> rows, CancellationToken ct)
+    {
+        var blocked = await UnconfirmedApplicationRowsAsync(rows, ct);
+        if (blocked.Length == 0) return;
+        var codes = blocked.Select(row => row.DrawingNumber.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        throw new PdmRuleException($"{PendingApplicationSync}。请核对料号 {string.Join("、", codes.Take(10))}"
+            + (codes.Length > 10 ? $" 等 {codes.Length} 项" : "") + " 的同步状态，成功后重试。");
     }
 
     private static void AddFormalReleaseIssue(Dictionary<Guid, List<string>> issues, Guid itemId, string issue)
