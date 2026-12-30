@@ -538,14 +538,15 @@ public sealed class MaterialService(
             if (material.U9IsEffective == false) issues.Add("料品主档已停用");
         }
         Compare("型号", item.Specification, material.Specification);
-        Compare("品牌", item.Brand, material.Brand);
+        Compare("品牌", item.Brand, material.Brand, material.DisplayBrand);
         return issues;
 
-        void Compare(string label, string? drawingValue, string? masterValue)
+        void Compare(string label, string? drawingValue, string? masterValue, string? canonicalValue = null)
         {
             if (string.IsNullOrWhiteSpace(drawingValue)) issues.Add($"图档{label}缺失");
             else if (string.IsNullOrWhiteSpace(masterValue)) issues.Add($"料品主档{label}缺失");
-            else if (!string.Equals(drawingValue.Trim(), masterValue.Trim(), StringComparison.OrdinalIgnoreCase))
+            else if (!string.Equals(drawingValue.Trim(), masterValue.Trim(), StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(drawingValue.Trim(), canonicalValue?.Trim(), StringComparison.OrdinalIgnoreCase))
                 issues.Add($"{label}与料品主档不一致");
         }
     }
@@ -987,7 +988,7 @@ public sealed class MaterialService(
         MaterialSyncTask? materialSyncTask = null;
         if (material.ApprovalStatus == MaterialApprovalStatus.Draft)
             (material, materialSyncTask) = await ApproveCoreAsync(material.Id, material.RowVersion, actor, cancellationToken,
-                materialCodeApplicationId: application.Id);
+                materialCodeApplicationId: application.Id, standardizationApproval: true);
         else if (!material.U9SyncConfirmed)
             materialSyncTask = (await materials.ListSyncTasksAsync(cancellationToken))
                 .FirstOrDefault(task => task.MaterialId == material.Id && task.Status == MaterialSyncStatus.PreviewReady);
@@ -1112,7 +1113,9 @@ public sealed class MaterialService(
         CancellationToken cancellationToken)
     {
         await RequireAnyPermissionAsync(actor, role, [PermissionCodes.MaterialApply, PermissionCodes.MaterialManage], cancellationToken);
-        if (brandCatalog is not null) command = command with { Brand = await brandCatalog.NormalizeAsync(command.Brand, null, cancellationToken) };
+        var brand = brandCatalog is null ? new MaterialBrandSelection(command.Brand, false)
+            : await brandCatalog.ResolveAsync(command.Brand, null, true, cancellationToken);
+        command = command with { Brand = brand.Name };
         var category = await RequireCreatableCategoryAsync(command.CategoryCode, command.Kind, cancellationToken);
         var now = timeProvider.GetUtcNow();
         var normalized = Normalize(Guid.NewGuid(), command, null, actor, now, category.Code);
@@ -1120,7 +1123,7 @@ public sealed class MaterialService(
         ValidateDuplicateRuleValues(duplicateRule, normalized.Name, normalized.Specification, normalized.Brand);
         var duplicates = await FindDuplicateMaterialsAsync(normalized.Name, normalized.Specification, normalized.Brand, duplicateRule, null, cancellationToken);
         if (duplicates.Count > 0) throw DuplicateConflict(duplicateRule, duplicates);
-        var requiresApproval = await RequiresApprovalAsync(category.Code, cancellationToken);
+        var requiresApproval = brand.NeedsApproval || await RequiresApprovalAsync(category.Code, cancellationToken);
         if (!requiresApproval)
         {
             ValidateForApproval(normalized with { MaterialCode = "PDM-AUTO-APPROVAL" });
@@ -1205,7 +1208,7 @@ public sealed class MaterialService(
         if (existing.IsArchived) throw new PdmRuleException("已归档料品不能修改。");
         if (existing.ApprovalStatus != MaterialApprovalStatus.Draft) throw new PdmRuleException("已批准物料不可直接修改，请通过后续变更流程处理。");
         if (command.ExpectedRowVersion is null) throw new PdmRuleException("更新物料必须提供数据版本。");
-        if (brandCatalog is not null) command = command with { Brand = await brandCatalog.NormalizeAsync(command.Brand, existing.Brand, cancellationToken) };
+        if (brandCatalog is not null) command = command with { Brand = (await brandCatalog.ResolveAsync(command.Brand, existing.Brand, true, cancellationToken)).Name };
         var category = await RequireCreatableCategoryAsync(command.CategoryCode ?? existing.CategoryCode, command.Kind, cancellationToken);
         var updated = Normalize(materialId, command, existing, actor, timeProvider.GetUtcNow(), category.Code);
         var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
@@ -1550,7 +1553,7 @@ public sealed class MaterialService(
     public async Task<(PdmMaterial Material, MaterialSyncTask Task)> ApproveAsync(Guid materialId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
     {
         await RequirePermissionAsync(actor, role, PermissionCodes.MaterialManage, cancellationToken);
-        return await ApproveCoreAsync(materialId, expectedRowVersion, actor, cancellationToken);
+        return await ApproveCoreAsync(materialId, expectedRowVersion, actor, cancellationToken, standardizationApproval: true);
     }
 
     public async Task<PdmMaterial> RejectAsync(Guid materialId, long expectedRowVersion, string? comment, string actor, UserRole role, CancellationToken cancellationToken)
@@ -1591,7 +1594,7 @@ public sealed class MaterialService(
         Guid? releasePackageId = null,
         BomItem? approvedCopy = null,
         ProjectBomHeaderKind? headerKind = null,
-        Guid? materialCodeApplicationId = null)
+        Guid? materialCodeApplicationId = null, bool standardizationApproval = false)
     {
         var material = await materials.FindMaterialAsync(materialId, cancellationToken) ?? throw new PdmNotFoundException("物料主档不存在。");
         if (material.IsArchived) throw new PdmRuleException("已归档料品不能批准。");
@@ -1603,6 +1606,13 @@ public sealed class MaterialService(
         {
             var reservation = await ReserveAvailableMaterialCodeAsync(category, material.UnitCode, cancellationToken);
             materialForApproval = material with { MaterialCode = reservation.Code };
+        }
+        string? confirmedBrand = null;
+        if (brandCatalog is not null && headerKind is null && (standardizationApproval || automaticApproval))
+        {
+            var selection = await brandCatalog.ResolveAsync(materialForApproval.Brand, null, standardizationApproval, cancellationToken);
+            materialForApproval = materialForApproval with { Brand = selection.Name };
+            if (standardizationApproval) confirmedBrand = selection.Name;
         }
         // 旧申请可能没有规格，保留原校验和快照，不在重试时改写旧料品。
         if (headerKind is { } kind && !string.IsNullOrWhiteSpace(materialForApproval.Specification))
@@ -1670,7 +1680,7 @@ public sealed class MaterialService(
             releasePackageId?.ToString() ?? (automaticApproval
                 ? $"按系统自动审批规则批准并生成U9C请求预览：{materialForApproval.MaterialCode} · {rule.U9CategoryCode}"
                 : $"批准物料并生成U9C请求预览：{materialForApproval.MaterialCode} · {rule.U9CategoryCode}"));
-        return await materials.ApproveAndEnqueueAsync(materialForApproval, expectedRowVersion, rule.U9CategoryCode, task, audit, cancellationToken);
+        return await materials.ApproveAndEnqueueAsync(materialForApproval, expectedRowVersion, rule.U9CategoryCode, task, audit, cancellationToken, confirmedBrand);
     }
 
     private async Task<bool> RequiresApprovalAsync(string categoryCode, CancellationToken cancellationToken)
@@ -1712,6 +1722,7 @@ public sealed class MaterialService(
         if (existing.ApprovalStatus != MaterialApprovalStatus.Approved)
             throw new PdmRuleException("只有已批准料品才能通过变更流程修改。");
         if (command.ExpectedRowVersion is null) throw new PdmRuleException("变更料品必须提供数据版本。");
+        if (brandCatalog is not null) command = command with { Brand = await brandCatalog.NormalizeAsync(command.Brand, existing.Brand, cancellationToken) };
         var categoryCode = command.CategoryCode ?? existing.CategoryCode ?? existing.U9CategoryCode;
         if (string.IsNullOrWhiteSpace(categoryCode)) categoryCode = (await RequireEnabledCategoryRuleAsync(command.Kind, cancellationToken)).U9CategoryCode;
         var currentCategory = await materials.FindCategoryAsync(categoryCode, cancellationToken)

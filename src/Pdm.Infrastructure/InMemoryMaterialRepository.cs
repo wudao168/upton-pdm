@@ -8,6 +8,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
 {
     private readonly object gate = new();
     private readonly IPdmRepository? projectRepository;
+    private readonly InMemoryMaterialBrandRepository? brandRepository;
     private readonly ConcurrentDictionary<Guid, PdmMaterial> materials = new();
     private readonly ConcurrentDictionary<Guid, MaterialSyncTask> tasks = new();
     private readonly ConcurrentDictionary<Guid, MaterialSyncBatch> syncBatches = new();
@@ -28,9 +29,10 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         U9MaterialContract.CreatePath, U9MaterialContract.QueryPath, false, "system", DateTimeOffset.UnixEpoch,
         UnitCodeMappings: new Dictionary<string, string>());
 
-    public InMemoryMaterialRepository(TimeProvider timeProvider, IPdmRepository? projectRepository = null)
+    public InMemoryMaterialRepository(TimeProvider timeProvider, IPdmRepository? projectRepository = null, IMaterialBrandRepository? brandRepository = null)
     {
         this.projectRepository = projectRepository;
+        this.brandRepository = brandRepository as InMemoryMaterialBrandRepository;
         if (projectRepository is InMemoryPdmRepository projects) projects.MaterialApplications = this;
         var now = timeProvider.GetUtcNow();
         rules[MaterialKind.Electrical] = new(MaterialKind.Electrical, "0101", "电气外购件", MaterialSupplyMode.Purchase, true, "system", now);
@@ -936,7 +938,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
         }
     }
 
-    public Task<(PdmMaterial Material, MaterialSyncTask Task)> ApproveAndEnqueueAsync(PdmMaterial material, long expectedRowVersion, string u9CategoryCode, MaterialSyncTask task, AuditEntry audit, CancellationToken cancellationToken)
+    public Task<(PdmMaterial Material, MaterialSyncTask Task)> ApproveAndEnqueueAsync(PdmMaterial material, long expectedRowVersion, string u9CategoryCode, MaterialSyncTask task, AuditEntry audit, CancellationToken cancellationToken, string? confirmedBrand = null)
     {
         lock (gate)
         {
@@ -959,6 +961,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
                 UpdatedAt = audit.OccurredAt,
                 RowVersion = current.RowVersion + 1
             };
+            if (confirmedBrand is not null) brandRepository?.ConfirmApproved(confirmedBrand);
             materials[material.Id] = approved;
             tasks[task.Id] = task;
             return Task.FromResult((approved, task));

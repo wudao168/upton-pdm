@@ -506,7 +506,8 @@ public interface IMaterialRepository
         string u9CategoryCode,
         MaterialSyncTask task,
         AuditEntry audit,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? confirmedBrand = null);
     Task<IReadOnlyList<MaterialSyncTask>> ListSyncTasksAsync(CancellationToken cancellationToken, bool includeCompletedBy = false);
     Task<MaterialSyncTask?> FindSyncTaskAsync(Guid taskId, CancellationToken cancellationToken);
     Task<MaterialSyncTask> RetrySyncTaskAsync(

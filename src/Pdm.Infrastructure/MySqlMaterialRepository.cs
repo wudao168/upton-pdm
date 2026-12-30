@@ -33,10 +33,21 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     public async Task<IReadOnlyList<string>> ListMaterialBrandsAsync(string? query, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
+        var term = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+        var aliases = await ReadBrandAliasesForSearchAsync(connection, [term ?? string.Empty], cancellationToken);
         var brands = await connection.QueryAsync<string>(new CommandDefinition(
-            "SELECT DISTINCT TRIM(brand) FROM material_master WHERE is_archived=0 AND NULLIF(TRIM(brand),'') IS NOT NULL" +
-            " AND (@Query IS NULL OR LOCATE(UPPER(@Query),UPPER(TRIM(brand)))>0) ORDER BY TRIM(brand) LIMIT 50",
-            new { Query = string.IsNullOrWhiteSpace(query) ? null : query.Trim() }, cancellationToken: cancellationToken));
+            """
+            WITH source_brands AS (
+                SELECT DISTINCT UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin AS brand_key
+                FROM material_master WHERE is_archived=0 AND NULLIF(TRIM(brand),'') IS NOT NULL
+                AND (@term IS NULL OR LOCATE(UPPER(@term),UPPER(TRIM(brand)))>0
+                    OR UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @AliasNames)
+            )
+            SELECT DISTINCT COALESCE(b.name,s.brand_key) AS brand_name
+            FROM source_brands s LEFT JOIN material_brand_alias a ON a.alias_key=s.brand_key
+            LEFT JOIN material_brand b ON b.id=a.brand_id
+            WHERE b.id IS NULL OR b.is_active=1 ORDER BY brand_name LIMIT 50
+            """, new { term, AliasNames = aliases.Keys.ToArray() }, cancellationToken: cancellationToken));
         return brands.ToArray();
     }
 
@@ -54,13 +65,14 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 cancellationToken: cancellationToken))).ToArray();
             if (exact.Length > 0) return exact.Select(MapMaterial).ToArray();
         }
+        var aliases = await ReadBrandAliasesForSearchAsync(connection, [query?.Trim() ?? string.Empty], cancellationToken);
         var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
             MaterialSelect +
             " WHERE (@IncludeArchived=1 OR is_archived=0)" +
             " AND (@CategoryCode IS NULL OR category_code=@CategoryCode)" +
-            " AND (@Query IS NULL OR material_code LIKE @Query OR name LIKE @Query OR specification LIKE @Query OR material LIKE @Query OR brand LIKE @Query OR purchase_link LIKE @Query)" +
+            " AND (@Query IS NULL OR material_code LIKE @Query OR name LIKE @Query OR specification LIKE @Query OR material LIKE @Query OR brand LIKE @Query OR UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @AliasNames OR purchase_link LIKE @Query)" +
             " ORDER BY is_recommended DESC,reference_count DESC,material_code LIMIT @Limit",
-            new { Query = normalizedQuery, CategoryCode = normalizedCategory, IncludeArchived = includeArchived, Limit = Math.Clamp(limit, 1, 500) },
+            new { Query = normalizedQuery, AliasNames = aliases.Keys.ToArray(), CategoryCode = normalizedCategory, IncludeArchived = includeArchived, Limit = Math.Clamp(limit, 1, 500) },
             cancellationToken: cancellationToken));
         return rows.Select(MapMaterial).ToArray();
     }
@@ -80,15 +92,20 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         var search = MaterialKeywordSearch.Parse(query);
         var normalizedCategory = string.IsNullOrWhiteSpace(categoryCode) ? null : $"{categoryCode.Trim()}%";
         var normalizedBrand = string.IsNullOrWhiteSpace(brand) ? null : brand.Trim();
+
         var normalizedPageSize = Math.Clamp(pageSize, 1, 200);
         var normalizedPage = Math.Max(page, 1);
         var filters = includeArchived && picker is null ? " WHERE 1=1" : " WHERE is_archived=0";
         if (normalizedCategory is not null) filters += " AND category_code LIKE @CategoryCode";
-        if (normalizedBrand is not null && picker is null) filters += " AND brand=@Brand";
+        var brandNames = await ReadEquivalentBrandNamesAsync(connection, normalizedBrand, cancellationToken);
+        bool BrandMatches(string? value) => picker!.MatchesBrand(value, normalizedBrand)
+            || value is not null && brandNames.Contains(value.Trim().ToUpperInvariant(), StringComparer.Ordinal);
+        if (normalizedBrand is not null && picker is null) filters += " AND UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @BrandNames";
         var parameters = new DynamicParameters(new
         {
             CategoryCode = normalizedCategory,
             Brand = normalizedBrand,
+            BrandNames = brandNames,
             Offset = (long)(normalizedPage - 1) * normalizedPageSize,
             PageSize = normalizedPageSize
         });
@@ -112,8 +129,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             parameters.Add("ExactCode", exactCode);
             var exact = await connection.QuerySingleOrDefaultAsync<MaterialRow>(new CommandDefinition(
                 MaterialSelect + filters + " AND material_code=@ExactCode", parameters, cancellationToken: cancellationToken));
-            var exactBrands = picker is null ? null : MaterialPickerFilter.SortBrandOptions([exact?.Brand]);
-            if (picker is not null && !picker.MatchesBrand(exact?.Brand, normalizedBrand)) exact = null;
+            var exactBrands = picker is null ? null : MaterialPickerFilter.SortBrandOptions([exact?.DisplayBrand ?? exact?.Brand]);
+            if (picker is not null && !BrandMatches(exact?.DisplayBrand ?? exact?.Brand)) exact = null;
             return new(normalizedPage == 1 && exact is not null ? [MapMaterial(exact)] : [],
                 exact is null ? 0 : 1, normalizedPage, normalizedPageSize, exactBrands);
         }
@@ -126,7 +143,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 parameters, cancellationToken: cancellationToken));
             brands = MaterialPickerFilter.SortBrandOptions(available);
             if (normalizedBrand is not null) filters += picker.BomKind.HasValue
-                ? " AND LOCATE(LOWER(@Brand),LOWER(brand))>0" : " AND brand=@Brand";
+                ? " AND (LOCATE(LOWER(@Brand),LOWER(brand))>0 OR UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @BrandNames)"
+                : " AND UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @BrandNames";
         }
         var total = searching ? 0 : await connection.ExecuteScalarAsync<int>(new CommandDefinition(
             "SELECT COUNT(*) FROM material_master" + filters,
@@ -153,9 +171,11 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             " is_recommended DESC,reference_count DESC,material_code"
         };
         // Sort only identifiers and ranking values; load attachment counts and wide fields for this page.
+        var aliases = searching ? await ReadBrandAliasesForSearchAsync(connection,
+            search.Terms.Select(term => term.Text).Append(search.Whole.Text).ToArray(), cancellationToken) : new Dictionary<string, string>();
         if (searching)
             filters += " AND " + MySqlMaterialKeywordSearch.CandidateFilter(search, parameters,
-                "material_code", "name", "specification", "brand");
+                "material_code", "name", "specification", "brand", aliases.Keys.ToArray());
         const string pageColumns = "material_master.id,material_code,name,specification,brand,created_by,created_at,approval_status,is_archived,is_recommended";
         const string referenceColumns = ",COALESCE(material_links.link_count,0) + CASE WHEN source_bom_item_id IS NULL THEN 0 ELSE 1 END AS reference_count";
         const string referenceJoin = " LEFT JOIN (SELECT material_id,COUNT(*) AS link_count FROM bom_material_link GROUP BY material_id) material_links" +
@@ -175,8 +195,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 picker is null ? null : brand =>
                 {
                     if (!string.IsNullOrWhiteSpace(brand)) matchedBrands!.Add(brand.Trim());
-                    return picker.MatchesBrand(brand, normalizedBrand);
-                });
+                    return BrandMatches(brand);
+                }, raw => raw is not null && aliases.TryGetValue(raw.Trim().ToUpperInvariant(), out var terms) ? terms : raw);
             if (matchedBrands is not null) brands = MaterialPickerFilter.SortBrandOptions(matchedBrands);
         }
         else ids = (await connection.QueryAsync<Guid>(new CommandDefinition(candidateSql + orderBy
@@ -265,14 +285,14 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             {
                 "NAME" => "name_lookup=UPPER(TRIM(@Name))",
                 "SPECIFICATION" => "specification_lookup=UPPER(TRIM(@Specification))",
-                "BRAND" => "UPPER(TRIM(brand))=UPPER(TRIM(@Brand))",
+                "BRAND" => "UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @BrandNames",
                 _ => throw new PdmRuleException("查重字段只支持名称、型号和品牌。")
             });
         }
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
             MaterialSelect + " WHERE " + string.Join(" AND ", clauses) + " ORDER BY material_code",
-            new { Name = name?.Trim(), Specification = specification?.Trim(), Brand = brand?.Trim() },
+            new { Name = name?.Trim(), Specification = specification?.Trim(), BrandNames = await ReadEquivalentBrandNamesAsync(connection, brand, cancellationToken) },
             cancellationToken: cancellationToken));
         return rows.Select(MapMaterial).ToArray();
     }
@@ -447,8 +467,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<MaterialRow>(new CommandDefinition(
-            MaterialSelect + " WHERE approval_status='Approved' AND is_archived=0 AND UPPER(TRIM(brand))=UPPER(@Brand) AND UPPER(TRIM(specification))=UPPER(@Specification) ORDER BY material_code",
-            new { Brand = brand.Trim(), Specification = specification.Trim() }, cancellationToken: cancellationToken));
+            MaterialSelect + " WHERE approval_status='Approved' AND is_archived=0 AND UPPER(TRIM(brand)) COLLATE utf8mb4_0900_bin IN @BrandNames AND specification_lookup=UPPER(@Specification) ORDER BY material_code",
+            new { BrandNames = await ReadEquivalentBrandNamesAsync(connection, brand, cancellationToken), Specification = specification.Trim() }, cancellationToken: cancellationToken));
         return rows.Select(MapMaterial).ToArray();
     }
 
@@ -1364,7 +1384,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     }
 
     public async Task<(PdmMaterial Material, MaterialSyncTask Task)> ApproveAndEnqueueAsync(
-        PdmMaterial material, long expectedRowVersion, string u9CategoryCode, MaterialSyncTask task, AuditEntry audit, CancellationToken cancellationToken)
+        PdmMaterial material, long expectedRowVersion, string u9CategoryCode, MaterialSyncTask task, AuditEntry audit, CancellationToken cancellationToken, string? confirmedBrand = null)
     {
         await using var connection = await OpenAsync(cancellationToken);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -1373,19 +1393,21 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             var affected = await connection.ExecuteAsync(new CommandDefinition(
                 """
                 UPDATE material_master
-                SET material_code=@MaterialCode,approval_status='Approved',approved_by=@Actor,approved_at=@OccurredAt,u9_category_code=@U9CategoryCode,
+                SET material_code=@MaterialCode,brand=@Brand,approval_status='Approved',approved_by=@Actor,approved_at=@OccurredAt,u9_category_code=@U9CategoryCode,
                     sync_status='PreviewReady',updated_by=@Actor,updated_at=@OccurredAt,row_version=row_version+1
                 WHERE id=@MaterialId AND row_version=@ExpectedRowVersion AND approval_status='Draft'
                 """, new
                 {
                     MaterialId = material.Id,
                     material.MaterialCode,
+                    material.Brand,
                     ExpectedRowVersion = expectedRowVersion,
                     U9CategoryCode = u9CategoryCode,
                     Actor = audit.Actor,
                     OccurredAt = audit.OccurredAt.UtcDateTime
                 }, transaction, cancellationToken: cancellationToken));
             if (affected != 1) throw new PdmConflictException("物料主档已被批准或被其他用户修改，请刷新后重试。");
+            if (confirmedBrand is not null) await MySqlMaterialBrandRepository.ConfirmApprovedAsync(connection, transaction, confirmedBrand, cancellationToken);
             await connection.ExecuteAsync(new CommandDefinition(
                 """
                 INSERT INTO u9_material_sync_task(
@@ -2260,6 +2282,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         row.U9SyncConfirmed, Enum.Parse<MaterialDataSource>(row.SourceSystem), Enum.Parse<MaterialMasterOwner>(row.MasterOwner), Utc(row.LastU9SyncedAt),
         row.PurchaseLink, row.ReferenceCount, row.SelectionAdvice, row.ReferencePrice, row.Model3DLink, row.DocumentLink, row.IsRecommended, row.CoverImageAttachmentId)
         {
+            DisplayBrand = row.DisplayBrand,
             Model3DAttachmentCount = row.Model3DAttachmentCount,
             DocumentAttachmentCount = row.DocumentAttachmentCount,
             Drawing2DAttachmentCount = row.Drawing2DAttachmentCount,
@@ -2476,6 +2499,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                weight,weight_unit,source_bom_item_id,approval_status,approved_by,approved_at,u9_category_code,u9_item_id,u9_item_code,u9_sync_confirmed,
                source_system,master_owner,last_u9_synced_at,sync_status,created_by,created_at,updated_by,updated_at,row_version,category_code,is_archived,archived_by,archived_at,
                u9_reconciliation_message,u9_reconciled_at,u9_is_effective,
+                (SELECT b.name FROM material_brand_alias a JOIN material_brand b ON b.id=a.brand_id
+                 WHERE a.alias_key=UPPER(TRIM(material_master.brand)) COLLATE utf8mb4_0900_bin) AS display_brand,
                 (SELECT COUNT(*) FROM bom_material_link AS material_link WHERE material_link.material_id=material_master.id)
                     + CASE WHEN source_bom_item_id IS NULL THEN 0 ELSE 1 END AS reference_count,
                 (SELECT COUNT(*) FROM material_attachment AS attachment WHERE attachment.material_id=material_master.id AND attachment.attachment_kind='Model3D') AS model3d_attachment_count,
@@ -2567,6 +2592,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         public string? Material { get; init; }
         public string? Remark { get; init; }
         public string? Brand { get; init; }
+        public string? DisplayBrand { get; init; }
         public string? SurfaceTreatment { get; init; }
         public string? PurchaseLink { get; init; }
         public string? SelectionAdvice { get; init; }

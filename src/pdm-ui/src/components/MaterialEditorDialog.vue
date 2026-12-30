@@ -211,7 +211,7 @@ async function refreshDrawingVersions() {
         <el-form-item v-if="!kitMode" label="计量单位" required><el-select v-model="form.unitCode" :disabled="u9FieldsLocked" filterable placeholder="请选择U9C计量单位"><el-option v-for="unit in u9UnitOptions" :key="unit.code" :label="unit.name" :value="unit.code" /></el-select></el-form-item>
         <el-form-item :label="kitMode ? '型号' : '规格/型号'"><el-input v-model="form.specification" :disabled="kitMode || u9FieldsLocked" /></el-form-item>
         <el-form-item v-if="!kitMode" label="材质"><el-input v-model="form.material" :disabled="u9FieldsLocked" /></el-form-item>
-        <el-form-item label="品牌"><el-input v-if="kitMode" v-model="form.brand" disabled /><MaterialBrandSelect v-else v-model="form.brand" :token="token" :disabled="u9FieldsLocked" /></el-form-item>
+        <el-form-item label="品牌"><el-input v-if="kitMode" v-model="form.brand" disabled /><MaterialBrandSelect v-else v-model="form.brand" :token="token" :disabled="u9FieldsLocked" :can-request="!editingId || mainMaterial?.approvalStatus === 'Draft'" /></el-form-item>
         <el-form-item v-if="!kitMode" label="表面处理"><el-input v-model="form.surfaceTreatment" :disabled="u9FieldsLocked" /></el-form-item>
         <el-form-item v-if="!kitMode" label="重量"><el-input-number v-model="form.weight" :disabled="u9FieldsLocked" :min="0" :precision="6" /></el-form-item>
         <el-form-item v-if="!hideReferencePrice" label="参考价格"><el-input-number v-model="form.referencePrice" :min="0" :precision="2" :step="10" controls-position="right" /></el-form-item>

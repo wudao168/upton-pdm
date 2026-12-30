@@ -305,6 +305,7 @@ public sealed record PdmMaterial(
     bool IsRecommended = false,
     Guid? CoverImageAttachmentId = null)
 {
+    public string? DisplayBrand { get; init; }
     public int Model3DAttachmentCount { get; init; }
 
     public int DocumentAttachmentCount { get; init; }

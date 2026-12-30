@@ -823,7 +823,7 @@ public static class MaterialEndpointExtensions
         material.Specification,
         material.Material,
         material.Remark,
-        material.Brand,
+        Brand = material.DisplayBrand ?? MaterialBrandService.CanonicalText(material.Brand),
         material.SurfaceTreatment,
         material.Weight,
         material.WeightUnit,

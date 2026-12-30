@@ -1251,7 +1251,7 @@ async function decideSelectedCodeApplications(approved: boolean) {
   try {
     if (approved) {
       await ElMessageBox.confirm(
-        `确认批量批准已选择的 ${targets.length} 项料号申请？批准后系统分配PLM料号并自动排队同步到U9C，失败项仍留在本页可人工重试。`,
+        `确认批量批准已选择的 ${targets.length} 项料号申请？请先核对申请中的新品牌名称。批准后新品牌进入品牌库，料品进入原有同步流程。`,
         '批量批准料号申请',
         { type: 'warning', confirmButtonText: '批量批准', cancelButtonText: '取消' },
       )
@@ -1431,7 +1431,7 @@ async function saveMaterial() {
 async function approve(item: PdmMaterial) {
   try {
     await ElMessageBox.confirm(
-      `批准后将锁定料品 ${item.materialCode}，并生成U9C请求预览；批准动作本身不会写入U9C。`,
+      `请核对料品 ${item.materialCode} 的品牌 ${item.brand || '未填写'}。批准后新品牌加入品牌库，料品进入原有同步流程。`,
       '批准料品',
       { type: 'warning', confirmButtonText: '通过当前节点', cancelButtonText: '取消' },
     )

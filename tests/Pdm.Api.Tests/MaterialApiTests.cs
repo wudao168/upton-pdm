@@ -31,7 +31,7 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         using var scope = factory.Services.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<MaterialService>();
         var repository = scope.ServiceProvider.GetRequiredService<IMaterialRepository>();
-        var marker = $"BRAND-{Guid.NewGuid():N}";
+        var marker = $"BRAND-{Guid.NewGuid():N}".ToUpperInvariant();
         for (var index = 0; index < 4; index++)
         {
             var brand = index == 3 ? $"{marker}-停用" : index == 2 ? $"{marker}-施耐德" : $"{marker}-SMC";
@@ -475,6 +475,7 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
     public async Task MaterialApi_CreatesApprovesAndListsPreviewTask()
     {
         await ConfigureReadOnlyU9Async();
+        const string newBrand = "API-CREATE-BRAND-REVIEW";
         var createdResponse = await client.PostAsJsonAsync("/api/materials", new
         {
             name = "API测试电气件",
@@ -482,7 +483,7 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
             supplyMode = "Purchase",
             unitCode = "001",
             specification = "M12",
-            brand = "API-CREATE"
+            brand = "  api-create-brand-review  "
         });
         Assert.Equal(HttpStatusCode.OK, createdResponse.StatusCode);
         using var created = JsonDocument.Parse(await createdResponse.Content.ReadAsStringAsync());
@@ -492,12 +493,22 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         Assert.StartsWith("0101", materialCode);
         Assert.Equal(11, materialCode.Length);
         Assert.Equal(0, created.RootElement.GetProperty("referenceCount").GetInt32());
+        Assert.Equal(newBrand, created.RootElement.GetProperty("brand").GetString());
+        Assert.Equal("Draft", created.RootElement.GetProperty("approvalStatus").GetString());
+        var before = await client.GetFromJsonAsync<List<MaterialBrand>>("/api/material-brands/");
+        Assert.DoesNotContain(before!, brand => brand.Name == newBrand);
+        var stale = await client.PostAsync($"/api/materials/{materialId}/approve?expectedRowVersion={rowVersion + 1}", null);
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var again = await client.GetFromJsonAsync<List<MaterialBrand>>("/api/material-brands/");
+        Assert.DoesNotContain(again!, brand => brand.Name == newBrand);
 
         var approvedResponse = await client.PostAsync($"/api/materials/{materialId}/approve?expectedRowVersion={rowVersion}", null);
         Assert.Equal(HttpStatusCode.OK, approvedResponse.StatusCode);
         using var approved = JsonDocument.Parse(await approvedResponse.Content.ReadAsStringAsync());
         Assert.Equal("0101", approved.RootElement.GetProperty("material").GetProperty("u9CategoryCode").GetString());
         Assert.Equal("PreviewReady", approved.RootElement.GetProperty("task").GetProperty("status").GetString());
+        var after = await client.GetFromJsonAsync<List<MaterialBrand>>("/api/material-brands/");
+        Assert.Single(after!, brand => brand.Name == newBrand && brand.IsActive);
 
         var tasksResponse = await client.GetAsync("/api/material-sync-tasks");
         Assert.Equal(HttpStatusCode.OK, tasksResponse.StatusCode);

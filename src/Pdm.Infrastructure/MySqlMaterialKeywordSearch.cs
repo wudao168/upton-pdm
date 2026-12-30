@@ -18,12 +18,13 @@ internal static class MySqlMaterialKeywordSearch
     private const string Collation = " COLLATE utf8mb4_0900_as_ci";
 
     public static (T[] Ids, int Total) Page<T>(MaterialKeywordSearch search, IEnumerable<MaterialKeywordCandidate<T>> candidates,
-        int page, int size, CancellationToken ct, Func<string?, bool>? acceptBrand = null)
+        int page, int size, CancellationToken ct, Func<string?, bool>? acceptBrand = null, Func<string?, string?>? searchableBrand = null)
     {
         var matched = candidates.Select(item =>
         {
             ct.ThrowIfCancellationRequested();
-            return (Item: item, Rank: search.Rank(item.MaterialCode, item.Name, item.Specification, item.Brand));
+            return (Item: item, Rank: Math.Max(search.Rank(item.MaterialCode, item.Name, item.Specification, item.Brand),
+                searchableBrand is null ? MaterialKeywordSearch.NoMatch : search.Rank(item.MaterialCode, item.Name, item.Specification, searchableBrand(item.Brand))));
         }).Where(item => item.Rank != MaterialKeywordSearch.NoMatch && (acceptBrand?.Invoke(item.Item.Brand) ?? true))
             .OrderByDescending(item => item.Rank).ToArray();
         var offset = (int)Math.Min((long)(page - 1) * size, matched.Length);
@@ -31,7 +32,7 @@ internal static class MySqlMaterialKeywordSearch
     }
 
     public static string CandidateFilter(MaterialKeywordSearch search, DynamicParameters parameters,
-        string code, string name, string model, string brand)
+        string code, string name, string model, string brand, string[]? aliasNames = null)
     {
         var formalCode = search.Terms.FirstOrDefault(term => term.IsFormalCode);
         if (formalCode is not null)
@@ -46,6 +47,11 @@ internal static class MySqlMaterialKeywordSearch
             .OrderByDescending(term => term.Folded.Length).FirstOrDefault() ?? search.Whole;
         parameters.Add("KeywordCandidate", anchor.Folded);
         var literal = Any([code, name, model, brand], field => $"LOCATE({Parameter("KeywordCandidate")},{Collated(field)})>0");
+        if (aliasNames is { Length: > 0 })
+        {
+            parameters.Add("KeywordAliasNames", aliasNames);
+            literal = $"({literal} OR UPPER(TRIM({brand})) COLLATE utf8mb4_0900_bin IN @KeywordAliasNames)";
+        }
         var modelAnchor = anchor.Model.Replace("-", "", StringComparison.Ordinal);
         if (modelAnchor.Length == 0) return literal;
 

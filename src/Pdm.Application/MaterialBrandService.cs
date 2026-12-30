@@ -3,10 +3,13 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed record MaterialBrand(Guid Id, string Name, bool IsActive, long RowVersion, IReadOnlyList<string> PreviousNames);
+public sealed record MaterialBrandSelection(string? Name, bool NeedsApproval);
+
 public interface IMaterialBrandRepository
 {
     Task<IReadOnlyList<MaterialBrand>> ListAsync(CancellationToken ct);
     Task<MaterialBrand> SaveAsync(MaterialBrand brand, long? expectedVersion, CancellationToken ct);
+    Task<MaterialBrand?> FindAsync(string name, CancellationToken ct);
 }
 
 public sealed class MaterialBrandService(IMaterialBrandRepository brands, IPdmRepository pdm, TimeProvider clock)
@@ -26,7 +29,7 @@ public sealed class MaterialBrandService(IMaterialBrandRepository brands, IPdmRe
     public async Task<MaterialBrand> SaveAsync(Guid? id, string name, bool active, long? version, string actor, UserRole role, CancellationToken ct)
     {
         if (!await pdm.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialManage, ct)) throw new UnauthorizedAccessException("当前账号没有品牌库维护权限。");
-        name = name?.Trim() ?? "";
+        name = CanonicalText(name) ?? "";
         if (name.Length is 0 or > 160) throw new PdmRuleException("品牌名称须为1至160个字符。");
         var catalog = await brands.ListAsync(ct);
         var current = id.HasValue ? catalog.FirstOrDefault(brand => brand.Id == id) ?? throw new PdmNotFoundException("品牌不存在，请刷新品牌库。") : null;
@@ -40,12 +43,27 @@ public sealed class MaterialBrandService(IMaterialBrandRepository brands, IPdmRe
         return saved;
     }
 
-    public async Task<string?> NormalizeAsync(string? value, string? existing, CancellationToken ct)
+    public static string? CanonicalText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToUpperInvariant();
+
+    public async Task<MaterialBrandSelection> ResolveAsync(string? value, string? existing, bool canRequest, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        var brand = (await brands.ListAsync(ct)).FirstOrDefault(brand => new[] { brand.Name }.Concat(brand.PreviousNames).Contains(value.Trim(), StringComparer.OrdinalIgnoreCase));
-        if (brand is null || !brand.IsActive && !string.Equals(existing?.Trim(), value.Trim(), StringComparison.OrdinalIgnoreCase))
-            throw new PdmRuleException("请选择品牌库中已启用的品牌；缺少品牌时请由料品维护人员先在品牌库新增。");
-        return brand.Name;
+        var text = CanonicalText(value);
+        if (text is null) return new(null, false);
+        if (text.Length > 160 || text.Any(char.IsControl)) throw new PdmRuleException("品牌名称须为1至160个字符，且不能包含控制符。");
+        var brand = await brands.FindAsync(text, ct);
+        if (!string.IsNullOrWhiteSpace(existing))
+        {
+            if (string.Equals(CanonicalText(existing), text, StringComparison.Ordinal))
+                return new(existing, brand is null);
+            if (brand is not null && (await brands.FindAsync(existing, ct))?.Id == brand.Id)
+                return new(existing, false);
+        }
+        if (brand is { IsActive: true }) return new(brand.Name, false);
+        if (brand is not null) throw new PdmRuleException("该品牌已停用，请选择启用的品牌。");
+        if (canRequest) return new(text, true);
+        throw new PdmRuleException("请选择已启用的品牌。新品牌请随料品草稿提交标准化审核。");
     }
+
+    public async Task<string?> NormalizeAsync(string? value, string? existing, CancellationToken ct) =>
+        (await ResolveAsync(value, existing, false, ct)).Name;
 }
