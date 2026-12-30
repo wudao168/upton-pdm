@@ -1,0 +1,156 @@
+"""Compare aligned BOM load waves and retain the reason for every exclusion."""
+import argparse
+import collections
+import csv
+import json
+import math
+import random
+import statistics
+from pathlib import Path
+
+parser = argparse.ArgumentParser()
+parser.add_argument("batches", nargs="+", type=Path)
+parser.add_argument("--output", type=Path)
+parser.add_argument("--strict", action="store_true")
+parser.add_argument("--during", action="store_true",
+                    help="Sensitivity analysis based on CPU observed during the runs")
+parser.add_argument("--bootstrap", type=int, default=0)
+options = parser.parse_args()
+
+def read_rows(path):
+    rows = []
+    if not path.exists():
+        return rows
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        if line:
+            rows.append(json.loads(line))
+    return rows
+
+def percentile(values, p):
+    return sorted(values)[math.ceil(p * len(values)) - 1]
+
+def metric(pairs):
+    output = []
+    for side in range(2):
+        req = [q["ms"] for pair in pairs for q in pair[side]["responses"]]
+        wave = [pair[side] for pair in pairs]
+        measured = [r["managed"] / len(r["responses"]) / 1024 for r in wave if r["managed"] >= 0]
+        pauses = [r["pausedMs"] for r in wave if "pausedMs" in r]
+        output.append((len(req), statistics.median(req), percentile(req, .95), percentile(req, .99),
+            sum(r["cpuMs"] for r in wave) / len(req), statistics.median(r["wall"] for r in wave),
+            statistics.median(measured) if measured else 0, percentile(pauses, .95) if pauses else 0))
+    return output
+
+def bootstrap(pairs, rounds):
+    rng = random.Random(20261230)
+    n = len(pairs)
+    pool = [tuple([q["ms"] for q in wave["responses"]] for wave in pair) for pair in pairs]
+    t95, t99 = [], []
+    for _ in range(rounds):
+        sample = rng.choices(pool, k=n)
+        left = sorted(q for a, _ in sample for q in a)
+        right = sorted(q for _, a in sample for q in a)
+        for p, out in ((.95, t95), (.99, t99)):
+            idx = math.ceil(p * len(left)) - 1
+            out.append(right[idx] - left[idx])
+    return [percentile(out, p) for out in (t95, t99) for p in (.025, .975)]
+
+waves, groups = [], collections.defaultdict(list)
+for folder in options.batches:
+    if (folder / "control.jsonl").exists():
+        names = ("control", "candidate")
+    elif (folder / "control-note.jsonl").exists():
+        names = ("control-note", "candidate-note")
+    elif (folder / "cad-control.jsonl").exists():
+        names = ("cad-control", "cad-candidate")
+    elif (folder / "cad-same-a.jsonl").exists():
+        names = ("cad-same-a", "cad-same-b")
+    elif (folder / "save-control.jsonl").exists():
+        names = ("save-control", "save-candidate")
+    elif (folder / "live-control.jsonl").exists():
+        names = ("live-control", "live-candidate")
+    elif (folder / "stream-control.jsonl").exists():
+        names = ("stream-control", "stream-candidate")
+    elif (folder / "final-control.jsonl").exists():
+        names = ("final-control", "final-candidate")
+    else:
+        names = ("same-a", "same-b")
+    a, b = [read_rows(folder / f"{name}.jsonl") for name in names]
+    schedules = [{r["batchIndex"]: r for r in side if r["stage"] == "batch"} for side in (a, b)]
+    stage_key = lambda r: (r["stage"], r["count"], r["clients"], r["batchIndex"])
+    other = {stage_key(r): r for r in b if "responses" in r}
+    for la in a:
+        if "responses" not in la:
+            continue
+        phase, n, people, number = stage_key(la)
+        rb = other.get(stage_key(la))
+        ca, cb = [schedule.get(number) for schedule in schedules]
+        if not (rb and ca and cb):
+            continue
+        assert ca["pass"] == cb["pass"] == la["pass"] == rb["pass"]
+        assert ca["mask"] == cb["mask"] and abs(ca["tick"] - cb["tick"]) == 1
+        limit, delta = (10, 3) if options.strict else (15, 6)
+        reason = "纳入"
+        if la["pass"] < 1:
+            reason = "预热"
+        elif not options.during and max(ca["allPre"], cb["allPre"]) > 33:
+            reason = "整机负载"
+        elif not options.during and max(ca["pre"], cb["pre"]) > limit:
+            reason = "批次开始前负载"
+        elif max(ca["external"], cb["external"]) > limit:
+            reason = "批次外部负载"
+        elif abs(ca["external"] - cb["external"]) > delta:
+            reason = "配对负载差"
+        elif max(la["external"], rb["external"]) > limit:
+            reason = "波次外部负载"
+        first = "对照先" if ca["tick"] < cb["tick"] else "候选先"
+        waves.append([folder.name, phase, n, people, number, la["pass"], first, reason,
+            ca["mask"], ca["allPre"], cb["allPre"], ca["pre"], cb["pre"], ca["external"], cb["external"],
+            la["external"], rb["external"], la["wall"], rb["wall"], la["cpuMs"], rb["cpuMs"],
+            la["managed"], rb["managed"], la.get("pausedMs"), rb.get("pausedMs"),
+            json.dumps(la["responses"], separators=(",", ":")), json.dumps(rb["responses"], separators=(",", ":"))])
+        if reason == "纳入":
+            pair = (la, rb)
+            groups[(phase, n, people, "合计")].append(pair)
+            groups[(phase, n, people, first)].append(pair)
+            groups[(phase, n, people, folder.name)].append(pair)
+            if phase == "mysql-compete":
+                for status in (200, 409):
+                    status_pair = [{**x, "responses": [q for q in x["responses"] if q["code"] == status]} for x in pair]
+                    assert all(len(x["responses"]) == (1 if status == 200 else people - 1) for x in status_pair)
+                    groups[(phase, n, people, str(status))].append(status_pair)
+    print(folder.name, collections.Counter(x[7] for x in waves if x[0] == folder.name))
+
+cols = ["每版请求", "P50", "P95", "P99", "每请求进程CPU毫秒", "波次墙钟中位数", "分配KiB中位数", "GC停顿P95"]
+records = []
+for key, pairs in sorted(groups.items()):
+    left, right = metric(pairs)
+    p95 = right[2] - left[2]
+    p99 = right[3] - left[3]
+    row = [*key, len(pairs), *left, *right, p95, p99]
+    if options.bootstrap and key[-1] == "合计":
+        row.extend(bootstrap(pairs, options.bootstrap))
+    else:
+        row.extend([None] * 4)
+    records.append([round(x, 4) if isinstance(x, float) else x for x in row])
+    if key[-1] in ("合计", "对照先", "候选先"):
+        print(key, len(pairs), [round(x, 2) for x in left[1:4]], [round(x, 2) for x in right[1:4]],
+              [round(x, 2) for x in row[-4:] if x is not None])
+
+def write(path, cols, data):
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        out = csv.writer(stream)
+        out.writerow(cols)
+        out.writerows(data)
+
+if options.output:
+    options.output.mkdir(parents=True, exist_ok=True)
+    tag = ("-严格" if options.strict else "") + ("-运行中" if options.during else "")
+    write(options.output / f"performance{tag}.csv",
+          ["阶段", "行数", "账号数", "分组", "有效对数", *["对照" + c for c in cols], *["候选" + c for c in cols],
+           "P95差", "P99差", "P95差下界", "P95差上界", "P99差下界", "P99差上界"], records)
+    write(options.output / f"waves{tag}.csv",
+          ["实验", "阶段", "行数", "账号数", "批号", "轮次", "执行顺序", "纳入判断", "处理器掩码",
+           "对照整机CPU%", "候选整机CPU%", "对照采样前CPU%", "候选采样前CPU%", "对照批次外部CPU%",
+           "候选批次外部CPU%", "对照波次外部CPU%", "候选波次外部CPU%", "对照墙钟", "候选墙钟",
+           "对照CPU", "候选CPU", "对照分配", "候选分配", "对照GC停顿", "候选GC停顿", "对照请求", "候选请求"], waves)

@@ -1,0 +1,115 @@
+{
+  "smokeDb": {
+    "Passed": 2
+  },
+  "smokeRead": {
+    "Passed": 2
+  },
+  "dbA": {
+    "Passed": 2
+  },
+  "rdA": {
+    "Passed": 2
+  },
+  "dbV2A": {
+    "Passed": 2
+  },
+  "dbV2B": {
+    "Passed": 2
+  },
+  "rdV2A": {
+    "Passed": 2
+  },
+  "rdV2B": {
+    "Passed": 2
+  },
+  "apiV2": {
+    "Passed": 2
+  },
+  "domainSqlV2": {
+    "Passed": 3
+  },
+  "regressions-v2": {
+    "Passed": 1274,
+    "NotExecuted": 7
+  },
+  "noteA": {
+    "Passed": 2
+  },
+  "noteB": {
+    "Passed": 2
+  },
+  "cadAA": {
+    "Passed": 2
+  },
+  "cadAB": {
+    "Passed": 2
+  },
+  "cadBA": {
+    "Passed": 2
+  },
+  "cadApiAB": {
+    "Passed": 2
+  },
+  "cadApiBA": {
+    "Passed": 2
+  },
+  "domainSqlRelated": {
+    "Passed": 3
+  },
+  "historySql": {
+    "Passed": 1
+  },
+  "regressions-v3": {
+    "Passed": 72
+  },
+  "domainSqlV3": {
+    "Passed": 3
+  },
+  "regressions-live": {
+    "Passed": 109,
+    "Failed": 3
+  },
+  "domainSqlLive": {
+    "Passed": 3
+  },
+  "liveApi16AB": {
+    "Passed": 2
+  },
+  "liveApi16BA": {
+    "Passed": 2
+  },
+  "liveReadAB": {
+    "Passed": 2
+  },
+  "liveReadBA": {
+    "Passed": 2
+  },
+  "liveDbAB": {
+    "Passed": 2
+  },
+  "liveDbBA": {
+    "Passed": 2
+  },
+  "liveApi4": {
+    "Passed": 2
+  },
+  "liveApi4BA": {
+    "Passed": 2
+  },
+  "streamAB": {
+    "Passed": 2
+  },
+  "streamBA": {
+    "Passed": 2
+  },
+  "regressions-final": {
+    "Passed": 31
+  },
+  "finalApiAB": {
+    "Passed": 2
+  },
+  "finalApiBA": {
+    "Passed": 2
+  }
+}

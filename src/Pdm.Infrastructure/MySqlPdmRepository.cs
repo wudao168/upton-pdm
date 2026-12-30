@@ -1018,10 +1018,8 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return new ArchiveBomSource(rows.Select(MapBomItem).ToArray(), rows.ToDictionary(row => row.Id, row => row.RowVersion));
     }
 
-    private static Task<IEnumerable<BomRow>> ReadBomRowsAsync(DbConnection connection, Guid projectId,
-        string[] kinds, CancellationToken cancellationToken, DbTransaction? forUpdate = null) =>
-        connection.QueryAsync<BomRow>(new CommandDefinition(
-            """
+    private const string SelectBomRows =
+        """
             SELECT id, project_id, bom_kind, sequence_no, drawing_number, name, quantity, unit, material, specification, remark, brand, surface_treatment, heat_treatment, weight, is_wear_part, impact_stage, inventory_replacement_material_code, inventory_replacement_original_material_codes, revision_label, is_complete,
                    source_document_id, source_configuration, source_instance_path, parent_drawing_number,
                    engineering_kit_reference_id,engineering_kit_id,engineering_kit_revision_id,engineering_kit_code,engineering_kit_version_no,engineering_kit_component_id,engineering_kit_component_optional,relation_allocations_json,engineering_kit_relation_allocations_json,is_summary_quantity,source_quantity_state_json,master_filled_fields,copied_from_bom_item_id,copied_from_release_package_id,
@@ -1033,8 +1031,14 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                    property_writeback_status, row_version
             FROM bom_item
             WHERE project_id = @ProjectId AND bom_kind IN @Kinds
-            ORDER BY bom_kind, sequence_no
-            """ + (forUpdate is null ? "" : " FOR UPDATE"),
+        """;
+
+    private const string OrderBomRows = " ORDER BY bom_kind, sequence_no";
+
+    private static Task<IEnumerable<BomRow>> ReadBomRowsAsync(DbConnection connection, Guid projectId,
+        string[] kinds, CancellationToken cancellationToken, DbTransaction? forUpdate = null) =>
+        connection.QueryAsync<BomRow>(new CommandDefinition(
+            SelectBomRows + OrderBomRows + (forUpdate is null ? "" : " FOR UPDATE"),
             new { ProjectId = projectId, Kinds = kinds }, forUpdate,
             cancellationToken: cancellationToken));
 
@@ -1106,11 +1110,22 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     private async Task ReplaceBomCoreAsync(MySqlConnection connection, MySqlTransaction transaction,
         Guid projectId, BomKind kind, IReadOnlyList<BomItem> items, CancellationToken cancellationToken, string? expectedFingerprint)
     {
-        var exists = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT COUNT(*) FROM project WHERE id=@ProjectId AND is_active=1 FOR UPDATE",
-            new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
-        if (exists != 1) throw new PdmNotFoundException("项目不存在或已停用。");
-        var existingRows = await ReadBomRowsAsync(connection, projectId, [kind.ToString()], cancellationToken, transaction);
+        // 同一命令按原顺序锁定有效项目及现有明细，减少竞争队列中的一次往返。
+        // 项目无效时第二个语句不扫描明细。确认、版本及引用仍在此事务内核对。
+        const string lockProject = "SELECT COUNT(*) FROM project WHERE id=@ProjectId AND is_active=1 FOR UPDATE;";
+        const string lockBomRows = SelectBomRows
+            + " AND EXISTS (SELECT 1 FROM project WHERE id=@ProjectId AND is_active=1)"
+            + OrderBomRows + " FOR UPDATE";
+        IEnumerable<BomRow> existingRows;
+        await using (var locked = await connection.QueryMultipleAsync(new CommandDefinition(
+            lockProject + lockBomRows,
+            new { ProjectId = projectId, Kinds = new[] { kind.ToString() } },
+            transaction, cancellationToken: cancellationToken)))
+        {
+            if (await locked.ReadSingleAsync<int>() != 1)
+                throw new PdmNotFoundException("项目不存在或已停用。");
+            existingRows = await locked.ReadAsync<BomRow>();
+        }
         var existing = existingRows.ToDictionary(row => row.Id, MapBomItem);
         BomImportPlan.VerifyCurrent(expectedFingerprint, existing.Values);
         var locks = await ReadBomLocksAsync(connection, [projectId], cancellationToken, transaction);
@@ -1135,6 +1150,21 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                 "UPDATE bom_item SET sequence_no=-sequence_no WHERE project_id=@ProjectId AND bom_kind=@Kind AND id IN @Ids",
                 new { ProjectId = projectId, Kind = kind.ToString(), Ids = reorderedIds }, transaction, cancellationToken: cancellationToken));
         var now = timeProvider.GetUtcNow().UtcDateTime;
+        if (changed is [var only] && only.Kind == kind
+            && existing.TryGetValue(only.Id, out var existingItem)
+            && (only.Remark != existingItem.Remark || only.Quantity != existingItem.Quantity)
+            && SameBomRow(existingItem, only with { Remark = existingItem.Remark, Quantity = existingItem.Quantity }))
+        {
+            // 仅改数量或备注时不重写配套、套件和历史来源。行版本与复核队列在同一事务提交。
+            await connection.ExecuteAsync(new CommandDefinition(
+                """
+                UPDATE bom_item SET quantity=@Quantity, remark=@Remark, updated_at=@Now, row_version=row_version+1
+                WHERE id=@Id AND project_id=@ProjectId AND bom_kind=@Kind;
+                """ + MySqlValidationPlanRepository.QueueProjectSql,
+                new { only.Id, only.Quantity, only.Remark, Now = now, ProjectId = projectId, Kind = kind.ToString() },
+                transaction, cancellationToken: cancellationToken));
+            return;
+        }
         // Keep one transaction, but avoid one database round trip per instance.
         foreach (var batch in changed.Chunk(100))
         {

@@ -1,0 +1,138 @@
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9]+$')][string]$Id,
+    [ValidateSet('Database','Read','ApiWrite','DomainSql','HistorySql')][string]$Scenario,
+    [string]$First = 'control',
+    [string]$Second = 'candidate',
+    [int]$Passes = 192,
+    [int]$Warm = 12,
+    [int]$Limit = 10,
+    [switch]$Direct
+)
+$ErrorActionPreference = 'Stop'
+if($Id -eq 'dbB' -and (Test-Path -LiteralPath "$PSScriptRoot/revision-queued")) {
+    throw '首轮诊断结束，下一轮使用新的数量和备注保存候选'
+}
+if($Id -eq 'saveApiAB' -and (Test-Path -LiteralPath "$PSScriptRoot/rebase-live")) {
+    throw '并行发布基线已更新，后续压测由现用版本的独立构建执行'
+}
+$root = (Resolve-Path "$PSScriptRoot/../..").Path
+$dir = Join-Path $PSScriptRoot $Id
+if(Test-Path -LiteralPath $dir){throw "批次已存在 $Id"}
+[IO.Directory]::CreateDirectory($dir) | Out-Null
+[IO.File]::WriteAllText("$dir/-1.done",'ready')
+$env:DOTNET_PROCESSOR_COUNT = if($Id -match '^note') { '2' } else { '4' }
+$env:DOTNET_TieredCompilation = '1'
+$env:PAIR_DIR = $dir
+$env:QA_ROUNDS = [string]($Passes+1)
+$env:PAIR_WARM = [string]$Warm
+$env:PAIR_BG = [string]$Limit
+$env:PAIR_WAIT_SECONDS = '900'
+$env:PAIR_SCENARIO = $Scenario
+$env:PAIR_FIXED_CORES = if($Id -match 'V2|^cadAA$'){ '1' } else { '0' }
+$env:PAIR_EQUAL_CADENCE = if($Id -in 'cadAB','cadBA','cadApiAB','cadApiBA' -or $Id -match '^save|^liveApi|^liveRead|^stream|^finalApi'){ '1' } else { '0' }
+$env:PAIR_WRITERS = if($Id -match '^cadApi|^saveApi|^liveApi16') { '16' } elseif($Id -eq 'save4' -or $Id -match '^liveApi4') {'4'} else { '' }
+$testFilter = switch ($Scenario) {
+    'Database' { 'FullyQualifiedName~PairedDatabase.TransactionWaves' }
+    default { 'FullyQualifiedName~PairedBomBench.ManyEditors' }
+}
+$server = $null
+$testChildren = @()
+$tools = Join-Path $root '.runtime/mysql-8.4.11-winx64/bin'
+try {
+    if($Scenario -in 'Database','DomainSql','HistorySql'){
+        $env:QA_FIELD_DATA = "$dir/data"
+        $pipePrefix = switch($Scenario){
+            'DomainSql' {'UPLM_MV_QA_'}
+            'HistorySql' {'UPLM_HISTORY_JOBS_'}
+            default {'UPLM_FIELD_'}
+        }
+        $instanceId = [guid]::NewGuid().ToString('N')
+        $env:QA_FIELD_PIPE = $pipePrefix + $instanceId
+        if($Scenario -eq 'HistorySql'){
+            $env:QA_FIELD_DATA = "$PSScriptRoot/candidate/tmp/history-jobs-$instanceId/data"
+        }
+        [IO.Directory]::CreateDirectory($env:QA_FIELD_DATA) | Out-Null
+        & "$tools/mysqld.exe" --no-defaults --initialize-insecure "--datadir=$env:QA_FIELD_DATA" --skip-networking --mysqlx=OFF --skip-log-bin "--log-error=$dir/mysql.log"
+        if($LASTEXITCODE){throw '隔离库初始化失败'}
+        $server=Start-Process -FilePath "$tools/mysqld.exe" -WindowStyle Hidden -ArgumentList @(
+            '--no-defaults','--no-monitor','--skip-networking','--enable-named-pipe',
+            "--socket=$env:QA_FIELD_PIPE",'--mysqlx=OFF',('--datadir="'+$env:QA_FIELD_DATA+'"'),
+            ('--log-error="'+$dir+'/mysql.log"'),'--innodb-buffer-pool-size=128M','--skip-log-bin',
+            '--performance-schema=ON'
+        ) -PassThru
+        $server.Id | Set-Content -LiteralPath "$dir/mysqlpid"
+        $ready=$false
+        for($i=0;$i -lt 90;$i++){
+            if($server.HasExited){throw '隔离库进程提前退出'}
+            if((Get-Content -LiteralPath "$dir/mysql.log" -Tail 4 -ErrorAction SilentlyContinue) -match 'ready for connections'){$ready=$true; break}
+            Start-Sleep -Seconds 1
+        }
+        if(!$ready){throw '隔离库启动超时'}
+    }
+    if($Scenario -in 'DomainSql','HistorySql'){
+        if($Scenario -eq 'DomainSql'){$env:UPLM_MV_TEST_PIPE = $env:QA_FIELD_PIPE}
+        else{$env:UPLM_HISTORY_JOBS_TEST_PIPE = $env:QA_FIELD_PIPE}
+        $domainVariant = switch($Id){
+            'domainSqlV3' {'candidate-save'}
+            'domainSqlLive' {'live-candidate'}
+            default {'candidate'}
+        }
+        $domainTests = Join-Path $PSScriptRoot "$domainVariant/tests/Pdm.Domain.Tests/bin/Release/net10.0/Pdm.Domain.Tests.dll"
+        $filter = switch($Id){
+            'domainSqlRelated' {'FullyQualifiedName~Saved_bom_links_are_company_scoped_idempotent|FullyQualifiedName~IsolatedHeaderRemovalChecksReferences|FullyQualifiedName~MySqlReviewSessionSerializes'}
+            'historySql' {'FullyQualifiedName~MySqlMigrationConcurrentClaimAndResumable'}
+            default {'FullyQualifiedName~BomInventoryReplacementMySqlTests|FullyQualifiedName~BomLinkMySqlTests|FullyQualifiedName~BomSetReleaseMySqlTests'}
+        }
+        dotnet vstest $domainTests "/TestCaseFilter:$filter" "/Logger:trx;LogFileName=domain-sql.trx" "/ResultsDirectory:$dir"
+        if($LASTEXITCODE){throw 'MySQL 业务回归失败'}
+        return
+    }
+    $pinned = @{}
+    foreach($variant in @($First,$Second)){
+        $env:PAIR_SIDE = [string]$testChildren.Count
+        $env:QA_LOAD = "$dir/$variant.jsonl"
+        $working = Join-Path $PSScriptRoot $variant
+        $assemblyDir = "$working/tests/Pdm.Api.Tests/bin/Release/net10.0"
+        $assembly = "$assemblyDir/Pdm.Api.Tests.dll"
+        $pinned[$variant] = @(Get-ChildItem -LiteralPath $assemblyDir -Filter 'Pdm.*.dll' | Get-FileHash |
+            Select-Object @{n='Name';e={Split-Path $_.Path -Leaf}},Hash)
+        $args = if($Direct){
+            'vstest "'+$assembly+'" /TestCaseFilter:"'+$testFilter+'" /Logger:"trx;LogFileName='+$variant+'.trx" /ResultsDirectory:"'+$dir+'"'
+        }else{
+            'test tests/Pdm.Api.Tests -c Release --no-build --filter "'+$testFilter+'" --logger "trx;LogFileName='+$variant+'.trx" --results-directory "'+$dir+'"'
+        }
+        $testChildren += Start-Process -FilePath (Get-Command dotnet).Source -ArgumentList $args -WindowStyle Hidden -WorkingDirectory $working -RedirectStandardOutput "$dir/$variant.log" -RedirectStandardError "$dir/$variant.err" -PassThru
+    }
+    $pinned | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$dir/assemblies.json"
+    while(@($testChildren | Where-Object { !$_.HasExited }).Count){
+        if(@($testChildren | Where-Object {$_.HasExited -and $_.ExitCode -ne 0}).Count){
+            [IO.File]::WriteAllText("$dir/stop",'failed')
+        }
+        Start-Sleep -Seconds 3
+    }
+    $testChildren | Select-Object Id,ExitCode
+    Get-Content "$dir/$First.log","$dir/$Second.log" -Tail 8
+    if(@($testChildren | Where-Object {$_.ExitCode -ne 0}).Count){throw '压测执行未完成'}
+    if($Id -eq 'apiV2'){
+        'passed' | Set-Content -LiteralPath "$PSScriptRoot/paired-v2.done"
+        throw '成对压测已完成，常规回归由独立测试入口执行'
+    }
+    if($Scenario -eq 'Database'){
+        $query = @'
+SELECT SCHEMA_NAME,DIGEST_TEXT,COUNT_STAR,SUM_TIMER_WAIT,MAX_TIMER_WAIT,QUANTILE_95,QUANTILE_99,SUM_LOCK_TIME
+FROM performance_schema.events_statements_summary_by_digest
+WHERE LEFT(SCHEMA_NAME,9)='qa_field_' AND
+    (DIGEST_TEXT LIKE '%bom_item%' OR DIGEST_TEXT LIKE '%material_validation_work%'
+     OR DIGEST_TEXT IN ('COMMIT','ROLLBACK') OR DIGEST_TEXT LIKE 'START TRANSACTION%')
+ORDER BY SCHEMA_NAME,SUM_TIMER_WAIT DESC
+'@
+        & "$tools/mysql.exe" --no-defaults --protocol=PIPE "--socket=$env:QA_FIELD_PIPE" --user=root --batch -e $query |
+            Set-Content -LiteralPath "$dir/sql-digest.tsv"
+        if($LASTEXITCODE){throw '专用库语句计时无法导出'}
+    }
+}finally{
+    if($server -and !$server.HasExited){
+        & "$tools/mysqladmin.exe" --no-defaults --protocol=PIPE "--socket=$env:QA_FIELD_PIPE" --user=root shutdown
+        if(!$server.WaitForExit(25000)){throw '隔离库尚未退出'}
+    }
+}

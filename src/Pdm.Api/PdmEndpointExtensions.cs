@@ -1566,20 +1566,30 @@ public static class PdmEndpointExtensions
                 summarySave: summarySave, editBase: request.EditBase,
                 captureCreatedIds: editor ? ids => createdIds = ids : null);
             string? editBase = null;
+            var hasConfigurationChanges = request.ConfigurationQuantities is { Count: > 0 };
+            var reuseEditorRows = editor && summary == true && !hasConfigurationChanges
+                && saved.Count >= BomSummaryProjection.LargeEditorRowCount;
             if (request.ConfigurationQuantities is { Count: > 0 })
             {
                 await relations.ChangeQuantitiesAsync(projectId, request.ConfigurationQuantities, actor, role, cancellationToken,validateConfirmation:true);
                 saved = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken,
                     captureEditBase: editor ? value => editBase = value : null);
             }
-            else if (editor) editBase = BomSummaryProjection.EditBase(projectId, bomKind, BomSummaryProjection.Fingerprint(saved));
+            else if (editor && !reuseEditorRows)
+                editBase = BomSummaryProjection.EditBase(projectId, bomKind, BomSummaryProjection.Fingerprint(saved));
             if (summary == true)
             {
+                var working = saved;
                 saved = await BomDrawingRevision.CurrentAsync(repository, saved, cancellationToken);
+                // 图纸版次投影不会更改摘要字段。配置数量路径可能回填主档或附件，沿用原来的两次计算。
+                var projected = reuseEditorRows
+                    ? BomSummaryProjection.GroupEditorRows(working, saved,
+                        fingerprint => editBase = BomSummaryProjection.EditBase(projectId, bomKind, fingerprint))
+                    : BomSummaryProjection.Group(saved);
                 var summaryDraft = await repository.FindLatestBomVersionAsync(projectId, bomKind, BomVersionState.Draft, cancellationToken);
                 var displayById = saved.ToDictionary(item => item.Id, item => item.DisplayRevision);
                 return Results.Ok(new {
-                    items = BomSummaryProjection.Group(saved), editBase, createdIds,
+                    items = projected, editBase, createdIds,
                     draft = summaryDraft is null ? null : summaryDraft with { Items = BomSummaryProjection.Group(summaryDraft.Items
                         .Select(item => item with { DisplayRevision = displayById.GetValueOrDefault(item.Id) }).ToArray()) }
                 });

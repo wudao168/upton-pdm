@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Domain.Tests;
@@ -48,5 +49,29 @@ public sealed class BomReleaseReviewFingerprintTests
         Assert.Equal(Original(row, versions), current.Token(row));
         Assert.Equal(previous, pair.Token(row));
         Assert.Equal(without, empty.Token(row));
+    }
+
+    [Fact]
+    public async Task SingleRowReviewMapKeepsTheJsonContractAndSummaryContainsBothTokens()
+    {
+        var row = new BomItem(Guid.NewGuid(), Guid.NewGuid(), BomKind.Electrical,
+            1, "P1", "端子", 1, "001", null, null, "W1", true) { Remark = "备注" };
+        var second = row with { Id = Guid.NewGuid(), Sequence = 2 };
+        var result = await BomReleaseReviewReader.AttachAsync(null!, row.ProjectId, [row, second],
+            new Dictionary<Guid, BomReleaseConfirmation>(), default);
+
+        var tokens = result[0].ReleaseReviewTokens!;
+        var expected = result[0].ReleaseReviewToken!;
+        Assert.Equal(expected, tokens[row.Id]);
+        Assert.Equal(row.Id, Assert.Single(tokens.Keys));
+        Assert.Equal(expected, Assert.Single(tokens.Values));
+        Assert.False(tokens.TryGetValue(second.Id, out _));
+        Assert.Throws<KeyNotFoundException>(() => tokens[second.Id]);
+        Assert.Equal(JsonSerializer.Serialize(new Dictionary<Guid, string> { [row.Id] = expected }),
+            JsonSerializer.Serialize(tokens));
+        var summary = Assert.Single(BomSummaryProjection.Group(result));
+        Assert.Equal(2, summary.ReleaseReviewTokens!.Count);
+        Assert.Equal(expected, summary.ReleaseReviewTokens[row.Id]);
+        Assert.Equal(result[1].ReleaseReviewToken, summary.ReleaseReviewTokens[second.Id]);
     }
 }

@@ -1,0 +1,35 @@
+from pathlib import Path
+import collections
+import csv
+import json
+import math
+import statistics
+import sys
+
+root=Path(sys.argv[1])
+by_block=collections.defaultdict(dict)
+with (root/'waves.csv').open(encoding='utf-8-sig') as stream:
+    for row in csv.DictReader(stream):
+        if row['阶段']!='large-read' or row['纳入判断']!='纳入':
+            continue
+        key=row['实验'],int(row['批号'])//2,row['处理器掩码']
+        by_block[key][row['执行顺序']]=row
+complete={k:v for k,v in by_block.items() if {'对照先','候选先'}<=v.keys()}
+
+def percentiles(values):
+    ordered=sorted(values)
+    return (statistics.median(ordered),
+        ordered[math.ceil(.95*len(ordered))-1], ordered[math.ceil(.99*len(ordered))-1])
+
+with (root/'large-same-position.csv').open('w',encoding='utf-8-sig',newline='') as stream:
+    writer=csv.writer(stream)
+    writer.writerow(['分组','执行时段','完整相邻块','每版请求数','对照P50','对照P95','对照P99','候选P50','候选P95','候选P99'])
+    for name in sorted({k[0] for k in complete})+['合并固定核']:
+        pairs=[v for k,v in complete.items() if name==k[0] or name=='合并固定核']
+        for position, a, b in [('第一时段','对照先','候选先'),('第二时段','候选先','对照先')]:
+            x=[r['ms'] for block in pairs for r in json.loads(block[a]['对照请求'])]
+            y=[r['ms'] for block in pairs for r in json.loads(block[b]['候选请求'])]
+            if x and len(x)==len(y):
+                row=[name,position,len(pairs),len(x),*[round(q,3) for q in (*percentiles(x),*percentiles(y))]]
+                writer.writerow(row)
+                print(row)

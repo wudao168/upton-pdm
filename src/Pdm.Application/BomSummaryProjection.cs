@@ -13,6 +13,8 @@ public sealed record BomSummarySave(IReadOnlyList<BomSummaryEdit> Edits, IReadOn
 
 public static class BomSummaryProjection
 {
+    public const int LargeEditorRowCount = 1024;
+
     private static string Normalize(string? value) => value?.Trim().ToUpperInvariant() ?? string.Empty;
 
     private static object AttributeKey(BomItem item) => new {
@@ -166,7 +168,7 @@ public static class BomSummaryProjection
     // One editor read requires both a working-set fingerprint and group fingerprints.
     // Only the caller that verified the master/attachment inputs are unchanged may reuse
     // rows. Each digest still has its own ID order, array delimiters and SHA-256 computation.
-    internal static IReadOnlyList<BomItem> GroupEditorRows(IReadOnlyList<BomItem> working,
+    public static IReadOnlyList<BomItem> GroupEditorRows(IReadOnlyList<BomItem> working,
         IReadOnlyList<BomItem> display, Action<string> capture)
     {
         using var cache = new EditorRows(working.Count);
@@ -180,7 +182,7 @@ public static class BomSummaryProjection
         // Cap retained bytes per request. Larger fields simply use the normal serializer.
         private const int MaxRowBytes = 64 * 1024;
         // 大表使用较少的缓冲块，减少同时读取时同一池中反复租用、归还和分配。
-        private readonly int blockSize = count >= 1024 ? 512 * 1024 : MaxRowBytes;
+        private readonly int blockSize = count >= LargeEditorRowCount ? 512 * 1024 : MaxRowBytes;
         private const int MaxBytes = 8 * 1024 * 1024;
         private readonly Dictionary<Guid, (bool Complete, ReadOnlyMemory<byte> Json)> rows = new(count);
         private readonly List<byte[]> blocks = [];

@@ -1,0 +1,43 @@
+{
+  "Previous": "2026.12.31.000745",
+  "Version": "2026.12.31.005606",
+  "Backup": "C:\\codex file\\pdm\\.local\\backup\\bom-tail-2026.12.31.005606",
+  "Checks": {
+    "Version": "2026.12.31.005606",
+    "MatchedClientUiDirectories": 4,
+    "VerifiedFilesPerDirectory": 61,
+    "VerifiedOnly": true
+  },
+  "Routes": [
+    {
+      "Address": "http://127.0.0.1:5080",
+      "Version": "2026.12.31.005606",
+      "Health": "ok"
+    },
+    {
+      "Address": "http://192.168.2.8:5173",
+      "Version": "2026.12.31.005606",
+      "Health": "ok"
+    },
+    {
+      "Address": "https://192.168.2.8:5443",
+      "Version": "2026.12.31.005606",
+      "Health": "ok"
+    }
+  ],
+  "GrantUnchanged": true,
+  "CutoverMs": 13604,
+  "TotalMs": 15695,
+  "AssemblyHashes": {
+    "Pdm.Api.dll": "311D5059E668FDEA7E28CEA63851D271C50C0BC9637D6FC022282C4DCE648E18",
+    "Pdm.Api.pdb": "97C7A1FA2BF09A3B724F6AE0047053903EC3F9B1BF469B05CB8B0B367C24F546",
+    "Pdm.Application.dll": "C45A7A3ABB21DD3609C8B63BA80CABDB134BFB0F585733B0CC6D7C76D8D61DFF",
+    "Pdm.Application.pdb": "6007AE37357C24FD31A592374151D4C9329EBEB175113FD6A88BC1AC035655B7",
+    "Pdm.Infrastructure.dll": "872F4E4EB6D022072BC10F71F0D3E14915F6FF4107C03AEC635D2D9228CC3309",
+    "Pdm.Infrastructure.pdb": "032C49F82CCDDDB33BF8B6829982BF5DE4CEE1CD12E67D936DAD6855FBAE4FB6",
+    "Pdm.Domain.dll": "0FF234D9CBA29A5B83B8958ADE83D060F72B1C764D350A682B66FC628F2C32DE",
+    "Pdm.Domain.pdb": "D1EB40CAEE49478F1EA14C58D847BD97463CFDE3D5B7F24A4EF4A1CB8C82A32F"
+  },
+  "ExistingUiEntriesVerified": true,
+  "ExistingU9ModePreserved": true
+}

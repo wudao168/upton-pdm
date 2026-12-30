@@ -1,0 +1,54 @@
+"""Summarize GC and browser-host body transfer for the accepted 3,100-row waves."""
+from pathlib import Path
+from collections import defaultdict
+import csv
+import json
+import math
+import statistics
+import sys
+
+report = Path(sys.argv[1])
+input_folders = [Path(name) for name in sys.argv[2:]]
+by_name = {p.name: p for p in input_folders}
+data = {}
+for folder in input_folders:
+    for side in ('control','candidate'):
+        log=folder/f'{side}.jsonl'
+        if not log.exists():
+            log=folder/f'live-{side}.jsonl'
+        with log.open(encoding='utf-8-sig') as stream:
+            data[folder.name,side] = {
+                r['batchIndex']:r for r in map(json.loads,stream)
+                if r['stage']=='transfer' and r['count']==3100
+            }
+
+def p95(values):
+    return sorted(values)[math.ceil(.95*len(values))-1]
+
+def correlate(a,b):
+    if len(set(a))>1 and len(set(b))>1:
+        return round(statistics.correlation(a,b),4)
+    return ''
+
+lookup=defaultdict(list)
+with (report/'waves.csv').open(encoding='utf-8-sig') as stream:
+    for row in csv.DictReader(stream):
+        if row['纳入判断']!='纳入' or row['行数']!='3100' or row['实验'] not in by_name:
+            continue
+        for name,side in [('对照','control'),('候选','candidate')]:
+            transfer=data[row['实验'],side][int(row['批号'])]
+            lookup['全部',name].append((row,transfer))
+            lookup[row['执行顺序'],name].append((row,transfer))
+
+with (report/'large-stages.csv').open('w',encoding='utf-8-sig',newline='') as stream:
+    out=csv.writer(stream)
+    out.writerow(['执行顺序','版本','纳入波次','完整响应每请求P95毫秒','测试端再次复制每请求P95毫秒',
+        '请求墙钟P95毫秒','GC停顿P95毫秒','GC停顿与同波墙钟相关系数','外部CPU与同波墙钟相关系数'])
+    for (order,name), rows in sorted(lookup.items()):
+        received = [sec for _, r in rows for sec in r['received']]
+        copied = [sec for _, r in rows for sec in r['copied']]
+        pauses = [float(r[name+'GC停顿']) for r,_ in rows]
+        walls = [float(r[name+'墙钟']) for r,_ in rows]
+        outside = [float(r[name+'波次外部CPU%']) for r,_ in rows]
+        out.writerow([order,name,len(rows),*[round(p95(v),4) for v in [received,copied,walls,pauses]],
+            correlate(pauses,walls),correlate(outside,walls)])

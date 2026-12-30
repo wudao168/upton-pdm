@@ -1,0 +1,46 @@
+{
+  "control": [
+    {
+      "Name": "Pdm.Api.dll",
+      "Hash": "568EAB94B7AF0050FA7629CD65B0B73EA46705FE8B28C002D5A3992A7DB31780"
+    },
+    {
+      "Name": "Pdm.Api.Tests.dll",
+      "Hash": "599048376938971E5BA4D41F32ABE0A9F2A3801936E4CDD449A59A262DF73BCF"
+    },
+    {
+      "Name": "Pdm.Application.dll",
+      "Hash": "F2CBB2426075456CD4E193FC4FCDE7EBDC771293467F52368B1F26EAB9A0DB7E"
+    },
+    {
+      "Name": "Pdm.Domain.dll",
+      "Hash": "4612213A929B7979B57885C4BD9571BAC9A943FD4319FB163D4498376880C3B5"
+    },
+    {
+      "Name": "Pdm.Infrastructure.dll",
+      "Hash": "79BD8AD5A32F9C308B902775FD79B19A2D9E723BEC4EB8F8CC2BFF459D94AF12"
+    }
+  ],
+  "candidate": [
+    {
+      "Name": "Pdm.Api.dll",
+      "Hash": "568EAB94B7AF0050FA7629CD65B0B73EA46705FE8B28C002D5A3992A7DB31780"
+    },
+    {
+      "Name": "Pdm.Api.Tests.dll",
+      "Hash": "F340C18DE1500B095B0CBF0A2DDA61A0E8B5C8B36E36A1750EB9D67BD0C10F63"
+    },
+    {
+      "Name": "Pdm.Application.dll",
+      "Hash": "A159C92EE30E890E130668062F8E1BFE2C957C0196075C89D950CE0226885EDB"
+    },
+    {
+      "Name": "Pdm.Domain.dll",
+      "Hash": "4612213A929B7979B57885C4BD9571BAC9A943FD4319FB163D4498376880C3B5"
+    },
+    {
+      "Name": "Pdm.Infrastructure.dll",
+      "Hash": "5E741A2E85E5A977A924446E0D56FDE5234BCA7EBFE446A007741E548EC044B3"
+    }
+  ]
+}

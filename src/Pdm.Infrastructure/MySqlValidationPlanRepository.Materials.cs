@@ -9,12 +9,14 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlValidationPlanRepository : IMaterialValidationRepository
 {
+    internal const string QueueProjectSql = """
+        INSERT INTO material_validation_work(project_id)
+        VALUES(@ProjectId)
+        ON DUPLICATE KEY UPDATE project_id=VALUES(project_id)
+        """;
+
     internal static Task QueueProjectAsync(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, Guid projectId, CancellationToken ct) =>
-        db.ExecuteAsync(new CommandDefinition("""
-            INSERT INTO material_validation_work(project_id)
-            VALUES(@projectId)
-            ON DUPLICATE KEY UPDATE project_id=VALUES(project_id)
-            """, new { projectId }, tx, cancellationToken: ct));
+        db.ExecuteAsync(new CommandDefinition(QueueProjectSql, new { ProjectId = projectId }, tx, cancellationToken: ct));
 
     public async Task<IReadOnlyList<Guid>> ReadLinksAsync(Guid company, Guid material, CancellationToken ct)
     {

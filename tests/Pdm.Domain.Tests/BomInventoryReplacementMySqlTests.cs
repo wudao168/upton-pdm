@@ -94,6 +94,49 @@ public sealed class BomInventoryReplacementMySqlTests(ITestOutputHelper output)
             Assert.Equal(initialVersions + 3, await RevisionSum());
             var reloadedAllocations = await repository.GetBomAsync(projectId, BomKind.Standard, default);
             Assert.Equal(originalGroup.OptionIds.Reverse(), reloadedAllocations[0].RelationAllocations.Single().Groups.Single().OptionIds);
+            var withRemarks = (await repository.GetBomItemsForUpdateAsync(projectId, BomKind.Standard, default)).ToArray();
+            var remarkVersion = await RevisionSum();
+            foreach (var remark in new string?[] { "备注 \"\\\r\n", "", null })
+            {
+                var expected = BomSummaryProjection.Fingerprint(withRemarks);
+                await db.ExecuteAsync("DELETE FROM material_validation_work WHERE project_id=@projectId", new { projectId });
+                withRemarks[0] = withRemarks[0] with { Remark = remark };
+                await repository.ReplaceBomAsync(projectId, BomKind.Standard, withRemarks, default, expected);
+                Assert.Equal(++remarkVersion, await RevisionSum());
+                Assert.Equal(1, await db.QuerySingleAsync<int>(
+                    "SELECT COUNT(*) FROM material_validation_work WHERE project_id=@projectId", new { projectId }));
+                var updated = await repository.GetBomItemsForUpdateAsync(projectId, BomKind.Standard, default);
+                Assert.Equal(remark, updated[0].Remark);
+                Assert.Equal(BomSummaryProjection.Fingerprint(withRemarks), BomSummaryProjection.Fingerprint(updated));
+                await Assert.ThrowsAsync<PdmConflictException>(() =>
+                    repository.ReplaceBomAsync(projectId, BomKind.Standard, updated, default, expected));
+                Assert.Equal(remarkVersion, await RevisionSum());
+            }
+            var beforeQuantity = BomSummaryProjection.Fingerprint(withRemarks);
+            var changedQuantity = withRemarks.ToArray();
+            changedQuantity[0] = changedQuantity[0] with { Quantity = changedQuantity[0].Quantity + 1 };
+            await db.ExecuteAsync("""
+                CREATE TRIGGER qa_validation_queue_failure
+                BEFORE INSERT ON material_validation_work FOR EACH ROW
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='QA validation queue failure'
+                """);
+            try
+            {
+                var failed = await Assert.ThrowsAsync<MySqlException>(() =>
+                    repository.ReplaceBomAsync(projectId, BomKind.Standard, changedQuantity, default, beforeQuantity));
+                Assert.Equal(1644, failed.Number);
+                Assert.Equal(remarkVersion, await RevisionSum());
+                Assert.Equal(beforeQuantity, BomSummaryProjection.Fingerprint(
+                    await repository.GetBomItemsForUpdateAsync(projectId, BomKind.Standard, default)));
+            }
+            finally
+            {
+                await db.ExecuteAsync("DROP TRIGGER qa_validation_queue_failure");
+            }
+            await repository.ReplaceBomAsync(projectId, BomKind.Standard, changedQuantity, default, beforeQuantity);
+            Assert.Equal(remarkVersion + 1, await RevisionSum());
+            Assert.Equal(BomSummaryProjection.Fingerprint(changedQuantity), BomSummaryProjection.Fingerprint(
+                await repository.GetBomItemsForUpdateAsync(projectId, BomKind.Standard, default)));
             await repository.ReplaceBomAsync(projectId, BomKind.Standard, rows, default);
             timer.Restart();
             var baseline = await repository.GetBomAsync(projectId, BomKind.Standard, default);

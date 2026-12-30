@@ -1,0 +1,10 @@
+{
+  "Baseline": "2026.12.31.000745",
+  "DocumentCounts": {
+    "Api": 161,
+    "Application": 288,
+    "Infrastructure": 237,
+    "Domain": 84
+  },
+  "SourceFiles": 770
+}

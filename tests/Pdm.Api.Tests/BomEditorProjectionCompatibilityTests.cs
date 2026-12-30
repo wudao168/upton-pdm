@@ -9,6 +9,43 @@ namespace Upton.Pdm.Api.Tests;
 public sealed class BomEditorProjectionCompatibilityTests
 {
     [Theory]
+    [InlineData(6)]
+    [InlineData(BomSummaryProjection.LargeEditorRowCount)]
+    public async Task SummarySaveReturnsThePersistedEditBaseAndIndependentGroupFingerprints(int count)
+    {
+        await using var factory = new PdmApiFactory();
+        var repository = factory.Services.GetRequiredService<IPdmRepository>();
+        const string actor = "summarysavecheck";
+        await ApiTestAuthorization.CreateUserAsync(repository, new(Guid.NewGuid(), actor, "汇总保存校验", "unused",
+            UserRole.Administrator, true, CompanyId: Guid.Parse("70000000-0000-0000-0000-000000000001")), default);
+        var project = await ApiTestAuthorization.CreateProjectAsync(repository, new("SUM-SAVE-CHECK", "汇总保存校验",
+            "admin", "vault", "release"), "admin", default);
+        using var client = factory.CreateClient();
+        HistoricalProjectImportApiTests.Authenticate(client, actor, UserRole.Administrator);
+        client.DefaultRequestHeaders.Add("X-UPLM-Bom-Edit", "1");
+        const BomKind kind = BomKind.Electrical;
+        var items = Enumerable.Range(1, count).Select(i => new BomItem(Guid.NewGuid(), project.Id, kind, i,
+            $"MAT-{i / 2}", "端子", 1, "001", null, "PLC", "W1", true) { Source = "Manual" }).ToArray();
+        await repository.ReplaceBomAsync(project.Id, kind, items, default);
+        var url = $"/api/projects/{project.Id}/boms/{kind}?summary=true";
+        var first = await client.GetFromJsonAsync<JsonElement>(url);
+        var inputs = items.Select(BomSummaryProjection.Input).ToArray();
+        inputs[0] = inputs[0] with { Remark = "已更改的备注" };
+
+        using var response = await client.PutAsJsonAsync(url, new { editBase = first.GetProperty("editBase").GetString(), items = inputs });
+        response.EnsureSuccessStatusCode();
+        var actual = await response.Content.ReadFromJsonAsync<JsonElement>();
+        var persisted = await repository.GetBomItemsForUpdateAsync(project.Id, kind, default);
+        Assert.Equal("已更改的备注", persisted[0].Remark);
+        var fingerprint = BomSummaryProjection.Fingerprint(persisted);
+        Assert.Equal(BomSummaryProjection.EditBase(project.Id, kind, fingerprint), actual.GetProperty("editBase").GetString());
+        var expectedGroups = BomSummaryProjection.Group(await BomDrawingRevision.CurrentAsync(repository, persisted, default));
+        Assert.Equal(expectedGroups.Select(row => (row.Id, row.SummaryFingerprint)),
+            actual.GetProperty("items").EnumerateArray().Select(row =>
+                (row.GetProperty("id").GetGuid(), row.GetProperty("summaryFingerprint").GetString())));
+    }
+
+    [Theory]
     [InlineData(481)]
     [InlineData(1023)]
     [InlineData(1024)]
