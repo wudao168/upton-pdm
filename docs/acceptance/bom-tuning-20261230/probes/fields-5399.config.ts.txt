@@ -1,0 +1,6 @@
+import { defineConfig } from '@playwright/test'
+export default defineConfig({
+ testDir: './tests/e2e', workers: 1, timeout: 120000, expect:{timeout:20000},
+ use:{launchOptions:{args:['--no-proxy-server']},baseURL:'http://192.168.2.8:5399',channel:'chrome',serviceWorkers:'block',viewport:{width:1600,height:960},screenshot:'only-on-failure'},
+ webServer:{command:'node fields-serve-5399.cjs',url:'http://192.168.2.8:5399/',reuseExistingServer:false,timeout:60000,stdout:'ignore',stderr:'ignore'}
+})

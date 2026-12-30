@@ -1,0 +1,19 @@
+# 电气 BOM 汇总读取的第二轮静态复核
+
+## 原因和范围
+
+- 对照和第一次候选在 PdmWorkflowService.GetBomAsync 都会为编辑请求计算工作行指纹。PdmEndpointExtensions.cs 的 GET 汇总处理随后调用 BomSummaryProjection.Group，重新序列化各行并按组计算指纹。两种输入按不同范围和 GUID 顺序排列，不能把组指纹拼成整表指纹。
+- bench-noaffinity.cs.txt 中的编辑客户端带 X-UPLM-Bom-Edit。1200、3100 行样本为非附件的电气手工行，每组两条。若主档、完整性和显示字段条件均满足，则分别从 2400、6200 次行序列化下降到 1200、3100 次。此为调用次数的静态推导，尚未量化耗时。
+- 项目授权仍按 ProjectBomAccess 和工作流原调用检查。原始工作行仍只从仓储读一次。BomDrawingRevision 每个项目分别取发布包及版本，手工行无图档关系。未放宽权限、合并独立授权或跳过发布历史。确认令牌和编辑基准是两个不同业务投影，仍分别计算。
+
+## 候选
+
+large2.patch 相对 hist-candidate 根目录。large2-inputs.json 可比对原始、对照及修改后三处文件摘要。新重载仅由 GET 调用，原签名和其他调用流程保持。复用场景限于请求内、工作行和主档输入同一对象、未走标准件附件捕获。当前版 BomDrawingRevision.CurrentAsync 只补 DisplayRevision、IsPublishedInBom、BomPublishedVersion，这三项不参与编辑指纹。如后续显示处理还改其他指纹字段，应停用相关复用。单行完整性改变时重新序列化该行。未缓存的行、重复 ID、单行大于 64 KiB、块空间超过 8 MiB 时自动使用原写入器。超过单行容量不会截断。原组成员顺序和组排序保持。
+
+每次请求额外使用按成员数建立的索引及最多 8 MiB 的短期字节块，块在释放时清零并归还。高并发下必须核对分配量、GC、峰值内存和尾延迟。没有跨请求或跨项目结果缓存。仅当经实测 CPU、端到端和内存结果可接受时才纳入最终候选。
+
+## 复验建议
+
+1. 在候选 tests/Pdm.Api.Tests 中放入 BomEditorProjectionCompatibilityTests.cs。独立比较普通与编辑 GET 的完整 items，另从原始工作行验证 editBase。覆盖三成员、单成员、转义、16 KiB 写入边界、64 KiB 行回退、完整性变化与内容修改后再次读取。再用既有 BomSummaryFingerprintCompatibilityTests 独立对照旧序列化格式。
+2. 使用已有编辑工作流覆盖新读后保存、旧基准并发冲突、主档变更、标准件附件、空表、禁用账号和跨项目读取。对照与候选记录同样温度、同一批数据、相同轮次，以相邻交替回合比较 8 人 1200/3100 行及 16 人 200 行。跟踪端到端 P50、P95、CPU、响应字节、错误率和 GC。完整保留慢回合。
+3. 这里只读相关源码、生成补丁和备用测试，没有编译、运行或部署。

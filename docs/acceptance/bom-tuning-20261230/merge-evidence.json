@@ -1,0 +1,198 @@
+{
+  "merge-lan": {
+    "ok": true,
+    "indexSha256": "6f17b146304a530dcc7647d61212f06c05acabb4aa60adce71450c11cea9b365",
+    "elapsedMs": 7310,
+    "mode": "lan",
+    "secure": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "merge-secure": {
+    "ok": true,
+    "indexSha256": "6f17b146304a530dcc7647d61212f06c05acabb4aa60adce71450c11cea9b365",
+    "elapsedMs": 10416,
+    "mode": "secure",
+    "secure": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "nav-lan": {
+    "ok": true,
+    "indexSha256": "cba87730cc8297f6a1636ba9153208b41e3e19558a1d7a67193d82e1eda4f8ad",
+    "elapsedMs": 8571,
+    "mode": "lan",
+    "secure": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "nav-secure": {
+    "ok": true,
+    "indexSha256": "cba87730cc8297f6a1636ba9153208b41e3e19558a1d7a67193d82e1eda4f8ad",
+    "elapsedMs": 7713,
+    "mode": "secure",
+    "secure": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "verified-lan": {
+    "ok": true,
+    "indexSha256": "cba87730cc8297f6a1636ba9153208b41e3e19558a1d7a67193d82e1eda4f8ad",
+    "elapsedMs": 7959,
+    "mode": "lan",
+    "secure": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "verified-secure": {
+    "ok": true,
+    "indexSha256": "cba87730cc8297f6a1636ba9153208b41e3e19558a1d7a67193d82e1eda4f8ad",
+    "elapsedMs": 7497,
+    "mode": "secure",
+    "secure": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "final-lan": {
+    "ok": true,
+    "indexSha256": "3a2a03110118e24986a24f50067d191aa508ac036de62f07232c479167db0dfc",
+    "elapsedMs": 6895,
+    "mode": "lan",
+    "secure": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "final-secure": {
+    "ok": true,
+    "indexSha256": "3a2a03110118e24986a24f50067d191aa508ac036de62f07232c479167db0dfc",
+    "elapsedMs": 6885,
+    "mode": "secure",
+    "secure": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "errors": []
+  },
+  "material-search": {
+    "requests": 9,
+    "errors": []
+  },
+  "material-selectors": [
+    "MaterialManagement 新增草稿处理筛选 query 搜索料品 旧料品 →  并返回第一页置顶高亮，保留附件上传弹窗",
+    "MaterialManagement 新增草稿处理筛选 query 搜索料品 料品 → 料品 并返回第一页置顶高亮，保留附件上传弹窗",
+    "MaterialManagement 新增草稿处理筛选 nameFilter 按名称筛选 旧料品 →  并返回第一页置顶高亮，保留附件上传弹窗",
+    "MaterialManagement 新增草稿处理筛选 nameFilter 按名称筛选 料品 → 料品 并返回第一页置顶高亮，保留附件上传弹窗"
+  ],
+  "reruns": [
+    {
+      "run": "mergeVit",
+      "passed": 504,
+      "failed": [
+        "MaterialManagement 新增草稿处理筛选 料品 → 料品 并返回第一页置顶高亮，保留附件上传弹窗"
+      ]
+    },
+    {
+      "run": "navVit",
+      "passed": 122,
+      "failed": [
+        "发布跟踪右侧只为已勾选物料读取可办动作，并在整批回执后更新发布包"
+      ]
+    },
+    {
+      "run": "navFix",
+      "passed": 1,
+      "failed": []
+    },
+    {
+      "run": "sideVit",
+      "passed": 19,
+      "failed": [
+        "导航查看权限 供应商只读角色只显示供应商页签",
+        "SideNav 装配场地位于生产分组首位，取消授权后隐藏",
+        "SideNav 共用高亮从旧菜单移动并缩放到新菜单，减少动态效果时直接定位",
+        "SideNav combines the project pages into one sidebar entry",
+        "SideNav combines standard resources into one sidebar entry"
+      ]
+    },
+    {
+      "run": "currentVit",
+      "passed": 24,
+      "failed": []
+    },
+    {
+      "run": "searchVit",
+      "passed": 131,
+      "failed": []
+    }
+  ]
+}

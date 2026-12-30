@@ -1,0 +1,104 @@
+324 test('material tabs show text only and project navigation uses detail label over LAN HTTP', async ({ page }, testInfo) => {
+356 test('BOM header safe removal checks both systems and requires a fresh exact code', async ({ page }, info) => {
+512 test('non-standard BOM material copy uses a distinct row after release and reload', async ({ page, baseURL }, testInfo) => {
+611 test('published removed BOM remains searchable in removal history over LAN HTTP', async ({ page }, testInfo) => {
+663 test('standard library BOM attachments are read only for execution engineers over LAN HTTP',async({page},testInfo)=>{
+694 test('BOM attachment indicators survive save reload and configured main rows over LAN HTTP',async({page},testInfo)=>{
+757 test('flat BOM quantity saves four legacy halves as one total without allocation',async({page},testInfo)=>{
+902 test('BOM top entry and repeated kits keep new sources unpublished', async ({page},testInfo) => {
+946 test('counted BOM keeps released one and changes pending configuration total to two', async ({page}) => {
+1011 test('BOM parent rows collapse by default and one main can allocate two accessory combinations', async ({page}) => {
+1078 test('BOM duplicate additions merge and locate while shared accessories and kits collapse under their owners', async ({ page }, testInfo
+1157 test('BOM name Enter links an approved material and opens published selections after saving', async ({ page }) => {
+1238 test(`related-material release gate lists unresolved rows and requires explicit choices before submission (${u9Unavailable ? 'U9 unavail
+1410 test('release quantity simulation keeps BOM multiplier and formal net demand consistent', async ({ page }, testInfo) => {
+1505 test('release quantity simulation displays first early credit and full frozen target by unit', async ({page},testInfo)=>{
+1585 test('latest selected theme survives delayed profile saves and the older login profile response', async ({ page }, testInfo) => {
+1691 test('navigation reuses information and BOM panels without repeating nameplate or U9 preview reads', async ({ page }, testInfo) => {
+1826 test('BOM hides on document navigation while cached tab state and unavailable-preview properties remain usable', async ({ page }, testIn
+1949 test('release approval copies display project numbers and approval results in the task page and message drawer', async ({ page }, testIn
+2480 test('standard library and material editor share BOM validation links over LAN HTTP', async ({ page }, testInfo) => {
+2536 test('standard drawing versions and BOM files preserve published references over LAN HTTP', async ({ page }, testInfo) => {
+2662 test('engineering kit library metadata uses material editor with read-only identity over LAN HTTP', async ({ page }, testInfo) => {
+2877   test('BOM paginated insertion keeps typing visible and confirms kit details via '+field,async({page})=>{
+2920 test('summary BOM duplicate kit and ordinary additions keep existing rows unchanged on LAN HTTP', async ({ page }, testInfo) => {
+2989 test('BOM indexes released kits by model and confirms duplicate models on LAN HTTP',async({page})=>{
+3976 test('stocked material cycle hints explain insufficient data on hover and focus', async ({ page }) => {
+4352 test('standard materials open the standard structure BOM under the shared navigation', async ({ page }) => {
+4522 test('special project application keeps null order date and complete submission approval history over HTTP', async ({ page }, testInfo)
+5886 test('expense application previews approval, saves a draft, submits and withdraws with the same request id', async ({ page }, testInfo)
+6256 test('assigned BOM approval opens the shared project release and uses the current task', async ({ page }, info) => {
+6331 test('BOM task opens its existing release in the shared project release tab', async ({ page }) => {
+6461 test('release approval notifications merge with the pending task over LAN HTTP including resubmission and read history', async ({ page }
+7707 test('standard release item version uses its frozen BOM publication version', async ({ page }) => {
+7782 test('material notice permission is independently configurable in role settings', async ({ page }, testInfo) => {
+8580 test('procurement BOM kind filter stays on one line and filters all three kinds', async ({ page }, testInfo) => {
+8692 test('wear-part BOM aggregates categories and stays outside release', async ({ page }, testInfo) => {
+8778 test('released BOM rows expose linked 2D and 3D preview downloads', async ({ page }, testInfo) => {
+8871   test(`relation review saves checked ${useKit ? 'kit' : 'material'} instances automatically and independently`, async ({ page }, testIn
+8966 test('related materials use a scoped right drawer for electrical BOM', async ({ page }, testInfo) => {
+9078 test('related material candidates remain scrollable within many groups', async ({ page }, testInfo) => {
+9295 test('hierarchy category links open the owning project BOM', async ({ page }, testInfo) => {
+9383 test('three BOM categories highlight state and differences behind text', async ({ page }, testInfo) => {
+9483 test('three BOM categories compare inside the release picker and return to the previous BOM', async ({ page }, testInfo) => {
+9617 test('login security settings switches and device approval work on LAN HTTP', async ({ page }) => {
+9673 test('BOM automatic material checks and reverted edits allow navigation while unsaved changes block it', async ({ page }) => {
+9765 test('BOM more actions stay clickable above the table without a selection', async ({ page }) => {
+10293 test('desktop preview component opens read-only and navigates to the matching work BOM row', async ({ page }) => {
+10610 test('BOM field warnings shade only the displayed content across all three categories', async ({ page }, testInfo) => {
+10685 test('BOM 多选保留原有型号和品牌，批量删除与搜索保持对齐', async ({ page }) => {
+10733 test('BOM issue details confirm master model and brand and clear resolved warnings', async ({ page }, testInfo) => {
+10821 test('BOM autosave uses the configured interval and saves only changed fields', async ({ page }, testInfo) => {
+10885 test('category BOMs keep the blank entry row neutral and validate the new detail row', async ({ page }, testInfo) => {
+10915 test('BOM field indicators on a 185-row standard list', async ({ page }) => {
+11014 test('large BOM configuration pages retain expanded children, group selection and focused quantity', async ({page}) => {
+11051 test('three BOMs process summary groups and load instance structure only in source data', async ({ page }, testInfo) => {
+11114 test('BOM distinguishes absent material codes from property mismatches', async ({ page }, testInfo) => {
+11164 test('BOM archived master permits confirmed model and brand fill', async ({ page }, testInfo) => {
+11199 test('BOM inline brand searches existing brands and accepts a suggestion', async ({ page }, testInfo) => {
+11266 test('release overview displays failure details and published status', async ({ page }, testInfo) => {
+11736 test('first supplement without a formal release requires explicit selection over LAN HTTP', async ({ page }, testInfo) => {
+11793 test('supplement release links multiple OPL issues and exposes complete publication history over LAN HTTP', async ({ page }) => {
+11870 test('compact BOM formal release sends every selected instance', async ({ page }, testInfo) => {
+12028 test('BOM unsaved count tracks material rows across autofill and multiple field edits over LAN HTTP', async ({ page }, testInfo) => {
+12098 test('BOM quantity preview keeps matching visible and saves after duplicate confirmation over LAN HTTP', async ({ page }, testInfo) => {
+12190 test('BOM save timeout releases the button and preserves unsaved edits', async ({ page }) => {
+12216 test('BOM save reuses returned draft rows without reloading all versions', async ({ page }, testInfo) => {
+12256 test('BOM draft duplicate dialog survives Enter, focus loss and cancel over LAN HTTP', async ({ page }, testInfo) => {
+12317 test('BOM duplicate candidates require confirmation and summary quantity is editable', async ({ page }, testInfo) => {
+12841 test('production flow control can be configured from release tracking permissions', async ({ page }, testInfo) => {
+13077 test('rechecking reactivated U9 materials clears stale code warnings without changing or saving codes over LAN HTTP', async ({ page }) =
+13144 test('summary material check includes hidden instances and exposes their failures', async ({ page }) => {
+13218 test('electrical BOM exposes code verification and application actions', async ({ page }, testInfo) => {
+13334 test('material master exits a stalled query with a timeout message', async ({ page }) => {
+13351 test('material master shares duplicate queries and keeps the latest search result', async ({ page }, testInfo) => {
+13394 test('material badge matches ordinary pending work and stays clear after refresh over LAN HTTP', async ({ page }) => {
+13472 test('material master loads and searches without waiting for background approvals', async ({ page }, testInfo) => {
+13503 test('material more actions stay clickable when the toolbar wraps', async ({ page }) => {
+13519 test('administrator can select one archived material and open the reactivate confirmation', async ({ page }, testInfo) => {
+13567   test(`PLM material authority preserves intent and ${rejected ? 'retries U9 failure' : 'confirms U9 success'}`, async ({ page }, testIn
+13651 test('administrator can configure category approval rules and 0204 defaults to no review', async ({ page }, testInfo) => {
+13757 test('brand catalog maintains names and material editor selects registered brands only', async ({ page }, testInfo) => {
+13978 test('material relation editor keeps confirmed columns inside the dialog and saves selection advice', async ({ page }, testInfo) => {
+14075 test('engineer can read a material rejection reason without approval controls', async ({ page }, testInfo) => {
+14129   test(`BOM automatic validation rows appear in ${state} plans over LAN HTTP`, async ({ page }) => {
+14608 test('production drawings open by project and package, then download selected versions', async ({ page }) => {
+14795 test('mechanical BOM classification checks show excluded instances and scoped quantities without changing BOM', async ({ page }, testInf
+14855 test('component drawings stay in source data and support classification filtering', async ({ page, baseURL }, testInfo) => {
+14914 test('BOM release buttons remain inside the right edge at all widths', async ({ page }, testInfo) => {
+14949 test('U9 correction previews selected attributes before saving BOM', async ({ page }, testInfo) => {
+15015 test('nonstandard BOM stays visible after material deletion and refresh without navigation', async ({ page }) => {
+15131 test('standard BOM removes confirmed uncoded summaries before release history refresh completes', async ({ page }) => {
+15213 test('uncoded release with server quantities keeps each source instance, model and configuration separate', async ({ page }) => {
+15249 test('drawing release selects primary models and keeps assembly references out of formal publication', async ({ page }) => {
+15463 test('drawing review enforces visible page and native sheet time before approval', async ({ page }, info) => {
+15525 test('shared drawing review counts physical drawings and switches handlers only after all reviews', async ({ page }, info) => {
+15574 test('drawing review actions exclude confirmed versions and drawings without a matching native preview', async ({ page }) => {
+15594 test('release overview keeps outside purchase in a drawer and returns to the overview on cancel', async ({ page }) => {
+15631 test('all release pages share one surface with full progress above the BOM over LAN HTTP', async ({ page }, testInfo) => {
+15745 test('empty electrical release never displays standard BOM items', async ({ page }, testInfo) => {
+16004 test('custom BOM drawer keeps batch actions beside the header close button', async ({ page }) => {
+16160 test('system interfaces select material sync categories and compare local and U9C counts', async ({ page, baseURL }, testInfo) => {
+16304 test('system interfaces save material schedule and purchase collection settings', async ({ page }, testInfo) => {
+16997 test('electrical drawing release creates a draft and submits selected frozen PDFs', async ({ page }, testInfo) => {
+17187 test('unreleased materials: open task, find pending BOM, postpone and inspect project report on LAN', async ({page}, info) => {

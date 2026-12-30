@@ -1,0 +1,254 @@
+﻿批次,测试文件,用例号,操作和预期,状态,毫秒
+messageMore,DocumentRuleMessageSources.test.ts,1,规则提示与实际源码对应 A01 请先登录PLM。,passed,3.365299999999934
+messageMore,DocumentRuleMessageSources.test.ts,2,规则提示与实际源码对应 A01 请先登录PLM，再打开受控图档。,passed,1.6957000000002154
+messageMore,DocumentRuleMessageSources.test.ts,3,规则提示与实际源码对应 A02 当前用户没有目标项目的图档权限。,passed,2.1253999999998996
+messageMore,DocumentRuleMessageSources.test.ts,4,规则提示与实际源码对应 A02 当前用户没有向该目录登记图档的权限。,passed,1.987500000000182
+messageMore,DocumentRuleMessageSources.test.ts,5,规则提示与实际源码对应 A03 当前账号对{项目}无存档权限，不能{操作}。只能浏览本人未负责的项目。,passed,2.7774999999996908
+messageMore,DocumentRuleMessageSources.test.ts,6,规则提示与实际源码对应 A04 项目不存在或已停用，不能提交存档。,passed,2.901100000000042
+messageMore,DocumentRuleMessageSources.test.ts,7,规则提示与实际源码对应 A04 图档不存在。,passed,0.6243999999996959
+messageMore,DocumentRuleMessageSources.test.ts,8,规则提示与实际源码对应 A05 图档正在由{人员}在{电脑}编辑。,passed,0.5216999999997824
+messageMore,DocumentRuleMessageSources.test.ts,9,规则提示与实际源码对应 A06 当前编辑权限没有有效会话，请重新获取权限。,passed,1.466399999999794
+messageMore,DocumentRuleMessageSources.test.ts,10,规则提示与实际源码对应 A06 编辑会话已经失效，不能提交存档。请另存本地修改或重新获取权限。,passed,1.4335999999998421
+messageMore,DocumentRuleMessageSources.test.ts,11,规则提示与实际源码对应 A07 图档正在进行图纸审核，只允许只读打开，不能获取编辑权限。,passed,0.6715000000003783
+messageMore,DocumentRuleMessageSources.test.ts,12,规则提示与实际源码对应 A07 图档正在审批，不能获取编辑权限。,passed,2.2253999999998086
+messageMore,DocumentRuleMessageSources.test.ts,13,规则提示与实际源码对应 A07 图档已作废，不能获取编辑权限。,passed,1.4623000000001412
+messageMore,DocumentRuleMessageSources.test.ts,14,规则提示与实际源码对应 A08 请先打开SolidWorks装配体、零件或工程图。,passed,1.335399999999936
+messageMore,DocumentRuleMessageSources.test.ts,15,规则提示与实际源码对应 A09 只读预览不能原地获取编辑权限，请先切换到编辑工作区。,passed,0.7239999999997053
+messageMore,DocumentRuleMessageSources.test.ts,16,规则提示与实际源码对应 A09 只读预览不能提交存档。请先使用“获取权限”切换到编辑工作区。,passed,0.7033999999998741
+messageMore,DocumentRuleMessageSources.test.ts,17,规则提示与实际源码对应 A10 请先完成SolidWorks当前编辑或保存操作，再提交存档。,passed,0.6768000000001848
+messageMore,DocumentRuleMessageSources.test.ts,18,规则提示与实际源码对应 A10 当前操作完成后将自动打开所选PLM图档；重复请求已合并，无需再次点击。,passed,0.927599999999984
+messageMore,DocumentRuleMessageSources.test.ts,19,规则提示与实际源码对应 A11 图档当前没有编辑权限可释放。,passed,2.0712000000003172
+messageMore,DocumentRuleMessageSources.test.ts,20,规则提示与实际源码对应 A11 当前编辑权限属于本人，请在SolidWorks中提交存档或放弃编辑。,passed,1.4517000000000735
+messageMore,DocumentRuleMessageSources.test.ts,21,规则提示与实际源码对应 A12 当前图档操作尚未完成，请完成后再切换服务器。,passed,0.6401999999998225
+messageMore,DocumentRuleMessageSources.test.ts,22,规则提示与实际源码对应 A12 当前服务器仍有本机编辑中的图档，请先提交存档或放弃编辑后再切换服务器。,passed,0.47640000000001237
+messageMore,DocumentRuleMessageSources.test.ts,23,规则提示与实际源码对应 B01 当前图档尚未保存为有效文件，无法确认完整存档范围。请先保存后重试。,passed,0.8340999999995802
+messageMore,DocumentRuleMessageSources.test.ts,24,规则提示与实际源码对应 B04 装配配置尚未就绪，结构待补全。,passed,1.311500000000251
+messageMore,DocumentRuleMessageSources.test.ts,25,规则提示与实际源码对应 B05 {文件名}：按原生文件清单保存；不据此删除BOM物料。,passed,0.4715000000001055
+messageMore,DocumentRuleMessageSources.test.ts,26,规则提示与实际源码对应 B07 压缩或轻化子装配体“{文件名}”的内部结构尚未完整读取，已停止存档以防遗漏子件。请核对引用配置并重新执行整体存档。路径：{路径},passed,7.803199999999833
+messageMore,DocumentRuleMessageSources.test.ts,27,规则提示与实际源码对应 B08 当前结构内容检查未通过，本次尚未上传文件：{明细},passed,0.7964999999999236
+messageMore,DocumentRuleMessageSources.test.ts,28,规则提示与实际源码对应 B09 本地图档不存在。,passed,1.3191999999999098
+messageMore,DocumentRuleMessageSources.test.ts,29,规则提示与实际源码对应 B09 以下存档所需文件尚未定位，无法保证其他客户端独立打开；本地文件和修改均已保留：{文件列表},passed,1.0607999999997446
+messageMore,DocumentRuleMessageSources.test.ts,30,规则提示与实际源码对应 B10 实际引用文件为空，不能完整存档：{文件名},passed,0.6745999999998276
+messageMore,DocumentRuleMessageSources.test.ts,31,规则提示与实际源码对应 B11 嵌入式·随父装配保存,passed,5.227599999999711
+messageMore,DocumentRuleMessageSources.test.ts,32,规则提示与实际源码对应 B11 导入组件·随父装配保存,passed,0.3166999999998552
+messageMore,DocumentRuleMessageSources.test.ts,33,规则提示与实际源码对应 B13 以下文件保存失败，整体存档尚未开始：{明细},passed,0.47479999999995925
+messageMore,DocumentRuleMessageSources.test.ts,34,规则提示与实际源码对应 B15 模型文件的保存依赖形成循环，已停止存档。请核对装配引用和配置后重试。,passed,0.4691000000002532
+messageMore,DocumentRuleMessageSources.test.ts,35,规则提示与实际源码对应 B16 原生文件清单未包含当前根图档，请重新读取后存档：{文件名},passed,0.423200000000179
+messageMore,DocumentRuleMessageSources.test.ts,36,规则提示与实际源码对应 B16 无法读取所属装配的原生打包清单：{路径},passed,0.44780000000037035
+messageMore,DocumentRuleMessageSources.test.ts,37,规则提示与实际源码对应 B17 原生清单中的旧来源不可用，不追加为必需文件：{路径},passed,0.36779999999998836
+messageMore,DocumentRuleMessageSources.test.ts,38,规则提示与实际源码对应 B18 恢复原工作目录失败：{原因},passed,0.4308000000000902
+messageMore,DocumentRuleMessageSources.test.ts,39,规则提示与实际源码对应 B18 工程图检查后恢复目录失败：{原因},passed,1.3763999999996486
+messageMore,DocumentRuleMessageSources.test.ts,40,规则提示与实际源码对应 B19 PLM打开清单包含无效或越界的文件路径。,passed,0.5177000000003318
+messageMore,DocumentRuleMessageSources.test.ts,41,规则提示与实际源码对应 C01 关联工程图的本地文件不存在。,passed,1.0138999999999214
+messageMore,DocumentRuleMessageSources.test.ts,42,规则提示与实际源码对应 C01 已关联工程图尚无可获取的存档文件，不能完整提交：{文件名},passed,0.6842999999998938
+messageMore,DocumentRuleMessageSources.test.ts,43,规则提示与实际源码对应 C02 {文件名}：保留原生文件，稍后按实际视图补全关联。,passed,1.130200000000059
+messageMore,DocumentRuleMessageSources.test.ts,44,规则提示与实际源码对应 C04 {文件名}：旧关联未出现在当前视图中，按实际视图更新：{模型文件名},passed,0.9855000000002292
+messageMore,DocumentRuleMessageSources.test.ts,45,规则提示与实际源码对应 C05 工程图“{文件名}”仍引用旧目录中内容不同的模型，已停止整体存档。请更新工程图引用并保存后重试：{路径},passed,7.0408000000002176
+messageMore,DocumentRuleMessageSources.test.ts,46,规则提示与实际源码对应 C06 {文件名}：关联工程图待更新，本次未提交该工程图；更新并审核后才能用于本次变更发布。原因：{原因},passed,0.6550000000002001
+messageMore,DocumentRuleMessageSources.test.ts,47,规则提示与实际源码对应 C07 本批待登记图档有同名文件且内容不同，尚未上传或升版。请核对各装配和工程图的引用来源后重试。,passed,0.1574999999997999
+messageMore,DocumentRuleMessageSources.test.ts,48,规则提示与实际源码对应 C08 工程图草稿目录已有同名文件，已保留两份文件，请核对后存档：{路径},passed,0.6132999999999811
+messageMore,DocumentRuleMessageSources.test.ts,49,规则提示与实际源码对应 C08 工程图未能保存到可编辑工作区，原图及当前修改已保留。保存错误码：{错误码},passed,0.8490000000001601
+messageMore,DocumentRuleMessageSources.test.ts,50,规则提示与实际源码对应 C09 所选版本已不存在，请刷新版本列表后重试。,passed,0.9126000000001113
+messageMore,DocumentRuleMessageSources.test.ts,51,规则提示与实际源码对应 C09 仅零件和装配体支持基于历史版本获取编辑。,passed,0.6684000000000196
+messageMore,DocumentRuleMessageSources.test.ts,52,规则提示与实际源码对应 C10 尚未生成关联工程图,passed,2.032600000000002
+messageMore,DocumentRuleMessageSources.test.ts,53,规则提示与实际源码对应 C11 这张工程图直接引用的是其他模型，不能作为当前零件的配套工程图打开。请从对应装配体或工作区打开工程图。,passed,0.5093999999999141
+messageMore,DocumentRuleMessageSources.test.ts,54,规则提示与实际源码对应 D01 同名文件的内容、身份或未保存修改尚不一致：{文件名},passed,0.5205999999998312
+messageMore,DocumentRuleMessageSources.test.ts,55,规则提示与实际源码对应 D01 SolidWorks已打开其他路径的同名图档，请先关闭该同名文件后重试：{文件名},passed,0.5527000000001863
+messageMore,DocumentRuleMessageSources.test.ts,56,规则提示与实际源码对应 D01 本套文件中有不同目录的同名原生图档，且内容不同，请先明确命名，避免引用串用；上传文件已保留：{文件名},passed,4.059700000000248
+messageMore,DocumentRuleMessageSources.test.ts,57,规则提示与实际源码对应 D01 同名图档的内容不同，请明确命名后重试：{文件名},passed,4.446899999999914
+messageMore,DocumentRuleMessageSources.test.ts,58,规则提示与实际源码对应 D02 项目中已存在同名图档，整批提交已取消：{文件名},passed,2.642699999999877
+messageMore,DocumentRuleMessageSources.test.ts,59,规则提示与实际源码对应 D03 同名图档{文件名}仍在30天回收站中，请先恢复或等待恢复期结束。,passed,2.8726999999998952
+messageMore,DocumentRuleMessageSources.test.ts,60,规则提示与实际源码对应 D04 当前工作路径关联了其他图档或项目，未改动其文件和恢复记录。,passed,0.753099999999904
+messageMore,DocumentRuleMessageSources.test.ts,61,规则提示与实际源码对应 D05 图号、名称和文件名不能为空。,passed,2.15729999999985
+messageMore,DocumentRuleMessageSources.test.ts,62,规则提示与实际源码对应 D05 图号不能超过{上限}个字符，当前为{实际长度}个字符。,passed,13.70109999999977
+messageMore,DocumentRuleMessageSources.test.ts,63,规则提示与实际源码对应 D05 图档名称不能超过{上限}个字符，当前为{实际长度}个字符。,passed,14.844500000000153
+messageMore,DocumentRuleMessageSources.test.ts,64,规则提示与实际源码对应 D06 图档预检结果不完整，尚未开始登记，请刷新后重试。,passed,0.7503000000001521
+messageMore,DocumentRuleMessageSources.test.ts,65,规则提示与实际源码对应 D06 登记图档前必须提供源文件SHA-256指纹并完成重复预检。,passed,1.5304999999998472
+messageMore,DocumentRuleMessageSources.test.ts,66,规则提示与实际源码对应 D07 首次存档登记的归属或编辑权限已变化，请使用原存档电脑核对图档并重新获取权限：{文件名},passed,0.6273000000001048
+messageMore,DocumentRuleMessageSources.test.ts,67,规则提示与实际源码对应 D08 引用树快照必须属于当前项目和当前图档。,passed,1.7966000000001259
+messageMore,DocumentRuleMessageSources.test.ts,68,规则提示与实际源码对应 D08 版本引用快照的根图档与所选图档不一致。,passed,2.5226000000002387
+messageMore,DocumentRuleMessageSources.test.ts,69,规则提示与实际源码对应 D09 引用图档“{文件名}”缺少引用版本，且不属于当前编辑会话的一并提交图档，已停止存档。,passed,8.461900000000242
+messageMore,DocumentRuleMessageSources.test.ts,70,规则提示与实际源码对应 D09 引用图档“{文件名}”缺少{存档身份或引用版本}，可能为实例身份未同步或引用结构未完整读取。请刷新设计树并重新整体存档；本次父装配体未更新。实例：{实例}；配置：{配置}。,passed,4.0229999999996835
+messageMore,DocumentRuleMessageSources.test.ts,71,规则提示与实际源码对应 D09 本地引用版本待由PLM存档快照核对：{文件名},passed,1.1384000000002743
+messageMore,DocumentRuleMessageSources.test.ts,72,规则提示与实际源码对应 D10 索引身份尚未确定，按已核对的原生文件清单保存：{文件名},passed,1.2511999999996988
+messageMore,DocumentRuleMessageSources.test.ts,73,规则提示与实际源码对应 D10 原生图档已存档，所选范围的结构或图模关联仍待补全；已有BOM保留，补全并核对后才能正式发布。,passed,3.2276999999999134
+messageMore,DocumentRuleMessageSources.test.ts,74,规则提示与实际源码对应 D10 确认删除项的CAD来源无法从本次绑定的正式BOM基线核实，请刷新变更范围后重试。,passed,2.4166999999997643
+messageMore,DocumentRuleMessageSources.test.ts,75,规则提示与实际源码对应 D11 引用文件{文件名}尚未登记到当前子项目。请将该子件纳入本次存档，或从当前子项目工作区获取后再提交装配体。,passed,0.8567000000002736
+messageMore,DocumentRuleMessageSources.test.ts,76,规则提示与实际源码对应 D12 本地项目关联已过期，按PLM图档所属项目打开,passed,0.6667999999999665
+messageMore,DocumentRuleMessageSources.test.ts,77,规则提示与实际源码对应 D13 已保留本地文件，但无法确认其原始存档版本；请从原工作副本恢复版本关联后重试：{文件名},passed,0.7622999999998683
+messageMore,DocumentRuleMessageSources.test.ts,78,规则提示与实际源码对应 D14 上下文图档已有独立存档结构且内容已改变，请先提交该图档，再提交当前总装，避免覆盖原结构：{文件名},passed,0.6717000000003281
+messageMore,DocumentRuleMessageSources.test.ts,79,规则提示与实际源码对应 D15 服务器已有内容不同的新版本，本地图档和草稿已保留，请核对并合并修改。,passed,1.3494000000000597
+messageMore,DocumentRuleMessageSources.test.ts,80,规则提示与实际源码对应 D16 整批存档清单为空、重复或跨项目，尚未提交任何图档。,passed,2.113600000000133
+messageMore,DocumentRuleMessageSources.test.ts,81,规则提示与实际源码对应 D16 存档恢复记录与当前批次不一致。,passed,0.21480000000019572
+messageMore,DocumentRuleMessageSources.test.ts,82,规则提示与实际源码对应 E01 以下文件保存失败，整体存档尚未开始：{明细},passed,0.5767000000000735
+messageMore,DocumentRuleMessageSources.test.ts,83,规则提示与实际源码对应 E02 {文件名}：只读加载产生的待保存状态已保留，本次采用已保存文件内容，不额外获取权限或升版。,passed,0.5895000000000437
+messageMore,DocumentRuleMessageSources.test.ts,84,规则提示与实际源码对应 E03 固定上传副本的内容校验失败，请重新准备存档副本。本地文件已保留。,passed,0.29970000000002983
+messageMore,DocumentRuleMessageSources.test.ts,85,规则提示与实际源码对应 E05 {步骤}超时，请检查服务器地址和网络连接后重试。,passed,0.46669999999994616
+messageMore,DocumentRuleMessageSources.test.ts,86,规则提示与实际源码对应 E05 {文件名}无法解除本地只读属性。,passed,0.8078000000000429
+messageMore,DocumentRuleMessageSources.test.ts,87,规则提示与实际源码对应 E06 {文件名}：临时读取窗口未能自动关闭，文档及内容已保留，不影响已准备的存档副本。,passed,0.7133000000003449
+messageMore,DocumentRuleMessageSources.test.ts,88,规则提示与实际源码对应 E07 无法保存本机存档恢复记录，尚未上传任何文件。请检查本机磁盘空间及缓存目录权限后重试。,passed,0.7620999999999185
+messageMore,DocumentRuleMessageSources.test.ts,89,规则提示与实际源码对应 E08 整批提交结果暂未确认。本地文件已保留；连接恢复后插件会核对原批次，在结果明确前请勿重新提交。服务器按整批提交，不会产生部分存档。,passed,3.321400000000267
+messageMore,DocumentRuleMessageSources.test.ts,90,规则提示与实际源码对应 E09 上传会话已过期，请重新存档。,passed,3.462600000000293
+messageMore,DocumentRuleMessageSources.test.ts,91,规则提示与实际源码对应 E09 待存档文件SHA-256校验失败。,passed,2.8908000000001266
+messageMore,DocumentRuleMessageSources.test.ts,92,规则提示与实际源码对应 E09 待存档文件大小与上传记录不一致。,passed,3.5599999999999454
+messageMore,DocumentRuleMessageSources.test.ts,93,规则提示与实际源码对应 E10 目标文件已经存在，不能覆盖受控文件。,passed,2.629399999999805
+messageMore,DocumentRuleMessageSources.test.ts,94,规则提示与实际源码对应 E10 历史版本文件不是只读文件，不能写入版本记录。,passed,2.721100000000206
+messageMore,DocumentRuleMessageSources.test.ts,95,规则提示与实际源码对应 E11 整批存档已停止，本批次尚未产生存档版本：{文件名}：{原因},passed,1.1471999999998843
+messageMore,DocumentRuleMessageSources.test.ts,96,规则提示与实际源码对应 E12 该批次尚未完成提交。,passed,2.325800000000072
+messageMore,DocumentRuleMessageSources.test.ts,97,规则提示与实际源码对应 F01 该图档尚无可选择的PLM版本。,passed,0.9130000000000109
+messageMore,DocumentRuleMessageSources.test.ts,98,规则提示与实际源码对应 F01 所选版本已不存在，请刷新版本列表后重试。,passed,0.7567000000003645
+messageMore,DocumentRuleMessageSources.test.ts,99,规则提示与实际源码对应 F04 项目中存在多个同名图档{文件名}，不能安全关联。,passed,5.460000000000036
+messageMore,DocumentRuleMessageSources.test.ts,100,规则提示与实际源码对应 F05 {文件名}的历史快照版本已不存在。,passed,0.8483000000001084
+messageMore,DocumentRuleMessageSources.test.ts,101,规则提示与实际源码对应 F05 历史版本文件读取失败。,passed,1.3591000000001259
+messageMore,DocumentRuleMessageSources.test.ts,102,规则提示与实际源码对应 F06 引用快照包含同一图档的不同版本,passed,1.0005000000001019
+messageMore,DocumentRuleMessageSources.test.ts,103,规则提示与实际源码对应 F07 项目中存在同名文件{文件名}，不能放入同一受控工作区。,passed,5.265699999999924
+messageMore,DocumentRuleMessageSources.test.ts,104,规则提示与实际源码对应 F08 关联工程图{文件名}没有与当前模型引用版本相符的存档，本次未下载。请确认图模更新后存档工程图。,passed,1.369799999999941
+messageMore,DocumentRuleMessageSources.test.ts,105,规则提示与实际源码对应 F09 PLM返回的打开清单为空。,passed,0.46289999999999054
+messageMore,DocumentRuleMessageSources.test.ts,106,规则提示与实际源码对应 F09 受控工作区中未找到根图档。,passed,0.30409999999983484
+messageMore,DocumentRuleMessageSources.test.ts,107,规则提示与实际源码对应 F10 PLM受控清单中的文件尚未完整下载：{文件名},passed,0.3101000000001477
+messageMore,DocumentRuleMessageSources.test.ts,108,规则提示与实际源码对应 F10 受控工作区整体校验失败，未打开图档。,passed,0.20890000000008513
+messageMore,DocumentRuleMessageSources.test.ts,109,规则提示与实际源码对应 F11 已按服务器清单创建新的编辑工作副本，旧本地文件保留：{路径},passed,0.24179999999978463
+messageMore,DocumentRuleMessageSources.test.ts,110,规则提示与实际源码对应 F11 受控副本存在未核对的本地修改，已保留文件，未重定位引用：{文件名},passed,0.1651000000001659
+messageMore,DocumentRuleMessageSources.test.ts,111,规则提示与实际源码对应 F13 引用已定位，但无法记录本地副本校验信息：{文件名},passed,0.24099999999998545
+messageMore,DocumentRuleMessageSources.test.ts,112,规则提示与实际源码对应 F13 工作副本引用校验记录未能保存：{文件名},passed,0.2171000000003005
+messageMore,DocumentRuleMessageSources.test.ts,113,规则提示与实际源码对应 F14 {文件名}：旧引用清单未完整读取，将按受控搜索目录原生打开。,passed,0.23820000000023356
+messageMore,DocumentRuleMessageSources.test.ts,114,规则提示与实际源码对应 F15 原生接口未完成引用替换：{文件名} → {目标文件名},passed,0.33999999999969077
+messageMore,DocumentRuleMessageSources.test.ts,115,规则提示与实际源码对应 F16 {文件名}：已恢复原始副本，将尝试原生打开并核对实际来源：{原因},passed,0.2551999999996042
+messageMore,DocumentRuleMessageSources.test.ts,116,规则提示与实际源码对应 F18 SolidWorks未能打开编辑工作文件，原图和草稿已保留。,passed,0.7105999999998858
+messageMore,DocumentRuleMessageSources.test.ts,117,规则提示与实际源码对应 F18 未能恢复所选图档窗口，原图和草稿已保留。,passed,0.7986999999998261
+messageMore,DocumentRuleMessageSources.test.ts,118,规则提示与实际源码对应 F19 {文件名}存在未保存修改，请先保存或另存后再只读打开。,passed,0.6965000000000146
+messageMore,DocumentRuleMessageSources.test.ts,119,规则提示与实际源码对应 F19 {文件名}未能切换为只读状态，已停止打开。请关闭该图档后重试。,passed,0.64449999999988
+messageMore,DocumentRuleMessageSources.test.ts,120,规则提示与实际源码对应 F20 PLM图档未能仅使用本次受控副本打开，已停止使用外部文件。请补齐存档引用后重新打开：{明细},passed,0.5401999999999134
+messageMore,DocumentRuleMessageSources.test.ts,121,规则提示与实际源码对应 G01 编辑上下文从PLM重新读取，不使用旧本地副本；上下文={文件名},passed,0.5060000000003129
+messageMore,DocumentRuleMessageSources.test.ts,122,规则提示与实际源码对应 G02 已按PLM版本打开，本地未保存内容已另存备份；详情见日志。,passed,0.7752000000000407
+messageMore,DocumentRuleMessageSources.test.ts,123,规则提示与实际源码对应 G06 目标图档备份未完成，按已授权的PLM优先规则继续取回,passed,0.7618000000002212
+messageMore,DocumentRuleMessageSources.test.ts,124,规则提示与实际源码对应 G06 无法在本机创建新的PLM工作副本，请检查可用磁盘空间和受控目录写入权限。,passed,0.3760000000002037
+messageMore,DocumentRuleMessageSources.test.ts,125,规则提示与实际源码对应 G08 PLM返回的历史版本清单与所选图档不一致，已停止获取编辑。,passed,0.6238000000003012
+messageMore,DocumentRuleMessageSources.test.ts,126,规则提示与实际源码对应 G11 未找到当前历史派生工作区的受控清单，请重新打开历史版本后重试。,passed,0.6514000000001943
+messageMore,DocumentRuleMessageSources.test.ts,127,规则提示与实际源码对应 G12 图档仍为只读状态，请重新获取编辑权限后重试。,passed,0.6006999999999607
+messageMore,DocumentRuleMessageSources.test.ts,128,规则提示与实际源码对应 G12 {文件名}无法切换为SolidWorks可编辑状态。,passed,0.5842999999999847
+messageMore,DocumentRuleMessageSources.test.ts,129,规则提示与实际源码对应 H01 SolidWorks未识别到该零部件实例，请刷新设计树后重试。,passed,0.5023999999998523
+messageMore,DocumentRuleMessageSources.test.ts,130,规则提示与实际源码对应 H01 请先激活当前设计树对应的装配体。,passed,0.5357999999996537
+messageMore,DocumentRuleMessageSources.test.ts,131,规则提示与实际源码对应 H02 重命名会修改装配引用，请先获取当前装配体的编辑权限。,passed,0.5894000000002961
+messageMore,DocumentRuleMessageSources.test.ts,132,规则提示与实际源码对应 H02 请先获取引用当前总装的图档的编辑权限：{文件名},passed,0.7437999999997373
+messageMore,DocumentRuleMessageSources.test.ts,133,规则提示与实际源码对应 H03 组件或其上级处于压缩状态，尚未执行重命名。请先还原该组件后重试：{文件名},passed,0.46079999999983556
+messageMore,DocumentRuleMessageSources.test.ts,134,规则提示与实际源码对应 H04 新文件名不能为空。,passed,0.30050000000028376
+messageMore,DocumentRuleMessageSources.test.ts,135,规则提示与实际源码对应 H04 文件名无效。,passed,0.29650000000037835
+messageMore,DocumentRuleMessageSources.test.ts,136,规则提示与实际源码对应 H05 目标文件已存在：{文件名},passed,0.9311999999999898
+messageMore,DocumentRuleMessageSources.test.ts,137,规则提示与实际源码对应 H05 发现多个同名工程图，无法确定唯一联动对象。,passed,0.4865999999997257
+messageMore,DocumentRuleMessageSources.test.ts,138,规则提示与实际源码对应 H06 关联工程图当前已打开。请先保存并关闭工程图，再执行模型联动改名。,passed,0.6977000000001681
+messageMore,DocumentRuleMessageSources.test.ts,139,规则提示与实际源码对应 H06 SolidWorks未能更新工程图中的模型引用。,passed,0.4934000000002925
+messageMore,DocumentRuleMessageSources.test.ts,140,规则提示与实际源码对应 H07 图档引用清单不完整，已停止改名：{文件名},passed,0.8189000000002125
+messageMore,DocumentRuleMessageSources.test.ts,141,规则提示与实际源码对应 H08 图档在改名前发生变化，已停止操作：{文件名},passed,0.8153000000002066
+messageMore,DocumentRuleMessageSources.test.ts,142,规则提示与实际源码对应 H08 主图档改名未完成，恢复资料已保留，请勿删除：{路径},passed,1.0518000000001848
+messageMore,DocumentRuleMessageSources.test.ts,143,规则提示与实际源码对应 H09 请先勾选需要从PLM同步属性的图档。,passed,0.2817000000000007
+messageMore,DocumentRuleMessageSources.test.ts,144,规则提示与实际源码对应 H09 请至少选择一个需要替换的属性字段。,passed,0.21549999999979264
+messageMore,DocumentRuleMessageSources.test.ts,145,规则提示与实际源码对应 H10 字段未读取成功，已保留原值并跳过写入。,passed,0.1554999999998472
+messageMore,DocumentRuleMessageSources.test.ts,146,规则提示与实际源码对应 H10 已跳过图档的属性编辑并保留原值，其他图档可继续：{文件名},passed,0.47410000000036234
+messageMore,DocumentRuleMessageSources.test.ts,147,规则提示与实际源码对应 H10 部分属性未读取，已保留原属性卡及字段值。,passed,0.4956999999999425
+messageMore,DocumentRuleMessageSources.test.ts,148,规则提示与实际源码对应 H10 勾选的图档均有未读字段，请先重新读取属性卡。,passed,0.16570000000001528
+messageMore,DocumentRuleMessageSources.test.ts,149,规则提示与实际源码对应 H11 所有待写回任务均发生版本冲突，请返回客户端刷新BOM后重试。,passed,0.4501999999997679
+messageMore,DocumentRuleMessageSources.test.ts,150,规则提示与实际源码对应 H12 {文件名}未能应用所选属性卡，请检查自定义属性文件位置。,passed,0.34130000000004657
+messageMore,DocumentRuleMessageSources.test.ts,151,规则提示与实际源码对应 H12 {文件名}保存属性卡失败，错误码：{错误码}，警告码：{警告码},passed,0.5664000000001579
+messageMore,DocumentRuleMessageSources.test.ts,152,规则提示与实际源码对应 H12 未选择可用的属性卡，已保留原属性卡及字段值。,passed,0.47479999999995925
+messageMore,DocumentRuleMessageSources.test.ts,153,规则提示与实际源码对应 H13 SolidWorks属性“{属性名}”写入失败。,passed,4.5429000000003725
+messageMore,DocumentRuleMessageSources.test.ts,154,规则提示与实际源码对应 H13 部分属性未读取，已保留原属性卡及字段值。,passed,0.6231999999999971
+messageMore,DocumentRuleMessageSources.test.ts,155,规则提示与实际源码对应 I01 未变更，未提交,passed,1.2247999999999593
+messageMore,DocumentRuleMessageSources.test.ts,156,规则提示与实际源码对应 I02 图档草稿未通过校验，已保留编辑状态。请保存图档后重试。,passed,0.5954000000001543
+messageMore,DocumentRuleMessageSources.test.ts,157,规则提示与实际源码对应 I02 保存草稿期间图档发生变化，已保留编辑状态，请稍后重试。,passed,0.2932999999998174
+messageMore,DocumentRuleMessageSources.test.ts,158,规则提示与实际源码对应 I07 无法在本机保存PLM取回的文件，请检查可用磁盘空间和受控目录写入权限。,passed,0.22359999999980573
+messageMore,DocumentRuleMessageSources.test.ts,159,规则提示与实际源码对应 I08 新受控副本的版本记录未能写入：{路径},passed,0.2937000000001717
+messageMore,DocumentRuleMessageSources.test.ts,160,规则提示与实际源码对应 I10 旧恢复记录不可用，不拦截PLM取回,passed,0.4224000000003798
+sharedMore,MoreActions.test.ts,1,选择可用操作后收起，禁用项保持展开，Esc 恢复焦点,passed,52.38770000000022
+sharedMore,PdfDrawingViewer.test.ts,1,适应窗口时普通滚轮上下翻页，首尾不会越界,passed,61.745200000000295
+sharedMore,PdfDrawingViewer.test.ts,2,渲染失败后不向审核计时组件上报图页,passed,8.121999999999844
+sharedMore,PdfDrawingViewer.test.ts,3,放大后先滚动本页，到底翻下一页，向上翻页后从上一页底部继续,passed,9.623399999999947
+sharedMore,PdfDrawingViewer.test.ts,4,连续滚轮事件不会瞬间跳多页，横向或Shift滚动不翻页,passed,12.236000000000331
+sharedMore,PdfDrawingViewer.test.ts,5,Ctrl加滚轮仍只缩放，切换文件后从第一页开始并清除翻页节流,passed,16.380299999999806
+sharedMore,PersonName.test.ts,1,人员标记按全名稳定配色，并保留姓名与空状态原文,passed,44.3121000000001
+sharedMore,PersonName.test.ts,2,公司全名中的标点保留原样，整家公司只显示一个首字块,passed,13.70719999999983
+sharedMore,QuantityInputNumber.test.ts,1,数量输入按1增减且保留手输小数 计件原生输入保持真实数值并阻止小数校验，切换可拆分单位后恢复小数边界,passed,75.28149999999914
+sharedMore,QuantityInputNumber.test.ts,2,数量输入按1增减且保留手输小数 数量模式不能被局部小步进或整数倍对齐覆盖,passed,61.62590000000091
+sharedMore,QuantityInputNumber.test.ts,3,数量输入按1增减且保留手输小数 明确标记为非数量的工时字段保留半小时步进,passed,19.302599999999074
+sharedMore,QuantityInputNumber.test.ts,4,数量输入按1增减且保留手输小数 原生数量指令统一增减策略，保留手输小数及原有边界,passed,10.854999999999563
+sharedMore,QuantityInputNumber.test.ts,5,数量输入按1增减且保留手输小数 初始整数不补零，外部重新读取小数时保留原精度和数值,passed,15.777599999999438
+sharedMore,QuantityInputNumber.test.ts,6,数量输入按1增减且保留手输小数 上下键每次加减1，已有小数不被对齐到最小值或整数,passed,18.44260000000031
+sharedMore,QuantityInputNumber.test.ts,7,数量输入按1增减且保留手输小数 加减按钮每次加减1,passed,20.65150000000176
+sharedMore,QuantityInputNumber.test.ts,8,数量输入按1增减且保留手输小数 逐字输入1.05及小数点后零时不吞字符，失焦只去掉末尾零,passed,27.272000000000844
+sharedMore,QuantityInputNumber.test.ts,9,数量输入按1增减且保留手输小数 输入整数尾零后失焦仍显示整数，不改变值,passed,12.738299999999072
+sharedMore,QuantityInputNumber.test.ts,10,数量输入按1增减且保留手输小数 粘贴非数字文本不会被截断后误存成数量，手输.5仍有效,passed,22.823700000000827
+sharedMore,QuantityInputNumber.test.ts,11,数量输入按1增减且保留手输小数 空值不变成0或1，保留已有最大值、最小值和精度约束,passed,16.76000000000022
+sharedMore,QuantityInputNumber.test.ts,12,数量输入按1增减且保留手输小数 禁用和只读数量不会被上下键修改,passed,14.787900000001173
+sharedMore,QuantityInputNumber.test.ts,13,数量输入按1增减且保留手输小数 预算中的工时复用字段保留原有固定精度,passed,10.840299999999843
+sharedMore,QuantityInputNumber.test.ts,14,数量输入按1增减且保留手输小数 原生数量框只规范显示，保留上下限、小数校验、业务值和正在编辑的文本,passed,7.975400000001173
+sharedMore,aiAssistant.test.ts,1,AI对话传输与入口 逐字节拆分中文及CRLF事件仍正确，携带公司和认证,passed,12.696399999999812
+sharedMore,aiAssistant.test.ts,2,AI对话传输与入口 未收到结束事件不将断流误报完成,passed,3.0854999999996835
+sharedMore,aiAssistant.test.ts,3,AI对话传输与入口 英文上游错误转换中文，保留中文权限原因,passed,1.3813999999997577
+sharedMore,aiAssistant.test.ts,4,AI对话传输与入口 对话和服务管理独立授权，撤权隐藏入口,passed,0.8686999999999898
+sharedMore,clientId.test.ts,1,HTTP compatible client UUIDs creates a valid UUID without randomUUID,passed,2.897899999999936
+sharedMore,clientId.test.ts,2,HTTP compatible client UUIDs creates a valid UUID without randomUUID,passed,0.5168999999996231
+sharedMore,datePickers.test.ts,1,全局日期和时间框整框点击 date 点击框内打开原生选择器，保留值和约束,passed,43.74150000000009
+sharedMore,datePickers.test.ts,2,全局日期和时间框整框点击 datetime-local 点击框内打开原生选择器，保留值和约束,passed,4.89220000000023
+sharedMore,datePickers.test.ts,3,全局日期和时间框整框点击 month 点击框内打开原生选择器，保留值和约束,passed,3.7705000000005384
+sharedMore,datePickers.test.ts,4,全局日期和时间框整框点击 week 点击框内打开原生选择器，保留值和约束,passed,3.1476000000002387
+sharedMore,datePickers.test.ts,5,全局日期和时间框整框点击 time 点击框内打开原生选择器，保留值和约束,passed,2.3885000000009313
+sharedMore,datePickers.test.ts,6,全局日期和时间框整框点击 动态加入的弹窗 date 框及阻止冒泡的单元格也生效,passed,1.4778999999998632
+sharedMore,datePickers.test.ts,7,全局日期和时间框整框点击 动态加入的弹窗 time 框及阻止冒泡的单元格也生效,passed,2.1299999999991996
+sharedMore,datePickers.test.ts,8,全局日期和时间框整框点击 date 的 disabled 状态不打开选择器,passed,2.4659999999985303
+sharedMore,datePickers.test.ts,9,全局日期和时间框整框点击 date 的 readonly 状态不打开选择器,passed,2.1130000000011933
+sharedMore,datePickers.test.ts,10,全局日期和时间框整框点击 date 的 fieldset 状态不打开选择器,passed,4.601399999999558
+sharedMore,datePickers.test.ts,11,全局日期和时间框整框点击 date 的 aria 状态不打开选择器,passed,1.209100000000035
+sharedMore,datePickers.test.ts,12,全局日期和时间框整框点击 time 的 disabled 状态不打开选择器,passed,0.8736000000008062
+sharedMore,datePickers.test.ts,13,全局日期和时间框整框点击 time 的 readonly 状态不打开选择器,passed,0.7777999999998428
+sharedMore,datePickers.test.ts,14,全局日期和时间框整框点击 time 的 fieldset 状态不打开选择器,passed,1.0552999999999884
+sharedMore,datePickers.test.ts,15,全局日期和时间框整框点击 time 的 aria 状态不打开选择器,passed,0.7374999999992724
+sharedMore,datePickers.test.ts,16,全局日期和时间框整框点击 date 键盘聚焦和输入不自动弹出，也不拦截原有按键,passed,2.201599999998507
+sharedMore,datePickers.test.ts,17,全局日期和时间框整框点击 time 键盘聚焦和输入不自动弹出，也不拦截原有按键,passed,1.4176000000006752
+sharedMore,datePickers.test.ts,18,全局日期和时间框整框点击 不重复处理键盘激活、非主键点击及已取消的点击,passed,1.0247999999992317
+sharedMore,datePickers.test.ts,19,全局日期和时间框整框点击 不影响 text 输入或组件日期框的文本输入,passed,0.747800000001007
+sharedMore,datePickers.test.ts,20,全局日期和时间框整框点击 不影响 color 输入或组件日期框的文本输入,passed,0.811600000000908
+sharedMore,datePickers.test.ts,21,全局日期和时间框整框点击 不影响 number 输入或组件日期框的文本输入,passed,0.8621000000002823
+sharedMore,datePickers.test.ts,22,全局日期和时间框整框点击 浏览器不支持或拒绝 showPicker 时保留默认行为,passed,1.849500000000262
+sharedMore,datePickers.test.ts,23,全局日期和时间框整框点击 卸载界面后移除全局监听,passed,1.126800000000003
+sharedMore,fileHash.test.ts,1,"sha256Hex uses the compatibility implementation for """"",passed,5.0482999999999265
+sharedMore,fileHash.test.ts,2,"sha256Hex uses the compatibility implementation for ""abc""",passed,0.7456999999999425
+sharedMore,fileHash.test.ts,3,"sha256Hex uses the compatibility implementation for ""UPLM 3D attachment""",passed,0.5291999999999462
+sharedMore,fileHash.test.ts,4,sha256Hex keeps using native Web Crypto when it is available,passed,3.0080000000002656
+sharedMore,pagePreference.test.ts,1,页面页签记忆 刷新后恢复页签，账号和公司之间互不影响,passed,44.047799999999825
+sharedMore,pagePreference.test.ts,2,页面页签记忆 忽略不再支持的旧页签,passed,2.8668000000002394
+sharedMore,pagePreference.test.ts,3,按账号和公司恢复每页条数，初次使用或保存值无效时为 50 条,passed,9.423400000000129
+sharedMore,panelHeaderActions.test.ts,1,panel header actions moves custom drawer footer buttons before the original close control,passed,100.55999999999949
+sharedMore,panelHeaderActions.test.ts,2,panel header actions moves drawer actions into the header and preserves clicks and disabled state,passed,148.66450000000077
+sharedMore,panelHeaderActions.test.ts,3,panel header actions moves dialog actions into the header and preserves clicks and disabled state,passed,47.1255000000001
+sharedMore,panelHeaderActions.test.ts,4,panel header actions preserves a custom header and the native close handler,passed,85.26699999999983
+sharedMore,panelHeaderActions.test.ts,5,panel header actions moves nested component actions and keeps an external submit button attached to its form,passed,31.4416999999994
+sharedMore,projectFileUploadRecovery.test.ts,1,项目文件提交回执 正常提交只发送一次,passed,22.022100000000137
+sharedMore,projectFileUploadRecovery.test.ts,2,项目文件提交回执 提交连接中断后只重试原会话,passed,2.348899999999958
+sharedMore,projectFileUploadRecovery.test.ts,3,项目文件提交回执 提交返回空回执后只重试原会话,passed,1.8998999999998887
+sharedMore,projectFileUploadRecovery.test.ts,4,项目文件提交回执 提交返回不可读回执后只重试原会话,passed,1.851799999999912
+sharedMore,projectFileUploadRecovery.test.ts,5,项目文件提交回执 提交返回服务错误后只重试原会话,passed,1.863299999999981
+sharedMore,projectFileUploadRecovery.test.ts,6,项目文件提交回执 首次提交404保留服务端说明,passed,1.8755000000001019
+sharedMore,projectFileUploadRecovery.test.ts,7,项目文件提交回执 提交连接中断后旧服务找不到回执，提示用户确认现有版本,passed,1.5648999999998523
+sharedMore,projectFileUploadRecovery.test.ts,8,项目文件提交回执 分块失败发生在提交前，仍清理当前暂存会话,passed,1.047900000000027
+sharedMore,searchPlaceholder.test.ts,1,搜索提示按可用宽度精简 空间充足时保留完整提示，窄框保留图号和名称两个范围,passed,2.4070999999999003
+sharedMore,searchPlaceholder.test.ts,2,搜索提示按可用宽度精简 长提示使用简短文字，隐藏搜索框稍后按实际宽度计算,passed,0.4963999999999942
+sharedMore,themes.test.ts,1,明暗主题 只提供系统、深色、浅色，兼容已有账号标识,passed,3.653200000000197
+sharedMore,themes.test.ts,2,明暗主题 系统变更只更新系统模式，手动明暗选择不被覆盖，卸载后停止监听,passed,3.671100000000024
+sharedMore,userDisplay.test.ts,1,resolveUserDisplayName 目录更新、同名、大小写与合并目录的优先级沿用当前会话,passed,6.1570999999999
+sharedMore,userDisplay.test.ts,2,resolveUserDisplayName 业务界面优先显示姓名，未知账号提示姓名待补充,passed,0.4541999999996733
+sharedMore,userSearch.test.ts,1,人员搜索 张明 匹配 zm → true,passed,13.98779999999988
+sharedMore,userSearch.test.ts,2,人员搜索 张明 匹配  ZM  → true,passed,0.5558000000000902
+sharedMore,userSearch.test.ts,3,人员搜索 张明 匹配 z m → true,passed,0.3829999999998108
+sharedMore,userSearch.test.ts,4,人员搜索 钟先鲁 匹配 zxl → true,passed,0.5184999999996762
+sharedMore,userSearch.test.ts,5,人员搜索 张明 匹配 wm → false,passed,0.32209999999986394
+sharedMore,userSearch.test.ts,6,人员搜索 张明 匹配 张 → true,passed,0.322400000000016
+sharedMore,userSearch.test.ts,7,人员搜索 张明 匹配 明 → true,passed,0.24519999999984066
+sharedMore,userSearch.test.ts,8,人员搜索 曾乐 匹配 zl → true,passed,0.37770000000000437
+sharedMore,userSearch.test.ts,9,人员搜索 单明 匹配 sm → true,passed,0.4254000000000815
+sharedMore,userSearch.test.ts,10,人员搜索 欧阳明 匹配 oym → true,passed,0.6233999999999469
+sharedMore,userSearch.test.ts,11,人员搜索 王一 匹配 wy → true,passed,0.34580000000005384
+sharedMore,userSearch.test.ts,12,人员搜索 李昂 匹配 la → true,passed,0.20319999999992433
+sharedMore,userSearch.test.ts,13,人员搜索 Alex Wang 匹配 alex → true,passed,0.11789999999973588
+sharedMore,userSearch.test.ts,14,人员搜索 张明 匹配  → true,passed,0.09149999999999636
+sharedMore,userSearch.test.ts,15,人员搜索 张明 匹配 z.* → false,passed,0.1228000000000975
+sharedMore,userSearch.test.ts,16,人员搜索 preserves case-insensitive account search without changing labels,passed,0.42770000000018626

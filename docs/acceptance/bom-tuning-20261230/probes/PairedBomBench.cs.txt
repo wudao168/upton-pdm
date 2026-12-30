@@ -1,0 +1,299 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Dapper;
+using MySqlConnector;
+using Upton.Pdm.Application;
+using Upton.Pdm.Domain;
+using Upton.Pdm.Infrastructure;
+namespace Upton.Pdm.Api.Tests;
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+public class PairedBomBench
+{
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool GetSystemTimes(out long idle,out long kernel,out long user);
+    static readonly int Side = int.Parse(Environment.GetEnvironmentVariable("PAIR_SIDE")!);
+    static readonly string Session = Environment.GetEnvironmentVariable("PAIR_DIR")!;
+    static readonly double MaxBackground = double.Parse(Environment.GetEnvironmentVariable("PAIR_BG") ?? "15");
+    static readonly int maxWaitSeconds = int.Parse(Environment.GetEnvironmentVariable("PAIR_WAIT_SECONDS") ?? "3600");
+    static readonly int Warm = int.Parse(Environment.GetEnvironmentVariable("PAIR_WARM") ?? "5");
+    static int tick;
+    static int batchIndex;
+    static string Marker(int i)=>Path.Combine(Session,i+".done");
+    // Only the two temporary test hosts are pinned. Both sides of one pair run on the same logical CPUs.
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct CoreTime { public long idle,kernel,user,dpc,interrupt;public uint interrupts; }
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    static extern int NtQuerySystemInformation(int info,[System.Runtime.InteropServices.Out] CoreTime[] cores,int length,out int returned);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit,Size=32)]
+    struct Topology{
+        [System.Runtime.InteropServices.FieldOffset(0)] public ulong mask;
+        [System.Runtime.InteropServices.FieldOffset(8)] public int relationship;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool GetLogicalProcessorInformation([System.Runtime.InteropServices.Out] Topology[] cores,ref int length);
+    static long OriginalMask(){
+        using var p=Process.GetCurrentProcess();
+        return p.ProcessorAffinity.ToInt64();
+    }
+    static readonly long allowed=OriginalMask();
+    static readonly int width=System.Numerics.BitOperations.Log2((ulong)allowed)+1;
+    static readonly int[] indices=Enumerable.Range(0,width).Where(i=>(allowed&(1L<<i))!=0).ToArray();
+    static int[][] PhysicalCores(){
+        var rows=new Topology[256];int length=32*rows.Length;
+        if(!Environment.Is64BitProcess||!GetLogicalProcessorInformation(rows,ref length))throw new InvalidOperationException("无法读取处理器分组");
+        return rows.Take(length/32).Where(r=>r.relationship==0).Select(r=>indices.Where(i=>(r.mask&(1UL<<i))!=0).ToArray()).Where(r=>r.Length>0).ToArray();
+    }
+    static readonly int[][] physical=PhysicalCores();
+    static CoreTime[] Times(){
+        var entries=new CoreTime[64];var size=System.Runtime.InteropServices.Marshal.SizeOf<CoreTime>();
+        if(NtQuerySystemInformation(8,entries,size*entries.Length,out var bytes)!=0 || bytes<size*width)
+            throw new InvalidOperationException("无法读取处理器用时");
+        return entries;
+    }
+    static int[] selected=indices;
+    static long mask;
+    static double allPre;
+    static double gateWait;
+    static (double idle,double total) Host(){
+        var t=Times();
+        return(selected.Sum(i=>t[i].idle)/10000d,selected.Sum(i=>t[i].kernel+t[i].user)/10000d);
+    }
+    static async Task PickCores(int order,Stopwatch deadline){
+        var path=Path.Combine(Session,batchIndex+".cores");
+        long known=order==0 ? 0 : long.Parse(File.ReadAllText(path));
+        using var proc=Process.GetCurrentProcess();
+        if(physical.Length<4)throw new InvalidOperationException("少于四个可用物理核");
+        for(;;){
+            var a=Times();await Task.Delay(250);var b=Times();
+            long Elapsed(int i)=>b[i].kernel+b[i].user-a[i].kernel-a[i].user;
+            long Busy(int i)=>Elapsed(i)-b[i].idle+a[i].idle;
+            double Util(int i)=>100d*Busy(i)/Math.Max(1L,Elapsed(i));
+            allPre=100d*indices.Sum(Busy)/Math.Max(1L,indices.Sum(Elapsed));
+            selected=known!=0 ? indices.Where(i=>(known&(1L<<i))!=0).ToArray()
+                :physical.Select(group=>group.MinBy(Util)).OrderBy(Util).Take(4).ToArray();
+            Assert.Equal(4,selected.Length);
+            pre=Math.Max(0,100d*selected.Sum(Busy)/Math.Max(1L,selected.Sum(Elapsed)));
+            if(pre<=MaxBackground && allPre<=33 && selected.All(i=>Elapsed(i)>0)){
+                mask=selected.Sum(i=>1L<<i);
+                if(known==0) File.WriteAllText(path,mask.ToString());
+                proc.ProcessorAffinity=(nint)mask;
+                Assert.Equal(mask,proc.ProcessorAffinity.ToInt64());
+                gateWait=deadline.Elapsed.TotalMilliseconds;
+                return;
+            }
+            if(File.Exists(Path.Combine(Session,"stop"))||deadline.Elapsed.TotalSeconds>maxWaitSeconds)
+                throw new InvalidOperationException("尚无四个低负荷处理器，本批未开测");
+        }
+    }
+    sealed record Sample(double idle,double total,double cpu,long time);
+    static Sample Capture(){
+        using var proc=Process.GetCurrentProcess();
+        var host=Host();
+        return new Sample(host.idle,host.total,proc.TotalProcessorTime.TotalMilliseconds,Stopwatch.GetTimestamp());
+    }
+    static (double wall,double cpu,double external,double rawTotal,double rawBusy,bool valid) Stats(Sample a,Sample b){
+        var elapsed=Stopwatch.GetElapsedTime(a.time,b.time).TotalMilliseconds;
+        var cpu=b.cpu-a.cpu;
+        var total=b.total-a.total;
+        var busy=total-b.idle+a.idle;
+        return(elapsed,cpu,total>0? Math.Clamp(100*(busy-cpu)/total,0,100):100,total,busy,total>0 && busy>=cpu);
+    }
+    static Sample? initial;
+    static double pre;
+    static async Task Enter(Action begin){
+        var order=(batchIndex%2)^Side;
+        tick=batchIndex*2+order;
+        var deadline=Stopwatch.StartNew();
+        while(!File.Exists(Marker(tick-1)) || !File.Exists(Path.Combine(Session,(1-Side)+".ready"))){
+            Assert.False(File.Exists(Path.Combine(Session,"stop")) || deadline.Elapsed.TotalSeconds>maxWaitSeconds+180,"交叉测试的另一侧未就绪");
+            await Task.Delay(24);
+        }
+        begin();
+        deadline.Restart();
+        await PickCores(order,deadline);
+        begin(); // A long wait may also outlive the previous test sign-in.
+        initial=Capture();
+    }
+    static void Leave(string family,int pass,Action? verify=null){
+        var result=Stats(initial!,Capture());
+        Log(new{stage="batch",family,pass,batchIndex,tick,mask,allPre,gateWait,side=Side,wall=result.wall,cpu=result.cpu,pre,external=result.external,result.rawTotal,result.rawBusy,result.valid});
+        verify?.Invoke();
+        using(var p=Process.GetCurrentProcess())p.ProcessorAffinity=(nint)allowed;
+        File.WriteAllText(Marker(tick),"ok");
+        batchIndex++;
+    }
+    static readonly string FileName = Environment.GetEnvironmentVariable("QA_LOAD")!;
+    static readonly int Repeats = int.Parse(Environment.GetEnvironmentVariable("QA_ROUNDS") ?? "5");
+    static readonly Guid Company = Guid.Parse("70000000-0000-0000-0000-000000000001");
+    static void Log(object row) => File.AppendAllText(FileName, JsonSerializer.Serialize(row)+"\n");
+    static BomItem[] Seed(Guid project,int n) => Enumerable.Range(0,n).Select(i=>new BomItem(Guid.NewGuid(), project, BomKind.Electrical,
+        i+1,$"P-{i/2:D5}","电气端子",1,"001",null,"PLC","W1",true){Source="Manual",SourceInstancePath=$"ROOT/{i}"}).ToArray();
+    static async Task<int[]> Wave(string stage,int count,int clients,int pass,Func<int,Task<(int status,long size)>> run)
+    {
+        using var process=Process.GetCurrentProcess();
+        var timer=new Stopwatch();
+        var go = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var all = Enumerable.Range(0,clients).Select(async index=>{
+            await go.Task;var dispatch=timer.Elapsed.TotalMilliseconds;
+            var clock=Stopwatch.StartNew();
+            var (code,bytes)=await run(index);
+            return new {index,code,bytes,dispatch,ms=Math.Round(clock.Elapsed.TotalMilliseconds,3)};
+        }).ToArray();
+        var machine=Capture();
+        var gc=GC.CollectionCount(2);var allocated=GC.GetTotalAllocatedBytes(true);
+        timer.Start();go.SetResult();
+        var responses=await Task.WhenAll(all);
+        timer.Stop();
+        var managed=GC.GetTotalAllocatedBytes(true)-allocated;
+        var majorCollections=GC.CollectionCount(2)-gc;
+
+        var cost=Stats(machine,Capture());
+        Log(new {stage,count,clients,pass,side=Side,batchIndex,pre,external=cost.external,wall=timer.Elapsed.TotalMilliseconds,responses,cpuMs=cost.cpu,majorCollections,managed,cost.rawTotal,cost.rawBusy,cost.valid,sampleWall=cost.wall});
+        return responses.Select(a=>a.code).ToArray();
+    }
+    static async Task<(int status,long size)> Result(HttpResponseMessage r)
+    {
+        using(r){
+            var blob=await r.Content.ReadAsByteArrayAsync();
+            if(!r.IsSuccessStatusCode && r.StatusCode!=HttpStatusCode.Conflict)
+                throw new Exception($"{r.RequestMessage!.RequestUri!.AbsolutePath} {(int)r.StatusCode} "+System.Text.Encoding.UTF8.GetString(blob[..Math.Min(230,blob.Length)]));
+            return ((int)r.StatusCode,blob.Length);
+        }
+    }
+    static void VerifyRows(byte[] bytes,int n,int increment=0){
+        using var document=JsonDocument.Parse(bytes);
+        var rows=document.RootElement.GetProperty("items");
+        Assert.Equal(n/2,rows.GetArrayLength());
+        var seen=new HashSet<Guid>();
+        var materials=new HashSet<string>();
+        decimal sum=0;
+        int sources=0;
+        foreach(var r in rows.EnumerateArray()){
+            var members=r.GetProperty("summaryItemIds");
+            var q=r.GetProperty("quantity").GetDecimal();
+            Assert.True(q>=2);
+            Assert.True(materials.Add(r.GetProperty("drawingNumber").GetString()!));
+            sum+=q;
+            // An edited manual aggregate stores the total on the surviving source row.
+            Assert.Equal(q>2 ? 1 : 2,members.GetArrayLength());
+            sources+=members.GetArrayLength();
+            foreach(var id in members.EnumerateArray()) Assert.True(seen.Add(id.GetGuid()));
+            if(n>200)Assert.Equal(2m,r.GetProperty("quantity").GetDecimal());
+        }
+        Assert.Equal(sources,seen.Count);
+        if(n>200)Assert.Equal(n,seen.Count);
+        Assert.Equal(n+increment,sum);
+    }
+    static async Task<(int,long)> CaptureRead(HttpResponseMessage response,byte[][] bodies,int i){
+        using(response){var bytes=await response.Content.ReadAsByteArrayAsync();bodies[i]=bytes;return ((int)response.StatusCode,bytes.Length);}
+    }
+    [Fact]public async Task ManyEditors()
+    {
+        await using var factory=new PdmApiFactory();
+        var repo=factory.Services.GetRequiredService<IPdmRepository>();
+        var clients=new List<HttpClient>();
+        var projects=new List<Guid>();
+        for(int k=0;k<16;k++){
+            var actor="qaeditor"+k;
+            await ApiTestAuthorization.CreateUserAsync(repo,new(Guid.NewGuid(),actor,"并发验收"+k,"unused",UserRole.Administrator,true,CompanyId:Company),default);
+            var http=factory.CreateClient();
+            HistoricalProjectImportApiTests.Authenticate(http,actor,UserRole.Administrator);
+            http.DefaultRequestHeaders.Add("X-UPLM-Bom-Edit","1");
+            clients.Add(http);
+            var pj=await ApiTestAuthorization.CreateProjectAsync(repo,new($"LOAD-{k}", "合成项目"+k,"admin","vault","release"),"admin",default);
+            projects.Add(pj.Id);
+            await repo.ReplaceBomAsync(pj.Id,BomKind.Electrical,Seed(pj.Id,200),default);
+        }
+        // Gate waits can exceed the ten-minute lifetime of the normal test identities.
+        // Re-authenticate the same users between batches, before CPU sampling and timing.
+        var sinceAuthentication=Stopwatch.StartNew();
+        void ConfirmTestUsers()
+        {
+            if (sinceAuthentication.Elapsed < TimeSpan.FromMinutes(3)) return;
+            for (int i=0;i<clients.Count;i++)
+                HistoricalProjectImportApiTests.Authenticate(clients[i],"qaeditor"+i,UserRole.Administrator);
+            sinceAuthentication.Restart();
+            Log(new{stage="test-users",batchIndex,count=clients.Count});
+        }
+        string PathOf(int j)=> $"/api/projects/{projects[j]}/boms/Electrical";
+        async Task<(string editBase,JsonElement[] rows)> Read(int actor,int project){
+            using var resp=await clients[actor].GetAsync(PathOf(project)+"?summary=true");
+            Assert.True(resp.IsSuccessStatusCode,(int)resp.StatusCode+" "+(resp.IsSuccessStatusCode?"":await resp.Content.ReadAsStringAsync()));
+            var json=await resp.Content.ReadFromJsonAsync<JsonElement>();
+            return (json.GetProperty("editBase").GetString()!,json.GetProperty("items").EnumerateArray().ToArray());
+        }
+        static object Change((string editBase,JsonElement[] rows) state,int actor,decimal q){
+            var g=state.rows[actor%state.rows.Length];
+            var edit=new BomSummaryEdit(g.GetProperty("summaryItemIds").EnumerateArray().Select(t=>t.GetGuid()).ToArray(),
+                g.GetProperty("summaryFingerprint").GetString()!,["quantity"],
+                new BomItemInput(1,g.GetProperty("drawingNumber").GetString()!,"电气端子",q,"001",null,"PLC","W1",true));
+            return new {state.editBase,items=Array.Empty<BomItemInput>(),summaryRows=new[]{edit}};
+        }
+        var initial=await Read(0,0);Assert.Equal(100,initial.rows.Length);
+        await Result(await clients[0].GetAsync(PathOf(0)+"/export"));
+        File.WriteAllText(Path.Combine(Session,Side+".ready"),"ok");
+        foreach(var k in new[]{16}){
+            for(var p=1-Warm;p<Repeats;p++){
+                await Enter(ConfirmTestUsers);
+                var codes=await Wave("summary",200,k,p,async i=>{
+                    using var resp=await clients[i].GetAsync(PathOf(0)+"?summary=true");
+                    var bytes=await resp.Content.ReadAsByteArrayAsync();
+                    using var json=JsonDocument.Parse(bytes);
+                    Assert.Equal(100,json.RootElement.GetProperty("items").GetArrayLength());
+                    return ((int)resp.StatusCode,bytes.Length);
+                });
+                Assert.All(codes,n=>Assert.Equal(200,n));
+                var prior=await Task.WhenAll(Enumerable.Range(0,k).Select(i=>Read(i,i)));
+                var values=prior.Select((x,i)=>x.rows[i].GetProperty("quantity").GetDecimal()+1).ToArray();
+                codes=await Wave("parallel-write",200,k,p,async i=>await Result(await clients[i].PutAsJsonAsync(PathOf(i)+"?summary=true",Change(prior[i],i,values[i]))));
+                Assert.All(codes,n=>Assert.Equal(200,n));
+                for(int i=0;i<k;i++)Assert.Equal(values[i],(await Read(i,i)).rows[i].GetProperty("quantity").GetDecimal());
+                var baseline=await Read(0,0);
+                decimal Total(JsonElement[] rows)=>rows.Sum(x=>x.GetProperty("quantity").GetDecimal());
+                var sum=Total(baseline.rows);
+                codes=await Wave("same-base",200,k,p,async i=>await Result(await clients[i].PutAsJsonAsync(PathOf(0)+"?summary=true",Change(baseline,i,baseline.rows[i].GetProperty("quantity").GetDecimal()+1))));
+                Assert.Equal(1,codes.Count(c=>c==200));Assert.Equal(k-1,codes.Count(c=>c==409));
+                var again=await Read(0,0);Assert.Equal(sum+1,Total(again.rows));
+                if(k>1){
+                    var loser=Array.IndexOf(codes,409);
+                    var retry=await Result(await clients[loser].PutAsJsonAsync(PathOf(0)+"?summary=true",Change(again,loser,again.rows[loser].GetProperty("quantity").GetDecimal()+1)));
+                    Assert.Equal(200,retry.status);Assert.Equal(sum+2,Total((await Read(0,0)).rows));
+                }
+                var batchBodies=new byte[k][];
+                var mixed=await Wave("inbox-export",200,k,p,async i=>await CaptureRead(await clients[i].GetAsync(((i+p)%3) switch {
+                    0=>PathOf(0)+"/export",1=>"/api/approval-tasks/mine",_=>PathOf(i)+"?summary=true"}),batchBodies,i));
+                Assert.All(mixed,n=>Assert.Equal(200,n));
+                Leave("edit",p,()=>{
+                    for(int i=0;i<k;i++){
+                        var bytes=batchBodies[i];
+                        if((i+p)%3==0){
+                            using var archive=new System.IO.Compression.ZipArchive(new MemoryStream(bytes));
+                            Assert.True(archive.GetEntry("xl/worksheets/sheet1.xml")?.Length>1000);
+                        } else if((i+p)%3==1){
+                            using var inbox=JsonDocument.Parse(bytes);
+                            Assert.True(inbox.RootElement.ValueKind is JsonValueKind.Array or JsonValueKind.Object);
+                        } else VerifyRows(bytes,200,(p+Warm)*(i==0?3:1));
+                    }
+                });
+            }
+        }
+        foreach(var n in new[]{1200,3100}){
+
+            foreach(var k in new[]{8}) for(int j=1-Warm;j<Repeats;j++){
+                await Enter(ConfirmTestUsers);
+                if(j==1-Warm)await repo.ReplaceBomAsync(projects[0],BomKind.Electrical,Seed(projects[0],n),default);
+                var bodies=new byte[k][];
+                var read=await Wave("large-read",n,k,j,async i=>await CaptureRead(await clients[i].GetAsync(PathOf(0)+"?summary=true"),bodies,i));
+                Assert.All(read,x=>Assert.Equal(200,x));
+                if(j==1-Warm)Assert.Equal(n/2,(await Read(0,0)).rows.Length);
+                Leave("read"+n,j,()=>{foreach(var body in bodies)VerifyRows(body,n);});
+            }
+        }
+        foreach(var c in clients)c.Dispose();
+    }
+}

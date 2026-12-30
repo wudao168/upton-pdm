@@ -1,0 +1,12 @@
+{
+  "hist-control/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Api.Tests.dll": "83C794B590A6BEB89046EB22FA060DE7E47C5D556CAE2E71C234C3AEDC02015B",
+  "hist-control/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Api.dll": "289382545E6D53BE2F99E90E9FEBEBE3C26F089DA161A53924597E68E5543DD0",
+  "hist-control/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Application.dll": "17D883631E317E288E888814905DFCEE9C3FFF5B95FA98A2EE0ECD48D69D3B85",
+  "hist-control/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Infrastructure.dll": "CD209CF853ED91B8D53F920CA4BCACEDCBB6FA455F71B644BF3299753A242DB5",
+  "hist-control/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Domain.dll": "CCB104AB018E1A4AA9547D9F99490FFEBF3AC79ED1E088D2F545820F160AC508",
+  "hist-candidate/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Api.Tests.dll": "8E327535B4C14A8D4F131668AF7998EDA04455183271B8060E83A305D8E8A8C5",
+  "hist-candidate/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Api.dll": "58134C1E8D7829421B9EB0E9CF1EA8BAC2EF447070FCBABDDBBBE27246AA8529",
+  "hist-candidate/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Application.dll": "93EFD2886D4EE9A68655B107E05F5322737917CF9F8D00294C2B4C0820141E22",
+  "hist-candidate/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Infrastructure.dll": "8A74DF42B2EC8EE51230CE76BAB2115ECE53AB9246F110CCBFE270D49B8C57CD",
+  "hist-candidate/tests/Pdm.Api.Tests/bin/Release/net10.0/Pdm.Domain.dll": "75B3AA163F05FF4F6D278079F2B7256757421701C31463FB0FD5472F3104EF9B"
+}

@@ -1,0 +1,39 @@
+param([string]$Id,[int]$Passes=36,[int]$MaxBackground=15,[int]$Warm=6,[string]$Variant='hist-candidate')
+$ErrorActionPreference='Stop'
+$t=$PSScriptRoot
+$env:DOTNET_PROCESSOR_COUNT=4
+$env:DOTNET_TieredCompilation=1
+$env:QA_ROUNDS=[string]($Passes+1)
+$env:PAIR_WARM=[string]$Warm
+$env:PAIR_BG=[string]$MaxBackground
+if ($Id -notmatch '^[a-zA-Z0-9]+$'){throw "批次名称无效"}
+$env:PAIR_DIR=Join-Path $t $Id
+if(Test-Path $env:PAIR_DIR){throw "批次已存在"}
+[IO.Directory]::CreateDirectory($env:PAIR_DIR)|Out-Null
+[IO.File]::WriteAllText((Join-Path $env:PAIR_DIR '-1.done'),'ready')
+$targets=@('domainH','hFicApi','histUi','mainAuto2','allweb','fieldCheck','type-hist2','type-main2','fApi','fDomain','fMainUnit','fMainApi','MV_QA-final','build-ctrl2','stdVit','type-std','ui-build-std','build-cLatest','yApi','yDomain','xVit','type-xui','ui-build-xui','MV_QA-latest','imgVit','type-img','ui-build-img')
+while(@($targets|Where-Object {!(Test-Path "$t/$_.exit")}).Count){Start-Sleep -Seconds 6}
+$pinned=Get-Content "$t/nav-stages.json" -Raw | ConvertFrom-Json -AsHashtable
+foreach($file in $pinned.Keys){
+    if((Get-FileHash -LiteralPath (Join-Path $t $file)).Hash -ne $pinned[$file]){throw "隔离压测程序集变化，本批终止"}
+}
+foreach($test in $targets){if((Get-Content "$t/$test.exit" -Raw).Trim() -ne '0'){throw "前序检查未完成 $test"}}
+Get-Date -Format HH:mm:ss
+$children=@()
+$reverseTrials=@('pair5','dbPair2','pair7','pair10','dbPair4','pair12','dbPair6','dbPair8','pair14','pair16','pair18','pair20','pair22','pair24')
+$roles=@('hist-control',$Variant)
+if($Id -in $reverseTrials){[array]::Reverse($roles)}
+foreach($side in $roles){
+ $env:PAIR_SIDE=[string]$children.Count
+ $tag=$Id+'-'+$side
+ $env:QA_LOAD="$t/$tag.jsonl"
+ $children+=Start-Process -FilePath (Get-Command dotnet).Source -ArgumentList ('test tests/Pdm.Api.Tests -c Release --no-build --filter "FullyQualifiedName~PairedBomBench.ManyEditors" --logger "trx;LogFileName='+$tag+'.trx" --results-directory "'+$t+'"') -WindowStyle Hidden -WorkingDirectory (Join-Path $t $(if($side -eq 'hist-control'){'nav-reference'}else{'nav-service'})) -RedirectStandardOutput "$t/$tag.log" -RedirectStandardError "$t/$tag.err" -PassThru
+}
+do {
+ Start-Sleep -Seconds 5
+ if(@($children | Where-Object {$_.HasExited -and $_.ExitCode -ne 0}).Count -gt 0){[IO.File]::WriteAllText("$env:PAIR_DIR/stop","failed")}
+}while(@($children|Where-Object {!$_.HasExited}).Count)
+$children|Select-Object Id,ExitCode
+Get-Content "$t/$Id-hist-control.log","$t/$Id-$Variant.log" -Tail 5
+if(@($children | Where-Object {$_.ExitCode -ne 0}).Count -gt 0){exit 1}
+Get-Date -Format HH:mm:ss

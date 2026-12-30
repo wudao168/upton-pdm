@@ -1,0 +1,10 @@
+Exact fingerprint and projection parity passed.
+Review Token compatible across manual and linked, empty and 60 drawings.
+200 Review: 2.60 ms mean, 256 KiB -> 1.90 ms mean, 50 KiB
+200 Fingerprint: 35.53 ms mean, 119 KiB -> 4.44 ms mean, 104 KiB
+200 Group: 43.92 ms mean, 441 KiB -> 6.12 ms mean, 236 KiB
+200 Expand: 9.07 ms mean, 610 KiB -> 0.59 ms mean, 319 KiB
+3100 Review: 42.94 ms mean, 3988 KiB -> 29.47 ms mean, 662 KiB
+3100 Fingerprint: 88.01 ms mean, 1830 KiB -> 82.10 ms mean, 1135 KiB
+3100 Group: 120.25 ms mean, 6758 KiB -> 102.45 ms mean, 3535 KiB
+3100 Expand: 180.87 ms mean, 9174 KiB -> 9.23 ms mean, 4598 KiB

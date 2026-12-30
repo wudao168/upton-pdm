@@ -1,0 +1,195 @@
+// Runs the built UI with only the repository's App.test.ts fixtures. No API server or live account.
+const fs = require('node:fs')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+const { createRequire, stripTypeScriptTypes } = require('node:module')
+const { chromium } = createRequire(path.resolve('src/pdm-ui/package.json'))('@playwright/test')
+const args = process.argv.slice(2)
+const arg = (name, fallback) => args.includes('--' + name) ? args[args.indexOf('--' + name) + 1] : fallback
+const root = fs.realpathSync(arg('candidate', 'tmp/bom-tuning-1230/dist-v2'))
+const source = arg('fixture', 'tmp/bom-tuning-1230/candidate/src/pdm-ui/tests/App.test.ts')
+const scenarios = arg('scenarios', 'normal').split(',')
+const target = arg('target', 'ProjectWorkspaceHeader')
+const kind = arg('type', 'js')
+const out = arg('out', path.join(__dirname, 'post-login-' + target + '-' + kind + '.json'))
+const timeout = Number(arg('timeout', '15000'))
+const origin = 'http://127.0.0.1:49628'
+assert(['ProjectWorkspaceHeader', 'DrawingReviewPanel', 'ReleaseDrawingReviewPanel', 'AuditLog', 'BomManager'].includes(target))
+assert(['css', 'js'].includes(kind))
+assert(scenarios.every(s => ['normal','slow','offline','stale'].includes(s)))
+assert(fs.existsSync(path.join(root, 'index.html')))
+const sourceCode = fs.readFileSync(source, 'utf8')
+const begin = sourceCode.indexOf('const projectId = ')
+const end = sourceCode.indexOf('async function signIn(')
+assert(begin >= 0 && end > begin)
+const mock = stripTypeScriptTypes(sourceCode.slice(begin, end))
+assert(mock.includes("vi.stubGlobal('fetch'") && mock.includes('function reviewPackage()'))
+// Use the same fake account, project, permissions and release as the Vue integration tests.
+const bootstrap = [
+  '(() => {',
+  'window.testCalls = []; window.preloadFailures = 0;',
+  'addEventListener("vite:preloadError", () => window.preloadFailures++);',
+  'const vi = {fn: x => x, stubGlobal: (k,fn) => { if(k !== "fetch") throw Error("unexpected stub");',
+  'window.fetch = async (input, init) => { const response = await fn(input,init);',
+  'const url = new URL(String(input),location.href); window.testCalls.push([url.pathname,response.status]); return response } }};',
+  mock,
+  'releaseDrawingReviewsResponse = [reviewPackage()]; installApiMock();',
+  '})()',
+].join('\n')
+const records = []
+const save = () => fs.writeFileSync(out, JSON.stringify(records, null, 2) + '\n')
+const component = /^(ProjectWorkspaceHeader|DrawingReviewPanel|ReleaseDrawingReviewPanel|AuditLog|BomManager|QuickCommand)-.+\.(js|css)$/
+async function run(browser, scenario) {
+  const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 1480, height: 900 } })
+  const page = await context.newPage()
+  page.setDefaultTimeout(timeout)
+  const result = { scenario, target, kind, ok: false, steps: [], loads: [], pageErrors: [], injected: 0, reloads: 0 }
+  records.push(result)
+  const stage = name => { result.stage = name; result.steps.push({ name, at: Date.now() }) }
+  let block = scenario !== 'normal'
+  const fault = ['offline','stale'].includes(scenario)
+  const readState = async () => page.evaluate(() => ({
+    loginCount: window.testCalls.filter(([p]) => p.endsWith('/api/auth/login')).length,
+    failedRoutes: window.testCalls.filter(([,status]) => status >= 400),
+    preloadFailures: window.preloadFailures,
+  }))
+  page.on('pageerror', error => result.pageErrors.push(error.message.slice(0, 160)))
+  // Catch all browser requests. Only the selected bundle is served, all API calls stay in the test fixture.
+  await context.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url())
+    if (url.origin !== origin || req.method() !== 'GET') return route.abort()
+    const relative = url.pathname.slice(1) || 'index.html'
+    const file = path.resolve(root, relative)
+    if (!file.startsWith(root + path.sep) || !fs.existsSync(file) ||
+       !fs.statSync(file).isFile() || !fs.realpathSync(file).startsWith(root + path.sep)) {
+      return route.fulfill({ status: 404, body: '' })
+    }
+    if (relative === 'index.html') result.reloads++
+    const match = component.exec(path.basename(file))
+    if (match) {
+      result.loads.push({ name: match[1], type: match[2], stage: result.stage })
+      if (block && target === match[1] && kind === match[2]) {
+        result.injected++
+        if (scenario === 'offline') return route.abort('internetdisconnected')
+        if (scenario === 'stale') return route.fulfill({ status: 404, body: '' })
+        if (scenario === 'slow') await new Promise(resolve => setTimeout(resolve, 800))
+      }
+    }
+    return route.fulfill({ path: file })
+  })
+  await page.addInitScript({ content: bootstrap })
+  const login = page.locator('form[aria-label="登录PLM"]')
+  const tabs = page.locator('.pdm-project-tabs:visible')
+  const tab = name => tabs.getByRole('button', {name, exact:true}).click()
+  const byLabel = label => page.locator('[aria-label="' + label + '"]:visible:not([inert] *):not(.pdm-genie-layer *)').first()
+  async function chooseProject() {
+    stage('登录后快捷键')
+    await page.locator('.pdm-app-body').waitFor()
+    await page.keyboard.press('Control+k')
+    // drawerGenie creates inert, aria-hidden clones during open and close. Only target the active drawer.
+    const search = page.getByRole('textbox', {name:'查找项目、图档、发布包或料品',exact:true})
+    await search.fill('PRJ-REAL-001')
+    stage('从快捷查找打开项目')
+    await page.locator('.pdm-command-results button:not([inert] *):not(.pdm-genie-layer *):not([data-pdm-genie-source] *)').filter({hasText:'PRJ-REAL-001'}).click()
+    await search.waitFor({state:'hidden'})
+    await page.waitForFunction(() => !document.querySelector('.pdm-genie-layer .pdm-command-input'))
+  }
+  async function recoverAt(name) {
+    if (name !== target || !fault || !block) return false
+    stage('检查组件故障提示与取消')
+    const alert = page.locator('[role="alert"]').filter({hasText:'加载失败'}).filter({hasText:'重新加载页面'}).first()
+    await alert.waitFor({timeout: Math.max(timeout, 25000)})
+    assert(result.injected > 0)
+    assert(!/Failed to fetch|Unable to preload|TypeError/.test(await alert.innerText()))
+    result.faultState = await readState()
+    assert(result.faultState.preloadFailures > 0)
+    assert.equal(result.reloads, 1)
+    const retry = alert.getByRole('button', {name:'重新加载页面'})
+    const dialog = page.locator('.el-message-box:visible')
+    await retry.click()
+    await dialog.getByRole('button', {name:'取消',exact:true}).click()
+    await dialog.waitFor({state:'hidden'})
+    await alert.waitFor()
+    assert.equal(result.reloads, 1)
+    stage('恢复资源后确认刷新并验证会话')
+    block = false
+    await retry.click()
+    await Promise.all([
+      page.waitForEvent('domcontentloaded'),
+      dialog.getByRole('button', {name:'重新加载',exact:true}).click(),
+    ])
+    await page.locator('.pdm-app-body').waitFor()
+    assert.equal(result.reloads, 2)
+    assert.equal((await readState()).loginCount, 0)
+    await chooseProject()
+    return true
+  }
+  async function openReview() {
+    await tab('图档')
+    await byLabel('展开图纸审核栏').click()
+    const select = byLabel('选择图档发布审核')
+    await select.selectOption('release-review')
+    await byLabel('图档审核').waitFor()
+  }
+  try {
+    stage('加载登录表单')
+    await page.goto(origin + '/', {waitUntil:'domcontentloaded'})
+    await login.waitFor()
+    result.loadedBeforeLogin = result.loads.map(x => x.name)
+    assert(!result.loadedBeforeLogin.includes(target), '目标组件在登录前已加载')
+    stage('输入测试账号并提交')
+    await login.locator('input[name="username"]').fill('engineer')
+    await login.locator('input[name="password"]').fill('correct-password')
+    await login.locator('button[type=submit]').click()
+    await chooseProject()
+    assert.equal((await readState()).loginCount, 1)
+    await recoverAt('ProjectWorkspaceHeader')
+    await tabs.waitFor()
+    stage('项目记录筛选')
+    await tab('记录')
+    if (await recoverAt('AuditLog')) await tab('记录')
+    const query = byLabel('搜索项目记录')
+    await query.fill('装配')
+    assert.equal(await query.inputValue(), '装配')
+    await query.clear()
+    stage('图档审核与发布包选择')
+    await tab('图档')
+    if (await recoverAt('DrawingReviewPanel')) await tab('图档')
+    await byLabel('展开图纸审核栏').click()
+    await byLabel('选择图档发布审核').selectOption('release-review')
+    if (await recoverAt('ReleaseDrawingReviewPanel')) await openReview()
+    await byLabel('图档审核').waitFor()
+    await byLabel('折叠图纸审核栏').click()
+    await byLabel('展开图纸审核栏').waitFor()
+    stage('切到 BOM 再返回图档')
+    await tab('BOM')
+    if (await recoverAt('BomManager')) await tab('BOM')
+    await byLabel('BOM维护').waitFor()
+    await tab('图档')
+    await byLabel('展开图纸审核栏').waitFor()
+    result.finalState = await readState()
+    assert.equal(result.reloads, fault ? 2 : 1)
+    if (scenario !== 'normal') assert(result.injected > 0, '未匹配此版本的资源名')
+    if (!fault) assert.equal(result.finalState.preloadFailures, 0)
+    assert.equal(result.pageErrors.length, 0)
+    stage('完成')
+    result.ok = true
+  } catch (error) {
+    result.error = String(error.message).slice(0, 570)
+    result.state = await readState().catch(() => null)
+    result.controls = await page.locator('button:visible,[role=alert]:visible').evaluateAll(items =>
+      items.map(x => (x.getAttribute('aria-label') || x.innerText || '').trim().slice(0, 55)).filter(Boolean).slice(0, 55)
+    ).catch(() => [])
+    process.exitCode = 1
+  } finally {
+    await context.close()
+    save()
+    console.log(scenario, target, kind, result.ok, result.stage, result.error || '')
+  }
+}
+async function main() {
+  const browser = await chromium.launch({ channel:'chrome', headless:true, timeout:60000 })
+  try { for (const scenario of scenarios) await run(browser, scenario) }
+  finally { await browser.close() }
+}
+main().catch(error => {console.error(error.message); process.exitCode=1})

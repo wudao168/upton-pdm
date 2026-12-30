@@ -1,0 +1,14 @@
+import ctypes,time,os,datetime,sys,json
+from ctypes import wintypes
+def timings():
+ a,b,c=(ctypes.c_uint64() for _ in range(3))
+ if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(a),ctypes.byref(b),ctypes.byref(c)):raise OSError()
+ return [a.value,b.value+c.value]
+s=timings()
+file=open(os.path.join(os.path.dirname(__file__),sys.argv[2]+'.jsonl'),'w')
+for n in range(int(sys.argv[1])):
+ time.sleep(1)
+ z=timings()
+ x=[datetime.datetime.now().strftime('%H:%M:%S'),round((1-(z[0]-s[0])/(z[1]-s[1]))*100,1)]
+ print(json.dumps(x),flush=True,file=file)
+ s=z

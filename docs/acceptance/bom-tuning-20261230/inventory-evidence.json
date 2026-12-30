@@ -1,0 +1,294 @@
+{
+  "status": "按零基下标扫描模板。运行验证见 component-tests.csv 和 browser-final.csv。动态记录数量取决于实际数据。",
+  "method": "按上一轮 inventory4.cjs 扫描条件提取控件，按所属文件、标签、规范空白后的文本和事件配对。重复项先配对禁用条件完全相同者。另查变更的标签、事件和禁用条件。",
+  "original": {
+    "path": "tmp\\bom-cover-1230\\controls4.json",
+    "templates": 98,
+    "total": 1492,
+    "tags": {
+      "ApprovalFlowCanvas": 1,
+      "ApprovalFlowSequence": 2,
+      "BomImportPreview": 1,
+      "BomStructureToggle": 5,
+      "DocumentTree": 1,
+      "ElAutocomplete": 1,
+      "ElDatePicker": 3,
+      "ElDropdown": 1,
+      "MaterialImageAdd": 2,
+      "ReleaseCenter": 1,
+      "ReleasePackageHistory": 3,
+      "a": 1,
+      "button": 460,
+      "component": 3,
+      "div": 16,
+      "el-button": 260,
+      "el-checkbox": 23,
+      "el-date-picker": 6,
+      "el-dropdown": 1,
+      "el-dropdown-item": 1,
+      "el-form": 7,
+      "el-input": 92,
+      "el-input-number": 29,
+      "el-option": 70,
+      "el-radio": 2,
+      "el-radio-button": 2,
+      "el-select": 49,
+      "el-switch": 12,
+      "el-tab-pane": 28,
+      "el-tree": 5,
+      "form": 7,
+      "img": 1,
+      "input": 176,
+      "option": 129,
+      "select": 62,
+      "textarea": 21,
+      "tr": 8
+    },
+    "sha256": "f5d970227795abd532fc95cb1d6efa824cb58ce02ad19e634ede3c3ae5d57aac"
+  },
+  "previousFinal": {
+    "path": "tmp\\bom-tune-summary\\controls-prev.json",
+    "templates": 99,
+    "total": 1501,
+    "tags": {
+      "ApprovalFlowCanvas": 1,
+      "ApprovalFlowSequence": 2,
+      "BomImportPreview": 1,
+      "BomStructureToggle": 5,
+      "DocumentTree": 1,
+      "ElAutocomplete": 1,
+      "ElDropdown": 1,
+      "MaterialImageAdd": 2,
+      "ReleaseCenter": 1,
+      "ReleasePackageHistory": 3,
+      "a": 1,
+      "button": 468,
+      "component": 3,
+      "div": 16,
+      "el-button": 260,
+      "el-checkbox": 24,
+      "el-date-picker": 6,
+      "el-dropdown": 1,
+      "el-dropdown-item": 1,
+      "el-form": 7,
+      "el-input": 92,
+      "el-input-number": 29,
+      "el-option": 71,
+      "el-radio": 2,
+      "el-radio-button": 2,
+      "el-select": 50,
+      "el-switch": 12,
+      "el-tab-pane": 28,
+      "el-tree": 5,
+      "form": 7,
+      "img": 1,
+      "input": 177,
+      "option": 129,
+      "select": 62,
+      "textarea": 21,
+      "tr": 8
+    },
+    "sha256": "f6fdaaf5703123a1f7db984eca915496f537f325d38d28d2559ece522fc1f8db"
+  },
+  "candidate": {
+    "path": "tmp\\bom-tune-summary\\controls-next.json",
+    "templates": 99,
+    "total": 1501,
+    "tags": {
+      "ApprovalFlowCanvas": 1,
+      "ApprovalFlowSequence": 2,
+      "BomImportPreview": 1,
+      "BomStructureToggle": 5,
+      "DocumentTree": 1,
+      "ElAutocomplete": 1,
+      "ElDropdown": 1,
+      "MaterialImageAdd": 2,
+      "ReleaseCenter": 1,
+      "ReleasePackageHistory": 3,
+      "a": 1,
+      "button": 468,
+      "component": 3,
+      "div": 16,
+      "el-button": 260,
+      "el-checkbox": 24,
+      "el-date-picker": 6,
+      "el-dropdown": 1,
+      "el-dropdown-item": 1,
+      "el-form": 7,
+      "el-input": 92,
+      "el-input-number": 29,
+      "el-option": 71,
+      "el-radio": 2,
+      "el-radio-button": 2,
+      "el-select": 50,
+      "el-switch": 12,
+      "el-tab-pane": 28,
+      "el-tree": 5,
+      "form": 7,
+      "img": 1,
+      "input": 177,
+      "option": 129,
+      "select": 62,
+      "textarea": 21,
+      "tr": 8
+    },
+    "sha256": "24a59f1008834fc53b4ea1bd5f22d449fedb8d8cbe9fe8995eef8e7f4f9df564"
+  },
+  "added": [
+    {
+      "id": 615,
+      "line": 145,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click show",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 616,
+      "line": 154,
+      "tag": "el-select",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "change sheets = [] / v-model picked",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 617,
+      "line": 156,
+      "tag": "el-option",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "t.code + ' · ' + t.name",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 618,
+      "line": 159,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click preview",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 619,
+      "line": 163,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click progress()",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 620,
+      "line": 164,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click progress(job?.status === 'paused' ? 'resume' : 'pause')",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 621,
+      "line": 166,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click progress('retry')",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 622,
+      "line": 176,
+      "tag": "el-checkbox",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "change s.selected = $event ? additions(s) : []",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 623,
+      "line": 182,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click submit(s)",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 624,
+      "line": 190,
+      "tag": "input",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "v-model s.selected",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 625,
+      "line": 203,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click visible = false",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    },
+    {
+      "id": 626,
+      "line": 204,
+      "tag": "button",
+      "file": "components\\HistoricalBomDetails.vue",
+      "detail": "click submit()",
+      "test": "HistoricalBomDetailsControls.test.ts"
+    }
+  ],
+  "dateBindings": [
+    {
+      "previous": 1076,
+      "file": "components\\ReleaseCenter.vue",
+      "line": 1766,
+      "event": "@update:model-value",
+      "detail": "原 ElDatePicker 的 change 事件迁移，旧扫描器未抓取 PascalCase 标签加 update:model-value 事件的组合，实际控件仍存在。"
+    },
+    {
+      "previous": 1082,
+      "file": "components\\ReleaseCenter.vue",
+      "line": 1776,
+      "event": "@update:model-value",
+      "detail": "原 ElDatePicker 的 change 事件迁移，旧扫描器未抓取 PascalCase 标签加 update:model-value 事件的组合，实际控件仍存在。"
+    },
+    {
+      "previous": 1089,
+      "file": "components\\ReleaseCenter.vue",
+      "line": 1786,
+      "event": "@update:model-value",
+      "detail": "原 ElDatePicker 的 change 事件迁移，旧扫描器未抓取 PascalCase 标签加 update:model-value 事件的组合，实际控件仍存在。"
+    }
+  ],
+  "modified": [
+    {
+      "previous": 943,
+      "current": 955,
+      "detail": "计划外采购添加按钮新增受限判定及原因",
+      "existing": "OutsidePurchaseEditor.test.ts:64"
+    },
+    {
+      "previous": 1043,
+      "current": 1055,
+      "detail": "{{ releasePackage.state === '已退回' ? '重新提交审批' : '提交审批' }}",
+      "test": "ReleaseHistoryControls.test.ts",
+      "existing": "ReleaseCenter.test.ts:333"
+    },
+    {
+      "previous": 1047,
+      "current": 1059,
+      "detail": "通过",
+      "test": "ReleaseHistoryControls.test.ts",
+      "existing": "未见同等条件"
+    },
+    {
+      "previous": 1050,
+      "current": 1062,
+      "detail": "紧急代批当前节点",
+      "test": "ReleaseHistoryControls.test.ts",
+      "existing": "ReleaseTaskContext.test.ts:76 仅覆盖未读完"
+    }
+  ],
+  "inputHashes": {
+    "tmp\\bom-tuning-1230\\candidate\\src\\pdm-ui\\src\\components\\HistoricalBomDetails.vue": "36adc0ac42ca9731927392839823d7ed74be910971acb22c582db548ed216a4a",
+    "tmp\\bom-tuning-1230\\candidate\\src\\pdm-ui\\src\\components\\OutsidePurchaseEditor.vue": "cd7bdcf5efb65578fd8068cfc546550f611059fdb1186e92c4bb8e45c425225f",
+    "tmp\\bom-tuning-1230\\candidate\\src\\pdm-ui\\src\\components\\ReleaseCenter.vue": "20c114d54436a40416f827707d9a476932d79c5fd3fc9de20a77f4957938545a",
+    "tmp\\bom-tune-summary\\HistoricalBomDetailsControls.test.ts": "7b801f12f90f2903e4cdc63ad39629eeea1b60d25a5ab981be449406f0941cd8",
+    "tmp\\bom-tune-summary\\ReleaseHistoryControls.test.ts": "fa6877a0de2c1b107a3706cc3b35f93cbb5e0d3d8125d9b8a63187aec09e0a61"
+  }
+}

@@ -1,0 +1,23 @@
+const {chromium}=require('@playwright/test');
+const assert=require('node:assert/strict');
+const read=name=>JSON.parse(require('fs').readFileSync(process.env.QA_DIR+'/'+name+'.json','utf8').replace(/^\uFEFF/,''));
+const v=read('verified'),version=read('deployment').Version;
+const getAsset=n=>Object.keys(v.Assets).find(k=>k.startsWith('assets/'+n+'-')&&k.endsWith('.js'));
+
+(async()=>{const browser=await chromium.launch({channel:'chrome',headless:true});const results=[];const attempts=Number(process.env.QA_BROWSER_PASSES||1);
+try {
+ for(let iteration=1;iteration<=attempts;iteration++){
+ const portals=[['http://192.168.2.8:5173',1366,900],['https://192.168.2.8:5443',1280,720],['http://192.168.2.8:5173',390,844]];if(iteration%2===0)portals.reverse();
+ for(const [url,w,h]of portals){
+  const ctx=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:w,height:h}});
+  const page=await ctx.newPage();const errors=[],failed=[];page.on('pageerror',e=>errors.push(e.message));page.on('response',r=>{if(r.status()>=400&&/\.(css|js)(\?|$)/.test(r.url()))failed.push(r.status())})
+  const t=Date.now();const response=await page.goto(url+'/?v='+version,{waitUntil:'commit',timeout:30000});assert.equal(response.status(),200)
+  await page.getByRole('button',{name:'登录',exact:true}).first().waitFor({state:'visible',timeout:Math.max(1,30000-(Date.now()-t))})
+  const ms=Date.now()-t;assert(ms<=30000);const m=await ctx.request.get(url+'/client-bootstrap.json');assert.equal((await m.json()).ConfigurationVersion,version)
+  const chunk=await ctx.request.get(url+'/'+getAsset('ReleaseSurface'));assert.equal(chunk.status(),200);assert.equal(require('node:crypto').createHash('sha256').update(await chunk.body()).digest('hex').toUpperCase(),v.Assets[getAsset('ReleaseSurface')])
+  for(const asset of ['SystemManagement','BomManager','HistoricalBomDetails']){const extra=await ctx.request.get(url+'/'+getAsset(asset));assert.equal(extra.status(),200);assert.equal(require('node:crypto').createHash('sha256').update(await extra.body()).digest('hex').toUpperCase(),v.Assets[getAsset(asset)])}const rec={iteration,version,protocol:url.split(':')[0],width:w,height:h,status:response.status(),timeToLoginMs:ms,scriptErrors:errors.length,failedAssets:failed.length,bomChunkBytes:(await chunk.body()).length};results.push(rec);console.log(iteration,w,ms);assert.equal(errors.length+failed.length,0);await ctx.close()
+ }
+ }
+ require('node:fs').writeFileSync(process.env.QA_DIR+'/post-web.json',JSON.stringify(results,null,2))
+} finally {await browser.close()}
+})().catch(e=>{console.error(e.message.slice(0,280));process.exitCode=1})

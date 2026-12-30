@@ -1,0 +1,116 @@
+﻿批次,完整用例及参数,本轮结果,端到端耗时
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomBatchDelete_PersistentlyExcludesDrawingRowsAndClassificationRestoresThem,Passed,00:00:00.2561205
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomBatchUpdate_ValidatesAllRowsAndUpdatesSelectedPropertiesTogether,Passed,00:00:20.5995639
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomMaterialMatches_RequireAuthenticationAndValidateLookupField,Passed,00:00:00.3815206
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomNoPublish_RemainsVisibleAndCanBeRestoredThroughApi,Passed,00:00:00.1214148
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomPropertyMappings_AreReadableByAuthenticatedPluginUsers,Passed,00:00:00.1206900
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomReconciliation_WriteModeReachesWorkflowValidation,Passed,00:00:00.0785151
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomResolve_AcceptsStringTargetKindFromWebClient,Passed,00:00:00.1496876
+ficApi,Upton.Pdm.Api.Tests.ApiSmokeTests.BomSave_CompactDraftPreservesSnapshotDifferencesAndLegacyResponse,Passed,00:00:00.3027735
+ficApi,Upton.Pdm.Api.Tests.BomGroupingApiTests.DuplicateAdditionSaveKeepsAccessoryOwnersAndPublishedSnapshot,Passed,00:00:11.2004398
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.ExcelPreviewRequiresMatchingSourceThenMergesOrRecyclesWithoutChangingIds,Passed,00:00:00.3273530
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.InventoryReplacementMarker_SurvivesSaveReloadAndOlderClientSaves(kind: Electrical),Passed,00:00:00.4834471
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.InventoryReplacementMarker_SurvivesSaveReloadAndOlderClientSaves(kind: Standard),Passed,00:00:00.1519508
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.ManualStandardCode_RejectsUnknownCodeBeforeSavingAndAllowsUncodedDraft,Passed,00:00:00.2243430
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.NewSameMaterialStaysUnpublishedAndSeparateThroughSummarySave(kind: Electrical),Passed,00:00:00.1727661
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.NewSameMaterialStaysUnpublishedAndSeparateThroughSummarySave(kind: Standard),Passed,00:00:00.3636877
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.PlannedOutsideStatusReturnsOnlyPublishedRowHistoryWithinTheProject,Passed,00:00:00.2031810
+ficApi,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: Electrical, releaseScope: ElectricalFormal, originalCode: ""01010004984"", category: ""0101"")",Passed,00:00:00.1477384
+ficApi,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: NonStandard, releaseScope: NonStandardWithDrawing, originalCode: ""02041000318"", category: ""0204"")",Passed,00:00:00.1450292
+ficApi,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: Standard, releaseScope: StandardFormal, originalCode: ""01021000258"", category: ""0102"")",Passed,00:00:00.1928731
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SavingStandardBomReturnsTheSameAttachmentIndicatorsAsReload(summary: False),Passed,00:00:00.1541189
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SavingStandardBomReturnsTheSameAttachmentIndicatorsAsReload(summary: True),Passed,00:00:00.0682030
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryMaterialResolution_FillsEveryInstanceBeforeRelease,Passed,00:00:00.6503700
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryQuantitySaveRetainsDistinctOriginalMaterialCodes,Passed,00:00:00.2802239
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryReadAndSave_Transfer31RowsAndRetain3100Instances,Passed,00:00:12.0715306
+ficApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.UnsavedStandardRows_CheckUnknownCodesWithoutCreatingBomRows,Passed,00:00:00.1666080
+ficApi,Upton.Pdm.Api.Tests.ProjectApplicationApiTests.BudgetAdditionsPreserveSnapshotsAndRequireOneVersionedAdjustment,Passed,00:00:19.7489502
+gates2,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Independent_projects_save_but_only_one_writer_can_use_the_same_snapshot,Passed,00:00:00.2927135
+gates2,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 0),Passed,00:00:00.0581355
+gates2,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 1),Passed,00:00:00.0217855
+gates2,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 200),Passed,00:00:00.1521572
+gates2,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.EditingOneGroupStillRequiresItsOwnerCompleteMembershipAndCurrentFingerprint,Passed,00:00:00.0083297
+gates2,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.PreserveWorkingAndGroupFingerprintsWithHistoryNestedRelationsAndEscaping,Passed,00:00:00.3094323
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.FlatSummaryRetainsFractionalPrecisionForDivisibleUnits,Passed,00:00:00.0177904
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.FourLegacyHalfOccurrencesCanBeChangedFromTwoToFourWithoutRoundingOrDistribution,Passed,00:00:00.0026817
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupAndPatch_PreserveInstanceIdentityAndUneditedAttributes,Passed,00:00:00.3570334
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupKeepsPublishedSourcesSeparateFromNewSameCodeSources,Passed,00:00:00.0019410
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupSave_InsertsAtTheRequestedPositionWithHiddenInstancesAndReorderedGroups,Passed,00:00:00.0157576
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupSave_PreservesOrderAndOnlyRemovesRequestedKitGroups,Passed,00:00:00.0042477
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_KeepsSameAccessoryCodeWithItsOwnMainAndPreservesManualQuantity,Passed,00:00:00.0170316
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_ReusesUniqueCodeForMatchingUncodedSourceInstances,Passed,00:00:00.0038526
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_SeparatesRevisionsAndDeletedSourceOwnership,Passed,00:00:00.0008168
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.HierarchyCountsCombineDuplicateMaterialsAndUseCurrentValidationRules,Passed,00:00:00.0039004
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.InventoryReplacement_MarkerIsSavedPerInstanceAndExposedOnTheSummary,Passed,00:00:00.0067482
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Save_CompatibilityKitMarkerDoesNotOverwriteSourceAndRejectsRealSourceChanges,Passed,00:00:00.0017955
+gates2,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.TotalQuantityIsSavedOnceWithoutAllocatingBackToOccurrences,Passed,00:00:00.0032826
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.ExportFileName_UsesProjectBomVersionAndTimestamp,Passed,00:00:00.0015054
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsLegacyHeadersWithoutNewMaterialColumns,Passed,00:00:00.0012675
+gates2,"Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsOldAndNewParentMaterialHeaders(header: ""上级物料编码"")",Passed,00:00:00.0150408
+gates2,"Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsOldAndNewParentMaterialHeaders(header: ""关联料号"")",Passed,00:00:00.0010647
+gates2,"Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsOldAndNewParentMaterialHeaders(header: ""父项料号"")",Passed,00:00:00.0014698
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsPreviouslyExportedFormattedWorkbook,Passed,00:00:00.0025023
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteAndRead_RoundTripsStandardBomColumns,Passed,00:00:00.0059848
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExportAndRead_RoundTripsFormattedWorkbook,Passed,00:00:00.0046789
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExport_CreatesImportableLayoutWithProjectHeaderAndLogo,Passed,00:00:00.4054689
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExport_DisplaysNotPublishedWhenReleaseHasNoPublishedAt,Passed,00:00:00.0029624
+gates2,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExport_SumsMatchingCodeUnitAndRevisionAndKeepsUncodedRowsSeparate,Passed,00:00:00.0109427
+gates2,Upton.Pdm.Domain.Tests.ProjectWorkbookHeaderTests.Common_header_is_readable_by_BOM_import_when_version_column_is_missing,Passed,00:00:00.0176622
+gates2,Upton.Pdm.Domain.Tests.ProjectWorkbookHeaderTests.Common_header_preserves_BOM_data_and_adds_logo_print_titles_and_freeze,Passed,00:00:00.3872762
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_AppliesWholeSetMultiplierAndSkipsNoPublishItems,Passed,00:00:00.0016776
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_KeepsUnassignedDuplicateRowsSeparateInProductionSummary,Passed,00:00:00.0008507
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_PreservesParentRelationshipsAndAggregatesPurchaseDemand,Passed,00:00:00.0097149
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.Deduction_DoesNotCrossMaterialOrUnitAndDoesNotAffectLongLeadRelease,Passed,00:00:00.0006695
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.ElectricalFormalRelease_DeductsPublishedEarlyBomQuantity,Passed,00:00:00.0009295
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 0, multiplier: 1, expected: 4)",Passed,00:00:00.0000989
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 1, multiplier: 1, expected: 3)",Passed,00:00:00.0433913
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 4, multiplier: 1, expected: 0)",Passed,00:00:00.0000935
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 4, multiplier: 3, expected: 8)",Passed,00:00:00.0007180
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 6, multiplier: 1, expected: 0)",Passed,00:00:00.0001911
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_UsesStableTrackingIdentityForAnUnnumberedHistoricalRow,Passed,00:00:00.0113258
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.LongLeadHistory_OnlyIncludesPublishedPackagesFromSameProjectBeforeFormalPublication,Passed,00:00:00.0008741
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.PurchaseDemandStillSummarizesSameCodeAcrossAccessoryOwnersAndKitReferences,Passed,00:00:00.0008934
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: Electrical, formal: ElectricalFormal, supplement: ElectricalSupplement, longLead: ElectricalLongLead, originalCode: ""01010004984"", replacementCode: ""01010000006"")",Passed,00:00:00.0753858
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: NonStandard, formal: NonStandardWithDrawing, supplement: NonStandardSupplement, longLead: NonStandardLongLead, originalCode: ""02041000319"", replacementCode: ""02040000015"")",Passed,00:00:00.0011883
+repro,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: Standard, formal: StandardFormal, supplement: StandardSupplement, longLead: StandardLongLead, originalCode: ""01021000258"", replacementCode: ""01020000006"")",Passed,00:00:00.0003497
+repro,Pdm.Domain.Tests.BomReleaseAggregationTests.TrackingIdentityDoesNotConvertQuantitiesAcrossDifferentUnits,Passed,00:00:00.0006634
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.EarlyCreditIsConsumedAtFirstCoverageAndNotReusedAfterIncreaseDeletionOrRestore(kind: Electrical, earlyScope: ElectricalLongLead, formalScope: ElectricalFormal, supplementScope: ElectricalSupplement)",Passed,00:00:00.0043228
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.EarlyCreditIsConsumedAtFirstCoverageAndNotReusedAfterIncreaseDeletionOrRestore(kind: NonStandard, earlyScope: NonStandardLongLead, formalScope: NonStandardWithDrawing, supplementScope: NonStandardSupplement)",Passed,00:00:00.0313865
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.EarlyCreditIsConsumedAtFirstCoverageAndNotReusedAfterIncreaseDeletionOrRestore(kind: Standard, earlyScope: StandardLongLead, formalScope: StandardFormal, supplementScope: StandardSupplement)",Passed,00:00:00.0036174
+repro,Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.FirstSupplementCoverageDeductsEarlyQuantityThatFormalReleaseDeferred,Passed,00:00:00.0010990
+repro,Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_ApplyMultiplierDeductEarlyReleaseAndKeepFrozenSingleSetUnchanged,Passed,00:00:00.0015288
+repro,Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_DeduplicateRowsAggregateOnlyMatchingMaterialAndUnitAndSkipExcludedRows,Passed,00:00:00.0014897
+repro,Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_IgnoreLaterRejectedOtherProjectHistoryAndClampOverIssuedDemand,Passed,00:00:00.0010299
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(priorCode: """", priorUnit: ""001"", changedRowId: False, expectedCredit: 1, expectedIssue: 1)",Passed,00:00:00.0016224
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(priorCode: """", priorUnit: ""001"", changedRowId: True, expectedCredit: 1, expectedIssue: 1)",Passed,00:00:00.0007639
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(priorCode: """", priorUnit: ""盒"", changedRowId: True, expectedCredit: 0, expectedIssue: 2)",Passed,00:00:00.0008535
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(priorCode: ""M-NEW"", priorUnit: ""盒"", changedRowId: False, expectedCredit: 0, expectedIssue: 2)",Passed,00:00:00.0003243
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(priorCode: ""M-OLD"", priorUnit: ""001"", changedRowId: False, expectedCredit: 0, expectedIssue: 2)",Passed,00:00:00.0001756
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(priorCode: ""M-OLD"", priorUnit: ""001"", changedRowId: True, expectedCredit: 0, expectedIssue: 2)",Passed,00:00:00.0002732
+repro,"Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(priorCode: ""m-new"", priorUnit: ""个"", changedRowId: True, expectedCredit: 1, expectedIssue: 1)",Passed,00:00:00.3457011
+repro,Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Quantities_MixedEarlyRowsKeepCodedQuantitiesAndCarryOnlyFirstAssignment,Passed,00:00:00.0022979
+repro,Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.SupplementDrawingUsesIncrementInsteadOfCumulativeBomAndKeepsEveryPublication,Passed,00:00:00.0011421
+repro,Pdm.Domain.Tests.ProductionDrawingQuantitiesTests.Workbook_RepeatedDrawingReferencesExportOneMaterialWithAllFourQuantities,Passed,00:00:00.0071130
+repro,Pdm.Domain.Tests.ProjectContentResetServiceTests.AdministratorCanResetOnlyAfterServerReadinessAndExactProjectConfirmation,Passed,00:00:00.0577901
+repro,Pdm.Domain.Tests.ProjectContentResetServiceTests.ForceResetRequiresAdministratorAndOnlyBypassesInterruptibleWork,Passed,00:00:00.0682410
+repro,Pdm.Domain.Tests.ProjectContentResetServiceTests.ForceResetStillRejectsUnfinishedExternalSync,Passed,00:00:00.1155536
+repro,Pdm.Domain.Tests.ProjectContentResetServiceTests.PublishedContentBlocksReset,Passed,00:00:00.6530895
+repro,Pdm.Domain.Tests.ProjectContentResetServiceTests.ResetRequiresProjectWriteWhenGrantingPermissions,Passed,00:00:00.0020761
+repro,Upton.Pdm.Domain.Tests.BomReleaseReviewFingerprintTests.BatchMatchesEachIndependentRowAndDoesNotReuseChangedDrawingVersions,Passed,00:00:00.0414957
+repro,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Independent_projects_save_but_only_one_writer_can_use_the_same_snapshot,Passed,00:00:00.1140907
+repro,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 0),Passed,00:00:00.1145930
+repro,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 1),Passed,00:00:00.0390228
+repro,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 200),Passed,00:00:00.1524435
+repro,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.A_new_list_order_is_ignored_but_changed_row_sequence_or_contents_are_significant,Passed,00:00:00.4303421
+repro,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.Nested_lists_are_compared_by_value_and_preserve_member_order,Passed,00:00:00.0047198
+repro,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.Review_and_reconciliation_only_changes_do_not_trigger_a_new_version,Passed,00:00:00.0009653
+repro,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.EditingOneGroupStillRequiresItsOwnerCompleteMembershipAndCurrentFingerprint,Passed,00:00:00.0230991
+repro,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.PreserveWorkingAndGroupFingerprintsWithHistoryNestedRelationsAndEscaping,Passed,00:00:00.2938004
+repro,Upton.Pdm.Domain.Tests.DrawingReviewRulesTests.EveryDecisionHasOneEntry,Passed,00:00:00.0418961
+repro,"Upton.Pdm.Domain.Tests.PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(fault: ""令牌错误"", postCount: 1)",Passed,00:00:00.1102542
+repro,"Upton.Pdm.Domain.Tests.PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(fault: ""原机换址"", postCount: 2)",Passed,00:00:01.7862658
+repro,"Upton.Pdm.Domain.Tests.PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(fault: ""启动失败"", postCount: 1)",Passed,00:00:00.1459834
+repro,"Upton.Pdm.Domain.Tests.PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(fault: ""回传中断"", postCount: 1)",Passed,00:00:00.1587566
+repro,"Upton.Pdm.Domain.Tests.PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(fault: ""图纸错误"", postCount: 1)",Passed,00:00:00.1809692
+repro,"Upton.Pdm.Domain.Tests.PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(fault: ""断线"", postCount: 2)",Passed,00:00:00.2001040
+repro,"Upton.Pdm.Domain.Tests.PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry(fault: ""旧派单"", postCount: 1)",Passed,00:00:00.1368527

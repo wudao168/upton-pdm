@@ -1,0 +1,2 @@
+FullyQualifiedName~Upton.Pdm.Domain.Tests.ArchiveQueueMySqlTests.PausedQueueCanResumeWithoutStarvingUnrelatedWork
+FullyQualifiedName~Upton.Pdm.Domain.Tests.ImmutableVersionMigrationTests.InterruptedUpgradeResumesOnlyOnMatchingStructures

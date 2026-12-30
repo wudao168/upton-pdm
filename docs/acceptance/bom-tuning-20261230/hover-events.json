@@ -1,0 +1,6743 @@
+[
+  {
+    "indexSha256": "284f9a3a0f60a268d9e3b5d5a128e266be7307b79f409b52c5ad1d64e43dc445",
+    "mode": "lan",
+    "ok": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号"
+    ],
+    "controls": null,
+    "elapsedMs": null,
+    "totalListReads": null,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 11863,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 8042,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 7475,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 9075,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "284f9a3a0f60a268d9e3b5d5a128e266be7307b79f409b52c5ad1d64e43dc445",
+    "mode": "no-view",
+    "ok": true,
+    "checks": [
+      "未授标准物料查看权限时无入口、复制控件或标准库请求"
+    ],
+    "controls": null,
+    "elapsedMs": 3489,
+    "totalListReads": 0,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "no-view",
+    "ok": true,
+    "checks": [
+      "未授标准物料查看权限时无入口、复制控件或标准库请求"
+    ],
+    "controls": null,
+    "elapsedMs": 4825,
+    "totalListReads": 0,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "no-view",
+    "ok": true,
+    "checks": [
+      "未授标准物料查看权限时无入口、复制控件或标准库请求"
+    ],
+    "controls": null,
+    "elapsedMs": 3736,
+    "totalListReads": 0,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "no-view",
+    "ok": true,
+    "checks": [
+      "未授标准物料查看权限时无入口、复制控件或标准库请求"
+    ],
+    "controls": null,
+    "elapsedMs": 4578,
+    "totalListReads": 0,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "no-view",
+    "ok": true,
+    "checks": [
+      "未授标准物料查看权限时无入口、复制控件或标准库请求"
+    ],
+    "controls": null,
+    "elapsedMs": 5951,
+    "totalListReads": 0,
+    "errors": []
+  },
+  {
+    "indexSha256": "284f9a3a0f60a268d9e3b5d5a128e266be7307b79f409b52c5ad1d64e43dc445",
+    "mode": "secure",
+    "ok": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号"
+    ],
+    "controls": null,
+    "elapsedMs": null,
+    "totalListReads": null,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 8855,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 13121,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 7136,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": null,
+    "elapsedMs": 9601,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "284f9a3a0f60a268d9e3b5d5a128e266be7307b79f409b52c5ad1d64e43dc445",
+    "mode": "lan",
+    "ok": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 5482,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 5483,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 5487,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5611,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5612,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5615,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5737,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5738,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5740,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 7537,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 7558,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 7558,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 7561,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 8339,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 8339,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 8342,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8609,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8609,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8612,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8924,
+          "cancelled": true
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": true,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        }
+      ],
+      "refused": false
+    },
+    "elapsedMs": null,
+    "totalListReads": null,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4045,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4045,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4049,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4155,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4155,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4157,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4245,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4246,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4248,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5874,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5906,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5906,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5911,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6550,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6551,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6554,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6672,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6673,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6676,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6855,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6855,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6858,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7372,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 7412,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7412,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7417,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 8878,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2723,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2723,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2726,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2819,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2820,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2823,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2906,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2907,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2908,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4667,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4675,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4675,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4677,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5091,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5092,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5095,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5183,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5184,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5186,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5337,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5337,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5340,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5829,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 5836,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5836,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5838,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 6721,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3716,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3716,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3720,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3825,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3826,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3829,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3952,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3953,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3955,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5745,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5775,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5775,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5778,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6325,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6326,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6329,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6419,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6420,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6422,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6540,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6540,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6543,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6967,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 6978,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6978,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6981,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 9230,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2356,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2357,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2360,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2433,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2433,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2435,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2502,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2502,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2504,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4224,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4235,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4235,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4237,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4631,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4632,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4634,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4689,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4690,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4691,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4789,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4790,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4792,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5181,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 5192,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5193,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5195,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 6109,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 5654,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 5655,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5989,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5989,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6534,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6534,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 9263,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 9718,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 9718,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 11170,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 11170,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 11303,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 11304,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 11307,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 11525,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 11525,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 12225,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 12279,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 12279,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 13358,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2946,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2947,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3040,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3040,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3110,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3110,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4637,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4643,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4643,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5041,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5042,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5099,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5099,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5102,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5198,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5199,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5544,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 5550,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5550,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 6691,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2778,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2779,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2900,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2900,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3009,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3010,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4751,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4797,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4797,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5496,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5497,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5651,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5651,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5655,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5921,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5922,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6561,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 6587,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6587,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7469,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2247,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2247,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2331,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2331,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2408,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2408,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4280,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4316,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4316,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4995,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4995,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5163,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5163,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5167,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5362,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5362,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5987,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 6003,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": "Enter",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6003,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 6987,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2733,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2734,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2737,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2826,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2827,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2829,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2916,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2916,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2920,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4594,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4625,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4627,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4631,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5248,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5249,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5253,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5357,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5358,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5361,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5533,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5536,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5539,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6035,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 6057,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6058,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6061,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7187,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2452,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2453,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2456,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2548,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2549,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2551,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2641,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2641,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2645,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4463,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4470,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4471,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4473,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4859,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4860,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4863,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4924,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4924,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 4927,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5040,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5042,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5044,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5509,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 5522,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5523,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5527,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 6238,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3842,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3843,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3848,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4001,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4001,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4004,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4128,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4135,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4138,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6010,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6063,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6070,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6074,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6771,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6772,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6775,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6909,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6909,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6912,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7148,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7162,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7165,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7711,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 7740,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7742,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7745,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 9235,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3247,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3248,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3252,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3365,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3366,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3369,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3438,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3439,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3441,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5422,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5439,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5441,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5445,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5972,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5973,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5976,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6057,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6058,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6059,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6180,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6181,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6184,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6641,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 6653,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6654,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6657,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7895,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3692,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3693,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3814,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3814,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3905,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3906,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5561,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5582,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5587,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6133,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6133,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6227,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6228,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6232,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6356,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6358,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6801,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 6811,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6811,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7813,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2747,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2747,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2841,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2841,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2913,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2913,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4613,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4625,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4626,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5047,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5047,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5117,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5117,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5120,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5219,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5220,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5579,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 5589,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5590,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 6461,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3380,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3381,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3486,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3486,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3579,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3580,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5196,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5205,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5206,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5802,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5803,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5934,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5934,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5941,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6154,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6158,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6987,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 7023,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7036,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 8394,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2713,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2714,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2808,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2808,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2881,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2881,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4861,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4884,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4886,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5519,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5520,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5647,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5647,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5651,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5813,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "hover": true,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5814,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6303,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": " ",
+          "label": "复制料号 01021000217",
+          "at": 6313,
+          "cancelled": false
+        },
+        {
+          "eventName": "window-keydown",
+          "key": " ",
+          "cancelled": false,
+          "label": "复制料号 01021000217",
+          "hover": false,
+          "status": null
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6314,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7348,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "284f9a3a0f60a268d9e3b5d5a128e266be7307b79f409b52c5ad1d64e43dc445",
+    "mode": "lan",
+    "ok": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3111,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3111,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3116,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3207,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3208,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3210,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3354,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3354,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3357,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5045,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5065,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5065,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5068,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5644,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5645,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5648,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5738,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5739,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5742,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5822,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5825,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5986,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        }
+      ],
+      "refused": false
+    },
+    "elapsedMs": null,
+    "totalListReads": null,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4186,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4186,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4190,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4370,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4370,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4373,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4482,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4483,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4485,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6078,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6106,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6106,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6109,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6727,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6728,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 6732,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6821,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6822,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6824,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6941,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 6944,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7074,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7074,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7077,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7562,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 7588,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7588,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 7590,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 8554,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3958,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3958,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 3962,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4098,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4099,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4103,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4222,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4223,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 4225,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6291,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6450,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6450,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 6453,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 7049,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 7049,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 7052,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7544,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7544,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7547,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7657,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7660,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7782,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7782,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 7785,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 8140,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 8169,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 8170,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 8172,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 9168,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2971,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2972,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2975,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3105,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3106,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3110,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3211,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3212,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3216,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4970,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5001,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5001,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 5005,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5623,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5624,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5628,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5746,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5746,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5750,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5850,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5853,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5971,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5972,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5975,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6450,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 6483,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6483,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6487,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 8193,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "lan",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2890,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2890,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2894,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2997,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2998,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 3000,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3097,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3098,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3100,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4906,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4947,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4947,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4951,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5569,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5569,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5572,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5641,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5642,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5645,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5746,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5748,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5850,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5850,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5853,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6303,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 6316,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6316,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6319,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "execCommand",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "execCommand",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7391,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "284f9a3a0f60a268d9e3b5d5a128e266be7307b79f409b52c5ad1d64e43dc445",
+    "mode": "no-view",
+    "ok": true,
+    "checks": [
+      "未授标准物料查看权限时无入口、复制控件或标准库请求"
+    ],
+    "controls": {
+      "commands": [],
+      "writes": []
+    },
+    "elapsedMs": 3561,
+    "totalListReads": 0,
+    "errors": []
+  },
+  {
+    "indexSha256": "284f9a3a0f60a268d9e3b5d5a128e266be7307b79f409b52c5ad1d64e43dc445",
+    "mode": "secure",
+    "ok": false,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4312,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 4313,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4901,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4902,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5765,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5765,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 7899,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 7921,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 7922,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 8564,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 8565,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8709,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8709,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8713,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 8806,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 9070,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        }
+      ],
+      "refused": false
+    },
+    "elapsedMs": null,
+    "totalListReads": null,
+    "errors": []
+  },
+  {
+    "indexSha256": "7ca40edb565803e5ff3381099f7f74c7b5695df9c888e1c86fec01d0dbb92682",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2854,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2855,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2935,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2935,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3023,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3024,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4725,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4760,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4760,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5456,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5456,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5590,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5591,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5597,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5778,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5921,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5921,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6527,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 6560,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6560,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7687,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "9745dff225abd295da33b644b7e8123152075e2ce55cdb49e192e63c76c273a4",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2745,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2745,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2832,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2832,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2907,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2907,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4407,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4421,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4421,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4937,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 4938,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5013,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5013,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5017,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5173,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5273,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5273,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5786,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 5796,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5796,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7191,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "f34224fc7a529f1c6df2aa19499f4b3a3acafbaa40913b50d28f7f6098f7ef47",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2879,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2880,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2992,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2993,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3086,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 3087,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4699,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4724,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4724,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5262,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5263,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5353,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5353,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5356,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5440,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5544,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5544,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6066,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 6088,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 6088,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 7208,
+    "totalListReads": 3,
+    "errors": []
+  },
+  {
+    "indexSha256": "facdb389a8d7d00e3978bf9440b5377c030a889b2dc12f69f4926b5a5a12c183",
+    "mode": "secure",
+    "ok": true,
+    "checks": [
+      "只读角色禁止维护和移除",
+      "缺失字段不提供复制操作",
+      "无关联物料不显示标签",
+      "单击料号和型号复制完整值且无额外请求",
+      "独立点击关联标签不触发复制",
+      "窄屏标签对齐及键盘复制长型号",
+      "拒绝写入剪贴板后有中文提醒，恢复后重试成功",
+      "搜索无数据时隐藏动作，恢复数据后可复制"
+    ],
+    "controls": {
+      "commands": [
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2454,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01020006200",
+          "at": 2454,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2536,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 2536,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2624,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 2625,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4540,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4555,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 配件-EL-0123456789-测试型号-RIGHT-0001",
+          "at": 4555,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5112,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 SHF16",
+          "at": 5112,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5207,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5208,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5211,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5315,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5429,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制型号 MS1H4-75B30CB-测试",
+          "at": 5429,
+          "cancelled": false
+        },
+        {
+          "eventName": "focusin",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5893,
+          "cancelled": false
+        },
+        {
+          "eventName": "keydown",
+          "key": "Enter",
+          "label": "复制料号 01021000217",
+          "at": 5906,
+          "cancelled": false
+        },
+        {
+          "eventName": "click",
+          "key": "",
+          "label": "复制料号 01021000217",
+          "at": 5906,
+          "cancelled": false
+        }
+      ],
+      "writes": [
+        {
+          "method": "writeText",
+          "text": "01020006200",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "配件-EL-0123456789-测试型号-RIGHT-0001",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "SHF16",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "execCommand",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": false
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "MS1H4-75B30CB-测试",
+          "copied": true
+        },
+        {
+          "method": "writeText",
+          "text": "01021000217",
+          "copied": true
+        }
+      ]
+    },
+    "elapsedMs": 6720,
+    "totalListReads": 3,
+    "errors": []
+  }
+]

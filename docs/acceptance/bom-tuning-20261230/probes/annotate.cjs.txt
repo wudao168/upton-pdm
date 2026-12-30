@@ -1,0 +1,38 @@
+const path=require('node:path'),fs=require('node:fs')
+const {parse}=require(path.resolve('src/pdm-ui/node_modules/vue/compiler-sfc'))
+const data=require('./gaps.json'), byfile={}
+for (const [id,x] of Object.entries(data)) (byfile[x.file]??=[]).push([+id,x])
+const meta={},orphans=[]
+for(const [file,targets] of Object.entries(byfile)){
+ const raw=path.join(__dirname,'candidate/src/pdm-ui/src',file)
+ const content=fs.readFileSync(raw,'utf8'),tree=parse(content,{filename:file}).descriptor.template.ast
+ const nodes=[]
+ function walk(n,parents){
+  if(n.type===1) {
+   let ev=n.props.filter(a=>a.type===7&&a.name==='on')
+   const attr=key=>{const a=n.props.find(p=>p.type===6?p.name===key:p.arg?.content===key); return a?.value?.content||a?.exp?.content||''}
+   const label=attr('aria-label')||attr('title')||attr('label')||attr('placeholder')||n.children.filter(c=>[2,5].includes(c.type)).map(c=>c.loc.source).join(' ').trim()
+   const event=[...ev.map(e=>e.arg?.content+' '+e.exp?.content),...n.props.filter(x=>x.name==='model').map(x=>'v-model '+x.exp?.content)].join(' / ')
+   nodes.push({n,parents,label,event,attr,tag:n.tag,line:n.loc.start.line})
+  }
+  for(const c of n.children||[])walk(c,[...parents,n])
+ }
+ walk(tree,[])
+ const inserts=[],taken=new Set()
+ for(const [id,t] of targets){
+  let candidates=nodes.filter(n=>n.tag===t.tag&&!taken.has(n)&&(n.event===t.event||([1076,1082,1089].includes(id)&&n.event===t.event.replace('change ','update:model-value ')))&&n.label===t.label)
+  let c=candidates.sort((a,b)=>Math.abs(a.line-t.line)-Math.abs(b.line-t.line))[0]
+  if(!c){orphans.push([id,file,t.label,t.event]);continue}
+  taken.add(c)
+  let orig=c.n.loc.source
+  let parent=c.parents.slice().reverse().find(q=>q.tag==='select'||q.tag==='el-select')
+  let x=meta[id]={...t,event:c.event,at:c.line,source:orig,start:c.n.loc.start.offset,ancestors:c.parents.filter(n=>n.type===1).map(n=>[n.tag,n.loc.source.slice(0,n.loc.source.indexOf('>')+1).slice(0,290)]),parent:parent?.loc.source}
+  const mark=' data-bom-field="'+id+'"'
+  inserts.push([x.start+t.tag.length+1,mark])
+ }
+ let text=content
+ for(const [at,m] of inserts.sort((a,b)=>b[0]-a[0]))text=text.slice(0,at)+m+text.slice(at)
+ fs.writeFileSync(path.join(__dirname,'probe/src',file),text)
+}
+fs.writeFileSync(path.join(__dirname,'meta.json'),JSON.stringify(meta))
+console.log(Object.keys(meta).length,orphans.slice(0,8))

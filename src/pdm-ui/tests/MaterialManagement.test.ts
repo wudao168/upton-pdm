@@ -506,7 +506,8 @@ describe('MaterialManagement', () => {
     wrapper.unmount()
   })
 
-  it.each([['旧料品', ''], ['料品', '料品']])('新增草稿处理筛选 %s → %s 并返回第一页置顶高亮，保留附件上传弹窗', async (search, expectedSearch) => {
+  it.each([['query', '搜索料品', '旧料品', ''], ['query', '搜索料品', '料品', '料品'],
+    ['nameFilter', '按名称筛选', '旧料品', ''], ['nameFilter', '按名称筛选', '料品', '料品']])('新增草稿处理筛选 %s %s %s → %s 并返回第一页置顶高亮，保留附件上传弹窗', async (field, label, search, expectedSearch) => {
     const base = (await api.listMaterials())[0] as PdmMaterial
     const previous = Array.from({ length: 51 }, (_, index) => ({ ...base, id: `old-${index}`, materialCode: `OLD-${index}`, name: '旧料品', approvalStatus: 'Approved' as const }))
     const saved = { ...base, id: 'new-draft', materialCode: 'NEW-001', name: '新建料品', createdAt: '2026-09-09T09:00:00Z' }
@@ -517,7 +518,8 @@ describe('MaterialManagement', () => {
     })
     const wrapper = mount(MaterialManagement, { props: { token: 'token', canEdit: true, canApprove: true, canManageIntegration: false }, global: { plugins: [ElementPlus] } })
     await flushPromises()
-    await wrapper.get('input[aria-label="搜索料品"]').setValue(search)
+    const input = wrapper.get(`.material-toolbar input[aria-label="${label}"]`)
+    await input.setValue(search)
     await wrapper.get('.material-toolbar__search-button').trigger('click')
     await flushPromises()
     wrapper.findComponent({ name: 'ElPagination' }).vm.$emit('update:current-page', 2)
@@ -528,8 +530,8 @@ describe('MaterialManagement', () => {
     editor.vm.$emit('save')
     await flushPromises()
     expect(api.createMaterial).toHaveBeenCalledOnce()
-    expect(api.listMaterialPage).toHaveBeenLastCalledWith('token', expect.objectContaining({ query: expectedSearch, page: 1 }), expect.anything())
-    expect(wrapper.get('input[aria-label="搜索料品"]').element).toHaveProperty('value', expectedSearch)
+    expect(api.listMaterialPage).toHaveBeenLastCalledWith('token', expect.objectContaining({ query: field === 'query' ? expectedSearch : '', nameFilter: field === 'nameFilter' ? expectedSearch : '', page: 1 }), expect.anything())
+    expect(input.element).toHaveProperty('value', expectedSearch)
     const rows = wrapper.findAll('.material-table .el-table__body-wrapper tbody tr')
     expect(rows).toHaveLength(50)
     expect(rows[0].text()).toContain('NEW-001')

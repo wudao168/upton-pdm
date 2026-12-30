@@ -1,0 +1,132 @@
+﻿批次,测试文件,用例号,操作和预期,状态,毫秒
+searchVit,BomSaveRetryStatus.test.ts,1,BOM 保存按接口状态 503 和明确结果决定是否允许自动重试 '保存服务暂不可用，请重试。',passed,21.24449999999979
+searchVit,BomSaveRetryStatus.test.ts,2,BOM 保存按接口状态 503 和明确结果决定是否允许自动重试 'BOM 服务暂时不可用，请稍后再试。',passed,2.110700000000179
+searchVit,BomSaveRetryStatus.test.ts,3,BOM 保存按接口状态 503 和明确结果决定是否允许自动重试 '数据库暂时无法响应，操作结果尚未确认。请先保留当前修改，核对最新数据后再操…',passed,1.5267000000003463
+searchVit,BomSaveRetryStatus.test.ts,4,BOM 保存按接口状态 503 和明确结果决定是否允许自动重试 'PLM API请求失败（503）',passed,1.3456999999998516
+searchVit,BomSaveRetryStatus.test.ts,5,BOM 保存按接口状态 503 和明确结果决定是否允许自动重试 '保存服务暂不可用，请重试。结果尚未确认。',passed,1.64220000000023
+searchVit,BomSaveRetryStatus.test.ts,6,BOM 保存按接口状态 +0 和明确结果决定是否允许自动重试 'BOM保存等待超时，服务端保存结果尚未确认。',passed,3.8892000000005282
+searchVit,BomSaveRetryStatus.test.ts,7,BOM 保存按接口状态 401 和明确结果决定是否允许自动重试 '请重新登录',passed,1.4711999999999534
+searchVit,BomSaveRetryStatus.test.ts,8,BOM 保存按接口状态 403 和明确结果决定是否允许自动重试 '权限已撤销',passed,1.6801000000004933
+searchVit,BomSaveRetryStatus.test.ts,9,BOM 保存按接口状态 409 和明确结果决定是否允许自动重试 '版本冲突',passed,2.3977999999997337
+searchVit,BomSaveRetryStatus.test.ts,10,BOM 保存按接口状态 422 和明确结果决定是否允许自动重试 '校验未通过',passed,1.6988000000001193
+searchVit,BomSaveRetryStatus.test.ts,11,BOM 保存按接口状态 500 和明确结果决定是否允许自动重试 '保存服务暂不可用，请重试。',passed,1.2159999999994398
+searchVit,BomSaveRetryStatus.test.ts,12,保存已提交，读取版本时返回 503 也不能再次提交,passed,2.131899999999405
+searchVit,BomSaveRetryStatus.test.ts,13,切换项目后，旧项目的 503 不开启新项目的重试,passed,0.9744000000000597
+searchVit,BomSaveRetryStatus.test.ts,14,不识别的业务错误码优先于可重试文案,passed,0.7649000000001251
+searchVit,MaterialManagement.test.ts,1,MaterialManagement 隐藏无查看权限页签，并阻止记忆或外部请求打开它们,passed,987.1996999999992
+searchVit,MaterialManagement.test.ts,2,MaterialManagement 品牌筛选独立查询全部品牌，已选品牌不限制下一次候选,passed,486.9240000000009
+searchVit,MaterialManagement.test.ts,3,MaterialManagement 品牌筛选打字和选择时保留当前页，点击搜索后才按新品牌查询第一页,passed,461.8881999999994
+searchVit,MaterialManagement.test.ts,4,MaterialManagement 品牌筛选忽略晚到的旧候选，快速输入后保留最新搜索结果,passed,353.8721000000005
+searchVit,MaterialManagement.test.ts,5,MaterialManagement loads only the material directory on entry and defers approval payloads until the tab opens,passed,454.299500000001
+searchVit,MaterialManagement.test.ts,6,"MaterialManagement shares an in-flight material query across initialization, sort and repeated searches",passed,320.45170000000144
+searchVit,MaterialManagement.test.ts,7,MaterialManagement cancels an older query and keeps the latest result when old responses arrive late,passed,340.4358000000029
+searchVit,MaterialManagement.test.ts,8,MaterialManagement shows and searches the master list while background approval data is still pending,passed,457.4832000000024
+searchVit,MaterialManagement.test.ts,9,MaterialManagement 点击料号和规格复制原值，点击名称查看同一料品详情,passed,321.9672000000028
+searchVit,MaterialManagement.test.ts,10,MaterialManagement keeps the newest search result when an older search responds later,passed,409.7975000000006
+searchVit,MaterialManagement.test.ts,11,MaterialManagement 上传Excel后先预检，确认后按分类审核规则导入,passed,596.4059000000016
+searchVit,MaterialManagement.test.ts,12,MaterialManagement opens the selected material association from the material master list,passed,745.4118999999992
+searchVit,MaterialManagement.test.ts,13,MaterialManagement summarizes configured materials on the association tab and keeps the requested tab order,passed,1847.170100000003
+searchVit,MaterialManagement.test.ts,14,MaterialManagement 工程师可新增或批量导入草稿，但不显示维护和批准操作,passed,694.405999999999
+searchVit,MaterialManagement.test.ts,15,MaterialManagement 新增草稿处理筛选 query 搜索料品 旧料品 →  并返回第一页置顶高亮，保留附件上传弹窗,passed,3761.364800000003
+searchVit,MaterialManagement.test.ts,16,MaterialManagement 新增草稿处理筛选 query 搜索料品 料品 → 料品 并返回第一页置顶高亮，保留附件上传弹窗,passed,3699.666400000002
+searchVit,MaterialManagement.test.ts,17,MaterialManagement 新增草稿处理筛选 nameFilter 按名称筛选 旧料品 →  并返回第一页置顶高亮，保留附件上传弹窗,passed,3649.6388000000006
+searchVit,MaterialManagement.test.ts,18,MaterialManagement 新增草稿处理筛选 nameFilter 按名称筛选 料品 → 料品 并返回第一页置顶高亮，保留附件上传弹窗,passed,4002.4108999999953
+searchVit,MaterialManagement.test.ts,19,MaterialManagement 仅在点击搜索或按回车时应用主档搜索与工具栏筛选,passed,463.3894999999975
+searchVit,MaterialManagement.test.ts,20,MaterialManagement 保存冲突在弹窗内显示且保留输入，重试及重新打开清除旧错误,passed,796.3730999999971
+searchVit,MaterialManagement.test.ts,21,MaterialManagement 料号审批刷新同时加载最新待审批和同步内容，不执行审批或同步,passed,645.3018000000011
+searchVit,MaterialManagement.test.ts,22,MaterialManagement 标准化审批料号时可选择任一开放分类并将选择的分类提交给后端,passed,809.678700000004
+searchVit,MaterialManagement.test.ts,23,MaterialManagement 新增料品的品牌从品牌库筛选选择，不允许绕过品牌库创建,passed,762.4694000000018
+searchVit,MaterialManagement.test.ts,24,MaterialManagement 主档指定列排序传给后端，翻页保留排序，取消后恢复默认,passed,1014.3378000000012
+searchVit,MaterialManagement.test.ts,25,MaterialManagement 主档页外的普通草稿进入第一步，批准后在第二步保留统一信息且不自动同步,passed,660.3510000000024
+searchVit,MaterialManagement.test.ts,26,MaterialManagement 普通草稿与BOM申请按料品去重，BOM审批权限不能批准普通主档,passed,616.6114999999991
+searchVit,MaterialManagement.test.ts,27,MaterialManagement 只高亮未停用草稿，批准后重新加载列表并取消黄色标记,passed,540.8523000000059
+searchVit,MaterialManagement.test.ts,28,MaterialManagement queries inventory in place and displays the sum of 2.5 and 3 as integer 6,passed,306.10349999999744
+searchVit,MaterialManagement.test.ts,29,MaterialManagement queries inventory in place and displays the sum of 2.4 and 3 as integer 5,passed,403.79180000000633
+searchVit,MaterialManagement.test.ts,30,MaterialManagement queries inventory in place and displays the sum of 0 and 0 as integer 0,passed,443.31660000000556
+searchVit,MaterialManagement.test.ts,31,"MaterialManagement queries inventory in place and displays the sum of 1000 and 234 as integer 1,234",passed,343.01480000000447
+searchVit,MaterialManagement.test.ts,32,MaterialManagement 一键只勾选本页未停用草稿，清除非草稿选择，重复点击不取消,passed,1937.9985000000015
+searchVit,MaterialManagement.test.ts,33,MaterialManagement 多选库存原列回填整数和零，失败可重试，临时编号跳过且不切换页面,passed,420.37980000000243
+searchVit,MaterialManagement.test.ts,34,MaterialManagement 没有本页草稿时禁用勾选按钮，未选料品的库存查询保留库存页入口,passed,716.0045000000027
+searchVit,MaterialManagement.test.ts,35,MaterialManagement 加载料品且不在主档顶部显示U9C写入提示,passed,275.4863999999943
+searchVit,MaterialManagement.test.ts,36,MaterialManagement 料号审批页签汇总待审批和待同步数量,passed,438.92839999999705
+searchVit,MaterialManagement.test.ts,37,MaterialManagement U9C重量为零时按未填写显示且不拼接重量单位代码,passed,517.7495000000054
+searchVit,MaterialManagement.test.ts,38,MaterialManagement 可按品牌筛选料品列表,passed,331.5902999999962
+searchVit,MaterialManagement.test.ts,39,MaterialManagement 料品列表默认每页50条并可切换为100或200条,passed,3222.9159
+searchVit,MaterialManagement.test.ts,40,MaterialManagement 料品主档左侧显示启用分类并可快速筛选,passed,360.4406000000017
+searchVit,MaterialManagement.test.ts,41,MaterialManagement 未开放创建和未映射的有效分类可在主档查询，新增料品只显示开放分类,passed,484.70330000000104
+searchVit,MaterialManagement.test.ts,42,MaterialManagement U9C接口设置已迁移到系统管理，不再出现在料品管理,passed,241.66210000000137
+searchVit,MaterialManagement.test.ts,43,MaterialManagement 取号设置可按料品分类维护审核和查重规则,passed,295.1006000000052
+searchVit,MaterialManagement.test.ts,44,MaterialManagement 料号审批表使用固定自适应列宽且右侧操作列保留在表格内,passed,391.62110000000393
+searchVit,MaterialManagement.test.ts,45,MaterialManagement 将审批与同步合并为单表，批准后可在同一行同步,passed,651.1463000000003
+searchVit,MaterialManagement.test.ts,46,MaterialManagement 料号审批默认只显示待审批，并将审批和同步历史合并为与当前处理一致的只读列表,passed,547.6017999999967
+searchVit,MaterialManagement.test.ts,47,MaterialManagement 当前处理统一列表每页50条并可翻页,passed,3935.7862999999998
+searchVit,MaterialManagement.test.ts,48,MaterialManagement 人工行项目申请仍留在当前处理，完成U9C与A1 BOM后才进入历史,passed,478.7508000000016
+searchVit,MaterialManagement.test.ts,49,MaterialManagement 自动BOM同步任务 Succeeded 不进入人工处理及批量选择,passed,400.80599999999686
+searchVit,MaterialManagement.test.ts,50,MaterialManagement 自动BOM同步任务 Failed 不进入人工处理及批量选择,passed,370.9939000000013
+searchVit,MaterialManagement.test.ts,51,MaterialManagement 自动BOM同步任务 PreviewReady 不进入人工处理及批量选择,passed,402.8145000000004
+searchVit,MaterialManagement.test.ts,52,MaterialManagement 自动BOM同步任务 Running 不进入人工处理及批量选择,passed,552.8280999999988
+searchVit,MaterialManagement.test.ts,53,MaterialManagement 自动BOM料号不进入人工审批列表及数量，也不能被残留选择批量批准,passed,459.3012999999992
+searchVit,MaterialManagement.test.ts,54,MaterialManagement 批量批准逐项处理并显示失败原因,passed,951.5385999999999
+searchVit,MaterialManagement.test.ts,55,MaterialManagement 批准遇到来源BOM删除时刷新待办并显示撤回原因,passed,665.443299999999
+searchVit,MaterialManagement.test.ts,56,MaterialManagement 批量批准遇到来源BOM删除时刷新待办并显示撤回原因,passed,719.1094000000012
+searchVit,MaterialManagement.test.ts,57,MaterialManagement 等待U9C返回正式料号时持续显示当前处理进度,passed,970.7067999999999
+searchVit,MaterialManagement.test.ts,58,MaterialManagement 批量退回只填写一次统一原因并逐项提交,passed,1202.7421000000031
+searchVit,MaterialManagement.test.ts,59,MaterialManagement 普通料品申请选中后可批量退回,passed,1850.4289999999892
+searchVit,MaterialManagement.test.ts,60,MaterialManagement 单项退回要求填写原因并在审批历史中供只读用户查看,passed,738.2001000000018
+searchVit,MaterialManagement.test.ts,61,MaterialManagement 新增料品时必须主动选择分类后才生成料号,passed,602.1703999999881
+searchVit,MaterialManagement.test.ts,62,MaterialManagement 编辑已保存料品时加载附件并允许下载,passed,633.352899999998
+searchVit,MaterialManagement.test.ts,63,MaterialManagement 料品主档删除附件后更新列表数量且保留其他附件,passed,876.0862999999954
+searchVit,MaterialManagement.test.ts,64,MaterialManagement 在料品主档切换封面时更新版本，并拒绝超出五张的图片批次,passed,919.7581999999966
+searchVit,MaterialManagement.test.ts,65,MaterialManagement 料品操作移到列表上方并通过复选框选择,passed,310.14719999999215
+searchVit,MaterialManagement.test.ts,66,MaterialManagement 已停用但未确认写入U9C的料品仍可删除,passed,424.76740000001155
+searchVit,MaterialManagement.test.ts,67,MaterialManagement 选择单个已停用料品后可保留原料号直接启用,passed,686.6196999999956
+searchVit,MaterialManagement.test.ts,68,MaterialManagement 启用保存排队期间锁定入口，避免重复提交,passed,988.0806000000011
+searchVit,MaterialManagement.test.ts,69,MaterialManagement 对账差异可按PLM已批准基线同步，保留U9C来源,passed,897.0005999999994
+searchVit,MaterialManagement.test.ts,70,MaterialManagement 启停同步失败可在主档行重试，不重新修改PLM状态,passed,825.0571999999956
+searchVit,MaterialManagement.test.ts,71,MaterialManagement 安全删除会把所选料品逐条交给后端校验,passed,598.2485000000015
+searchVit,MaterialManagement.test.ts,72,MaterialManagement 安全删除失败后保留失败料品的选择状态以便重试,passed,540.2045999999973
+searchVit,MaterialManagement.test.ts,73,MaterialManagement 历史已同步但实时U9可能缺失的料品允许提交安全删除校验,passed,477.35040000001027
+searchVit,MaterialManagement.test.ts,74,MaterialManagement supports on-demand read-only U9C lookup from the material list,passed,444.0694999999978
+searchVit,MaterialManagement.test.ts,75,MaterialManagement U9C存在且同步删除合同已启用时显示可同步删除,passed,514.465200000006
+searchVit,MaterialManagement.test.ts,76,MaterialManagement 多选料品后逐条查询U9C并分别显示校验结果,passed,599.0268999999971
+searchVit,MaterialManagement.test.ts,77,MaterialManagement 查询U9C时显示历史来源限制并保留原系统关联,passed,654.9274999999907
+searchVit,MaterialManagement.test.ts,78,MaterialManagement 查询U9C时同时显示PLM引用数量,passed,913.9290000000037
+searchVit,MaterialManagement.test.ts,79,MaterialManagement 删除预检接口不可用时保留U9查询结果并关闭删除判定,passed,1942.5100000000093
+searchVit,MaterialManagement.test.ts,80,MaterialManagement 查询U9C时对同编码料品校验规格并显示冲突,passed,577.1008000000002
+searchVit,MaterialManagement.test.ts,81,MaterialManagement 编辑 NeedsReview 料品，U9确认 false 时锁定为 false,passed,1637.6386999999959
+searchVit,MaterialManagement.test.ts,82,MaterialManagement 编辑 Pending 料品，U9确认 false 时锁定为 true,passed,1109.2047999999922
+searchVit,MaterialManagement.test.ts,83,MaterialManagement 编辑 NeedsReview 料品，U9确认 true 时锁定为 false,passed,1129.1977999999945
+searchVit,MaterialManagement.test.ts,84,MaterialManagement 已批准但未同步成功的料品可编辑并生成新的创建预览,passed,1039.0862999999954
+searchVit,MaterialManagement.test.ts,85,MaterialManagement 勾选多行后可批量修改指定字段,passed,839.3646000000008
+searchVit,MaterialManagement.test.ts,86,MaterialManagement 没有BOM和料品编辑权限时不显示编辑操作,passed,396.1003999999957
+searchVit,MaterialManagement.test.ts,87,MaterialManagement 旧同步任务入口重定向到料号审批且不显示已废止任务,passed,456.4979999999923
+searchVit,MaterialManagement.test.ts,88,MaterialManagement 可多选任务创建后台批次并按固定状态显示最终结果,passed,710.9459999999963
+searchVit,MaterialManagement.test.ts,89,MaterialManagement 批量同步只提交后端允许的任务状态并在结束后清除勾选,passed,932.9639999999927
+searchVit,MaterialManagement.test.ts,90,MaterialManagement PLM已生效修改可重试同步完整任务范围，无需重新勾选字段,passed,1411.1918999999907
+searchVit,MaterialManagement.test.ts,91,MaterialManagement 重复料号失败任务保持原料号并提示不覆盖U9,passed,550.5063999999984
+searchVit,MaterialManagement.test.ts,92,MaterialManagement 只读工程师不请求受限的同步批次，也不显示权限错误,passed,513.2473999999929
+searchVit,MaterialManagement.test.ts,93,MaterialManagement 刷新页面后恢复本人运行中的后台批次并显示最终结果,passed,811.2976999999955
+searchVit,ProductionWorkbench.test.ts,1,发布跟踪右侧只为已勾选物料读取可办动作，并在整批回执后更新发布包,passed,1058.4350999999988
+searchVit,SideNav.test.ts,1,SideNav 未选中使用线框，选中时切换实心，菜单切换后同时更新两处图标,passed,113.93989999999985
+searchVit,SideNav.test.ts,2,SideNav 装配场地位于生产分组首位，取消授权后隐藏,passed,40.69860000000017
+searchVit,SideNav.test.ts,3,SideNav 只显示可访问入口并移除空导航分组,passed,19.248000000000047
+searchVit,SideNav.test.ts,4,SideNav 共用高亮从旧菜单移动并缩放到新菜单，减少动态效果时直接定位,passed,54.61609999999973
+searchVit,SideNav.test.ts,5,SideNav combines the project pages into one sidebar entry,passed,14.929900000000089
+searchVit,SideNav.test.ts,6,SideNav hides material management without material view permission,passed,28.98349999999982
+searchVit,SideNav.test.ts,7,SideNav 在工时管理显示未填工作日计数，归零后隐藏,passed,26.267799999999625
+searchVit,SideNav.test.ts,8,SideNav 折叠后工时图标仍显示计数并提供完整提示,passed,24.151000000000295
+searchVit,SideNav.test.ts,9,SideNav uses the concise material management label when permitted,passed,18.104299999999967
+searchVit,SideNav.test.ts,10,SideNav combines standard resources into one sidebar entry,passed,13.248199999999997
+searchVit,SideNav.test.ts,11,SideNav shows the combined material task count on material management,passed,16.534500000000207
+searchVit,SideNav.test.ts,12,SideNav uses the uploaded horizontal lockup as a single sidebar brand image,passed,16.827299999999923
+searchVit,SideNav.test.ts,13,SideNav replaces the former separate icon and text with the new lockup,passed,15.716499999999996
+searchVit,SideNav.test.ts,14,SideNav exposes navigation labels in collapsed mode,passed,20.079200000000128
+searchVit,SideNav.test.ts,15,SideNav 按授权在侧栏底部将 AI 助手放在系统设置上方,passed,11.239700000000084
+searchVit,navigationAccess.test.ts,1,导航查看权限 装配场地按独立查看权限开放，三个权限项均归入生产下的装配场地,passed,6.179500000000189
+searchVit,navigationAccess.test.ts,2,导航查看权限 设计工具用一项授权控制入口，权限中心直接按设计工具展示,passed,0.688799999999901
+searchVit,navigationAccess.test.ts,3,导航查看权限 未授权的业务模块隐藏，本人待办和本人工时沿用登录权限,passed,0.6893000000000029
+searchVit,navigationAccess.test.ts,4,导航查看权限 只读权限可进入相应模块，不要求编辑权限,passed,1.1729999999997744
+searchVit,navigationAccess.test.ts,5,导航查看权限 新版项目中心配置至少有一个可查看页签才显示入口,passed,0.4436999999998079
+searchVit,navigationAccess.test.ts,6,导航查看权限 只有生产状态查看权限开放三个追溯页签,passed,0.646900000000187
+searchVit,navigationAccess.test.ts,7,导航查看权限 供应商只读角色只显示供应商页签,passed,0.5113000000001193
+searchVit,navigationAccess.test.ts,8,导航查看权限 操作角色不会得到未授权的产能及图纸查看入口,passed,0.36260000000038417

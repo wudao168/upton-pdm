@@ -1,0 +1,258 @@
+﻿批次,完整用例及参数,本轮结果,端到端耗时
+mainPool,Upton.Pdm.Api.Tests.AiAssistantApiTests.ExistingOrdinaryConversationCanEnableAndDisableToolsWithFreshAuthorization,Passed,00:00:15.1982222
+mainPool,Upton.Pdm.Api.Tests.ArchiveBatchPayloadApiTests.ArchivePayloadUsesConfiguredLimitBeforeAuthorizationReadsBody,Passed,00:00:08.6910598
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.AccountActionsEnforceCompanyGrantAndReferencesAtTheEndpoint,Passed,00:00:13.4543099
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.AdministratorCanRemoveLegacyBudgetRoleAndAssignBudgetPermissionsInOneSave,Passed,00:00:11.0252877
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.BudgetAssessmentFollowsExplicitAuthorizationWithoutProjectStaffing,Passed,00:00:10.1324095
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.CurrentCompanyGrantMustBeRevokedBeforeBroadeningWithoutChangingOtherCompanies,Passed,00:00:12.3799238
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.ExpenseBonusAndStockEndpointsHonorProjectAndCompanyGrants,Passed,00:00:12.9152822
+mainPool,"Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.ProjectStaffingScopeRoundTripsAsProjectOnly(scope: ""role-project.assigned"", requiresRolePosition: False)",Passed,00:00:10.3618373
+mainPool,"Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.ProjectStaffingScopeRoundTripsAsProjectOnly(scope: ""role-project.direct"", requiresRolePosition: True)",Passed,00:00:10.6734483
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.PurchaseCorrectionUsesIndependentProjectGrantAndPreservesOriginalAssessment,Passed,00:00:11.9256889
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.RetiringRiskPermissionsPreservesOtherGrantsAndAssignments,Passed,00:00:07.4238808
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.RoleCategoriesUseEditableDefaultsAndSurviveLegacyPermissionSaves,Passed,00:00:11.1973638
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.RoleCreatedInCenterCanBeAssignedRenamedAndDeletedAfterUnassignment,Passed,00:00:11.0965331
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.SavedConfigurationControlsEndpointsPreviewAndRevocationWithoutRelogin,Passed,00:00:11.3194630
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.SavingAnotherRolePreservesDormantPermissionAndRejectsChangesToIt,Passed,00:00:09.3655481
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.ScopePreviewRejectsUnknownScopesStaleRevisionsAndUnauthorizedUsers,Passed,00:00:10.4698794
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.ScopedAssignmentRejectsSystemActionsAndLegacyProjectAssignableDoesNotBlockRoleSave,Passed,00:00:11.6425501
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCenterApiTests.UserMembershipCleanupAllowsInactiveAccountsAndRequiresConfirmedDepartmentsForDeletion,Passed,00:00:12.2559822
+mainPool,Upton.Pdm.Api.Tests.AuthorizationCompanyScopeTests.NamedCompanyGrantFollowsRoleMembershipAndRequiresOriginalProjectAccess,Passed,00:00:00.0202461
+mainPool,"Upton.Pdm.Api.Tests.AuthorizationCompanyScopeTests.OnlyActiveCompanyAdministratorCanChangeFixedScopeAndUnrelatedUpdatesPreserveIt(roleCode: ""ProductionAssistant"", permission: ""production.flow.control"")",Passed,00:00:08.3197455
+mainPool,"Upton.Pdm.Api.Tests.AuthorizationCompanyScopeTests.OnlyActiveCompanyAdministratorCanChangeFixedScopeAndUnrelatedUpdatesPreserveIt(roleCode: ""StandardizationAssistant"", permission: ""stock.purchase-cycle.view"")",Passed,00:00:08.3185543
+mainPool,"Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.DefaultDocumentReleaseRolesAccessOnlyTheirDivisionAndHonorRevocation(roleCode: ""BusinessUnitManager"", baseRole: BusinessUnitManager)",Passed,00:00:10.3057367
+mainPool,"Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.DefaultDocumentReleaseRolesAccessOnlyTheirDivisionAndHonorRevocation(roleCode: ""MechanicalManager"", baseRole: Engineer)",Passed,00:00:10.8611305
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.DocumentReleaseDefaultsAddOnlyConfirmedScopesAndPreserveRevocations,Passed,00:00:00.0867731
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.ExistingUnifiedConfigurationIsNotMigratedAgain,Passed,00:00:00.0808851
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.GranularCheckoutDoesNotRestoreRevokedArchiveRegisterOrRestore(aliases: False),Passed,00:00:00.0026509
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.GranularCheckoutDoesNotRestoreRevokedArchiveRegisterOrRestore(aliases: True),Passed,00:00:00.0043190
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.LegacyCatalogStillMigratesPreviouslyGrantedOperations(aliases: False),Passed,00:00:00.0027652
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.LegacyCatalogStillMigratesPreviouslyGrantedOperations(aliases: True),Passed,00:00:00.0031975
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.MigratedReadGrantHonorsProjectCompanyAndRevocation,Passed,00:00:00.0028619
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.ProductionFlowControlDefaultsGrantOnlySystemAdministratorAndPreserveRevocation,Passed,00:00:00.0174054
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.ProjectDingTalkBindingAdministratorDefaultsPreserveCustomScopesManagerGrantsAndRevocation,Passed,00:00:00.0787704
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.ResolvedReadOnlyDirectoryDoesNotRegainHiddenTabsOrWriteOperations(aliases: False),Passed,00:00:00.0029516
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.ResolvedReadOnlyDirectoryDoesNotRegainHiddenTabsOrWriteOperations(aliases: True),Passed,00:00:00.0045823
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.StockPurchaseCycleDefaultIsGrantedOnceOnlyToTheAdministrator,Passed,00:00:00.0275036
+mainPool,Upton.Pdm.Api.Tests.AuthorizationMigrationRegressionTests.UserManagementDefaultsGrantOnlySystemAdministratorOnce,Passed,00:00:00.0298552
+mainPool,Upton.Pdm.Api.Tests.BatchPropertyAccessApiTests.DirectWritebackOperationsRequireCurrentResourceAuthorization,Passed,00:00:11.7349062
+mainPool,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 1023),Passed,00:00:11.8184878
+mainPool,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 1024),Passed,00:00:09.1810150
+mainPool,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 3100),Passed,00:00:08.8204836
+mainPool,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 481),Passed,00:00:10.6556772
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.ExcelPreviewRequiresMatchingSourceThenMergesOrRecyclesWithoutChangingIds,Passed,00:00:00.1014177
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.InventoryReplacementMarker_SurvivesSaveReloadAndOlderClientSaves(kind: Electrical),Passed,00:00:00.0610806
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.InventoryReplacementMarker_SurvivesSaveReloadAndOlderClientSaves(kind: Standard),Passed,00:00:00.0191979
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.ManualStandardCode_RejectsUnknownCodeBeforeSavingAndAllowsUncodedDraft,Passed,00:00:00.0208198
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.NewSameMaterialStaysUnpublishedAndSeparateThroughSummarySave(kind: Electrical),Passed,00:00:00.0103186
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.NewSameMaterialStaysUnpublishedAndSeparateThroughSummarySave(kind: Standard),Passed,00:00:00.0648207
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.PlannedOutsideStatusReturnsOnlyPublishedRowHistoryWithinTheProject,Passed,00:00:00.0897848
+mainPool,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: Electrical, releaseScope: ElectricalFormal, originalCode: ""01010004984"", category: ""0101"")",Passed,00:00:00.0366328
+mainPool,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: NonStandard, releaseScope: NonStandardWithDrawing, originalCode: ""02041000318"", category: ""0204"")",Passed,00:00:00.0145335
+mainPool,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: Standard, releaseScope: StandardFormal, originalCode: ""01021000258"", category: ""0102"")",Passed,00:00:00.0123259
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.SavingStandardBomReturnsTheSameAttachmentIndicatorsAsReload(summary: False),Passed,00:00:00.0222718
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.SavingStandardBomReturnsTheSameAttachmentIndicatorsAsReload(summary: True),Passed,00:00:00.0086564
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryMaterialResolution_FillsEveryInstanceBeforeRelease,Passed,00:00:00.3017404
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryQuantitySaveRetainsDistinctOriginalMaterialCodes,Passed,00:00:00.0167168
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryReadAndSave_Transfer31RowsAndRetain3100Instances,Passed,00:00:11.7723397
+mainPool,Upton.Pdm.Api.Tests.BomSummaryApiTests.UnsavedStandardRows_CheckUnknownCodesWithoutCreatingBomRows,Passed,00:00:00.0197082
+mainPool,Upton.Pdm.Api.Tests.DrawingReviewAuthorizationApiTests.AssignedLeadRequiresActualProjectGrantAndRevocationTakesEffect(supervisor: False),Passed,00:00:08.8165704
+mainPool,Upton.Pdm.Api.Tests.DrawingReviewAuthorizationApiTests.AssignedLeadRequiresActualProjectGrantAndRevocationTakesEffect(supervisor: True),Passed,00:00:07.7948553
+mainPool,Upton.Pdm.Api.Tests.DynamicFunctionPermissionApiTests.RetiredPositionPermissionWritesRequireTheUnifiedAuthorizationCenter,Passed,00:00:10.7008566
+mainPool,Upton.Pdm.Api.Tests.ElectricalReleaseAuthorizationApiTests.Assigned_operator_can_manage_electrical_draft_only_and_must_still_obtain_approval,Passed,00:00:13.4421060
+mainPool,Upton.Pdm.Api.Tests.LoginSecurityTests.DeviceProofVerifiesSignaturePathAndAuthorization_AndRejectsTampering,Passed,00:00:00.0972146
+mainPool,Upton.Pdm.Api.Tests.MaterialApiTests.StandardBomApplication_ApprovesFrozenMaterialAfterSourceIsDeleted(deleteByZeroQuantity: False),Passed,00:00:19.9431810
+mainPool,Upton.Pdm.Api.Tests.MaterialApiTests.StandardBomApplication_ApprovesFrozenMaterialAfterSourceIsDeleted(deleteByZeroQuantity: True),Passed,00:00:11.6416412
+mainPool,"Upton.Pdm.Api.Tests.MaterialApprovalAuthorizationApiTests.MaterialApprovalUsesCompanyAuthorityAndWorkflowSignsOnlyAssignedNode(approvalCode: ""approval.decide"")",Passed,00:00:11.3156497
+mainPool,"Upton.Pdm.Api.Tests.MaterialApprovalAuthorizationApiTests.MaterialApprovalUsesCompanyAuthorityAndWorkflowSignsOnlyAssignedNode(approvalCode: ""material.code.approve"")",Passed,00:00:10.5715830
+mainPool,Upton.Pdm.Api.Tests.MaterialCatalogLifecycleApiTests.LifecycleActionsRequireExplicitAuthorizationAndProtectPublishedVersions,Passed,00:00:08.8237881
+mainPool,"Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.AssemblyRolesCanReadButCannotWriteDownloadOrReadHiddenTabs(roleCode: ""AssemblyElectrician"")",Passed,00:00:09.9636184
+mainPool,"Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.AssemblyRolesCanReadButCannotWriteDownloadOrReadHiddenTabs(roleCode: ""AssemblyFitter"")",Passed,00:00:09.5593024
+mainPool,"Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.AssemblyRolesCanReadButCannotWriteDownloadOrReadHiddenTabs(roleCode: ""AssemblySupervisor"")",Passed,00:00:10.3151862
+mainPool,"Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.AssemblyRolesCanReadButCannotWriteDownloadOrReadHiddenTabs(roleCode: ""ElectricalSupervisor"")",Passed,00:00:10.5441299
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.ContactEditCapabilityTracksProjectWriteScopeAndRevocation,Passed,00:00:11.2140187
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.MechanicalClassificationCheckEnforcesTabAndRowScopeOnEveryRead,Passed,00:00:11.3161552
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.NonStandardMaterialCopyRequiresScopedCreateAndRechecksRevocation,Passed,00:00:11.2323657
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.OverviewRecordsMatchTheExistingRecentAuditWindow,Passed,00:00:11.8419396
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.ProjectDetailUsesTheSameVisibilityAndCapabilitiesAsProjectList,Passed,00:00:12.7730269
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.ReadOnlyBudgetDoesNotAdvertiseEditsRequiringProjectWrite,Passed,00:00:10.9710710
+mainPool,"Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.ResetAndRestoreRequireCurrentAccessToEveryIncludedProject(restricted: ""project.content.reset"")",Passed,00:00:11.4738414
+mainPool,"Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.ResetAndRestoreRequireCurrentAccessToEveryIncludedProject(restricted: ""project.content.view"")",Passed,00:00:13.1567846
+mainPool,"Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.ResetAndRestoreRequireCurrentAccessToEveryIncludedProject(restricted: ""project.content.write"")",Passed,00:00:11.6778014
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.SavingRoleCanDisableOneTabWithoutLegacyExpansionRestoringIt,Passed,00:00:12.2726900
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.ShortTermGoalChecksReadWriteAndManagerScopeOnTheActualProject,Passed,00:00:12.2497233
+mainPool,Upton.Pdm.Api.Tests.ProjectCenterPermissionApiTests.U9HistoryAndPreflightEnforceSeparateTabsAndCategoryPermissions,Passed,00:00:12.6878227
+mainPool,Upton.Pdm.Api.Tests.WorkspaceDocumentApiTests.WorkspaceIndexFolderCountsAndLazyFolderReadsPreserveDocumentsAndAuthorization,Passed,00:00:11.0934591
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_AppliesWholeSetMultiplierAndSkipsNoPublishItems,Passed,00:00:00.0004750
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_KeepsUnassignedDuplicateRowsSeparateInProductionSummary,Passed,00:00:00.0005996
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_PreservesParentRelationshipsAndAggregatesPurchaseDemand,Passed,00:00:00.0016955
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.Deduction_DoesNotCrossMaterialOrUnitAndDoesNotAffectLongLeadRelease,Passed,00:00:00.0017121
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.ElectricalFormalRelease_DeductsPublishedEarlyBomQuantity,Passed,00:00:00.0007061
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 0, multiplier: 1, expected: 4)",Passed,00:00:00.0000673
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 1, multiplier: 1, expected: 3)",Passed,00:00:00.0290408
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 4, multiplier: 1, expected: 0)",Passed,00:00:00.0000704
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 4, multiplier: 3, expected: 8)",Passed,00:00:00.0005034
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 6, multiplier: 1, expected: 0)",Passed,00:00:00.0001032
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_UsesStableTrackingIdentityForAnUnnumberedHistoricalRow,Passed,00:00:00.0045475
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.LongLeadHistory_OnlyIncludesPublishedPackagesFromSameProjectBeforeFormalPublication,Passed,00:00:00.0006868
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.PurchaseDemandStillSummarizesSameCodeAcrossAccessoryOwnersAndKitReferences,Passed,00:00:00.0003566
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: Electrical, formal: ElectricalFormal, supplement: ElectricalSupplement, longLead: ElectricalLongLead, originalCode: ""01010004984"", replacementCode: ""01010000006"")",Passed,00:00:00.0536660
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: NonStandard, formal: NonStandardWithDrawing, supplement: NonStandardSupplement, longLead: NonStandardLongLead, originalCode: ""02041000319"", replacementCode: ""02040000015"")",Passed,00:00:00.0009427
+mainPoolUnit,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: Standard, formal: StandardFormal, supplement: StandardSupplement, longLead: StandardLongLead, originalCode: ""01021000258"", replacementCode: ""01020000006"")",Passed,00:00:00.0001949
+mainPoolUnit,Pdm.Domain.Tests.BomReleaseAggregationTests.TrackingIdentityDoesNotConvertQuantitiesAcrossDifferentUnits,Passed,00:00:00.0003758
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCatalogCompatibilityTests.BomImportRetainsItsSourceWhenAnyRequiredRowOperationIsRevoked,Passed,00:00:00.0053388
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCatalogCompatibilityTests.IndexPreservesEveryDefinitionByReferenceAndUsesExactOrdinalCodes,Passed,00:00:00.0056597
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCatalogCompatibilityTests.ProjectAssignmentCannotLeakAcrossProjectsCompaniesOrRevocation,Passed,00:00:00.0170503
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCatalogCompatibilityTests.ProjectGrantSourcesKeepFirstOccurrenceOrderAndDistinguishRoleFromAssignment,Passed,00:00:00.0021628
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCatalogCompatibilityTests.UnregisteredAndWrongCaseGrantsDoNotAuthorizeKnownOperations,Passed,00:00:00.0014189
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.AdministratorAndDeveloperDoNotBypassRevocation,Passed,00:00:00.0005867
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.AdministratorBusinessInboxFollowsVisibleConfiguration,Passed,00:00:00.0322162
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ApplicationBudgetAutomaticRelationshipMatchesActualActiveCompanyManagersAndRespectsRevocation,Passed,00:00:00.0050555
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ApplicationBudgetDefaultsGrantOnlySystemAdministratorAndPreserveRevocation,Passed,00:00:00.0487125
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ApprovalNodeDefaultsStayRevocable,Passed,00:00:00.0239717
+mainPoolUnit,"Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ArchivePositionConditionsOnlyCoverTheIntendedProjects(scope: ""MainDesigner"", coversChildren: True)",Passed,00:00:00.0022267
+mainPoolUnit,"Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ArchivePositionConditionsOnlyCoverTheIntendedProjects(scope: ""current-designer"", coversChildren: False)",Passed,00:00:00.0007896
+mainPoolUnit,"Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ArchivePositionConditionsOnlyCoverTheIntendedProjects(scope: ""role-project.assigned"", coversChildren: True)",Passed,00:00:00.0008104
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.CollaboratorMayEditTeamButMayNotTransferAnotherManagersPosition,Passed,00:00:00.0026023
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.CustomTemplateGrantsProjectOperationWithoutSecondPositionCheckbox,Passed,00:00:00.0003271
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.DisabledTemplateAndUserLoseAccessAndSourcesExplainRemainingGrant,Passed,00:00:00.0007527
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.GalleryAssignmentRequiresProjectContentAndCannotCrossResourceOrCompany,Passed,00:00:00.0007333
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.GalleryAssistantDefaultsKeepExistingScopesAndOtherRoleGrants,Passed,00:00:00.0038997
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.GalleryPinIsRegisteredAndDefaultGrantIsLimitedToAdministratorOnce,Passed,00:00:00.0477925
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.GalleryPinRequiresViewWithoutGrantingWriteOrFileRecycle,Passed,00:00:00.0009585
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.GalleryViewHasDefaultRolesAndKeepsRevocation,Passed,00:00:00.0570668
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.GlobalOperationRequiresDependenciesAndCompanyAssignment,Passed,00:00:00.0010783
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.IndependentStaffingDefaultsOnlyOnceForBuiltInAdministrator,Passed,00:00:00.0392236
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.IndependentStaffingScopeChecksProjectAssignmentsWithoutRolePositionKeys,Passed,00:00:00.0016994
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ManagedProjectFinanceRequiresActiveUnitsInSameCompany,Passed,00:00:00.0026728
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.MigrationCreatesOnlyRegisteredGrantsAndSeparatesProjectTemplates,Passed,00:00:00.0852851
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.MissingDependencyCannotBeBorrowedFromDifferentProject,Passed,00:00:00.0005017
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.OrganizationDeleteDefaultsToTheBuiltInAdministratorAndKeepsRevocation,Passed,00:00:00.0976728
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.OrganizationDeleteRequiresManageAndUsesTheConfiguredCompanyAssignment,Passed,00:00:00.0015330
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.ProjectManagerGrantDoesNotLeakIntoAnotherProjectsReadOnlyAssignment,Passed,00:00:00.0004877
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.RoleProjectScopesUseDirectAssignmentsAndKeepRoleMatchesIndependent,Passed,00:00:00.0041925
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.SavingConfigurationUsesRevisionAndDoesNotReapplyDefaultGrants,Passed,00:00:00.0387378
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.StaffingOperationsAreIndependentAndCheckTheActualResource,Passed,00:00:00.0059729
+mainPoolUnit,Upton.Pdm.Domain.Tests.AuthorizationCenterTests.SubtreeGrantCannotCrossCompanyOrReachSiblingOutsideItsRoot,Passed,00:00:00.0005873
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomReleaseReviewFingerprintTests.BatchMatchesEachIndependentRowAndDoesNotReuseChangedDrawingVersions,Passed,00:00:00.0203478
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: ""   "")",Passed,00:00:00.0007154
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: "" [ ] "")",Passed,00:00:00.0034339
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: """")",Passed,00:00:00.0004759
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: ""[]"")",Passed,00:00:00.0000112
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: ""null"")",Passed,00:00:00.0000212
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: null),Passed,00:00:00.0000217
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Independent_projects_save_but_only_one_writer_can_use_the_same_snapshot,Passed,00:00:00.0364835
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Invalid_allocations_are_not_silently_replaced_with_an_empty_list,Passed,00:00:00.0165994
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 0),Passed,00:00:00.0352043
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 1),Passed,00:00:00.0241796
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 200),Passed,00:00:00.1495080
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Stored_row_comparison_checks_persisted_fields_and_ignores_review_metadata,Passed,00:00:00.0122538
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.A_new_list_order_is_ignored_but_changed_row_sequence_or_contents_are_significant,Passed,00:00:00.3085501
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.Nested_lists_are_compared_by_value_and_preserve_member_order,Passed,00:00:00.0045807
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.Review_and_reconciliation_only_changes_do_not_trigger_a_new_version,Passed,00:00:00.0010994
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.EditingOneGroupStillRequiresItsOwnerCompleteMembershipAndCurrentFingerprint,Passed,00:00:00.0055094
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.PreserveWorkingAndGroupFingerprintsWithHistoryNestedRelationsAndEscaping,Passed,00:00:00.1561639
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.FlatSummaryRetainsFractionalPrecisionForDivisibleUnits,Passed,00:00:00.0143972
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.FourLegacyHalfOccurrencesCanBeChangedFromTwoToFourWithoutRoundingOrDistribution,Passed,00:00:00.0020029
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupAndPatch_PreserveInstanceIdentityAndUneditedAttributes,Passed,00:00:00.2595221
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupKeepsPublishedSourcesSeparateFromNewSameCodeSources,Passed,00:00:00.0024984
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupSave_InsertsAtTheRequestedPositionWithHiddenInstancesAndReorderedGroups,Passed,00:00:00.0225437
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupSave_PreservesOrderAndOnlyRemovesRequestedKitGroups,Passed,00:00:00.0017370
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_KeepsSameAccessoryCodeWithItsOwnMainAndPreservesManualQuantity,Passed,00:00:00.0078438
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_ReusesUniqueCodeForMatchingUncodedSourceInstances,Passed,00:00:00.0029901
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_SeparatesRevisionsAndDeletedSourceOwnership,Passed,00:00:00.0004589
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.HierarchyCountsCombineDuplicateMaterialsAndUseCurrentValidationRules,Passed,00:00:00.0040686
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.InventoryReplacement_MarkerIsSavedPerInstanceAndExposedOnTheSummary,Passed,00:00:00.0048818
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Save_CompatibilityKitMarkerDoesNotOverwriteSourceAndRejectsRealSourceChanges,Passed,00:00:00.0014276
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.TotalQuantityIsSavedOnceWithoutAllocatingBackToOccurrences,Passed,00:00:00.0026974
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.ExportFileName_UsesProjectBomVersionAndTimestamp,Passed,00:00:00.0009921
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsLegacyHeadersWithoutNewMaterialColumns,Passed,00:00:00.0009599
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsOldAndNewParentMaterialHeaders(header: ""上级物料编码"")",Passed,00:00:00.0020941
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsOldAndNewParentMaterialHeaders(header: ""关联料号"")",Passed,00:00:00.0012574
+mainPoolUnit,"Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsOldAndNewParentMaterialHeaders(header: ""父项料号"")",Passed,00:00:00.0044537
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.Read_AcceptsPreviouslyExportedFormattedWorkbook,Passed,00:00:00.0011029
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteAndRead_RoundTripsStandardBomColumns,Passed,00:00:00.0020852
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExportAndRead_RoundTripsFormattedWorkbook,Passed,00:00:00.0027978
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExport_CreatesImportableLayoutWithProjectHeaderAndLogo,Passed,00:00:00.0556193
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExport_DisplaysNotPublishedWhenReleaseHasNoPublishedAt,Passed,00:00:00.0023660
+mainPoolUnit,Upton.Pdm.Domain.Tests.BomWorkbookTests.WriteExport_SumsMatchingCodeUnitAndRevisionAndKeepsUncodedRowsSeparate,Passed,00:00:00.0108076
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalBomAuthorizationTests.Copy_denies_mixed_bom_before_writing_any_kind_without_target_electrical_create,Passed,00:00:00.5113735
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalBomAuthorizationTests.Mechanical_batch_preserves_electrical_rows_and_exports_only_authorized_kinds,Passed,00:00:00.0613617
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalBomAuthorizationTests.Nameplate_draft_remains_outside_regular_bom_release_operations,Passed,00:00:00.0264001
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalBomAuthorizationTests.Release_actions_require_current_electrical_edit_grant(scope: ElectricalFormal),Passed,00:00:00.0306402
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalBomAuthorizationTests.Release_actions_require_current_electrical_edit_grant(scope: ElectricalLongLead),Passed,00:00:00.0476199
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalBomAuthorizationTests.Release_actions_require_current_electrical_edit_grant(scope: ElectricalSupplement),Passed,00:00:00.0270898
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalBomAuthorizationTests.Release_actions_require_current_electrical_edit_grant(scope: LegacyCombined),Passed,00:00:00.0281616
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalReleaseAuthorizationTests.Each_action_requires_the_current_grant_and_the_actual_project_electrical_assignment(scope: ElectricalFormal),Passed,00:00:00.0327158
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalReleaseAuthorizationTests.Each_action_requires_the_current_grant_and_the_actual_project_electrical_assignment(scope: ElectricalLongLead),Passed,00:00:00.5947911
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalReleaseAuthorizationTests.Each_action_requires_the_current_grant_and_the_actual_project_electrical_assignment(scope: ElectricalSupplement),Passed,00:00:00.1058036
+mainPoolUnit,Upton.Pdm.Domain.Tests.ElectricalReleaseAuthorizationTests.Electrical_grants_do_not_operate_on_other_scopes_or_change_an_already_published_package,Passed,00:00:00.0517677
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.AmbiguousOrUnavailableHistoryCannotCreateAnApplication(scenario: ""duplicate"", status: ""NeedsReview"")",Passed,00:00:00.0389781
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.AmbiguousOrUnavailableHistoryCannotCreateAnApplication(scenario: ""orphan"", status: ""NeedsReview"")",Passed,00:00:00.0366367
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.AmbiguousOrUnavailableHistoryCannotCreateAnApplication(scenario: ""timeout"", status: ""VerificationFailed"")",Passed,00:00:00.0332764
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.AmbiguousOrUnavailableHistoryCannotCreateAnApplication(scenario: ""wrong-category"", status: ""NeedsReview"")",Passed,00:00:00.0435476
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.BatchLooksUpProjectCodesTogetherAndSeparatesTheOutcomes(childCount: 20),Passed,00:00:00.0562738
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.BatchLooksUpProjectCodesTogetherAndSeparatesTheOutcomes(childCount: 3),Passed,00:00:00.0369499
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.ChildUsesOnlyParentMasterAndActualOutsidePurchaseKinds,Passed,00:00:00.0083515
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailChangesRequireNewPreviewAndAnExplicitChoice,Passed,00:00:00.0625926
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailDefaultsAreAppliedOnlyOnceAndOnlyToAdministrator,Passed,00:00:00.0284339
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailUndoAndRevocationProtectTheEntireProject,Passed,00:00:00.0484417
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailWorkerRequiresOptInAndRespectsManualPause(mode: ""auto"")",Passed,00:00:00.0436016
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailWorkerRequiresOptInAndRespectsManualPause(mode: ""check"")",Passed,00:00:00.0279557
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailWorkerRequiresOptInAndRespectsManualPause(mode: ""manual"")",Passed,00:00:00.2020577
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailsAreTotalsAndOnlyAdditionalDemandIsPurchased(kind: Electrical),Passed,00:00:00.0341638
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailsAreTotalsAndOnlyAdditionalDemandIsPurchased(kind: NonStandard),Passed,00:00:00.0362909
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.DetailsAreTotalsAndOnlyAdditionalDemandIsPurchased(kind: Standard),Passed,00:00:00.0791630
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.EachKindRequiresProofAndOnlyOwnVerifiedHeadersCanCreateNewA1,Passed,00:00:00.1053581
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.ElectricalLongLeadDoesNotRequireLinkingTheNonStandardBom,Passed,00:00:00.0287311
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.ExplicitHistoricalElectricalCreationUsesFrozenReleaseOnceAndLeavesParentUntouched(interrupted: False),Passed,00:00:00.0657873
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.ExplicitHistoricalElectricalCreationUsesFrozenReleaseOnceAndLeavesParentUntouched(interrupted: True),Passed,00:00:00.1520374
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.HistoricalArchiveChangesRequireExplicitResyncAndEditsPreserveTheRestriction,Passed,00:00:00.0512238
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.HistoricalElectricalCreationStopsWhenAnotherVersionExistsOrParentLinkChanges,Passed,00:00:00.1411467
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.HistoricalRestrictionsStayOnSourceSummaryAndDraft(kind: Electrical, archived: True, phantom: True, label: ""已归档、虚拟件"")",Passed,00:00:00.0441001
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.HistoricalRestrictionsStayOnSourceSummaryAndDraft(kind: NonStandard, archived: False, phantom: True, label: ""虚拟件"")",Passed,00:00:00.0453580
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.HistoricalRestrictionsStayOnSourceSummaryAndDraft(kind: Standard, archived: True, phantom: False, label: ""已归档"")",Passed,00:00:00.0500347
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.ManualLinkPreservesThreeExistingBindingsAndHistoryAndCannotReplay,Passed,00:00:00.0562013
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.ManualReviewIsolatesUnrelatedInactiveCollectionAndStillRequiresPermission,Passed,00:00:00.0378364
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.MasterApplicationLinksTheUniqueOldNumberEvenWithoutA1OrManualSyncAccess,Passed,00:00:00.0272998
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.MasterApplicationRecordsAbsenceAutomaticallyAndReusesTheRequest,Passed,00:00:00.1085761
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.NewApprovalWritesOnlyNewDemandOnTheExistingHistoricalA1(kind: Electrical, headerKind: Electrical, materialKind: Electrical, formal: ElectricalFormal, supplement: ElectricalSupplement, category: ""0101"", caption: ""电气件BOM"")",Passed,00:00:00.0375908
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.NewApprovalWritesOnlyNewDemandOnTheExistingHistoricalA1(kind: NonStandard, headerKind: NonStandard, materialKind: NonStandard, formal: NonStandardWithDrawing, supplement: NonStandardSupplement, category: ""0204"", caption: ""非标件BOM"")",Passed,00:00:00.0919126
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.NewApprovalWritesOnlyNewDemandOnTheExistingHistoricalA1(kind: Standard, headerKind: Standard, materialKind: Standard, formal: StandardFormal, supplement: StandardSupplement, category: ""0102"", caption: ""标准件BOM"")",Passed,00:00:00.0411892
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OldHeadersCannotBeTakenOverOrRegeneratedEvenFromRetries,Passed,00:00:00.0837366
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: ElectricalFormal, kind: Electrical)",Passed,00:00:00.0393338
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: ElectricalLongLead, kind: Electrical)",Passed,00:00:00.0236570
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: ElectricalSupplement, kind: Electrical)",Passed,00:00:00.0289805
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: NonStandardLongLead, kind: NonStandard)",Passed,00:00:00.0222204
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: NonStandardSupplement, kind: NonStandard)",Passed,00:00:00.0306559
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: NonStandardWithDrawing, kind: NonStandard)",Passed,00:00:00.0301072
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: StandardFormal, kind: Standard)",Passed,00:00:00.0566006
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: StandardLongLead, kind: Standard)",Passed,00:00:00.0241563
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyApprovedScopeLinksEvenWithDuplicateOrInactiveUnrelatedCollections(scope: StandardSupplement, kind: Standard)",Passed,00:00:00.0307346
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OnlyMissingCollectionCanBeGeneratedAndMasterRemainsReadOnly,Passed,00:00:00.3642407
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OrphanStaleUnauthorizedAndMixedConfirmationAreBlocked,Passed,00:00:00.0404719
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.OutsidePurchaseOnlyProtectsClassesInItsFrozenRows,Passed,00:00:00.0334193
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.PermissionRemovedDuringU9ReadPreventsLinkingAndApplying,Passed,00:00:00.0842609
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RelevantConflictsOrIncompleteLookupCannotCreateOrLinkAnything(scenario: ""collection"")",Passed,00:00:00.0023115
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RelevantConflictsOrIncompleteLookupCannotCreateOrLinkAnything(scenario: ""disabled"")",Passed,00:00:00.0050898
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RelevantConflictsOrIncompleteLookupCannotCreateOrLinkAnything(scenario: ""master"")",Passed,00:00:00.0018252
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RelevantConflictsOrIncompleteLookupCannotCreateOrLinkAnything(scenario: ""offline"")",Passed,00:00:00.0028586
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RelevantConflictsOrIncompleteLookupCannotCreateOrLinkAnything(scenario: ""unattached"")",Passed,00:00:00.0017505
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RelevantConflictsOrIncompleteLookupCannotCreateOrLinkAnything(scenario: ""unknown"")",Passed,00:00:00.0024914
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RestrictedHistoryBlocksFrozenPackagesAndUnboundU9Commands(kind: Electrical, scope: ElectricalFormal, archived: True, phantom: True)",Passed,00:00:00.0520029
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RestrictedHistoryBlocksFrozenPackagesAndUnboundU9Commands(kind: NonStandard, scope: NonStandardSupplement, archived: False, phantom: True)",Passed,00:00:00.0346109
+mainPoolUnit,"Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RestrictedHistoryBlocksFrozenPackagesAndUnboundU9Commands(kind: Standard, scope: StandardFormal, archived: True, phantom: False)",Passed,00:00:00.0309428
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.RevokingPermissionInvalidatesEvenAnAlreadyPreviewedConfirmation,Passed,00:00:00.0341848
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.SameKindHistoryProtectsOnlyUnboundAffectedHeader(scope: LegacyCombined),Passed,00:00:00.0340520
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.SameKindHistoryProtectsOnlyUnboundAffectedHeader(scope: NonStandardLongLead),Passed,00:00:00.0414609
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.SameKindHistoryProtectsOnlyUnboundAffectedHeader(scope: NonStandardSupplement),Passed,00:00:00.0367655
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.SameKindHistoryProtectsOnlyUnboundAffectedHeader(scope: NonStandardWithDrawing),Passed,00:00:00.0356114
+mainPoolUnit,Upton.Pdm.Domain.Tests.HistoricalBomProtectionTests.StaleOrWrongActionAndChangedA1CannotLink,Passed,00:00:00.0550800
+mainPoolUnit,Upton.Pdm.Domain.Tests.MaterialServiceTests.ApprovedBomCodeBlocksOnlySelectedItemsUntilMaterialSyncSucceeds(kind: Electrical),Passed,00:00:00.4332378
+mainPoolUnit,Upton.Pdm.Domain.Tests.MaterialServiceTests.ApprovedBomCodeBlocksOnlySelectedItemsUntilMaterialSyncSucceeds(kind: Standard),Passed,00:00:00.0735435
+mainPoolUnit,Upton.Pdm.Domain.Tests.MergedReleaseDrawingReviewTests.AuthorizationRevocationNonCurrentAndCrossProjectAreRejected,Passed,00:00:00.2287334
+mainPoolUnit,Upton.Pdm.Domain.Tests.ProcurementReturnReviewStoreTests.ReviewRequiresExplicitAuthorizationForTheProjectAndCompany,Passed,00:00:00.0024207
+mainPoolUnit,Upton.Pdm.Domain.Tests.ProjectWorkbookHeaderTests.Common_header_is_readable_by_BOM_import_when_version_column_is_missing,Passed,00:00:00.0068760
+mainPoolUnit,Upton.Pdm.Domain.Tests.ProjectWorkbookHeaderTests.Common_header_preserves_BOM_data_and_adds_logo_print_titles_and_freeze,Passed,00:00:00.0619076
+mainPoolUnit,Upton.Pdm.Domain.Tests.StandardStructureTests.DepartmentAuthorizationIsIndependentOfRoleAndIncludesActiveDescendants,Passed,00:00:00.0433985
+mainPoolUnit,Upton.Pdm.Domain.Tests.WorkflowNotificationTests.TechnicalAssistantPreviewMessagesUseNormalBusinessNotificationAuthorization,Passed,00:00:00.1628711

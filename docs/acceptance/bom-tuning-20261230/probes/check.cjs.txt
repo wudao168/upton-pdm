@@ -1,0 +1,235 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { performance } = require('node:perf_hooks');
+// Adapted from tmp/standard-library-copy-1230/browser.cjs. No live server or system clipboard.
+const { createRequire } = require('node:module');
+const { createHash } = require('node:crypto');
+const { chromium, expect } = createRequire(path.resolve(__dirname, '../../../src/pdm-ui/package.json'))('@playwright/test');
+const mode = process.argv[2] || 'lan';
+assert(['lan', 'secure', 'no-view'].includes(mode), '请选择 lan、secure 或 no-view');
+const secure = mode === 'secure';
+const denied = mode === 'no-view';
+const url = secure ? 'http://127.0.0.1:45682/' : 'http://standard-check.invalid:45682/';
+const origin = new URL(url).origin;
+const stage = fs.realpathSync(process.argv[3] || path.resolve(__dirname, '../../bom-tuning-1230/dist-xui'));
+const out = path.resolve(__dirname, 'evidence');
+fs.mkdirSync(out, {recursive:true});
+const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const indexSha256 = hash(path.join(stage, 'index.html'));
+const prefix = mode + '-' + indexSha256.slice(0, 12);
+const loaded = {};
+const checks = [];
+const started = performance.now();
+const session = { accessToken: 'local-clipboard-fixture', expiresAt: '2099-01-01T00:00:00Z', username: 'reader',
+  displayName: '标准物料只读验收', role: 'Engineer', permissions: denied ? [] : ['standard-library.view'],
+  primaryCompanyId: 'company-qa', activeCompanyId: 'company-qa', activeCompanyName: '本机验收', accessibleCompanies: [{ id: 'company-qa', name: '本机验收', code: '7' }] };
+const material = (id, materialCode, specification) => ({ id, materialCode, specification,
+  name: ({ a: '导线轴支座', b: '有关联配置的料品', c: '无型号的料品', d: '长型号常备物料' })[id],
+  brand: '美亚特', source: 'U9', kind: 'Standard', supplyMode: 'Purchase', unitCode: '001',
+  approvalStatus: 'Approved', syncStatus: 'Succeeded', rowVersion: 1, referenceCount: 0 });
+const row = (m) => ({ material: m, categories: [], coverImage: null });
+const a = row(material('a', '01020006200', 'SHF16'));
+const b = row(material('b', '01021000217', 'MS1H4-75B30CB-测试'));
+const c = row(material('c', '01020006202', null));
+const d = row(material('d', '01020006203', '配件-EL-0123456789-测试型号-RIGHT-0001'));
+b.relation = { id: 'relation-a', mainMaterialId: b.material.id, mainMaterialCode: b.material.materialCode, mainMaterialName: b.material.name,
+  publishedRevision: { id: 'published-a', groups: [] } };
+
+(async () => {
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const context = await browser.newContext({ viewport: { width: 1787, height: 982 }, serviceWorkers: 'block', acceptDownloads: false });
+  const page = await context.newPage();
+  page.setDefaultTimeout(20000);
+  const errors = [], api = [], timings = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  await page.addInitScript(() => {
+    window.testCopyEvents = [];
+    window.copyFailure = false;
+    const save = (method, text) => {
+      window.testCopyEvents.push({ method, text, copied: !window.copyFailure });
+      return !window.copyFailure;
+    };
+    // Exercise the real UI and copyText path. Capture the selected value before either browser API writes it.
+    if (window.isSecureContext) {
+      Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+        writeText: async text => { if (!save('writeText', text)) throw new DOMException('单次拒绝复制', 'NotAllowedError'); }
+      }});
+    } else if (navigator.clipboard?.writeText) {
+      throw Error('此浏览器的非安全上下文仍提供剪贴板接口');
+    }
+    const native = document.execCommand.bind(document);
+    document.execCommand = (name, ...options) => {
+      if (String(name).toLowerCase() !== 'copy') return native(name, ...options);
+      const field = document.activeElement;
+      const selected = field?.value?.slice(field.selectionStart, field.selectionEnd);
+      return save('execCommand', selected);
+    };
+  });
+  const emptyCode = row({...material('e', '', 'ONLY-MODEL'), name:'无料号的料品'});
+  const allRows = [a,b,c,d,emptyCode];
+  let mockResult = allRows;
+  await context.route('**/*', async route => {
+    const request = route.request(), target = new URL(request.url());
+    if (target.origin !== origin) return route.abort();
+    const endpoint = target.pathname;
+    if (endpoint.startsWith('/api/') || endpoint === '/health') {
+      api.push({ endpoint, method: request.method() });
+      const json = value => route.fulfill({ json: value });
+      if (endpoint === '/health') return json({ status: 'ok', service: 'upton-plm-api' });
+      if (endpoint === '/api/auth/login' || endpoint === '/api/auth/resume') return json(session);
+      if (endpoint === '/api/auth/me' || endpoint === '/api/auth/profile') return json({ username: session.username, displayName: session.displayName });
+      if (endpoint === '/api/auth/heartbeat') return json(true);
+      if (endpoint === '/api/system-connections') return json({ pdf: { state: 'unconfigured' }, u9c: { state: 'unconfigured' } });
+      if (endpoint === '/api/standard-library/materials') return json({ items: mockResult, page: 1, pageSize: 50, total: mockResult.length });
+      if (endpoint === '/api/material-stock-plans') return json({ enterpriseCode: '01', organizationCode: '7', items: [{ materialCode: a.material.materialCode, enterpriseCode: '01', organizationCode: '7', isEffective: true, safetyStockQuantity: 5, reorderQuantity: 2, syncedAt: '2026-12-30T00:00:00Z' }] });
+      if (endpoint === '/api/organization-directory') return json({ organizations: [], units: [], memberships: [], managers: [], users: [] });
+      if (endpoint === '/api/me/table-preferences') return json({ preferences: {} });
+      if (endpoint === '/api/workbench') return json({ projects: [], notes: [], risks: [], scope: 'company' });
+      return json([]);
+    }
+    if (endpoint === '/client-bootstrap.json') return route.fulfill({json:{ConfigurationVersion:'isolated-standard-check'}});
+    const relative = endpoint === '/' ? 'index.html' : decodeURIComponent(endpoint.slice(1));
+    const file = path.resolve(stage, relative);
+    if (request.method() !== 'GET' || !file.startsWith(stage + path.sep)) return route.abort();
+    if (fs.existsSync(file) && fs.statSync(file).isFile() && fs.realpathSync(file).startsWith(stage + path.sep)) {
+      if (/^assets\/StandardLibrary-[^.]+\.(js|css)$/.test(relative)) loaded[relative] = hash(file);
+      return route.fulfill({path:file});
+    }
+    return route.fulfill({status:404,body:''});
+  });
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await expect(page).toHaveTitle(/PLM|UPTON/);
+    const login = page.getByLabel('登录PLM');
+    await login.getByRole('textbox', { name: '账号' }).fill('reader');
+    await login.getByRole('textbox', { name: '密码' }).fill('isolated-test');
+    await login.getByRole('button', { name: '登录', exact: true }).click();
+    const navigation = page.locator('.pdm-sidebar').getByRole('button', { name: '标准物料', exact: true });
+    await page.locator('.pdm-app-body').waitFor({state:'visible'});
+    await expect(page.locator('.pdm-sidebar')).toBeVisible();
+    if (denied) {
+      await expect(page.getByRole('button', {name:'退出',exact:true})).toBeVisible();
+      await expect(navigation).toHaveCount(0);
+      await expect(page.getByRole('region', {name:'标准库',exact:true})).toHaveCount(0);
+      await expect(page.getByRole('button', {name:/^(复制型号|复制料号|查看 .* 的关联配置)/})).toHaveCount(0);
+      assert.equal(api.filter(a => a.endpoint.startsWith('/api/standard-library/')).length, 0);
+      assert.deepEqual(await page.evaluate(() => window.testCopyEvents), []);
+      checks.push('未授标准物料查看权限时无入口、复制控件或标准库请求');
+    } else {
+    await navigation.click();
+    const library = page.getByRole('region', { name: '标准库', exact: true });
+    const materialRow = name => library.locator('.el-table__body tbody tr').filter({ hasText: name });
+    const aRow = materialRow(a.material.name);
+    await expect(aRow).toBeVisible();
+    assert.equal(await page.evaluate(() => isSecureContext), secure);
+    await expect(library.getByRole('button', { name: '维护', exact: true })).toBeDisabled();
+    await expect(library.getByRole('button', { name: '移除', exact: true })).toBeDisabled();
+    const code = (r, m) => r.getByRole('button', { name: '复制料号 ' + m.materialCode, exact: true });
+    const model = (r, m) => r.getByRole('button', { name: '复制型号 ' + m.specification, exact: true });
+    const bRow = materialRow(b.material.name);
+    const related = bRow.getByRole('button', { name: '查看 01021000217 的关联配置', exact: true });
+    const info = page.getByRole('dialog', { name: '已生效关联配置', exact: true });
+      await expect(code(aRow, a.material)).toBeVisible();
+      await expect(model(aRow, a.material)).toBeVisible();
+      await expect(materialRow(c.material.name).getByRole('button', { name: /复制型号/ })).toHaveCount(0);
+      await expect(materialRow(c.material.name).getByText('—', { exact: true }).first()).toBeVisible();
+      await expect(code(aRow, a.material)).toHaveClass(/pdm-stocked-material-highlight/);
+      await expect(code(aRow, a.material)).toHaveCSS('border-top-width', '0px');
+
+      await expect(materialRow(emptyCode.material.name).getByRole('button', {name:/复制料号/})).toHaveCount(0);
+      await expect(model(materialRow(emptyCode.material.name),emptyCode.material)).toBeVisible();
+      await expect(code(materialRow(c.material.name),c.material)).toBeVisible();
+      await expect(aRow.getByRole('button', {name:/关联配置/})).toHaveCount(0);
+      checks.push('只读角色禁止维护和移除', '缺失字段不提供复制操作', '无关联物料不显示标签');
+      const countCopies = () => page.evaluate(() => window.testCopyEvents.length);
+      const method = secure ? 'writeText' : 'execCommand';
+      async function copy(button, text, label, keyboard = false) {
+        const start = performance.now();
+        const priorCalls = api.filter(item => item.endpoint.startsWith('/api/standard-library/')).length;
+        const prior = await countCopies();
+        if (keyboard) { await button.focus(); await button.press('Enter'); } else await button.click();
+        await expect(page.locator('.pdm-global-status')).toContainText('已复制' + label);
+        const events = await page.evaluate(() => window.testCopyEvents);
+        assert.equal(events.length, prior + 1);
+        assert.deepEqual(events.at(-1), {method, text, copied:true});
+        await expect(info).toBeHidden();
+        assert.equal(api.filter(item => item.endpoint.startsWith('/api/standard-library/')).length, priorCalls);
+        timings.push({ label, mode: keyboard ? 'keyboard' : 'click', elapsedMs: Math.round(performance.now() - start) });
+      }
+      await copy(code(aRow, a.material), a.material.materialCode, '料号');
+      await copy(model(aRow, a.material), a.material.specification, '型号');
+      await copy(code(bRow, b.material), b.material.materialCode, '料号');
+      await expect(info).toBeHidden();
+      const badgeFits = () => related.evaluate(el => {
+        const badge = el.getBoundingClientRect();
+        const cell = el.closest('.cell').getBoundingClientRect();
+        const copy = el.previousElementSibling.getBoundingClientRect();
+        const text = el.previousElementSibling.querySelector('span');
+        return badge.left >= copy.right && badge.right <= cell.right + 1
+          && Math.abs(badge.y - copy.y) < 1 && copy.top >= cell.top && copy.bottom <= cell.bottom
+          && text.scrollWidth <= text.clientWidth + 1;
+      });
+      assert(await badgeFits(), 'the relation badge should fit the code cell');
+      const priorRelated = await countCopies();
+      await related.click();
+      await expect(info).toBeVisible();
+      assert.equal(await countCopies(), priorRelated);
+      await page.keyboard.press('Escape');
+      await expect(info).toBeHidden();
+      await page.setViewportSize({ width: 1000, height: 790 });
+      await copy(model(materialRow(d.material.name), d.material), d.material.specification, '型号', true);
+      assert(await badgeFits(), 'the relation badge should fit the compact layout');
+      await page.mouse.move(0,0);
+      await page.screenshot({ path: path.join(out, prefix + '-compact.png') });
+      await page.setViewportSize({ width: 1787, height: 982 });
+      await copy(model(aRow, a.material), a.material.specification, '型号');
+      checks.push('单击料号和型号复制完整值且无额外请求', '独立点击关联标签不触发复制', '窄屏标签对齐及键盘复制长型号');
+      await page.evaluate(() => { window.copyFailure = true; });
+      const eventCount = await countCopies();
+      await model(bRow, b.material).click();
+      await expect(page.getByText(/自动复制未成功/).first()).toBeVisible();
+      // A failed Clipboard API write falls through to the selected-text compatibility path.
+      const failedWrites = await page.evaluate(start => window.testCopyEvents.slice(start), eventCount);
+      const expectedMethods = secure ? ['writeText','execCommand'] : ['execCommand'];
+      assert.deepEqual(failedWrites, expectedMethods.map(method => ({method,text:b.material.specification,copied:false})));
+      await page.evaluate(() => { window.copyFailure = false; });
+      await copy(model(bRow, b.material), b.material.specification, '型号', true);
+      checks.push('拒绝写入剪贴板后有中文提醒，恢复后重试成功');
+      const query = library.getByRole('searchbox', {name:'搜索标准物料', exact:true});
+      const list = library.locator('.material-list-table');
+      const search = async (value, rows) => {
+        mockResult = rows;
+        await query.fill(value);
+        await Promise.all([
+          page.waitForResponse(r => new URL(r.url()).pathname === '/api/standard-library/materials' && r.status() === 200),
+          query.press('Enter')
+        ]);
+      };
+      await search('NO-MATCH-TEST', []);
+      await expect(list.locator('.el-table__empty-text').first()).toBeVisible();
+      await expect(library.getByRole('button', {name:/^(复制型号|复制料号|查看 .* 的关联配置)/})).toHaveCount(0);
+      await expect(info).toBeHidden();
+      await search('', allRows);
+      await expect(related).toBeVisible();
+      await copy(code(bRow, b.material), b.material.materialCode, '料号', true);
+      checks.push('搜索无数据时隐藏动作，恢复数据后可复制');
+    }
+    await page.mouse.move(0,0);
+    await expect(page.getByText('部分数据刷新失败', { exact: true })).toHaveCount(0);
+    await page.screenshot({ path: path.join(out, prefix + '.png') });
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0);
+    assert.deepEqual(errors.filter(error => !error.includes('ERR_BLOCKED_BY_CLIENT')), []);
+    assert.deepEqual(api.filter(item => item.endpoint.startsWith('/api/standard-library/') && item.method !== 'GET'), []);
+    const result = { ok:true, mode, url, secure, indexSha256, loaded, clipboard:'in-page capture', checks, elapsedMs:Math.round(performance.now()-started), timings, totalListReads: api.filter(item => item.endpoint === '/api/standard-library/materials').length, errors };
+    fs.writeFileSync(path.join(out, prefix + '.json'), JSON.stringify(result, null, 2));
+    console.log(JSON.stringify(result));
+  } catch (error) {
+    await page.screenshot({ path: path.join(out, prefix + '-failure.png'), timeout: 4000 }).catch(() => {});
+    fs.writeFileSync(path.join(out,prefix+'-failure.json'), JSON.stringify({ok:false,mode,indexSha256,loaded,checks,errors,api:api.slice(-25),message:String(error.message).slice(0,900)},null,2));
+    console.error(error);
+    console.error(JSON.stringify({ errors, api: api.slice(-25) }));
+    process.exitCode = 1;
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

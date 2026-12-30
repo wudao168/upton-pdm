@@ -1,0 +1,230 @@
+[
+  {
+    "stage": "submit",
+    "count": 2,
+    "clients": 8,
+    "pass": 0,
+    "wall": 623.207,
+    "responses": [
+      {
+        "index": 0,
+        "code": 409,
+        "bytes": 163,
+        "ms": 414.6974
+      },
+      {
+        "index": 1,
+        "code": 409,
+        "bytes": 163,
+        "ms": 374.1305
+      },
+      {
+        "index": 2,
+        "code": 409,
+        "bytes": 163,
+        "ms": 419.7629
+      },
+      {
+        "index": 3,
+        "code": 409,
+        "bytes": 163,
+        "ms": 467.5572
+      },
+      {
+        "index": 4,
+        "code": 409,
+        "bytes": 163,
+        "ms": 521.9136
+      },
+      {
+        "index": 5,
+        "code": 409,
+        "bytes": 169,
+        "ms": 604.3089
+      },
+      {
+        "index": 6,
+        "code": 409,
+        "bytes": 163,
+        "ms": 555.9897
+      },
+      {
+        "index": 7,
+        "code": 200,
+        "bytes": 7361,
+        "ms": 607.4507
+      }
+    ]
+  },
+  {
+    "stage": "decide",
+    "count": 2,
+    "clients": 8,
+    "pass": 0,
+    "wall": 154.8858,
+    "responses": [
+      {
+        "index": 0,
+        "code": 409,
+        "bytes": 129,
+        "ms": 91.2022
+      },
+      {
+        "index": 1,
+        "code": 409,
+        "bytes": 129,
+        "ms": 94.0507
+      },
+      {
+        "index": 2,
+        "code": 409,
+        "bytes": 129,
+        "ms": 91.9915
+      },
+      {
+        "index": 3,
+        "code": 409,
+        "bytes": 129,
+        "ms": 102.8196
+      },
+      {
+        "index": 4,
+        "code": 409,
+        "bytes": 129,
+        "ms": 59.1778
+      },
+      {
+        "index": 5,
+        "code": 409,
+        "bytes": 93,
+        "ms": 49.5366
+      },
+      {
+        "index": 6,
+        "code": 204,
+        "bytes": 0,
+        "ms": 152.9205
+      },
+      {
+        "index": 7,
+        "code": 409,
+        "bytes": 93,
+        "ms": 55.8373
+      }
+    ]
+  },
+  {
+    "stage": "submit",
+    "count": 2,
+    "clients": 8,
+    "pass": 1,
+    "wall": 580.9066,
+    "responses": [
+      {
+        "index": 0,
+        "code": 409,
+        "bytes": 163,
+        "ms": 326.9129
+      },
+      {
+        "index": 1,
+        "code": 409,
+        "bytes": 163,
+        "ms": 93.554
+      },
+      {
+        "index": 2,
+        "code": 409,
+        "bytes": 163,
+        "ms": 162.6243
+      },
+      {
+        "index": 3,
+        "code": 409,
+        "bytes": 163,
+        "ms": 403.5785
+      },
+      {
+        "index": 4,
+        "code": 409,
+        "bytes": 163,
+        "ms": 482.3598
+      },
+      {
+        "index": 5,
+        "code": 409,
+        "bytes": 169,
+        "ms": 503.0174
+      },
+      {
+        "index": 6,
+        "code": 200,
+        "bytes": 7362,
+        "ms": 580.6093
+      },
+      {
+        "index": 7,
+        "code": 409,
+        "bytes": 169,
+        "ms": 509.158
+      }
+    ]
+  },
+  {
+    "stage": "decide-withdraw",
+    "count": 2,
+    "clients": 8,
+    "pass": 1,
+    "wall": 485.3273,
+    "responses": [
+      {
+        "index": 0,
+        "code": 409,
+        "bytes": 187,
+        "ms": 485.0342
+      },
+      {
+        "index": 1,
+        "code": 409,
+        "bytes": 129,
+        "ms": 477.7734
+      },
+      {
+        "index": 2,
+        "code": 409,
+        "bytes": 187,
+        "ms": 467.0652
+      },
+      {
+        "index": 3,
+        "code": 409,
+        "bytes": 129,
+        "ms": 278.0685
+      },
+      {
+        "index": 4,
+        "code": 409,
+        "bytes": 187,
+        "ms": 71.263
+      },
+      {
+        "index": 5,
+        "code": 409,
+        "bytes": 129,
+        "ms": 32.7371
+      },
+      {
+        "index": 6,
+        "code": 409,
+        "bytes": 187,
+        "ms": 25.2153
+      },
+      {
+        "index": 7,
+        "code": 204,
+        "bytes": 0,
+        "ms": 5.3317
+      }
+    ]
+  }
+]

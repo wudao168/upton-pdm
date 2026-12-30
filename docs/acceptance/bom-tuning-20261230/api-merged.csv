@@ -1,0 +1,91 @@
+﻿批次,完整用例及参数,本轮结果,端到端耗时
+navApi,Upton.Pdm.Api.Tests.ApprovalInboxDirectoryTests.ApprovalInboxesUseCompanyHeadersWithoutDocumentStatistics,Passed,00:00:19.4353841
+navApi,Upton.Pdm.Api.Tests.BomApprovalSettingsApiTests.AssessmentFlagsPersistByReasonKeyAndArePrunedWhenReasonsAreRemoved,Passed,00:00:14.7576490
+navApi,Upton.Pdm.Api.Tests.BomApprovalSettingsApiTests.SystemSettings_SavesSeparateBomTemplatesAndReturnsThemAfterReload,Passed,00:00:17.5474950
+navApi,Upton.Pdm.Api.Tests.BomConfigurationQuantityApiTests.SaveRequiresConfirmationOfTheActualPartsAndUpdatesElectricalAccessoriesWithTheMechanicalMain,Passed,00:00:19.2952906
+navApi,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 1023),Passed,00:00:17.6565043
+navApi,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 1024),Passed,00:00:19.7194508
+navApi,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 3100),Passed,00:00:23.7074530
+navApi,Upton.Pdm.Api.Tests.BomEditorProjectionCompatibilityTests.EditorDigestAndSummariesMatchIndependentReadsIncludingCompletenessChangesAndLargeEscapedRows(count: 481),Passed,00:00:19.3537765
+navApi,Upton.Pdm.Api.Tests.BomEntryOptionsTests.ApiRejectsUnauthorizedEditsAndOtherCompanies,Passed,00:00:19.4122410
+navApi,Upton.Pdm.Api.Tests.BomEntryOptionsTests.CandidateMaintenancePermissionStartsWithAdministratorOnly,Passed,00:00:00.0202648
+navApi,Upton.Pdm.Api.Tests.BomEntryOptionsTests.CandidatesAreCompanyScopedAndCannotOverwriteAnotherSave,Passed,00:00:00.0078560
+navApi,Upton.Pdm.Api.Tests.BomFilePermissionApiTests.EngineerCanReadButCannotBypassStandardLibraryAttachmentWriteRestrictions,Passed,00:00:17.6259244
+navApi,Upton.Pdm.Api.Tests.BomGroupingApiTests.DuplicateAdditionSaveKeepsAccessoryOwnersAndPublishedSnapshot,Passed,00:00:16.7578581
+navApi,Upton.Pdm.Api.Tests.BomMasterApplicationApiTests.LeadCanApplyWithoutBomEditButCannotApplyAfterReassignment,Passed,00:00:13.4022677
+navApi,Upton.Pdm.Api.Tests.BomMasterApplicationApiTests.PermissionCenterCanRevokeAndRestoreOnlyTheLeadAssignmentScope,Passed,00:00:13.5138468
+navApi,Upton.Pdm.Api.Tests.BomMasterApplicationApiTests.PermissionCenterPreviewsMovingFromCompanyToLeadOnlyForMasterApplications,Passed,00:00:11.9414849
+navApi,Upton.Pdm.Api.Tests.BomMasterApplicationApiTests.SingleAndBatchUseOnlyTheAuthorizedProjectHeadersEvenWithoutBomLines,Passed,00:00:17.7867457
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.ExcelPreviewRequiresMatchingSourceThenMergesOrRecyclesWithoutChangingIds,Passed,00:00:00.4493823
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.InventoryReplacementMarker_SurvivesSaveReloadAndOlderClientSaves(kind: Electrical),Passed,00:00:00.1157334
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.InventoryReplacementMarker_SurvivesSaveReloadAndOlderClientSaves(kind: Standard),Passed,00:00:00.1470519
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.ManualStandardCode_RejectsUnknownCodeBeforeSavingAndAllowsUncodedDraft,Passed,00:00:00.1235297
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.NewSameMaterialStaysUnpublishedAndSeparateThroughSummarySave(kind: Electrical),Passed,00:00:00.0599051
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.NewSameMaterialStaysUnpublishedAndSeparateThroughSummarySave(kind: Standard),Passed,00:00:00.0531090
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.PlannedOutsideStatusReturnsOnlyPublishedRowHistoryWithinTheProject,Passed,00:00:00.3061903
+navApi,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: Electrical, releaseScope: ElectricalFormal, originalCode: ""01010004984"", category: ""0101"")",Passed,00:00:00.2334640
+navApi,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: NonStandard, releaseScope: NonStandardWithDrawing, originalCode: ""02041000318"", category: ""0204"")",Passed,00:00:00.1050916
+navApi,"Upton.Pdm.Api.Tests.BomSummaryApiTests.ReplacePublishedMaterialKeepsSnapshotAndRejectsStaleEdit(kind: Standard, releaseScope: StandardFormal, originalCode: ""01021000258"", category: ""0102"")",Passed,00:00:04.3873431
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SavingStandardBomReturnsTheSameAttachmentIndicatorsAsReload(summary: False),Passed,00:00:00.1843456
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SavingStandardBomReturnsTheSameAttachmentIndicatorsAsReload(summary: True),Passed,00:00:00.1119888
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryMaterialResolution_FillsEveryInstanceBeforeRelease,Passed,00:00:00.9262807
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryQuantitySaveRetainsDistinctOriginalMaterialCodes,Passed,00:00:00.1192387
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.SummaryReadAndSave_Transfer31RowsAndRetain3100Instances,Passed,00:00:24.3027874
+navApi,Upton.Pdm.Api.Tests.BomSummaryApiTests.UnsavedStandardRows_CheckUnknownCodesWithoutCreatingBomRows,Passed,00:00:00.1506202
+navApi,Upton.Pdm.Api.Tests.ElectricalBomScopeApiTests.ElectricalScopeControlsRowsVersionsAndExportsWithoutAffectingMechanicalViews,Passed,00:00:17.0541107
+navApi,Upton.Pdm.Api.Tests.HistoricalBomProtectionApiTests.ImportedFourHeadersAreReadOnlyEvenWithNoErpWriteAccess,Passed,00:00:23.4106459
+navApi,Upton.Pdm.Api.Tests.HistoricalProjectImportApiTests.CustomCodesAndUnsyncedCustomerArePreservedWithExplicitHierarchy,Passed,00:00:12.3260871
+navApi,Upton.Pdm.Api.Tests.HistoricalProjectImportApiTests.ImportRequiresExplicitPermissionAndDefaultUpgradeDoesNotRestoreRevocation,Passed,00:00:14.1756783
+navApi,Upton.Pdm.Api.Tests.HistoricalProjectImportApiTests.LegacyWorkbookPreservesIdentityAndDatesAndMakesRepeatedCommitSafe,Passed,00:00:10.3442710
+navApi,Upton.Pdm.Api.Tests.HistoricalProjectImportApiTests.MaximumWorkbookPreviewAndCommitHaveBoundedScope,Passed,00:00:12.9776006
+navApi,Upton.Pdm.Api.Tests.HistoricalProjectImportApiTests.PlanningDefaultImportsCompleteWorkbookWithoutGrantingOrdinaryProjectCreation,Passed,00:00:14.9723028
+navApi,Upton.Pdm.Api.Tests.HistoricalRowIdentityTests.DistinctHistoricalRowsWithSameCodeStaySeparate,Passed,00:00:00.0087531
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.BrandSearch_ReturnsDistinctCaseInsensitiveMatchesWithoutArchivedMaterials,Passed,00:00:00.0294926
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.DeleteAttachment_ConcurrentRequestsDeleteOnlyOnce,Passed,00:00:00.0126982
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.DeleteAttachment_PreservesSharedStoredFileAndOtherAttachmentDownload,Passed,00:00:00.1899704
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.DeleteAttachment_RejectsAnotherMaterialAndPreservesBothRecords,Passed,00:00:00.0100832
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.DeleteAttachment_RejectsArchivedMaterialAndCoverImage,Passed,00:00:18.6902868
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.DeleteAttachment_RejectsReadOnlyUser,Passed,00:00:00.1676485
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.DeleteAttachment_RemovesSelectedRecordAndCountAndAudits(kind: Document),Passed,00:00:00.0229965
+navApi,"Upton.Pdm.Api.Tests.MaterialApiTests.DrawingVersions_UploadAutomaticallyIncrementsAndOnlyStandardizationCanEnable(kind: ""Drawing2D"", name: ""内部图纸.pdf"")",Passed,00:00:00.3694562
+navApi,"Upton.Pdm.Api.Tests.MaterialApiTests.DrawingVersions_UploadAutomaticallyIncrementsAndOnlyStandardizationCanEnable(kind: ""Model3D"", name: ""内部模型.step"")",Passed,00:00:00.2838589
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialApi_CreatesApprovesAndListsPreviewTask,Passed,00:00:00.0436448
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialApi_DeletesMaterialBeforeConfirmedU9Write,Passed,00:00:00.0286611
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialApi_DeletesU9ThenVerifiesAbsenceBeforeDeletingPdm,Passed,00:00:00.0341261
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialApi_EditsApprovedUnconfirmedMaterialAndSupersedesOldPreview,Passed,00:00:00.1629899
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialCategoryApi_MaintainsU9TreeAndGeneratesConfiguredCode,Passed,00:00:00.1870268
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialRemovalReadinessApi_ReturnsClosedU9ReferenceGate,Passed,00:00:00.0416013
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialSyncApi_QueriesBeforeCreatingAndReturnsCompletedTask,Passed,00:00:00.3519769
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.MaterialWorkflowApi_PendingMasterAndCreationSortAndCompletePreview,Passed,00:00:00.0523373
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.OrdinaryEngineerCannotReconcileOrSynchronizeMaterialMaster,Passed,00:00:00.0171066
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.ReconcileU9PreservesPlmBaselineAndOptionallyQueuesApprovedCorrection(synchronize: False),Passed,00:00:00.1041758
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.ReconcileU9PreservesPlmBaselineAndOptionallyQueuesApprovedCorrection(synchronize: True),Passed,00:00:00.0243136
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.RelationCategoryEndpointsUseStandardTaxonomyAndGatePublication,Passed,00:00:00.2074123
+navApi,"Upton.Pdm.Api.Tests.MaterialApiTests.ReplaceImages_RejectsInvalidImageSetsWithoutChangingExistingPictures(scenario: ""cover"")",Passed,00:00:00.0046293
+navApi,"Upton.Pdm.Api.Tests.MaterialApiTests.ReplaceImages_RejectsInvalidImageSetsWithoutChangingExistingPictures(scenario: ""document"")",Passed,00:00:00.0444060
+navApi,"Upton.Pdm.Api.Tests.MaterialApiTests.ReplaceImages_RejectsInvalidImageSetsWithoutChangingExistingPictures(scenario: ""duplicate"")",Passed,00:00:00.0603639
+navApi,"Upton.Pdm.Api.Tests.MaterialApiTests.ReplaceImages_RejectsInvalidImageSetsWithoutChangingExistingPictures(scenario: ""foreign"")",Passed,00:00:00.0302028
+navApi,"Upton.Pdm.Api.Tests.MaterialApiTests.ReplaceImages_RejectsInvalidImageSetsWithoutChangingExistingPictures(scenario: ""six"")",Passed,00:00:00.0362658
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.ReplaceImages_RejectsStaleVersionAndReadOnlyUser_AndAllowsExplicitClear,Passed,00:00:00.1402799
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.ReplaceImages_ReplacesExistingGalleryAndCover_PreservesOtherPropertiesAndIsIdempotent,Passed,00:00:00.0187257
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.SharedMainScopeIsPublishedTogetherAndLegacyEditsPreserveTheRange,Passed,00:00:00.1033753
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.StandardBomApplication_IsWithdrawnWhenSourceIsDeletedAndCanBeReappliedAfterRestore(deleteByZeroQuantity: False),Passed,00:00:21.5741589
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.StandardBomApplication_IsWithdrawnWhenSourceIsDeletedAndCanBeReappliedAfterRestore(deleteByZeroQuantity: True),Passed,00:00:18.3291352
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.U9BomQueryApi_UsesSavedOrganizationAndReturnsReadOnlyPreview,Passed,00:00:00.4069478
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.U9BomWriteApi_UsesFixedA1AndOnlyAppendsDuringModify,Passed,00:00:00.3468770
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.U9IntegrationApi_SavesSecretAndTestsOAuthWithoutReturningToken,Passed,00:00:00.0177443
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.U9MaterialCodeSyncApi_ImportsUnmappedAndAllowsLocalClassification,Passed,00:00:00.1152191
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.U9MaterialFullSyncStatusApi_RejectsCrossCompanyAndRevokedStorageAccess,Passed,00:00:22.1754836
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.U9MaterialFullSyncStatusApi_ReturnsIndependentCategoryScopeCountsAndSchedule,Passed,00:00:00.0840375
+navApi,Upton.Pdm.Api.Tests.MaterialApiTests.U9MaterialQueryApi_ReturnsSpecificationForCodeAndSpecificationValidation,Passed,00:00:00.4508168
+navApi,Upton.Pdm.Api.Tests.ProductionSupplierPermissionApiTests.SupplierViewManageAndAllocationChoicesHaveSeparatePermissions,Passed,00:00:00.7408031
+navApi,Upton.Pdm.Api.Tests.ProductionSupplierPermissionApiTests.SupplyBoardUsesExternalLotsAndKeepsFollowupOutOfScanData,Passed,00:00:21.8202452
+navApi,Upton.Pdm.Api.Tests.ProductionTrackingApiTests.BatchScanKeepsItsIdentityAndActionsExposePublishedSameRevisionIncrement,Passed,00:00:00.2618530
+navApi,Upton.Pdm.Api.Tests.ProductionTrackingApiTests.PublishedReleaseCanBeReceivedAndAssignedButEngineerCannotAllocate,Passed,00:00:26.6941923
+navApi,Upton.Pdm.Api.Tests.ProductionTrackingApiTests.ViewingStandaloneProductionStatusUsesOnlyGrantedProjectsAndRevocationPreservesProcurement,Passed,00:00:23.2915716
+navApi,Upton.Pdm.Api.Tests.ProductionTrackingSettingsApiTests.SettingsRequireSpecificPermissionAndFreshVersionForCurrentCompany,Passed,00:00:16.9526839
+navApi,Upton.Pdm.Api.Tests.StockedMaterialApiTests.CyclesRequireIndependentCompanyAccessAndExcludeOtherScopesAndCosts,Passed,00:00:25.1449078
+navApi,Upton.Pdm.Api.Tests.StockedMaterialApiTests.EndpointsEnforceAuthenticationAndManagementAndReturnDefaultSettings,Passed,00:00:17.0997062
+navApi,Upton.Pdm.Api.Tests.StockedMaterialApiTests.ImmediateSynchronizationRequiresAssistantRoleOrSettingsAdministrationAndExposesListCapability,Passed,00:00:20.0729007
+navApi,Upton.Pdm.Api.Tests.StockedMaterialApiTests.MaterialPickerPagesKeepReadPermissionAndApplyTheirOwnEligibility,Passed,00:00:18.7456213
+navApi,Upton.Pdm.Api.Tests.StockedMaterialApiTests.RemovalDoesNotReturnSuccessOrDeleteMembershipWhenU9CannotBeReadBack,Passed,00:00:16.5151268

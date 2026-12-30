@@ -1,0 +1,9 @@
+workbook 0 passed
+workbook 1 passed
+workbook 200 passed
+repository contract passed (original reference)
+count value=False ms=28.800/0.001 managed=1868565/0
+quantity value=False ms=46.799/0.371 managed=2393818/112
+metadata value=False ms=45.135/104.302 managed=1871877/1873114
+copy value=True ms=85.547/105.105 managed=1872269/1873736
+reverse value=True ms=56.675/51.213 managed=2393818/2052349

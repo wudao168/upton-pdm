@@ -1,0 +1,50 @@
+﻿批次,完整用例及参数,本轮结果,端到端耗时
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_AppliesWholeSetMultiplierAndSkipsNoPublishItems,Passed,00:00:00.0010001
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_KeepsUnassignedDuplicateRowsSeparateInProductionSummary,Passed,00:00:00.0006548
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.Build_PreservesParentRelationshipsAndAggregatesPurchaseDemand,Passed,00:00:00.0027372
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.Deduction_DoesNotCrossMaterialOrUnitAndDoesNotAffectLongLeadRelease,Passed,00:00:00.0006316
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.ElectricalFormalRelease_DeductsPublishedEarlyBomQuantity,Passed,00:00:00.0104454
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 0, multiplier: 1, expected: 4)",Passed,00:00:00.0001216
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 1, multiplier: 1, expected: 3)",Passed,00:00:00.0340438
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 4, multiplier: 1, expected: 0)",Passed,00:00:00.0001184
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 4, multiplier: 3, expected: 8)",Passed,00:00:00.0009280
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_OnlyDeductsPriorLongLeadFromPurchaseDemand(prior: 6, multiplier: 1, expected: 0)",Passed,00:00:00.0001570
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.FormalRelease_UsesStableTrackingIdentityForAnUnnumberedHistoricalRow,Passed,00:00:00.0066445
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.LongLeadHistory_OnlyIncludesPublishedPackagesFromSameProjectBeforeFormalPublication,Passed,00:00:00.0007661
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.PurchaseDemandStillSummarizesSameCodeAcrossAccessoryOwnersAndKitReferences,Passed,00:00:00.0005819
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: Electrical, formal: ElectricalFormal, supplement: ElectricalSupplement, longLead: ElectricalLongLead, originalCode: ""01010004984"", replacementCode: ""01010000006"")",Passed,00:00:00.0528517
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: NonStandard, formal: NonStandardWithDrawing, supplement: NonStandardSupplement, longLead: NonStandardLongLead, originalCode: ""02041000319"", replacementCode: ""02040000015"")",Passed,00:00:00.0010387
+snapMain,"Pdm.Domain.Tests.BomReleaseAggregationTests.ReplacingACodedMaterialKeepsPublishedAndReviewQuantitiesOnTheFrozenCode(kind: Standard, formal: StandardFormal, supplement: StandardSupplement, longLead: StandardLongLead, originalCode: ""01021000258"", replacementCode: ""01020000006"")",Passed,00:00:00.0003071
+snapMain,Pdm.Domain.Tests.BomReleaseAggregationTests.TrackingIdentityDoesNotConvertQuantitiesAcrossDifferentUnits,Passed,00:00:00.0005948
+snapMain,Upton.Pdm.Domain.Tests.BomReleaseReviewFingerprintTests.BatchMatchesEachIndependentRowAndDoesNotReuseChangedDrawingVersions,Passed,00:00:00.3257255
+snapMain,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: ""   "")",Passed,00:00:00.0011480
+snapMain,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: "" [ ] "")",Passed,00:00:00.0025924
+snapMain,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: """")",Passed,00:00:00.0005305
+snapMain,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: ""[]"")",Passed,00:00:00.0000125
+snapMain,"Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: ""null"")",Passed,00:00:00.0000213
+snapMain,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Empty_and_legacy_allocations_still_load(json: null),Passed,00:00:00.0000243
+snapMain,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Independent_projects_save_but_only_one_writer_can_use_the_same_snapshot,Passed,00:00:00.5382849
+snapMain,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Invalid_allocations_are_not_silently_replaced_with_an_empty_list,Passed,00:00:00.0187171
+snapMain,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 0),Passed,00:00:00.1173024
+snapMain,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 1),Passed,00:00:00.0444174
+snapMain,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Project_export_body_matches_full_workbook_and_round_trips(count: 200),Passed,00:00:00.1460825
+snapMain,Upton.Pdm.Domain.Tests.BomSaveAndWorkbookRegressionTests.Stored_row_comparison_checks_persisted_fields_and_ignores_review_metadata,Passed,00:00:00.0227077
+snapMain,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.A_new_list_order_is_ignored_but_changed_row_sequence_or_contents_are_significant,Passed,00:00:00.0077234
+snapMain,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.Nested_lists_are_compared_by_value_and_preserve_member_order,Passed,00:00:00.0561573
+snapMain,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.Review_and_reconciliation_only_changes_do_not_trigger_a_new_version,Passed,00:00:00.0006042
+snapMain,Upton.Pdm.Domain.Tests.BomSnapshotComparisonRegressionTests.Stable_order_preserves_duplicate_ids_and_timestamp_offsets,Passed,00:00:00.0016958
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.EditingOneGroupStillRequiresItsOwnerCompleteMembershipAndCurrentFingerprint,Passed,00:00:00.0060666
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryFingerprintCompatibilityTests.PreserveWorkingAndGroupFingerprintsWithHistoryNestedRelationsAndEscaping,Passed,00:00:00.2761211
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.FlatSummaryRetainsFractionalPrecisionForDivisibleUnits,Passed,00:00:00.0123404
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.FourLegacyHalfOccurrencesCanBeChangedFromTwoToFourWithoutRoundingOrDistribution,Passed,00:00:00.0021162
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupAndPatch_PreserveInstanceIdentityAndUneditedAttributes,Passed,00:00:00.3116587
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupKeepsPublishedSourcesSeparateFromNewSameCodeSources,Passed,00:00:00.0019997
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupSave_InsertsAtTheRequestedPositionWithHiddenInstancesAndReorderedGroups,Passed,00:00:00.0454382
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.GroupSave_PreservesOrderAndOnlyRemovesRequestedKitGroups,Passed,00:00:00.0025600
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_KeepsSameAccessoryCodeWithItsOwnMainAndPreservesManualQuantity,Passed,00:00:00.0071171
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_ReusesUniqueCodeForMatchingUncodedSourceInstances,Passed,00:00:00.0036130
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Group_SeparatesRevisionsAndDeletedSourceOwnership,Passed,00:00:00.0007654
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.HierarchyCountsCombineDuplicateMaterialsAndUseCurrentValidationRules,Passed,00:00:00.0035942
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.InventoryReplacement_MarkerIsSavedPerInstanceAndExposedOnTheSummary,Passed,00:00:00.0032913
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.Save_CompatibilityKitMarkerDoesNotOverwriteSourceAndRejectsRealSourceChanges,Passed,00:00:00.0018541
+snapMain,Upton.Pdm.Domain.Tests.BomSummaryProjectionTests.TotalQuantityIsSavedOnceWithoutAllocatingBackToOccurrences,Passed,00:00:00.0027821

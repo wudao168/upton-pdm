@@ -1,0 +1,43 @@
+from pathlib import Path
+import csv
+d=Path(__file__).resolve().parent.parent
+def read(f):
+ return f.read_text(encoding="utf-8-sig")
+def csvT(path,cols,records):
+ with path.open('w',encoding='utf-8-sig',newline='')as stream:
+  writer=csv.writer(stream)
+  writer.writerow(cols)
+  writer.writerows(records)
+import random, math, statistics, csv, json, collections
+def residual(base):
+ def get(name):
+  return list(csv.reader(read(d/(base+name+'.csv')).splitlines()))[1:]
+ batches={(a[0],a[3],a[1]):a for a in get('paired-batches')}
+ groups=collections.defaultdict(lambda:collections.defaultdict(dict))
+ for r in get('paired-waves'):
+  if r[6]=='纳入':groups[(r[2],int(r[3]),int(r[4]))][(r[0],r[1])][r[7]]=r
+ def quant(x,p):return sorted(x)[math.ceil(len(x)*p)-1]
+ result=[]
+ for k,v in sorted(groups.items()):
+  data=[]
+  for (trial,idx),pair in v.items():
+   bg=[batches[trial,idx,s] for s in ('hist-control','hist-candidate')]
+   x,y=pair['对照'],pair['候选']
+   quiet=max(float(a[i])for a in bg for i in (6,7))<=10 and abs(float(bg[0][7])-float(bg[1][7]))<=3 and max(float(a[8]) for a in(x,y))<=10
+   data.append((int(bg[0][5])<int(bg[1][5]),quiet,[json.loads(row[-1]) for row in (x,y)],[float(row[10]) for row in (x,y)],[float(row[9])for row in (x,y)],trial))
+  for mode,subset in [('全部',data),('对照先执行',[a for a in data if a[0]]),('候选先执行',[a for a in data if not a[0]]),('低负载10%差3点',[a for a in data if a[1]])]+[(trial,[a for a in data if a[5]==trial])for trial in sorted({a[5] for a in data})]:
+   if not subset:continue
+   values=[[q for a in subset for q in a[2][i]] for i in range(2)]
+   cpu=[sum(a[3][i]for a in subset)/len(values[i]) for i in range(2)]
+   wall=[sum(a[4][i]for a in subset)/len(subset) for i in range(2)]
+   delta=[(a[3][1]-a[3][0])/len(a[2][0])for a in subset]
+   ci=[]
+   if mode=='全部':
+    rng=random.Random(30122026)
+    sample=[sum(rng.choices(delta,k=len(delta)))/len(delta)for j in range(4000)]
+    ci=[quant(sample,f) for f in (.025,.975)]
+   result.append([*k,mode,len(subset),len(values[0]),*[round(e,4)for e in [*[statistics.median(x) for x in values],*[quant(x,.95) for x in values],*[quant(x,.99)for x in values],*wall,*cpu,*ci]]])
+   if mode!='全部':result[-1]+=['','']
+   if k in [('one-row-config',200,1),('mysql-compete',200,4),('large-read',3100,8)] and (mode=='全部'or '先执行'in mode or '低负载'in mode):print(result[-1])
+ csvT(d/(base+'order-audit.csv'),['阶段','行数','并发','分组','有效配对','每版请求','对照P50','候选P50','对照P95','候选P95','对照P99','候选P99','对照平均波次','候选平均波次','对照CPU/请求','候选CPU/请求','CPU差下界','CPU差上界'],result)
+for base in ('','db-'):residual(base)

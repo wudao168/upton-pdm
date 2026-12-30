@@ -1,0 +1,229 @@
+global using System;
+global using System.Diagnostics;
+global using System.Linq;
+global using System.Collections.Generic;
+global using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Runtime.InteropServices;
+using System.IO.Compression;
+using System.Xml.Linq;
+using Upton.Pdm.Domain;
+using Old = Upton.Pdm.Infrastructure;
+using New = Local.Tuned;
+static class Program
+{
+    static readonly DateTimeOffset Clock = new(2026,12,30,9,12,0,TimeSpan.FromHours(8));
+    static readonly Guid Project = Guid.NewGuid();
+    static void Compare(byte[] left, byte[] right) {
+        using var before = new ZipArchive(new MemoryStream(left));
+        using var after = new ZipArchive(new MemoryStream(right));
+        if(!before.Entries.Select(e=>e.FullName).Order().SequenceEqual(after.Entries.Select(e=>e.FullName).Order())) throw new InvalidDataException("Entry mismatch");
+        foreach(var entry in before.Entries) {
+            using var a=entry.Open();
+            using var b=after.GetEntry(entry.FullName)!.Open();
+            if(entry.FullName.EndsWith(".png")) {
+                using var x=new MemoryStream();a.CopyTo(x);using var y=new MemoryStream();b.CopyTo(y);
+                if(!x.ToArray().SequenceEqual(y.ToArray()))throw new InvalidDataException("Logo mismatch");
+            } else {
+                var x=XDocument.Load(a);var y=XDocument.Load(b);
+                if(!XNode.DeepEquals(x,y)) {
+                    File.WriteAllText("old.xml",x.ToString());File.WriteAllText("new.xml",y.ToString());
+                    throw new InvalidDataException("XML mismatch "+entry.FullName+" old="+x.ToString().Length+" new="+y.ToString().Length);
+                }
+            }
+        }
+    }
+private static bool Before(IReadOnlyList<BomItem> left, IReadOnlyList<BomItem> right) =>
+        // 配套清单从数据库重新读取后是新对象；按完整内容比较，并保留数值等价（1与1.0000）。
+        JsonElement.DeepEquals(
+            JsonSerializer.SerializeToElement(left.Select(BeforeFields).OrderBy(item => item.Id)),
+            JsonSerializer.SerializeToElement(right.Select(BeforeFields).OrderBy(item => item.Id)));
+
+    private static BomItem BeforeFields(BomItem item) => item with
+    {
+        SourceQuantityState = null,
+        Files = null,
+        ReleaseReviewToken = null,
+        ReleaseReviewTokens = null,
+        ReleaseConfirmation = null,
+        IsWearPart = false,
+        ImpactStage = null,
+        IsManuallyOverridden = false,
+        ReconciliationStatus = null,
+        ReconciliationNote = null,
+        ReconciliationUpdatedBy = null,
+        ReconciliationUpdatedAt = null,
+        PropertyWritebackStatus = null
+    };
+
+    private static bool After(IReadOnlyList<BomItem> left, IReadOnlyList<BomItem> right)
+    {
+        if (left.Count != right.Count) return false;
+        if (left.Count == 0) return true;
+
+        // 行顺序不属于发布内容。两侧 ID 顺序相同时，按相同下标比较等价于同时稳定排序。
+        for (var i = 0; i < left.Count; i++)
+        {
+            if (left[i].Id == right[i].Id) continue;
+            left = left.OrderBy(row => row.Id).ToArray();
+            right = right.OrderBy(row => row.Id).ToArray();
+            break;
+        }
+
+        var equivalent = true;
+        for (var i = 0; i < left.Count; i++)
+        {
+            var before = left[i];
+            var after = right[i];
+            if (ReferenceEquals(before, after)) continue;
+            if (before.Id != after.Id || before.Sequence != after.Sequence || before.Quantity != after.Quantity
+                || before.Kind != after.Kind || before.IsComplete != after.IsComplete
+                || before.DrawingNumber != after.DrawingNumber || before.Unit != after.Unit
+                || before.Revision != after.Revision || before.Name != after.Name
+                || before.Brand != after.Brand || before.Remark != after.Remark
+                || before.Material != after.Material || before.Specification != after.Specification) return false;
+
+            // 仅在子对象均为同一引用时使用记录相等。DateTimeOffset 的默认相等忽略偏移，
+            // 发布快照的 JSON 会保留偏移，因此也要逐项核对。
+            equivalent = equivalent
+                && before.DeletedAt?.Offset == after.DeletedAt?.Offset
+                && ReferenceEquals(before.NameplateContent, after.NameplateContent)
+                && ReferenceEquals(before.OutsidePurchaseOrigin, after.OutsidePurchaseOrigin)
+                && ReferenceEquals(before.MaintainedItem, after.MaintainedItem)
+                && ReferenceEquals(before.SummaryItemIds, after.SummaryItemIds)
+                && ReferenceEquals(before.InventoryReplacementOriginalMaterialCodes, after.InventoryReplacementOriginalMaterialCodes)
+                && ReferenceEquals(before.RelationAllocations, after.RelationAllocations)
+                && ReferenceEquals(before.EngineeringKitRelationAllocations, after.EngineeringKitRelationAllocations)
+                && AfterFields(before) == AfterFields(after);
+        }
+
+        // 配套清单从数据库重新读取后是新对象，按完整内容比较，并保留数值等价（1 与 1.0000）。
+        return equivalent || JsonElement.DeepEquals(
+            JsonSerializer.SerializeToElement(left.Select(AfterFields)),
+            JsonSerializer.SerializeToElement(right.Select(AfterFields)));
+    }
+
+    private static BomItem AfterFields(BomItem item) => item with
+    {
+        SourceQuantityState = null,
+        Files = null,
+        ReleaseReviewToken = null,
+        ReleaseReviewTokens = null,
+        ReleaseConfirmation = null,
+        IsWearPart = false,
+        ImpactStage = null,
+        IsManuallyOverridden = false,
+        ReconciliationStatus = null,
+        ReconciliationNote = null,
+        ReconciliationUpdatedBy = null,
+        ReconciliationUpdatedAt = null,
+        PropertyWritebackStatus = null
+    };
+
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct CoreTime { public long idle,kernel,user,dpc,interrupt;public uint interrupts; }
+    [System.Runtime.InteropServices.DllImport("ntdll.dll")]
+    static extern int NtQuerySystemInformation(int info,[System.Runtime.InteropServices.Out] CoreTime[] cores,int length,out int returned);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit,Size=32)]
+    struct Topology{
+        [System.Runtime.InteropServices.FieldOffset(0)] public ulong mask;
+        [System.Runtime.InteropServices.FieldOffset(8)] public int relationship;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool GetLogicalProcessorInformation([System.Runtime.InteropServices.Out] Topology[] cores,ref int length);
+    static long OriginalMask(){
+        using var p=Process.GetCurrentProcess();
+        return p.ProcessorAffinity.ToInt64();
+    }
+    static readonly long allowed=OriginalMask();
+    static readonly int width=System.Numerics.BitOperations.Log2((ulong)allowed)+1;
+    static readonly int[] indices=Enumerable.Range(0,width).Where(i=>(allowed&(1L<<i))!=0).ToArray();
+    static int[][] PhysicalCores(){
+        var rows=new Topology[256];int length=32*rows.Length;
+        if(!Environment.Is64BitProcess||!GetLogicalProcessorInformation(rows,ref length))throw new InvalidOperationException("无法读取处理器分组");
+        return rows.Take(length/32).Where(r=>r.relationship==0).Select(r=>indices.Where(i=>(r.mask&(1UL<<i))!=0).ToArray()).Where(r=>r.Length>0).ToArray();
+    }
+    static readonly int[][] physical=PhysicalCores();
+    static CoreTime[] Times(){
+        var entries=new CoreTime[64];var size=System.Runtime.InteropServices.Marshal.SizeOf<CoreTime>();
+        if(NtQuerySystemInformation(8,entries,size*entries.Length,out var bytes)!=0 || bytes<size*width)
+            throw new InvalidOperationException("无法读取处理器用时");
+        return entries;
+    }
+    static int[] selected=indices;
+    static long mask;
+    static double pre,whole;
+    static (double busy,double total) T(){
+        var t=Times();
+        double total=selected.Sum(i=>t[i].kernel+t[i].user)/10000d;
+        return(total-selected.Sum(i=>t[i].idle)/10000d,total);
+    }
+    static void Gate(){
+        for(;;){
+            var a=Times();Thread.Sleep(250);var b=Times();
+            long Elapsed(int i)=>b[i].kernel+b[i].user-a[i].kernel-a[i].user;
+            long Busy(int i)=>Elapsed(i)-b[i].idle+a[i].idle;
+            double Util(int i)=>100d*Busy(i)/Math.Max(1L,Elapsed(i));
+            selected=physical.Select(group=>group.MinBy(Util)).OrderBy(Util).Take(4).ToArray();
+            if (selected.Length!=4) throw new InvalidOperationException();
+            pre=100d*selected.Sum(Busy)/Math.Max(1L,selected.Sum(Elapsed));
+            whole=100d*indices.Sum(Busy)/Math.Max(1L,indices.Sum(Elapsed));
+            if(pre<=15 && whole<=33 && selected.All(i=>Elapsed(i)>0)){
+                mask=selected.Sum(i=>1L<<i);
+                Host.ProcessorAffinity=(nint)mask;
+                if(Host.ProcessorAffinity.ToInt64()!=mask)throw new InvalidOperationException();
+                return;
+            }
+            if(Stopwatch.GetElapsedTime((long)Start).TotalMinutes>90)throw new TimeoutException();
+        }
+    }
+    static readonly Process Host = Process.GetCurrentProcess();
+    static readonly double Start=Stopwatch.GetTimestamp();
+    static (double wall,double cpu,double mb) Capture(Func<bool> op,int times) {
+        var cpu=Host.TotalProcessorTime.TotalMilliseconds;
+        var b=GC.GetAllocatedBytesForCurrentThread();var stamp=Stopwatch.GetTimestamp();
+        for(int n=0;n<times;n++)if(!op())throw new InvalidOperationException("对照断言失败");
+        var wall=Stopwatch.GetElapsedTime(stamp).TotalMilliseconds;
+        b=GC.GetAllocatedBytesForCurrentThread()-b;
+        return (wall/times,Host.TotalProcessorTime.TotalMilliseconds-cpu,b/1024d/times);
+    }
+    static readonly StreamWriter Log=new("steps.jsonl"){AutoFlush=true};
+    static void Pair(string stage,int i,Func<bool> old,Func<bool> next,int count=7) {
+        var rev=((i%2)!=0); var u=T();var first=Capture(rev?next:old,count);
+        var v=T();var second=Capture(rev?old:next,count);var z=T();
+        var l=rev?second:first;var r=rev?first:second;
+        double other=Math.Max(0,100*(z.busy-u.busy-first.cpu-second.cpu)/Math.Max(1,z.total-u.total));
+        Log.WriteLine(JsonSerializer.Serialize(new{stage,i,rev,count,pre,whole,mask,other,ms1=l.wall,ms2=r.wall,kb1=l.mb,kb2=r.mb}));
+    }
+    public static void Main() {
+        var project=Project;
+        var rows=Enumerable.Range(1,200).Select(i=>new BomItem(Guid.NewGuid(),project,BomKind.Electrical,i,"P"+i,"电气",1.25m,"001","铝",null,"W1",true){SourceInstancePath=$"I/{i}"}).ToArray();
+        var tests=new[]{
+          ("count",rows.Skip(1).ToArray()), ("quantity",rows.Select((i,idx)=>idx==169?i with {Quantity=2m}:i).ToArray()),
+          ("metadata",rows.Select((i,idx)=>idx==169?i with {Brand="说明"}:i).ToArray()),
+          ("copy",rows.Select(i=>i with { Quantity=1.2500m, ReleaseReviewToken="已更新", IsWearPart=true}).ToArray()),
+          ("reverse",rows.Reverse().ToArray())};
+        int n=24;bool sheet=true;
+var data=Enumerable.Range(0,n).Select(k=>new BomItem(Guid.NewGuid(),Project,BomKind.Electrical,k+1,"P"+(k/2),"端子 & <电气> "+k,1.25m,"001",null,"装配","W1",true){Remark="行1\n行2 空格",DisplayRevision=k%2==0?"E-V01":"未发布"}).ToArray();
+var oldMeta = new Old.ProjectWorkbookMetadata("电气件BOM","甲公司","已归档","BOM版本","E-V01",Clock,[],"甲");
+var newMeta = new New.ProjectWorkbookMetadata("电气件BOM","甲公司","已归档","BOM版本","E-V01",Clock,[],"甲");
+var oldCtx = new Old.BomWorkbookExportContext("电气件BOM","T-001","项目","—","—","E-V01","研发","甲","乙",[new("主管审核","丙")],null,Clock,Header:oldMeta);
+var newCtx = new New.BomWorkbookExportContext("电气件BOM","T-001","项目","—","—","E-V01","研发","甲","乙",[new("主管审核","丙")],null,Clock,Header:newMeta);
+
+        byte[] Left()=>Old.BomWorkbook.WriteExport(data,oldCtx,sheet?[new("P0","测试件","T1","A","CAD/1.pdf","已通过")]:null);
+        byte[] Right()=>New.BomWorkbook.WriteExport(data,newCtx,sheet?[new("P0","测试件","T1","A","CAD/1.pdf","已通过")]:null);
+        var aa=Left(); var bb=Right();Compare(aa,bb);
+        for(int i=-5;i<=56;i++){
+            Gate();
+            foreach(var test in tests) {
+                var expected=test.Item1 is "copy" or "reverse";
+                Pair(test.Item1,i,()=>Before(rows,test.Item2)==expected,()=>After(rows,test.Item2)==expected);
+            }
+            Pair("xlsx24",i,()=>Left().Length==aa.Length,()=>Right().Length==bb.Length,12);
+        }
+        Compare(Left(),Right());
+        Console.WriteLine("确认 56 轮等值比较及工作簿内容。");
+    }
+}

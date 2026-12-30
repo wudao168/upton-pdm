@@ -1,0 +1,8 @@
+rows=0 drawings=False XML=OK stock=OK bytes=33644/33580 ms=142.42/30.47
+rows=0 drawings=True XML=OK stock=OK bytes=36203/36139 ms=7.75/5.30
+rows=1 drawings=False XML=OK stock=OK bytes=33796/33724 ms=8.46/3.81
+rows=1 drawings=True XML=OK stock=OK bytes=36355/36283 ms=3.51/3.02
+rows=24 drawings=False XML=OK stock=OK bytes=34482/34369 ms=5.47/4.07
+rows=24 drawings=True XML=OK stock=OK bytes=37041/36928 ms=4.18/4.29
+rows=200 drawings=False XML=OK stock=OK bytes=39783/39334 ms=9.17/6.31
+rows=200 drawings=True XML=OK stock=OK bytes=42342/41893 ms=10.67/5.34

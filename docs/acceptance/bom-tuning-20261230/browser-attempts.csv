@@ -1,0 +1,286 @@
+﻿批次,用例文件,行,测试,预期匹配,预期,实际,总毫秒
+browser,bom-set-configuration.spec.ts,4,BOM 保存多种单套配置，按套抵扣已发数量并创建草稿,expected,passed,passed,20842
+browser,historical-bom-details.spec.ts,3,历史项目按原始总量核对三类明细并确认选择,expected,passed,passed,15683
+browser,workspace.spec.ts,324,material tabs show text only and project navigation uses detail label over LAN HTTP,expected,passed,passed,4431
+browser,workspace.spec.ts,356,BOM header safe removal checks both systems and requires a fresh exact code,expected,passed,passed,9326
+browser,workspace.spec.ts,512,non-standard BOM material copy uses a distinct row after release and reload,expected,passed,passed,10671
+browser,workspace.spec.ts,611,published removed BOM remains searchable in removal history over LAN HTTP,expected,passed,passed,4445
+browser,workspace.spec.ts,663,standard library BOM attachments are read only for execution engineers over LAN HTTP,expected,passed,passed,4836
+browser,workspace.spec.ts,694,BOM attachment indicators survive save reload and configured main rows over LAN HTTP,expected,passed,passed,7362
+browser,workspace.spec.ts,757,flat BOM quantity saves four legacy halves as one total without allocation,expected,passed,passed,8531
+browser,workspace.spec.ts,902,BOM top entry and repeated kits keep new sources unpublished,expected,passed,passed,4585
+browser,workspace.spec.ts,946,counted BOM keeps released one and changes pending configuration total to two,expected,passed,passed,5023
+browser,workspace.spec.ts,1011,BOM parent rows collapse by default and one main can allocate two accessory combinations,expected,passed,passed,5185
+browser,workspace.spec.ts,1078,BOM duplicate additions merge and locate while shared accessories and kits collapse under their owners,expected,passed,passed,4681
+browser,workspace.spec.ts,1157,BOM name Enter links an approved material and opens published selections after saving,expected,passed,passed,5557
+browser,workspace.spec.ts,1238,related-material release gate lists unresolved rows and requires explicit choices before submission (U9 clear),expected,passed,passed,14887
+browser,workspace.spec.ts,1238,related-material release gate lists unresolved rows and requires explicit choices before submission (U9 unavailable),expected,passed,passed,16512
+browser,workspace.spec.ts,1410,release quantity simulation keeps BOM multiplier and formal net demand consistent,expected,passed,passed,10255
+browser,workspace.spec.ts,1505,release quantity simulation displays first early credit and full frozen target by unit,expected,passed,passed,4538
+browser,workspace.spec.ts,1585,latest selected theme survives delayed profile saves and the older login profile response,expected,passed,passed,3899
+browser,workspace.spec.ts,1691,navigation reuses information and BOM panels without repeating nameplate or U9 preview reads,expected,passed,passed,5194
+browser,workspace.spec.ts,1826,BOM hides on document navigation while cached tab state and unavailable-preview properties remain usable,expected,passed,passed,8933
+browser,workspace.spec.ts,1949,release approval copies display project numbers and approval results in the task page and message drawer,expected,passed,passed,3303
+browser,workspace.spec.ts,2480,standard library and material editor share BOM validation links over LAN HTTP,expected,passed,passed,9707
+browser,workspace.spec.ts,2536,standard drawing versions and BOM files preserve published references over LAN HTTP,expected,passed,passed,14634
+browser,workspace.spec.ts,2662,engineering kit library metadata uses material editor with read-only identity over LAN HTTP,expected,passed,passed,9096
+browser,workspace.spec.ts,2877,BOM paginated insertion keeps typing visible and confirms kit details via 型号,expected,passed,passed,15985
+browser,workspace.spec.ts,2877,BOM paginated insertion keeps typing visible and confirms kit details via 物料编码,expected,passed,passed,17395
+browser,workspace.spec.ts,2920,summary BOM duplicate kit and ordinary additions keep existing rows unchanged on LAN HTTP,expected,passed,passed,10081
+browser,workspace.spec.ts,2989,BOM indexes released kits by model and confirms duplicate models on LAN HTTP,expected,passed,passed,11735
+browser,workspace.spec.ts,3976,stocked material cycle hints explain insufficient data on hover and focus,expected,passed,passed,5204
+browser,workspace.spec.ts,4352,standard materials open the standard structure BOM under the shared navigation,expected,passed,passed,3052
+browser,workspace.spec.ts,4522,special project application keeps null order date and complete submission approval history over HTTP,expected,passed,passed,88154
+browser,workspace.spec.ts,5886,"expense application previews approval, saves a draft, submits and withdraws with the same request id",expected,passed,passed,6314
+browser,workspace.spec.ts,6256,assigned BOM approval opens the shared project release and uses the current task,expected,passed,passed,3389
+browser,workspace.spec.ts,6331,BOM task opens its existing release in the shared project release tab,expected,passed,passed,4987
+browser,workspace.spec.ts,6461,release approval notifications merge with the pending task over LAN HTTP including resubmission and read history,expected,passed,passed,5607
+browser,workspace.spec.ts,7707,standard release item version uses its frozen BOM publication version,expected,passed,passed,3952
+browser,workspace.spec.ts,7782,material notice permission is independently configurable in role settings,expected,passed,passed,4393
+browser,workspace.spec.ts,8580,procurement BOM kind filter stays on one line and filters all three kinds,expected,passed,passed,8334
+browser,workspace.spec.ts,8692,wear-part BOM aggregates categories and stays outside release,expected,passed,passed,5970
+browser,workspace.spec.ts,8778,released BOM rows expose linked 2D and 3D preview downloads,unexpected,passed,failed,24548
+browser,workspace.spec.ts,8871,relation review saves checked material instances automatically and independently,expected,passed,passed,10470
+browser,workspace.spec.ts,8871,relation review saves checked kit instances automatically and independently,expected,passed,passed,8823
+browser,workspace.spec.ts,8966,related materials use a scoped right drawer for electrical BOM,expected,passed,passed,11089
+browser,workspace.spec.ts,9078,related material candidates remain scrollable within many groups,expected,passed,passed,10238
+browser,workspace.spec.ts,9295,hierarchy category links open the owning project BOM,expected,passed,passed,10363
+browser,workspace.spec.ts,9383,three BOM categories highlight state and differences behind text,expected,passed,passed,15652
+browser,workspace.spec.ts,9483,three BOM categories compare inside the release picker and return to the previous BOM,expected,passed,passed,17873
+browser,workspace.spec.ts,9617,login security settings switches and device approval work on LAN HTTP,expected,passed,passed,4450
+browser,workspace.spec.ts,9673,BOM automatic material checks and reverted edits allow navigation while unsaved changes block it,expected,passed,passed,11829
+browser,workspace.spec.ts,9765,BOM more actions stay clickable above the table without a selection,expected,passed,passed,5107
+browser,workspace.spec.ts,10293,desktop preview component opens read-only and navigates to the matching work BOM row,expected,passed,passed,7893
+browser,workspace.spec.ts,10610,BOM field warnings shade only the displayed content across all three categories,expected,passed,passed,5006
+browser,workspace.spec.ts,10685,BOM 多选保留原有型号和品牌，批量删除与搜索保持对齐,expected,passed,passed,4831
+browser,workspace.spec.ts,10733,BOM issue details confirm master model and brand and clear resolved warnings,expected,passed,passed,6401
+browser,workspace.spec.ts,10821,BOM autosave uses the configured interval and saves only changed fields,unexpected,passed,failed,25553
+browser,workspace.spec.ts,10885,category BOMs keep the blank entry row neutral and validate the new detail row,expected,passed,passed,5213
+browser,workspace.spec.ts,10915,BOM field indicators on a 185-row standard list,expected,passed,passed,10206
+browser,workspace.spec.ts,11014,"large BOM configuration pages retain expanded children, group selection and focused quantity",expected,passed,passed,6284
+browser,workspace.spec.ts,11051,three BOMs process summary groups and load instance structure only in source data,expected,passed,passed,9109
+browser,workspace.spec.ts,11114,BOM distinguishes absent material codes from property mismatches,expected,passed,passed,4073
+browser,workspace.spec.ts,11164,BOM archived master permits confirmed model and brand fill,expected,passed,passed,3663
+browser,workspace.spec.ts,11199,BOM inline brand searches existing brands and accepts a suggestion,expected,passed,passed,6269
+browser,workspace.spec.ts,11266,release overview displays failure details and published status,expected,passed,passed,11712
+browser,workspace.spec.ts,11736,first supplement without a formal release requires explicit selection over LAN HTTP,expected,passed,passed,8902
+browser,workspace.spec.ts,11793,supplement release links multiple OPL issues and exposes complete publication history over LAN HTTP,expected,passed,passed,6509
+browser,workspace.spec.ts,11870,compact BOM formal release sends every selected instance,expected,passed,passed,14121
+browser,workspace.spec.ts,12028,BOM unsaved count tracks material rows across autofill and multiple field edits over LAN HTTP,expected,passed,passed,3897
+browser,workspace.spec.ts,12098,BOM quantity preview keeps matching visible and saves after duplicate confirmation over LAN HTTP,expected,passed,passed,4571
+browser,workspace.spec.ts,12190,BOM save timeout releases the button and preserves unsaved edits,expected,passed,passed,3241
+browser,workspace.spec.ts,12216,BOM save reuses returned draft rows without reloading all versions,expected,passed,passed,3334
+browser,workspace.spec.ts,12256,"BOM draft duplicate dialog survives Enter, focus loss and cancel over LAN HTTP",expected,passed,passed,6250
+browser,workspace.spec.ts,12317,BOM duplicate candidates require confirmation and summary quantity is editable,expected,passed,passed,7819
+browser,workspace.spec.ts,12841,production flow control can be configured from release tracking permissions,expected,passed,passed,5618
+browser,workspace.spec.ts,13077,rechecking reactivated U9 materials clears stale code warnings without changing or saving codes over LAN HTTP,expected,passed,passed,5605
+browser,workspace.spec.ts,13144,summary material check includes hidden instances and exposes their failures,expected,passed,passed,3970
+browser,workspace.spec.ts,13218,electrical BOM exposes code verification and application actions,expected,passed,passed,5789
+browser,workspace.spec.ts,13334,material master exits a stalled query with a timeout message,expected,passed,passed,16938
+browser,workspace.spec.ts,13351,material master shares duplicate queries and keeps the latest search result,expected,passed,passed,3079
+browser,workspace.spec.ts,13394,material badge matches ordinary pending work and stays clear after refresh over LAN HTTP,expected,passed,passed,6224
+browser,workspace.spec.ts,13472,material master loads and searches without waiting for background approvals,expected,passed,passed,3734
+browser,workspace.spec.ts,13503,material more actions stay clickable when the toolbar wraps,expected,passed,passed,3643
+browser,workspace.spec.ts,13519,administrator can select one archived material and open the reactivate confirmation,expected,passed,passed,5409
+browser,workspace.spec.ts,13567,PLM material authority preserves intent and confirms U9 success,unexpected,passed,failed,2015
+browser,workspace.spec.ts,13567,PLM material authority preserves intent and retries U9 failure,unexpected,passed,failed,2901
+browser,workspace.spec.ts,13651,administrator can configure category approval rules and 0204 defaults to no review,expected,passed,passed,4111
+browser,workspace.spec.ts,13757,brand catalog maintains names and material editor selects registered brands only,expected,passed,passed,14390
+browser,workspace.spec.ts,13978,material relation editor keeps confirmed columns inside the dialog and saves selection advice,expected,passed,passed,4746
+browser,workspace.spec.ts,14075,engineer can read a material rejection reason without approval controls,expected,passed,passed,2336
+browser,workspace.spec.ts,14129,BOM automatic validation rows appear in PendingApproval plans over LAN HTTP,expected,passed,passed,2854
+browser,workspace.spec.ts,14129,BOM automatic validation rows appear in Effective plans over LAN HTTP,expected,passed,passed,2539
+browser,workspace.spec.ts,14608,"production drawings open by project and package, then download selected versions",expected,passed,passed,6157
+browser,workspace.spec.ts,14795,mechanical BOM classification checks show excluded instances and scoped quantities without changing BOM,expected,passed,passed,3951
+browser,workspace.spec.ts,14855,component drawings stay in source data and support classification filtering,expected,passed,passed,5208
+browser,workspace.spec.ts,14914,BOM release buttons remain inside the right edge at all widths,expected,passed,passed,6161
+browser,workspace.spec.ts,14949,U9 correction previews selected attributes before saving BOM,expected,passed,passed,3177
+browser,workspace.spec.ts,15015,nonstandard BOM stays visible after material deletion and refresh without navigation,expected,passed,passed,7021
+browser,workspace.spec.ts,15131,standard BOM removes confirmed uncoded summaries before release history refresh completes,expected,passed,passed,3894
+browser,workspace.spec.ts,15213,"uncoded release with server quantities keeps each source instance, model and configuration separate",expected,passed,passed,4648
+browser,workspace.spec.ts,15249,drawing release selects primary models and keeps assembly references out of formal publication,expected,passed,passed,9964
+browser,workspace.spec.ts,15463,drawing review enforces visible page and native sheet time before approval,expected,passed,passed,14614
+browser,workspace.spec.ts,15525,shared drawing review counts physical drawings and switches handlers only after all reviews,expected,passed,passed,7393
+browser,workspace.spec.ts,15574,drawing review actions exclude confirmed versions and drawings without a matching native preview,unexpected,passed,failed,23494
+browser,workspace.spec.ts,15594,release overview keeps outside purchase in a drawer and returns to the overview on cancel,expected,passed,passed,4684
+browser,workspace.spec.ts,15631,all release pages share one surface with full progress above the BOM over LAN HTTP,expected,passed,passed,9738
+browser,workspace.spec.ts,15745,empty electrical release never displays standard BOM items,expected,passed,passed,4287
+browser,workspace.spec.ts,16004,custom BOM drawer keeps batch actions beside the header close button,expected,passed,passed,5542
+browser,workspace.spec.ts,16160,system interfaces select material sync categories and compare local and U9C counts,expected,passed,passed,9950
+browser,workspace.spec.ts,16304,system interfaces save material schedule and purchase collection settings,expected,passed,passed,14729
+browser,workspace.spec.ts,16997,electrical drawing release creates a draft and submits selected frozen PDFs,unexpected,passed,failed,10972
+browser,workspace.spec.ts,17187,"unreleased materials: open task, find pending BOM, postpone and inspect project report on LAN",expected,passed,passed,13432
+retry1,workspace.spec.ts,8778,released BOM rows expose linked 2D and 3D preview downloads,expected,passed,passed,12575
+retry1,workspace.spec.ts,10821,BOM autosave uses the configured interval and saves only changed fields,unexpected,passed,failed,26433
+lan2,workspace.spec.ts,13567,PLM material authority preserves intent and confirms U9 success,expected,passed,passed,6761
+lan2,workspace.spec.ts,13567,PLM material authority preserves intent and retries U9 failure,expected,passed,passed,7439
+review1,workspace.spec.ts,15574,drawing review actions exclude confirmed versions and drawings without a matching native preview,unexpected,passed,failed,24121
+electric1,workspace.spec.ts,16997,electrical drawing release creates a draft and submits selected frozen PDFs,expected,passed,passed,10956
+reproAuto,workspace.spec.ts,8778,released BOM rows expose linked 2D and 3D preview downloads,expected,passed,passed,8954
+reproAuto,workspace.spec.ts,10821,BOM autosave uses the configured interval and saves only changed fields,expected,passed,passed,5101
+reproAuto,workspace.spec.ts,15525,shared drawing review counts physical drawings and switches handlers only after all reviews,expected,passed,passed,6387
+reproAuto,workspace.spec.ts,15560,drawing review automatically selects the next unconfirmed frozen drawing assigned to the reviewer,expected,passed,passed,3851
+reproAuto,workspace.spec.ts,15574,drawing review actions exclude confirmed versions and drawings without a matching native preview,expected,passed,passed,4036
+allweb,bom-set-configuration.spec.ts,4,BOM 保存多种单套配置，按套抵扣已发数量并创建草稿,expected,passed,passed,18492
+allweb,historical-bom-details.spec.ts,3,历史项目按原始总量核对三类明细并确认选择,expected,passed,passed,14172
+allweb,workspace.spec.ts,324,material tabs show text only and project navigation uses detail label over LAN HTTP,expected,passed,passed,3067
+allweb,workspace.spec.ts,356,BOM header safe removal checks both systems and requires a fresh exact code,expected,passed,passed,7199
+allweb,workspace.spec.ts,512,non-standard BOM material copy uses a distinct row after release and reload,expected,passed,passed,7226
+allweb,workspace.spec.ts,611,published removed BOM remains searchable in removal history over LAN HTTP,expected,passed,passed,3120
+allweb,workspace.spec.ts,663,standard library BOM attachments are read only for execution engineers over LAN HTTP,expected,passed,passed,3639
+allweb,workspace.spec.ts,694,BOM attachment indicators survive save reload and configured main rows over LAN HTTP,expected,passed,passed,5562
+allweb,workspace.spec.ts,757,flat BOM quantity saves four legacy halves as one total without allocation,expected,passed,passed,5747
+allweb,workspace.spec.ts,902,BOM top entry and repeated kits keep new sources unpublished,expected,passed,passed,3036
+allweb,workspace.spec.ts,946,counted BOM keeps released one and changes pending configuration total to two,expected,passed,passed,3970
+allweb,workspace.spec.ts,1011,BOM parent rows collapse by default and one main can allocate two accessory combinations,expected,passed,passed,3665
+allweb,workspace.spec.ts,1078,BOM duplicate additions merge and locate while shared accessories and kits collapse under their owners,expected,passed,passed,3585
+allweb,workspace.spec.ts,1157,BOM name Enter links an approved material and opens published selections after saving,expected,passed,passed,3396
+allweb,workspace.spec.ts,1238,related-material release gate lists unresolved rows and requires explicit choices before submission (U9 clear),expected,passed,passed,10910
+allweb,workspace.spec.ts,1238,related-material release gate lists unresolved rows and requires explicit choices before submission (U9 unavailable),expected,passed,passed,11199
+allweb,workspace.spec.ts,1410,release quantity simulation keeps BOM multiplier and formal net demand consistent,expected,passed,passed,6108
+allweb,workspace.spec.ts,1505,release quantity simulation displays first early credit and full frozen target by unit,expected,passed,passed,3252
+allweb,workspace.spec.ts,1585,latest selected theme survives delayed profile saves and the older login profile response,expected,passed,passed,2878
+allweb,workspace.spec.ts,1691,navigation reuses information and BOM panels without repeating nameplate or U9 preview reads,expected,passed,passed,4033
+allweb,workspace.spec.ts,1826,BOM hides on document navigation while cached tab state and unavailable-preview properties remain usable,expected,passed,passed,6108
+allweb,workspace.spec.ts,1949,release approval copies display project numbers and approval results in the task page and message drawer,expected,passed,passed,2448
+allweb,workspace.spec.ts,2480,standard library and material editor share BOM validation links over LAN HTTP,expected,passed,passed,10724
+allweb,workspace.spec.ts,2536,standard drawing versions and BOM files preserve published references over LAN HTTP,expected,passed,passed,14117
+allweb,workspace.spec.ts,2662,engineering kit library metadata uses material editor with read-only identity over LAN HTTP,expected,passed,passed,7964
+allweb,workspace.spec.ts,2877,BOM paginated insertion keeps typing visible and confirms kit details via 型号,expected,passed,passed,10805
+allweb,workspace.spec.ts,2877,BOM paginated insertion keeps typing visible and confirms kit details via 物料编码,expected,passed,passed,10765
+allweb,workspace.spec.ts,2920,summary BOM duplicate kit and ordinary additions keep existing rows unchanged on LAN HTTP,expected,passed,passed,6330
+allweb,workspace.spec.ts,2989,BOM indexes released kits by model and confirms duplicate models on LAN HTTP,expected,passed,passed,7628
+allweb,workspace.spec.ts,3976,stocked material cycle hints explain insufficient data on hover and focus,expected,passed,passed,4514
+allweb,workspace.spec.ts,4352,standard materials open the standard structure BOM under the shared navigation,expected,passed,passed,2166
+allweb,workspace.spec.ts,4522,special project application keeps null order date and complete submission approval history over HTTP,expected,passed,passed,59410
+allweb,workspace.spec.ts,5886,"expense application previews approval, saves a draft, submits and withdraws with the same request id",expected,passed,passed,4897
+allweb,workspace.spec.ts,6256,assigned BOM approval opens the shared project release and uses the current task,expected,passed,passed,1714
+allweb,workspace.spec.ts,6331,BOM task opens its existing release in the shared project release tab,expected,passed,passed,3483
+allweb,workspace.spec.ts,6461,release approval notifications merge with the pending task over LAN HTTP including resubmission and read history,expected,passed,passed,5026
+allweb,workspace.spec.ts,7707,standard release item version uses its frozen BOM publication version,expected,passed,passed,3448
+allweb,workspace.spec.ts,7782,material notice permission is independently configurable in role settings,expected,passed,passed,3612
+allweb,workspace.spec.ts,8580,procurement BOM kind filter stays on one line and filters all three kinds,expected,passed,passed,10241
+allweb,workspace.spec.ts,8692,wear-part BOM aggregates categories and stays outside release,expected,passed,passed,6991
+allweb,workspace.spec.ts,8778,released BOM rows expose linked 2D and 3D preview downloads,expected,passed,passed,9990
+allweb,workspace.spec.ts,8871,relation review saves checked material instances automatically and independently,expected,passed,passed,6895
+allweb,workspace.spec.ts,8871,relation review saves checked kit instances automatically and independently,expected,passed,passed,5515
+allweb,workspace.spec.ts,8966,related materials use a scoped right drawer for electrical BOM,expected,passed,passed,4109
+allweb,workspace.spec.ts,9078,related material candidates remain scrollable within many groups,expected,passed,passed,4023
+allweb,workspace.spec.ts,9295,hierarchy category links open the owning project BOM,expected,passed,passed,3790
+allweb,workspace.spec.ts,9383,three BOM categories highlight state and differences behind text,expected,passed,passed,6693
+allweb,workspace.spec.ts,9483,three BOM categories compare inside the release picker and return to the previous BOM,expected,passed,passed,11887
+allweb,workspace.spec.ts,9617,login security settings switches and device approval work on LAN HTTP,expected,passed,passed,2554
+allweb,workspace.spec.ts,9673,BOM automatic material checks and reverted edits allow navigation while unsaved changes block it,expected,passed,passed,6624
+allweb,workspace.spec.ts,9765,BOM more actions stay clickable above the table without a selection,expected,passed,passed,4183
+allweb,workspace.spec.ts,10293,desktop preview component opens read-only and navigates to the matching work BOM row,expected,passed,passed,5099
+allweb,workspace.spec.ts,10610,BOM field warnings shade only the displayed content across all three categories,expected,passed,passed,3440
+allweb,workspace.spec.ts,10685,BOM 多选保留原有型号和品牌，批量删除与搜索保持对齐,expected,passed,passed,3961
+allweb,workspace.spec.ts,10733,BOM issue details confirm master model and brand and clear resolved warnings,expected,passed,passed,5143
+allweb,workspace.spec.ts,10821,BOM autosave uses the configured interval and saves only changed fields,expected,passed,passed,5072
+allweb,workspace.spec.ts,10885,category BOMs keep the blank entry row neutral and validate the new detail row,expected,passed,passed,3230
+allweb,workspace.spec.ts,10915,BOM field indicators on a 185-row standard list,expected,passed,passed,9011
+allweb,workspace.spec.ts,11014,"large BOM configuration pages retain expanded children, group selection and focused quantity",expected,passed,passed,4848
+allweb,workspace.spec.ts,11051,three BOMs process summary groups and load instance structure only in source data,expected,passed,passed,6723
+allweb,workspace.spec.ts,11114,BOM distinguishes absent material codes from property mismatches,expected,passed,passed,3261
+allweb,workspace.spec.ts,11164,BOM archived master permits confirmed model and brand fill,expected,passed,passed,3006
+allweb,workspace.spec.ts,11199,BOM inline brand searches existing brands and accepts a suggestion,expected,passed,passed,5277
+allweb,workspace.spec.ts,11266,release overview displays failure details and published status,expected,passed,passed,11593
+allweb,workspace.spec.ts,11736,first supplement without a formal release requires explicit selection over LAN HTTP,expected,passed,passed,8855
+allweb,workspace.spec.ts,11793,supplement release links multiple OPL issues and exposes complete publication history over LAN HTTP,expected,passed,passed,7739
+allweb,workspace.spec.ts,11870,compact BOM formal release sends every selected instance,expected,passed,passed,14259
+allweb,workspace.spec.ts,12028,BOM unsaved count tracks material rows across autofill and multiple field edits over LAN HTTP,expected,passed,passed,4053
+allweb,workspace.spec.ts,12098,BOM quantity preview keeps matching visible and saves after duplicate confirmation over LAN HTTP,expected,passed,passed,5108
+allweb,workspace.spec.ts,12190,BOM save timeout releases the button and preserves unsaved edits,expected,passed,passed,2771
+allweb,workspace.spec.ts,12216,BOM save reuses returned draft rows without reloading all versions,expected,passed,passed,2553
+allweb,workspace.spec.ts,12256,"BOM draft duplicate dialog survives Enter, focus loss and cancel over LAN HTTP",expected,passed,passed,5522
+allweb,workspace.spec.ts,12317,BOM duplicate candidates require confirmation and summary quantity is editable,expected,passed,passed,5621
+allweb,workspace.spec.ts,12841,production flow control can be configured from release tracking permissions,expected,passed,passed,4479
+allweb,workspace.spec.ts,13077,rechecking reactivated U9 materials clears stale code warnings without changing or saving codes over LAN HTTP,expected,passed,passed,3949
+allweb,workspace.spec.ts,13144,summary material check includes hidden instances and exposes their failures,expected,passed,passed,2530
+allweb,workspace.spec.ts,13218,electrical BOM exposes code verification and application actions,expected,passed,passed,4268
+allweb,workspace.spec.ts,13334,material master exits a stalled query with a timeout message,expected,passed,passed,16706
+allweb,workspace.spec.ts,13351,material master shares duplicate queries and keeps the latest search result,expected,passed,passed,3133
+allweb,workspace.spec.ts,13394,material badge matches ordinary pending work and stays clear after refresh over LAN HTTP,expected,passed,passed,4502
+allweb,workspace.spec.ts,13472,material master loads and searches without waiting for background approvals,expected,passed,passed,2701
+allweb,workspace.spec.ts,13503,material more actions stay clickable when the toolbar wraps,expected,passed,passed,2158
+allweb,workspace.spec.ts,13519,administrator can select one archived material and open the reactivate confirmation,expected,passed,passed,3874
+allweb,workspace.spec.ts,13567,PLM material authority preserves intent and confirms U9 success,expected,passed,passed,5574
+allweb,workspace.spec.ts,13567,PLM material authority preserves intent and retries U9 failure,expected,passed,passed,7078
+allweb,workspace.spec.ts,13651,administrator can configure category approval rules and 0204 defaults to no review,expected,passed,passed,1757
+allweb,workspace.spec.ts,13757,brand catalog maintains names and material editor selects registered brands only,expected,passed,passed,10605
+allweb,workspace.spec.ts,13978,material relation editor keeps confirmed columns inside the dialog and saves selection advice,expected,passed,passed,4152
+allweb,workspace.spec.ts,14075,engineer can read a material rejection reason without approval controls,expected,passed,passed,2512
+allweb,workspace.spec.ts,14129,BOM automatic validation rows appear in PendingApproval plans over LAN HTTP,expected,passed,passed,2194
+allweb,workspace.spec.ts,14129,BOM automatic validation rows appear in Effective plans over LAN HTTP,expected,passed,passed,2359
+allweb,workspace.spec.ts,14608,"production drawings open by project and package, then download selected versions",expected,passed,passed,5280
+allweb,workspace.spec.ts,14795,mechanical BOM classification checks show excluded instances and scoped quantities without changing BOM,expected,passed,passed,4375
+allweb,workspace.spec.ts,14855,component drawings stay in source data and support classification filtering,expected,passed,passed,4464
+allweb,workspace.spec.ts,14914,BOM release buttons remain inside the right edge at all widths,expected,passed,passed,6561
+allweb,workspace.spec.ts,14949,U9 correction previews selected attributes before saving BOM,expected,passed,passed,2778
+allweb,workspace.spec.ts,15015,nonstandard BOM stays visible after material deletion and refresh without navigation,expected,passed,passed,5473
+allweb,workspace.spec.ts,15131,standard BOM removes confirmed uncoded summaries before release history refresh completes,expected,passed,passed,3252
+allweb,workspace.spec.ts,15213,"uncoded release with server quantities keeps each source instance, model and configuration separate",expected,passed,passed,3880
+allweb,workspace.spec.ts,15249,drawing release selects primary models and keeps assembly references out of formal publication,expected,passed,passed,6806
+allweb,workspace.spec.ts,15463,drawing review enforces visible page and native sheet time before approval,expected,passed,passed,13624
+allweb,workspace.spec.ts,15525,shared drawing review counts physical drawings and switches handlers only after all reviews,expected,passed,passed,6600
+allweb,workspace.spec.ts,15574,drawing review actions exclude confirmed versions and drawings without a matching native preview,expected,passed,passed,3661
+allweb,workspace.spec.ts,15604,release overview keeps outside purchase in a drawer and returns to the overview on cancel,expected,passed,passed,2902
+allweb,workspace.spec.ts,15641,all release pages share one surface with full progress above the BOM over LAN HTTP,expected,passed,passed,8523
+allweb,workspace.spec.ts,15755,empty electrical release never displays standard BOM items,expected,passed,passed,3060
+allweb,workspace.spec.ts,16014,custom BOM drawer keeps batch actions beside the header close button,expected,passed,passed,4246
+allweb,workspace.spec.ts,16170,system interfaces select material sync categories and compare local and U9C counts,expected,passed,passed,9339
+allweb,workspace.spec.ts,16314,system interfaces save material schedule and purchase collection settings,expected,passed,passed,14447
+allweb,workspace.spec.ts,17007,electrical drawing release creates a draft and submits selected frozen PDFs,expected,passed,passed,7668
+allweb,workspace.spec.ts,17197,"unreleased materials: open task, find pending BOM, postpone and inspect project report on LAN",expected,passed,passed,9882
+mobileShip,mobile-office.spec.ts,55,"LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve input",expected,passed,passed,8877
+mobileShip,mobile-office.spec.ts,128,mobile work hours keep the date available and block sending an unchecked entry,expected,passed,passed,1155
+mobileShip,mobile-office.spec.ts,144,"minimal mobile time entry has five fields, fits phone widths, and never requires saving to switch modules",unexpected,passed,failed,20979
+mobileShip,mobile-office.spec.ts,195,mobile time entry saves three projects together and preserves earlier entries,unexpected,passed,failed,1594
+mobileShip,mobile-office.spec.ts,223,"mobile time entry keeps half-hour buttons and keys, decimal validation and daily limits",expected,passed,passed,2996
+mobileShip,mobile-office.spec.ts,248,mobile navigation stays available while saving time in the background,expected,passed,passed,2312
+mobileShip,mobile-office.spec.ts,268,approval detail binds the selected release and saves decisions through the existing endpoint,expected,passed,passed,1095
+mobileShip,mobile-office.spec.ts,289,unbound identities and ordinary browsers never load employee business data,expected,passed,passed,705
+mobileShip,mobile-office.spec.ts,296,read-only roles cannot start approvals or add OPL,expected,passed,passed,1106
+mobileShip,mobile-office.spec.ts,307,ordinary browser is stopped before employee login,expected,passed,passed,567
+mobileShip,mobile-office.spec.ts,314,without project view permission mobile navigation and project shortcuts stay hidden,expected,passed,passed,688
+mobileShip,mobile-office.spec.ts,322,project shortcut preselects the project and landscape layout stays within the viewport,expected,passed,passed,1073
+mobileShip,mobile-office.spec.ts,336,logout during a background refresh does not block the next verified login,expected,passed,passed,1719
+mobileRadio,mobile-office.spec.ts,55,"LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve input",expected,passed,passed,9888
+mobileRadio,mobile-office.spec.ts,128,mobile work hours keep the date available and block sending an unchecked entry,expected,passed,passed,1117
+mobileRadio,mobile-office.spec.ts,144,"minimal mobile time entry has five fields, fits phone widths, and never requires saving to switch modules",expected,passed,passed,4831
+mobileRadio,mobile-office.spec.ts,204,mobile time entry saves three projects together and preserves earlier entries,expected,passed,passed,6354
+mobileRadio,mobile-office.spec.ts,234,"mobile time entry keeps half-hour buttons and keys, decimal validation and daily limits",expected,passed,passed,2927
+mobileRadio,mobile-office.spec.ts,259,mobile navigation stays available while saving time in the background,expected,passed,passed,3071
+mobileRadio,mobile-office.spec.ts,279,approval detail binds the selected release and saves decisions through the existing endpoint,expected,passed,passed,1545
+mobileRadio,mobile-office.spec.ts,300,unbound identities and ordinary browsers never load employee business data,expected,passed,passed,1024
+mobileRadio,mobile-office.spec.ts,307,read-only roles cannot start approvals or add OPL,expected,passed,passed,1697
+mobileRadio,mobile-office.spec.ts,318,ordinary browser is stopped before employee login,expected,passed,passed,842
+mobileRadio,mobile-office.spec.ts,325,without project view permission mobile navigation and project shortcuts stay hidden,expected,passed,passed,1127
+mobileRadio,mobile-office.spec.ts,333,project shortcut preselects the project and landscape layout stays within the viewport,expected,passed,passed,2170
+mobileRadio,mobile-office.spec.ts,347,logout during a background refresh does not block the next verified login,expected,passed,passed,2914
+mobileSupply,mobile-office.spec.ts,55,"LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve input",expected,passed,passed,9953
+mobileSupply,mobile-office.spec.ts,128,mobile work hours keep the date available and block sending an unchecked entry,expected,passed,passed,1280
+mobileSupply,mobile-office.spec.ts,144,"minimal mobile time entry has five fields, fits phone widths, and never requires saving to switch modules",expected,passed,passed,3843
+mobileSupply,mobile-office.spec.ts,204,mobile time entry saves three projects together and preserves earlier entries,expected,passed,passed,7370
+mobileSupply,mobile-office.spec.ts,234,"mobile time entry keeps half-hour buttons and keys, decimal validation and daily limits",expected,passed,passed,2836
+mobileSupply,mobile-office.spec.ts,259,mobile navigation stays available while saving time in the background,expected,passed,passed,2393
+mobileSupply,mobile-office.spec.ts,279,approval detail binds the selected release and saves decisions through the existing endpoint,expected,passed,passed,1102
+mobileSupply,mobile-office.spec.ts,300,unbound identities and ordinary browsers never load employee business data,expected,passed,passed,683
+mobileSupply,mobile-office.spec.ts,307,read-only roles cannot start approvals or add OPL,expected,passed,passed,1480
+mobileSupply,mobile-office.spec.ts,318,ordinary browser is stopped before employee login,expected,passed,passed,810
+mobileSupply,mobile-office.spec.ts,325,without project view permission mobile navigation and project shortcuts stay hidden,expected,passed,passed,999
+mobileSupply,mobile-office.spec.ts,333,project shortcut preselects the project and landscape layout stays within the viewport,expected,passed,passed,1674
+mobileSupply,mobile-office.spec.ts,347,logout during a background refresh does not block the next verified login,expected,passed,passed,2289
+mobileFill,mobile-office.spec.ts,55,"LAN HTTP mobile home, projects, OPL save and work-hours conflict preserve input",expected,passed,passed,16843
+mobileFill,mobile-office.spec.ts,128,mobile work hours keep the date available and block sending an unchecked entry,expected,passed,passed,6210
+mobileFill,mobile-office.spec.ts,144,"minimal mobile time entry has five fields, fits phone widths, and never requires saving to switch modules",expected,passed,passed,8825
+mobileFill,mobile-office.spec.ts,204,mobile time entry saves three projects together and preserves earlier entries,expected,passed,passed,6382
+mobileFill,mobile-office.spec.ts,234,"mobile time entry keeps half-hour buttons and keys, decimal validation and daily limits",expected,passed,passed,4085
+mobileFill,mobile-office.spec.ts,259,mobile navigation stays available while saving time in the background,expected,passed,passed,3375
+mobileFill,mobile-office.spec.ts,279,approval detail binds the selected release and saves decisions through the existing endpoint,expected,passed,passed,5106
+mobileFill,mobile-office.spec.ts,300,unbound identities and ordinary browsers never load employee business data,expected,passed,passed,4612
+mobileFill,mobile-office.spec.ts,307,read-only roles cannot start approvals or add OPL,expected,passed,passed,5757
+mobileFill,mobile-office.spec.ts,318,ordinary browser is stopped before employee login,expected,passed,passed,1709
+mobileFill,mobile-office.spec.ts,325,without project view permission mobile navigation and project shortcuts stay hidden,expected,passed,passed,2731
+mobileFill,mobile-office.spec.ts,333,project shortcut preselects the project and landscape layout stays within the viewport,expected,passed,passed,2259
+mobileFill,mobile-office.spec.ts,347,logout during a background refresh does not block the next verified login,expected,passed,passed,3200

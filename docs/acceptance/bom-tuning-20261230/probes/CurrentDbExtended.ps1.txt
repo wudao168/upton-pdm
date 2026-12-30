@@ -1,0 +1,14 @@
+param([string]$Id)
+$t=$PSScriptRoot
+$ErrorActionPreference='Stop';$root=$PWD.Path;$repo=$root;$bin="$root/.runtime/mysql-8.4.11-winx64/bin";$env:QA_ROUNDS=7;$guid=[guid]::NewGuid().ToString('N')
+$pipe="UPLM_FIELD_"+$guid
+$prefix='field-mysql-'
+$dir=Join-Path $t "$prefix$guid"
+[IO.Directory]::CreateDirectory("$dir/data")|Out-Null
+$pipe|Set-Content "$dir/pipe"
+& "$bin/mysqld.exe" --no-defaults --initialize-insecure "--datadir=$dir/data" --skip-networking --mysqlx=OFF --skip-log-bin "--log-error=$dir/mysql.log"
+if($LASTEXITCODE){throw '隔离库初始化失败'}
+$ds=Start-Process -FilePath "$bin/mysqld.exe" -WindowStyle Hidden -ArgumentList @('--no-defaults','--no-monitor','--skip-networking','--enable-named-pipe',"--socket=$pipe",'--mysqlx=OFF',('--datadir="'+$dir+'/data"'),('--log-error="'+$dir+'/mysql.log"'),'--innodb-buffer-pool-size=128M','--skip-log-bin') -PassThru;$ds.Id|Set-Content "$dir/mysqlpid";
+ for($i=0;$i -lt 90;$i++){Start-Sleep -Seconds 1;if((Get-Content "$dir/mysql.log" -Tail 3 -ErrorAction SilentlyContinue) -match 'ready for connections'){break}}
+ if($ds.HasExited){throw '专用验收实例启动失败'}
+$env:QA_FIELD_DATA="$dir/data";$env:QA_FIELD_PIPE=$pipe;$env:UPLM_MV_TEST_PIPE=$pipe;try{ & "$t/PairedDbCurrent.ps1" -Id $Id -Passes 96 -MaxBackground 15 -Warm 4; }finally{if(!$ds.HasExited){& "$bin/mysqladmin.exe" --no-defaults --protocol=PIPE "--socket=$pipe" --user=root shutdown; if(!$ds.WaitForExit(25000)){throw '未成功停止专用测试实例'}}}

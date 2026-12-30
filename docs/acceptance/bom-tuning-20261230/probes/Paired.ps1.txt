@@ -1,0 +1,29 @@
+param([string]$Id,[int]$Passes=36,[int]$MaxBackground=15,[int]$Warm=6,[string]$Variant='candidate')
+$ErrorActionPreference='Stop'
+$t=$PSScriptRoot
+$env:DOTNET_PROCESSOR_COUNT=4
+$env:DOTNET_TieredCompilation=1
+$env:QA_ROUNDS=[string]($Passes+1)
+$env:PAIR_WARM=[string]$Warm
+$env:PAIR_BG=[string]$MaxBackground
+if ($Id -notmatch '^[a-zA-Z0-9]+$'){throw "批次名称无效"}
+$env:PAIR_DIR=Join-Path $t $Id
+if(Test-Path $env:PAIR_DIR){throw "批次已存在"}
+[IO.Directory]::CreateDirectory($env:PAIR_DIR)|Out-Null
+[IO.File]::WriteAllText((Join-Path $env:PAIR_DIR '-1.done'),'ready')
+while(Test-Path "$t/ui-focus.running"){Start-Sleep -Seconds 2}
+$children=@()
+foreach($side in @('control',$Variant)){
+ $env:PAIR_SIDE=[string]$children.Count
+ $tag=$Id+'-'+$side
+ $env:QA_LOAD="$t/$tag.jsonl"
+ $children+=Start-Process -FilePath (Get-Command dotnet).Source -ArgumentList ('test tests/Pdm.Api.Tests -c Release --no-build --filter "FullyQualifiedName~PairedBomBench.ManyEditors" --logger "trx;LogFileName='+$tag+'.trx" --results-directory "'+$t+'"') -WindowStyle Hidden -WorkingDirectory "$t/$side" -RedirectStandardOutput "$t/$tag.log" -RedirectStandardError "$t/$tag.err" -PassThru
+}
+do {
+ Start-Sleep -Seconds 5
+ if(@($children | Where-Object {$_.HasExited -and $_.ExitCode -ne 0}).Count -gt 0){[IO.File]::WriteAllText("$env:PAIR_DIR/stop","failed")}
+}while(@($children|Where-Object {!$_.HasExited}).Count)
+$children|Select-Object Id,ExitCode
+Get-Content "$t/$Id-control.log","$t/$Id-$Variant.log" -Tail 5
+if(@($children | Where-Object {$_.ExitCode -ne 0}).Count -gt 0){exit 1}
+Get-Date -Format HH:mm:ss

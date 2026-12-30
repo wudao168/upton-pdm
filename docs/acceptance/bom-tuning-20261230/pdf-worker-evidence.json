@@ -1,0 +1,21 @@
+{
+  "asset": "pdf.worker.min-BmVo14Nb.mjs",
+  "bytes": 1317034,
+  "sha256": "a33cfe728c584fdba4fcc1fd54bcdc2f9f2f13889ddbb5b2bd1d0f8cbe49b84e",
+  "mimeFix": "text/javascript; charset=utf-8",
+  "before": {
+    "status": 200,
+    "Content-Type": "application/octet-stream",
+    "Content-Length": "1317034"
+  },
+  "5173": {
+    "status": 200,
+    "Content-Type": "text/javascript",
+    "Content-Length": "1317034"
+  },
+  "5387": {
+    "status": 200,
+    "Content-Type": "text/javascript; charset=utf-8",
+    "Content-Length": "1317034"
+  }
+}

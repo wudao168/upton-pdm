@@ -26,11 +26,15 @@ public static class BomReleaseReview
         private readonly Dictionary<Guid, KeyValuePair<Guid, Guid>[]> sourceVersions;
         private readonly System.Buffers.ArrayBufferWriter<byte> bytes = new();
         private readonly Utf8JsonWriter writer;
+        private static readonly System.Text.Json.Serialization.Metadata.JsonTypeInfo<BomReviewFields> Fields =
+            BomReviewJson.Default.BomReviewFields;
+        private static readonly Action<Utf8JsonWriter, BomReviewFields>? WriteFields = Fields.SerializeHandler;
 
         public Batch(IReadOnlyDictionary<Guid, Dictionary<Guid, Guid>> modelVersions)
         {
             sourceVersions = modelVersions.ToDictionary(pair => pair.Key, pair => Sorted(pair.Value));
-            writer = new Utf8JsonWriter(bytes);
+            // 内部审核摘要只由固定的字段生成器写入，用户文本仍经 JSON 编码。
+            writer = new Utf8JsonWriter(bytes, new JsonWriterOptions { SkipValidation = true });
         }
 
         public string Token(BomItem item)
@@ -38,7 +42,8 @@ public static class BomReleaseReview
             bytes.ResetWrittenCount();
             writer.Reset(bytes);
             var fields = new BomReviewFields(item, item.SourceDocumentId is Guid id ? sourceVersions[id] : []);
-            JsonSerializer.Serialize(writer, fields, BomReviewJson.Default.BomReviewFields);
+            if (WriteFields is { } write) write(writer, fields);
+            else JsonSerializer.Serialize(writer, fields, Fields);
             writer.Flush();
             Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
             SHA256.HashData(bytes.WrittenSpan, hash);

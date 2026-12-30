@@ -1,0 +1,174 @@
+[
+  {
+    "scenario": "stale",
+    "target": "ProjectWorkspaceHeader",
+    "kind": "css",
+    "ok": true,
+    "steps": [
+      {
+        "name": "加载登录表单",
+        "at": 0
+      },
+      {
+        "name": "输入测试账号并提交",
+        "at": 1661
+      },
+      {
+        "name": "登录后快捷键",
+        "at": 2675
+      },
+      {
+        "name": "从快捷查找打开项目",
+        "at": 3144
+      },
+      {
+        "name": "检查组件故障提示与取消",
+        "at": 4811
+      },
+      {
+        "name": "恢复资源后确认刷新并验证会话",
+        "at": 5643
+      },
+      {
+        "name": "登录后快捷键",
+        "at": 7221
+      },
+      {
+        "name": "从快捷查找打开项目",
+        "at": 7801
+      },
+      {
+        "name": "项目记录筛选",
+        "at": 9763
+      },
+      {
+        "name": "图档审核与发布包选择",
+        "at": 10726
+      },
+      {
+        "name": "切到 BOM 再返回图档",
+        "at": 13281
+      },
+      {
+        "name": "完成",
+        "at": 14429
+      }
+    ],
+    "loads": [
+      {
+        "name": "ProjectWorkspaceHeader",
+        "type": "js",
+        "stage": "从快捷查找打开项目"
+      },
+      {
+        "name": "ProjectWorkspaceHeader",
+        "type": "css",
+        "stage": "从快捷查找打开项目"
+      },
+      {
+        "name": "ProjectWorkspaceHeader",
+        "type": "js",
+        "stage": "恢复资源后确认刷新并验证会话"
+      },
+      {
+        "name": "ProjectWorkspaceHeader",
+        "type": "css",
+        "stage": "恢复资源后确认刷新并验证会话"
+      },
+      {
+        "name": "AuditLog",
+        "type": "js",
+        "stage": "项目记录筛选"
+      },
+      {
+        "name": "DrawingReviewPanel",
+        "type": "js",
+        "stage": "图档审核与发布包选择"
+      },
+      {
+        "name": "DrawingReviewPanel",
+        "type": "css",
+        "stage": "图档审核与发布包选择"
+      },
+      {
+        "name": "ReleaseDrawingReviewPanel",
+        "type": "js",
+        "stage": "图档审核与发布包选择"
+      },
+      {
+        "name": "ReleaseDrawingReviewPanel",
+        "type": "css",
+        "stage": "图档审核与发布包选择"
+      },
+      {
+        "name": "BomManager",
+        "type": "js",
+        "stage": "切到 BOM 再返回图档"
+      },
+      {
+        "name": "BomManager",
+        "type": "css",
+        "stage": "切到 BOM 再返回图档"
+      }
+    ],
+    "pageErrors": [],
+    "injected": 1,
+    "reloads": 2,
+    "stage": "完成",
+    "loadedBeforeLogin": [],
+    "faultState": {
+      "loginCount": 1,
+      "failedRoutes": [
+        [
+          "/api/me/table-preferences",
+          404
+        ],
+        [
+          "/assets/globalStatusContent-x-1a6pPW.json",
+          404
+        ],
+        [
+          "/api/validation-plan-approval-tasks/mine",
+          404
+        ],
+        [
+          "/api/quality/validation-plan-approval-tasks/mine",
+          404
+        ],
+        [
+          "/api/notifications/mine",
+          404
+        ],
+        [
+          "/api/program-templates/tasks/mine",
+          404
+        ],
+        [
+          "/api/material-stock-plans",
+          404
+        ],
+        [
+          "/api/me/table-preferences",
+          404
+        ],
+        [
+          "/api/me/table-preferences",
+          404
+        ],
+        [
+          "/api/projects/11111111-1111-1111-1111-111111111111/bom-versions",
+          404
+        ],
+        [
+          "/api/projects/11111111-1111-1111-1111-111111111111/bom-baselines",
+          404
+        ],
+        [
+          "/api/projects/11111111-1111-1111-1111-111111111111/unreleased-materials",
+          404
+        ]
+      ],
+      "preloadFailures": 1
+    }
+  }
+]

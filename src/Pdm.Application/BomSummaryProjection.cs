@@ -231,15 +231,18 @@ public static class BomSummaryProjection
         private readonly System.Buffers.ArrayBufferWriter<byte> bytes = new();
         private readonly Utf8JsonWriter writer;
 
-        public SummaryBuffer() => writer = new Utf8JsonWriter(bytes);
+        // 仅写入源生成器或本次请求中同一生成器产出的 JSON，字段值仍按原编码器转义。
+        public SummaryBuffer() => writer = new Utf8JsonWriter(bytes, new JsonWriterOptions { SkipValidation = true });
 
         public string Compute(IReadOnlyList<BomItem> items, EditorRows? collect = null, EditorRows? reuse = null)
         {
             var rows = items;
-            for (var i = 1; i < items.Count; i++)
+            // 两行组仍按 ID 写入，直接按下标反向取值，保留调用方的显示顺序。
+            var reversePair = items.Count == 2 && items[0].Id.CompareTo(items[1].Id) > 0;
+            for (var i = 1; items.Count > 2 && i < items.Count; i++)
             {
                 if (items[i - 1].Id.CompareTo(items[i].Id) <= 0) continue;
-                rows = items.Count == 2 ? [items[1], items[0]] : items.OrderBy(item => item.Id).ToArray();
+                rows = items.OrderBy(item => item.Id).ToArray();
                 break;
             }
             bytes.ResetWrittenCount();
@@ -253,7 +256,7 @@ public static class BomSummaryProjection
                 writer.WriteStartArray();
                 for (var i = 0; i < rows.Count; i++)
                 {
-                    var item = rows[i];
+                    var item = rows[reversePair ? 1 - i : i];
                     if (reuse is null || !reuse.Write(writer, item))
                     {
                         // Skip the compact writer's leading comma on every non-first row.

@@ -1,0 +1,16 @@
+# BOM 候选环境的领域测试复核
+
+## 范围
+
+只复核 tmp/bom-tuning-1230/domainAll.log 内除 ProductionDrawingQuantitiesTests 以外的 5 个失败。原日志共 3,810 项，通过 3,784 项、跳过 20 项、失败 6 项。本记录只核对日志、候选源码、对照源码和仓库测试，不代表已运行修正后的用例。未连接数据库、运行服务或使用 CAD。原始和修订测试的摘要保存在 domain-fixtures-inputs.json，增量补丁见 domain-fixtures.patch。只适用于对应摘要的候选测试目录，不能直接应用于项目重置签名不同的主工作区。
+
+## 原因和验证依据
+
+| 失败用例 | 已核实条件 | 测试修订 |
+|---|---|---|
+| ProjectContentResetServiceTests.AdministratorCanResetOnlyAfterServerReadinessAndExactProjectConfirmation | 候选 src/Pdm.Application/ProjectContentResetService.cs 第 128 行明确要求 confirmedIdentity。候选 src/Pdm.Api/ProjectContentResetEndpointExtensions.cs 在预览时以 readiness.Identity(actor, false) 生成确认身份，提交时由接口解出。此前验收 docs/acceptance/bom-reminder-configurations-20261229.md 第 14 行、electrical-manager-final-20261229.md 第 22 行记录了运行版和仓库测试签名不一致。 | 保留项目号错误的拒绝校验，新增缺失确认时拒绝且不写入，成功路径使用同一用户的实际普通预览身份。 |
+| ProjectContentResetServiceTests.ForceResetRequiresAdministratorAndOnlyBypassesInterruptibleWork | 当前端点区分普通确认和强制确认。审批用户、项目、范围和模式均参与预览身份。旧用例未传该身份。 | 在保留原权限和阻断断言的同时，核对普通确认不能执行强制重置且没写入，成功路径使用实际强制预览身份。 |
+| PreviewConversionTests.PackageRemainsOnItsOriginalHostAcrossFailureAndRetry 的原机换址和回传中断 | 候选 src/Pdm.Infrastructure/SolidWorksServerPreviewConverter.cs 第 662–665 行核验派单和代理。测试第 635、640 行在健康检查声明代理 ID，但第 665 行回执缺此字段。仓库 src/Pdm.PreviewAgent/Program.cs 第 83、232 行健康检查和写回均采用同一 AgentId。docs/acceptance/preview-fleet-implementation-20261214.md 第 8–9 行记录主机身份与原机取回约束。 | 仅给这两个已声明身份的模拟场景补齐一致的 agentId，保留原机匹配、旧派单拒绝、冒用原机身份拒绝、重试次数及原机取回断言。 |
+| DrawingReviewRulesTests.EveryDecisionHasOneEntry | 候选 src/Pdm.SolidWorks.Addin/DrawingTool/DrawingAnnotationRules.cs 第 348–354 行已有 D130、D130a 至 D130f。docs/acceptance/face-hole-table-20261229.md 和 hole-table-layout-20261229.md 记录了新增规则，主工作区 tests/Pdm.Domain.Tests/DrawingReviewRulesTests.cs 第 611–614 行已显式列出。 | 仅复制该方法内的明确预期序列，保留原逐项顺序和唯一性比较，不由被测结果生成期望。未改工程图规则。 |
+
+未从上述发行记录找到适用本候选版本的重置和转图测试成品。该两处按发布接口和真实代理回执的静态契约修订，工程图预期取自同仓库已有用例。

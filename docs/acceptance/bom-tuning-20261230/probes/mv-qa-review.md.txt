@@ -1,0 +1,24 @@
+# 隔离 MySQL 用例源码和日志复核
+
+## 预算追加
+
+日志 MV_QA-real.log 第 3–14 行显示 BudgetAdditionMySqlTests 第 42 行匹配到两个角色，索引分别为 4 和 29。用例第 26–37 行每次使用新的 budget_qa_ 加随机标识作为数据库名，执行两次迁移后立即读取权限。第 42 行是第一个新增权限的默认授权断言，角色改动和预算写入位于其后。未发现测试间共享该数据库或其他用例改写此权限的证据。
+
+| 证据 | 核对结果 |
+|---|---|
+| tmp/budget-addition-1229/scope 及 deploy/candidate 的 src/Pdm.Application/AuthorizationMigration.cs 第 86–97 行 | 此旧版在首次迁移时为管理员添加两个权限，另外给销售助理添加追加预算，给计划管理添加接收调整待办。原 scope/tests/Pdm.Domain.Tests/BudgetAdditionMySqlTests.cs 第 39–45 行就按旧预期检查，能解释旧验收通过。 |
+| tmp/electrical-project-release-1230/candidate 与原始 tmp/bom-tuning-1230/candidate | 上述旧版迁移方法仍被沿用。预算测试却已是新版。 |
+| docs/acceptance/project-application-budget-addition-20261229.md 第 19、26–27 行 | 正式规则仅给内置系统管理员一次性默认授权，手工撤销后要保留。 |
+| 根目录 src/Pdm.Application/AuthorizationMigration.cs 第 86–92 行 | 当前版使用 GrantAdministratorDefaults 处理两个权限，权限范围仍按原有公共逻辑处理。 |
+| tests/Pdm.Domain.Tests/BudgetAdditionMySqlTests.cs 第 38–50 行和 tests/Pdm.Api.Tests/ProjectApplicationApiTests.cs 第 19–37 行 | 均独立要求首次迁移后这两个权限只授予管理员。预算测试还检查产品分类权限，随后在专属测试库中撤销并重开验证。 |
+| 候选 src/Pdm.Infrastructure/MySqlPdmRepository.Authorization.cs 第 72、98、189 行 | 已有 BudgetAdditionDefaultsApplied 状态受保护。升级后已有标记的角色分配和手工撤销均应保留。 |
+
+建议保留领域和 API 测试现有断言。由集成人员在候选内仅同步根目录 EnableBudgetAdditionDefaults 方法，保留 BudgetAdditionDefaultsApplied 的短路逻辑。禁止通过修改真实环境的角色、人员或项目范围处理此用例。回归范围包括 BudgetAdditionMySqlTests.VersionsWorkAndFilesCommitTogetherOnPrivateMySql 和 ProjectApplicationApiTests.BudgetAdditionsPreserveSnapshotsAndRequireOneVersionedAdjustment。
+
+## 库存替换
+
+日志第 15–19 行显示 BomInventoryReplacementMySqlTests 的查询超时，异常堆栈指向第 138 行 finally 中删除专属临时数据库的操作。第 28 行独立生成 bom_provenance_qa_ 加随机标识，和预算用例并不共享数据。日志保留 185 行读写、186 行整批更新、371 行无审批提交、审批入队和恢复 186 行工作版的耗时。这些已执行阶段不能替代整例通过。清理异常可能遮盖更早异常，单凭当前日志无法确认是磁盘吞吐、共享实例并发或其他等待，需低负载独立重跑并核对最终结果。保留所有校验和清理，不放宽业务接口时限。
+
+## 边界
+
+只读日志、验收文档和源码。未执行测试、构建或数据库操作，未变更业务源码或授权配置。此记录对应首轮 MV_QA-real.log 更新至 10 时 59 分 20 秒的两项失败，不是后续运行结论。

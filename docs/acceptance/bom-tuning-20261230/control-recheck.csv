@@ -1,0 +1,440 @@
+﻿原编号,源文件,本次行号,控件,标签,触发器,实际交互,自动断言
+1,App.vue,2278,DocumentTree,,update:query value => releaseReview.selected ? releaseReview.setQuery(value) : workspace.searchQuery.value=value / update:filter value => releaseReview.selected ? releaseReview.setFilter(value) : workspace.setDocumentFilter(value) / select node => releaseReview.selected ? releaseReview.selectDocument(node.documentId ?? '') : workspace.selectNode(node) / refresh () => { releaseReview.reload(); if(!releaseReview.selected) refreshDocumentTree() } / open workspace.openDocument / open-folder openWorkspaceFolder / versions node => node.documentId && openVersionDocument(node.documentId),"[[""子组件事件转发"", ""update:query""], [""子组件事件转发"", ""update:filter""], [""子组件事件转发"", ""select""], [""子组件事件转发"", ""refresh""], [""子组件事件转发"", ""open""], [""子组件事件转发"", ""open-folder""], [""子组件事件转发"", ""versions""]]",通过
+3,App.vue,2297,option,{{ item.number }}  ·  {{ item.steps.find(step => step.status === 'current' && step.id !== 'production-release')?.stage || item.state }},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+7,components\ApprovalConditionEditor.vue,25,select,条件关系,v-model step.conditions.match,"[[""选中回读"", ""All""], [""选中回读"", ""Any""]]",通过
+8,components\ApprovalConditionEditor.vue,25,option,全部满足,,"[[""选中回读"", ""All""]]",通过
+9,components\ApprovalConditionEditor.vue,25,option,任一满足,,"[[""选中回读"", ""Any""]]",通过
+10,components\ApprovalConditionEditor.vue,27,select,条件字段,change change(rule) / v-model rule.field,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+11,components\ApprovalConditionEditor.vue,27,option,{{ field.label }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+12,components\ApprovalConditionEditor.vue,28,select,比较方式,v-model rule.operator,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+13,components\ApprovalConditionEditor.vue,28,option,{{ conditionOperators[op] }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+14,components\ApprovalConditionEditor.vue,30,select,条件比较值,v-model rule.value,"[[""禁选"", ""请选择""], [""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+15,components\ApprovalConditionEditor.vue,30,option,请选择,,"[[""禁选"", ""请选择""]]",通过
+16,components\ApprovalConditionEditor.vue,30,option,{{ label }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+17,components\ApprovalConditionEditor.vue,31,input,条件比较值,input rule.value = ($event.target as HTMLInputElement).value,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+20,components\ApprovalCopyRecipientsEditor.vue,20,select,`抄送对象${index+1}范围`,"change source(index,($event.target as HTMLSelectElement).value as ApprovalCopyRecipient['source'])","[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+21,components\ApprovalCopyRecipientsEditor.vue,20,option,{{label}},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+22,components\ApprovalCopyRecipientsEditor.vue,21,option,请选择人员,,"[[""禁选"", ""请选择人员""]]",通过
+23,components\ApprovalCopyRecipientsEditor.vue,21,option,{{ user.displayName }},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+24,components\ApprovalCopyRecipientsEditor.vue,22,select,`抄送对象${index+1}部门`,"change update(index,{target:($event.target as HTMLSelectElement).value})","[[""禁选"", ""请选择部门""], [""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+25,components\ApprovalCopyRecipientsEditor.vue,22,option,请选择部门,,"[[""禁选"", ""请选择部门""]]",通过
+26,components\ApprovalCopyRecipientsEditor.vue,22,option,"{{notificationDepartmentPath(directory,unit.id)}}",,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+27,components\ApprovalCopyRecipientsEditor.vue,23,select,`抄送对象${index+1}角色`,"change update(index,{target:($event.target as HTMLSelectElement).value})","[[""禁选"", ""请选择角色""], [""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+28,components\ApprovalCopyRecipientsEditor.vue,23,option,请选择角色,,"[[""禁选"", ""请选择角色""]]",通过
+29,components\ApprovalCopyRecipientsEditor.vue,23,option,{{role.name}},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+30,components\ApprovalCopyRecipientsEditor.vue,24,select,`抄送对象${index+1}项目角色`,"change update(index,{target:($event.target as HTMLSelectElement).value})","[[""禁选"", ""请选择项目角色""], [""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+31,components\ApprovalCopyRecipientsEditor.vue,24,option,请选择项目角色,,"[[""禁选"", ""请选择项目角色""]]",通过
+32,components\ApprovalCopyRecipientsEditor.vue,24,option,{{role.label}},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+33,components\ApprovalCopyRecipientsEditor.vue,25,select,`抄送对象${index+1}角色`,"change update(index,{roleCode:($event.target as HTMLSelectElement).value||null})","[[""选择事件"", """"], [""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+34,components\ApprovalCopyRecipientsEditor.vue,25,option,全部有效成员,,"[[""选择事件"", """"]]",通过
+35,components\ApprovalCopyRecipientsEditor.vue,25,option,{{role.name}},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+36,components\ApprovalCopyRecipientsEditor.vue,26,input,`抄送对象${index+1}包含下级部门`,"change update(index,{includeSubdepartments:($event.target as HTMLInputElement).checked})","[[""勾选"", true]]",通过
+39,components\ApprovalFlowCanvas.vue,10,ApprovalFlowSequence,,"select emit('select',$event) / insert (nodes,index,kind)=>emit('insert',nodes,index,kind) / drop (id,nodes,index)=>emit('moveNode',id,nodes,index) / add-branch emit('addBranch',$event) / shift-branch (node,index,offset)=>emit('shiftBranch',node,index,offset)","[[""子组件事件转发"", ""select""], [""子组件事件转发"", ""insert""], [""子组件事件转发"", ""drop""], [""子组件事件转发"", ""add-branch""], [""子组件事件转发"", ""shift-branch""]]",通过
+43,components\ApprovalFlowSequence.vue,17,div,,"dragover undefined / drop drop($event,index)","[[""拖放"", 0]]",通过
+51,components\ApprovalFlowSequence.vue,35,ApprovalFlowSequence,,"select emit('select',$event) / insert (list,index,kind)=>emit('insert',list,index,kind) / drop (id,list,index)=>emit('drop',id,list,index) / add-branch emit('addBranch',$event) / shift-branch (node,index,offset)=>emit('shiftBranch',node,index,offset)","[[""子组件事件转发"", ""select""], [""子组件事件转发"", ""insert""], [""子组件事件转发"", ""drop""], [""子组件事件转发"", ""add-branch""], [""子组件事件转发"", ""shift-branch""]]",通过
+52,components\ApprovalFlowSequence.vue,41,div,,"dragover undefined / drop drop($event,nodes.length)","[[""拖放"", 2]]",通过
+53,components\ApprovalNoteEditor.vue,25,textarea,,input draft = ($event.target as HTMLTextAreaElement).value,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+54,components\ApprovalWorkflowSettings.vue,413,el-tab-pane,项目奖金规则,,"[[""切换页签"", ""project-bonus""]]",通过
+58,components\ApprovalWorkflowSettings.vue,426,ApprovalFlowCanvas,,"select selectedNodes[flow.code] = $event / insert (nodes,index,kind)=>addStep(flow,nodes,index,kind) / move-node (id,nodes,index)=>moveGraphNode(flow,id,nodes,index) / add-branch addBranch(flow,$event) / shift-branch (node,index,offset)=>shiftBranch(node,index,offset)","[[""子组件事件转发"", ""select""], [""子组件事件转发"", ""insert""], [""子组件事件转发"", ""move-node""], [""子组件事件转发"", ""add-branch""], [""子组件事件转发"", ""shift-branch""]]",通过
+59,components\ApprovalWorkflowSettings.vue,436,input,分支名称,v-model selectedBranch(flow)!.name,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+61,components\ApprovalWorkflowSettings.vue,442,input,条件节点名称,v-model selectedCondition(flow)!.name,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+65,components\ApprovalWorkflowSettings.vue,445,select,条件节点移动到,"change moveTo(flow,selectedNode(flow),($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value='' ","[[""禁选"", ""请选择位置""], [""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+66,components\ApprovalWorkflowSettings.vue,445,option,请选择位置,,"[[""禁选"", ""请选择位置""]]",通过
+67,components\ApprovalWorkflowSettings.vue,445,option,{{target.name}},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+71,components\ApprovalWorkflowSettings.vue,462,input,,,"[[""禁用"", ""提交人""]]",通过
+73,components\ApprovalWorkflowSettings.vue,464,option,指定角色,,"[[""选中回读"", ""Role""]]",通过
+74,components\ApprovalWorkflowSettings.vue,465,option,指定部门成员,,"[[""选中回读"", ""DepartmentMembers""]]",通过
+75,components\ApprovalWorkflowSettings.vue,466,option,多部门并行审批,,"[[""选中回读"", ""ParallelDepartments""]]",通过
+76,components\ApprovalWorkflowSettings.vue,467,option,项目主设计,,"[[""选中回读"", ""ProjectDesignLead""]]",通过
+77,components\ApprovalWorkflowSettings.vue,468,option,项目执行事业部主负责人,,"[[""选中回读"", ""ProjectExecutionUnitManager""]]",通过
+78,components\ApprovalWorkflowSettings.vue,469,option,提交人主部门负责人,,"[[""选中回读"", ""PrimaryUnitManager""]]",通过
+79,components\ApprovalWorkflowSettings.vue,470,option,上级部门负责人,,"[[""选中回读"", ""ParentUnitManager""]]",通过
+80,components\ApprovalWorkflowSettings.vue,471,option,指定人员,,"[[""选中回读"", ""FixedUser""]]",通过
+81,components\ApprovalWorkflowSettings.vue,472,option,指定部门负责人,,"[[""选中回读"", ""FixedUnitManager""]]",通过
+82,components\ApprovalWorkflowSettings.vue,477,option,请选择人员,,"[[""禁选"", ""请选择人员""]]",通过
+83,components\ApprovalWorkflowSettings.vue,478,option,原指定人员已停用或不存在，请重新选择,,"[[""禁选"", ""原指定人员已停用或不存在，请重新选择""]]",通过
+85,components\ApprovalWorkflowSettings.vue,485,select,并行审批部门,v-model branch.unitId,"[[""选中回读"", """"], [""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+86,components\ApprovalWorkflowSettings.vue,485,option,请选择部门,,"[[""选中回读"", """"]]",通过
+87,components\ApprovalWorkflowSettings.vue,485,option,{{ unit.name }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+88,components\ApprovalWorkflowSettings.vue,486,input,,v-model branch.requireAll,"[[""勾选"", true]]",通过
+92,components\ApprovalWorkflowSettings.vue,493,option,请选择部门,,"[[""禁选"", ""请选择部门""]]",通过
+93,components\ApprovalWorkflowSettings.vue,494,option,原指定部门已停用或不存在，请重新选择,,"[[""禁选"", ""原指定部门已停用或不存在，请重新选择""]]",通过
+94,components\ApprovalWorkflowSettings.vue,495,option,{{ step.assigneeSource === 'DepartmentMembers' ? unit.name : unitLabel(unit) }},,"[[""选中回读"", ""A""], [""禁选"", ""选项乙""]]",通过
+98,components\ApprovalWorkflowSettings.vue,516,option,或签（任一人通过）,,"[[""选择事件"", ""any""]]",通过
+99,components\ApprovalWorkflowSettings.vue,516,option,会签（所有人通过）,,"[[""选择事件"", ""all""]]",通过
+100,components\ApprovalWorkflowSettings.vue,521,input,,"change step.policy = { ...step.policy, requireOpinion: ($event.target as HTMLInputElement).checked }","[[""勾选"", true]]",通过
+101,components\ApprovalWorkflowSettings.vue,523,input,,"change step.policy = { ...step.policy, disableTransfer: ($event.target as HTMLInputElement).checked }","[[""勾选"", true]]",通过
+103,components\ApprovalWorkflowSettings.vue,530,select,无处理人时,v-model step.emptyFallbackUser,"[[""选中回读"", ""阻止提交并提示原因""], [""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+104,components\ApprovalWorkflowSettings.vue,531,option,阻止提交并提示原因,,"[[""选中回读"", ""阻止提交并提示原因""]]",通过
+105,components\ApprovalWorkflowSettings.vue,532,option,转给 {{ user.displayName }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+110,components\ApprovalWorkflowSettings.vue,541,select,审核节点移动到,"change moveTo(flow,step.stage,($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value='' ","[[""禁选"", ""请选择位置""], [""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+111,components\ApprovalWorkflowSettings.vue,541,option,请选择位置,,"[[""禁选"", ""请选择位置""]]",通过
+112,components\ApprovalWorkflowSettings.vue,541,option,{{target.name}},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+114,components\ApprovalWorkflowSettings.vue,549,option,未启用,,"[[""选择事件"", """"]]",通过
+115,components\ApprovalWorkflowSettings.vue,549,option,默认（事业部经理）,,"[[""选择事件"", ""__legacy__""]]",通过
+116,components\ApprovalWorkflowSettings.vue,550,option,{{ role.name }},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+118,components\ApprovalWorkflowSettings.vue,560,el-tab-pane,发布审核时长,,"[[""切换页签"", ""review-timing""]]",通过
+121,components\ApprovalWorkflowSettings.vue,579,el-tab-pane,增补/变更规则,,"[[""切换页签"", ""change-rules""]]",通过
+124,components\ApprovalWorkflowSettings.vue,586,input,,"change toggleUnlimited(item.key as keyof FormalSupplementPolicies, 'maximumCount', ($event.target as HTMLInputElement).checked)","[[""勾选"", true]]",通过
+125,components\ApprovalWorkflowSettings.vue,587,input,,v-model formalSupplementPolicies[item.key as keyof FormalSupplementPolicies].validDays,"[[""输入回读"", ""40""]]",通过
+126,components\ApprovalWorkflowSettings.vue,588,input,,"change toggleUnlimited(item.key as keyof FormalSupplementPolicies, 'validDays', ($event.target as HTMLInputElement).checked)","[[""勾选"", true]]",通过
+135,components\AuditLog.vue,148,el-option,BOM发布,,"[[""选中回读"", ""BOM发布""]]",通过
+141,components\BomClassificationCheck.vue,116,option,全部状态（ {{ report.items.length }} ）,,"[[""选中回读"", """"]]",通过
+142,components\BomClassificationCheck.vue,117,option,{{ label }} （ {{ count }} ）,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+144,components\BomEntryOptionsEditor.vue,74,form,,submit save,"[[""表单提交"", ""save""]]",通过
+146,components\BomEntryOptionsEditor.vue,89,input,'材质名称 ' + ((page - 1) * pageSize + index + 1),v-model row.material,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+147,components\BomEntryOptionsEditor.vue,98,input,,,"[[""联动回显"", null]]",通过
+148,components\BomEntryOptionsEditor.vue,105,textarea,材质备注,v-model row.note,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+150,components\BomEntryOptionsEditor.vue,118,textarea,每行一项,v-model text[field.key],"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+152,components\BomFilesDialog.vue,124,el-select,项目附件用途,v-model purpose,"[[""选中回读"", ""配图""], [""选中回读"", ""技术协议""], [""选中回读"", ""说明书""], [""选中回读"", ""其他""]]",通过
+153,components\BomFilesDialog.vue,124,el-option,item,,"[[""选中回读"", ""配图""], [""选中回读"", ""技术协议""], [""选中回读"", ""说明书""], [""选中回读"", ""其他""]]",通过
+178,components\BomHierarchyOverview.vue,855,el-select,查看项目,change loadHistory,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+179,components\BomHierarchyOverview.vue,856,el-option,item.code + ' · ' + item.name,,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+187,components\BomInventoryRecommendations.vue,272,div,,click panelVisible = false / keydown panelVisible = false,"[[""关闭浮层"", null]]",通过
+203,components\BomManager.vue,6908,BomImportPreview,,"close importFile = undefined / confirm value => { if(importFile && !hasStagedEdits && hasBomOperation('import')) emit('import', kind as BomKind, importFile, value); importFile = undefined }","[[""子组件事件转发"", ""close""], [""子组件事件转发"", ""confirm""]]",通过
+204,components\BomManager.vue,6912,input,,change importSelected,"[[""选择文件"", null]]",通过
+228,components\BomManager.vue,7017,option,{{ baseline.label }} {{ baselineChangeLabel(baseline) }},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+229,components\BomManager.vue,7032,ElDropdown,,command chooseClassification,"[[""子组件事件转发"", ""command""]]",通过
+254,components\BomManager.vue,7073,option,异常类型,,"[[""选中回读"", """"]]",通过
+255,components\BomManager.vue,7074,option,全部异常 ( {{ exceptionIndex.byRow.size }} ),,"[[""选中回读"", ""*""]]",通过
+256,components\BomManager.vue,7075,option,{{ type }}  ( {{ count }} ),,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+259,components\BomManager.vue,7083,option,{{ minutes ? `自动保存 ${minutes} 分钟` : '关闭自动保存' }},,"[[""选择事件"", ""0""], [""选择事件"", ""5""], [""选择事件"", ""10""]]",通过
+265,components\BomManager.vue,7094,option,项目汇总,,"[[""选中回读"", """"]]",通过
+266,components\BomManager.vue,7095,option,{{ assembly.drawingNumber || assembly.fileName }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+268,components\BomManager.vue,7098,option,全部分类,,"[[""选中回读"", ""All""]]",通过
+269,components\BomManager.vue,7100,option,{{ label }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+270,components\BomManager.vue,7101,option,待分类,,"[[""选中回读"", ""Unclassified""]]",通过
+271,components\BomManager.vue,7103,option,电气件,,"[[""选中回读"", ""Electrical""]]",通过
+273,components\BomManager.vue,7105,option,全部品牌,,"[[""选中回读"", """"]]",通过
+274,components\BomManager.vue,7105,option,{{ brand }},,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+276,components\BomManager.vue,7106,option,全部材质,,"[[""选中回读"", """"]]",通过
+277,components\BomManager.vue,7106,option,{{ material }},,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+287,components\BomManager.vue,7126,option,当前工作区 {{ activeDraftVersion ? ` · ${displayVersionLabel(activeDraftVersion.label)} 工作中 · ${formatBomVersionDate(activeDraftVersion)}` : ' · 修改后创建下一工作版' }},,"[[""选中回读"", ""current""]]",通过
+288,components\BomManager.vue,7127,option,{{ displayVersionLabel(version.label) }}  ·  {{ versionStateLabel(version.state) }}  ·  {{ formatBomVersionDate(version) }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+291,components\BomManager.vue,7144,div,,wheel stopComponentBomAutoScroll / pointerdown stopComponentBomAutoScroll / keydown stopComponentBomAutoScroll / contextmenu rowWindow.revealAll / selectstart rowWindow.onTextSelection / focusin rowWindow.rememberFocus / focusout rowWindow.forgetFocus,"[[""滚动、焦点、选择、右键"", [""stopComponentBomAutoScroll"", ""stopComponentBomAutoScroll"", ""stopComponentBomAutoScroll"", ""revealAll"", ""onTextSelection"", ""rememberFocus"", ""forgetFocus""]]]",通过
+309,components\BomManager.vue,7232,option,请选择分类,,"[[""禁选"", ""请选择分类""]]",通过
+310,components\BomManager.vue,7233,option,mechanicalCategoryHints[category],,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+313,components\BomManager.vue,7246,BomStructureToggle,`${expanded ? '折叠' : '展开'} ${row.drawingNumber || row.name}`,click displayMode === 'Structure' ? toggleStructureRow(structureKey) : toggleBomGroup(structureKey),"[[""子组件事件转发"", ""click""]]",通过
+330,components\BomManager.vue,7296,input,版本,v-model row.revision,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+333,components\BomManager.vue,7302,input,备注信息,v-model row.remark,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+335,components\BomManager.vue,7312,input,内联编辑材质,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+338,components\BomManager.vue,7319,input,内联编辑表面处理,blur commitInlineEdit(row) / keydown commitInlineEdit(row) / keydown cancelInlineEdit / v-model inlineValue,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+340,components\BomManager.vue,7322,input,表面处理,v-model row.surfaceTreatment,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+343,components\BomManager.vue,7329,input,热处理,v-model row.heatTreatment,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+344,components\BomManager.vue,7333,input,重量,v-model row.weight,"[[""输入回读"", ""40""], [""清空"", null]]",通过
+349,components\BomManager.vue,7346,option,否,,"[[""选择事件"", ""false""]]",通过
+350,components\BomManager.vue,7346,option,是,,"[[""选择事件"", ""true""]]",通过
+352,components\BomManager.vue,7351,option,—,,"[[""选择事件"", """"]]",通过
+353,components\BomManager.vue,7351,option,装配,,"[[""选择事件"", ""Assembly""]]",通过
+354,components\BomManager.vue,7351,option,调试,,"[[""选择事件"", ""Commissioning""]]",通过
+365,components\BomManager.vue,7429,option,30条/页,,"[[""选中回读"", ""30""]]",通过
+366,components\BomManager.vue,7429,option,50条/页,,"[[""选中回读"", ""50""]]",通过
+367,components\BomManager.vue,7429,option,100条/页,,"[[""选中回读"", ""100""]]",通过
+368,components\BomManager.vue,7429,option,200条/页,,"[[""选中回读"", ""200""]]",通过
+376,components\BomManager.vue,7475,a,下载 PDF,,"[[""下载链接"", null]]",通过
+407,components\BomManager.vue,7594,option,,,"[[""建议值输入"", ""样本甲""], [""建议值输入"", ""样本乙""]]",通过
+412,components\BomManager.vue,7597,option,20条/页,,"[[""选中回读"", ""20""]]",通过
+413,components\BomManager.vue,7597,option,50条/页,,"[[""选中回读"", ""50""]]",通过
+414,components\BomManager.vue,7597,option,100条/页,,"[[""选中回读"", ""100""]]",通过
+434,components\BomManager.vue,7640,div,,click !reclassifyPending && (reclassifyPreviewOpen = false),"[[""关闭浮层"", null]]",通过
+446,components\BomManager.vue,7674,option,mechanicalCategoryHints[category],,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+449,components\BomManager.vue,7675,option,否,,"[[""选中回读"", ""false""]]",通过
+450,components\BomManager.vue,7675,option,是,,"[[""选中回读"", ""true""]]",通过
+453,components\BomManager.vue,7676,option,{{ unit.name }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+472,components\BomManager.vue,7685,option,不设置,,"[[""选中回读"", """"]]",通过
+473,components\BomManager.vue,7685,option,装配,,"[[""选中回读"", ""Assembly""]]",通过
+474,components\BomManager.vue,7685,option,调试,,"[[""选中回读"", ""Commissioning""]]",通过
+503,components\BomManager.vue,7876,ReleaseCenter,,"edit-outside outsideEditing = true / cancel-new cancelReleaseEdit / create-outside switchReleaseTab('Outside', '') / review-documents (id, documentId) => { releaseDrawerOpen = false; emit('releaseReviewDocuments', id, documentId) } / retry-quantities refreshQuantities / create emit('releaseCreate', $event) / update-draft (releasePackageId, input) => emit('releaseUpdateDraft', releasePackageId, input) / delete-draft releasePackageId => emit('releaseDeleteDraft', releasePackageId) / upload (releasePackageId, file) => emit('releaseUpload', releasePackageId, file) / submit id => outsideMode ? emit('releaseSubmit', id) : submitReleaseWithRelationReminder(id) / withdraw releasePackageId => emit('releaseWithdraw', releasePackageId) / retry-u9 releasePackageId => emit('releaseRetryU9', releasePackageId) / retry-preview releasePackageId => emit('releaseRetryPreview', releasePackageId) / decide (taskId, decision, comment, note) => emit('releaseDecide', taskId, decision, comment, note) / transfer (taskId, targetUsername, comment) => emit('releaseTransfer', taskId, targetUsername, comment) / emergency-decide (taskId, decision, reason) => emit('releaseEmergencyDecide', taskId, decision, reason)","[[""子组件事件转发"", ""edit-outside""], [""子组件事件转发"", ""cancel-new""], [""子组件事件转发"", ""create-outside""], [""子组件事件转发"", ""review-documents""], [""子组件事件转发"", ""retry-quantities""], [""子组件事件转发"", ""create""], [""子组件事件转发"", ""update-draft""], [""子组件事件转发"", ""delete-draft""], [""子组件事件转发"", ""upload""], [""子组件事件转发"", ""submit""], [""子组件事件转发"", ""withdraw""], [""子组件事件转发"", ""retry-u9""], [""子组件事件转发"", ""retry-preview""], [""子组件事件转发"", ""decide""], [""子组件事件转发"", ""transfer""], [""子组件事件转发"", ""emergency-decide""]]",通过
+512,components\BomReleaseComparison.vue,66,option,{{ snapshot.label }} {{ snapshot.packageNumber && snapshot.packageNumber !== snapshot.label ? ` · ${snapshot.packageNumber}` : '' }},,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+530,components\BomSetConfigurations.vue,286,input,全选筛选结果,"change toggle(selectable.map(row => row.id), ($event.target as HTMLInputElement).checked)","[[""勾选"", true]]",通过
+548,components\ElectricalApprovalTask.vue,191,input,,v-model checked,"[[""勾选"", true]]",通过
+575,components\ElectricalDrawingReleasePanel.vue,337,ReleasePackageHistory,,select selectRelease,"[[""子组件事件转发"", ""select""]]",通过
+579,components\EngineeringKitDetails.vue,21,el-select,套件版本,v-model revisionId,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+580,components\EngineeringKitDetails.vue,21,el-option,"`V${String(item.versionNumber).padStart(2, '0')} ${item.state === 'Draft' ? '草稿' : '已发布'}`",,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+583,components\EngineeringKitLibrary.vue,294,el-select,筛选品牌,v-model brandFilter,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+584,components\EngineeringKitLibrary.vue,294,el-option,brand,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+593,components\EngineeringKitLibrary.vue,337,el-input,请输入套件名称,v-model form.name,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+594,components\EngineeringKitLibrary.vue,342,el-radio-button,Auto,,"[[""切换"", ""Auto""]]",通过
+595,components\EngineeringKitLibrary.vue,343,el-radio-button,Manual,,"[[""切换"", ""Manual""]]",通过
+596,components\EngineeringKitLibrary.vue,346,el-input,请输入套件型号,v-model form.model,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+597,components\EngineeringKitLibrary.vue,347,el-input,,,"[[""禁用"", ""M""]]",通过
+598,components\EngineeringKitLibrary.vue,351,el-input,备注信息（可选）,v-model form.description,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+599,components\EngineeringKitLibrary.vue,355,el-input,说明本次套件变化,v-model form.changeNote,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+600,components\EngineeringKitLibrary.vue,358,el-input,,,"[[""只读"", ""套件明细""]]",通过
+602,components\EngineeringKitLibrary.vue,363,el-select,输入料号、名称或型号搜索,v-model row.materialId,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+603,components\EngineeringKitLibrary.vue,363,el-option,materialLabel(material),,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+609,components\ExpenseRequests.vue,174,option,物料,,"[[""选中回读"", ""Material""]]",通过
+610,components\ExpenseRequests.vue,175,input,`第${index + 1}行物料编码`,v-model line.materialCode,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+614,components\ExpenseRequests.vue,207,textarea,审批意见,v-model comment,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+615,components\HistoricalBomReview.vue,113,el-select,'选择' + kindLabels[kind] + '候选料号',v-model choices[kind],"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+616,components\HistoricalBomReview.vue,114,el-option,code,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+626,components\HistoricalBomSync.vue,222,el-select,事业部,v-model filters.division,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+627,components\HistoricalBomSync.vue,223,el-option,division,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+628,components\HistoricalBomSync.vue,225,el-select,项目层级,v-model filters.level,"[[""选中回读"", ""root""], [""选中回读"", ""child""]]",通过
+629,components\HistoricalBomSync.vue,226,el-option,主项目,,"[[""选中回读"", ""root""]]",通过
+630,components\HistoricalBomSync.vue,226,el-option,子项目,,"[[""选中回读"", ""child""]]",通过
+631,components\HistoricalBomSync.vue,228,el-select,日期口径,v-model filters.dateField,"[[""选中回读"", ""date""], [""选中回读"", ""orderDate""]]",通过
+632,components\HistoricalBomSync.vue,229,el-option,建项日期,,"[[""选中回读"", ""date""]]",通过
+633,components\HistoricalBomSync.vue,229,el-option,订单日期,,"[[""选中回读"", ""orderDate""]]",通过
+634,components\HistoricalBomSync.vue,231,el-date-picker,,v-model filters.dates,"[[""日期回读"", [""2026-12-23"", ""2026-12-29""]]]",通过
+635,components\HistoricalBomSync.vue,233,el-select,核对结果,v-model filters.state,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+636,components\HistoricalBomSync.vue,234,el-option,label + ' ' + counts[key],,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+640,components\HistoricalBomSync.vue,244,el-checkbox,仅本次任务,v-model filters.jobOnly,"[[""切换"", true]]",通过
+641,components\HistoricalBomSync.vue,246,el-input-number,每批项目数,v-model batchSize,"[[""数字回读"", 37], [""下限"", 1], [""上限"", 100]]",通过
+666,components\MaterialBrandSelect.vue,13,el-option,legacyValue,,"[[""禁选"", ""旧品牌""]]",通过
+668,components\MaterialEditorDialog.vue,179,el-tab-pane,料品信息,,"[[""切换页签"", ""material""]]",通过
+669,components\MaterialEditorDialog.vue,180,el-tab-pane,关联物料,,"[[""切换页签"", ""relations""]]",通过
+670,components\MaterialEditorDialog.vue,181,el-tab-pane,验证内容,,"[[""切换页签"", ""validation""]]",通过
+676,components\MaterialEditorDialog.vue,207,el-input,materialCodePlaceholder,v-model form.materialCode,"[[""禁用"", ""P1""]]",通过
+678,components\MaterialEditorDialog.vue,209,el-select,请选择U9C对应分类,"change emit('categoryChange', String($event)) / v-model form.categoryCode","[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+679,components\MaterialEditorDialog.vue,209,el-option,`${category.code} ${category.name}`,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+680,components\MaterialEditorDialog.vue,210,el-select,,v-model form.kind,"[[""父级禁选"", ""Electrical""], [""父级禁选"", ""Standard""], [""父级禁选"", ""NonStandard""], [""父级禁选"", ""Product""]]",通过
+681,components\MaterialEditorDialog.vue,210,el-option,电气件,,"[[""父级禁选"", ""Electrical""]]",通过
+682,components\MaterialEditorDialog.vue,210,el-option,机械外购件,,"[[""父级禁选"", ""Standard""]]",通过
+683,components\MaterialEditorDialog.vue,210,el-option,非标机加件,,"[[""父级禁选"", ""NonStandard""]]",通过
+684,components\MaterialEditorDialog.vue,210,el-option,产品/组件,,"[[""父级禁选"", ""Product""]]",通过
+685,components\MaterialEditorDialog.vue,211,el-select,请选择U9C计量单位,v-model form.unitCode,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+686,components\MaterialEditorDialog.vue,211,el-option,unit.name,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+687,components\MaterialEditorDialog.vue,212,el-input,,v-model form.specification,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+688,components\MaterialEditorDialog.vue,213,el-input,,v-model form.material,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+689,components\MaterialEditorDialog.vue,214,el-input,,v-model form.brand,"[[""禁用"", ""甲""]]",通过
+690,components\MaterialEditorDialog.vue,215,el-input,,v-model form.surfaceTreatment,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+691,components\MaterialEditorDialog.vue,216,el-input-number,,v-model form.weight,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 9007199254740991]]",通过
+692,components\MaterialEditorDialog.vue,217,el-input-number,,v-model form.referencePrice,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 9007199254740991]]",通过
+694,components\MaterialEditorDialog.vue,220,el-input,https://...,v-model form.purchaseLink,"[[""输入回读"", ""https://example.test/""], [""清空"", null]]",通过
+711,components\MaterialImagePreview.vue,127,img,点击查看原图，可缩放和旋转,click originalOpen = true / keydown originalOpen = true / keydown originalOpen = true / error errorMessage = '图片无法显示，请重新加载或检查图片文件。',"[[""查看原图"", ""Enter""], [""查看原图"", "" ""], [""查看原图"", ""click""], [""错误提示"", null]]",通过
+716,components\MaterialInventory.vue,169,el-select,存储地点名称,v-model filters.warehouse,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+717,components\MaterialInventory.vue,170,el-option,warehouse,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+718,components\MaterialInventory.vue,172,el-select,库存品牌,v-model filters.brand,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+719,components\MaterialInventory.vue,173,el-option,brand,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+721,components\MaterialInventory.vue,176,el-option,projectCode,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+722,components\MaterialInventory.vue,178,el-select,库存子项目号,v-model filters.subproject,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+723,components\MaterialInventory.vue,179,el-option,subproject,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+724,components\MaterialInventory.vue,183,el-checkbox,仅显示现存量大于0,v-model filters.positiveStockOnly,"[[""切换"", true]]",通过
+726,components\MaterialManagement.vue,1856,el-form,,submit saveClassification,"[[""表单提交"", ""saveClassification""]]",通过
+727,components\MaterialManagement.vue,1858,el-select,PLM 业务分类,v-model classificationKind,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+728,components\MaterialManagement.vue,1859,el-option,label,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+744,components\MaterialManagement.vue,1874,el-select,筛选品牌,visible-change openBrandFilter / v-model brandFilter,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+745,components\MaterialManagement.vue,1874,el-option,brand,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+758,components\MaterialManagement.vue,1929,el-tab-pane,料品库存,,"[[""切换页签"", ""inventory""]]",通过
+768,components\MaterialManagement.vue,1975,el-select,,"update:model-value setApprovalCategoryCode(row.approval, String($event))","[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+769,components\MaterialManagement.vue,1975,el-option,`${category.code} ${category.name}`,,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+779,components\MaterialManagement.vue,2029,el-input-number,PLM料号起始流水,v-model numberingStartSequence,"[[""数字回读"", 1000000], [""下限"", 1000000], [""上限"", 9999999]]",通过
+782,components\MaterialManagement.vue,2033,el-checkbox,{{ field.label }},,"[[""切换"", [""A""]], [""切换"", [""A"", ""B""]]]",通过
+783,components\MaterialManagement.vue,2034,el-switch,,"update:model-value updateApprovalRequirement(rule.categoryCode, $event)","[[""切换"", null]]",通过
+784,components\MaterialManagement.vue,2047,el-tab-pane,分类维护,,"[[""切换页签"", ""rules""]]",通过
+787,components\MaterialManagement.vue,2052,el-tree,,node-click selectCategory,"[[""树选中"", null]]",通过
+790,components\MaterialManagement.vue,2062,el-select,,v-model categoryDraft.parentCode,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+791,components\MaterialManagement.vue,2062,el-option,`${item.code} ${item.name}`,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+793,components\MaterialManagement.vue,2064,el-select,,v-model categoryDraft.pdmKind,"[[""选中回读"", ""Electrical""], [""选中回读"", ""Standard""], [""选中回读"", ""NonStandard""], [""选中回读"", ""Product""]]",通过
+794,components\MaterialManagement.vue,2064,el-option,电气件,,"[[""选中回读"", ""Electrical""]]",通过
+795,components\MaterialManagement.vue,2064,el-option,机械外购件,,"[[""选中回读"", ""Standard""]]",通过
+796,components\MaterialManagement.vue,2064,el-option,非标机加件,,"[[""选中回读"", ""NonStandard""]]",通过
+797,components\MaterialManagement.vue,2064,el-option,产品/组件,,"[[""选中回读"", ""Product""]]",通过
+798,components\MaterialManagement.vue,2065,el-select,,v-model categoryDraft.defaultSupplyMode,"[[""选中回读"", ""Purchase""], [""选中回读"", ""Manufacture""], [""选中回读"", ""Outsource""]]",通过
+799,components\MaterialManagement.vue,2065,el-option,采购,,"[[""选中回读"", ""Purchase""]]",通过
+800,components\MaterialManagement.vue,2065,el-option,自制,,"[[""选中回读"", ""Manufacture""]]",通过
+801,components\MaterialManagement.vue,2065,el-option,委外,,"[[""选中回读"", ""Outsource""]]",通过
+811,components\MaterialManagement.vue,2133,el-checkbox,供给方式,,"[[""切换"", [""supplyMode""]]]",通过
+812,components\MaterialManagement.vue,2133,el-select,,v-model batchForm.supplyMode,"[[""选中回读"", ""Purchase""], [""选中回读"", ""Manufacture""], [""选中回读"", ""Outsource""]]",通过
+813,components\MaterialManagement.vue,2133,el-option,采购,,"[[""选中回读"", ""Purchase""]]",通过
+814,components\MaterialManagement.vue,2133,el-option,自制,,"[[""选中回读"", ""Manufacture""]]",通过
+815,components\MaterialManagement.vue,2133,el-option,委外,,"[[""选中回读"", ""Outsource""]]",通过
+816,components\MaterialManagement.vue,2134,el-checkbox,计量单位,,"[[""切换"", [""unitCode""]]]",通过
+817,components\MaterialManagement.vue,2134,el-select,,v-model batchForm.unitCode,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+818,components\MaterialManagement.vue,2134,el-option,unit.name,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+819,components\MaterialManagement.vue,2135,el-checkbox,规格,,"[[""切换"", [""specification""]]]",通过
+820,components\MaterialManagement.vue,2135,el-input,,v-model batchForm.specification,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+821,components\MaterialManagement.vue,2136,el-checkbox,材质,,"[[""切换"", [""material""]]]",通过
+822,components\MaterialManagement.vue,2136,el-input,,v-model batchForm.material,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+824,components\MaterialManagement.vue,2138,el-checkbox,表面处理,,"[[""切换"", [""surfaceTreatment""]]]",通过
+825,components\MaterialManagement.vue,2138,el-input,,v-model batchForm.surfaceTreatment,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+826,components\MaterialManagement.vue,2140,el-checkbox,备注,,"[[""切换"", [""remark""]]]",通过
+827,components\MaterialManagement.vue,2140,el-input,,v-model batchForm.remark,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+837,components\MaterialRelationDirectory.vue,165,el-select,筛选品牌,v-model brandFilter,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+838,components\MaterialRelationDirectory.vue,166,el-option,brand,,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+850,components\MaterialRelationEditor.vue,276,el-option,`${material.isEngineeringKit ? '【料品套件】' : ''}${material.materialCode} · ${material.materialName} · ${material.specification || '—'}`,,"[[""选中回读"", ""A""], [""禁选"", ""料B ·  · —（已归属：）""]]",通过
+854,components\MaterialRelationEditor.vue,297,el-checkbox,需要工程师核对,change normalizeGroup(group) / v-model group.isRequired,"[[""切换"", true]]",通过
+855,components\MaterialRelationEditor.vue,298,el-checkbox,只有一个有效候选时预选，工程师保存后生效,v-model group.autoSelectUnique,"[[""切换"", true]]",通过
+856,components\MaterialRelationEditor.vue,299,el-select,工程师选择方式,change normalizeGroup(group) / v-model group.selectionMode,"[[""选中回读"", ""Single""], [""选中回读"", ""Multiple""]]",通过
+857,components\MaterialRelationEditor.vue,299,el-option,只能选 1 项,,"[[""选中回读"", ""Single""]]",通过
+858,components\MaterialRelationEditor.vue,299,el-option,可同时选多项,,"[[""选中回读"", ""Multiple""]]",通过
+861,components\MaterialRelationEditor.vue,307,el-option,item.materialCode,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+863,components\MaterialRelationEditor.vue,316,el-select,,v-model option.quantityMode,"[[""选中回读"", ""PerMainQuantity""], [""选中回读"", ""Fixed""]]",通过
+864,components\MaterialRelationEditor.vue,316,el-option,按主物料数量,,"[[""选中回读"", ""PerMainQuantity""]]",通过
+865,components\MaterialRelationEditor.vue,316,el-option,固定数量,,"[[""选中回读"", ""Fixed""]]",通过
+866,components\MaterialRelationEditor.vue,317,el-input-number,,v-model option.quantityPerSet,"[[""数字回读"", 37], [""下限"", 1], [""上限"", 9007199254740991]]",通过
+867,components\MaterialRelationEditor.vue,318,el-checkbox,默认候选,v-model option.isDefault,"[[""切换"", true]]",通过
+872,components\MaterialReminderSettings.vue,41,form,,submit submit,"[[""表单提交"", ""submit""]]",通过
+882,components\MaterialValidationLinks.vue,54,el-select,验证分类,v-model category,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+883,components\MaterialValidationLinks.vue,54,el-option,c.name,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+928,components\OutsidePurchaseEditor.vue,182,option,请选择原因,,"[[""禁选"", ""请选择原因""]]",通过
+929,components\OutsidePurchaseEditor.vue,183,option,{{ name }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+935,components\OutsidePurchaseEditor.vue,215,option,{{ outsideKinds[type] }},,"[[""选中回读"", ""Electrical""], [""选中回读"", ""Standard""]]",通过
+937,components\OutsidePurchaseEditor.vue,218,option,项目 BOM,,"[[""选中回读"", ""bom""]]",通过
+938,components\OutsidePurchaseEditor.vue,219,option,料品主档,,"[[""选中回读"", ""master""]]",通过
+939,components\OutsidePurchaseEditor.vue,221,input,搜索物料,keydown find / search !search && find() / v-model search,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+957,components\ProductionWorkbench.vue,974,input,`勾选发布包 ${item.packageNumber}`,v-model checkedPackages,"[[""勾选"", true]]",通过
+967,components\ProgramTemplateLibrary.vue,791,el-input,审批意见（退回时必填）,v-model decisionComment,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+974,components\ProjectApplications.vue,567,select,BOM根节点类型,v-model approval.bomItemCategoryCode,"[[""选中回读"", ""0301""], [""选中回读"", ""0302""]]",通过
+977,components\ProjectBonusApprovalEditor.vue,74,option,多部门并行审批,,"[[""选择事件"", ""parallel""]]",通过
+979,components\ProjectBonusManager.vue,110,textarea,填写发货单 / 终验收报告编号、实际日期及完成情况；批准延期请注明审批记录。,v-model milestone,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+982,components\ProjectFileForms.vue,313,input,'物料名称 ' + (row + 1),v-model item.materialName,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+983,components\ProjectManager.vue,588,select,,v-model form.bomItemCategoryCode,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+986,components\ProjectReleaseChangeOverview.vue,59,option,{{ label }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+989,components\ProjectSettingsDrawer.vue,274,el-checkbox,BOM,change refreshCopyPreview() / v-model copyInput.copyBom,"[[""切换"", true]]",通过
+992,components\PurchaseAnalysis.vue,81,el-date-picker,开始日期,v-model filter.from,"[[""日期回读"", ""2026-12-23""]]",通过
+993,components\PurchaseAnalysis.vue,82,el-date-picker,结束日期,v-model filter.through,"[[""日期回读"", ""2026-12-23""]]",通过
+1003,components\PurchaseAnalysis.vue,95,el-input-number,采购次数下限,v-model filter.minOrders,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 9007199254740991]]",通过
+1004,components\PurchaseAnalysis.vue,95,el-input-number,采购次数上限,v-model filter.maxOrders,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 9007199254740991]]",通过
+1005,components\PurchaseAnalysis.vue,97,el-input-number,金额下限,v-model filter.minAmount,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 9007199254740991]]",通过
+1006,components\PurchaseAnalysis.vue,97,el-input-number,金额上限,v-model filter.maxAmount,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 9007199254740991]]",通过
+1007,components\PurchaseAnalysis.vue,98,el-input-number,价格涨幅下限,v-model filter.minPriceChange,"[[""数字回读"", 37], [""下限"", -9007199254740991], [""上限"", 9007199254740991]]",通过
+1008,components\PurchaseAnalysis.vue,98,el-input-number,小额订单阈值,v-model filter.smallOrderAmount,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 9007199254740991]]",通过
+1009,components\PurchaseAnalysis.vue,99,el-input-number,高频采购次数,v-model filter.frequentOrders,"[[""数字回读"", 37], [""下限"", 2], [""上限"", 9007199254740991]]",通过
+1010,components\PurchaseAnalysis.vue,99,el-input-number,零散采购窗口,v-model filter.fragmentDays,"[[""数字回读"", 37], [""下限"", 1], [""上限"", 365]]",通过
+1011,components\PurchaseAnalysis.vue,100,el-select,排名数量,v-model filter.top,"[[""选中回读"", 10], [""选中回读"", 20], [""选中回读"", 50], [""选中回读"", 100], [""选中回读"", 200]]",通过
+1012,components\PurchaseAnalysis.vue,100,el-option,`${n}项`,,"[[""选中回读"", 10], [""选中回读"", 20], [""选中回读"", 50], [""选中回读"", 100], [""选中回读"", 200]]",通过
+1013,components\PurchaseAnalysis.vue,101,el-select,金额分析维度,v-model filter.dimension,"[[""选中回读"", ""material""], [""选中回读"", ""category""], [""选中回读"", ""supplier""]]",通过
+1014,components\PurchaseAnalysis.vue,101,el-option,物料,,"[[""选中回读"", ""material""]]",通过
+1015,components\PurchaseAnalysis.vue,101,el-option,物料分类,,"[[""选中回读"", ""category""]]",通过
+1016,components\PurchaseAnalysis.vue,101,el-option,供应商,,"[[""选中回读"", ""supplier""]]",通过
+1017,components\PurchaseAnalysis.vue,111,el-tab-pane,tab.label,,"[[""切换页签"", ""A""], [""切换页签"", ""B""]]",通过
+1025,components\PurchaseCostSettings.vue,126,el-form,,submit save,"[[""表单提交"", ""save""]]",通过
+1031,components\PurchaseCostSettings.vue,135,el-input-number,每批料号数,v-model form.batchSize,"[[""数字回读"", 37], [""下限"", 1], [""上限"", 75]]",通过
+1056,components\ReleaseCenter.vue,1623,option,{{ item.label }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1058,components\ReleaseCenter.vue,1628,option,普通,,"[[""选中回读"", ""Normal""]]",通过
+1059,components\ReleaseCenter.vue,1628,option,优先,,"[[""选中回读"", ""Priority""]]",通过
+1060,components\ReleaseCenter.vue,1628,option,紧急,,"[[""选中回读"", ""Urgent""]]",通过
+1073,components\ReleaseCenter.vue,1765,option,普通,,"[[""选择事件"", ""Normal""]]",通过
+1074,components\ReleaseCenter.vue,1765,option,优先,,"[[""选择事件"", ""Priority""]]",通过
+1075,components\ReleaseCenter.vue,1765,option,紧急,,"[[""选择事件"", ""Urgent""]]",通过
+1076,components\ReleaseCenter.vue,1766,ElDatePicker,`${deliveryItemLabel(row.item)}需求时间`,"update:model-value setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)","[[""日期回读"", ""2026-12-23""]]",通过
+1079,components\ReleaseCenter.vue,1775,option,普通,,"[[""选择事件"", ""Normal""]]",通过
+1080,components\ReleaseCenter.vue,1775,option,优先,,"[[""选择事件"", ""Priority""]]",通过
+1081,components\ReleaseCenter.vue,1775,option,紧急,,"[[""选择事件"", ""Urgent""]]",通过
+1082,components\ReleaseCenter.vue,1776,ElDatePicker,`${deliveryItemLabel(row.item)}需求时间`,"update:model-value setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)","[[""日期回读"", ""2026-12-23""]]",通过
+1084,components\ReleaseCenter.vue,1781,input,row.change === '修改' ? '已发布物料的修改随本次变更单一起发布，不能单独顺延' : '删除项必须明确确认后才生效',,"[[""禁用"", ""on""]]",通过
+1086,components\ReleaseCenter.vue,1785,option,普通,,"[[""选择事件"", ""Normal""]]",通过
+1087,components\ReleaseCenter.vue,1785,option,优先,,"[[""选择事件"", ""Priority""]]",通过
+1088,components\ReleaseCenter.vue,1785,option,紧急,,"[[""选择事件"", ""Urgent""]]",通过
+1089,components\ReleaseCenter.vue,1786,ElDatePicker,`${deliveryItemLabel(row.item)}需求时间`,"update:model-value setBomItemDeliveryOverride(row.item.id!, itemDeliveryOverride(row.item.id!).priority, $event)","[[""日期回读"", ""2026-12-23""]]",通过
+1099,components\ReleaseCenter.vue,1883,div,,click itemCommentOpen = false,"[[""关闭浮层"", null]]",通过
+1101,components\ReleaseCenter.vue,1891,form,,submit saveItemComment,"[[""表单提交"", ""saveItemComment""]]",通过
+1102,components\ReleaseCenter.vue,1892,textarea,物料审批批注,v-model itemCommentText,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1106,components\ReleaseCenter.vue,1900,div,,click transferOpen = false,"[[""关闭浮层"", null]]",通过
+1122,components\ReleaseDrawingReviewPanel.vue,204,option,全部图纸,,"[[""选中回读"", ""all""]]",通过
+1123,components\ReleaseDrawingReviewPanel.vue,204,option,待确认,,"[[""选中回读"", ""Pending""]]",通过
+1124,components\ReleaseDrawingReviewPanel.vue,204,option,已确认,,"[[""选中回读"", ""Confirmed""]]",通过
+1125,components\ReleaseDrawingReviewPanel.vue,204,option,待修改,,"[[""选中回读"", ""Issue""]]",通过
+1135,components\ReleaseOplPicker.vue,67,option,未完成,,"[[""选中回读"", ""未完成""]]",通过
+1136,components\ReleaseOplPicker.vue,67,option,全部有效状态,,"[[""选中回读"", """"]]",通过
+1137,components\ReleaseOplPicker.vue,67,option,已完成,,"[[""选中回读"", ""已完成""]]",通过
+1138,components\ReleaseOplPicker.vue,68,select,关联OPL问题责任人,v-model ownerFilter,"[[""选中回读"", ""全部责任人""], [""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1139,components\ReleaseOplPicker.vue,69,option,全部责任人,,"[[""选中回读"", ""全部责任人""]]",通过
+1140,components\ReleaseOplPicker.vue,70,option,{{ owner.name }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1143,components\ReleaseOplPicker.vue,83,input,移除不可用OPL关联,"change toggle(id, false)","[[""勾选"", false]]",通过
+1154,components\ReleaseReasonPicker.vue,55,input,变更原因 正式补充,v-model selected,"[[""勾选"", true]]",通过
+1174,components\SparePartWorkbench.vue,477,input,,v-model manual.materialCode,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1175,components\SparePartWorkbench.vue,484,input,,v-model manual.material,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1176,components\SparePartWorkbench.vue,490,input,搜索当前BOM,v-model bomQuery,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1179,components\SparePartWorkbench.vue,540,input,,v-model detail.materialCode,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1189,components\StandardCategoryManager.vue,205,el-input,categoryForm.parentId ? '沿用所属一级分类编号' : '保存时自动生成，如 UTJ-01',,"[[""只读"", ""分类甲""]]",通过
+1190,components\StandardCategoryManager.vue,206,el-select,顶级分类,v-model categoryForm.parentId,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1191,components\StandardCategoryManager.vue,206,el-option,item.name,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1194,components\StandardCategoryManager.vue,219,el-switch,,v-model categoryForm.isActive,"[[""切换"", true]]",通过
+1221,components\StandardLibrary.vue,762,el-select,选择标准物料分类,v-model moveCategoryId,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1222,components\StandardLibrary.vue,762,el-option,item.code ? `${item.name}（${item.code}）` : item.name,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1226,components\StandardLibrary.vue,775,el-select,筛选品牌,v-model eligibleBrand,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+1231,components\StandardLibrary.vue,803,el-tree,,check updateAddCategories,"[[""树勾选"", null]]",通过
+1240,components\StandardLibrary.vue,820,MaterialImageAdd,,click batchImageInput?.click(),"[[""子组件事件转发"", ""click""]]",通过
+1241,components\StandardLibrary.vue,826,el-input,batchValue(field.key),,"[[""禁用"", ""只读tags""]]",通过
+1242,components\StandardLibrary.vue,827,el-select,,v-model batchRecommendation,"[[""选中回读"", ""Keep""], [""选中回读"", ""Recommended""], [""选中回读"", ""NotRecommended""]]",通过
+1243,components\StandardLibrary.vue,827,el-option,保持不变,,"[[""选中回读"", ""Keep""]]",通过
+1244,components\StandardLibrary.vue,827,el-option,设为推荐,,"[[""选中回读"", ""Recommended""]]",通过
+1245,components\StandardLibrary.vue,827,el-option,取消推荐,,"[[""选中回读"", ""NotRecommended""]]",通过
+1246,components\StandardLibrary.vue,827,el-input,,,"[[""禁用"", ""只读isRecommended""]]",通过
+1247,components\StandardLibrary.vue,828,el-input,,,"[[""禁用"", ""只读purchaseLink""]]",通过
+1248,components\StandardLibrary.vue,829,el-input,,,"[[""禁用"", ""只读remark""]]",通过
+1250,components\StandardLibrary.vue,830,el-input,,v-model batchSelectionAdvice,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1251,components\StandardLibrary.vue,830,el-input,,,"[[""禁用"", ""只读selectionAdvice""]]",通过
+1268,components\StandardStructureLibrary.vue,294,el-tree,,node-click categoryId = $event.id,"[[""树选中"", null]]",通过
+1275,components\StandardStructureLibrary.vue,306,option,正常,,"[[""选中回读"", ""active""]]",通过
+1276,components\StandardStructureLibrary.vue,306,option,已停用,,"[[""选中回读"", ""inactive""]]",通过
+1277,components\StandardStructureLibrary.vue,306,option,回收站,,"[[""选中回读"", ""deleted""]]",通过
+1287,components\StandardStructureLibrary.vue,327,el-tree,,node-click selectNode,"[[""树选中"", null]]",通过
+1288,components\StandardStructureLibrary.vue,334,select,标准结构版本,v-model revisionId,"[[""选中回读"", """"], [""选中回读"", ""B""], [""选中回读"", ""A""]]",通过
+1289,components\StandardStructureLibrary.vue,334,option,{{ structureVersion(rev.version) }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1290,components\StandardStructureLibrary.vue,334,option,{{ structureVersion(revision.version) }},,"[[""选中回读"", """"]]",通过
+1295,components\StandardStructureLibrary.vue,344,el-select,选择标准结构,update:model-value selectStructure,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+1296,components\StandardStructureLibrary.vue,344,el-option,`${s.code} · ${s.name}`,,"[[""选择事件"", ""A""], [""选择事件"", ""B""]]",通过
+1297,components\StandardStructureLibrary.vue,344,el-select,BOM来源版本,v-model revisionId,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1298,components\StandardStructureLibrary.vue,344,el-option,structureVersion(rev.version),,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1303,components\StandardStructureLibrary.vue,364,el-select,选择一份或多份根图档,v-model moveIds,"[[""选中回读"", [""A""]], [""选中回读"", [""A"", ""B""]]]",通过
+1304,components\StandardStructureLibrary.vue,364,el-option,`${s.code} · ${s.name}`,,"[[""选中回读"", [""A""]], [""选中回读"", [""A"", ""B""]]]",通过
+1314,components\StandardStructureLibrary.vue,369,el-select,顶级分类,clear categoryForm.parentId = null / v-model categoryForm.parentId,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1315,components\StandardStructureLibrary.vue,369,el-option,c.name,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1318,components\StandardStructureLibrary.vue,371,el-select,选择有BOM维护权限的项目,v-model targetProjectId,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1319,components\StandardStructureLibrary.vue,371,el-option,`${p.code} · ${p.name}`,,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1326,components\StockCycleDialog.vue,124,input,'调整 ' + a.row.material.materialCode,v-model a.selected,"[[""勾选"", true]]",通过
+1342,components\StockedMaterials.vue,326,el-input,搜索可选料品,keyup searchEligible / v-model eligibleQuery,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1343,components\StockedMaterials.vue,326,el-select,筛选可选料品品牌,v-model eligibleBrand,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+1346,components\StockedMaterials.vue,331,el-tree,,"check (_node: unknown, checked: { checkedKeys: string[] }) => targetIds = checked.checkedKeys","[[""树勾选"", null]]",通过
+1349,components\StockedMaterials.vue,338,el-input-number,安全库存量,v-model form.safetyStockQuantity,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 999999999999]]",通过
+1350,components\StockedMaterials.vue,338,el-input-number,再订货量,v-model form.reorderQuantity,"[[""数字回读"", 37], [""下限"", 0], [""上限"", 999999999999]]",通过
+1355,components\StockedMaterialSettings.vue,62,el-form,,submit save,"[[""表单提交"", ""save""]]",通过
+1357,components\StockedMaterialSettings.vue,69,el-input-number,label,v-model value.settings.cycle[key],"[[""数字回读"", 37], [""下限"", 1], [""上限"", 100]]",通过
+1359,components\StockedMaterialSettings.vue,76,el-radio,所有获授权人员,,"[[""切换"", true]]",通过
+1360,components\StockedMaterialSettings.vue,76,el-radio,从获授权人员中指定,,"[[""切换"", false]]",通过
+1361,components\StockedMaterialSettings.vue,78,el-option,user.displayName || '姓名待补充',,"[[""选中回读"", [""A""]], [""选中回读"", [""A"", ""B""]]]",通过
+1364,components\StorageSettings.vue,288,input,,v-model storageDraft.checkoutAutoReleaseEnabled,"[[""勾选"", true]]",通过
+1365,components\StorageSettings.vue,289,input,,v-model storageDraft.checkoutIdleReleaseMinutes,"[[""输入回读"", ""40""]]",通过
+1366,components\StorageSettings.vue,290,input,,v-model storageDraft.checkoutReleaseCountdownSeconds,"[[""输入回读"", ""40""]]",通过
+1369,components\StorageSettings.vue,354,el-tab-pane,BOM资料校验,,"[[""切换页签"", ""bom-validation""]]",通过
+1375,components\U9BomQuery.vue,154,el-input,,,"[[""禁用"", ""测试组织""]]",通过
+1380,components\U9BomQuery.vue,203,el-input,,v-model editor.bomVersionCode,"[[""禁用"", ""V01""]]",通过
+1382,components\U9BomQuery.vue,206,el-date-picker,,v-model editor.effectiveDate,"[[""日期回读"", ""2026-12-23""]]",通过
+1383,components\U9BomQuery.vue,207,el-date-picker,,v-model editor.disableDate,"[[""日期回读"", ""2026-12-23""]]",通过
+1387,components\U9BomQuery.vue,213,el-input-number,,v-model scope.row.sequence,"[[""数字回读"", 37], [""下限"", 1], [""上限"", 9007199254740991]]",通过
+1388,components\U9BomQuery.vue,214,el-input,,v-model scope.row.itemCode,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1389,components\U9BomQuery.vue,216,el-input,,v-model scope.row.issueUomCode,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1390,components\U9BomQuery.vue,218,el-input,,v-model scope.row.remark,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1394,components\U9BomQuery.vue,232,el-checkbox,我已核对母件、版本、子件、用量和接口路径,v-model confirmed,"[[""切换"", true]]",通过
+1395,components\U9BomQuery.vue,233,el-input,,v-model confirmation,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1398,components\U9IntegrationManagement.vue,646,el-tab-pane,基础设置,,"[[""切换页签"", ""base""]]",通过
+1399,components\U9IntegrationManagement.vue,655,el-input,http://服务器/U9,v-model integration.baseUrl,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1400,components\U9IntegrationManagement.vue,656,el-input,,v-model integration.clientId,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1401,components\U9IntegrationManagement.vue,657,el-input,,v-model integration.enterpriseCode,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1403,components\U9IntegrationManagement.vue,659,el-input,,v-model integration.userCode,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1404,components\U9IntegrationManagement.vue,661,el-input,,v-model integration.clientSecret,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1407,components\U9IntegrationManagement.vue,672,el-tab-pane,接口设置,,"[[""切换页签"", ""interfaces""]]",通过
+1408,components\U9IntegrationManagement.vue,678,el-input,,v-model integration.customerQueryPath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1409,components\U9IntegrationManagement.vue,684,el-input,,v-model integration.itemCreatePath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1410,components\U9IntegrationManagement.vue,685,el-input,,v-model integration.itemQueryPath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1411,components\U9IntegrationManagement.vue,686,el-input,,v-model integration.itemModifyPath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1412,components\U9IntegrationManagement.vue,687,el-input,,v-model integration.itemDeletePath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1413,components\U9IntegrationManagement.vue,693,el-input,,v-model inventorySyncForm.queryPath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1414,components\U9IntegrationManagement.vue,694,el-input,,v-model procurementSyncForm.queryPath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1415,components\U9IntegrationManagement.vue,700,el-input,,v-model integration.bomCreatePath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1416,components\U9IntegrationManagement.vue,701,el-input,,v-model integration.bomQueryPath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1417,components\U9IntegrationManagement.vue,702,el-input,,v-model integration.bomModifyPath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1418,components\U9IntegrationManagement.vue,703,el-input,,v-model integration.bomDeletePath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1419,components\U9IntegrationManagement.vue,704,el-input,,v-model integration.bomBatchUnapprovePath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1420,components\U9IntegrationManagement.vue,705,el-input,,v-model integration.bomBipQueryPagePath,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1421,components\U9IntegrationManagement.vue,708,el-checkbox,启用人工确认后的真实写入,v-model integration.writeEnabled,"[[""切换"", true]]",通过
+1437,components\U9IntegrationManagement.vue,792,el-input-number,料号每页上限,v-model fullSyncForm.referencePageSize,"[[""数字回读"", 100], [""下限"", 100], [""上限"", 1000]]",通过
+1453,components\U9IntegrationManagement.vue,898,el-input-number,历史范围（月）,v-model purchaseSettings.historyMonths,"[[""数字回读"", 37], [""下限"", 1], [""上限"", 120]]",通过
+1454,components\U9IntegrationManagement.vue,899,el-input-number,同步间隔（分钟）,v-model purchaseSettings.intervalMinutes,"[[""数字回读"", 37], [""下限"", 15], [""上限"", 1440]]",通过
+1455,components\U9IntegrationManagement.vue,900,el-switch,自动同步,v-model purchaseSettings.autoSync,"[[""切换"", true]]",通过
+1457,components\U9IntegrationManagement.vue,909,el-tab-pane,钉钉应用,,"[[""切换页签"", ""dingtalk""]]",通过
+1458,components\U9IntegrationManagement.vue,912,el-tab-pane,常备件设置,,"[[""切换页签"", ""stocked-materials""]]",通过
+1459,components\U9IntegrationManagement.vue,915,el-tab-pane,未税成本同步,,"[[""切换页签"", ""purchase-cost""]]",通过
+1469,components\UnreleasedMaterials.vue,90,option,全部部门,,"[[""选中回读"", """"]]",通过
+1470,components\UnreleasedMaterials.vue,91,option,{{ unit }},,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+1472,components\UnreleasedMaterials.vue,92,option,全部工程师,,"[[""选中回读"", """"]]",通过
+1473,components\UnreleasedMaterials.vue,93,option,{{ engineer.name }},,"[[""选中回读"", ""A""], [""选中回读"", ""B""]]",通过
+1477,components\UnreleasedMaterials.vue,113,input,全选可延期物料,change toggle,"[[""勾选"", true]]",通过
+1482,components\UnreleasedMaterials.vue,140,option,请选择,,"[[""选中回读"", """"]]",通过
+1483,components\UnreleasedMaterials.vue,140,option,{{ r }},,"[[""选中回读"", ""样本甲""], [""选中回读"", ""样本乙""]]",通过
+1484,components\UnreleasedMaterials.vue,141,input,其他延期原因,v-model other,"[[""输入回读"", ""测试甲""], [""清空"", null]]",通过
+1485,components\UnreleasedMaterials.vue,142,el-date-picker,选择预计发布日期,v-model until,"[[""日期回读"", ""2026-12-23""]]",通过
