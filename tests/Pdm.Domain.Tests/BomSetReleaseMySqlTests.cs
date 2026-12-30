@@ -68,6 +68,28 @@ public sealed class BomSetReleaseMySqlTests
             var published = await reopened.ListReleasePackagesAsync(projectId, default);
             Assert.True(published.Single(package => package.Id == draft.Id).EnablesHistoricalBomSync);
             Assert.False(published.Single(package => package.Id == drawing.Id).EnablesHistoricalBomSync);
+
+            var electrical = Package(projectId, BomKind.Electrical) with
+            {
+                Number = "RP-ELECTRICAL-LEGACY", Scope = ReleaseScope.ElectricalFormal,
+                State = ReleasePackageState.Published, PublishedAt = DateTimeOffset.UtcNow, PublishedPath = "release"
+            };
+            await repository.CreateReleasePackageAsync(electrical, default);
+            var locked = (await repository.FindReleasePackageAsync(electrical.Id, default))!;
+            var key = new U9BomLedgerKey(projectId, ProjectBomHeaderKind.Electrical, "01", "7", "02010010361", "A1");
+            var ledger = new U9BomLedger(key, 1, [], [], null, null, null);
+            await repository.SaveBomLedgerAsync(ledger, 0, default);
+            var audit = new AuditEntry(Guid.NewGuid(), DateTimeOffset.UtcNow, "qa", "u9.bom.historical-electrical-create",
+                nameof(ReleasePackage), locked.Id.ToString(), "隔离验证") { ProjectScopeId = projectId };
+            await Assert.ThrowsAsync<PdmConflictException>(() => repository.BeginHistoricalElectricalCreationAsync(
+                ledger, locked.Id, locked.RowVersion, audit, default));
+            Assert.False((await reopened.FindReleasePackageAsync(locked.Id, default))!.EnablesHistoricalBomSync);
+            Assert.DoesNotContain(await reopened.ListProjectAuditAsync(projectId, 50, default), entry => entry.Id == audit.Id);
+            var allowed = ledger with { Key = key with { ItemCode = "02010010362" } };
+            await repository.BeginHistoricalElectricalCreationAsync(allowed, locked.Id, locked.RowVersion, audit, default);
+            Assert.True((await reopened.FindReleasePackageAsync(locked.Id, default))!.EnablesHistoricalBomSync);
+            Assert.Contains(await reopened.ReadBomLedgersAsync(projectId, default), entry => entry.Key == allowed.Key);
+            Assert.Contains(await reopened.ListProjectAuditAsync(projectId, 50, default), entry => entry.Id == audit.Id);
         }
         finally
         {

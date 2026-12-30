@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
@@ -33,6 +34,13 @@ public static partial class ProjectWorkbookHeader
     private static readonly XNamespace Rel = "http://schemas.openxmlformats.org/package/2006/relationships";
     private static readonly XNamespace DocRel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     public static byte[] Apply(byte[] workbook, ProjectWorkbookMetadata metadata, int removeRows = 0, int originalHeaderRow = 1)
+        => ApplyCore(workbook, metadata, removeRows, originalHeaderRow, null);
+
+    internal static byte[] ApplyBom(byte[] workbook, ProjectWorkbookMetadata metadata, Action<XmlWriter> writeRows)
+        => ApplyCore(workbook, metadata, 6, 7, writeRows);
+
+    private static byte[] ApplyCore(byte[] workbook, ProjectWorkbookMetadata metadata, int removeRows,
+        int originalHeaderRow, Action<XmlWriter>? writeBomRows)
     {
         using var stream = new MemoryStream(); stream.Write(workbook); stream.Position=0;
         using(var archive = new ZipArchive(stream,ZipArchiveMode.Update,true))
@@ -119,12 +127,50 @@ public static partial class ProjectWorkbookHeader
                 Save($"xl/drawings/_rels/{drawing}.rels", XDocument.Parse(
                     $"<Relationships xmlns='{Rel}'><Relationship Id='image' Type='{DocRel}/image' Target='../media/uplm-company-logo.png'/></Relationships>"));
                 var sheetId=index.ToString(CultureInfo.InvariantCulture);names.Elements().Where(e=>(string?)e.Attribute("name")=="_xlnm.Print_Titles" && (string?)e.Attribute("localSheetId")==sheetId).Remove();var sheetName=(string?)book.Root.Element(Ns+"sheets")!.Elements().ElementAt(index).Attribute("name")??"Sheet";names.Add(new XElement(Ns+"definedName",new XAttribute("name","_xlnm.Print_Titles"),new XAttribute("localSheetId",sheetId),$"'{sheetName.Replace("'","''")}'!$1:${originalHeaderRow+delta}"));
-                var order="sheetPr dimension sheetViews sheetFormatPr cols sheetData sheetProtection protectedRanges scenarios autoFilter sortState dataConsolidate customSheetViews mergeCells phoneticPr conditionalFormatting dataValidations hyperlinks printOptions pageMargins pageSetup headerFooter rowBreaks colBreaks drawing legacyDrawing legacyDrawingHF picture tableParts extLst".Split(' ');var elements=root.Elements().OrderBy(e=>Array.IndexOf(order,e.Name.LocalName) is var o && o>=0?o:99).ToArray();root.ReplaceNodes(elements);Save(path,sheet);
+                var order="sheetPr dimension sheetViews sheetFormatPr cols sheetData sheetProtection protectedRanges scenarios autoFilter sortState dataConsolidate customSheetViews mergeCells phoneticPr conditionalFormatting dataValidations hyperlinks printOptions pageMargins pageSetup headerFooter rowBreaks colBreaks drawing legacyDrawing legacyDrawingHF picture tableParts extLst".Split(' ');var elements=root.Elements().OrderBy(e=>Array.IndexOf(order,e.Name.LocalName) is var o && o>=0?o:99).ToArray();root.ReplaceNodes(elements);
+                if (writeBomRows is not null && path == "xl/worksheets/sheet1.xml")
+                    SaveBomSheet(archive, path, root, writeBomRows);
+                else Save(path,sheet);
             }
             Save("xl/workbook.xml",book);Save("[Content_Types].xml",types);
         }
         return stream.ToArray();
     }
+
+    // 仅对 BomWorkbook 提供的主表模板流写，整套公共页眉、合并、打印和附表逻辑均在上方完成。
+    private static void SaveBomSheet(ZipArchive archive, string path, XElement root,
+        Action<XmlWriter> writeRows)
+    {
+        archive.GetEntry(path)!.Delete();
+        using var target = archive.CreateEntry(path).Open();
+        using var writer = XmlWriter.Create(target, new XmlWriterSettings { Indent = false });
+        void StartElement(XElement element)
+        {
+            using var reader = element.CreateReader();
+            reader.MoveToContent();
+            writer.WriteStartElement(reader.Prefix, reader.LocalName, reader.NamespaceURI);
+            writer.WriteAttributes(reader, true);
+        }
+
+        writer.WriteStartDocument(true);
+        StartElement(root);
+        var sheetData = root.Element(Ns + "sheetData") ?? throw new InvalidDataException("BOM 工作表缺少明细表头。");
+        foreach (var node in root.Nodes())
+        {
+            if (!ReferenceEquals(node, sheetData))
+            {
+                node.WriteTo(writer);
+                continue;
+            }
+            StartElement(sheetData);
+            foreach (var header in sheetData.Nodes()) header.WriteTo(writer);
+            writeRows(writer);
+            writer.WriteEndElement();
+        }
+        writer.WriteEndElement();
+        writer.WriteEndDocument();
+    }
+
     private static int ColumnNumber(string value) => value.Aggregate(0,(n,c)=>n*26+c-'A'+1);
     private static string Column(int index){var result="";for(var n=index+1;n>0;n=(n-1)/26)result=(char)('A'+(n-1)%26)+result;return result;}
 }

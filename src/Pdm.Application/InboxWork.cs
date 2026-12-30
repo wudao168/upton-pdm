@@ -179,7 +179,7 @@ public static class InboxWork
                 project.Id, null, source, item.At, null) { WorkKind = "todo" });
         }
         var tasks = raw.Where(n => n.ProjectId is Guid pid ? Allowed(pid)
-            : OwnManual(n, actor, company) || n.Category is "MaterialMasterRejected" or "QualityReviewPending").ToArray();
+            : OwnManual(n, actor, company) || n.Category is "MaterialMasterRejected" or "MaterialCodeApplicationRejected" or "QualityReviewPending").ToArray();
         var stale = (await inbox.ReviewAsync(tasks.Where(n => n.Category.StartsWith("DrawingReview") || n.Category.StartsWith("EditLock")
             || n.Category.StartsWith("Release") || n.Category == "project-plan-approval").ToArray(), ct))
             .Select(d => d.Notification.Id).ToHashSet();
@@ -215,12 +215,13 @@ public static class InboxWork
             }
             if (n.Category == "MaterialCodeApplicationRejected")
             {
-                if (!materialCache.TryGetValue(id, out var rows))
-                    materialCache[id] = rows = await materials.ListMaterialCodeApplicationsAsync(id, null, ct);
-                var a = rows.FirstOrDefault(x => x.Id == key);
+                var a = await materials.FindMaterialCodeApplicationAsync(key, ct);
                 if (a?.Status != MaterialCodeApplicationStatus.Rejected || !actor.Equals(a.RequestedBy, StringComparison.OrdinalIgnoreCase)
-                    || rows.Any(x => x.RequestedAt > a.RequestedAt && (a.BomItemId != null && x.BomItemId == a.BomItemId
-                        || a.BomHeaderKind != null && x.BomHeaderKind == a.BomHeaderKind))) continue;
+                    || a.CompanyId is Guid sourceCompany && sourceCompany != company) continue;
+                if (!materialCache.TryGetValue(a.ProjectId, out var rows))
+                    materialCache[a.ProjectId] = rows = await materials.ListMaterialCodeApplicationsAsync(a.ProjectId, null, ct);
+                if (rows.Any(x => x.RequestedAt > a.RequestedAt && (a.BomItemId != null && x.BomItemId == a.BomItemId
+                    || a.BomHeaderKind != null && x.BomHeaderKind == a.BomHeaderKind))) continue;
             }
             if (n.Category == "MaterialMasterRejected")
             {

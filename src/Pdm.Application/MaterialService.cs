@@ -260,22 +260,32 @@ public sealed class MaterialService(
 
     public async Task<IReadOnlyList<MaterialCodeApplication>> ListCodeApplicationsAsync(Guid? projectId, MaterialCodeApplicationStatus? status, string actor, UserRole role, CancellationToken cancellationToken, bool businessInbox = false)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.ProjectView, cancellationToken);
+        if (projectId.HasValue && !await repository.HasProjectContentReadAccessAsync(projectId.Value, actor, role, cancellationToken))
+            throw new UnauthorizedAccessException("当前账号无权查看该项目的料品引用。");
         var result = new List<MaterialCodeApplication>();
         var applications = await materials.ListMaterialCodeApplicationsAsync(projectId, status, cancellationToken);
         if (applications.Count == 0) return result;
-        var ids = applications.Select(x => x.ProjectId).Distinct().ToArray();
+        var ids = applications.Where(application => application.BomHeaderKind is not null).Select(x => x.ProjectId).Distinct().ToArray();
         var missing = ids.Where(id => !AuthorizationPolicy.TryGetRequestProjectGrant(id, actor, out _)).ToArray();
         var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, missing,
             missing.Length == 0 ? [] : await repository.FindProjectsAsync(missing, cancellationToken), actor, cancellationToken);
         var checks = new ApprovalListChecks();
+        var user = await repository.FindUserAsync(actor, cancellationToken);
+        var materialView = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialView, cancellationToken);
         foreach (var application in applications)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (application.BomHeaderKind is null)
+            {
+                if (!await IsEligibleForMaterialApprovalAsync(application, user, cancellationToken)) continue;
+                var item = await WithApprovalCapabilitiesAsync(application, actor, role, cancellationToken, businessInbox, checks, user);
+                if (materialView || item.CanDecide == true || item.CanEmergencyDecide || SameCode(actor, item.RequestedBy)) result.Add(item);
+                continue;
+            }
             var grant = AuthorizationPolicy.TryGetRequestProjectGrant(application.ProjectId, actor, out var current)
                 ? current : grants.GetValueOrDefault(application.ProjectId);
             if (grant?.Allows(PermissionCodes.ProjectContentView) != true) continue;
-            result.Add(await WithApprovalCapabilitiesAsync(application, actor, role, cancellationToken, businessInbox, checks, grant));
+            result.Add(application with { CanDecide = false, CanEmergencyDecide = false });
         }
         return result;
     }
@@ -410,6 +420,9 @@ public sealed class MaterialService(
         var createdBySignature = new Dictionary<string, MaterialCodeApplication>(StringComparer.OrdinalIgnoreCase);
         if (applicationItems.Count == 0) return [];
         var duplicateRule = await GetBomMaterialDuplicateRuleAsync(applicationItems.Values.First().Kind, cancellationToken);
+        var project = await repository.FindProjectAsync(command.ProjectId, cancellationToken)
+            ?? throw new PdmNotFoundException("来源项目不存在，请刷新项目后重新申请料号。");
+        var approvalTemplate = (await repository.GetSystemSettingsAsync(cancellationToken)).ApprovalWorkflows.MaterialCodeApplication;
         foreach (var resolution in resolutions)
         {
             // 没有料号（未匹配到料品主档）、图档带来的料号不在料品主档里，或主档记录已归档/未批准，
@@ -440,14 +453,17 @@ public sealed class MaterialService(
             var application = new MaterialCodeApplication(Guid.NewGuid(), command.ProjectId, resolution.BomItemId,
                 MaterialCodeApplicationStatus.Pending, actor, now, null, null, null, null, null, 1)
             {
+                CompanyId = project.OrganizationId,
+                ProjectCode = project.Code,
+                ProjectName = project.Name,
+                RequestSnapshot = MaterialCodeRequestSnapshot.Capture(item),
                 BomItemName = item.Name,
                 Specification = item.Specification,
                 Brand = item.Brand,
                 Remark = item.Remark
             };
-            var approvalTemplate = (await repository.GetSystemSettingsAsync(cancellationToken)).ApprovalWorkflows.MaterialCodeApplication;
             if (approvalTemplate is not null)
-                application = application with { ApprovalWorkflow = await new MaterialCodeApprovalWorkflow(repository, timeProvider).CreateAsync(command.ProjectId, actor, approvalTemplate, cancellationToken,
+                application = application with { ApprovalWorkflow = await new MaterialCodeApprovalWorkflow(repository, timeProvider).CreateAsync(application.CompanyId, actor, approvalTemplate, cancellationToken,
                     new Dictionary<string, object?> { ["MaterialName"] = item.Name, ["Specification"] = item.Specification, ["Brand"] = item.Brand, ["Remark"] = item.Remark }) };
             application = await materials.CreateMaterialCodeApplicationAsync(application, cancellationToken);
             if (workflowNotifications is not null) await workflowNotifications.CaptureMaterialAsync(application, cancellationToken);
@@ -706,25 +722,39 @@ public sealed class MaterialService(
     private sealed class ApprovalListChecks
     {
         public bool? LegacyAssigned { get; set; }
-        public Dictionary<(Guid Project, string Roles), bool> Emergency { get; } = [];
+        public Dictionary<string, bool> Emergency { get; } = [];
+    }
+
+    public async Task<bool> IsEligibleForMaterialApprovalAsync(MaterialCodeApplication application, UserAccount? user, CancellationToken ct)
+    {
+        var company = application.CompanyId;
+        if (company is null && application.RequestSnapshot is null && application.ProjectId != Guid.Empty)
+            company = (await repository.FindProjectAsync(application.ProjectId, ct))?.OrganizationId;
+        return WorkflowApprovalPolicy.EligibleInCompany(user, company);
     }
 
     private async Task<MaterialCodeApplication> WithApprovalCapabilitiesAsync(MaterialCodeApplication application, string actor,
         UserRole role, CancellationToken ct, bool businessInbox = false, ApprovalListChecks? checks = null,
-        AuthorizationPolicy.ProjectGrantSnapshot? grant = null)
+        UserAccount? user = null)
     {
         if (application.BomHeaderKind is not null || application.Status != MaterialCodeApplicationStatus.Pending)
             return application with { CanDecide = false, CanEmergencyDecide = false };
+        user ??= await repository.FindUserAsync(actor, ct);
+        if (!await IsEligibleForMaterialApprovalAsync(application, user, ct))
+            return application with { CanDecide = false, CanEmergencyDecide = false };
         var node = application.ApprovalWorkflow?.Nodes.OrderBy(item => item.Order).FirstOrDefault(item => item.Decision is null);
         var assigned = node?.CanSign(actor) == true;
+        var authorization = TenantContext.Current?.Authorization ?? await repository.GetAuthorizationSettingsAsync(ct);
+        bool CompanyAllows(string permission) => AuthorizationPolicy.GlobalAllows(authorization, user!, TenantContext.CompanyId ?? user!.CompanyId, permission);
         if (application.ApprovalWorkflow is null)
         {
             if (checks?.LegacyAssigned is bool existing) assigned = existing;
             else
             {
                 var legacyRoles = (await repository.GetSystemSettingsAsync(ct)).MaterialCodeApproval.ApproverRoleCodes;
-                assigned = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialManage, ct)
-                    && legacyRoles.Intersect((await repository.FindUserAsync(actor, ct))?.EffectiveRoleCodes ?? [], StringComparer.OrdinalIgnoreCase).Any();
+                assigned = CompanyAllows(PermissionCodes.MaterialManage)
+                    && (CompanyAllows(PermissionCodes.MaterialCodeApprove) || CompanyAllows(PermissionCodes.ApprovalDecide))
+                    && legacyRoles.Intersect(user!.EffectiveRoleCodes, StringComparer.OrdinalIgnoreCase).Any();
                 if (checks is not null) checks.LegacyAssigned = assigned;
             }
         }
@@ -732,19 +762,17 @@ public sealed class MaterialService(
         if (node is not null)
         {
             var roles = application.ApprovalWorkflow!.EmergencyRoleCodes;
-            var key = (application.ProjectId, System.Text.Json.JsonSerializer.Serialize(roles));
+            var key = JsonSerializer.Serialize(roles);
             if (checks is null || !checks.Emergency.TryGetValue(key, out emergency))
             {
-                emergency = await ApprovalEmergencyPolicy.CanAsync(repository, application.ProjectId, roles, actor, role, ct, businessInbox);
+                emergency = (roles is null || roles.Any(user!.HasRole))
+                    && CompanyAllows(PermissionCodes.ApprovalEmergencySubstitute)
+                    && (!businessInbox || await NotificationRecipientPolicy.CanReceiveAsync(repository, actor, ct));
                 if (checks is not null) checks.Emergency[key] = emergency;
             }
         }
         return application with {
-            CanDecide = assigned && (node is not null
-                ? grant is null ? await WorkflowApprovalPolicy.EligibleAsync(repository, application.ProjectId, actor, ct)
-                    : WorkflowApprovalPolicy.Eligible(grant.Resource.User, grant.Resource.Project)
-                : grant is null ? await WorkflowApprovalPolicy.CanAsync(repository, application.ProjectId, actor, PermissionCodes.MaterialCodeApprove, ct)
-                    : WorkflowApprovalPolicy.Allows(grant.Permissions, PermissionCodes.MaterialCodeApprove)),
+            CanDecide = assigned,
             CanEmergencyDecide = emergency
         };
     }
@@ -752,7 +780,6 @@ public sealed class MaterialService(
     public async Task<(MaterialCodeApplication Application, PdmMaterial? Material, MaterialSyncTask? Task)> DecideMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, bool approved, string? comment, string actor, UserRole role, CancellationToken cancellationToken, string? categoryCode = null, bool emergencySubstitute = false, string? emergencyReason = null, string? businessNote = null)
     {
         var application = await materials.FindMaterialCodeApplicationAsync(applicationId, cancellationToken) ?? throw new PdmNotFoundException("料号申请不存在。");
-        if ((emergencySubstitute || application.ApprovalWorkflow is null) && !await repository.HasProjectContentReadAccessAsync(application.ProjectId, actor, role, cancellationToken)) throw new UnauthorizedAccessException("当前用户没有该项目的读取权限。");
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(application.ProjectId, cancellationToken);
         application = await materials.FindMaterialCodeApplicationAsync(applicationId, cancellationToken) ?? throw new PdmNotFoundException("料号申请不存在。");
         if (application.BomHeaderKind is not null && application.BomItemId is null) throw new PdmRuleException("BOM表头料号由系统自动审批，不能人工批准或退回。");
@@ -760,13 +787,6 @@ public sealed class MaterialService(
             throw new PdmConflictException(BomMaterialCodeApplicationRules.RemovedSourceReason);
         if (application.Status != MaterialCodeApplicationStatus.Pending || application.RowVersion != expectedRowVersion) throw new PdmConflictException("料号申请或审批节点已变化，请刷新后重试。");
         var capability = await WithApprovalCapabilitiesAsync(application, actor, role, cancellationToken);
-        if (approved && (emergencySubstitute ? capability.CanEmergencyDecide : capability.CanDecide == true)
-            && application.BomItemId is Guid bomItemId)
-        {
-            var source = await repository.FindBomItemAsync(application.ProjectId, bomItemId, cancellationToken);
-            if (source is null || BomMaterialCodeApplicationRules.IsRemoved(source))
-                throw new PdmConflictException("来源BOM物料已删除，该料号申请无法审批。");
-        }
         MaterialCodeApprovalSnapshot? next = null;
         MaterialCodeApprovalNode? completed = null;
         if (application.ApprovalWorkflow is not null)
@@ -807,7 +827,7 @@ public sealed class MaterialService(
             if (approved && next.Nodes.Any(item => item.Decision is null))
             {
                 var advanced = await materials.AdvanceMaterialCodeApprovalAsync(applicationId, expectedRowVersion, next, cancellationToken);
-                if (completed is not null) await ApprovalNodeCopies.NotifyAsync(repository, completed.CopyOnApproval, application.ProjectId, null, completed.Id, completed.Name, completed.DecidedAt, cancellationToken);
+                if (completed is not null) await ApprovalNodeCopies.NotifyAsync(repository, completed.CopyOnApproval, null, null, completed.Id, completed.Name, completed.DecidedAt, cancellationToken);
                 var progress = waitingForOthers ? $"已签署（{signatures.Count}/{node.Assignees.Count}），等待其他处理人。" : "已通过，等待后续审批。";
                 await AuditAsync(actor, emergencySubstitute ? "material-code.application.emergency" : "material-code.application.node.approve", applicationId, $"当前节点“{node.Name}”{progress}{comment}", cancellationToken);
                 return (await WithApprovalCapabilitiesAsync(advanced, actor, role, cancellationToken), null, null);
@@ -816,13 +836,12 @@ public sealed class MaterialService(
         else if (businessNote is not null) throw new PdmRuleException("该审批节点未授权修改业务说明。");
         else if (emergencySubstitute || capability.CanDecide != true) throw new UnauthorizedAccessException("当前用户无权处理该料号申请。");
         var result = await DecideMaterialCodeApplicationCoreAsync(application, expectedRowVersion, approved, comment, actor, false, cancellationToken, categoryCode, next);
-        if (completed is not null) await ApprovalNodeCopies.NotifyAsync(repository, completed.CopyOnApproval, application.ProjectId, null, completed.Id, completed.Name, completed.DecidedAt, cancellationToken);
+        if (completed is not null) await ApprovalNodeCopies.NotifyAsync(repository, completed.CopyOnApproval, null, null, completed.Id, completed.Name, completed.DecidedAt, cancellationToken);
         return (await WithApprovalCapabilitiesAsync(result.Application, actor, role, cancellationToken), result.Material, result.Task);
     }
 
     public async Task<MaterialCodeApplication> WithdrawMaterialCodeApplicationAsync(Guid applicationId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
     {
-        await RequirePermissionAsync(actor, role, PermissionCodes.BomEdit, cancellationToken);
         var application = await materials.FindMaterialCodeApplicationAsync(applicationId, cancellationToken)
             ?? throw new PdmNotFoundException("料号申请不存在。");
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(application.ProjectId, cancellationToken);
@@ -830,9 +849,8 @@ public sealed class MaterialService(
             throw new PdmRuleException("只有BOM物料料号申请可以撤回。");
         if (!string.Equals(application.RequestedBy, actor, StringComparison.OrdinalIgnoreCase) && !await repository.HasUserPermissionAsync(actor, role, "material.application.manage-others", cancellationToken))
             throw new UnauthorizedAccessException("当前账号没有撤回他人料号申请的权限。");
-        if (!await repository.HasProjectContentReadAccessAsync(application.ProjectId, actor, role, cancellationToken))
-            throw new UnauthorizedAccessException("当前用户没有该项目的读取权限。");
-        await ProjectPermissionPolicy.RequireAsync(repository, application.ProjectId, actor, role, PermissionCodes.BomEdit, cancellationToken);
+        if (!await IsEligibleForMaterialApprovalAsync(application, await repository.FindUserAsync(actor, cancellationToken), cancellationToken))
+            throw new UnauthorizedAccessException("当前账号无权处理此公司的料号申请。");
         if (application.Status != MaterialCodeApplicationStatus.Pending)
             throw new PdmRuleException("只有待审批的料号申请可以撤回。");
         var withdrawn = await materials.DecideMaterialCodeApplicationAsync(applicationId, expectedRowVersion,
@@ -919,7 +937,7 @@ public sealed class MaterialService(
             await repository.CreateUserNotificationsAsync([new UserNotification(
                 Guid.NewGuid(), application.RequestedBy, "MaterialCodeApplicationRejected", "料号申请已退回",
                 $"{application.ApplicationName ?? application.BomItemName ?? "料号申请"} 被 {actor} 退回：{normalizedComment}",
-                application.ProjectId, null, $"material-code-application:{application.Id:N}:rejected:v{rejected.RowVersion}", decidedAt, null)], cancellationToken);
+                application.BomHeaderKind is null ? null : application.ProjectId, null, $"material-code-application:{application.Id:N}:rejected:v{rejected.RowVersion}", decidedAt, null)], cancellationToken);
             await AuditAsync(actor, "material-code.application.reject", rejected.Id, rejected.DecisionComment ?? "退回", cancellationToken);
             return (rejected, null, null);
         }
@@ -953,23 +971,30 @@ public sealed class MaterialService(
 
         if (application.BomItemId is not Guid bomItemId)
             throw new PdmRuleException("料号申请未关联BOM物料。");
-        var item = await repository.FindBomItemAsync(application.ProjectId, bomItemId, cancellationToken)
-            ?? throw new PdmNotFoundException("申请对应的BOM物料不存在。");
+        var current = await repository.FindBomItemAsync(application.ProjectId, bomItemId, cancellationToken);
+        var snapshot = application.RequestSnapshot ?? (current is null ? null : MaterialCodeRequestSnapshot.Capture(current))
+            ?? throw new PdmRuleException("该历史申请没有保存料品资料，请在料品主档重新申请。");
+        var item = snapshot.AsMaterialSource(application.ProjectId, bomItemId);
         if (item.Kind is not (BomKind.Standard or BomKind.Electrical)) throw new PdmRuleException("只有标准件和电气件使用料号申请审批。");
-        BomReleaseLock.EnsureAvailable(await repository.ListActiveBomLocksAsync(application.ProjectId, cancellationToken), [item]);
-        if (item.EngineeringKitReferenceId.HasValue || BomMaterialCodeApplicationRules.IsRemoved(item) || item.IsPendingRemoval)
-            throw new PdmRuleException("料号申请的来源行已移除或不可单独更换料号，请刷新后核对。");
-        var material = await CreateFromBomCoreAsync(item, actor, cancellationToken, categoryCode);
+        BomMaterialCodeWriteback? writeback = null;
+        if (current is { EngineeringKitReferenceId: null, IsPendingRemoval: false, IsPendingClassification: false, IsManualUnmatched: false }
+            && !BomMaterialCodeApplicationRules.IsRemoved(current) && snapshot == MaterialCodeRequestSnapshot.Capture(current)
+            && await repository.FindProjectAsync(application.ProjectId, cancellationToken) is { IsActive: true }
+            && !(await repository.ListActiveBomLocksAsync(application.ProjectId, cancellationToken)).Any(locked => locked.Contains(current)))
+            writeback = new(current, repository);
+        var material = await CreateFromBomCoreAsync(item, actor, cancellationToken, categoryCode,
+            deferSourceLink: true, detached: writeback is null);
         MaterialSyncTask? materialSyncTask = null;
         if (material.ApprovalStatus == MaterialApprovalStatus.Draft)
-            (material, materialSyncTask) = await ApproveCoreAsync(material.Id, material.RowVersion, actor, cancellationToken);
+            (material, materialSyncTask) = await ApproveCoreAsync(material.Id, material.RowVersion, actor, cancellationToken,
+                materialCodeApplicationId: application.Id);
         else if (!material.U9SyncConfirmed)
             materialSyncTask = (await materials.ListSyncTasksAsync(cancellationToken))
                 .FirstOrDefault(task => task.MaterialId == material.Id && task.Status == MaterialSyncStatus.PreviewReady);
         var decided = await materials.DecideMaterialCodeApplicationAsync(application.Id, expectedRowVersion, MaterialCodeApplicationStatus.Approved,
-            actor, normalizedComment, material.Id, material.MaterialCode, timeProvider.GetUtcNow(), cancellationToken, approvalWorkflow,
-            new BomMaterialCodeWriteback(item, repository));
-        await AuditAsync(actor, "material-code.application.approve", decided.Id, $"批准并回填BOM物料料号：{material.MaterialCode}，来源行 {item.Id}", cancellationToken);
+            actor, normalizedComment, material.Id, material.MaterialCode, timeProvider.GetUtcNow(), cancellationToken, approvalWorkflow, writeback);
+        await AuditAsync(actor, "material-code.application.approve", decided.Id,
+            $"批准料号 {material.MaterialCode}，来源行 {item.Id}，{(writeback is null ? "来源仅保留追溯" : "已回填原BOM")}", cancellationToken);
         return (decided, material, materialSyncTask);
     }
 
@@ -1210,17 +1235,17 @@ public sealed class MaterialService(
     }
 
     private async Task<PdmMaterial> CreateFromBomCoreAsync(BomItem item, string actor, CancellationToken cancellationToken,
-        string? categoryCode = null, Guid? releasePackageId = null)
+        string? categoryCode = null, Guid? releasePackageId = null, bool deferSourceLink = false, bool detached = false)
     {
         RequireBomMaterialSource(item);
         var isCopy = IsMaterialCopy(item);
         if (isCopy && !releasePackageId.HasValue) throw new PdmRuleException("非标件副本仅能在发布终审通过后生成独立料号。");
-        var existing = await materials.FindMaterialBySourceBomItemAsync(item.Id, cancellationToken);
+        var existing = detached ? null : await materials.FindMaterialBySourceBomItemAsync(item.Id, cancellationToken);
         if (isCopy) RequireCopyMaterial(item, existing);
         if (existing is not null)
         {
             if (existing.IsArchived) throw new PdmRuleException($"已关联料品 {existing.MaterialCode} 已停用，请启用后复用或改用有效料品。");
-            await materials.LinkBomItemAsync(item.Id, existing.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
+            if (!deferSourceLink) await materials.LinkBomItemAsync(item.Id, existing.Id, actor, timeProvider.GetUtcNow(), cancellationToken);
             return existing;
         }
 
@@ -1235,13 +1260,14 @@ public sealed class MaterialService(
         var category = await RequireCreatableCategoryAsync(categoryCode ?? rule.U9CategoryCode, kind, cancellationToken, allowCategoryKindOverride: true);
         var now = timeProvider.GetUtcNow();
         var normalized = BuildBomMaterialDraft(item, category, kind, actor, now);
+        if (detached) normalized = normalized with { SourceBomItemId = null };
         var duplicateRule = await GetEffectiveDuplicateRuleAsync(category, cancellationToken);
         ValidateDuplicateRuleValues(duplicateRule, normalized.Name, normalized.Specification, normalized.Brand);
         IReadOnlyList<PdmMaterial> duplicates = isCopy ? [] :
             await FindDuplicateMaterialsAsync(normalized.Name, normalized.Specification, normalized.Brand, duplicateRule, null, cancellationToken);
         if (ReusableBomMaterial(duplicates) is { } reusable)
         {
-            await materials.LinkBomItemAsync(item.Id, reusable.Id, actor, now, cancellationToken);
+            if (!deferSourceLink) await materials.LinkBomItemAsync(item.Id, reusable.Id, actor, now, cancellationToken);
             await AuditAsync(actor, "material.reuse-from-bom", reusable.Id,
                 $"按全局查重规则复用料品：{item.Id} → {reusable.MaterialCode}", cancellationToken);
             return reusable;
@@ -1259,7 +1285,7 @@ public sealed class MaterialService(
             RequireCopyMaterial(item, concurrent);
             saved = concurrent;
         }
-        await materials.LinkBomItemAsync(item.Id, saved.Id, actor, now, cancellationToken);
+        if (!deferSourceLink) await materials.LinkBomItemAsync(item.Id, saved.Id, actor, now, cancellationToken);
         await AuditAsync(actor, "material.create-from-bom", saved.Id, $"从BOM创建物料主档：{saved.MaterialCode} · {saved.Name}", cancellationToken);
         return saved;
     }
@@ -1564,7 +1590,8 @@ public sealed class MaterialService(
         bool automaticApproval = false,
         Guid? releasePackageId = null,
         BomItem? approvedCopy = null,
-        ProjectBomHeaderKind? headerKind = null)
+        ProjectBomHeaderKind? headerKind = null,
+        Guid? materialCodeApplicationId = null)
     {
         var material = await materials.FindMaterialAsync(materialId, cancellationToken) ?? throw new PdmNotFoundException("物料主档不存在。");
         if (material.IsArchived) throw new PdmRuleException("已归档料品不能批准。");
@@ -1622,6 +1649,7 @@ public sealed class MaterialService(
             now,
             now)
         {
+            MaterialCodeApplicationId = materialCodeApplicationId,
             MaterialCode = materialForApproval.MaterialCode,
             MaterialKind = materialForApproval.Kind,
             MaterialName = materialForApproval.Name,
@@ -2253,7 +2281,8 @@ public sealed class MaterialService(
         var replacementTask = new MaterialSyncTask(
             Guid.NewGuid(), material.Id, MaterialSyncOperation.Create, MaterialSyncStatus.PreviewReady,
             correlationId, payloadJson, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payloadJson))),
-            0, timeProvider.GetUtcNow(), null, null, null, null, timeProvider.GetUtcNow(), timeProvider.GetUtcNow());
+            0, timeProvider.GetUtcNow(), null, null, null, null, timeProvider.GetUtcNow(), timeProvider.GetUtcNow())
+        { MaterialCodeApplicationId = previousTask.MaterialCodeApplicationId };
         var audit = new AuditEntry(
             Guid.NewGuid(), timeProvider.GetUtcNow(), actor, auditAction,
             nameof(PdmMaterial), material.Id.ToString(),

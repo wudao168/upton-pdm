@@ -65,6 +65,15 @@ if (-not $serverOnly) {
     $required += "Client\UPLM-Client-Setup-$($manifest.version).exe"
 }
 if ($manifest.format -eq 'upton-plm-full-upgrade-v1') { $required += 'Server\ServerDeployment.Common.ps1' }
+if ($manifest.PSObject.Properties['createP702245A1'] -and $manifest.createP702245A1 -isnot [bool]) {
+    throw '升级清单中的 P702245 自动补建开关无效。'
+}
+if ($manifest.createP702245A1 -eq $true) {
+    $backfillPath = 'Server\Check-P702245ElectricalBackfill.ps1'
+    $inventory = @($manifest.files | Where-Object { ([string]$_.path).Replace('/', '\') -eq $backfillPath })
+    if ($inventory.Count -ne 1) { throw '升级清单没有唯一列出 P702245 补建脚本及其校验值。' }
+    $required += $backfillPath
+}
 foreach ($relativePath in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $packageRootFull $relativePath) -PathType Leaf)) {
         throw "完整升级包缺少必要文件：$relativePath"

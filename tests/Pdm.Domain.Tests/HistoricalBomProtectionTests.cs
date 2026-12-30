@@ -1,6 +1,7 @@
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 using Upton.Pdm.Infrastructure;
+using Xunit.Abstractions;
 
 namespace Upton.Pdm.Domain.Tests;
 
@@ -24,9 +25,11 @@ public sealed partial class HistoricalBomProtectionTests : IDisposable
     private readonly BomHeaderService headers;
     private readonly ProjectBomU9SyncService bom;
     private readonly U9BomWriteService writer;
+    private readonly ITestOutputHelper output;
 
-    public HistoricalBomProtectionTests()
+    public HistoricalBomProtectionTests(ITestOutputHelper output)
     {
+        this.output = output;
         TenantContext.Set(new(Guid.NewGuid(), Company, Company, "admin", "Administrator", false, new HashSet<string>()));
         var time = TimeProvider.System;
         materials = new(time, repo);

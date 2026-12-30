@@ -59,7 +59,7 @@ const recordState = (state: string) => ({ Waiting: '等待业务完成', Ready: 
     <p v-if="error" role="alert" class="pdm-inline-error">{{ error }} <button type="button" @click="load">刷新</button></p>
     <p v-if="notice" role="status" class="notification-success">{{ notice }}</p>
     <p v-if="pending && !catalog" class="notification-hint">正在加载通知设置…</p>
-    <ApprovalCopyRecipientsEditor v-if="catalog" v-model="rows" :directory="directory" :roles="roles" :company-id="companyId" :disabled="pending || !enabled" />
+    <ApprovalCopyRecipientsEditor v-if="catalog" v-model="rows" :directory="directory" :roles="roles" :company-id="companyId" :company-only="flowCode === 'material-code-application'" :disabled="pending || !enabled" />
     <p class="notification-hint">在所选分支完成业务后抄送，不参与审批判断；新配置不补发历史抄送。原有接收配置继续保留。</p>
     <p class="notification-hint">“发起人部门”使用发起时的主部门；技术助理沿用既有事业部范围。角色及人员在用户设置中维护，收到抄送不增加业务查看权限。</p>    <footer><button type="button" class="pdm-text-action" @click="loadRecords">{{ showRecords ? '收起通知记录' : '查看通知记录' }}</button><button type="button" class="pdm-primary-action" :disabled="pending || !catalog" @click="save">{{ pending ? '正在处理…' : '保存完成抄送' }}</button></footer>
     <div v-if="showRecords" class="notification-records"><p v-if="!records.length" class="notification-hint">暂无新流程的通知记录。</p><div v-for="record in records" :key="record.id"><strong>{{ recordState(record.state) }}</strong><span>{{ record.message }}</span><small>{{ new Date(record.createdAt).toLocaleString() }}</small></div></div>

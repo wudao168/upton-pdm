@@ -8,9 +8,13 @@ public static class ApprovalConditionRules
     public static IReadOnlyDictionary<string, string> Fields(string flow)
     {
         var fields = new Dictionary<string, string> {
-            ["SubmitterRole"] = "set", ["Submitter"] = "text", ["SubmitterDepartment"] = "set",
-            ["ProjectCode"] = "text", ["ProjectName"] = "text"
+            ["SubmitterRole"] = "set", ["Submitter"] = "text", ["SubmitterDepartment"] = "set"
         };
+        if (flow != "material-code-application")
+        {
+            fields["ProjectCode"] = "text";
+            fields["ProjectName"] = "text";
+        }
         if (flow.StartsWith("expense-", StringComparison.Ordinal))
             foreach (var (key, type) in new[] { ("TotalAmount", "number"), ("Purpose", "enum"), ("Department", "enum"), ("RequiredOn", "date"), ("Reason", "text"), ("LineCount", "number"), ("ItemKind", "set") }) fields[key] = type;
         else if (flow == "validation-plan")
@@ -45,11 +49,11 @@ public static class ApprovalConditionRules
         }).ToArray() };
     }
 
-    public static Dictionary<string, object?> Context(Project project, string actor, OrganizationDirectory directory, IReadOnlyDictionary<string, object?>? values = null)
+    public static Dictionary<string, object?> Context(Project? project, string actor, OrganizationDirectory directory, IReadOnlyDictionary<string, object?>? values = null)
     {
         var result = values?.ToDictionary(pair => pair.Key, pair => pair.Value) ?? [];
-        result["ProjectCode"] = project.Code;
-        result["ProjectName"] = project.Name;
+        result["ProjectCode"] = project?.Code;
+        result["ProjectName"] = project?.Name;
         result["Submitter"] = actor;
         result["SubmitterDepartment"] = directory.Memberships.Where(member => member.Username.Equals(actor, StringComparison.OrdinalIgnoreCase))
             .Select(member => member.UnitId.ToString()).ToArray();

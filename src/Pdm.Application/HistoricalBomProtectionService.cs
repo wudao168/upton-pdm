@@ -501,7 +501,8 @@ public sealed class HistoricalBomProtectionService(IPdmRepository repository, IM
         if (command.PreserveHistoricalHeader != command.Session.PreservesHistoricalHeader)
             throw new U9BomReviewRequiredException("历史 BOM 写入范围与发布核对结果不一致。");
         var link = bindings.First();
-        await CheckMaterialAsync(local.Single(m => m.Id == link.MaterialId), ct, preserveHistoricalHeader: command.PreserveHistoricalHeader);
+        await CheckMaterialAsync(local.Single(m => m.Id == link.MaterialId), ct,
+            preserveHistoricalHeader: command.PreserveHistoricalHeader || command.Session.HistoricalCreation is not null);
         command.Session.ValidateHistoricalTarget(link, current);
     }
 }

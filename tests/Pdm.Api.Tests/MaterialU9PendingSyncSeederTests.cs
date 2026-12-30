@@ -109,6 +109,40 @@ public sealed class MaterialU9PendingSyncSeederTests
         Assert.Single(await materials.ListSyncBatchItemsForTaskAsync(task.Id, default));
     }
 
+    [Theory]
+    [InlineData(true, MaterialSyncStatus.Failed, 0, MaterialCodeSynchronizationService.LegacySourceLookupFailure, true)]
+    [InlineData(false, MaterialSyncStatus.Failed, 0, MaterialCodeSynchronizationService.LegacySourceLookupFailure, false)]
+    [InlineData(true, MaterialSyncStatus.NeedsReview, 1, MaterialCodeSynchronizationService.LegacySourceLookupFailure, false)]
+    [InlineData(true, MaterialSyncStatus.Failed, 0, "U9C料品真实写入尚未启用。", false)]
+    public async Task OnlyUnsentLegacyLookupFailuresWithAnApprovedRequestAreQueuedOnce(bool approved,
+        MaterialSyncStatus status, int attempts, string error, bool retried)
+    {
+        var materials = new InMemoryMaterialRepository(TimeProvider.System);
+        await using var provider = Provider(materials);
+        var task = await AddTaskAsync(materials, status: status, attempts: attempts, error: error);
+        var material = (await materials.FindMaterialAsync(task.MaterialId, default))!;
+        if (approved)
+            await materials.CreateMaterialCodeApplicationAsync(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                MaterialCodeApplicationStatus.Approved, "requester", task.CreatedAt, "approver", task.CreatedAt, null,
+                material.Id, material.MaterialCode, 1), default);
+        var batch = await provider.GetRequiredService<MaterialSyncBatchService>().CreateAutomaticAsync([task.Id], "approver", default);
+        await materials.ClaimNextSyncBatchItemAsync(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15), default);
+        await materials.CompleteSyncBatchItemAsync(batch.Id, batch.Items[0].Id, MaterialSyncBatchItemStatus.Failed, error, DateTimeOffset.UtcNow, default);
+        using var worker = Worker(provider, TimeProvider.System);
+        await ScanAsync(worker);
+        await ScanAsync(worker);
+        var items = await materials.ListSyncBatchItemsForTaskAsync(task.Id, default);
+        Assert.Equal(retried ? 2 : 1, items.Count);
+        if (retried)
+        {
+            var retry = (await materials.ClaimNextSyncBatchItemAsync(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(15), default))!;
+            await materials.CompleteSyncBatchItemAsync(retry.Batch.Id, retry.Item.Id, MaterialSyncBatchItemStatus.Failed,
+                "模拟新失败", DateTimeOffset.UtcNow, default);
+            await ScanAsync(worker);
+            Assert.Equal(2, (await materials.ListSyncBatchItemsForTaskAsync(task.Id, default)).Count);
+        }
+    }
+
     private static ServiceProvider Provider(InMemoryMaterialRepository materials) => new ServiceCollection()
         .AddSingleton<IMaterialRepository>(materials)
         .AddSingleton<IPdmRepository>(new InMemoryPdmRepository(TimeProvider.System))
@@ -126,7 +160,7 @@ public sealed class MaterialU9PendingSyncSeederTests
 
     private static async Task<MaterialSyncTask> AddTaskAsync(InMemoryMaterialRepository materials,
         MaterialSyncOperation operation = MaterialSyncOperation.Create,
-        MaterialSyncStatus status = MaterialSyncStatus.PreviewReady, int attempts = 0)
+        MaterialSyncStatus status = MaterialSyncStatus.PreviewReady, int attempts = 0, string? error = null, Guid? applicationId = null)
     {
         var now = DateTimeOffset.UtcNow;
         var id = Guid.NewGuid();
@@ -136,10 +170,29 @@ public sealed class MaterialU9PendingSyncSeederTests
             "admin", now, "admin", now, 1, CategoryCode: "0204");
         await materials.CreateMaterialAsync(material, (await materials.FindCategoryAsync("0204", default))!, default);
         var task = new MaterialSyncTask(Guid.NewGuid(), id, operation, status, $"test-{id:N}", "[]", "hash",
-            attempts, null, null, null, null, null, now, now);
+            attempts, null, null, null, null, null, now, now) with { LastError = error, MaterialCodeApplicationId = applicationId };
         await materials.ApproveAndEnqueueAsync(material, 1, "0204", task,
             new AuditEntry(Guid.NewGuid(), now, "admin", "material.approve", nameof(PdmMaterial), id.ToString(), "测试"), default);
         return task;
+    }
+
+    [Fact]
+    public async Task AnInterruptedApprovalDoesNotQueueAnIndependentMaterialUntilTheDecisionCommits()
+    {
+        var materials = new InMemoryMaterialRepository(TimeProvider.System);
+        await using var provider = Provider(materials);
+        var application = await materials.CreateMaterialCodeApplicationAsync(new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            MaterialCodeApplicationStatus.Pending, "requester", DateTimeOffset.UtcNow, null, null, null, null, null, 1), default);
+        var task = await AddTaskAsync(materials, applicationId: application.Id);
+        var material = (await materials.FindMaterialAsync(task.MaterialId, default))!;
+        using var worker = Worker(provider, TimeProvider.System);
+        await ScanAsync(worker);
+        Assert.Empty(await materials.ListSyncBatchItemsForTaskAsync(task.Id, default));
+
+        await materials.DecideMaterialCodeApplicationAsync(application.Id, application.RowVersion,
+            MaterialCodeApplicationStatus.Approved, "approver", null, material.Id, material.MaterialCode, DateTimeOffset.UtcNow, default);
+        await ScanAsync(worker);
+        Assert.Single(await materials.ListSyncBatchItemsForTaskAsync(task.Id, default));
     }
 
     private sealed class FastScanClock : TimeProvider

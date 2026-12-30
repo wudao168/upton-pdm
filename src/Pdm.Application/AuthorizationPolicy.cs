@@ -84,8 +84,8 @@ public static partial class AuthorizationPolicy
         var template = settings.Templates.FirstOrDefault(t => t.RoleCode == role) ?? throw new PdmNotFoundException("岗位模板不存在。");
         var requested = FunctionPermissionCatalog.Expand(permissions.Concat([FunctionPermissionCatalog.SchemaMarker, ProjectCenterPermissions.SchemaMarker])).ToHashSet(StringComparer.Ordinal);
         var pending = new Queue<string>(requested);
-        while (pending.TryDequeue(out var next)) foreach (var dependency in RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == next)?.Dependencies ?? []) if (requested.Add(dependency)) pending.Enqueue(dependency);
-        var codes = requested.Where(code => RolePermissionCatalog.Permissions.Any(p => p.Code == code && !p.Hidden)).Distinct().ToArray();
+        while (pending.TryDequeue(out var next)) foreach (var dependency in RolePermissionCatalog.Find(next)?.Dependencies ?? []) if (requested.Add(dependency)) pending.Enqueue(dependency);
+        var codes = requested.Where(code => RolePermissionCatalog.Find(code) is { Hidden: false }).Distinct().ToArray();
         var updated = template with { Grants = codes.Select(code => new AuthorizationGrant(code, template.Grants.FirstOrDefault(g => g.Permission == code)?.Scopes ?? ["company"])).ToArray() };
         return settings with { Templates = settings.Templates.Select(t => t.Key == template.Key ? updated : t).ToArray() };
     }
@@ -139,7 +139,7 @@ public static partial class AuthorizationPolicy
         var canViewSomeProjects = codes.Contains(PermissionCodes.ProjectView);
         // 旧聚合权限只作接口兼容查询；不反向展开成已撤销的细粒度操作。
         foreach (var definition in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && codes.Contains(p.Code))) codes.Add(definition.LegacyPermission!);
-        codes.RemoveWhere(code => RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code) is { Scope: not "project" }
+        codes.RemoveWhere(code => RolePermissionCatalog.Find(code) is { Scope: not "project" }
             && !IncludesPermission(companyCodes, code, code == AuthorizationActions.ProjectReporting && canViewSomeProjects));
         codes.Add(ProjectCenterPermissions.SchemaMarker);
         return codes;
@@ -213,7 +213,7 @@ public static partial class AuthorizationPolicy
         bool Allows(string code, HashSet<string> visiting)
         {
             if (!codes.Contains(code) || !visiting.Add(code)) return false;
-            var definition = RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code);
+            var definition = RolePermissionCatalog.Find(code);
             var allowed = definition is not null && definition.Dependencies.All(d => Allows(d, visiting));
             visiting.Remove(code); return allowed;
         }
@@ -225,7 +225,7 @@ public static partial class AuthorizationPolicy
         {
             var configured = codes.Contains(code) || (allowScopedProjectViewDependency && code == PermissionCodes.ProjectView);
             if (!configured || !visiting.Add(code)) return false;
-            var definition = RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == code);
+            var definition = RolePermissionCatalog.Find(code);
             var allowed = definition is not null && definition.Dependencies.All(d => Allows(d, visiting));
             visiting.Remove(code); return allowed;
         }
@@ -443,6 +443,7 @@ public static partial class AuthorizationPolicy
         {
             var automatic = template.RoleCode is not null && context.User.EffectiveRoleCodes.Contains(template.RoleCode, StringComparer.OrdinalIgnoreCase);
             if (!automatic && !settings.Assignments.Any(a => a.TemplateKey == template.Key && Same(a.Username, context.User.Username) && AssignmentMatches(a, context))) continue;
+            var sourceName = template.Name + (automatic ? "（公司岗位）" : "（指定范围授权）");
             foreach (var grant in template.Grants)
             {
                 if (grant.Permission == PermissionCodes.DingTalkSelfBind && !automatic
@@ -462,7 +463,7 @@ public static partial class AuthorizationPolicy
                     independentStaffing = grant.Scopes.Contains("company") || grant.Scopes.Contains("division-manager")
                         && ScopeMatches("division-manager", context, settings.Positions);
                 if (!sources.TryGetValue(grant.Permission, out var list)) sources[grant.Permission] = list = [];
-                list.Add(template.Name + (automatic ? "（公司岗位）" : "（指定范围授权）"));
+                list.Add(sourceName);
             }
         }
         foreach (var definition in RolePermissionCatalog.Permissions.Where(p => p.LegacyPermission is not null && sources.ContainsKey(p.Code)))
@@ -470,35 +471,41 @@ public static partial class AuthorizationPolicy
             if (!sources.TryGetValue(definition.LegacyPermission!, out var list)) sources[definition.LegacyPermission!] = list = [];
             list.AddRange(sources[definition.Code]);
         }
-        var definitions = RolePermissionCatalog.Permissions.ToDictionary(p => p.Code);
+        var visiting = new HashSet<string>();
         var evaluated = new Dictionary<string, bool>();
-        bool Allows(string code, HashSet<string> visiting)
+        bool Allows(string code)
         {
             if (evaluated.TryGetValue(code, out var cached)) return cached;
-            if (!sources.ContainsKey(code) || !definitions.TryGetValue(code, out var definition)) return evaluated[code] = false;
+            if (!sources.ContainsKey(code) || !RolePermissionCatalog.ByCode.TryGetValue(code, out var definition)) return evaluated[code] = false;
             if (!visiting.Add(code)) return false;
-            var allowed = definition.Dependencies.All(d => Allows(d, visiting));
+            var allowed = definition.Dependencies.All(Allows);
             visiting.Remove(code);
             return evaluated[code] = allowed;
         }
         var project = context.Project;
         var root = context.Root;
-        var canWrite = Allows(ProjectCenterPermissions.Write, []);
+        var canWrite = Allows(ProjectCenterPermissions.Write);
         var hasExecutionUnit = (project.ExecutionUnitId ?? root.ExecutionUnitId) is not null;
         var assignDesigners = canWrite && root.ExecutionUnitId is not null && root.OrganizationId is not null
-            && Allows(PermissionCodes.ProjectDesignerAssign, []);
+            && Allows(PermissionCodes.ProjectDesignerAssign);
         var canManageMainStaffing = canWrite && project.ParentProjectId is null && project.ExecutionUnitId is not null
-            && Allows(PermissionCodes.ProjectStaffingManage, []);
+            && Allows(PermissionCodes.ProjectStaffingManage);
         var primary = Same(project.PrimaryProjectManager, context.User.Username);
         var access = new ProjectStaffingAccess(assignDesigners,
-            canWrite && root.ExecutionUnitId is not null && root.OrganizationId is not null && Allows(AuthorizationActions.ProjectPhaseOwnersManage, []),
-            canWrite && project.ParentProjectId is not null && Allows(PermissionCodes.ProjectChildManagerAssign, []),
-            canWrite && hasExecutionUnit && Allows(PermissionCodes.ProjectCustomPositionAssign, []) && Allows(ProjectCenterPermissions.Tab("information"), []),
-            canManageMainStaffing && (primary ? Allows("project.staffing.replace-self", []) : independentStaffing));
+            canWrite && root.ExecutionUnitId is not null && root.OrganizationId is not null && Allows(AuthorizationActions.ProjectPhaseOwnersManage),
+            canWrite && project.ParentProjectId is not null && Allows(PermissionCodes.ProjectChildManagerAssign),
+            canWrite && hasExecutionUnit && Allows(PermissionCodes.ProjectCustomPositionAssign) && Allows(ProjectCenterPermissions.Tab("information")),
+            canManageMainStaffing && (primary ? Allows("project.staffing.replace-self") : independentStaffing));
         staffing = access;
 
-        return definitions.Values.Where(p => onlyPermission is null || p.Code == onlyPermission).Select(p => {
-            var allowed = Allows(p.Code, []);
+        string[] Sources(string code)
+        {
+            if (!sources.TryGetValue(code, out var names) || names.Count == 0) return [];
+            return names.Count == 1 ? [names[0]] : names.Distinct().ToArray();
+        }
+
+        return RolePermissionCatalog.Permissions.Where(p => onlyPermission is null || p.Code == onlyPermission).Select(p => {
+            var allowed = Allows(p.Code);
             var reason = !context.User.IsActive ? "账号已停用" : allowed ? "授权允许；执行时仍须满足目录、锁定及流程状态条件" : sources.ContainsKey(p.Code) ? "缺少当前项目范围内的前置查看或功能权限" : "未在当前项目范围内获得此权限";
             if (allowed)
             {
@@ -512,9 +519,9 @@ public static partial class AuthorizationPolicy
                     AuthorizationActions.ProjectPhaseOwnersManage when !access.ManagePhaseOwners => "配置阶段负责人须有写入权限，并先指定主项目执行单位。",
                     _ => null
                 };
-                if (blocked != null) return new AuthorizationDecision(p.Code, false, blocked, sources[p.Code].Distinct().ToArray());
+                if (blocked != null) return new AuthorizationDecision(p.Code, false, blocked, Sources(p.Code));
             }
-            return new AuthorizationDecision(p.Code, allowed, reason, sources.GetValueOrDefault(p.Code, []).Distinct().ToArray());
+            return new AuthorizationDecision(p.Code, allowed, reason, Sources(p.Code));
         }).ToArray();
     }
 

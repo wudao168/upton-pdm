@@ -39,6 +39,8 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
             if (recipient is null) throw new PdmRuleException("抄送对象不能为空，请重新选择。");
             if (Extended(recipient)) {
                 var copy = ToCopy(recipient);
+                if (flowCode == "material-code-application" && copy.Source is "ProjectRole" or "ProjectMembers")
+                    throw new PdmRuleException("料号申请通知请使用公司人员、角色或部门配置。");
                 await ApprovalCopyRecipients.ValidateAsync(repository,[copy],company,ct);
                 if (copy.Source == "User" && !await NotificationRecipientPolicy.CanReceiveAsync(repository, copy.Target, ct))
                     throw new PdmRuleException("所选人员未获准接收业务消息，请在权限中心核对。");
@@ -117,15 +119,16 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
 
     public Task CaptureMaterialAsync(MaterialCodeApplication application, CancellationToken ct) =>
         CaptureAsync("MaterialCode", application.Id, application.ProjectId, application.RequestedBy,
-            application.RequestedAt.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture), "material-code-application", ct);
+            application.RequestedAt.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture), "material-code-application", ct,
+            companyId: application.CompanyId);
 
     public Task CaptureExpenseAsync(ExpenseRequest request,CancellationToken ct) => CaptureAsync("Expense",request.Id,request.ProjectId,request.Applicant,
         request.Steps.First().Id.ToString("N"),"expense-approval",ct);
 
-    private async Task CaptureAsync(string kind, Guid id, Guid projectId, string submitter, string token, string flow, CancellationToken ct, bool restart = false)
+    private async Task CaptureAsync(string kind, Guid id, Guid projectId, string submitter, string token, string flow, CancellationToken ct,
+        bool restart = false, Guid? companyId = null)
     {
-        var project = await repository.FindProjectAsync(projectId, ct);
-        if (project?.OrganizationId is not Guid company) return;
+        if ((companyId ?? (await repository.FindProjectAsync(projectId, ct))?.OrganizationId) is not Guid company) return;
         var catalog = await store.ReadAsync(company, ct);
         var rule = catalog.Flows.FirstOrDefault(item => item.FlowCode == flow) ?? new(flow, false, []);
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
@@ -190,10 +193,11 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
                 var user = await repository.FindUserAsync(message.Username, ct);
                 if (user is not null && !await NotificationRecipientPolicy.CanReceiveAsync(repository, user.Username, ct)) continue;
                 if (user is null || !CompanyUser(directory, user.Username, job.CompanyId)) { skipped = true; continue; }
-                var canRead = await repository.HasProjectContentReadAccessAsync(job.ProjectId, user.Username, user.Role, ct);
+                var independent = job.BusinessKind == "MaterialCode";
+                var canRead = independent || await repository.HasProjectContentReadAccessAsync(job.ProjectId, user.Username, user.Role, ct);
                 if (!canRead && !message.RoleRecipient) { skipped = true; continue; }
                 messages.Add(new(Guid.NewGuid(), user.Username, job.BusinessKind == "Release" ? "ReleaseDepartment" : job.BusinessKind == "ValidationPlan" ? "WorkflowValidationPlan" : job.BusinessKind == "Expense" ? "WorkflowExpenseCopy" : "WorkflowMaterialCode",
-                    message.Title, canRead ? message.Content : RoleSummary, job.ProjectId, job.BusinessKind == "Release" ? job.BusinessId : null,
+                    message.Title, canRead ? message.Content : RoleSummary, independent ? null : job.ProjectId, job.BusinessKind == "Release" ? job.BusinessId : null,
                     job.NotificationSourceKey!, clock.GetUtcNow(), null));
             }
             await repository.CreateUserNotificationsAsync(messages, ct);
@@ -206,8 +210,9 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
     private async Task<WorkflowNoticeJob> PrepareAsync(WorkflowNoticeJob job, CancellationToken ct)
     {
         var next = job with { NextCheckAt = clock.GetUtcNow().AddSeconds(30) };
-        var project = await repository.FindProjectAsync(job.ProjectId, ct);
-        if (project?.OrganizationId != job.CompanyId) return next with { State = "Cancelled", Message = "关联项目不存在或公司已变化" };
+        var independent = job.BusinessKind == "MaterialCode";
+        var project = independent ? null : await repository.FindProjectAsync(job.ProjectId, ct);
+        if (!independent && project?.OrganizationId != job.CompanyId) return next with { State = "Cancelled", Message = "关联项目不存在或公司已变化" };
         string title, content, sourceKey = job.SourceKey;
         ProjectValidationPlan? plan = null;
         if (job.BusinessKind == "Release")
@@ -220,8 +225,8 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
             var changed = package.Scope is ReleaseScope.StandardSupplement or ReleaseScope.NonStandardSupplement or ReleaseScope.ElectricalSupplement;
             var outside = package.Scope == ReleaseScope.PlannedOutsidePurchase;
             title = outside ? "计划外购买已批准" : changed ? "BOM增补/变更已发布" : "BOM已正式发布";
-            content = outside ? $"{project.Code} · {package.Number} · 计划外购买已批准，请核对购买明细。"
-                : $"{project.Code} · {package.Number} · {WorkflowNotificationFlows.Names[job.Rule.FlowCode]}已发布，请查看发布内容并处理后续U9C操作。";
+            content = outside ? $"{project!.Code} · {package.Number} · 计划外购买已批准，请核对购买明细。"
+                : $"{project!.Code} · {package.Number} · {WorkflowNotificationFlows.Names[job.Rule.FlowCode]}已发布，请查看发布内容并处理后续U9C操作。";
             sourceKey = WorkflowNotificationFlows.ReleaseSourceKey(package.Id, changed ? "Changed" : "Published");
         }
         else if (job.BusinessKind == "ValidationPlan")
@@ -232,7 +237,7 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
                 return next with { State = "Cancelled", Message = "验证计划审批已取消、退回或被替代" };
             if (plan.State != ProjectValidationPlanState.Effective) return next;
             title = "验证计划审批已通过";
-            content = $"{project.Code} · 验证计划R{plan.RevisionNumber}已生效，请查看负责的验证事项。";
+            content = $"{project!.Code} · 验证计划R{plan.RevisionNumber}已生效，请查看负责的验证事项。";
         }
         else if (job.BusinessKind == "Expense")
         {
@@ -241,17 +246,18 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
                 return next with { State = "Cancelled", Message = "费用申请已撤回、退回或被新一轮审批替代" };
             if (request.Status != "Approved") return next;
             title = "费用申请审批完成抄送";
-            content = $"{project.Code} · {(request.Purpose == "SitePurchase" ? "现场采购" : "维修补订")}申请已通过审批，请进入项目费用申请查看。";
+            content = $"{project!.Code} · {(request.Purpose == "SitePurchase" ? "现场采购" : "维修补订")}申请已通过审批，请进入项目费用申请查看。";
         }
         else
         {
             var application = await materials.FindMaterialCodeApplicationAsync(job.BusinessId, ct);
-            if (application is null || application.Status is MaterialCodeApplicationStatus.Rejected or MaterialCodeApplicationStatus.Withdrawn)
+            if (application is null || application.CompanyId is Guid company && company != job.CompanyId
+                || application.Status is MaterialCodeApplicationStatus.Rejected or MaterialCodeApplicationStatus.Withdrawn)
                 return next with { State = "Cancelled", Message = "料号申请已退回或撤回" };
             if (application.Status != MaterialCodeApplicationStatus.Approved || string.IsNullOrWhiteSpace(application.MaterialCode)
                 || application.MaterialCode.StartsWith("PDM-PENDING-", StringComparison.OrdinalIgnoreCase)) return next;
             title = "申请的正式料号已生成";
-            content = $"{project.Code} · {application.ApplicationName ?? application.BomItemName ?? "料号申请"} · 正式料号：{application.MaterialCode}。请查看申请结果。";
+            content = $"{application.ApplicationName ?? application.BomItemName ?? "料号申请"} · 正式料号：{application.MaterialCode}。请查看申请结果。";
         }
         var directory = await repository.GetOrganizationDirectoryAsync(ct);
         var catalog = await store.ReadAsync(job.CompanyId, ct);
@@ -260,12 +266,15 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
         var roleRecipients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<string>();
         var units = ActiveUnits(directory, job.CompanyId);
-        var managers = (await ReleaseManagementNotifications.ManagersAsync(repository, project, directory, ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var managers = project is null ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : (await ReleaseManagementNotifications.ManagersAsync(repository, project, directory, ct)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (job.Rule.Enabled) foreach (var recipient in job.Rule.Recipients)
         {
             if (Extended(recipient)) {
                 IReadOnlyList<string> matched;
-                try { matched = await ApprovalCopyRecipients.ResolveAsync(repository,ToCopy(recipient),project,job.Submitter,directory,job.SubmitterDepartmentId,ct); }
+                try { matched = project is null
+                    ? await ApprovalCopyRecipients.ResolveCompanyAsync(repository, ToCopy(recipient), job.CompanyId, job.Submitter, directory, job.SubmitterDepartmentId, ct)
+                    : await ApprovalCopyRecipients.ResolveAsync(repository,ToCopy(recipient),project,job.Submitter,directory,job.SubmitterDepartmentId,ct); }
                 catch (PdmRuleException) { warnings.Add("抄送接收配置失效，请检查部门、角色或人员设置"); continue; }
                 if (matched.Count == 0) warnings.Add("一组抄送对象未匹配到有效人员，请检查部门、角色或项目分工");
                 recipients.UnionWith(matched);
@@ -298,7 +307,7 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
                 var members = directory.Memberships.Where(item => recipientUnits.Contains(item.UnitId)).Select(item => item.Username).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var matching = directory.Users.Where(user => CompanyUser(directory, user.Username, job.CompanyId) && user.EffectiveRoleCodes.Contains(selectedRole.Role, StringComparer.OrdinalIgnoreCase)
                     && (recipient.DepartmentSource == "CompanyRole" || members.Contains(user.Username))
-                    && (!selectedRole.Role.Equals("ProjectManager", StringComparison.OrdinalIgnoreCase) || managers.Contains(user.Username))).Select(user => user.Username).ToArray();
+                    && (independent || !selectedRole.Role.Equals("ProjectManager", StringComparison.OrdinalIgnoreCase) || managers.Contains(user.Username))).Select(user => user.Username).ToArray();
                 if (matching.Length == 0) warnings.Add($"{(recipient.DepartmentSource == "CompanyRole" ? "当前公司" : directory.Units.First(item => item.Id == unitId).Name)}／{selectedRole.Name}没有有效人员");
                 recipients.UnionWith(matching);
                 roleRecipients.UnionWith(matching);
@@ -337,7 +346,7 @@ public sealed class WorkflowNotificationService(IPdmRepository repository, IWork
             if (user is not null && !await NotificationRecipientPolicy.CanReceiveAsync(repository, user.Username, ct)) continue;
             if (user is null || !CompanyUser(directory, recipient, job.CompanyId))
             { warnings.Add($"接收人{recipient}已停用或不属于当前公司"); continue; }
-            var canRead = await repository.HasProjectContentReadAccessAsync(job.ProjectId, user.Username, user.Role, ct);
+            var canRead = independent || await repository.HasProjectContentReadAccessAsync(job.ProjectId, user.Username, user.Role, ct);
             var roleRecipient = roleRecipients.Contains(recipient);
             if (!canRead && !roleRecipient)
             { warnings.Add($"接收人{recipient}已停用或没有项目查看权限"); continue; }

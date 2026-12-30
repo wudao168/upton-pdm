@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { actionColumnTooltip } from '../tableActionTooltip'
 import { readPlmStorage } from '../plmStorage'
 import PersonName from './PersonName.vue'
 import ColumnSettingsList from './ColumnSettingsList.vue'
@@ -821,7 +822,7 @@ onBeforeUnmount(() => {
         :min-width="column.fixedWidth ? undefined : column.width / 2.5"
         :resizable="true"
         :align="column.align ?? 'left'"
-        show-overflow-tooltip
+        :show-overflow-tooltip="['files', 'purchaseGap', 'purchaseOrderNumbers'].includes(column.key) ? actionColumnTooltip : true"
       >
         <template #header><span :title="columnHint(column.key)">{{ column.label }}</span></template>
         <template #default="{ row }">

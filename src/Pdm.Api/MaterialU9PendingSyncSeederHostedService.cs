@@ -5,7 +5,7 @@ namespace Upton.Pdm.Api;
 
 /// <summary>
 /// 持续补排队：料品批准与批次创建之间中断，或非标发布仅生成预览时，自动恢复首次同步。
-/// 已发布的冻结非标件可恢复未执行过的权限拒绝任务，其余失败及属性修改走各自的重试或人工确认流程。
+/// 已发布的冻结非标件可恢复未执行过的权限拒绝任务。旧版误拦的已批准料号仅补排队一次。
 /// </summary>
 public sealed class MaterialU9PendingSyncSeederHostedService(
     IServiceScopeFactory scopeFactory,
@@ -43,13 +43,26 @@ public sealed class MaterialU9PendingSyncSeederHostedService(
         foreach (var task in await materials.ListSyncTasksAsync(cancellationToken))
         {
             if (task.BomHeaderKind is not null) continue;
-            if (task.Status != MaterialSyncStatus.PreviewReady || task.AttemptCount != 0) continue;
+            if (task.AttemptCount != 0 || task.Status != MaterialSyncStatus.PreviewReady
+                && (task.Status != MaterialSyncStatus.Failed || task.LastError != MaterialCodeSynchronizationService.LegacySourceLookupFailure)) continue;
             var material = await materials.FindMaterialAsync(task.MaterialId, cancellationToken);
             if (material is null) continue;
             if (task.Operation == MaterialSyncOperation.Create && (material.IsArchived || material.U9SyncConfirmed)) continue;
             if (task.Operation != MaterialSyncOperation.SetAvailability && (material.IsArchived || material.ApprovalStatus != MaterialApprovalStatus.Approved)) continue;
             if (task.Operation != MaterialSyncOperation.Create && material.MasterOwner != MaterialMasterOwner.Pdm) continue;
+            if (task.MaterialCodeApplicationId.HasValue
+                && !await MaterialCodeSynchronizationService.HasApprovedMaterialRequestAsync(materials, task, material, cancellationToken)) continue;
             var attempted = await materials.ListSyncBatchItemsForTaskAsync(task.Id, cancellationToken);
+            if (task.Operation == MaterialSyncOperation.Create && material.MasterOwner == MaterialMasterOwner.Pdm
+                && (task.LastError == MaterialCodeSynchronizationService.LegacySourceLookupFailure || attempted.Count > 0)
+                && attempted.All(item => item.Status == MaterialSyncBatchItemStatus.Failed
+                    && item.Message == MaterialCodeSynchronizationService.LegacySourceLookupFailure)
+                && await MaterialCodeSynchronizationService.HasApprovedMaterialRequestAsync(materials, task, material, cancellationToken))
+            {
+                candidates.Add(task.Id);
+                continue;
+            }
+            if (task.Status != MaterialSyncStatus.PreviewReady) continue;
             if (attempted.Count > 0)
             {
                 if (!attempted.All(item => item.Status == MaterialSyncBatchItemStatus.Failed

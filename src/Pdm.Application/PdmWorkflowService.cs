@@ -577,6 +577,9 @@ public sealed partial class PdmWorkflowService(
                         throw new PdmRuleException($"{name}第{index + 1}个节点的审批人来源无效。");
                     if (step.AssigneeSource == ApprovalAssigneeSource.Role && !(step.RoleCodes?.Any(code => !string.IsNullOrWhiteSpace(code)) ?? false))
                         throw new PdmRuleException($"{name}第{index + 1}个节点请至少选择一个审批角色。");
+                    if (code == "material-code-application" && (step.AssigneeSource == ApprovalAssigneeSource.ProjectDesignLead
+                        || step.CopyOnApproval?.Recipients?.Any(recipient => recipient.Source is "ProjectRole" or "ProjectMembers") == true))
+                        throw new PdmRuleException("料号申请的审批和抄送请使用公司人员、角色或部门配置。");
                     if (step.AssigneeSource == ApprovalAssigneeSource.ParallelDepartments) ApprovalNodeRules.ValidateParallel(step.ParallelDepartments);
                     if (step.AssigneeSource == ApprovalAssigneeSource.FixedUser && string.IsNullOrWhiteSpace(step.FixedAssignee))
                         throw new PdmRuleException($"{name}第{index + 1}个节点请选择指定人员。");
@@ -3491,21 +3494,44 @@ public sealed partial class PdmWorkflowService(
         return new(package.Id, package.Number, generated, automation);
     }
 
-    public async Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, string actor, UserRole role, CancellationToken cancellationToken,
-        bool includeFiles = true, Action<string>? captureEditBase = null)
+    public Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, string actor, UserRole role, CancellationToken cancellationToken,
+        bool includeFiles = true, Action<string>? captureEditBase = null) =>
+        GetBomAsync(projectId, kind, actor, role, cancellationToken, includeFiles, captureEditBase, groupSummary: false);
+
+    public async Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, string actor, UserRole role,
+        CancellationToken cancellationToken, bool includeFiles, Action<string>? captureEditBase, bool groupSummary)
     {
         if (!await repository.HasProjectContentReadAccessAsync(projectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有该项目的读取权限。");
         var working = await repository.GetBomAsync(projectId, kind, cancellationToken);
-        captureEditBase?.Invoke(BomSummaryProjection.EditBase(projectId, kind, BomSummaryProjection.Fingerprint(working)));
-        var items = await BomDrawingRevision.CurrentAsync(repository,
-            await ReadCurrentBomAsync(projectId, kind, cancellationToken, working), cancellationToken);
+        var editorSummary = groupSummary && captureEditBase is not null
+            && kind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical);
+        if (!editorSummary)
+            captureEditBase?.Invoke(BomSummaryProjection.EditBase(projectId, kind, BomSummaryProjection.Fingerprint(working)));
+        var current = await ReadCurrentBomAsync(projectId, kind, cancellationToken, working);
+        var items = await BomDrawingRevision.CurrentAsync(repository, current, cancellationToken);
         if (includeFiles && kind == BomKind.Standard && bomFiles is not null)
             items = await bomFiles.CaptureAsync(items, cancellationToken, refreshCurrent: true, workspace: true);
         if (kind is not (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
             return items.Select(item => item with { IsComplete = false }).ToArray();
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
-        return items.Select(item => item with { IsComplete = HasRequiredBomValues(item, kind, settings.ValidationRules) }).ToArray();
+        var displayed = items.Select(item =>
+        {
+            var complete = HasRequiredBomValues(item, kind, settings.ValidationRules);
+            return item.IsComplete == complete ? item : item with { IsComplete = complete };
+        }).ToArray();
+        if (!groupSummary) return displayed;
+        if (editorSummary)
+        {
+            // The drawing projection only adds DisplayRevision, IsPublishedInBom and
+            // BomPublishedVersion. None is part of the working fingerprint. The cache
+            // also verifies completeness per row. Never reuse changed master/file rows.
+            if (ReferenceEquals(current, working) && !(includeFiles && kind == BomKind.Standard && bomFiles is not null))
+                return BomSummaryProjection.GroupEditorRows(working, displayed,
+                    fingerprint => captureEditBase!(BomSummaryProjection.EditBase(projectId, kind, fingerprint)));
+            captureEditBase!(BomSummaryProjection.EditBase(projectId, kind, BomSummaryProjection.Fingerprint(working)));
+        }
+        return BomSummaryProjection.Group(displayed);
     }
 
     public async Task<IReadOnlyList<BomItem>> GetWearPartBomAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
@@ -3938,10 +3964,9 @@ public sealed partial class PdmWorkflowService(
         if (writebacks.Count > 0)
             await repository.EnqueueCadPropertyWritebackBatchAsync(writebacks, writebackAudits, cancellationToken);
         await repository.SetBomEmptyDeclarationAsync(projectId, kind, false, actor, cancellationToken);
-        if (!BomSnapshotsEqual(
-                existing.Where(IsPublishableBomItem).ToArray(),
-                saved.Where(IsPublishableBomItem).ToArray()))
-            await repository.SaveBomDraftAsync(projectId, kind, saved.Where(IsPublishableBomItem).ToArray(), actor, cancellationToken);
+        var publishable = saved.Where(IsPublishableBomItem).ToArray();
+        if (!BomSnapshotsEqual(existing.Where(IsPublishableBomItem).ToArray(), publishable))
+            await repository.SaveBomDraftAsync(projectId, kind, publishable, actor, cancellationToken);
         await AuditAsync(actor, "bom.replace", nameof(BomItem), projectId.ToString(), $"{kind}:{saved.Count};零数量移入回收站:{zeroQuantityDeletedCount}", cancellationToken);
         var propertyChanges = saved.Where(item => existingById.TryGetValue(item.Id, out var before)
                 && CadWritableValuesChanged(before, item))
@@ -8510,11 +8535,31 @@ public sealed partial class PdmWorkflowService(
         return (version?.Items ?? [], version?.WholeSetMultiplier ?? 1);
     }
 
-    private static bool BomSnapshotsEqual(IReadOnlyList<BomItem> left, IReadOnlyList<BomItem> right) =>
+    private static bool BomSnapshotsEqual(IReadOnlyList<BomItem> left, IReadOnlyList<BomItem> right)
+    {
+        if (left.Count != right.Count) return false;
+        if (left.Count == 0) return true;
+
+        // 先比较稳定标量。只有两侧行身份及顺序一致时，才能按下标直接判异。
+        // 任意重排列或其余字段有差异时仍使用完整、按 ID 排序的快照比较。
+        if (left.Select(item => item.Id).SequenceEqual(right.Select(item => item.Id)))
+        {
+            for (var index = 0; index < left.Count; index++)
+            {
+                var before = left[index];
+                var after = right[index];
+                if (before.Sequence != after.Sequence || before.Quantity != after.Quantity
+                    || before.Kind != after.Kind || before.IsComplete != after.IsComplete
+                    || before.DrawingNumber != after.DrawingNumber || before.Unit != after.Unit
+                    || before.Revision != after.Revision || before.Name != after.Name) return false;
+            }
+        }
+
         // 配套清单从数据库重新读取后是新对象；按完整内容比较，并保留数值等价（1与1.0000）。
-        JsonElement.DeepEquals(
+        return JsonElement.DeepEquals(
             JsonSerializer.SerializeToElement(left.Select(ForReleaseComparison).OrderBy(item => item.Id)),
             JsonSerializer.SerializeToElement(right.Select(ForReleaseComparison).OrderBy(item => item.Id)));
+    }
 
     private static BomItem ForReleaseComparison(BomItem item) => item with
     {

@@ -104,6 +104,53 @@ it('BOM 默认每五分钟保存，提交中或编辑权限撤回时跳过自动
   }
 })
 
+it.each([
+  { label: '明确服务不可用', retryable: true, manual: false },
+  { label: '保存结果未知', retryable: false, manual: false },
+  { label: '手工保存失败', retryable: true, manual: true },
+])('自动保存区分 $label，最多只重试一次并保留编辑基准', async ({ retryable, manual }) => {
+  const item: BomItem = { id: 'auto-save-retry', kind: 'NonStandard', sequence: 1, drawingNumber: 'AUTO-RETRY',
+    name: '重试验证', specification: 'AUTO-RETRY', material: '钢', quantity: 1, unit: '001', revision: 'W1', complete: true }
+  materialApi.listDrawingReviewCandidates.mockResolvedValue([])
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  const wrapper = mount(BomManager, { props: { standard: [], nonStandard: Object.assign([item], { editBase: 'base-A' }),
+    electrical: [], declarations: [], pending: false, editable: true, projectId: 'project', username: 'timer-retry',
+    token: 'test-token', requestedBomKind: 'NonStandard' }, global: { plugins: [ElementPlus] } })
+  try {
+    await flushPromises()
+    await wrapper.get('button[aria-label="编辑备注信息"]').trigger('click')
+    const editor = wrapper.get('input[aria-label="内联编辑备注信息"]')
+    await editor.setValue('保留原编辑')
+    await editor.trigger('keydown.enter')
+    if (manual) await wrapper.get('.pdm-bom-save-action').trigger('click')
+    else await vi.advanceTimersByTimeAsync(300_000)
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    expect(wrapper.emitted('save')![0]![2]).toBe('base-A')
+    const fail = async () => {
+      await wrapper.setProps({ pending: true, operationError: '', bomSaveRetryable: false })
+      await wrapper.setProps({ pending: false, operationError: retryable ? '保存服务暂不可用，请重试。' : '保存结果尚未确认', bomSaveRetryable: retryable })
+      await flushPromises()
+    }
+    await fail()
+    await vi.advanceTimersByTimeAsync(299_999)
+    expect(wrapper.emitted('save')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    const expected = retryable && !manual ? 2 : 1
+    expect(wrapper.emitted('save')).toHaveLength(expected)
+    if (expected === 2) {
+      expect(wrapper.emitted('save')![1]).toEqual(wrapper.emitted('save')![0])
+      await fail()
+    }
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(wrapper.emitted('save')).toHaveLength(expected)
+    expect(wrapper.get('.pdm-bom-unsaved-count').text()).toContain('未保存')
+    expect(wrapper.get('button[aria-label="编辑备注信息"]').text()).toBe('保留原编辑')
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
+
 it('回收站恢复非标件后在当前页刷新审核候选，并忽略更早的请求结果', async () => {
   showDetailedColumns()
   const item: BomItem = { id: 'plate', kind: 'NonStandard', sequence: 1, drawingNumber: '', name: '下封板',

@@ -68,6 +68,19 @@ public static class BomHeaderEndpointExtensions
                 projectId, parsed, request.RequestSha256, request.Confirmation,
                 actor, role, cancellationToken));
         });
+        api.MapPost("/electrical/historical-create-preview", async (Guid projectId, HistoricalElectricalBomCreationRequest request,
+            HttpContext context, ProjectBomU9SyncService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.PreviewHistoricalElectricalCreationAsync(projectId, request, actor, role, ct));
+        });
+        api.MapPost("/electrical/historical-create-execute", async (Guid projectId, HistoricalElectricalCreationExecution request,
+            HttpContext context, ProjectBomU9SyncService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.ExecuteHistoricalElectricalCreationAsync(projectId, request.Command,
+                request.RequestSha256, request.Confirmation, actor, role, ct));
+        });
     }
 
     internal static (string Actor, UserRole Role) CurrentUser(ClaimsPrincipal principal)
@@ -83,4 +96,6 @@ public static class BomHeaderEndpointExtensions
     private sealed record BindBomHeaderMaterialRequest(Guid MaterialId, long ExpectedRowVersion);
     private sealed record RetryBomHeaderRequest(Guid ApplicationId, long ExpectedRowVersion, string Confirmation);
     private sealed record ProjectBomU9ExecuteRequest(string RequestSha256, string Confirmation);
+    private sealed record HistoricalElectricalCreationExecution(HistoricalElectricalBomCreationRequest Command,
+        string RequestSha256, string Confirmation);
 }

@@ -75,6 +75,13 @@ internal static class AssignedApprovalEndpoints
                 AssignedKind = "program", StepName = task.Stage == ProgramTemplateApprovalStage.Review ? "程序审核" : "程序批准"
             });
         }
+        var materialService = services.GetRequiredService<MaterialService>();
+        foreach (var item in await services.GetRequiredService<IMaterialRepository>().ListMaterialCodeApplicationsAsync(null, MaterialCodeApplicationStatus.Pending, ct))
+            if (item.BomHeaderKind is null && item.ApprovalWorkflow?.Nodes.OrderBy(x => x.Order).FirstOrDefault(x => x.Decision is null) is { } node
+                && node.CanSign(user.Username) && await materialService.IsEligibleForMaterialApprovalAsync(item, user, ct))
+                results.Add(new(node.Id, Guid.Empty, "", item.ApplicationName ?? item.BomItemName ?? "料品管理", item.Id,
+                    "料号申请", ApprovalStage.Approval, ReleasePackageState.Approval, item.RequestedAt, true)
+                    { StepName = node.Name, AssignedKind = "material", Submitter = item.RequestedBy });
         if (projects.Count == 0) return;
         var map = projects.ToDictionary(p => p.Id);
         var ids = map.Keys.ToArray();
@@ -102,9 +109,6 @@ internal static class AssignedApprovalEndpoints
         foreach (var app in book.Applications.Where(x => x.Status == "Pending"))
             if (app.Steps.FirstOrDefault(x => x.Decision is null) is { } step && step.Participants.CanSign(actor))
                 Add(book.ProjectId, book.ProjectId, step.Id, "bonus", "项目奖金", step.Name + (app.Phase == "Shipment" ? "（发货）" : "（终验收）"), app.Audit.LastOrDefault()?.At ?? DateTimeOffset.UnixEpoch, app.Applicant);
-        foreach (var item in await services.GetRequiredService<IMaterialRepository>().ListMaterialCodeApplicationsAsync(null, MaterialCodeApplicationStatus.Pending, ct))
-            if (item.BomHeaderKind is null && item.ApprovalWorkflow?.Nodes.OrderBy(x => x.Order).FirstOrDefault(x => x.Decision is null) is { } node && node.CanSign(actor))
-                Add(item.ProjectId, item.Id, node.Id, "material", "料号申请", node.Name, item.RequestedAt, item.RequestedBy);
     }
 
     internal static async Task<Func<string?, string?>> ResolveNamesAsync(IPdmRepository repository, IEnumerable<string?> actors, CancellationToken ct)
@@ -208,13 +212,14 @@ internal static class AssignedApprovalEndpoints
             case "material":
             {
                 var item = await Get<IMaterialRepository>().FindMaterialCodeApplicationAsync(recordId,ct) ?? throw Denied();
+                var materialService = Get<MaterialService>();
                 if (item.BomHeaderKind is not null || item.Status != MaterialCodeApplicationStatus.Pending
                     || item.ApprovalWorkflow?.Nodes.OrderBy(n => n.Order).FirstOrDefault(n => n.Decision is null) is not { } node
-                    || node.Id != stepId || !node.CanSign(actor)) throw Denied();
-                await Check(item.ProjectId, item.RowVersion);
+                    || node.Id != stepId || !node.CanSign(actor) || !await materialService.IsEligibleForMaterialApprovalAsync(item, user, ct)) throw Denied();
+                if (input is not null && item.RowVersion != input.Version) throw new PdmConflictException("审批单已变化，请重新打开。");
                 if (input is null) return Results.Ok(new Sheet("料号申请",node.Name,item.RowVersion,item.Remark,
                     ["名称","申请料号","分类","规格","品牌"],[[item.ApplicationName ?? item.BomItemName,item.RequestedMaterialCode,item.CategoryCode,item.Specification,item.Brand]]));
-                var result = await Get<MaterialService>().DecideMaterialCodeApplicationAsync(recordId,input.Version,approve,input.Comment,actor,role,ct);
+                var result = await materialService.DecideMaterialCodeApplicationAsync(recordId,input.Version,approve,input.Comment,actor,role,ct);
                 await Get<MaterialSyncBatchService>().QueueApprovedBomItemAsync(result.Application, result.Task, actor, ct);
                 break;
             }

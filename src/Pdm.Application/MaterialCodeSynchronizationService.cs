@@ -27,6 +27,7 @@ public sealed class MaterialCodeSynchronizationService(
     TimeProvider timeProvider)
 {
     public const string SyncPermissionDenied = "当前角色无权执行料号同步。";
+    public const string LegacySourceLookupFailure = "料品来源项目已不存在，已停止自动同步。";
     public const string BomHeaderTransientPrefix = "U9C临时故障，后台将退避重试：";
     private U9MaterialExecutionSession? executionSession;
     private readonly Dictionary<Guid, IReadOnlyList<ReleasePackage>> publishedByProject = new();
@@ -76,24 +77,23 @@ public sealed class MaterialCodeSynchronizationService(
                 && (material.ApprovalStatus != MaterialApprovalStatus.Approved || material.IsArchived))
             throw new PdmConflictException("料品或同步任务已变化，请核对当前有效的PLM决定。");
 
-        if (task.Operation == MaterialSyncOperation.Create && material.SourceBomItemId is Guid bomItemId)
+        if (task.Operation == MaterialSyncOperation.Create && (material.SourceBomItemId.HasValue || task.MaterialCodeApplicationId.HasValue))
         {
-            var projectId = await materials.FindMaterialSourceProjectAsync(bomItemId, ct);
-            if (!projectId.HasValue || await repository.FindProjectAsync(projectId.Value, ct) is null)
-                throw new PdmConflictException("料品来源项目已不存在，已停止自动同步。");
-            var approvedApplications = await materials.ListMaterialCodeApplicationsAsync(
-                projectId, MaterialCodeApplicationStatus.Approved, ct);
-            var applicationApproved = approvedApplications.Any(application =>
-                application.BomItemId == bomItemId && application.BomHeaderKind is null
-                && application.SyncTaskId == task.Id && application.MaterialId == material.Id
-                && application.DecidedAt is not null
-                && string.Equals(application.MaterialCode, material.MaterialCode, StringComparison.OrdinalIgnoreCase));
-            if (!applicationApproved && await FindPublishedSourceAsync(task, material, ct) is null)
-                throw new PdmConflictException("来源BOM未找到与此任务匹配的有效批准或正式发布记录，已停止自动同步。");
+            if (!await HasApprovedMaterialRequestAsync(materials, task, material, ct)
+                && (task.MaterialCodeApplicationId.HasValue || await FindPublishedSourceAsync(task, material, ct) is null))
+                throw new PdmConflictException("未找到与当前料品和同步任务匹配的批准记录或正式发布记录，请核对后重试。");
         }
 
         return await SynchronizeAuthorizedTaskAsync(task.Id, actor, null, ct);
     }
+
+    public static async Task<bool> HasApprovedMaterialRequestAsync(IMaterialRepository materials, MaterialSyncTask task,
+        PdmMaterial material, CancellationToken ct) =>
+        (await materials.ListApprovedMaterialCodeApplicationsForMaterialAsync(material.Id, ct)).Any(application =>
+            application.BomItemId.HasValue && application.BomHeaderKind is null
+            && application.SyncTaskId == task.Id && application.MaterialId == material.Id
+            && application.DecidedAt is not null
+            && string.Equals(application.MaterialCode, material.MaterialCode, StringComparison.OrdinalIgnoreCase));
 
     public async Task RecordAutomaticBlockAsync(Guid taskId, string actor, string message, DateTimeOffset? previousClaimAt, CancellationToken ct)
     {
@@ -101,6 +101,7 @@ public sealed class MaterialCodeSynchronizationService(
         var status = task?.Status switch
         {
             MaterialSyncStatus.PreviewReady => MaterialSyncStatus.Failed,
+            MaterialSyncStatus.Failed when task.AttemptCount == 0 && task.LastError == LegacySourceLookupFailure => MaterialSyncStatus.Failed,
             MaterialSyncStatus.Pending when previousClaimAt.HasValue && task.UpdatedAt < previousClaimAt =>
                 MaterialSyncStatus.NeedsReview,
             _ => (MaterialSyncStatus?)null
@@ -168,7 +169,8 @@ public sealed class MaterialCodeSynchronizationService(
         catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             var task = await materials.FindSyncTaskAsync(taskId, CancellationToken.None);
-            if (task?.Status == MaterialSyncStatus.PreviewReady)
+            if (task?.Status == MaterialSyncStatus.PreviewReady
+                || task is { Status: MaterialSyncStatus.Failed, AttemptCount: 0, LastError: LegacySourceLookupFailure })
             {
                 var message = error is PdmRuleException ? error.Message : "U9C连接或认证失败，PLM决定已保留，请核对连接后重试同步。";
                 await materials.FailSyncTaskAsync(taskId, MaterialSyncStatus.Failed, message, null,
@@ -194,9 +196,8 @@ public sealed class MaterialCodeSynchronizationService(
             throw new PdmRuleException("当前同步任务已废止，请刷新后选择最新任务。");
         var material = await materials.FindMaterialAsync(task.MaterialId, cancellationToken)
             ?? throw new PdmNotFoundException("同步任务对应的料品不存在。");
-        var applications = (await materials.ListMaterialCodeApplicationsAsync(null, MaterialCodeApplicationStatus.Approved, cancellationToken))
-            .Where(application => application.MaterialId == material.Id)
-            .ToArray();
+        var applications = task.Operation == MaterialSyncOperation.Create
+            ? await materials.ListApprovedMaterialCodeApplicationsForMaterialAsync(material.Id, cancellationToken) : [];
 
         try
         {
@@ -234,16 +235,13 @@ public sealed class MaterialCodeSynchronizationService(
             if (task.Operation != MaterialSyncOperation.Create)
                 return new(material, task, itemSync, null, [], true, "PLM料品变更已同步U9C，并已回查确认。");
 
-            applications = (await materials.ListMaterialCodeApplicationsAsync(null, MaterialCodeApplicationStatus.Approved, cancellationToken))
-                .Where(application => application.MaterialId == material.Id)
-                .ToArray();
-            foreach (var application in applications.Where(application => application.BomItemId is not null))
-                await workflow.CompleteApprovedMaterialCodeAsync(
-                    application.ProjectId, application.BomItemId!.Value, material.MaterialCode, actor, cancellationToken);
+            var referenceMessages = new Dictionary<Guid, string>();
+            foreach (var application in applications.Where(application => application.BomItemId is not null && application.BomHeaderKind is null))
+                referenceMessages[application.Id] = await CompleteSourceReferenceAsync(application, material.MaterialCode, actor, cancellationToken);
 
             var automationResults = new List<ApprovalU9AutomationResult>();
-            foreach (var projectId in applications.Select(application => application.ProjectId)
-                         .Append(task.ProjectId ?? Guid.Empty)
+            foreach (var projectId in applications.Where(application => application.BomHeaderKind is not null).Select(application => application.ProjectId)
+                         .Append(task.BomHeaderKind is not null ? task.ProjectId ?? Guid.Empty : Guid.Empty)
                          .Where(projectId => projectId != Guid.Empty)
                          .Distinct())
                 automationResults.Add(await automation.ContinueAfterMaterialSyncAsync(projectId, actor, cancellationToken));
@@ -285,16 +283,13 @@ public sealed class MaterialCodeSynchronizationService(
                 await materials.RecordMaterialCodeApplicationWorkflowAsync(
                     application.Id, state, actor, timeProvider.GetUtcNow(),
                     state == MaterialCodeWorkflowState.Completed
-                        ? "U9C料品及适用的A1 BOM均已同步并回查确认。"
+                        ? referenceMessages.GetValueOrDefault(application.Id, "U9C料品及适用的A1 BOM均已同步并回查确认。")
                         : automationMessage,
                     cancellationToken);
             }
 
-            var refreshedApplications = (await materials.ListMaterialCodeApplicationsAsync(null, MaterialCodeApplicationStatus.Approved, cancellationToken))
-                .Where(application => application.MaterialId == material.Id)
-                .ToArray();
-            var completed = refreshedApplications.Length == 0
-                || refreshedApplications.All(application => application.WorkflowState == MaterialCodeWorkflowState.Completed);
+            var refreshedApplications = await materials.ListApprovedMaterialCodeApplicationsForMaterialAsync(material.Id, cancellationToken);
+            var completed = refreshedApplications.All(application => application.WorkflowState == MaterialCodeWorkflowState.Completed);
             return new(material, task, itemSync, automationResults.LastOrDefault(), refreshedApplications, completed,
                 completed ? "料号审批与U9C同步流程已完成。" : automationMessage);
         }
@@ -312,6 +307,29 @@ public sealed class MaterialCodeSynchronizationService(
                 await materials.RecordMaterialCodeApplicationWorkflowAsync(
                     application.Id, state, actor, timeProvider.GetUtcNow(), exception.Message, CancellationToken.None);
             throw;
+        }
+    }
+
+    private async Task<string> CompleteSourceReferenceAsync(MaterialCodeApplication application, string code, string actor, CancellationToken ct)
+    {
+        const string synchronized = "U9C料品已同步并回查确认。";
+        if (await repository.FindProjectAsync(application.ProjectId, ct) is not { IsActive: true } project
+            || application.CompanyId.HasValue && project.OrganizationId != application.CompanyId
+            || await repository.FindBomItemAsync(application.ProjectId, application.BomItemId!.Value, ct) is not { } source
+            || BomMaterialCodeApplicationRules.IsRemoved(source) || source.IsPendingRemoval)
+            return synchronized + "来源BOM行已失效，保留申请来源记录。";
+        if (!string.Equals(source.DrawingNumber.Trim(), code, StringComparison.OrdinalIgnoreCase)
+            && (source.DrawingNumber.Trim().Length > 0 || application.RequestSnapshot is { } snapshot
+                && snapshot != MaterialCodeRequestSnapshot.Capture(source)))
+            return synchronized + "来源BOM已更新，请按需引用本料品。";
+        try
+        {
+            await workflow.CompleteApprovedMaterialCodeAsync(application.ProjectId, source.Id, code, actor, ct);
+            return synchronized;
+        }
+        catch (Exception error) when (error is PdmRuleException or PdmConflictException or PdmNotFoundException)
+        {
+            return synchronized + "来源BOM引用待核对。";
         }
     }
 

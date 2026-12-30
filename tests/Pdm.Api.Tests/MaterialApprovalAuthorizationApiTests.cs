@@ -16,7 +16,7 @@ public sealed class MaterialApprovalAuthorizationApiTests
     [Theory]
     [InlineData(PermissionCodes.MaterialCodeApprove)]
     [InlineData(PermissionCodes.ApprovalDecide)]
-    public async Task LegacyApprovalRequiresCurrentProjectGrantAndWorkflowSignsOnlyAssignedNode(string approvalCode)
+    public async Task MaterialApprovalUsesCompanyAuthorityAndWorkflowSignsOnlyAssignedNode(string approvalCode)
     {
         await using var factory = new PdmApiFactory();
         using var client = factory.CreateClient();
@@ -44,7 +44,7 @@ public sealed class MaterialApprovalAuthorizationApiTests
         var token = new JwtSecurityToken("upton-pdm", "upton-pdm-clients", [new(ClaimTypes.Name, actor), new(ClaimTypes.Role, "Engineer")],
             expires: DateTime.UtcNow.AddMinutes(10), signingCredentials: new(new SymmetricSecurityKey(Encoding.UTF8.GetBytes("development-only-pdm-signing-key-2026")), SecurityAlgorithms.HmacSha256));
         client.DefaultRequestHeaders.Authorization = new("Bearer", new JwtSecurityTokenHandler().WriteToken(token));
-        // 无流程快照的历史申请仍依赖审批角色、料品维护和当前项目授权。
+        // 历史申请仍有料品维护和审批角色校验，项目授权不改变料号办理范围。
         var settings = await repository.GetSystemSettingsAsync(default);
         await repository.UpdateSystemSettingsAsync(settings with
         {
@@ -52,7 +52,8 @@ public sealed class MaterialApprovalAuthorizationApiTests
         }, default);
         async Task<MaterialCodeApplication> Pending(Guid projectId, string? signer = null) => await materials.CreateMaterialCodeApplicationAsync(
             new(Guid.NewGuid(), projectId, Guid.NewGuid(), MaterialCodeApplicationStatus.Pending, "admin", DateTimeOffset.UtcNow, null, null, null, null, null, 1)
-            { ApprovalWorkflow = signer is null ? null : new("authorization-test", 1, [new(Guid.NewGuid(), 1, ApprovalStage.ProcessReview, "料号审批", [signer])], []) }, default);
+            { CompanyId = projectId == foreign.Id ? foreignCompany : company,
+                ApprovalWorkflow = signer is null ? null : new("authorization-test", 1, [new(Guid.NewGuid(), 1, ApprovalStage.ProcessReview, "料号审批", [signer])], []) }, default);
         Task<HttpResponseMessage> Reject(MaterialCodeApplication application) => client.PostAsJsonAsync($"/api/material-code/applications/{application.Id}/decision",
             new { expectedRowVersion = 1, approved = false, comment = "隔离验收退回" });
         async Task AssertPending(MaterialCodeApplication application) => Assert.Equal(MaterialCodeApplicationStatus.Pending,
@@ -71,22 +72,31 @@ public sealed class MaterialApprovalAuthorizationApiTests
         Assert.True(await repository.HasUserPermissionAsync(actor, UserRole.Engineer, PermissionCodes.MaterialManage, default), "历史审批人应有料品维护权限");
         Assert.Contains(reader.RoleCode!, (await repository.GetSystemSettingsAsync(default)).MaterialCodeApproval.ApproverRoleCodes);
         Assert.Contains(reader.RoleCode!, (await repository.FindUserAsync(actor, default))!.EffectiveRoleCodes);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Reject(first)).StatusCode);
+        await ApiTestAuthorization.GrantRoleAsync(repository, reader.RoleCode!, approvalCode);
         var allowed = await Reject(first);
         Assert.True(allowed.IsSuccessStatusCode, await allowed.Content.ReadAsStringAsync());
         Assert.Equal(MaterialCodeApplicationStatus.Rejected, (await materials.FindMaterialCodeApplicationAsync(first.Id, default))!.Status);
-        foreach (var blockedProject in new[] { other, foreign })
-        {
-            var blocked = await Pending(blockedProject.Id);
-            Assert.Equal(HttpStatusCode.Forbidden, (await Reject(blocked)).StatusCode);
-            await AssertPending(blocked);
-        }
+        Assert.Equal(HttpStatusCode.OK, (await Reject(await Pending(other.Id))).StatusCode);
+        var foreignRequest = await Pending(foreign.Id);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Reject(foreignRequest)).StatusCode);
+        await AssertPending(foreignRequest);
+        authorization = await repository.GetAuthorizationSettingsAsync(default);
+        var template = authorization.Templates.Single(item => item.Key == reader.Key);
+        authorization = authorization with { Templates = authorization.Templates.Select(item => item.Key == reader.Key
+            ? template with { Grants = template.Grants.Where(grant => grant.Permission != approvalCode).ToArray() } : item).ToArray() };
         authorization = await repository.SaveAuthorizationSettingsAsync(authorization with { Assignments = authorization.Assignments.Where(item => item.Id != assignment.Id).ToArray() }, authorization.Revision, default);
         var revoked = await Pending(project.Id);
         Assert.Equal(HttpStatusCode.Forbidden, (await Reject(revoked)).StatusCode);
         await AssertPending(revoked);
 
         // 明确指派仅允许处理同公司当前节点，不恢复项目级权限。
-        var assigned = await Pending(project.Id, actor);
+        var assigned = await Pending(Guid.NewGuid(), actor);
+        var step = Assert.Single(assigned.ApprovalWorkflow!.Nodes);
+        var inbox = (await client.GetFromJsonAsync<JsonElement[]>("/api/approval-tasks/mine"))!;
+        Assert.Contains(inbox, item => item.TryGetProperty("assignedKind", out var kind) && kind.GetString() == "material"
+            && item.GetProperty("releasePackageId").GetGuid() == assigned.Id);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/assigned-approvals/material/{assigned.Id}/{step.Id}")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await Reject(assigned)).StatusCode);
         Assert.Equal(MaterialCodeApplicationStatus.Rejected, (await materials.FindMaterialCodeApplicationAsync(assigned.Id, default))!.Status);
         Assert.False(await WorkflowApprovalPolicy.CanAsync(repository, project.Id, actor, PermissionCodes.MaterialCodeApprove, default));

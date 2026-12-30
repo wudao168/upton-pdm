@@ -1,14 +1,18 @@
+using Upton.Pdm.Domain;
+
 namespace Upton.Pdm.Application;
 
 // One session per preview/execution. A CAS is committed before the first remote write.
 // After a crash, only a readback proving the previous request can clear its intent.
 internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger initial,
     IReadOnlyList<U9BomIdentity> identities, U9ReleaseScope? source, HashSet<string> historical,
-    TimeProvider clock, bool manual, bool preserveHistoricalHeader = false)
+    TimeProvider clock, bool manual, bool preserveHistoricalHeader = false,
+    HistoricalElectricalBomCreation? historicalCreation = null)
 {
     private U9BomLedger ledger = initial;
     private U9BomQueryResult? current;
     internal bool PreservesHistoricalHeader => preserveHistoricalHeader;
+    internal HistoricalElectricalBomCreation? HistoricalCreation => historicalCreation;
     public IReadOnlyList<U9BomComponentCommand> Previous => ledger.Rows.Select(row =>
         new U9BomComponentCommand(row.Sequence!.Value, row.ItemCode!, row.UsageQty!.Value,
             row.IssueUomCode!, row.ParentQty!.Value)).ToArray();
@@ -22,6 +26,13 @@ internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger init
     {
         if (ledger.Key.ProjectId != binding.ProjectId || ledger.Key.Kind != binding.Kind)
             throw new U9BomReviewRequiredException("历史 BOM 表头与本次发布项目不一致。");
+        if (historicalCreation is { } creation)
+        {
+            if (binding.Kind != ProjectBomHeaderKind.Electrical || ledger.Revision != 0 || read.Boms.Count != 0
+                || source?.ReleasePackageIds is not [var packageId] || packageId != creation.Request.ReleasePackageId)
+                throw new U9BomReviewRequiredException("目标料号已有 BOM、同步回执或补建依据已变化，已停止创建。");
+            return;
+        }
         if (preserveHistoricalHeader)
         {
             if (source is null || RowsForHeader(read).Count() != 1)
@@ -98,7 +109,17 @@ internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger init
         var next = ledger with { Revision = ledger.Revision + 1,
             Pending = new(hash, changes with { Session = null }, before, identities, source, clock.GetUtcNow(),
                 changes.InheritEffectiveDateForNewRows, changes.PreserveHistoricalHeader) };
-        await store.SaveBomLedgerAsync(next, ledger.Revision, ct);
+        if (historicalCreation is { } creation)
+        {
+            var request = creation.Request;
+            var audit = new AuditEntry(Guid.NewGuid(), next.Pending.StartedAt, creation.Actor, "u9.bom.historical-electrical-create",
+                nameof(ReleasePackage), request.ReleasePackageId.ToString(),
+                $"已确认补建电气件 {request.ItemCode}/A1，保留主料号 {request.ProjectMotherCode} 第 {request.ProjectChildSequence} 项。冻结明细 {request.ExpectedLines} 项，总量 {request.ExpectedQuantity}。")
+                { ProjectScopeId = ledger.Key.ProjectId };
+            await store.BeginHistoricalElectricalCreationAsync(next, request.ReleasePackageId, creation.PackageRevision, audit, ct);
+        }
+        else
+            await store.SaveBomLedgerAsync(next, ledger.Revision, ct);
         ledger = next;
     }
 

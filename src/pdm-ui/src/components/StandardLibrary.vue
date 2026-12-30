@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { actionColumnTooltip } from '../tableActionTooltip'
 import StandardLibrarySpreadsheetDialog from './StandardLibrarySpreadsheetDialog.vue'
 import SearchField from './SearchField.vue'
 import { ElMessage } from '../statusMessage'
@@ -717,7 +718,7 @@ onBeforeUnmount(() => {
           <el-table-column type="selection" width="38" align="center" />
           <el-table-column label="名称" min-width="110" show-overflow-tooltip><template #default="{ row }"><el-tag v-if="row.material.isArchived || row.kit?.isActive === false" size="small" type="info">已停用</el-tag><el-tag v-if="row.material.isRecommended" size="small" type="warning">推荐</el-tag> <span v-stocked-material="row.material.materialCode">{{ row.material.name }}</span></template></el-table-column>
           <el-table-column label="图片" width="58"><template #default="{ row }"><button v-if="coverUrls[row.material.id]" class="cover-preview-button" type="button" :aria-label="`${row.material.materialCode} · 查看图片`" @click="imagePreview = { materialId: row.material.id, initialId: row.coverImage.id }"><el-image class="cover-thumb" :src="coverUrls[row.material.id]" fit="contain" /></button><span v-else>—</span></template></el-table-column>
-          <el-table-column label="料号" min-width="165" prop="material.materialCode" show-overflow-tooltip>
+          <el-table-column label="料号" min-width="165" prop="material.materialCode" :show-overflow-tooltip="actionColumnTooltip">
             <template #default="{ row }">
               <span class="standard-library__code-actions">
                 <button v-if="row.material.materialCode" type="button" class="pdm-text-action standard-library__copy" v-stocked-material.highlight="row.material.materialCode"
@@ -728,7 +729,7 @@ onBeforeUnmount(() => {
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="型号" min-width="120" show-overflow-tooltip>
+          <el-table-column label="型号" min-width="120" :show-overflow-tooltip="actionColumnTooltip">
             <template #default="{ row }">
               <button v-if="row.material.specification" type="button" class="pdm-text-action standard-library__copy" :aria-label="`复制型号 ${row.material.specification}`"
                 title="点击复制型号" @click.stop="copyText(row.material.specification, '型号')"><span>{{ row.material.specification }}</span></button>

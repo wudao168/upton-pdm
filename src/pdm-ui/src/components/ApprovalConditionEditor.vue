@@ -14,7 +14,7 @@ function choices(rule: FieldCondition): [string, string][] | undefined {
 }
 function add() {
   props.step.conditions ??= { match: 'All', rules: [] }
-  props.step.conditions.rules.push({ field: props.flowCode.startsWith('expense-') ? 'TotalAmount' : 'ProjectCode', operator: props.flowCode.startsWith('expense-') ? 'Gt' : 'Eq', value: '' })
+  props.step.conditions.rules.push({ field: props.flowCode.startsWith('expense-') ? 'TotalAmount' : props.flowCode === 'material-code-application' ? 'MaterialName' : 'ProjectCode', operator: props.flowCode.startsWith('expense-') ? 'Gt' : 'Eq', value: '' })
 }
 function remove(index: number) { props.step.conditions?.rules.splice(index, 1) }
 function change(rule: FieldCondition) { rule.operator = 'Eq'; rule.value = '' }

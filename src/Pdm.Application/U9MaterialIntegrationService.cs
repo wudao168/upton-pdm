@@ -320,6 +320,9 @@ public sealed class U9MaterialIntegrationService(
             throw new PdmRuleException("当前同步任务类型不受支持。");
         var sourceMaterial = await materials.FindMaterialAsync(existingTask.MaterialId, cancellationToken)
             ?? throw new PdmNotFoundException("同步任务对应的物料主档不存在。");
+        if (existingTask.MaterialCodeApplicationId.HasValue && !await MaterialCodeSynchronizationService.HasApprovedMaterialRequestAsync(
+                materials, existingTask, sourceMaterial, cancellationToken))
+            throw new PdmRuleException("料号申请尚未完成批准，请完成原申请后同步U9C。");
         var availability = existingTask.Operation == MaterialSyncOperation.SetAvailability;
         if (existingTask.Operation != MaterialSyncOperation.Create && !allowUpdate && sourceMaterial.MasterOwner != MaterialMasterOwner.Pdm)
             throw new PdmRuleException("该料品尚未由PLM主控，请先对账或在料品管理中确认变更。");

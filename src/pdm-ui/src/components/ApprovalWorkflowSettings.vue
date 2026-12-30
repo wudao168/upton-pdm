@@ -421,7 +421,7 @@ function reasonCategoryLabel(category: string) {
           <span>{{ isExpense(flow) ? '现场采购 / 维修补订' : releaseSubjects[flow.code] || (flow.code === 'material-code-application' ? '物料料号申请' : '项目验证计划') }}</span>
         </div>
         <p v-if="flow.code === 'planned-outside-purchase'" class="workflow-material-note">所有计划外购买共用此流程。首次沿用标准件BOM审批设置，后续可单独调整。</p>
-        <p v-if="flow.code === 'material-code-application'" class="workflow-material-note">用于标准件和电气件BOM物料申请，末节点通过后才生成料号并进入同步；角色节点由该节点任一指定角色的人员处理。</p>
+        <p v-if="flow.code === 'material-code-application'" class="workflow-material-note">标准件和电气件料号独立审批。末节点通过后生成料号并同步 U9C，项目可以引用已批准的料品。</p>
         <div class="designer-body">
         <ApprovalFlowCanvas :flow="flow" :selected="selectedNode(flow)" :descriptions="flow.steps.map(describeStep)" :role-name="roleName"
           :disabled="pending || saving" :show-notification="!isExpense(flow) && !!token && !!companyId"
@@ -447,7 +447,7 @@ function reasonCategoryLabel(category: string) {
         <template v-for="step in flow.steps" :key="'copy:' + step.stage">
           <fieldset v-if="step.copyOnApproval && selectedNode(flow) === 'copy:' + step.stage" class="copy-options" :disabled="pending || saving">
             <legend>{{ step.name }}通过后</legend>
-            <ApprovalCopyRecipientsEditor :model-value="step.copyOnApproval.recipients??[{source:step.copyOnApproval.source,target:step.copyOnApproval.target}]" :directory="directory" :roles="roleOptions" :company-id="companyId" :disabled="pending||saving" @update:model-value="step.copyOnApproval!.recipients=$event" />
+            <ApprovalCopyRecipientsEditor :model-value="step.copyOnApproval.recipients??[{source:step.copyOnApproval.source,target:step.copyOnApproval.target}]" :directory="directory" :roles="roleOptions" :company-id="companyId" :company-only="flow.code === 'material-code-application'" :disabled="pending||saving" @update:model-value="step.copyOnApproval!.recipients=$event" />
             <label>{{ isRelease(flow) ? '补充说明' : '站内消息' }}<textarea v-model.trim="step.copyOnApproval.message" rows="3" maxlength="500" /></label>
             <small v-if="isRelease(flow)">发布审批抄送会自动附上项目号、子项目号（如有）、发布包号及节点或整包审批结果；此处填写补充说明。</small>
             <button type="button" class="pdm-secondary-action" @click="step.copyOnApproval = null; selectedNodes[flow.code] = step.stage">移除抄送</button>
@@ -464,7 +464,7 @@ function reasonCategoryLabel(category: string) {
                 <option value="Role">指定角色</option>
                 <option value="DepartmentMembers">指定部门成员</option>
                 <option value="ParallelDepartments">多部门并行审批</option>
-                <option value="ProjectDesignLead">项目主设计</option>
+                <option v-if="flow.code !== 'material-code-application'" value="ProjectDesignLead">项目主设计</option>
                 <option v-if="isExpense(flow)" value="ProjectExecutionUnitManager">项目执行事业部主负责人</option>
                 <option value="PrimaryUnitManager">提交人主部门负责人</option>
                 <option value="ParentUnitManager">上级部门负责人</option>

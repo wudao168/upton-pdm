@@ -7,7 +7,7 @@ namespace Upton.Pdm.Api;
 public static class AuthorizationEndpoints
 {
     private static readonly IReadOnlyDictionary<string, PermissionDefinition> PermissionsByCode =
-        RolePermissionCatalog.Permissions.ToDictionary(permission => permission.Code, StringComparer.Ordinal);
+        RolePermissionCatalog.ByCode;
 
     public static void MapAuthorizationCenter(this WebApplication app)
     {

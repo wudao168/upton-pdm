@@ -42,6 +42,17 @@ public enum MaterialCodeWorkflowState
     Withdrawn = 7
 }
 
+public sealed record MaterialCodeRequestSnapshot(string Kind, string Name, string DrawingNumber, string Unit,
+    string? Specification, string? Brand, string? Material, string? SurfaceTreatment, string? Weight, string? Remark)
+{
+    public static MaterialCodeRequestSnapshot Capture(BomItem item) => new(item.Kind.ToString(), item.Name, item.DrawingNumber,
+        item.Unit, item.Specification, item.Brand, item.Material, item.SurfaceTreatment, item.Weight, item.Remark);
+
+    public BomItem AsMaterialSource(Guid projectId, Guid bomItemId) =>
+        new(bomItemId, projectId, Enum.Parse<BomKind>(Kind), 0, DrawingNumber, Name, 0, Unit, Material, Specification, "", true)
+        { Brand = Brand, SurfaceTreatment = SurfaceTreatment, Weight = Weight, Remark = Remark };
+}
+
 public sealed record MaterialCodeApplication(
     Guid Id,
     Guid ProjectId,
@@ -57,6 +68,8 @@ public sealed record MaterialCodeApplication(
     long RowVersion,
     ProjectBomHeaderKind? BomHeaderKind = null)
 {
+    public Guid? CompanyId { get; init; }
+    public MaterialCodeRequestSnapshot? RequestSnapshot { get; init; }
     public string? BomItemName { get; init; }
     public string? ApplicationName { get; init; }
     public string? ProjectCode { get; init; }
@@ -379,6 +392,7 @@ public sealed record MaterialSyncTask(
     public string? RequestedBy { get; init; }
     public DateTimeOffset? RequestedAt { get; init; }
     public string? CompletedBy { get; init; }
+    public Guid? MaterialCodeApplicationId { get; init; }
 }
 
 public sealed record U9MaterialFullSyncCategoryResult(

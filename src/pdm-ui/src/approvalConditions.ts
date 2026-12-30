@@ -5,9 +5,10 @@ export interface ConditionField { key: string; label: string; type: 'text' | 'nu
 export function conditionFields(flow: string): ConditionField[] {
   const common: ConditionField[] = [
     { key: 'SubmitterRole', label: '发起人角色', type: 'set' }, { key: 'Submitter', label: '发起人账号', type: 'text' },
-    { key: 'SubmitterDepartment', label: '发起人所属部门', type: 'set' }, { key: 'ProjectCode', label: '项目号', type: 'text' }, { key: 'ProjectName', label: '项目名称', type: 'text' },
+    { key: 'SubmitterDepartment', label: '发起人所属部门', type: 'set' },
   ]
   const field = (key: string, label: string, type: ConditionField['type'] = 'text'): ConditionField => ({ key, label, type })
+  if (flow !== 'material-code-application') common.push(field('ProjectCode', '项目号'), field('ProjectName', '项目名称'))
   if (flow.startsWith('expense-')) return [...common, field('TotalAmount', '预计总金额（元）', 'number'),
     { ...field('Purpose', '申请用途', 'enum'), options: [['SitePurchase', '现场采购'], ['RepairSupplement', '维修补订']] },
     { ...field('Department', '审批部门', 'enum'), options: [['Procurement', '采购部'], ['SupplyChain', '供应链']] },

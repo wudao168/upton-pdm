@@ -197,7 +197,7 @@ function notificationActionLabel(notification: UserNotification) {
   if (notification.category === releaseDrawingReworkCategory || notification.category === releaseDrawingResubmittedCategory) return '查看图纸'
   if (notification.category.startsWith('DrawingReview')) return '查看审核'
   if (notification.category === 'WorkflowValidationPlan') return '查看验证计划'
-  if (notification.category === 'WorkflowMaterialCode') return '查看BOM'
+  if (notification.category === 'WorkflowMaterialCode') return '查看料号申请'
   if (notification.category === 'MaterialCodeApplicationRejected') return '查看料号申请'
   if (notification.category === 'project-plan' || notification.category === 'project-plan-approval') return '查看计划'
   if (notification.category === 'stocked-material') return '查看常备件'

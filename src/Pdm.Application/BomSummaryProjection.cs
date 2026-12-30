@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 using System.Text.Json;
 using Upton.Pdm.Domain;
 
@@ -21,7 +22,11 @@ public static class BomSummaryProjection
         Unit = Normalize(item.Unit), Surface = Normalize(item.SurfaceTreatment), Weight = Normalize(item.Weight), Remark = Normalize(item.Remark), Revision = Normalize(item.Revision)
     };
 
-    public static IReadOnlyList<BomItem> Group(IReadOnlyList<BomItem> items, bool includeFingerprint = true)
+    public static IReadOnlyList<BomItem> Group(IReadOnlyList<BomItem> items, bool includeFingerprint = true) =>
+        Group(items, includeFingerprint, null);
+
+    private static IReadOnlyList<BomItem> Group(IReadOnlyList<BomItem> items, bool includeFingerprint,
+        IReadOnlySet<Guid>? fingerprintOwners, EditorRows? editorRows = null)
     {
         // Only unnumbered source rows can inherit a unique code. Conflicting codes stay ambiguous.
         var codesByAttributes = new Dictionary<object, string>();
@@ -37,7 +42,7 @@ public static class BomSummaryProjection
             }
         }
 
-        // Only reuse the JSON buffer within this projection, never the content or result.
+        // The optional serialized rows belong to this editor read only.
         using var buffer = includeFingerprint ? new SummaryBuffer() : null;
         return items.GroupBy(item =>
         {
@@ -61,18 +66,54 @@ public static class BomSummaryProjection
             };
         })
         .Select((group, index) => {
-            var members = group.OrderBy(item => string.IsNullOrWhiteSpace(item.DrawingNumber)).ThenBy(item => item.Sequence).ThenBy(item => item.Id).ToArray();
-            var summary = members[0] with {
-                Sequence = index + 1, Quantity = members.Sum(item => item.Quantity),
-                IsComplete = members.All(item => item.IsComplete),
-                InventoryReplacementMaterialCode = members.Any(BomInventoryReplacement.IsActive) ? members[0].DrawingNumber : null,
-                SummaryItemIds = members.Select(item => item.Id).ToArray(),
-                ReleaseReviewTokens = members.SelectMany(item => item.ReleaseReviewTokens ?? Enumerable.Empty<KeyValuePair<Guid, string>>()).ToDictionary(pair => pair.Key, pair => pair.Value),
-                ReleaseConfirmation = members.All(item => item.ReleaseConfirmation is not null) ? members[0].ReleaseConfirmation : null,
-                SummaryFingerprint = includeFingerprint ? Fingerprint(members, buffer) : null
+            // Preserve stable ordering, but avoid a sorting pipeline for every one- or two-row group.
+            var members = group.ToArray();
+            if (members.Length == 2)
+            {
+                if (CompareMembers(members[0], members[1]) > 0)
+                    (members[0], members[1]) = (members[1], members[0]);
+            }
+            else if (members.Length > 2)
+                members = members.OrderBy(item => string.IsNullOrWhiteSpace(item.DrawingNumber))
+                    .ThenBy(item => item.Sequence).ThenBy(item => item.Id).ToArray();
+
+            var owner = members[0];
+            var ids = new Guid[members.Length];
+            var tokens = new Dictionary<Guid, string>();
+            var complete = true;
+            var confirmed = true;
+            var replacement = false;
+            decimal quantity = 0;
+            for (var i = 0; i < members.Length; i++)
+            {
+                var row = members[i];
+                ids[i] = row.Id;
+                complete &= row.IsComplete;
+                confirmed &= row.ReleaseConfirmation is not null;
+                quantity += row.Quantity;
+                replacement |= BomInventoryReplacement.IsActive(row);
+                if (row.ReleaseReviewTokens is { } existing)
+                    foreach (var token in existing) tokens.Add(token.Key, token.Value);
+            }
+            var summary = owner with {
+                Sequence = index + 1, Quantity = quantity, IsComplete = complete,
+                InventoryReplacementMaterialCode = replacement ? owner.DrawingNumber : null,
+                SummaryItemIds = ids, ReleaseReviewTokens = tokens,
+                ReleaseConfirmation = confirmed ? owner.ReleaseConfirmation : null,
+                SummaryFingerprint = buffer is not null && (fingerprintOwners is null || fingerprintOwners.Contains(owner.Id))
+                    ? buffer.Compute(members, reuse: editorRows) : null
             };
-            return BomInventoryReplacement.WithOriginals(summary, members.SelectMany(BomInventoryReplacement.ReadOriginals));
+            return replacement ? BomInventoryReplacement.WithOriginals(summary, members.SelectMany(BomInventoryReplacement.ReadOriginals))
+                : BomInventoryReplacement.Normalize(summary);
         }).ToArray();
+    }
+
+    private static int CompareMembers(BomItem a, BomItem b)
+    {
+        var missing = string.IsNullOrWhiteSpace(a.DrawingNumber).CompareTo(string.IsNullOrWhiteSpace(b.DrawingNumber));
+        if (missing != 0) return missing;
+        var order = a.Sequence.CompareTo(b.Sequence);
+        return order != 0 ? order : a.Id.CompareTo(b.Id);
     }
 
     // A maintained total replaces the old occurrences in its summary group. Reconcile the
@@ -117,53 +158,147 @@ public static class BomSummaryProjection
     public static string EditBase(Guid projectId, BomKind kind, string fingerprint) =>
         $"{projectId:N}/{kind}/{fingerprint}";
 
+    // One editor read requires both a working-set fingerprint and group fingerprints.
+    // Only the caller that verified the master/attachment inputs are unchanged may reuse
+    // rows. Each digest still has its own ID order, array delimiters and SHA-256 computation.
+    internal static IReadOnlyList<BomItem> GroupEditorRows(IReadOnlyList<BomItem> working,
+        IReadOnlyList<BomItem> display, Action<string> capture)
+    {
+        using var cache = new EditorRows(working.Count);
+        using var buffer = new SummaryBuffer();
+        capture(buffer.Compute(working, collect: cache));
+        return Group(display, true, null, cache);
+    }
+
+    private sealed class EditorRows(int count) : IDisposable
+    {
+        // Cap retained bytes per request. Larger fields simply use the normal serializer.
+        private const int BlockSize = 64 * 1024;
+        private const int MaxBytes = 8 * 1024 * 1024;
+        private readonly Dictionary<Guid, (bool Complete, ReadOnlyMemory<byte> Json)> rows = new(count);
+        private readonly List<byte[]> blocks = [];
+        private Memory<byte> free;
+
+        public void Add(BomItem item, ReadOnlySpan<byte> json)
+        {
+            if (!rows.TryAdd(item.Id, default))
+            {
+                // Never reuse an ambiguous ID, including older data with duplicate IDs.
+                rows[item.Id] = default;
+                return;
+            }
+            if (json.Length > BlockSize || json.Length < 2 || json[0] != (byte)'{' || json[^1] != (byte)'}') return;
+            if (json.Length > free.Length)
+            {
+                if (blocks.Count >= MaxBytes / BlockSize) return;
+                var block = System.Buffers.ArrayPool<byte>.Shared.Rent(BlockSize);
+                blocks.Add(block);
+                free = block.AsMemory(0, BlockSize);
+            }
+            json.CopyTo(free.Span);
+            rows[item.Id] = (item.IsComplete, free[..json.Length]);
+            free = free[json.Length..];
+        }
+
+        public bool Write(Utf8JsonWriter writer, BomItem item)
+        {
+            if (!rows.TryGetValue(item.Id, out var row) || row.Json.IsEmpty || item.IsComplete != row.Complete)
+                return false;
+            // The source is the same generated serializer, never client-provided JSON.
+            writer.WriteRawValue(row.Json.Span, skipInputValidation: true);
+            return true;
+        }
+
+        public void Dispose()
+        {
+            foreach (var block in blocks)
+                System.Buffers.ArrayPool<byte>.Shared.Return(block, clearArray: true);
+        }
+    }
+
+    // Keep the persisted SHA-256 input byte-for-byte compatible. The source-generated writer
+    // handles both a complete working BOM and the much smaller individual summary groups.
     private sealed class SummaryBuffer : IDisposable
     {
+        private const int FlushThreshold = 16 * 1024;
         private readonly System.Buffers.ArrayBufferWriter<byte> bytes = new();
         private readonly Utf8JsonWriter writer;
 
         public SummaryBuffer() => writer = new Utf8JsonWriter(bytes);
 
-        public string Compute<T>(T rows)
+        public string Compute(IReadOnlyList<BomItem> items, EditorRows? collect = null, EditorRows? reuse = null)
         {
-            bytes.Clear();
+            var rows = items;
+            for (var i = 1; i < items.Count; i++)
+            {
+                if (items[i - 1].Id.CompareTo(items[i].Id) <= 0) continue;
+                rows = items.Count == 2 ? [items[1], items[0]] : items.OrderBy(item => item.Id).ToArray();
+                break;
+            }
+            bytes.ResetWrittenCount();
+            if (rows.Count >= 16) _ = bytes.GetMemory(FlushThreshold * 2);
             writer.Reset(bytes);
-            JsonSerializer.Serialize(writer, rows);
-            writer.Flush();
-            return Convert.ToHexString(SHA256.HashData(bytes.WrittenSpan));
+            IncrementalHash? digest = null;
+            try
+            {
+                var json = BomFingerprintJson.Default.BomFingerprintRow;
+                var write = json.SerializeHandler;
+                writer.WriteStartArray();
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    var item = rows[i];
+                    if (reuse is null || !reuse.Write(writer, item))
+                    {
+                        // Skip the compact writer's leading comma on every non-first row.
+                        var start = collect is null ? 0 : bytes.WrittenCount + writer.BytesPending + (i == 0 ? 0 : 1);
+                        var row = new BomFingerprintRow(Input(item), item.Kind, item.PropertyWritebackStatus,
+                            item.ReconciliationStatus, item.ReconciliationNote, item.ReconciliationUpdatedBy,
+                            item.ReconciliationUpdatedAt, item.DeletedAt, item.DeletedBy, item.DeleteReason,
+                            item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields,
+                            item.CopiedFromBomItemId, item.CopiedFromReleasePackageId,
+                            item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations,
+                            item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden,
+                            item.IsPendingRemoval, item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded);
+                        if (write is not null) write(writer, row);
+                        else JsonSerializer.Serialize(writer, row, json);
+                        if (collect is not null)
+                        {
+                            writer.Flush();
+                            collect.Add(item, bytes.WrittenSpan[start..]);
+                        }
+                    }
+                    if (writer.BytesPending + bytes.WrittenCount < FlushThreshold) continue;
+                    digest ??= IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    writer.Flush();
+                    digest.AppendData(bytes.WrittenSpan);
+                    bytes.ResetWrittenCount();
+                }
+                writer.WriteEndArray();
+                writer.Flush();
+                if (digest is null) return Convert.ToHexString(SHA256.HashData(bytes.WrittenSpan));
+                digest.AppendData(bytes.WrittenSpan);
+                return Convert.ToHexString(digest.GetHashAndReset());
+            }
+            finally { digest?.Dispose(); }
         }
 
         public void Dispose() => writer.Dispose();
     }
 
-    public static string Fingerprint(IEnumerable<BomItem> items) => Fingerprint(items, null);
-
-    private static string Fingerprint(IEnumerable<BomItem> items, SummaryBuffer? buffer)
+    public static string Fingerprint(IEnumerable<BomItem> items)
     {
-        var rows = items.OrderBy(item => item.Id).Select(item => new {
-            Values = Input(item), item.Kind, item.PropertyWritebackStatus, item.ReconciliationStatus,
-            item.ReconciliationNote, item.ReconciliationUpdatedBy, item.ReconciliationUpdatedAt,
-            item.DeletedAt, item.DeletedBy, item.DeleteReason, item.RelationMainBomItemId, item.SourceQuantityState, item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.InventoryReplacementOriginalMaterialCodes, item.RelationAllocations, item.EngineeringKitRelationAllocations, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval,
-            item.IsReleaseExcluded, item.ReleaseExclusionReason, item.IsManuallyExcluded
-        });
-        // Stream a whole BOM instead of allocating and copying a multi-megabyte byte array.
-        const int streamThreshold = 64;
-        if (items.TryGetNonEnumeratedCount(out var count) && count >= streamThreshold)
-        {
-            using var digest = SHA256.Create();
-            using var sink = new CryptoStream(Stream.Null, digest, CryptoStreamMode.Write);
-            JsonSerializer.Serialize(sink, rows);
-            sink.FlushFinalBlock();
-            return Convert.ToHexString(digest.Hash!);
-        }
-        return buffer?.Compute(rows) ?? Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(rows)));
+        using var buffer = new SummaryBuffer();
+        return buffer.Compute(items as IReadOnlyList<BomItem> ?? items.ToArray());
     }
 
     public static IReadOnlyList<BomItemInput> Expand(IReadOnlyList<BomItem> existing,
         IReadOnlyList<BomSummaryEdit> edits, IReadOnlyList<BomItemInput> additions, IReadOnlyList<Guid>? order = null,
         IReadOnlySet<Guid>? configurationSources = null)
     {
-        var groups = Group(existing).ToDictionary(item => item.Id);
+        // Keep full grouping and membership checks for all rows. Only submitted group owners
+        // consume the group fingerprint, including removal and quantity changes.
+        var owners = edits.Where(edit => edit.ItemIds.Count != 0).Select(edit => edit.ItemIds[0]).ToHashSet();
+        var groups = Group(existing, owners.Count != 0, owners).ToDictionary(item => item.Id);
         var updated = existing.Where(item => !item.IsManuallyExcluded).ToDictionary(item => item.Id, Input);
         var seen = new HashSet<Guid>();
         var changedQuantities = new HashSet<Guid>();
@@ -279,3 +414,19 @@ public static class BomSummaryProjection
         item.EngineeringKitComponentOptional, item.IsWearPart, item.ImpactStage, item.InventoryReplacementMaterialCode,
         item.IsSummaryQuantity || item.Source == "Summary", InventoryReplacementOriginalMaterialCode: item.InventoryReplacementOriginalMaterialCode);
 }
+
+internal readonly record struct BomFingerprintRow(
+    BomItemInput Values, BomKind Kind, CadPropertyWritebackStatus? PropertyWritebackStatus,
+    string? ReconciliationStatus, string? ReconciliationNote, string? ReconciliationUpdatedBy,
+    DateTimeOffset? ReconciliationUpdatedAt, DateTimeOffset? DeletedAt, string? DeletedBy, string? DeleteReason,
+    Guid? RelationMainBomItemId, BomSourceQuantityState? SourceQuantityState, BomMasterFields MasterFilledFields,
+    Guid? CopiedFromBomItemId, Guid? CopiedFromReleasePackageId,
+    IReadOnlyList<string>? InventoryReplacementOriginalMaterialCodes,
+    IReadOnlyList<MaterialRelationAllocation> RelationAllocations,
+    IReadOnlyList<MaterialRelationAllocation> EngineeringKitRelationAllocations,
+    string Source, bool IsManuallyOverridden, bool IsPendingRemoval,
+    bool IsReleaseExcluded, string? ReleaseExclusionReason, bool IsManuallyExcluded);
+
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Serialization)]
+[JsonSerializable(typeof(BomFingerprintRow))]
+internal partial class BomFingerprintJson : JsonSerializerContext;

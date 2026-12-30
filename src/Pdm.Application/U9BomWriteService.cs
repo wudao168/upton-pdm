@@ -53,7 +53,7 @@ public sealed class U9BomWriteService(
         var normalized = Normalize(command with { Operation = U9BomWriteOperation.Create });
         var context = await LoadContextAsync(cancellationToken);
         await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
-        var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        var current = await ReadWriteTargetAsync(context, normalized, cancellationToken);
         normalized.Session?.ReadCurrent(current);
         if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
         var operation = FindMatching(current, normalized) is null
@@ -83,7 +83,7 @@ public sealed class U9BomWriteService(
         var normalized = Normalize(command);
         var context = await LoadContextAsync(cancellationToken);
         await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
-        var current = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        var current = await ReadWriteTargetAsync(context, normalized, cancellationToken);
         if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
         normalized = WithLedgerBaseline(normalized, context, current);
         var reconciliation = ReconcileComponentTotals(normalized, current);
@@ -135,7 +135,9 @@ public sealed class U9BomWriteService(
         var normalized = Normalize(command);
         var context = await LoadContextAsync(cancellationToken);
         var authentication = await AuthenticateAsync(context, cancellationToken);
-        var current = normalized.Operation == U9BomWriteOperation.Create
+        var current = normalized.Session?.HistoricalCreation is not null
+            ? await ReadWriteTargetAsync(context, normalized, cancellationToken, authentication.Token)
+            : normalized.Operation == U9BomWriteOperation.Create
             ? new U9BomQueryResult(0, null, [])
             : await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
         normalized = WithLedgerBaseline(normalized, context, current);
@@ -267,23 +269,47 @@ public sealed class U9BomWriteService(
             context.BaseUrl, context.EnterpriseCode, context.OrganizationCode,
             context.UserCode, context.ClientId, context.ClientSecret), cancellationToken);
 
+    private async Task<U9BomQueryResult> ReadWriteTargetAsync(WriteContext context, U9BomWriteCommand command,
+        CancellationToken ct, string? token = null)
+    {
+        if (command.Session?.HistoricalCreation is not { } creation)
+            return await QueryAsync(context, command.ItemCode, command.BomVersionCode, ct, token);
+        var request = creation.Request;
+        if (!Uri.TryCreate(context.BaseUrl, UriKind.Absolute, out var active)
+            || !Uri.TryCreate(request.U9Server, UriKind.Absolute, out var expected)
+            || Uri.Compare(active, expected, UriComponents.SchemeAndServer, UriFormat.SafeUnescaped, StringComparison.OrdinalIgnoreCase) != 0
+            || context.EnterpriseCode != request.EnterpriseCode || context.OrganizationCode != request.OrganizationCode)
+            throw new U9BomReviewRequiredException("当前 U9C 地址、账套或组织与补建确认不符。");
+        token ??= (await AuthenticateAsync(context, ct)).Token;
+        var child = await QueryAsync(context, command.ItemCode, null, ct, token);
+        if (child.Boms.Count != 0)
+            throw new U9BomReviewRequiredException("该电气件料号已存在 BOM 版本，已停止补建。");
+
+        var parent = await QueryAsync(context, request.ProjectMotherCode, "A1", ct, token);
+        var header = parent.Boms.Count == 1 ? parent.Boms[0] : null;
+        var now = timeProvider.GetUtcNow();
+        if (header is not { Status: 2, EffectiveDate: { } effective }
+            || header.ItemCode != request.ProjectMotherCode || header.BomVersionCode != "A1"
+            || effective > now || header.DisableDate <= now || DateOnly.FromDateTime(effective.DateTime) != request.ParentEffectiveDate)
+            throw new U9BomReviewRequiredException("项目主 BOM 缺少唯一已核准的 A1，或其生效日期已变化。");
+        var related = header.Components.Where(row => row.IsDelete != true &&
+            (row.Sequence == request.ProjectChildSequence || row.ItemCode == command.ItemCode)).ToArray();
+        if (related is not [var link] || link.Sequence != request.ProjectChildSequence || link.ItemCode != command.ItemCode
+            || link.IsEffective != true || link.EffectiveDate > now || link.DisableDate <= now)
+            throw new U9BomReviewRequiredException("项目主 BOM 对该电气件料号的引用与核对结果不一致。");
+        return child;
+    }
+
     private async Task<U9BomQueryResult> QueryAsync(
         WriteContext context,
         string itemCode,
-        string versionCode,
-        CancellationToken cancellationToken)
+        string? versionCode,
+        CancellationToken cancellationToken,
+        string? token = null)
     {
-        var authentication = await AuthenticateAsync(context, cancellationToken);
-        var payload = JsonSerializer.Serialize(new[]
-        {
-            new Dictionary<string, object?>
-            {
-                ["Org"] = Archive(context.OrganizationCode),
-                ["ItemMaster"] = Archive(itemCode),
-                ["BOMVersionCode"] = versionCode
-            }
-        });
-        var result = await queryClient.QueryBomsAsync(context.BaseUrl, context.BomQueryPath, authentication.Token, payload, cancellationToken);
+        token ??= (await AuthenticateAsync(context, cancellationToken)).Token;
+        var payload = U9BomQueryService.BuildPayload(context.OrganizationCode, itemCode, versionCode);
+        var result = await queryClient.QueryBomsAsync(context.BaseUrl, context.BomQueryPath, token, payload, cancellationToken);
         if (result.ResponseCode != 0)
             throw new PdmRuleException($"U9C BOM前置查询失败（ResCode={result.ResponseCode}）：{result.ResponseMessage ?? "未返回错误说明"}。");
         if (result.Boms.Any(bom => !string.Equals(bom.OrganizationCode?.Trim(), context.OrganizationCode, StringComparison.OrdinalIgnoreCase)))

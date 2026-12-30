@@ -13,7 +13,7 @@ public sealed partial class MaterialApiTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task StandardBomApplication_IsWithdrawnWhenSourceIsDeletedAndCanBeReappliedAfterRestore(bool deleteByZeroQuantity)
+    public async Task StandardBomApplication_ApprovesFrozenMaterialAfterSourceIsDeleted(bool deleteByZeroQuantity)
     {
         await using var isolatedFactory = new PdmApiFactory();
         using var isolatedClient = isolatedFactory.CreateClient();
@@ -87,43 +87,39 @@ public sealed partial class MaterialApiTests
         Assert.True(deleted.IsSuccessStatusCode, await deleted.Content.ReadAsStringAsync());
         Assert.True((await repository.FindBomItemAsync(project.Id, item.Id, default))!.IsManuallyExcluded);
 
-        var withdrawn = Assert.IsType<MaterialCodeApplication>(await materials.FindMaterialCodeApplicationAsync(applicationId, default));
-        Assert.Equal(MaterialCodeApplicationStatus.Withdrawn, withdrawn.Status);
-        Assert.Equal(MaterialCodeWorkflowState.Withdrawn, withdrawn.WorkflowState);
-        Assert.Contains("BOM", withdrawn.DecisionComment);
-        Assert.Contains("取消", withdrawn.DecisionComment);
-        var retainedSelfCheck = withdrawn.ApprovalWorkflow!.Nodes[0];
+        var retained = Assert.IsType<MaterialCodeApplication>(await materials.FindMaterialCodeApplicationAsync(applicationId, default));
+        Assert.Equal(MaterialCodeApplicationStatus.Pending, retained.Status);
+        Assert.Equal(MaterialCodeWorkflowState.PendingApproval, retained.WorkflowState);
+        Assert.Equal(project.Code, retained.ProjectCode);
+        Assert.Equal(item.Name, retained.RequestSnapshot?.Name);
+        var retainedSelfCheck = retained.ApprovalWorkflow!.Nodes[0];
         Assert.Equal(selfCheck.Id, retainedSelfCheck.Id);
         Assert.Equal(selfCheck.Decision, retainedSelfCheck.Decision);
         Assert.Equal(selfCheck.DecisionBy, retainedSelfCheck.DecisionBy);
         Assert.Equal(selfCheck.Comment, retainedSelfCheck.Comment);
         Assert.Equal(selfCheck.DecidedAt, retainedSelfCheck.DecidedAt);
-        Assert.Null(withdrawn.ApprovalWorkflow.Nodes[1].Decision);
-        var retainedPending = Assert.Single((await isolatedClient.GetFromJsonAsync<JsonElement[]>(pendingEndpoint))!);
-        Assert.Equal(retainedApplicationId, retainedPending.GetProperty("id").GetGuid());
+        Assert.Null(retained.ApprovalWorkflow.Nodes[1].Decision);
+        var pendingRows = (await isolatedClient.GetFromJsonAsync<JsonElement[]>(pendingEndpoint))!;
+        Assert.Equal(2, pendingRows.Length);
+        Assert.All(pendingRows, row => Assert.True(row.GetProperty("canDecide").GetBoolean()));
         Assert.Equal(MaterialCodeApplicationStatus.Pending,
             (await materials.FindMaterialCodeApplicationAsync(retainedApplicationId, default))!.Status);
-        var history = Assert.Single((await isolatedClient.GetFromJsonAsync<JsonElement[]>(
-            $"{applicationEndpoint}?projectId={project.Id}&status=Withdrawn"))!);
-        Assert.Equal(applicationId, history.GetProperty("id").GetGuid());
-        Assert.False(history.GetProperty("canDecide").GetBoolean());
-
-        using var staleApproval = await isolatedClient.PostAsJsonAsync($"{applicationEndpoint}/{applicationId}/decision",
-            new { expectedRowVersion = pending.RowVersion, approved = true, comment = "旧页面批准" });
-        Assert.Equal(HttpStatusCode.Conflict, staleApproval.StatusCode);
-        var problem = await staleApproval.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(withdrawn.DecisionComment, problem.GetProperty("title").GetString());
-        Assert.Null(withdrawn.MaterialId);
-        Assert.Null(withdrawn.MaterialCode);
-        Assert.Null(withdrawn.SyncTaskId);
-        Assert.Empty(await materials.ListMaterialsAsync(marker, null, includeArchived: true, limit: 10, default));
-        Assert.Empty(await materials.ListSyncTasksAsync(default));
+        using var approvalResponse = await isolatedClient.PostAsJsonAsync($"{applicationEndpoint}/{applicationId}/decision",
+            new { expectedRowVersion = pending.RowVersion, approved = true, comment = "批准独立料品" });
+        Assert.True(approvalResponse.IsSuccessStatusCode, await approvalResponse.Content.ReadAsStringAsync());
+        var approved = (await materials.FindMaterialCodeApplicationAsync(applicationId, default))!;
+        Assert.Equal(MaterialCodeApplicationStatus.Approved, approved.Status);
+        Assert.Equal(item.Id, approved.BomItemId);
+        var material = await materials.FindMaterialAsync(approved.MaterialId!.Value, default);
+        Assert.Equal(item.Name, material?.Name);
+        Assert.Null(material?.SourceBomItemId);
+        Assert.Empty((await repository.FindBomItemAsync(project.Id, item.Id, default))!.DrawingNumber);
+        Assert.NotNull(approved.SyncTaskId);
 
         using var restored = await isolatedClient.PostAsJsonAsync($"{bomEndpoint}/batch-restore",
             new { itemIds = new[] { item.Id }, mode = "Original" });
         Assert.True(restored.IsSuccessStatusCode, await restored.Content.ReadAsStringAsync());
-        Assert.NotEqual(applicationId, await ApplyAsync(item.Id));
-        Assert.Equal(MaterialCodeApplicationStatus.Withdrawn,
+        Assert.Equal(MaterialCodeApplicationStatus.Approved,
             (await materials.FindMaterialCodeApplicationAsync(applicationId, default))!.Status);
     }
 }

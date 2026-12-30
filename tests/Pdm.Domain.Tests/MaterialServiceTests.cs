@@ -1436,6 +1436,41 @@ public sealed partial class MaterialServiceTests
     }
 
     [Fact]
+    public async Task ApprovedBomMaterialSynchronizesWithAnExistingU9ReceiptAfterTheSourceProjectIsDeleted()
+    {
+        var service = CreateService(out var materials, out var repository, out var client);
+        var workflow = new PdmWorkflowService(repository, null!, null!, TimeProvider.System, materialRepository: materials);
+        var project = await repository.CreateProjectAsync(new CreateProjectCommand("ITEM-INDEPENDENT", "料品来源", "admin", "vault", "release"), "admin", default);
+        var item = Assert.Single(await workflow.ReplaceBomAsync(project.Id, BomKind.Standard,
+            [new BomItemInput(1, "", "独立同步料品", 1, "001", null, "MAT-STANDALONE", "W1", true, Brand: "TEST")],
+            "admin", UserRole.Administrator, default));
+        var application = Assert.Single(await service.ApplyForMaterialCodesAsync(new(project.Id, [item.Id]),
+            "admin", UserRole.Administrator, default)).Application!;
+        var decision = await service.DecideMaterialCodeApplicationAsync(application.Id, application.RowVersion, true, "同意",
+            "standardizer", UserRole.ProcessReviewer, default);
+        var material = decision.Material!;
+        var task = decision.Task!;
+        Assert.Equal(item.Id, material.SourceBomItemId);
+        await repository.ReplaceBomAsync(project.Id, BomKind.Standard, [], default);
+        await repository.DeleteProjectAsync(project.Id, default);
+        await EnableU9WritesAsync(materials);
+        using var payload = JsonDocument.Parse(task.PayloadJson);
+        client.ItemsByCode[material.MaterialCode] = new("generated", material.MaterialCode, material.Name,
+            material.Specification, material.CategoryCode, U9UnitCode: "001", U9Brand: material.Brand)
+        { CreationAttributes = U9MaterialCreationRules.ReadAttributes(payload.RootElement[0]) };
+        var integration = new U9MaterialIntegrationService(materials, repository, new TestProtector(), client, TimeProvider.System);
+        var sync = new MaterialCodeSynchronizationService(materials, repository, service, integration, null!, workflow, TimeProvider.System);
+
+        var result = await sync.SynchronizeAutomaticTaskAsync(task.Id, "system:test", default);
+
+        Assert.True(result.Completed);
+        Assert.True(result.Material.U9SyncConfirmed);
+        Assert.Equal(MaterialSyncStatus.Succeeded, result.Task.Status);
+        Assert.Contains("来源BOM行已失效", Assert.Single(result.Applications).WorkflowMessage);
+        Assert.Empty(client.LastPostPath);
+    }
+
+    [Fact]
     public async Task StandardBomMaterialCode_TreatsZeroBomWeightAsMissingWhenApproving()
     {
         var service = CreateService(out _, out var repository, out _);
@@ -1949,7 +1984,7 @@ public sealed partial class MaterialServiceTests
         Assert.Equal("型号资料不完整", decision.Application.DecisionComment);
         var notification = Assert.Single(await repository.ListUserNotificationsAsync("engineer", 20, default));
         Assert.Equal("MaterialCodeApplicationRejected", notification.Category);
-        Assert.Equal(ProjectId, notification.ProjectId);
+        Assert.Null(notification.ProjectId);
         Assert.Contains("型号资料不完整", notification.Content);
     }
 

@@ -1042,6 +1042,17 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     // from JSON produces different arrays, including nested kit groups and source codes.
     private static bool SameBomRow(BomItem stored, BomItem incoming)
     {
+        // 仅当下面的归一化不会改变任何字段时才直接比较。
+        // 配套、套件和替代原号由 JSON 重新读出时，直接进入逐项核对，避免先做一次必然失败的整行比较。
+        if (ReferenceEquals(stored.RelationAllocations, incoming.RelationAllocations)
+            && ReferenceEquals(stored.EngineeringKitRelationAllocations, incoming.EngineeringKitRelationAllocations)
+            && ReferenceEquals(stored.InventoryReplacementOriginalMaterialCodes, incoming.InventoryReplacementOriginalMaterialCodes)
+            && ReferenceEquals(stored.ReleaseReviewTokens, incoming.ReleaseReviewTokens)
+            && ReferenceEquals(stored.ReleaseReviewToken, incoming.ReleaseReviewToken)
+            && ReferenceEquals(stored.ReleaseConfirmation, incoming.ReleaseConfirmation)
+            && incoming.ReleaseTrackingId == incoming.Id)
+            return stored == incoming;
+
         if (stored != incoming with
         {
             ReleaseTrackingId = incoming.Id,
@@ -1071,8 +1082,10 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             if (a is null || b is null || a.Count != b.Count) return false;
             for (var i = 0; i < a.Count; i++)
             {
-                if (ReferenceEquals(a[i], b[i])) continue;
-                if (a[i] is null || b[i] is null || !(equal?.Invoke(a[i], b[i]) ?? EqualityComparer<T>.Default.Equals(a[i], b[i])))
+                var left = a[i];
+                var right = b[i];
+                if (ReferenceEquals(left, right)) continue;
+                if (left is null || right is null || !(equal?.Invoke(left, right) ?? EqualityComparer<T>.Default.Equals(left, right)))
                     return false;
             }
             return true;
@@ -1098,16 +1111,16 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             new { ProjectId = projectId }, transaction, cancellationToken: cancellationToken));
         if (exists != 1) throw new PdmNotFoundException("项目不存在或已停用。");
         var existingRows = await ReadBomRowsAsync(connection, projectId, [kind.ToString()], cancellationToken, transaction);
-        var existing = existingRows.Select(MapBomItem).ToDictionary(item => item.Id);
+        var existing = existingRows.ToDictionary(row => row.Id, MapBomItem);
         BomImportPlan.VerifyCurrent(expectedFingerprint, existing.Values);
         var locks = await ReadBomLocksAsync(connection, [projectId], cancellationToken, transaction);
         BomReleaseLock.EnsureUnchanged(locks, existing.Values, items);
         BomMaterialCopyWrite.Protect(existing.Values, items);
         var retainedIds = items.Select(item => item.Id).ToHashSet();
-        if (existing.Keys.Any(id => !retainedIds.Contains(id)) || items.Any(row => existing.TryGetValue(row.Id, out var before)
+        var removedIds = existing.Keys.Where(id => !retainedIds.Contains(id)).ToArray();
+        if (removedIds.Length != 0 || items.Any(row => existing.TryGetValue(row.Id, out var before)
             && (row.IsManuallyExcluded != before.IsManuallyExcluded || row.EngineeringKitReferenceId != before.EngineeringKitReferenceId)))
             await BomRelationOwnership.ProtectAsync(connection, transaction, projectId, [kind.ToString()], items, cancellationToken);
-        var removedIds = existing.Keys.Where(id => !retainedIds.Contains(id)).ToArray();
         var changed = items.Where(item => !existing.TryGetValue(item.Id, out var previous)
             || !SameBomRow(previous, item)).ToArray();
         if (removedIds.Length > 0)
@@ -1194,9 +1207,6 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                     + " ON DUPLICATE KEY UPDATE project_id=VALUES(project_id),bom_kind=VALUES(bom_kind),sequence_no=VALUES(sequence_no),drawing_number=VALUES(drawing_number),name=VALUES(name),quantity=VALUES(quantity),unit=VALUES(unit),material=VALUES(material),specification=VALUES(specification),remark=VALUES(remark),brand=VALUES(brand),surface_treatment=VALUES(surface_treatment),heat_treatment=VALUES(heat_treatment),weight=VALUES(weight),is_wear_part=VALUES(is_wear_part),impact_stage=VALUES(impact_stage),inventory_replacement_material_code=VALUES(inventory_replacement_material_code),inventory_replacement_original_material_codes=VALUES(inventory_replacement_original_material_codes),revision_label=VALUES(revision_label),is_complete=VALUES(is_complete),source_document_id=VALUES(source_document_id),source_configuration=VALUES(source_configuration),source_instance_path=VALUES(source_instance_path),parent_drawing_number=VALUES(parent_drawing_number),engineering_kit_reference_id=VALUES(engineering_kit_reference_id),engineering_kit_id=VALUES(engineering_kit_id),engineering_kit_revision_id=VALUES(engineering_kit_revision_id),engineering_kit_code=VALUES(engineering_kit_code),engineering_kit_version_no=VALUES(engineering_kit_version_no),engineering_kit_component_id=VALUES(engineering_kit_component_id),engineering_kit_component_optional=VALUES(engineering_kit_component_optional),relation_allocations_json=VALUES(relation_allocations_json),engineering_kit_relation_allocations_json=VALUES(engineering_kit_relation_allocations_json),is_summary_quantity=VALUES(is_summary_quantity),source_quantity_state_json=VALUES(source_quantity_state_json),master_filled_fields=VALUES(master_filled_fields),copied_from_bom_item_id=VALUES(copied_from_bom_item_id),copied_from_release_package_id=VALUES(copied_from_release_package_id),item_source=VALUES(item_source),is_manually_overridden=VALUES(is_manually_overridden),is_pending_removal=VALUES(is_pending_removal),is_pending_classification=VALUES(is_pending_classification),is_manual_unmatched=VALUES(is_manual_unmatched),is_manually_retained=VALUES(is_manually_retained),is_manually_excluded=VALUES(is_manually_excluded),is_release_excluded=VALUES(is_release_excluded),release_exclusion_reason=VALUES(release_exclusion_reason),reconciliation_status=VALUES(reconciliation_status),reconciliation_note=VALUES(reconciliation_note),reconciliation_updated_by=VALUES(reconciliation_updated_by),reconciliation_updated_at=VALUES(reconciliation_updated_at),deleted_at=VALUES(deleted_at),deleted_by=VALUES(deleted_by),delete_reason=VALUES(delete_reason),property_writeback_status=VALUES(property_writeback_status),row_version=row_version+1,updated_at=VALUES(updated_at)",
                 parameters, transaction, cancellationToken: cancellationToken));
         }
-        var recycled = changed.Where(item => BomMaterialCodeApplicationRules.IsRemoved(item)
-            && existing.TryGetValue(item.Id, out var previous) && !BomMaterialCodeApplicationRules.IsRemoved(previous));
-        await WithdrawRemovedBomApplicationsAsync(connection, transaction, projectId, recycled.Select(item => item.Id), now, cancellationToken);
         if (changed.Length != 0 || removedIds.Length != 0)
             await MySqlValidationPlanRepository.QueueProjectAsync(connection, transaction, projectId, cancellationToken);
     }
@@ -1346,11 +1356,6 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
                 new { entry.Id, OccurredAt = entry.OccurredAt.UtcDateTime, entry.Actor, entry.Action, entry.EntityType, entry.EntityId, DetailJson = JsonSerializer.Serialize(new { detail = entry.Detail }, jsonOptions) },
                 transaction, cancellationToken: cancellationToken));
         }
-        if (explicitlyRemovedItems is not null)
-        {
-            var recycled = allItems.Where(item => explicitlyRemovedItems.Contains(item.Id) && BomMaterialCodeApplicationRules.IsRemoved(item));
-            await WithdrawRemovedBomApplicationsAsync(connection, transaction, projectId, recycled.Select(item => item.Id), now, cancellationToken);
-        }
         await MySqlValidationPlanRepository.QueueProjectAsync(connection, transaction, projectId, cancellationToken);
         if (archive?.DeferredFollowup is { } pending)
             await QueueDeferredBomAsync(connection, transaction, pending, cancellationToken);
@@ -1365,24 +1370,6 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         return connection.ExecuteAsync(new CommandDefinition(updateExisting ? insert + update : insert,
             new { item.Id, ProjectId = projectId, Kind = item.Kind.ToString(), item.Sequence, item.DrawingNumber, item.Name, item.Quantity, item.Unit, item.Material, item.Specification, item.Remark, item.Brand, item.SurfaceTreatment, item.HeatTreatment, item.Weight, item.IsWearPart, item.ImpactStage, item.InventoryReplacementMaterialCode, InventoryReplacementOriginalMaterialCodes = SerializeInventoryReplacementOriginals(item), Revision = item.Revision, item.IsComplete, item.SourceDocumentId, item.SourceConfiguration, item.SourceInstancePath, item.ParentDrawingNumber, item.EngineeringKitReferenceId, item.EngineeringKitId, item.EngineeringKitRevisionId, item.EngineeringKitCode, item.EngineeringKitVersionNumber, item.EngineeringKitComponentId, item.EngineeringKitComponentOptional, RelationAllocationsJson = JsonSerializer.Serialize(item.RelationAllocations, jsonOptions), EngineeringKitRelationAllocationsJson = JsonSerializer.Serialize(item.EngineeringKitRelationAllocations, jsonOptions), item.IsSummaryQuantity, SourceQuantityStateJson = item.SourceQuantityState is null ? null : JsonSerializer.Serialize(item.SourceQuantityState), MasterFilledFields = (int)item.MasterFilledFields, item.CopiedFromBomItemId, item.CopiedFromReleasePackageId, item.Source, item.IsManuallyOverridden, item.IsPendingRemoval, item.IsPendingClassification, item.IsManualUnmatched, item.IsManuallyRetained, item.IsManuallyExcluded, item.IsReleaseExcluded, item.ReleaseExclusionReason, item.ReconciliationStatus, item.ReconciliationNote, item.ReconciliationUpdatedBy, ReconciliationUpdatedAt = item.ReconciliationUpdatedAt?.UtcDateTime, DeletedAt = item.DeletedAt?.UtcDateTime, item.DeletedBy, item.DeleteReason, PropertyWritebackStatus = item.PropertyWritebackStatus?.ToString(), Now = now },
             transaction, cancellationToken: cancellationToken));
-    }
-
-    private static async Task WithdrawRemovedBomApplicationsAsync(DbConnection connection, DbTransaction transaction,
-        Guid projectId, IEnumerable<Guid> bomItemIds, DateTime now, CancellationToken cancellationToken)
-    {
-        foreach (var ids in bomItemIds.Chunk(500))
-        {
-            await connection.ExecuteAsync(new CommandDefinition(
-                """
-                UPDATE material_code_application
-                SET status='Withdrawn', decided_by='system', decided_at=@Now, decision_comment=@Reason,
-                    row_version=row_version+1
-                WHERE project_id=@ProjectId AND bom_item_id IN @Ids AND bom_header_kind IS NULL
-                    AND status='Pending' AND material_id IS NULL AND material_code IS NULL
-                """,
-                new { ProjectId = projectId, Ids = ids, Now = now, Reason = BomMaterialCodeApplicationRules.RemovedSourceReason },
-                transaction, cancellationToken: cancellationToken));
-        }
     }
 
     public async Task<BomItem?> FindBomItemAsync(Guid projectId, Guid itemId, CancellationToken cancellationToken)
@@ -2533,6 +2520,11 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
     private static string? SerializeInventoryReplacementOriginals(BomItem item) =>
         BomInventoryReplacement.ReadOriginals(item) is { Count: > 0 } originals ? JsonSerializer.Serialize(originals) : null;
 
+    // 新写入的普通物料会将两类空配套清单都存为 []。其余历史数据沿用原来的 JSON 校验。
+    private static MaterialRelationAllocation[] ReadBomAllocations(string? json) =>
+        json == "[]" || string.IsNullOrWhiteSpace(json) ? []
+            : JsonSerializer.Deserialize<MaterialRelationAllocation[]>(json, JsonSerializerOptions.Web) ?? [];
+
     private static BomItem MapBomItem(BomRow row) => BomInventoryReplacement.WithOriginals(
         new BomItem(row.Id, row.ProjectId, Enum.Parse<BomKind>(row.BomKind), row.SequenceNo, row.DrawingNumber, row.Name, row.Quantity, row.Unit, row.Material, row.Specification, row.RevisionLabel, row.IsComplete)
         {
@@ -2554,8 +2546,8 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
             MasterFilledFields = (BomMasterFields)row.MasterFilledFields,
             CopiedFromBomItemId = row.CopiedFromBomItemId,
             CopiedFromReleasePackageId = row.CopiedFromReleasePackageId,
-            EngineeringKitRelationAllocations = string.IsNullOrWhiteSpace(row.EngineeringKitRelationAllocationsJson) ? [] : JsonSerializer.Deserialize<MaterialRelationAllocation[]>(row.EngineeringKitRelationAllocationsJson, JsonSerializerOptions.Web) ?? [],
-            RelationAllocations = string.IsNullOrWhiteSpace(row.RelationAllocationsJson) ? [] : JsonSerializer.Deserialize<MaterialRelationAllocation[]>(row.RelationAllocationsJson, JsonSerializerOptions.Web) ?? [],
+            EngineeringKitRelationAllocations = ReadBomAllocations(row.EngineeringKitRelationAllocationsJson),
+            RelationAllocations = ReadBomAllocations(row.RelationAllocationsJson),
             EngineeringKitReferenceId = row.EngineeringKitReferenceId,
             EngineeringKitId = row.EngineeringKitId,
             EngineeringKitRevisionId = row.EngineeringKitRevisionId,

@@ -7,27 +7,23 @@ import { drawingReviewTreeBadges } from './drawingReviewLabels'
 import { executeDrawingReviewBatch } from './drawingReviewBatch'
 import { clearGlobalStatus, ElMessage } from './statusMessage'
 import { ElMessageBox, ElNotification } from 'element-plus'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, type Component, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import AppHeader from './components/AppHeader.vue'
-import AuditLog from './components/AuditLog.vue'
+import QuickCommand from './components/QuickCommand.vue'
 import DocumentTree from './components/DocumentTree.vue'
-import DrawingReviewPanel from './components/DrawingReviewPanel.vue'
 import { resetDocumentThumbnails } from './documentThumbnails'
 import ReleaseDrawingWorkspace from './components/ReleaseDrawingWorkspace.vue'
 import PreviewMarkupTools from './components/PreviewMarkupTools.vue'
-import ReleaseDrawingReviewPanel from './components/ReleaseDrawingReviewPanel.vue'
 import LoginView from './components/LoginView.vue'
 import { pagePreferenceScopeKey, readPagePreference, writePagePreference } from './pagePreference'
 import { refreshTablePreferences } from './plmTablePreferences'
 import { clientVersionEvent, legacyClientVersionEvent } from './plmProtocol'
 import { refreshMaterialStockPlans, setMaterialStockContext } from './materialStockPlans'
 import { listEditLocks, listMaterialStockPlans, listReleaseDrawingReviews, requestJson } from './api'
-import ProjectWorkspaceHeader from './components/ProjectWorkspaceHeader.vue'
 import type { ProjectTab } from './components/ProjectWorkspaceHeader.vue'
 import SideNav from './components/SideNav.vue'
 import SystemVersionInfo from './components/SystemVersionInfo.vue'
 import { canViewNavigation, designToolsPermission, type NavigationKey } from './navigationAccess'
-import QuickCommand from './components/QuickCommand.vue'
 import { currentMaterialSyncTasks } from './materialWorkflow'
 import SquareLoader from './components/SquareLoader.vue'
 import WorkspaceExplorerBar from './components/WorkspaceExplorerBar.vue'
@@ -44,7 +40,48 @@ import type { AddDrawingReviewMarkupInput, DocumentNode, DrawingReviewBatchEntry
 import { useDirectoryDisplayName, userDisplayNameKey } from './userDisplay'
 import { applyPdmTheme, isPdmTheme, watchPdmSystemTheme, type PdmTheme } from './themes'
 
-const BomManager = defineAsyncComponent(() => import('./components/BomManager.vue'))
+async function confirmWorkspaceReload() {
+  const confirmed = await ElMessageBox.confirm(
+    '重新加载会丢失所有页面中未保存的修改。请先保存其他编辑，再重新加载。',
+    '重新加载页面',
+    { confirmButtonText: '重新加载', cancelButtonText: '取消', type: 'warning' },
+  ).then(() => true, () => false)
+  if (confirmed) window.location.reload()
+}
+
+function workspacePanel<T extends Component>(title: string, load: () => Promise<{ default: T }>): T {
+  // Vite 会记住已插入的样式链接。样式失败后直接再次导入可能渲染出缺少样式的界面。
+  let styleError: Error | undefined
+  return defineAsyncComponent<T>({
+    loader: () => styleError ? Promise.reject(styleError) : load(),
+    timeout: 20_000,
+    loadingComponent: () => h('span', { role: 'status' }, `正在加载${title}…`),
+    onError(error, retry, fail, attempts) {
+      if (/Unable to preload CSS/i.test(error.message)) styleError = error
+      if (attempts === 1 && !styleError) window.setTimeout(retry, 500)
+      else fail()
+    },
+    errorComponent: {
+      inheritAttrs: false,
+      setup: () => () => h('section', { class: 'pdm-panel pdm-workspace-state is-error', role: 'alert' }, [
+        h('strong', `${title}加载失败`),
+        h('p', window.chrome?.webview
+          ? '请检查网络后重新加载。如界面已更新，请保存其他编辑，从托盘退出并重新打开客户端。'
+          : '网络可能暂时中断，或界面版本已更新。请检查连接，保存其他编辑后重新加载。'),
+        h('div', { class: 'pdm-state-actions' }, [
+          h('button', { type: 'button', class: 'pdm-primary-action', onClick: confirmWorkspaceReload }, '重新加载页面'),
+        ]),
+      ]),
+    },
+  })
+}
+
+// 人员拼音索引、图纸审核和项目头部在对应工作区打开后加载。
+const AuditLog = workspacePanel('项目记录', () => import('./components/AuditLog.vue'))
+const DrawingReviewPanel = workspacePanel('图纸审核', () => import('./components/DrawingReviewPanel.vue'))
+const ReleaseDrawingReviewPanel = workspacePanel('发布审核', () => import('./components/ReleaseDrawingReviewPanel.vue'))
+const ProjectWorkspaceHeader = workspacePanel('项目中心', () => import('./components/ProjectWorkspaceHeader.vue'))
+const BomManager = workspacePanel('BOM 维护', () => import('./components/BomManager.vue'))
 const ProjectFileLibrary = defineAsyncComponent(() => import('./components/ProjectFileLibrary.vue'))
 const ProjectGallery = defineAsyncComponent(() => import('./components/ProjectGallery.vue'))
 const QualityManager = defineAsyncComponent(() => import('./components/QualityManager.vue'))
@@ -1260,8 +1297,8 @@ async function openNotification(notification: UserNotification, showMessageFallb
     await openManagedProject(notification.projectId, 'validation-plan')
     return
   }
-  if (notification.category === 'WorkflowMaterialCode' && notification.projectId) {
-    await openManagedProject(notification.projectId, 'bom')
+  if (notification.category === 'WorkflowMaterialCode') {
+    openMaterialApprovals()
     return
   }
   if (notification.category === 'MaterialMasterRejected') {
@@ -2182,6 +2219,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
             <div v-if="canViewTab(projectTab)" v-show="!projectAssignedBomRelease" class="pdm-project-tab-content">
             <SquareLoader v-if="projectTabPending" overlay show-label label="正在读取页面资料…" />
             <BomManager @set-configurations-saved="refreshMaterials(true)" :pending-materials="pendingMaterials" :pending-filter-request="pendingFilterRequest" :on-pending-details="() => pendingDetails = true" :can-use-material-master="['material.view', 'bom.edit', 'standard-library.view'].some(code => workspace.hasPermission(code))"
+              :bom-save-retryable="workspace.bomSaveRetryable.value"
               :approval-tasks="workspace.myApprovalTasks.value" @electrical-task-done="finishElectricalApproval(false, $event)"
               @outside-saved="release => workspace.releasePackages.value = [release, ...workspace.releasePackages.value.filter(item => item.id !== release.id)]"
               :requested-component-bom="requestedComponentBom" @component-bom-handled="requestedComponentBom = undefined" @view-published-drawings="openPublishedDrawings" @release-review-documents="openDocumentReleaseReview" :can-add-spare-parts="workspace.hasPermission('spare-parts.maintain')" :active="activeView === 'workspace' && projectTab === 'bom'" :release-page-active="activeView === 'workspace' && projectTab === 'release' && assignedBomRelease?.projectId !== workspace.project.value.id" @release-preview-attention="(projectId, hasIssue) => { releasePreviewIssues[projectId] = hasIssue }" @release-confirmation="workspace.confirmBomRelease" :drawing-reviews="workspace.drawingReviews.value" :drawing-review-candidates="workspace.drawingReviewCandidates.value" :requested-bom-kind="requestedBomKind" @open-bom="openHierarchyBom" @kind-change="handleBomKindChange" @bom-request-handled="requestedBomKind = undefined" v-if="mountedBomProjectId === workspace.project.value.id && !workspace.moduleErrors.value.some(error => error.tab === 'bom' || ((projectTab === 'release' || projectTab === 'bom') && error.tab === 'release'))" v-show="projectTab === 'bom' || (projectTab === 'release' && assignedBomRelease?.projectId !== workspace.project.value.id)" :source-data="workspace.bomSourceData.value" :source-data-error="workspace.bomSourceDataError.value" :source-data-loaded="workspace.bomSourceDataLoaded.value" :standard="workspace.standardBom.value" :non-standard="workspace.nonStandardBom.value" :unclassified="workspace.unclassifiedBom.value" :electrical="workspace.electricalBom.value" :reference-root="workspace.root.value" :documents="workspace.managedDocuments.value" :document-relations="workspace.documentRelations.value" :validation-rules="workspace.systemSettings.value.validationRules" :release-change-reason-types="workspace.systemSettings.value.releaseChangeReasonTypes" :change-reason-labels="workspace.systemSettings.value.releaseChangeReasonLabels" :formal-supplement-policies="workspace.systemSettings.value.formalSupplementPolicies" :declarations="workspace.bomEmptyDeclarations.value" :versions="workspace.bomVersions.value" :baselines="workspace.bomBaselines.value" :release-packages="workspace.releasePackages.value" :username="workspace.currentUsername.value" :upload-progress="workspace.uploadProgress.value" :operation-error="workspace.operationError.value" :can-manage-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true" :can-manage-mechanical-release="workspace.project.value.effectiveProjectPermissions?.includes('release.manage') === true && workspace.project.value.effectiveProjectPermissions?.includes('release.mechanical') === true" :can-decide-approval="canApproveReleaseNode(currentProjectCenterPermissions)" :can-emergency-decide="workspace.hasPermission('approval.emergency-substitute')" :requested-release-package-id="requestedReleasePackageId" :pending="workspace.operationPending.value" :editable="bomEditable" :token="workspace.getAccessToken()" :project-id="workspace.project.value.id" :project="workspace.project.value" :projects="workspace.projects.value" :preview-reconciliation="workspace.previewBomFromDrawings" @dirty-change="bomHasUnsavedChanges = $event" @save-multiplier="(kind, multiplier, expected) => runOperation(() => workspace.updateBomMultiplier(kind, multiplier, expected), 'BOM需求数量已保存')" @save="(kind, items, editBase) => runOperation(() => workspace.saveBomItems(kind, items, editBase), items.some(item => item.copiedFromBomItemId) ? 'BOM已保存。复制件独立维护，不回写原图。' : 'BOM已保存')" @import="(kind, file, confirmation) => runOperation(() => workspace.importBomFile(kind, file, confirmation), 'BOM已导入并保存')" @export="kind => runOperation(() => workspace.exportBomFile(kind), 'BOM已导出')" @export-wear-parts="exportWearPartBom" @resolve="(itemId, action, targetKind) => runOperation(() => workspace.resolveBomItem(itemId, action, targetKind), '待处理项已更新，保存BOM后再写回SolidWorks')" @batch-retain="itemIds => runOperation(() => workspace.retainBomItems(itemIds), '所选待处理BOM项已确认保留')" @batch-update="(input) => runOperation(() => workspace.batchUpdateBomItems(input), 'BOM属性已更新，保存BOM后再写回SolidWorks')" @batch-delete="(itemIds, reason) => runOperation(() => workspace.batchDeleteBomItems(itemIds, reason), '所选BOM物料已移入回收站')" @batch-restore="(itemIds, mode) => runOperation(() => workspace.batchRestoreBomItems(itemIds, mode), mode === 'AsManual' ? '所选物料已转为人工物料并恢复' : '所选BOM物料已恢复')" @batch-permanently-delete-manual="itemIds => runOperation(() => workspace.permanentlyDeleteManualBomItems(itemIds), '所选人工来源BOM物料已彻底删除')" @release-exclusion="(itemIds, excluded, reason) => runOperation(() => workspace.setBomReleaseExclusion(itemIds, excluded, reason), excluded ? '所选物料已设为不发布' : '所选物料已恢复发布')" @restore-source="(itemIds) => runOperation(() => workspace.restoreBomItemsFromSource(itemIds), '所选BOM属性已恢复为最新图档源数据；分类与排序保持不变')" @release-create="(input) => runOperation(() => workspace.createPackage(input), '发布草稿已创建，范围与审批模板已固化')" @release-update-draft="(releasePackageId, input) => runOperation(() => workspace.updatePackageDraft(releasePackageId, input), '发布草稿已更新')" @release-delete-draft="releasePackageId => runOperation(() => workspace.deletePackageDraft(releasePackageId), '发布草稿已删除')" @release-upload="(releasePackageId, file) => runOperation(() => workspace.uploadPackageFile(releasePackageId, file), '发包文件已上传并通过SHA-256校验')" @release-submit="releasePackageId => submitReleasePackage(releasePackageId)" @release-withdraw="withdrawCurrentPackage" @release-retry-u9="releasePackageId => runOperation(() => workspace.retryLongLeadU9(releasePackageId), 'BOM料号申请已补建，正式料号齐全后将自动续传U9C')" @release-retry-preview="releasePackageId => runOperation(() => workspace.retryReleasePreview(releasePackageId), '已重新排队，后台将从发布单当前环节继续处理')" @release-decide="(taskId, decision, comment, note) => runOperation(() => workspace.decideApprovalTask(taskId, decision, comment, note), decision === 'Approved' ? '审批已流转' : '发布包已退回')" @release-transfer="(taskId, targetUsername, comment) => runOperation(() => workspace.transferApprovalTask(taskId, targetUsername, comment), '审批已转交')" @release-emergency-decide="(taskId, decision, reason) => runOperation(() => workspace.emergencyDecideApprovalTask(taskId, decision, reason), decision === 'Approved' ? '当前节点已紧急代批并继续流转' : '当前节点已紧急代退回')" @release-request-handled="requestedReleasePackageId = ''" @material-code-changed="workspace.reload(workspace.project.value.id)" />

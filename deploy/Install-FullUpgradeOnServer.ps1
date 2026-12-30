@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([string]$InstallRoot)
+param([string]$InstallRoot, [PSCredential]$PlmCredential)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ServerDeployment.Common.ps1')
@@ -76,6 +76,11 @@ if ($serverOnly) {
         throw '服务器原有客户端配置不存在，不能执行仅服务器升级。'
     }
     $previousBootstrap = Get-Content -LiteralPath $previousBootstrapPath -Raw -Encoding UTF8 | ConvertFrom-Json
+}
+
+if ($manifest.createP702245A1 -eq $true -and !$PlmCredential) {
+    $PlmCredential = Get-Credential -Message '请输入有历史 BOM 核对和 U9C BOM 维护权限的 PLM 账号。升级通过后将自动补建 P702245 电气件 A1。'
+    if (!$PlmCredential) { throw '未提供本次自动补建所需的 PLM 登录凭据，已停止升级。' }
 }
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -346,4 +351,35 @@ if ($serverOnly) {
 }
 else {
     Write-Host '现有客户端与 SolidWorks 插件将在程序正常退出后通过服务器发布文件自动升级。'
+}
+
+if ($manifest.createP702245A1 -eq $true) {
+    # U9C 有独立事务。API 升级提交后再执行，避免外部写入后触发升级回滚。
+    $backfillTimer = [Diagnostics.Stopwatch]::StartNew()
+    $backfillRecord = [ordered]@{
+        version = $manifest.version
+        checkedAt = [DateTimeOffset]::Now.ToString('O')
+        project = 'P702245'
+        status = '需复核'
+        report = $null
+        receipt = $null
+        message = $null
+    }
+    try {
+        $result = & (Join-Path $serverRoot 'Check-P702245ElectricalBackfill.ps1') `
+            -ServerUrl 'http://127.0.0.1:5173' -OutputDirectory $receiptRoot `
+            -CreateA1 -AfterUpgrade -Credential $PlmCredential
+        $backfillRecord.status = $result.status
+        $backfillRecord.report = $result.report
+        $backfillRecord.receipt = $result.receipt
+    }
+    catch {
+        $backfillRecord.message = $_.Exception.Message
+        Write-Warning "P702245 电气件 A1 补建需复核。$($backfillRecord.message)"
+    }
+    finally { $PlmCredential = $null }
+    $backfillRecord.elapsedMilliseconds = $backfillTimer.ElapsedMilliseconds
+    $backfillSummary = Join-Path $receiptRoot "full-upgrade-$stamp-P702245.json"
+    $backfillRecord | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $backfillSummary -Encoding UTF8
+    Write-Host "P702245 电气件 A1 $($backfillRecord.status)，升级补建记录 $backfillSummary"
 }

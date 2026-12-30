@@ -6,8 +6,11 @@ public static class WorkflowApprovalPolicy
 {
     // 流程指定的是单据级临时授权。只能与当前未签节点一起使用，不能并入全局或项目权限集合。
     public static bool Eligible(UserAccount? user, Project project) =>
-        user is { IsActive: true } && project.IsActive &&
-        (project.OrganizationId is not Guid company
+        project.IsActive && EligibleInCompany(user, project.OrganizationId);
+
+    public static bool EligibleInCompany(UserAccount? user, Guid? companyId) =>
+        user is { IsActive: true } &&
+        (companyId is not Guid company
             ? TenantContext.CompanyId is null
             : (TenantContext.CompanyId is null || TenantContext.CompanyId == company)
               && user.CompanyId == company);

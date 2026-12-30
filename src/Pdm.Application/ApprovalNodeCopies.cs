@@ -23,24 +23,35 @@ public static class ApprovalNodeCopies
         return rule with { Target = target, Message = message };
     }
 
-    public static async Task<ApprovalCopyDelivery?> ResolveAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
-        Project project, string actor, IReadOnlyList<UserAccount> users, CancellationToken ct)
+    public static Task<ApprovalCopyDelivery?> ResolveAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
+        Project project, string actor, IReadOnlyList<UserAccount> users, CancellationToken ct) =>
+        ResolveAsync(repository, step, project.OrganizationId, project, actor, users, ct);
+
+    public static Task<ApprovalCopyDelivery?> ResolveCompanyAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
+        Guid? companyId, string actor, IReadOnlyList<UserAccount> users, CancellationToken ct) =>
+        ResolveAsync(repository, step, companyId, null, actor, users, ct);
+
+    private static async Task<ApprovalCopyDelivery?> ResolveAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
+        Guid? companyId, Project? project, string actor, IReadOnlyList<UserAccount> users, CancellationToken ct)
     {
         if (step.CopyOnApproval is not { } rule) return null;
         if (rule.Recipients is { } copyRecipients) {
             var directory = await repository.GetOrganizationDirectoryAsync(ct);
             var department = directory.Memberships.FirstOrDefault(member => member.IsPrimary && member.Username.Equals(actor,StringComparison.OrdinalIgnoreCase))?.UnitId;
             var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var recipient in copyRecipients) names.UnionWith(await ApprovalCopyRecipients.ResolveAsync(repository,recipient,project,actor,directory,department,ct));
+            foreach (var recipient in copyRecipients)
+                names.UnionWith(project is null
+                    ? await ApprovalCopyRecipients.ResolveCompanyAsync(repository, recipient, companyId, actor, directory, department, ct)
+                    : await ApprovalCopyRecipients.ResolveAsync(repository,recipient,project,actor,directory,department,ct));
             var eligible = new List<string>();
             foreach (var name in names) {
                 var user = users.FirstOrDefault(user => user.IsActive && user.Username.Equals(name,StringComparison.OrdinalIgnoreCase));
-                if (user is not null && await repository.HasProjectContentReadAccessAsync(project.Id,user.Username,user.Role,ct)) eligible.Add(user.Username);
+                if (user is not null && await CanReceiveAsync(user)) eligible.Add(user.Username);
             }
             if (eligible.Count == 0) throw new PdmRuleException($"“{step.Name}”没有可接收抄送消息的有效人员，请检查接收对象及项目权限。");
             return new(eligible,rule.Message);
         }
-        IEnumerable<UserAccount> matches = users.Where(user => user.IsActive && (project.OrganizationId is null || user.CompanyId is null || user.CompanyId == project.OrganizationId));
+        IEnumerable<UserAccount> matches = users.Where(user => user.IsActive && (companyId is null || user.CompanyId is null || user.CompanyId == companyId));
         if (rule.Source == "Role") matches = matches.Where(user => user.HasRole(rule.Target));
         else if (rule.Source is "User" or "Submitter") matches = matches.Where(user => user.Username.Equals(rule.Source == "User" ? rule.Target : actor, StringComparison.OrdinalIgnoreCase));
         else
@@ -48,7 +59,7 @@ public static class ApprovalNodeCopies
             var directory = await repository.GetOrganizationDirectoryAsync(ct);
             var id = rule.Source == "Department" ? Guid.Parse(rule.Target) :
                 directory.Memberships.FirstOrDefault(member => member.IsPrimary && member.Username.Equals(actor, StringComparison.OrdinalIgnoreCase))?.UnitId;
-            var unit = directory.Units.FirstOrDefault(item => item.Id == id && item.IsActive && (project.OrganizationId is null || item.OrganizationId == project.OrganizationId));
+            var unit = directory.Units.FirstOrDefault(item => item.Id == id && item.IsActive && (companyId is null || item.OrganizationId == companyId));
             if (unit is null) throw new PdmRuleException($"“{step.Name}”的抄送部门无效，请检查组织设置。");
             var names = rule.Source == "Department" ? directory.Memberships.Where(member => member.UnitId == unit.Id).Select(member => member.Username)
                 : directory.Managers.Where(manager => manager.UnitId == unit.Id).Select(manager => manager.PrimaryManager);
@@ -57,12 +68,16 @@ public static class ApprovalNodeCopies
         }
         var targets = new List<string>();
         foreach (var user in matches)
-            if (await repository.HasProjectContentReadAccessAsync(project.Id, user.Username, user.Role, ct)) targets.Add(user.Username);
+            if (await CanReceiveAsync(user)) targets.Add(user.Username);
         if (targets.Count == 0) throw new PdmRuleException($"“{step.Name}”没有可接收抄送消息的有效人员，请检查接收对象及项目权限。");
         return new(targets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), rule.Message);
+
+        Task<bool> CanReceiveAsync(UserAccount user) => project is null
+            ? Task.FromResult(WorkflowApprovalPolicy.EligibleInCompany(user, companyId))
+            : repository.HasProjectContentReadAccessAsync(project.Id, user.Username, user.Role, ct);
     }
 
-    public static Task NotifyAsync(IPdmRepository repository, ApprovalCopyDelivery? delivery, Guid projectId, Guid? releasePackageId,
+    public static Task NotifyAsync(IPdmRepository repository, ApprovalCopyDelivery? delivery, Guid? projectId, Guid? releasePackageId,
         Guid taskId, string name, DateTimeOffset? decisionTime, CancellationToken ct)
     {
         if (delivery is null || decisionTime is null) return Task.CompletedTask;

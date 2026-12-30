@@ -320,6 +320,7 @@ export function usePdmWorkspace() {
   const approvalDialogOpen = ref(false)
   const operationPending = ref(false)
   const operationError = ref('')
+  const bomSaveRetryable = ref(false)
   const uploadProgress = ref(0)
   const auditEntries = ref<AuditEntry[]>([])
   const myApprovalTasks = ref<MyApprovalTask[]>([])
@@ -708,7 +709,16 @@ export function usePdmWorkspace() {
     operationPending.value = true
     operationError.value = ''
     try {
-      const result = await saveBom(projectId, kind, items, token, editBase)
+      bomSaveRetryable.value = false
+      const result = await saveBom(projectId, kind, items, token, editBase).catch((error: unknown) => {
+        // Database writes with an unknown outcome can also return 503. Only a clear refusal
+        // of the save itself may be retried, never a timeout or a failed post-save refresh.
+        if (project.value.id === projectId && token === accessToken && error instanceof PdmApiError
+          && error.status === 503 && !error.code) {
+          bomSaveRetryable.value = /^(?:BOM\s*)?(?:保存)?服务(?:暂时?|临时)(?:不可用|无法使用)[，,。；\s]+请(?:稍后|稍等后)?(?:再试|重试)[。！!]?$/.test(error.message.trim())
+        }
+        throw error
+      })
       if (project.value.id !== projectId || token !== accessToken) return
       const saved = result.items
       if (kind === 'Standard') standardBom.value = saved
@@ -2627,6 +2637,7 @@ export function usePdmWorkspace() {
     approvalDialogOpen,
     operationPending,
     operationError,
+    bomSaveRetryable,
     uploadProgress,
     auditEntries,
     myApprovalTasks,

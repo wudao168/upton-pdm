@@ -143,6 +143,8 @@ public static class BomWorkbook
         return output.ToArray();
     }
 
+    private static readonly Lazy<byte[]> EmbeddedLogo = new(LoadCompanyLogo);
+
     public static byte[] WriteExport(
         IReadOnlyList<BomItem> items,
         BomWorkbookExportContext context,
@@ -204,7 +206,7 @@ public static class BomWorkbook
                   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>
                 </Relationships>
                 """);
-            WriteBinary(archive, "xl/media/image1.png", context.CompanyLogo ?? LoadCompanyLogo());
+            WriteBinary(archive, "xl/media/image1.png", context.CompanyLogo ?? EmbeddedLogo.Value);
 
             var entry = archive.CreateEntry("xl/worksheets/sheet1.xml", CompressionLevel.Optimal);
             using var stream = entry.Open();
@@ -241,17 +243,9 @@ public static class BomWorkbook
             WriteStyledRow(writer, 5, 24, 2, ApprovalCells(context.ApprovalSteps, context.PublishedAt), 0, 3, 6, 9);
             WriteStyledRow(writer, 6, 8, 2, []);
             WriteStyledRow(writer, 7, 24, 3, [.. ExportHeaders.Select(header => header == "版本" ? "发布版本" : header).Cast<object?>(), "存档版本"]);
-            var rowNumber = 8;
-            foreach (var item in exportItems)
-            {
-                WriteStyledRow(writer, rowNumber++, 22, 4,
-                [
-                    item.Sequence, KindLabel(item.Kind), item.IsWearPart ? "是" : "否", ImpactStageLabel(item.ImpactStage),
-                    DisplayUnit(item.Unit), item.DrawingNumber, item.Name, item.ParentDrawingNumber, item.Specification,
-                    item.Remark, item.Brand, item.Material, item.SurfaceTreatment, item.HeatTreatment, item.Weight,
-                    item.Quantity, item.DisplayRevision ?? (DrawingRevision.IsWork(item.Revision) ? "未发布" : item.Revision), item.IsComplete ? "是" : "否", item.Revision
-                ]);
-            }
+            // 带项目页眉时在公共页眉处理结束后一次写入明细，避免压缩后重新解压、
+            // 加载整页 XML、重写所有物料行。无页眉的独立工作簿保持原写入路径。
+            if (context.Header is null) WriteExportRows(writer, exportItems);
             writer.WriteEndElement();
             writer.WriteStartElement("mergeCells");
             writer.WriteAttributeString("count", "13");
@@ -281,7 +275,23 @@ public static class BomWorkbook
             }
         }
 
-        return context.Header is null ? output.ToArray() : ProjectWorkbookHeader.Apply(output.ToArray(), context.Header with { Notes = string.Join("　", context.ApprovalSteps.Select(step => $"{step.StepName}：{step.People}").Append($"发布日期：{context.PublishedAt?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "未发布"}")) }, 6, 7);
+        return context.Header is null ? output.ToArray() : ProjectWorkbookHeader.ApplyBom(output.ToArray(), context.Header with { Notes = string.Join("　", context.ApprovalSteps.Select(step => $"{step.StepName}：{step.People}").Append($"发布日期：{context.PublishedAt?.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "未发布"}")) },
+            writer => WriteExportRows(writer, exportItems));
+    }
+
+    private static void WriteExportRows(XmlWriter writer, IReadOnlyList<BomItem> exportItems)
+    {
+        var rowNumber = 8;
+        foreach (var item in exportItems)
+        {
+            WriteStyledRow(writer, rowNumber++, 22, 4,
+            [
+                item.Sequence, KindLabel(item.Kind), item.IsWearPart ? "是" : "否", ImpactStageLabel(item.ImpactStage),
+                DisplayUnit(item.Unit), item.DrawingNumber, item.Name, item.ParentDrawingNumber, item.Specification,
+                item.Remark, item.Brand, item.Material, item.SurfaceTreatment, item.HeatTreatment, item.Weight,
+                item.Quantity, item.DisplayRevision ?? (DrawingRevision.IsWork(item.Revision) ? "未发布" : item.Revision), item.IsComplete ? "是" : "否", item.Revision
+            ]);
+        }
     }
 
     private static void WriteDrawingSheet(ZipArchive archive, IReadOnlyList<BomWorkbookDrawingEntry> drawings, int headerRow)

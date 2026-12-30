@@ -364,6 +364,11 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
             .OrderByDescending(item => item.RequestedAt)
             .Select(EnrichApplication).ToArray());
 
+    public Task<IReadOnlyList<MaterialCodeApplication>> ListApprovedMaterialCodeApplicationsForMaterialAsync(Guid materialId, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<MaterialCodeApplication>>(applications.Values
+            .Where(item => item.MaterialId == materialId && item.Status == MaterialCodeApplicationStatus.Approved)
+            .OrderByDescending(item => item.RequestedAt).Select(EnrichApplication).ToArray());
+
     public Task<MaterialCodeApplication?> FindMaterialCodeApplicationAsync(Guid applicationId, CancellationToken cancellationToken) =>
         Task.FromResult(applications.TryGetValue(applicationId, out var application) ? EnrichApplication(application) : null);
 
@@ -404,33 +409,12 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
                     throw new PdmConflictException("料号申请已由其他标准化人员处理，请刷新后重试。");
                 var saved = current with { ApprovalWorkflow = approvalWorkflow ?? current.ApprovalWorkflow, Status = status, DecidedBy = actor, DecidedAt = decidedAt, DecisionComment = comment, MaterialId = materialId, MaterialCode = materialCode, RowVersion = current.RowVersion + 1 };
                 if (target is not null)
+                {
                     target.UpdateBomMaterialCodeAsync(current.ProjectId, writeback!.Item.Id, materialCode!, cancellationToken).GetAwaiter().GetResult();
+                    bomLinks[writeback.Item.Id] = materialId!.Value;
+                }
                 applications[applicationId] = saved;
                 return saved;
-            }
-        }
-    }
-
-    internal void WithdrawRemovedBomApplications(Guid projectId, IEnumerable<BomItem> items, DateTimeOffset now)
-    {
-        var removed = items.Where(BomMaterialCodeApplicationRules.IsRemoved).Select(item => item.Id).ToHashSet();
-        if (removed.Count == 0) return;
-        lock (gate)
-        {
-            foreach (var application in applications.Values)
-            {
-                if (application.ProjectId != projectId || application.BomItemId is not Guid itemId || !removed.Contains(itemId)
-                    || application.BomHeaderKind is not null || application.Status != MaterialCodeApplicationStatus.Pending
-                    || application.MaterialId is not null || application.MaterialCode is not null)
-                    continue;
-                applications[application.Id] = application with
-                {
-                    Status = MaterialCodeApplicationStatus.Withdrawn,
-                    DecidedBy = "system",
-                    DecidedAt = now,
-                    DecisionComment = BomMaterialCodeApplicationRules.RemovedSourceReason,
-                    RowVersion = application.RowVersion + 1
-                };
             }
         }
     }
@@ -853,6 +837,10 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
                 throw new PdmRuleException("料品不是可变更状态，请刷新后重试。");
             if (tasks.Values.Any(item => item.MaterialId == task.MaterialId && item.Operation == task.Operation && item.PayloadSha256 == task.PayloadSha256))
                 throw new PdmConflictException("相同内容的U9C同步任务已经存在。");
+            if (task.Operation == MaterialSyncOperation.Create)
+                task = task with { MaterialCodeApplicationId = tasks.Values.Where(item => item.MaterialId == material.Id
+                        && item.Operation == MaterialSyncOperation.Create && item.Status is not (MaterialSyncStatus.Succeeded or MaterialSyncStatus.Superseded))
+                    .MaxBy(item => item.CreatedAt)?.MaterialCodeApplicationId };
             foreach (var obsolete in tasks.Values.Where(item => item.MaterialId == material.Id && item.Status != MaterialSyncStatus.Succeeded).ToArray())
             {
                 tasks[obsolete.Id] = obsolete with

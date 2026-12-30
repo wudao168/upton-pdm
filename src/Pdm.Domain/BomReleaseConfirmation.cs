@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Upton.Pdm.Domain;
 
@@ -7,13 +8,70 @@ public sealed record BomReleaseConfirmation(string Token, string Actor, DateTime
 
 public static class BomReleaseReview
 {
-    public static string Token(BomItem item, IReadOnlyDictionary<Guid, Guid> versions) => Convert.ToHexString(
-        SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+    private static KeyValuePair<Guid, Guid>[] Sorted(IReadOnlyDictionary<Guid, Guid> versions) => versions.Count switch
+    {
+        0 => [],
+        1 => versions.ToArray(),
+        _ => versions.OrderBy(pair => pair.Key).ToArray()
+    };
+
+    public static string Token(BomItem item, IReadOnlyDictionary<Guid, Guid> versions) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new BomReviewFields(item, Sorted(versions)), BomReviewJson.Default.BomReviewFields)));
+
+    // The version sets have been resolved before this batch starts. Do not share the batch
+    // across reads or retain references to a mutable repository version map.
+    public sealed class Batch : IDisposable
+    {
+        private readonly Dictionary<Guid, KeyValuePair<Guid, Guid>[]> sourceVersions;
+        private readonly System.Buffers.ArrayBufferWriter<byte> bytes = new();
+        private readonly Utf8JsonWriter writer;
+
+        public Batch(IReadOnlyDictionary<Guid, Dictionary<Guid, Guid>> modelVersions)
         {
-            item.Id, item.Kind, item.DrawingNumber, item.Name, item.Quantity, item.Unit,
-            item.Material, item.Specification, item.Revision, item.Remark, item.Brand,
-            item.SurfaceTreatment, item.HeatTreatment, item.Weight, item.IsWearPart, item.ImpactStage,
-            item.SourceDocumentId, item.SourceConfiguration, item.SourceInstancePath,
-            item.ParentDrawingNumber, Versions = versions.OrderBy(pair => pair.Key).ToArray()
-        })));
+            sourceVersions = modelVersions.ToDictionary(pair => pair.Key, pair => Sorted(pair.Value));
+            writer = new Utf8JsonWriter(bytes);
+        }
+
+        public string Token(BomItem item)
+        {
+            bytes.ResetWrittenCount();
+            writer.Reset(bytes);
+            var fields = new BomReviewFields(item, item.SourceDocumentId is Guid id ? sourceVersions[id] : []);
+            JsonSerializer.Serialize(writer, fields, BomReviewJson.Default.BomReviewFields);
+            writer.Flush();
+            return Convert.ToHexString(SHA256.HashData(bytes.WrittenSpan));
+        }
+
+        public void Dispose() => writer.Dispose();
+    }
 }
+
+internal readonly struct BomReviewFields(BomItem row, KeyValuePair<Guid, Guid>[] versions)
+{
+    public Guid Id => row.Id;
+    public BomKind Kind => row.Kind;
+    public string DrawingNumber => row.DrawingNumber;
+    public string Name => row.Name;
+    public decimal Quantity => row.Quantity;
+    public string Unit => row.Unit;
+    public string? Material => row.Material;
+    public string? Specification => row.Specification;
+    public string Revision => row.Revision;
+    public string? Remark => row.Remark;
+    public string? Brand => row.Brand;
+    public string? SurfaceTreatment => row.SurfaceTreatment;
+    public string? HeatTreatment => row.HeatTreatment;
+    public string? Weight => row.Weight;
+    public bool IsWearPart => row.IsWearPart;
+    public string? ImpactStage => row.ImpactStage;
+    public Guid? SourceDocumentId => row.SourceDocumentId;
+    public string? SourceConfiguration => row.SourceConfiguration;
+    public string? SourceInstancePath => row.SourceInstancePath;
+    public string? ParentDrawingNumber => row.ParentDrawingNumber;
+    public KeyValuePair<Guid, Guid>[] Versions => versions;
+}
+
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Serialization)]
+[JsonSerializable(typeof(BomReviewFields))]
+internal partial class BomReviewJson : JsonSerializerContext;

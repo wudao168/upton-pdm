@@ -996,6 +996,7 @@ public static class MaterialEndpointExtensions
         application.BomItemId,
         BomHeaderKind = application.BomHeaderKind?.ToString(),
         ApplicationType = application.BomHeaderKind is null ? "StandardBomItem" : "BomHeader",
+        SourceBomKind = application.RequestSnapshot?.Kind,
         Status = application.Status.ToString(),
         application.RequestedBy,
         application.RequestedAt,

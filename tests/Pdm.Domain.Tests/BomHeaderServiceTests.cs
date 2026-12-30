@@ -1819,6 +1819,8 @@ public sealed class BomHeaderServiceTests
     internal sealed class ApprovalAutomationClient : IU9OpenApiClient, IU9BomQueryClient
     {
         public U9BomReference? RootBom { get; set; }
+        public U9BomReference? AdditionalExistingBom { get; set; }
+        public bool FailAfterNextBomWrite { get; set; }
         public bool PreserveHistoricalRoot { get; set; }
         private U9BomReference? bom;
         private U9ItemReference? createdItem;
@@ -1916,6 +1918,11 @@ public sealed class BomHeaderServiceTests
                 DateTimeOffset.Parse(LastBomEffectiveDate!), null, 0, 0, 0, row.GetProperty("ProjectMapNum").GetString(),
                 row.GetProperty("Explain").GetString(), null, false, 0, 0, components,
                 row.GetProperty("OtherID").GetString());
+            if (FailAfterNextBomWrite)
+            {
+                FailAfterNextBomWrite = false;
+                throw new PdmRuleException("模拟 U9C 写入成功后连接中断。");
+            }
             return Task.FromResult(new U9BusinessBatchResult(0, null, [new(true, null, "bom-1", code)]));
         }
 
@@ -1924,8 +1931,10 @@ public sealed class BomHeaderServiceTests
             using var payload = JsonDocument.Parse(payloadJson);
             var code = payload.RootElement[0].GetProperty("ItemMaster").GetProperty("Code").GetString();
             BomQueryCount++;
-            var found = RootBom?.ItemCode == code ? RootBom : bom?.ItemCode == code ? bom : null;
-            return Task.FromResult(new U9BomQueryResult(0, null, found is null ? [] : [found]));
+            var current = RootBom?.ItemCode == code ? RootBom : bom;
+            var found = new[] { current, AdditionalExistingBom }.OfType<U9BomReference>()
+                .Where(row => row.ItemCode == code).ToArray();
+            return Task.FromResult(new U9BomQueryResult(0, null, found));
         }
 
         public Task<U9BomOperationReference?> QueryBomOperationAsync(string baseUrl, string path, string token, string organizationCode, string itemCode, string bomVersionCode, string otherId, CancellationToken cancellationToken) =>

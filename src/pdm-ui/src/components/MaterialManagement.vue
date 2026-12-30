@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { actionColumnTooltip } from '../tableActionTooltip'
 import PersonName from './PersonName.vue'
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
 import { userErrorMessage } from '../userErrorMessage'
@@ -581,10 +582,10 @@ function canSelectCodeWorkflowRow(row: MaterialCodeWorkflowRow) {
 }
 const applicationTypeLabel = (application: MaterialCodeApprovalRow) => application.groupedApplications
   ? `BOM料号（${application.groupedApplications.length}项）`
-  : application.applicationType === 'MaterialMaster' ? '普通料品' : application.applicationType === 'BomHeader' ? 'BOM料号' : '标准件料号'
+  : application.applicationType === 'MaterialMaster' ? '普通料品' : application.applicationType === 'BomHeader' ? 'BOM料号' : application.sourceBomKind === 'Electrical' ? '电气件料号' : '标准件料号'
 const applicationTargetLabel = (application: MaterialCodeApprovalRow) => application.groupedApplications
   ? application.groupedApplications.map(item => item.bomHeaderKind ? bomHeaderLabels[item.bomHeaderKind] : 'BOM').join('、')
-  : application.applicationType === 'MaterialMaster' ? '—' : application.bomHeaderKind ? bomHeaderLabels[application.bomHeaderKind] : '标准件BOM物料'
+  : application.applicationType === 'MaterialMaster' ? '—' : application.bomHeaderKind ? bomHeaderLabels[application.bomHeaderKind] : application.sourceBomKind === 'Electrical' ? '电气件BOM物料' : '标准件BOM物料'
 const applicationMaterialCodeLabel = (application: MaterialCodeApprovalRow) => application.groupedApplications
   ? '—'
   : application.materialCode || application.requestedMaterialCode || '—'
@@ -1879,13 +1880,13 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
             <div class="material-table-shell">
               <el-table ref="materialTable" class="material-table" data-pdm-column-layout="scroll" :data="pagedMaterials" :row-class-name="materialRowClass" height="100%" stripe row-key="id" table-layout="fixed" :fit="true" :empty-text="loading || materialPageLoading ? '正在加载料品…' : query.trim() || brandFilter || selectedMaterialCategoryCode ? '没有符合筛选条件的料品' : '尚未创建PLM料品'" :default-sort="{ prop: 'createdAt', order: 'descending' }" @sort-change="sortMaterials" @selection-change="selectedMaterials = $event">
           <el-table-column align="center" header-align="center" type="selection" width="38" fixed="left" class-name="pdm-column-fixed-width" />
-          <el-table-column align="center" header-align="center" prop="materialCode" label="物料编码" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="140" fixed="left" show-overflow-tooltip>
+          <el-table-column align="center" header-align="center" prop="materialCode" label="物料编码" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="140" fixed="left" :show-overflow-tooltip="actionColumnTooltip">
             <template #default="{ row }">
               <button v-if="row.materialCode" type="button" class="pdm-text-action" v-stocked-material.highlight="row.materialCode" :aria-label="`复制料号 ${row.materialCode}`" title="点击复制料号" @click.stop="copyText(row.materialCode, '料号')">{{ row.materialCode }}</button>
               <span v-else>—</span>
             </template>
           </el-table-column>
-          <el-table-column align="center" header-align="center" prop="name" label="名称" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="180" fixed="left" show-overflow-tooltip>
+          <el-table-column align="center" header-align="center" prop="name" label="名称" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="180" fixed="left" :show-overflow-tooltip="actionColumnTooltip">
             <template #default="{ row }">
               <el-tag v-if="row.isRecommended" size="small" type="warning">推荐</el-tag>
               <button type="button" class="pdm-inspect-link pdm-text-action" v-stocked-material="row.materialCode" :aria-label="`查看料品 ${row.materialCode || row.name} 详情`" @click.stop="inspectMaterial(row)">{{ row.name || '详情' }}</button>
@@ -1897,7 +1898,7 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
           <el-table-column align="center" header-align="center" v-if="canViewRelations" label="关联配置" min-width="88"><template #default="{ row }"><el-button link :type="relationStatus(row).type" :aria-label="`查看 ${row.materialCode} 的关联物料`" @click.stop="openRelationDetail(row)">{{ relationStatus(row).label }}</el-button></template></el-table-column>
           <el-table-column align="center" header-align="center" label="引用" min-width="48"><template #default="{ row }">{{ row.referenceCount ?? 0 }}</template></el-table-column>
           <el-table-column align="center" header-align="center" label="库存" min-width="72"><template #default="{ row }"><el-tooltip :content="rowInventoryTooltip(row)" placement="top"><el-button link :type="rowInventoryErrors[row.id] ? 'danger' : 'primary'" :disabled="!row.materialCode || queryingInventory" :loading="rowInventoryLoading[row.id]" :aria-label="`查询 ${row.materialCode} 的库存`" @click.stop="queryRowInventory(row)">{{ rowInventoryErrors[row.id] ? '查询失败' : rowInventoryResults[row.id] ? formatInventoryQuantity(rowInventoryResults[row.id].quantity) : '查询' }}</el-button></el-tooltip></template></el-table-column>
-          <el-table-column align="center" header-align="center" prop="specification" label="规格" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="220" show-overflow-tooltip>
+          <el-table-column align="center" header-align="center" prop="specification" label="规格" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="220" :show-overflow-tooltip="actionColumnTooltip">
             <template #default="{ row }">
               <button v-if="row.specification" type="button" class="pdm-text-action" :aria-label="`复制规格 ${row.specification}`" title="点击复制规格" @click.stop="copyText(row.specification, '规格')">{{ row.specification }}</button>
               <span v-else>—</span>

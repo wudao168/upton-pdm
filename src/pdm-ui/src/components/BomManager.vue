@@ -148,6 +148,7 @@ const props = withDefaults(defineProps<{
   username?: string
   uploadProgress?: number
   operationError?: string
+  bomSaveRetryable?: boolean
   canManageRelease?: boolean
   canAddSpareParts?: boolean
   canUseMaterialMaster?: boolean
@@ -821,8 +822,8 @@ const expandedBomGroups = ref(new Set<string>())
 let nextClientKey = 0
 let discardDraftsOnNextSourceRefresh = false
 let promotingQuickEntry = false
-let saveRequested = false
-let autoSavePaused = false
+let saveRequested: false | 'manual' | 'automatic' = false
+let autoSaveState: 'ready' | 'retry' | 'paused' = 'ready'
 let rowEditBase: string | undefined
 function workingRows(): BomWorkingRows {
   return kind.value === 'Standard' ? props.standard : kind.value === 'NonStandard' ? props.nonStandard : props.electrical
@@ -832,6 +833,7 @@ function emitWorkingSave(category: BomKind, items: BomItem[]) {
   else emit('save', category, items, rowEditBase)
 }
 watch([() => props.projectId, () => props.token, kind], () => {
+  if (autoSaveState === 'retry') autoSaveState = 'paused'
   pendingMaterialLink.value = null
 })
 const autoSaveIntervals = [1, 3, 5, 10, 15, 30, 0]
@@ -4076,7 +4078,7 @@ function saveCurrentBom() {
   }
   for (const row of [...rows.value]) mergeDuplicateDraft(row)
   discardDraftsOnNextSourceRefresh = true
-  saveRequested = true
+  saveRequested = 'manual'
   const rawById = new Map(rawSourceRows.value.flatMap(item => item.id ? [[item.id, item] as const] : []))
   if (rawSourceRows.value.some(item => item.summaryItemIds)) {
     const fieldsById = new Map<string, string[]>()
@@ -4136,7 +4138,7 @@ function changeAutoSaveMinutes(event: Event) {
 }
 
 function autoSaveCurrentBom() {
-  if (autoSavePaused || stagedReleaseConflict.value) return
+  if (autoSaveState === 'paused' || stagedReleaseConflict.value) return
   if (!props.active || !canEditCurrentView.value || props.pending || saveRequested || issueDetailRow.value
     || editingCell.value || draggedRowIndex.value !== null || configurationQuantityEditing.value
     || materialCodeResolving.value || inlineMaterialMatches.size || !hasStagedEdits.value) return
@@ -4149,6 +4151,7 @@ function autoSaveCurrentBom() {
       || (!row.id && !hasQuickEntryInformation(row))
   })) return
   if (saveCurrentBom()) {
+    saveRequested = 'automatic'
     automaticSavePending.value = true
     void nextTick(() => { if (!props.pending) automaticSavePending.value = false })
   }
@@ -5541,7 +5544,7 @@ function refreshRows(preserveDrafts: boolean) {
   // A background refresh must not silently rebase an outstanding edit.
   if (!drafts.length) {
     rowEditBase = workingRows().editBase
-    autoSavePaused = false
+    autoSaveState = 'ready'
   }
   const refreshed = sourceRows.value.map(withClientKey)
   drafts.forEach(({ row, index }) => refreshed.splice(Math.min(index, refreshed.length), 0, row))
@@ -5713,8 +5716,9 @@ watch(() => props.pending, (pending, previous) => {
   }
   if (previous && !pending) discardDraftsOnNextSourceRefresh = false
   if (previous && !pending && saveRequested && props.operationError) {
+    autoSaveState = saveRequested === 'automatic' && props.bomSaveRetryable && autoSaveState === 'ready'
+      ? 'retry' : 'paused'
     saveRequested = false
-    autoSavePaused = true
   }
   if (previous && !pending && props.operationError) {
     restoreSourceRefreshIds = new Set()

@@ -4,7 +4,8 @@ param(
     [string]$ServerBaseUrl = 'http://10.7.7.62:5173',
     [string]$DesktopVersion = '',
     [string]$SolidWorksAddinVersion = '',
-    [string]$ReleaseNote = ''
+    [string]$ReleaseNote = '',
+    [switch]$CreateP702245A1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -79,14 +80,19 @@ $clientRecoveryTarget = Join-Path $clientRecoveryRoot 'Repair-UPLMClientAtStartu
 $webRecoveryTarget = Join-Path $wwwroot 'updates\Repair-UPLMClientAtStartup.ps1'
 
 $utf8Bom = New-Object Text.UTF8Encoding($true)
-foreach ($scriptName in @('Install-FullUpgradeOnServer.ps1','ServerDeployment.Common.ps1','Verify-FullUpgradePackage.ps1')) {
+$scripts = @('Install-FullUpgradeOnServer.ps1', 'ServerDeployment.Common.ps1', 'Verify-FullUpgradePackage.ps1')
+if ($CreateP702245A1) { $scripts += 'Check-P702245ElectricalBackfill.ps1' }
+foreach ($scriptName in $scripts) {
     $sourcePath = Join-Path $PSScriptRoot $scriptName
-    $targetPath = if ($scriptName -in @('Install-FullUpgradeOnServer.ps1','ServerDeployment.Common.ps1')) { Join-Path $serverRoot $scriptName } else { Join-Path $stage $scriptName }
+    $targetPath = if ($scriptName -ne 'Verify-FullUpgradePackage.ps1') { Join-Path $serverRoot $scriptName } else { Join-Path $stage $scriptName }
     [IO.File]::WriteAllText($targetPath, (Get-Content -LiteralPath $sourcePath -Raw -Encoding UTF8), $utf8Bom)
 }
 [IO.File]::WriteAllText($clientRecoveryTarget, (Get-Content -LiteralPath $clientRecoveryScript -Raw -Encoding UTF8), $utf8Bom)
 [IO.File]::WriteAllText($webRecoveryTarget, (Get-Content -LiteralPath $clientRecoveryScript -Raw -Encoding UTF8), $utf8Bom)
 
+$backfillNote = if ($CreateP702245A1) {
+    '本包升级时需输入有权限的 PLM 账号。API 验证通过后自动补建 P702245 电气件 A1，结果保存到 deployment-receipts。'
+}
 $readme = @"
 UPLM 全量升级部署包
 服务器版本：$Version
@@ -96,6 +102,7 @@ SolidWorks 插件版本：$SolidWorksAddinVersion
 
 包含：Web、API、数据库增量迁移、Windows 客户端、SolidWorks 插件、服务器预览组件。
 脚本会先备份实际运行的 API 和业务库。自定义安装位置请传入 -InstallRoot。
+$backfillNote
 
 服务器管理员 PowerShell：
 `$version = '$Version'
@@ -136,6 +143,7 @@ $manifest = [ordered]@{
         }
     })
 }
+if ($CreateP702245A1) { $manifest.createP702245A1 = $true }
 [IO.File]::WriteAllText((Join-Path $stage 'manifest.json'), ($manifest | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
 
 & (Join-Path $stage 'Verify-FullUpgradePackage.ps1') -PackageRoot $stage

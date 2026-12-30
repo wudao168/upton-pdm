@@ -26,12 +26,12 @@ public static class BomReleaseReviewReader
                     versions[relation.DrawingDocumentId] = latest.GetValueOrDefault(relation.DrawingDocumentId);
         }
 
-        var noVersions = new Dictionary<Guid, Guid>();
+        using var batch = new BomReleaseReview.Batch(modelVersions);
         var result = new List<BomItem>(items.Count);
         foreach (var item in items)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var token = BomReleaseReview.Token(item, item.SourceDocumentId is Guid model ? modelVersions[model] : noVersions);
+            var token = batch.Token(item);
             confirmations.TryGetValue(item.Id, out var confirmation);
             result.Add(item with { ReleaseReviewToken = token, ReleaseReviewTokens = new Dictionary<Guid, string> { [item.Id] = token },
                 ReleaseConfirmation = confirmation?.Token == token ? confirmation : null });

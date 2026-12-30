@@ -21,7 +21,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return (await connection.QueryAsync<BomHeaderMaterialLink>(new CommandDefinition(BomHeaderMaterialLinksSql, cancellationToken: cancellationToken))).ToArray();
     }
     private readonly string connectionString;
-    private readonly JsonSerializerOptions jsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions jsonOptions = new(JsonSerializerDefaults.Web);
 
     public MySqlMaterialRepository(IOptions<PdmDatabaseOptions> options)
     {
@@ -472,6 +472,16 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         return MapMaterialCodeApplication(row, workflow.States, workflow.CompletedBomCodes);
     }
 
+    public async Task<IReadOnlyList<MaterialCodeApplication>> ListApprovedMaterialCodeApplicationsForMaterialAsync(Guid materialId, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        var rows = (await connection.QueryAsync<MaterialCodeApplicationRow>(new CommandDefinition(
+            MaterialCodeApplicationSelect + " WHERE material_id=@MaterialId AND status='Approved' ORDER BY requested_at DESC",
+            new { MaterialId = materialId }, cancellationToken: cancellationToken))).ToArray();
+        var workflow = await LoadApplicationWorkflowAsync(connection, rows, cancellationToken);
+        return rows.Select(row => MapMaterialCodeApplication(row, workflow.States, workflow.CompletedBomCodes)).ToArray();
+    }
+
     public async Task<MaterialCodeApplication?> FindPendingMaterialCodeApplicationByBomItemAsync(Guid bomItemId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -485,19 +495,24 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         await connection.ExecuteAsync(new CommandDefinition(
-            "INSERT INTO material_code_application(id,project_id,bom_item_id,bom_header_kind,status,requested_by,requested_at,material_id,material_code,row_version,approval_workflow_json) VALUES(@Id,@ProjectId,@BomItemId,@BomHeaderKind,@Status,@RequestedBy,@RequestedAt,@MaterialId,@MaterialCode,@RowVersion,@ApprovalWorkflowJson)",
+            "INSERT INTO material_code_application(id,project_id,bom_item_id,bom_header_kind,status,requested_by,requested_at,material_id,material_code,row_version,approval_workflow_json,company_id,source_project_code,source_project_name,request_snapshot,header_project_id) VALUES(@Id,@ProjectId,@BomItemId,@BomHeaderKind,@Status,@RequestedBy,@RequestedAt,@MaterialId,@MaterialCode,@RowVersion,@ApprovalWorkflowJson,@CompanyId,@ProjectCode,@ProjectName,@RequestSnapshot,@HeaderProjectId)",
             new
             {
                 application.Id,
                 application.ProjectId,
                 application.BomItemId,
                 BomHeaderKind = application.BomHeaderKind?.ToString(),
+                HeaderProjectId = application.BomHeaderKind is null ? (Guid?)null : application.ProjectId,
                 Status = application.Status.ToString(),
                 application.RequestedBy,
                 RequestedAt = application.RequestedAt.UtcDateTime,
                 application.MaterialId,
                 application.MaterialCode,
                 application.RowVersion,
+                application.CompanyId,
+                application.ProjectCode,
+                application.ProjectName,
+                RequestSnapshot = application.RequestSnapshot is null ? null : JsonSerializer.Serialize(application.RequestSnapshot, jsonOptions),
                 ApprovalWorkflowJson = application.ApprovalWorkflow is null ? null : JsonSerializer.Serialize(application.ApprovalWorkflow, jsonOptions)
             }, cancellationToken: cancellationToken));
         return application;
@@ -512,6 +527,11 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             writeback.Validate(status, materialId, materialCode);
             await MySqlPdmRepository.WriteBomMaterialCodeAsync(connection, transaction,
                 item.ProjectId, item.Id, materialCode!, cancellationToken, null, item);
+            await connection.ExecuteAsync(new CommandDefinition("""
+                INSERT INTO bom_material_link(bom_item_id,material_id,linked_by,linked_at) VALUES(@Id,@MaterialId,@Actor,@LinkedAt)
+                ON DUPLICATE KEY UPDATE material_id=VALUES(material_id),linked_by=VALUES(linked_by),linked_at=VALUES(linked_at)
+                """, new { item.Id, MaterialId = materialId, Actor = actor, LinkedAt = decidedAt.UtcDateTime }, transaction,
+                cancellationToken: cancellationToken));
         }
         var affected = await connection.ExecuteAsync(new CommandDefinition(
             "UPDATE material_code_application SET status=@Status,decided_by=@Actor,decided_at=@DecidedAt,decision_comment=@Comment,material_id=@MaterialId,material_code=@MaterialCode,approval_workflow_json=COALESCE(@ApprovalWorkflowJson,approval_workflow_json),row_version=row_version+1 WHERE id=@ApplicationId AND status='Pending' AND row_version=@ExpectedRowVersion AND (@ItemId IS NULL OR (project_id=@ProjectId AND bom_item_id=@ItemId AND bom_header_kind IS NULL))",
@@ -1040,6 +1060,15 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                     ExpectedRowVersion = expectedRowVersion
                 }, transaction, cancellationToken: cancellationToken));
             if (affected != 1) throw new PdmConflictException("料品不是可变更状态或已被其他用户修改，请刷新后重试。");
+            if (task.Operation == MaterialSyncOperation.Create)
+            {
+                var approvalId = await connection.QueryFirstOrDefaultAsync<Guid?>(new CommandDefinition("""
+                    SELECT material_code_application_id FROM u9_material_sync_task
+                    WHERE material_id=@Id AND operation='Create' AND status NOT IN ('Succeeded','Superseded')
+                    ORDER BY created_at DESC LIMIT 1
+                    """, new { material.Id }, transaction, cancellationToken: cancellationToken));
+                task = task with { MaterialCodeApplicationId = approvalId };
+            }
             await connection.ExecuteAsync(new CommandDefinition(
                 """
                 UPDATE u9_material_sync_task
@@ -1050,9 +1079,9 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 """
                 INSERT INTO u9_material_sync_task(
                     id,material_id,operation,status,correlation_id,payload_json,payload_sha256,attempt_count,next_attempt_at,last_error,
-                    response_preview,u9_item_id,u9_item_code,created_at,updated_at)
+                    response_preview,u9_item_id,u9_item_code,created_at,updated_at,material_code_application_id)
                 VALUES(@Id,@MaterialId,@Operation,@Status,@CorrelationId,@PayloadJson,@PayloadSha256,@AttemptCount,@NextAttemptAt,@LastError,
-                    @ResponsePreview,@U9ItemId,@U9ItemCode,@CreatedAt,@UpdatedAt)
+                    @ResponsePreview,@U9ItemId,@U9ItemCode,@CreatedAt,@UpdatedAt,@MaterialCodeApplicationId)
                 """, TaskParameters(task), transaction, cancellationToken: cancellationToken));
             await InsertAuditAsync(connection, transaction, audit, cancellationToken);
             var saved = (await FindMaterialAsync(connection, transaction, material.Id, cancellationToken))!;
@@ -1361,9 +1390,9 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 """
                 INSERT INTO u9_material_sync_task(
                     id,material_id,operation,status,correlation_id,payload_json,payload_sha256,attempt_count,next_attempt_at,last_error,
-                    response_preview,u9_item_id,u9_item_code,created_at,updated_at)
+                    response_preview,u9_item_id,u9_item_code,created_at,updated_at,material_code_application_id)
                 VALUES(@Id,@MaterialId,@Operation,@Status,@CorrelationId,@PayloadJson,@PayloadSha256,@AttemptCount,@NextAttemptAt,@LastError,
-                    @ResponsePreview,@U9ItemId,@U9ItemCode,@CreatedAt,@UpdatedAt)
+                    @ResponsePreview,@U9ItemId,@U9ItemCode,@CreatedAt,@UpdatedAt,@MaterialCodeApplicationId)
                 """, TaskParameters(task), transaction, cancellationToken: cancellationToken));
             await connection.ExecuteAsync(new CommandDefinition(
                 """
@@ -1740,9 +1769,9 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
                 """
                 INSERT INTO u9_material_sync_task(
                     id,material_id,operation,status,correlation_id,payload_json,payload_sha256,attempt_count,next_attempt_at,last_error,
-                    response_preview,u9_item_id,u9_item_code,created_at,updated_at)
+                    response_preview,u9_item_id,u9_item_code,created_at,updated_at,material_code_application_id)
                 VALUES(@Id,@MaterialId,@Operation,@Status,@CorrelationId,@PayloadJson,@PayloadSha256,@AttemptCount,@NextAttemptAt,@LastError,
-                    @ResponsePreview,@U9ItemId,@U9ItemCode,@CreatedAt,@UpdatedAt)
+                    @ResponsePreview,@U9ItemId,@U9ItemCode,@CreatedAt,@UpdatedAt,@MaterialCodeApplicationId)
                 """, TaskParameters(replacementTask), transaction, cancellationToken: cancellationToken));
             await InsertAuditAsync(connection, transaction, audit, cancellationToken);
             var saved = (await FindMaterialAsync(connection, transaction, material.Id, cancellationToken))!;
@@ -2171,6 +2200,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     {
         task.Id,
         task.MaterialId,
+        task.MaterialCodeApplicationId,
         Operation = task.Operation.ToString(),
         Status = task.Status.ToString(),
         task.CorrelationId,
@@ -2286,7 +2316,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             BomHeaderKind = string.IsNullOrWhiteSpace(row.BomHeaderKind) ? null : Enum.Parse<ProjectBomHeaderKind>(row.BomHeaderKind),
             RequestedBy = row.RequestedBy,
             RequestedAt = Utc(row.RequestedAt),
-            CompletedBy = row.CompletedBy
+            CompletedBy = row.CompletedBy,
+            MaterialCodeApplicationId = row.MaterialCodeApplicationId
         };
 
     private static MaterialSyncBatch MapBatch(SyncBatchRow row, IEnumerable<SyncBatchItemRow> items) => new(
@@ -2323,6 +2354,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         IReadOnlyDictionary<Guid, ApplicationWorkflowAudit> workflowStates,
         IReadOnlySet<string> completedBomCodes)
     {
+        var snapshot = row.RequestSnapshot is null ? null : JsonSerializer.Deserialize<MaterialCodeRequestSnapshot>(row.RequestSnapshot, jsonOptions);
         workflowStates.TryGetValue(row.Id, out var workflow);
         var workflowState = Enum.TryParse<MaterialCodeWorkflowState>(workflow?.State, true, out var recordedState)
             ? recordedState
@@ -2348,15 +2380,17 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         string.IsNullOrWhiteSpace(row.BomHeaderKind) ? null : Enum.Parse<ProjectBomHeaderKind>(row.BomHeaderKind))
         {
             ApprovalWorkflow = string.IsNullOrWhiteSpace(row.ApprovalWorkflowJson) ? null : JsonSerializer.Deserialize<MaterialCodeApprovalSnapshot>(row.ApprovalWorkflowJson, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
-            BomItemName = row.BomItemName,
-            ApplicationName = row.ApplicationName,
+            CompanyId = row.CompanyId,
+            RequestSnapshot = snapshot,
+            BomItemName = snapshot?.Name ?? row.BomItemName,
+            ApplicationName = snapshot?.Name ?? row.ApplicationName,
             ProjectCode = row.ProjectCode,
             ProjectName = row.ProjectName,
             CategoryCode = row.CategoryCode,
             RequestedMaterialCode = row.RequestedMaterialCode,
-            Specification = row.Specification,
-            Brand = row.Brand,
-            Remark = row.Remark,
+            Specification = snapshot is null ? row.Specification : snapshot.Specification,
+            Brand = snapshot is null ? row.Brand : snapshot.Brand,
+            Remark = snapshot is null ? row.Remark : snapshot.Remark,
             WorkflowState = state,
             SyncTaskId = row.SyncTaskId,
             SyncStatus = taskStatus,
@@ -2372,7 +2406,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
     {
         if (applications.Count == 0) return new(new Dictionary<Guid, ApplicationWorkflowAudit>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase));
         var applicationIds = applications.Select(row => row.Id.ToString()).ToArray();
-        var bomCodes = applications.Select(row => $"{row.MaterialCode ?? row.RequestedMaterialCode}/A1").Distinct().ToArray();
+        var bomCodes = applications.Where(row => row.BomHeaderKind is not null)
+            .Select(row => $"{row.MaterialCode ?? row.RequestedMaterialCode}/A1").Distinct().ToArray();
         var auditRows = await connection.QueryAsync<ApplicationWorkflowAuditRow>(new CommandDefinition(
             """
             SELECT entity_id,action_name,
@@ -2389,9 +2424,10 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
             if (!Guid.TryParse(row.EntityId, out var applicationId) || states.ContainsKey(applicationId)) continue;
             states[applicationId] = new(row.ActionName[(row.ActionName.LastIndexOf('.') + 1)..], row.Detail);
         }
-        var completedBomCodes = (await connection.QueryAsync<string>(new CommandDefinition(
-            "SELECT DISTINCT entity_id FROM audit_entry WHERE action_name IN ('u9.bom.create','u9.bom.modify') AND entity_id IN @BomCodes",
-            new { BomCodes = bomCodes }, cancellationToken: cancellationToken))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var completedBomCodes = bomCodes.Length == 0 ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : (await connection.QueryAsync<string>(new CommandDefinition(
+                "SELECT DISTINCT entity_id FROM audit_entry WHERE action_name IN ('u9.bom.create','u9.bom.modify') AND entity_id IN @BomCodes",
+                new { BomCodes = bomCodes }, cancellationToken: cancellationToken))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return new(states, completedBomCodes);
     }
 
@@ -2465,7 +2501,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
 
     private const string SyncTaskColumns = """
         SELECT id,COALESCE(material_id,removed_material_id) AS material_id,operation,status,correlation_id,payload_json,payload_sha256,attempt_count,next_attempt_at,last_error,
-               response_preview,u9_item_id,u9_item_code,created_at,updated_at,
+               response_preview,u9_item_id,u9_item_code,created_at,updated_at,material_code_application_id,
                COALESCE(removed_material_code,(SELECT material_code FROM material_master WHERE material_master.id=u9_material_sync_task.material_id)) material_code,
                (SELECT material_kind FROM material_master WHERE material_master.id=u9_material_sync_task.material_id) material_kind,
                (SELECT name FROM material_master WHERE material_master.id=u9_material_sync_task.material_id) material_name,
@@ -2501,9 +2537,9 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
         """;
 
     private const string MaterialCodeApplicationSelect = """
-        SELECT id,project_id,bom_item_id,bom_header_kind,status,requested_by,requested_at,decided_by,decided_at,decision_comment,material_id,material_code,row_version,approval_workflow_json,
-               (SELECT code FROM project WHERE project.id=material_code_application.project_id) project_code,
-               (SELECT name FROM project WHERE project.id=material_code_application.project_id) project_name,
+        SELECT id,project_id,bom_item_id,bom_header_kind,status,requested_by,requested_at,decided_by,decided_at,decision_comment,material_id,material_code,row_version,approval_workflow_json,company_id,request_snapshot,
+               COALESCE(source_project_code,(SELECT code FROM project WHERE project.id=material_code_application.project_id)) project_code,
+               COALESCE(source_project_name,(SELECT name FROM project WHERE project.id=material_code_application.project_id)) project_name,
                (SELECT name FROM bom_item WHERE bom_item.id=material_code_application.bom_item_id) bom_item_name,
                COALESCE((SELECT name FROM bom_item WHERE bom_item.id=material_code_application.bom_item_id),
                         (SELECT name FROM material_master WHERE material_master.id=material_code_application.material_id)) application_name,
@@ -2626,6 +2662,7 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
 
     private sealed class SyncTaskRow
     {
+        public Guid? MaterialCodeApplicationId { get; init; }
         public Guid Id { get; init; }
         public Guid MaterialId { get; init; }
         public string Operation { get; init; } = string.Empty;
@@ -2745,6 +2782,8 @@ public sealed partial class MySqlMaterialRepository : IMaterialRepository
 
     private sealed class MaterialCodeApplicationRow
     {
+        public Guid? CompanyId { get; init; }
+        public string? RequestSnapshot { get; init; }
         public string? ApprovalWorkflowJson { get; init; }
         public Guid Id { get; init; }
         public Guid ProjectId { get; init; }

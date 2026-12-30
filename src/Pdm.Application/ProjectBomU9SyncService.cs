@@ -140,12 +140,22 @@ public sealed partial class ProjectBomU9SyncService(
         command = command with { Operation = preview.Operation };
         var execution = await u9BomWriteService.ExecuteAuthorizedAsync(
             command, preview.RequestSha256, confirmation, actor, cancellationToken);
-        if (releaseDeliveryObserver is not null && build.SourceScope is not null)
+        await RecordManualDeliveryAsync(projectId, kind, build.SourceScope, preview.Operation, actor, cancellationToken);
+        var state = preview.Operation == U9BomWriteOperation.Create
+            ? ProjectBomU9SyncState.CreateRequired
+            : ProjectBomU9SyncState.ModifyRequired;
+        return new(new(projectId, kind, command.ItemCode, command.Components.Count, state, preview), execution);
+    }
+
+    private async Task RecordManualDeliveryAsync(Guid projectId, ProjectBomHeaderKind kind, U9ReleaseScope? source,
+        U9BomWriteOperation operation, string actor, CancellationToken cancellationToken)
+    {
+        if (releaseDeliveryObserver is not null && source is not null)
         {
             try
             {
-                await releaseDeliveryObserver.U9ResultAsync(projectId, kind, build.SourceScope,
-                    preview.Operation == U9BomWriteOperation.Create ? "Created" : "Modified", "手动同步已完成并回查确认。", cancellationToken);
+                await releaseDeliveryObserver.U9ResultAsync(projectId, kind, source,
+                    operation == U9BomWriteOperation.Create ? "Created" : "Modified", "手动同步已完成并回查确认。", cancellationToken);
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
@@ -155,10 +165,6 @@ public sealed partial class ProjectBomU9SyncService(
                     projectId.ToString(), "手动U9同步已完成，发布回执将在后台回查后补齐。"), cancellationToken);
             }
         }
-        var state = preview.Operation == U9BomWriteOperation.Create
-            ? ProjectBomU9SyncState.CreateRequired
-            : ProjectBomU9SyncState.ModifyRequired;
-        return new(new(projectId, kind, command.ItemCode, command.Components.Count, state, preview), execution);
     }
 
     public async Task<ProjectBomU9AutomaticResult> SynchronizeApprovedAsync(
@@ -261,7 +267,8 @@ public sealed partial class ProjectBomU9SyncService(
         BuildSyncCommandAsync(projectId, kind, ct, manual: false, window: null);
 
     private async Task<CommandBuild> BuildSyncCommandAsync(Guid projectId, ProjectBomHeaderKind kind,
-        CancellationToken cancellationToken, bool manual, HistoricalWindow? window)
+        CancellationToken cancellationToken, bool manual, HistoricalWindow? window,
+        HistoricalElectricalBomCreation? historicalCreation = null)
     {
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
@@ -272,6 +279,12 @@ public sealed partial class ProjectBomU9SyncService(
         if (!bindings.TryGetValue(kind, out var binding))
             throw new PdmRuleException("请先申请并绑定本级BOM料号。");
         var headerMaterial = await RequireOfficialMaterialAsync(binding.MaterialId, "本级BOM料号", cancellationToken);
+        if (historicalCreation is { } creation &&
+            (OfficialCode(headerMaterial) != creation.Request.ItemCode
+                || !bindings.TryGetValue(ProjectBomHeaderKind.Master, out var parent)
+                || OfficialCode(await RequireOfficialMaterialAsync(parent.MaterialId, "项目主BOM料号", cancellationToken))
+                    != creation.Request.ProjectMotherCode))
+            throw new U9BomReviewRequiredException("项目主 BOM 或电气件 BOM 的绑定已变化，已停止补建。");
 
         var approved = window is not null
             ? await BuildHistoricalCategoryAsync(projectId, kind, OfficialCode(headerMaterial), window, cancellationToken)
@@ -283,7 +296,8 @@ public sealed partial class ProjectBomU9SyncService(
         if (!manual && !approved.Approved)
             throw new WaitingForBomException(BomU9AutomationRetry.WaitingForFirstRelease, null);
         var components = approved.Components;
-        var effectiveDate = await ResolveHierarchyEffectiveDateAsync(project, headerMaterial, cancellationToken);
+        var effectiveDate = historicalCreation?.Request.ParentEffectiveDate
+            ?? await ResolveHierarchyEffectiveDateAsync(project, headerMaterial, cancellationToken);
         var disableDate = new DateOnly(9999, 12, 31);
         components = components.Select(component => component with
         {
@@ -295,8 +309,9 @@ public sealed partial class ProjectBomU9SyncService(
         var existing = (await store.ReadBomLedgersAsync(projectId, cancellationToken)).SingleOrDefault(row => row.Key == key)
             ?? new U9BomLedger(key, 0, [], [], null, null, null);
         var ids = approved.Identities ?? components.Select(row => new U9BomIdentity(Guid.Empty, row.ItemCode, row.ItemCode, row.IssueUomCode)).ToArray();
+        var preserveHistoricalHeader = window is not null && historicalCreation is null;
         var session = new U9BomSyncSession(store, existing, ids, approved.SourceScope, approved.Historical ?? [], timeProvider, manual,
-            preserveHistoricalHeader: window is not null);
+            preserveHistoricalHeader, historicalCreation);
         var command = new U9BomWriteCommand(
             U9BomWriteOperation.Create,
             OfficialCode(headerMaterial),
@@ -313,7 +328,7 @@ public sealed partial class ProjectBomU9SyncService(
         {
             InheritEffectiveDateForNewRows = true,
             Session = session,
-            PreserveHistoricalHeader = window is not null,
+            PreserveHistoricalHeader = preserveHistoricalHeader,
             PreviousApprovedComponents = session.Previous
         };
         return new(command, approved.Approved, approved.SourceScope);

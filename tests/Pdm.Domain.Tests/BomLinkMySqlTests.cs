@@ -61,6 +61,26 @@ public sealed class BomLinkMySqlTests(ITestOutputHelper output)
         Assert.Equal(MaterialCodeApplicationStatus.Pending, (await materials.FindMaterialCodeApplicationAsync(apps[20].Id, default))!.Status);
         await db.ExecuteAsync("UPDATE material_master SET u9_sync_confirmed=1,u9_item_code=material_code,sync_status='Succeeded' WHERE id=@master", new { master });
         Assert.Empty(await materials.FindUnconfirmedApplicationCodesAsync(codes, default));
+
+        var detachedSource = source[21];
+        var snapshot = MaterialCodeRequestSnapshot.Capture(detachedSource);
+        var detached = await materials.CreateMaterialCodeApplicationAsync(new(Guid.NewGuid(), project, detachedSource.Id,
+            MaterialCodeApplicationStatus.Pending, "request", DateTimeOffset.UtcNow, null, null, null, null, null, 1)
+        {
+            RequestSnapshot = snapshot,
+            ProjectCode = "LINK-QA",
+            ProjectName = "隔离验收"
+        }, default);
+        await db.ExecuteAsync("DELETE FROM bom_item WHERE id=@id", new { id = detachedSource.Id });
+        var retained = Assert.IsType<MaterialCodeApplication>(await materials.FindMaterialCodeApplicationAsync(detached.Id, default));
+        Assert.Equal(snapshot, retained.RequestSnapshot);
+        Assert.Equal(detachedSource.Id, retained.BomItemId);
+        Assert.Equal("LINK-QA", retained.ProjectCode);
+        Assert.Equal(MaterialCodeApplicationStatus.Pending, retained.Status);
+        await materials.DecideMaterialCodeApplicationAsync(retained.Id, retained.RowVersion, MaterialCodeApplicationStatus.Approved,
+            "qa", "独立审批", master, code, DateTimeOffset.UtcNow, default);
+        Assert.Contains(await materials.ListApprovedMaterialCodeApplicationsForMaterialAsync(master, default),
+            item => item.Id == retained.Id && item.RequestSnapshot == snapshot);
     }
 
     [PrivateBomMySqlFact]

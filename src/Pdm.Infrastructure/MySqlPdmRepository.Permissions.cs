@@ -40,7 +40,7 @@ public sealed partial class MySqlPdmRepository
         var user = await FindUserAsync(username, cancellationToken);
         if (user is null) return false;
         var settings = await GetAuthorizationSettingsAsync(cancellationToken);
-        return RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == permissionCode)?.Scope == "project"
+        return RolePermissionCatalog.Find(permissionCode)?.Scope == "project"
             ? FunctionPermissionCatalog.Contains(AuthorizationPolicy.PotentialPermissions(settings, user, TenantContext.CompanyId ?? user.CompanyId), permissionCode)
             : AuthorizationPolicy.GlobalAllows(settings, user, TenantContext.CompanyId ?? user.CompanyId, permissionCode);
     }

@@ -50,6 +50,16 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: true,
     rollupOptions: {
+      // WebView 与内网 HTTP 冷启动时，减少 Element Plus 的并行小文件请求。
+      // Vue 运行时独立保留，避免装配看板被动加载整套业务控件。
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vue-runtime', test: /[\\/]node_modules[\\/](?:vue|@vue)[\\/]/, priority: 20 },
+            { name: 'ui-controls', test: /[\\/]node_modules[\\/](?:element-plus|@element-plus)[\\/].+\.[cm]?js$/, tags: ['$initial'], priority: 10 },
+          ],
+        },
+      },
       input: {
         main: `${projectRoot}index.html`,
         assemblyBoard: `${projectRoot}assembly-board.html`,

@@ -1474,9 +1474,8 @@ public static class PdmEndpointExtensions
             if (!access.CanView(bomKind)) return Results.Forbid();
             string? editBase = null;
             var items = await workflow.GetBomAsync(projectId, bomKind, actor, role, cancellationToken,
-                captureEditBase: IsBomEditor(context) ? value => editBase = value : null);
-            if (summary == true && bomKind is (BomKind.Standard or BomKind.NonStandard or BomKind.Electrical))
-                items = BomSummaryProjection.Group(items);
+                includeFiles: true, captureEditBase: IsBomEditor(context) ? value => editBase = value : null,
+                groupSummary: summary == true);
             if (editBase is not null) return Results.Ok(new { items, editBase });
             return Results.Ok(items);
         });
@@ -1731,7 +1730,9 @@ public static class PdmEndpointExtensions
             access.Require(bomKind, "export");
             var project = await repository.FindProjectAsync(projectId, cancellationToken);
             if (project is null) return Results.NotFound();
-            var source = await repository.GetBomAsync(projectId, bomKind, cancellationToken);
+            // 页眉及明细仅使用已授权项目的工作行，不展示审批令牌和确认记录。
+            // 发布版本仍在下方按历史、版本快照及当前图档重新计算。
+            var source = await repository.GetBomItemsForUpdateAsync(projectId, bomKind, cancellationToken);
             var history = await repository.ListReleasePackagesAsync(projectId, cancellationToken);
             var allVersions = await repository.ListBomVersionsAsync(projectId, null, cancellationToken);
             var items = (await BomDrawingRevision.CurrentAsync(repository, source, cancellationToken,

@@ -6,6 +6,7 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class InMemoryPdmRepository : IPdmRepository
 {
+    internal InMemoryMaterialRepository? MaterialApplications { private get; set; }
     private readonly object gate = new();
     private readonly ConcurrentDictionary<Guid, Project> projects = new();
     private readonly ConcurrentDictionary<Guid, PdmDocument> documents = new();
@@ -42,7 +43,6 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     private readonly Dictionary<(Guid OrganizationId, string CustomerCode), int> customerCounters = new();
     private readonly Dictionary<(Guid OrganizationId, string CustomerCode), SortedSet<int>> releasedCustomerNumbers = new();
     private readonly List<BomItem> bomItems;
-    internal InMemoryMaterialRepository? MaterialApplications { private get; set; }
     private readonly Dictionary<(Guid ProjectId, BomKind Kind), BomEmptyDeclaration> bomEmptyDeclarations = new();
     private readonly Dictionary<(Guid ProjectId, ProjectBomHeaderKind Kind), ProjectBomHeaderBinding> projectBomHeaders = new();
     private readonly ConcurrentDictionary<Guid, BomVersion> bomVersions = new();
@@ -435,7 +435,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         var user = await FindUserAsync(username, cancellationToken);
         if (user is null) return false;
         var settings = await GetAuthorizationSettingsAsync(cancellationToken);
-        return RolePermissionCatalog.Permissions.FirstOrDefault(p => p.Code == permissionCode)?.Scope == "project"
+        return RolePermissionCatalog.Find(permissionCode)?.Scope == "project"
             ? FunctionPermissionCatalog.Contains(AuthorizationPolicy.PotentialPermissions(settings, user, TenantContext.CompanyId ?? user.CompanyId), permissionCode)
             : AuthorizationPolicy.GlobalAllows(settings, user, TenantContext.CompanyId ?? user.CompanyId, permissionCode);
     }
@@ -1612,7 +1612,7 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
 
     public async Task<IReadOnlyList<BomItem>> GetBomAsync(Guid projectId, BomKind kind, CancellationToken cancellationToken) =>
         await BomReleaseReviewReader.AttachAsync(this, projectId,
-            (await GetBomItemsForUpdateAsync(projectId, kind, cancellationToken)).ToArray(), bomReleaseConfirmations, cancellationToken);
+            await GetBomItemsForUpdateAsync(projectId, kind, cancellationToken), bomReleaseConfirmations, cancellationToken);
 
     public Task<IReadOnlyList<BomItem>> GetBomItemsForUpdateAsync(Guid projectId, BomKind kind, CancellationToken ct)
     {
@@ -1641,18 +1641,28 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
     {
         items = items.Select(BomInventoryReplacement.Normalize).ToArray();
         using var projectGate = await BomMaterialCodeApplicationRules.EnterProjectAsync(projectId, cancellationToken);
+        // 存档、回收和属性写回通过替换不可变行更新集合。先在项目锁内核对指纹，
+        // 缩短所有项目共用的锁占用，进入提交区后再按原行引用复核并处理变化。
+        BomItem[]? verified = null;
+        if (expectedFingerprint is not null)
+        {
+            lock (gate)
+                verified = bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind).ToArray();
+            BomImportPlan.VerifyCurrent(expectedFingerprint, verified);
+        }
         lock (gate)
         {
-            BomImportPlan.VerifyCurrent(expectedFingerprint, bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind));
-            BomReleaseLock.EnsureUnchanged(ActiveBomLocks(projectId), bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind), items);
-            BomMaterialCopyWrite.Protect(bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind), items);
-            BomRelationOwnership.Protect(bomItems.Where(item => item.ProjectId == projectId), items, item => item.Kind == kind);
-            var activeIds = bomItems.Where(item => item.ProjectId == projectId && item.Kind == kind
-                && !BomMaterialCodeApplicationRules.IsRemoved(item)).Select(item => item.Id).ToHashSet();
+            cancellationToken.ThrowIfCancellationRequested();
+            var projectRows = bomItems.Where(item => item.ProjectId == projectId).ToArray();
+            var currentRows = projectRows.Where(item => item.Kind == kind).ToArray();
+            if (verified is not null && !currentRows.SequenceEqual(verified, ReferenceEqualityComparer.Instance))
+                BomImportPlan.VerifyCurrent(expectedFingerprint, currentRows);
+            BomReleaseLock.EnsureUnchanged(ActiveBomLocks(projectId), currentRows, items);
+            BomMaterialCopyWrite.Protect(currentRows, items);
+            BomRelationOwnership.Protect(projectRows, items, item => item.Kind == kind);
             bomItems.RemoveAll(item => item.ProjectId == projectId && item.Kind == kind);
             bomItems.AddRange(items);
             ValidationWork[projectId] = 0;
-            MaterialApplications?.WithdrawRemovedBomApplications(projectId, items.Where(item => activeIds.Contains(item.Id)), timeProvider.GetUtcNow());
             return items.OrderBy(item => item.Sequence).ToArray();
         }
     }
@@ -1749,9 +1759,6 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
             }
             foreach (var entry in auditEntries) audits.Enqueue(entry);
             if (archive?.DeferredFollowup is { } pending) QueueDeferredBom(pending);
-            if (explicitlyRemovedItems is not null)
-                MaterialApplications?.WithdrawRemovedBomApplications(projectId,
-                    bomItems.Where(item => item.ProjectId == projectId && explicitlyRemovedItems.Contains(item.Id)), timeProvider.GetUtcNow());
         }
     }
 

@@ -2147,6 +2147,7 @@ export interface MaterialCodeApplication {
   bomItemId?: string | null
   bomHeaderKind?: BomHeaderKind | null
   applicationType: 'StandardBomItem' | 'BomHeader'
+  sourceBomKind?: 'Standard' | 'Electrical'
   status: MaterialCodeApplicationStatus
   requestedBy: string
   requestedAt: string

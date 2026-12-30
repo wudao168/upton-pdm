@@ -20,8 +20,16 @@ public static class ApprovalNodeRules
         return template with { Steps = route };
     }
 
-    public static async Task<ApprovalGroup?> ResolveGroupAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
-        Project project, IReadOnlyList<UserAccount> users, CancellationToken ct, string flowCode = "", string? approvalPermission = null)
+    public static Task<ApprovalGroup?> ResolveGroupAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
+        Project project, IReadOnlyList<UserAccount> users, CancellationToken ct, string flowCode = "", string? approvalPermission = null) =>
+        ResolveGroupAsync(repository, step, project.OrganizationId, users, user => WorkflowApprovalPolicy.Eligible(user, project), ct);
+
+    public static Task<ApprovalGroup?> ResolveCompanyGroupAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
+        Guid? companyId, IReadOnlyList<UserAccount> users, CancellationToken ct) =>
+        ResolveGroupAsync(repository, step, companyId, users, user => WorkflowApprovalPolicy.EligibleInCompany(user, companyId), ct);
+
+    private static async Task<ApprovalGroup?> ResolveGroupAsync(IPdmRepository repository, ApprovalWorkflowStepTemplate step,
+        Guid? companyId, IReadOnlyList<UserAccount> users, Func<UserAccount, bool> eligible, CancellationToken ct)
     {
         if (step.AssigneeSource == ApprovalAssigneeSource.ParallelDepartments)
         {
@@ -31,34 +39,31 @@ public static class ApprovalNodeRules
             foreach (var branch in step.ParallelDepartments!)
             {
                 var group = await ResolveGroupAsync(repository, step with { AssigneeSource = ApprovalAssigneeSource.DepartmentMembers,
-                    FixedUnitId = branch.UnitId, RequireAllApprovers = branch.RequireAll, EmptyFallbackUser = null, ParallelDepartments = null }, project, users, ct, flowCode, approvalPermission);
+                    FixedUnitId = branch.UnitId, RequireAllApprovers = branch.RequireAll, EmptyFallbackUser = null, ParallelDepartments = null }, companyId, users, eligible, ct);
                 branches.Add(new(branch.UnitId, directory.Units.First(u => u.Id == branch.UnitId).Name, group!.Members, branch.RequireAll, []));
             }
             return new ApprovalGroup(branches.SelectMany(b => b.Members).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), true, []) { Departments = branches, Policy = step.Policy };
         }
         if (step.AssigneeSource is not (ApprovalAssigneeSource.Role or ApprovalAssigneeSource.DepartmentMembers)) return null;
-        var candidates = users.Where(user => user.IsActive && (project.OrganizationId is null || user.CompanyId is null || user.CompanyId == project.OrganizationId));
+        var candidates = users.Where(eligible);
         if (step.AssigneeSource == ApprovalAssigneeSource.Role)
             candidates = candidates.Where(user => (step.RoleCodes ?? []).Any(user.HasRole));
         else
         {
             var directory = await repository.GetOrganizationDirectoryAsync(ct);
-            if (!directory.Units.Any(unit => unit.Id == step.FixedUnitId && unit.IsActive && (project.OrganizationId is null || unit.OrganizationId == project.OrganizationId)))
+            if (!directory.Units.Any(unit => unit.Id == step.FixedUnitId && unit.IsActive && (companyId is null || unit.OrganizationId == companyId)))
                 throw new PdmRuleException($"节点“{step.Name}”的部门无效，请检查审批设置。");
             var members = directory.Memberships.Where(member => member.UnitId == step.FixedUnitId)
                 .Select(member => member.Username).ToHashSet(StringComparer.OrdinalIgnoreCase);
             candidates = candidates.Where(user => members.Contains(user.Username));
         }
-        var names = new List<string>();
-        foreach (var user in candidates)
-            if (WorkflowApprovalPolicy.Eligible(user, project)) names.Add(user.Username);
+        var names = candidates.Select(user => user.Username).ToList();
         if (names.Count == 0 && step.EmptyFallbackUser is { } fallback)
         {
-            var replacement = users.FirstOrDefault(user => user.IsActive && user.Username.Equals(fallback, StringComparison.OrdinalIgnoreCase)
-                && (project.OrganizationId is null || user.CompanyId is null || project.OrganizationId == user.CompanyId));
-            if (replacement is not null && WorkflowApprovalPolicy.Eligible(replacement, project)) names.Add(replacement.Username);
+            var replacement = users.FirstOrDefault(user => user.Username.Equals(fallback, StringComparison.OrdinalIgnoreCase) && eligible(user));
+            if (replacement is not null) names.Add(replacement.Username);
         }
-        if (names.Count == 0) throw new PdmRuleException($"节点“{step.Name}”没有能审批该项目的有效处理人，请检查流程指定的人员、部门和账号状态。");
+        if (names.Count == 0) throw new PdmRuleException($"节点“{step.Name}”没有有效处理人，请检查流程指定的人员、部门和账号状态。");
         return new ApprovalGroup(names.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray(), step.RequireAllApprovers, []) { Policy = step.Policy };
     }
 

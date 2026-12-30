@@ -54,6 +54,14 @@ public sealed class HistoricalBomProtectionApiTests
             Assert.Null(row.WritePreview);
         }
         HistoricalProjectImportApiTests.Authenticate(client, "engineer", UserRole.Engineer);
+        var backfill = new HistoricalElectricalBomCreationRequest(Guid.NewGuid(), "02010007494", "03020004716", 30,
+            new(2019, 12, 1), "http://u9.invalid", "01", "7", 47, 86);
+        var creationRoute = $"/api/projects/{id}/bom-headers/electrical/historical-create";
+        using (var denied = await client.PostAsJsonAsync(creationRoute + "-preview", backfill))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using (var denied = await client.PostAsJsonAsync(creationRoute + "-execute",
+            new { Command = backfill, RequestSha256 = "request", Confirmation = "确认" }))
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         using (var create = await client.PostAsJsonAsync(history + "jobs", new HistoricalBomStart(company, id, "preview", [new(id)])))
             Assert.Equal(HttpStatusCode.Forbidden, create.StatusCode);
         foreach (var suffix in new[] { "latest", $"{id}", $"{id}/retry", $"{id}/pause", $"{id}/resume" })

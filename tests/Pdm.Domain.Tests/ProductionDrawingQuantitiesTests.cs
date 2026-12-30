@@ -148,19 +148,59 @@ public sealed class ProductionDrawingQuantitiesTests
         Assert.Equal(0, supplement.NetIssueQuantity);
     }
 
-    [Fact]
-    public void Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported()
+    [Theory]
+    [InlineData("M-OLD", "001", false, 0, 2)]
+    [InlineData("M-OLD", "001", true, 0, 2)]
+    [InlineData("m-new", "个", true, 1, 1)]
+    [InlineData("M-NEW", "盒", false, 0, 2)]
+    [InlineData("", "001", false, 1, 1)]
+    [InlineData("", "001", true, 1, 1)]
+    [InlineData("", "盒", true, 0, 2)]
+    public void Quantities_LegacyMechanicalSnapshotAndStableTrackingIdentityRemainSupported(
+        string priorCode, string priorUnit, bool changedRowId, int expectedCredit, int expectedIssue)
     {
         var item = Item("M-NEW", 2);
-        var package = Package([]) with { MechanicalBomSnapshot = [item], WholeSetMultiplier = 0 };
+        var package = Package([]) with { ProjectId = item.ProjectId, MechanicalBomSnapshot = [item], WholeSetMultiplier = 0 };
+        // 已取号的历史发布归原料号。未取号且单位相同时，才按实例或唯一追踪标识承接。
+        var frozen = item with { Id = changedRowId ? Guid.NewGuid() : item.Id, ReleaseTrackingId = item.ReleaseTrackingId,
+            DrawingNumber = priorCode, Unit = priorUnit, Quantity = 1 };
         var prior = package with { Id = Guid.NewGuid(), Scope = ReleaseScope.NonStandardLongLead,
-            PublishedAt = package.PublishedAt!.Value.AddDays(-1), NonStandardBomSnapshot = [item with { DrawingNumber = "M-OLD", Quantity = 1 }] };
+            PublishedAt = package.PublishedAt!.Value.AddDays(-1), NonStandardBomSnapshot = [frozen] };
 
         var quantity = Assert.Single(ProductionDrawingQuantities.Build(package, [prior]));
 
+        Assert.Equal("M-NEW|001", quantity.MaterialKey);
         Assert.Equal(1, quantity.WholeSetMultiplier);
-        Assert.Equal(1, quantity.PriorReleasedQuantity);
-        Assert.Equal(1, quantity.NetIssueQuantity);
+        Assert.Equal(2m, quantity.TotalQuantity);
+        Assert.Equal((decimal)expectedCredit, quantity.PriorReleasedQuantity);
+        Assert.Equal((decimal)expectedIssue, quantity.NetIssueQuantity);
+        var demand = Assert.Single(BomReleaseAggregation.BuildForHistory(package, [prior]).PurchaseDemand);
+        Assert.Equal("M-NEW", demand.MaterialCode);
+        Assert.Equal(quantity.NetIssueQuantity, demand.Quantity);
+    }
+
+    [Fact]
+    public void Quantities_MixedEarlyRowsKeepCodedQuantitiesAndCarryOnlyFirstAssignment()
+    {
+        var replacement = Item("M-NEW", 2);
+        var firstAssignment = Item("M-FIRST", 3) with { ProjectId = replacement.ProjectId };
+        var package = Package([]) with { ProjectId = replacement.ProjectId, MechanicalBomSnapshot = [replacement, firstAssignment] };
+        var prior = package with { Id = Guid.NewGuid(), Scope = ReleaseScope.NonStandardLongLead,
+            PublishedAt = package.PublishedAt!.Value.AddDays(-1),
+            NonStandardBomSnapshot = [
+                replacement with { DrawingNumber = "M-OLD", Quantity = 1 },
+                firstAssignment with { Id = Guid.NewGuid(), DrawingNumber = "", Quantity = 1 }
+            ] };
+
+        var rows = ProductionDrawingQuantities.Build(package, [prior]).ToDictionary(row => row.MaterialKey);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(0m, rows["M-NEW|001"].PriorReleasedQuantity);
+        Assert.Equal(2m, rows["M-NEW|001"].NetIssueQuantity);
+        Assert.Equal(1m, rows["M-FIRST|001"].PriorReleasedQuantity);
+        Assert.Equal(2m, rows["M-FIRST|001"].NetIssueQuantity);
+        var demand = BomReleaseAggregation.BuildForHistory(package, [prior]).PurchaseDemand;
+        Assert.Equal(2, demand.Count);
+        Assert.All(demand, line => Assert.Equal(rows[$"{line.MaterialCode}|{line.UnitCode}"].NetIssueQuantity, line.Quantity));
     }
 
     [Fact]

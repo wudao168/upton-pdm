@@ -261,6 +261,12 @@ public static class RolePermissionCatalog
         new(PermissionCodes.AuditView, "查看全局审计", "系统审计", Sensitive: true)
     ]);
 
+    // 只索引进程内固定的权限定义。人员、角色、范围与前置权限仍按当前请求判定。
+    public static IReadOnlyDictionary<string, PermissionDefinition> ByCode { get; } =
+        Permissions.ToDictionary(permission => permission.Code, StringComparer.Ordinal).AsReadOnly();
+
+    public static PermissionDefinition? Find(string? code) => code is null ? null : ByCode.GetValueOrDefault(code);
+
     public static IReadOnlyDictionary<UserRole, IReadOnlySet<string>> Defaults { get; } =
         new Dictionary<UserRole, IReadOnlySet<string>>
         {
@@ -420,7 +426,7 @@ public static class RolePermissionCatalog
         return permissions;
     }
 
-    public static bool IsKnown(string code) => Permissions.Any(permission => string.Equals(permission.Code, code, StringComparison.Ordinal));
+    public static bool IsKnown(string code) => Find(code) is not null;
 
     public static IReadOnlySet<string> Normalize(UserRole role, IEnumerable<string> codes)
     {

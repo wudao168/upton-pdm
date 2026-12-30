@@ -43,18 +43,27 @@ public static class ApprovalCopyRecipients
         }
     }
 
-    public static async Task<IReadOnlyList<string>> ResolveAsync(IPdmRepository repository, ApprovalCopyRecipient input, Project project,
+    public static Task<IReadOnlyList<string>> ResolveAsync(IPdmRepository repository, ApprovalCopyRecipient input, Project project,
+        string submitter, OrganizationDirectory directory, Guid? submitterDepartment, CancellationToken ct) =>
+        ResolveAsync(repository, input, project.OrganizationId, project, submitter, directory, submitterDepartment, ct);
+
+    public static Task<IReadOnlyList<string>> ResolveCompanyAsync(IPdmRepository repository, ApprovalCopyRecipient input, Guid? companyId,
+        string submitter, OrganizationDirectory directory, Guid? submitterDepartment, CancellationToken ct) =>
+        ResolveAsync(repository, input, companyId, null, submitter, directory, submitterDepartment, ct);
+
+    private static async Task<IReadOnlyList<string>> ResolveAsync(IPdmRepository repository, ApprovalCopyRecipient input, Guid? companyId, Project? project,
         string submitter, OrganizationDirectory directory, Guid? submitterDepartment, CancellationToken ct)
     {
         var item = Normalize(input);
-        var units = ActiveUnits(directory,project.OrganizationId);
+        var units = ActiveUnits(directory,companyId);
         var roleCode = item.Source == "Role" ? item.Target : item.RoleCode;
         if (roleCode is not null && !(await repository.GetRolePermissionDirectoryAsync(ct)).Roles.Any(role => role.Role.Equals(roleCode,StringComparison.OrdinalIgnoreCase))) return [];
-        var candidates = directory.Users.Where(user => CompanyUser(directory,user.Username,project.OrganizationId));
+        var candidates = directory.Users.Where(user => CompanyUser(directory,user.Username,companyId));
         HashSet<string>? names = null;
         if (item.Source == "Role") candidates = candidates.Where(user => user.EffectiveRoleCodes.Contains(item.Target,StringComparer.OrdinalIgnoreCase));
         else if (item.Source is "User" or "Submitter") names = new(StringComparer.OrdinalIgnoreCase) { item.Source == "User" ? item.Target : submitter };
         else if (item.Source is "ProjectRole" or "ProjectMembers") {
+            if (project is null) return [];
             var rootId = project.RootProjectId ?? project.ParentProjectId;
             var root = rootId is Guid id && id != project.Id ? await repository.FindProjectAsync(id,ct) : null;
             if (root?.OrganizationId != project.OrganizationId) root = null;
