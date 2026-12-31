@@ -1,8 +1,55 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { downloadProductionDrawingArchive, downloadReleasePreviewArchive, listProjects, loadBomSourceData, loadProjectDocumentWorkspace, logoutSession, mapApiReleasePackage, readProjectValidationPlan, restoreDocumentVersion, saveBom } from '../src/api'
+import { downloadProductionDrawingArchive, downloadReleasePreviewArchive, listMaterialPage, listProjects, loadBomSourceData, loadProjectDocumentWorkspace, logoutSession, mapApiReleasePackage, matchApprovedMaterials, readProjectValidationPlan, requestJson, restoreDocumentVersion, saveBom } from '../src/api'
 import type { BomItem } from '../src/types'
 
 describe('API JSON response handling', () => {
+  it('浏览器缺少新取消接口时仍能读取料品列表和匹配料品', async () => {
+    vi.stubGlobal('AbortSignal', {})
+    vi.stubGlobal('URLSearchParams', class extends URLSearchParams {
+      get size(): number { return undefined as unknown as number }
+    })
+    const controller = new AbortController()
+    const removeAbortListener = vi.spyOn(controller.signal, 'removeEventListener')
+    const fetchMock = vi.fn(async (path: string) => new Response(
+      path.includes('/page') ? '{"items":[],"total":0,"page":1,"pageSize":50}' : '[]', { status: 200 },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(listMaterialPage('token', { ordinaryOnly: true, categoryCode: '0102', query: 'F620', sortBy: 'name', sortOrder: 'asc' }, controller.signal))
+      .resolves.toMatchObject({ total: 0 })
+    await expect(matchApprovedMaterials('token', 'specification', 'F620')).resolves.toEqual([])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0]![0]).toMatch(/\/api\/materials\/page\?query=F620&categoryCode=0102&sortBy=name&sortOrder=asc&ordinaryOnly=true$/)
+    expect(removeAbortListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
+
+  it('旧浏览器中的料品读取仍可由上游取消', async () => {
+    vi.stubGlobal('AbortSignal', {})
+    const controller = new AbortController()
+    let requestSignal: AbortSignal | null | undefined
+    vi.stubGlobal('fetch', vi.fn((_path: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      requestSignal = init?.signal
+      requestSignal?.addEventListener('abort', () => reject(requestSignal?.reason), { once: true })
+    })))
+
+    const pending = listMaterialPage('token', { ordinaryOnly: true }, controller.signal)
+    const failed = expect(pending).rejects.toBeInstanceOf(Error)
+    controller.abort()
+    await failed
+    expect(requestSignal?.aborted).toBe(true)
+  })
+
+  it('旧浏览器在响应体迟迟未完成时仍按完整请求超时退出', async () => {
+    vi.stubGlobal('AbortSignal', {})
+    const controller = new AbortController()
+    const response = new Response(null, { status: 200 })
+    vi.spyOn(response, 'text').mockReturnValue(new Promise<string>(() => {}))
+    vi.stubGlobal('fetch', vi.fn(async () => response))
+
+    await expect(requestJson('/api/materials/page', { signal: controller.signal }, 'token', 10, '料品查询超时'))
+      .rejects.toThrow('料品查询超时')
+  })
+
   it('同一父节点的工程图及辅助清单重复投影只显示一次，普通零件实例保留', async () => {
     const documents = [
       { id: 'root', projectId: 'project', kind: 0, fileName: 'ROOT.SLDASM', revision: { display: 'W1' } },

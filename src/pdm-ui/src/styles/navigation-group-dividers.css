@@ -1,4 +1,4 @@
-/* 分组分隔线与LOGO容器共用1px浅灰线，位于上下文字的视觉中点。 */
+/* 分组分隔线位于上下文字的视觉中点。 */
 :root body .pdm-sidebar .pdm-nav-group + .pdm-nav-group { position: relative; }
 :root body .pdm-sidebar .pdm-nav-group + .pdm-nav-group::before {
   content: '';

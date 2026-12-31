@@ -59,7 +59,7 @@ it.each(modes)('$title 选中汇总行非首成员后，读完仍禁止批准，
 })
 
 it.each(modes)('$title 只选普通件时不受其他历史行干扰，读完且满足意见要求后方可批准', async mode => {
-  const { wrapper, button, complete } = review(approval(['ok']), mode.emergency)
+  const { wrapper, button, complete } = review(approval(['ok'], 'StandardSupplement'), mode.emergency)
   try {
     expect(wrapper.text()).not.toContain(warning)
     const comment = wrapper.get('[aria-label="' + mode.input + '"]')
@@ -81,9 +81,23 @@ it.each(modes)('$title 只选普通件时不受其他历史行干扰，读完且
   } finally { wrapper.unmount() }
 })
 
-it.each(['StandardFormal', 'NonStandardSupplement', 'ElectricalSupplement', 'LegacyCombined'] as const)(
+it.each(['StandardFormal', 'StandardLongLead', 'ElectricalFormal', 'ElectricalLongLead', 'NonStandardWithDrawing', 'NonStandardLongLead', 'LegacyCombined'] as const)(
+  '%s 已有历史基线时，旧审批单只选普通件也不能通过，仍可退回', async scope => {
+    const { wrapper, button, complete } = review(approval(['ok'], scope), false, scope === 'LegacyCombined')
+    try {
+      complete.value = true
+      await nextTick()
+      expect(wrapper.text()).toContain('已有历史基线')
+      expect(button('通过').attributes('disabled')).toBeDefined()
+      await wrapper.get('[aria-label="审批意见"]').setValue('请改用增补')
+      await button('退回').trigger('click')
+      expect(wrapper.emitted('decide')).toEqual([['task', 'Rejected', '请改用增补']])
+    } finally { wrapper.unmount() }
+  })
+
+it.each(['StandardSupplement', 'NonStandardSupplement', 'ElectricalSupplement'] as const)(
   '%s 未限定成员视为整包，受限行阻止批准，明确缩小到普通件后恢复', async scope => {
-    const { wrapper, button, complete } = review(approval([], scope), false, scope === 'LegacyCombined')
+    const { wrapper, button, complete } = review(approval([], scope))
     try {
       complete.value = true
       await nextTick()

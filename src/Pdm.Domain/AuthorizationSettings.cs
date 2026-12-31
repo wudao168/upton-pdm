@@ -59,6 +59,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProjectApplicationPresalesDefaultsApplied { get; init; }
     public bool BudgetAdditionDefaultsApplied { get; init; }
     public bool ProjectApplicationPresalesMaintenanceDefaultsApplied { get; init; }
+    public bool ProjectManagerClaimDefaultsApplied { get; init; }
     public bool ProductCategoryDefaultsApplied { get; init; }
     public bool HistoricalBomSyncDefaultsApplied { get; init; }
     public bool HistoricalBomDetailDefaultsApplied { get; init; }
@@ -72,6 +73,7 @@ public sealed record AuthorizationSettings(long Revision, IReadOnlyList<Authoriz
     public bool ProductionPackageControlDefaultsApplied { get; init; }
     public bool ProductionStatusViewDefaultsApplied { get; init; }
     public bool SupplyFollowDefaultsApplied { get; init; }
+    public bool SupplyDetailDefaultsApplied { get; init; }
     public bool ProductionCenterViewDefaultsApplied { get; init; }
     public bool WorkshopDefaultsApplied { get; init; }
     public bool ElectricalReleaseDefaultsApplied { get; init; }

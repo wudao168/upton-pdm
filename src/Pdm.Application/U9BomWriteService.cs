@@ -6,6 +6,12 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
+public sealed class U9RequestException(string message, int? statusCode = null, bool timedOut = false) : PdmRuleException(message)
+{
+    public int? StatusCode { get; } = statusCode;
+    public bool TimedOut { get; } = timedOut;
+}
+
 public sealed class U9BomWriteService(
     IMaterialRepository materials,
     IPdmRepository repository,
@@ -64,7 +70,9 @@ public sealed class U9BomWriteService(
         var reconciliation = ReconcileComponentTotals(normalized, current);
         normalized = reconciliation.Command;
         ValidateCurrent(normalized, current);
-        return BuildPreview(context, normalized, current, reconciliation.Quantities);
+        var preview = BuildPreview(context, normalized, current, reconciliation.Quantities);
+        normalized.Session?.CheckRetry(preview.RequestSha256, TargetFingerprint(context));
+        return preview;
     }
 
     private async Task CheckRestrictedComponentsAsync(U9BomWriteCommand command, WriteContext context, CancellationToken ct)
@@ -135,11 +143,13 @@ public sealed class U9BomWriteService(
         var normalized = Normalize(command);
         var context = await LoadContextAsync(cancellationToken);
         var authentication = await AuthenticateAsync(context, cancellationToken);
-        var current = normalized.Session?.HistoricalCreation is not null
+        var current = normalized.Session?.HistoricalCreation is not null || normalized.Session?.PendingCreate == true
             ? await ReadWriteTargetAsync(context, normalized, cancellationToken, authentication.Token)
             : normalized.Operation == U9BomWriteOperation.Create
             ? new U9BomQueryResult(0, null, [])
             : await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        if (normalized.Session?.PendingCreate == true && current.Boms.Count != 0)
+            throw new U9BomReviewRequiredException("写入前已查到该母件的 BOM，已停止补建，请刷新核对。");
         normalized = WithLedgerBaseline(normalized, context, current);
         normalized = ReconcileComponentTotals(normalized, current).Command;
         if (normalized.Operation != U9BomWriteOperation.Create
@@ -151,19 +161,39 @@ public sealed class U9BomWriteService(
                 "u9.bom.before-change", nameof(U9BomReference), $"{normalized.ItemCode}/{normalized.BomVersionCode}",
                 JsonSerializer.Serialize(new { Before = current, Changes = preview.ComponentChanges, preview.RequestSha256 })), cancellationToken);
         if (command.Session is { } session)
-            await session.BeginAsync(normalized, current, preview.RequestSha256, cancellationToken);
+            await session.BeginAsync(normalized, current, preview.RequestSha256, TargetFingerprint(context), cancellationToken);
         U9BusinessBatchResult write;
         U9BomQueryResult verification;
-        if (preview.ModifiedComponentCount > 0 || preview.DeletedComponentCount > 0)
-            (write, verification) = await ExecuteControlledStepsAsync(context, authentication.Token, normalized, current, preview, actor, cancellationToken);
-        else
+        U9BusinessBatchResult? response = null;
+        var phase = "写入";
+        try
         {
-            write = await writeClient.PostBatchAsync(
-                context.BaseUrl, preview.Path, authentication.Token, preview.RequestPreview, cancellationToken);
-            EnsureWriteSucceeded(write, "写入");
-            verification = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+            if (preview.ModifiedComponentCount > 0 || preview.DeletedComponentCount > 0)
+                (write, verification) = await ExecuteControlledStepsAsync(context, authentication.Token, normalized, current, preview, actor, cancellationToken);
+            else
+            {
+                write = response = await writeClient.PostBatchAsync(
+                    context.BaseUrl, preview.Path, authentication.Token, preview.RequestPreview, cancellationToken);
+                EnsureWriteSucceeded(write, "写入");
+                phase = "写入后回查";
+                verification = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+            }
+            phase = "写入后核对";
+            VerifyResult(normalized, current, verification);
         }
-        VerifyResult(normalized, current, verification);
+        catch (Exception error) when (command.Session?.PendingCreate == true && !cancellationToken.IsCancellationRequested)
+        {
+            var rejected = response is not null && (response.ResponseCode != 0 || response.Rows.Any(row => !row.IsSuccess));
+            var httpCode = error is U9RequestException request ? request.StatusCode : (int?)(error as HttpRequestException)?.StatusCode;
+            var reason = rejected ? $"U9C 拒绝创建 BOM（返回码 {response!.ResponseCode}），请核对接口日志。"
+                : httpCode.HasValue ? $"U9C BOM {phase}请求失败（HTTP {httpCode}），请核对接口日志。"
+                : error is TimeoutException or OperationCanceledException or U9RequestException { TimedOut: true } ? $"U9C BOM {phase}超时。"
+                : error is HttpRequestException or U9RequestException ? $"U9C BOM {phase}通信异常。"
+                : phase == "写入后核对" ? "U9C 回查结果与已审批的 BOM 不一致。"
+                : $"U9C BOM {phase}未获得完整回执。";
+            await command.Session.RecordCreateFailureAsync(reason, rejected || httpCode is >= 400 and < 500, cancellationToken);
+            throw;
+        }
         if (command.Session is not null)
             await command.Session.ConfirmAsync(verification, cancellationToken);
         var executedAt = timeProvider.GetUtcNow();
@@ -273,7 +303,11 @@ public sealed class U9BomWriteService(
         CancellationToken ct, string? token = null)
     {
         if (command.Session?.HistoricalCreation is not { } creation)
-            return await QueryAsync(context, command.ItemCode, command.BomVersionCode, ct, token);
+        {
+            // A previous create may have reached U9C despite a missing receipt. Check every version.
+            var version = command.Session?.PendingCreate == true ? null : command.BomVersionCode;
+            return await QueryAsync(context, command.ItemCode, version, ct, token);
+        }
         var request = creation.Request;
         if (!Uri.TryCreate(context.BaseUrl, UriKind.Absolute, out var active)
             || !Uri.TryCreate(request.U9Server, UriKind.Absolute, out var expected)
@@ -873,6 +907,12 @@ public sealed class U9BomWriteService(
         var normalized = value?.Trim();
         return string.IsNullOrWhiteSpace(normalized) ? null : normalized;
     }
+
+    private static string TargetFingerprint(WriteContext context) => Hash(JsonSerializer.Serialize(new
+    {
+        context.BaseUrl, context.EnterpriseCode, context.OrganizationCode, context.ClientId,
+        context.UserCode, context.BomQueryPath, context.BomCreatePath, context.BomModifyPath
+    }));
 
     private sealed record WriteContext(
         string BaseUrl,

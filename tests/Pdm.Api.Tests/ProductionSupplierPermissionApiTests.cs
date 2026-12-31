@@ -45,6 +45,7 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
             return (await result.Content.ReadFromJsonAsync<SupplyBoard>())!;
         }
         var board = await Board();
+        Assert.All(board.Rows, r => Assert.True(r.CanPromise));
         Assert.Equal(2, board.Total);
         Assert.Equal(2, board.Counts["3天内到期"]);
         var commands = board.Rows.Select(r => new SupplyCommand(Guid.NewGuid(), r.LotId, r.Version, "Contact", "催办验收", "电话", today.AddDays(1))).ToArray();
@@ -97,12 +98,78 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         settings = await repo.SaveAuthorizationSettingsAsync(settings with { Assignments = [.. settings.Assignments, assignment] }, settings.Revision, default);
         using var follower = Client(actor);
         follower.DefaultRequestHeaders.Add("X-Company-Id", company.ToString());
+        var detailPath = post + "/lots/" + updated.LotId;
+        async Task<SupplyDetailView> ReadDetail(HttpClient client) =>
+            (await client.GetFromJsonAsync<SupplyDetailView>(detailPath))!;
+        var detail = await ReadDetail(admin);
+        Assert.Contains(ProductionCenterPermissions.SupplyPriceEdit, detail.Permissions);
+        var price = new SupplyDetailCommand(Guid.NewGuid(), detail.Batch.Version, "Price",
+            Price: new(TaxMode: "未税", TaxRate: 0.13m, Target: 14m, FinalPrice: 10m, HistoricalPrice: 15m, Freight: 1m));
+        var priced = await admin.PostAsJsonAsync(detailPath, price);
+        Assert.True(priced.IsSuccessStatusCode, await priced.Content.ReadAsStringAsync());
+        Assert.True((await admin.PostAsJsonAsync(detailPath, price)).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync(detailPath, price with
+        { Price = price.Price! with { FinalPrice = 11m } })).StatusCode);
+        detail = await ReadDetail(admin);
+        Assert.Equal(detail.Batch.Quantity * 11.3m + 1m, detail.Commercial!.Payable);
+        var payment = new SupplyDetailCommand(Guid.NewGuid(), detail.Batch.Version, "Payment",
+            Finance: new("预付款", 8m, today, "测试登记"));
+        Assert.True((await admin.PostAsJsonAsync(detailPath, payment)).IsSuccessStatusCode);
+        detail = await ReadDetail(admin);
+        Assert.Equal("部分付款", detail.Commercial!.PaymentStatus);
+        Assert.Equal(8m, detail.Commercial.Paid);
+        var invoice = new SupplyDetailCommand(Guid.NewGuid(), detail.Batch.Version, "Invoice",
+            Finance: new("模拟发票", detail.Commercial.Payable!.Value, today, null));
+        Assert.True((await admin.PostAsJsonAsync(detailPath, invoice)).IsSuccessStatusCode);
+        detail = await ReadDetail(admin);
+        Assert.Equal("已全额开票", detail.Commercial!.InvoiceStatus);
+        Assert.DoesNotContain("模拟发票", await admin.GetStringAsync(path));
+        Assert.DoesNotContain("模拟发票", JsonSerializer.Serialize(await store.FindAsync(package.Id, default)));
+        var limitedDetail = await ReadDetail(follower);
+        Assert.Null(limitedDetail.Commercial);
+        var visitId = Guid.NewGuid();
+        var visit = new SupplyDetailCommand(visitId, detail.Batch.Version, "Visit",
+            Visit: new(today, "模拟现场", "核对返工进度"));
+        Assert.True((await admin.PostAsJsonAsync(detailPath, visit)).IsSuccessStatusCode);
+        detail = await ReadDetail(admin);
+        Assert.Equal(visitId, Assert.Single(detail.Visits).Id);
+        var uploadId = Guid.NewGuid();
+        byte[] photo = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1lEAAAAASUVORK5CYII=");
+        using var attachment = new MultipartFormDataContent();
+        attachment.Add(new StringContent(uploadId.ToString()), "requestId");
+        attachment.Add(new StringContent(detail.Batch.Version.ToString()), "version");
+        attachment.Add(new StringContent(visitId.ToString()), "visitId");
+        attachment.Add(new StringContent("现场照片"), "kind");
+        attachment.Add(new ByteArrayContent(photo), "file", "模拟验收.png");
+        var uploaded = await admin.PostAsync(detailPath + "/attachments", attachment);
+        Assert.True(uploaded.IsSuccessStatusCode, await uploaded.Content.ReadAsStringAsync());
+        Assert.True((await admin.PostAsync(detailPath + "/attachments", attachment)).IsSuccessStatusCode);
+        detail = await ReadDetail(admin);
+        var file = Assert.Single(detail.Files);
+        Assert.Equal(visitId, file.VisitId);
+        var downloadPath = detailPath + "/attachments/" + file.Id;
+        Assert.Equal(photo, await admin.GetByteArrayAsync(downloadPath));
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(downloadPath)).StatusCode);
+        Assert.Empty((await ReadDetail(follower)).Visits);
+        Assert.Empty((await ReadDetail(follower)).Files);
+        var removeVisit = new SupplyDetailCommand(Guid.NewGuid(), detail.Batch.Version, "RemoveVisit", ItemId: visitId);
+        Assert.True((await admin.PostAsJsonAsync(detailPath, removeVisit)).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(downloadPath)).StatusCode);
+        Assert.Empty((await ReadDetail(admin)).Visits);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(detailPath, invoice)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path + "/" + second.Id + "/lots/" + updated.LotId)).StatusCode);
         var limited = (await follower.GetFromJsonAsync<SupplyBoard>(path))!;
         Assert.Equal(2, limited.Total);
         var totals = Assert.Single((await follower.GetFromJsonAsync<SupplyProjectSummary[]>(path + "/summary"))!);
         Assert.Equal(project.Code, totals.Project);
         Assert.Equal(1, totals.Drawings);
         Assert.Equal(8m, Assert.Single(totals.Totals).Required);
+        var overview = Assert.IsType<SupplyDeliveryOverview>(totals.Overview);
+        Assert.Equal(2, overview.Counts.Batches);
+        Assert.Equal(2, overview.Bottlenecks.Length);
+        Assert.DoesNotContain(overview.Bottlenecks, row => row.Supplier == "丙厂");
+        Assert.DoesNotContain("模拟发票", await follower.GetStringAsync(path + "/summary"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(path + "/summary")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync("/api/production-tracking/quality")).StatusCode);
         Assert.DoesNotContain("丙厂", limited.Suppliers);
         Assert.All(limited.Rows, r => { Assert.Equal(project.Code, r.Project); Assert.False(r.CanEdit); });
@@ -205,13 +272,124 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Add(last, "Rework", 1);
         await Persist();
         Assert.Equal(0, (await Quality()).Sum(r => r.ToInspect));
-        Add(last, "ReworkCompleted", 1);
+        var path = api + "supply?search=" + project.Code;
+        async Task<SupplyRow> SupplierRow() => (await admin.GetFromJsonAsync<SupplyBoard>(path))!.Rows.Single(r => r.LotId == last.Id);
+        var waiting = await SupplierRow();
+        Assert.True(waiting.Returning);
+        Assert.True(waiting.Rework!.CanPromise);
+        Assert.False(waiting.CanPromise);
+        var day = SupplyRules.Day(DateTimeOffset.UtcNow);
+        var date = new SupplyCommand(Guid.NewGuid(), last.Id, waiting.Version, "ReworkPromise", "返工承诺", Date: day.AddDays(3));
+        var savePath = api + "supply/" + package.Id;
+        (await admin.PostAsJsonAsync(savePath, new[] { date })).EnsureSuccessStatusCode();
+        var agreed = await SupplierRow();
+        Assert.Equal(day.AddDays(3), agreed.Rework!.Promise);
+        Assert.Equal(waiting.Promise, agreed.Promise);
+        var follow = new SupplyCommand(Guid.NewGuid(), last.Id, agreed.Version, "ReworkContact", "返工催办", "其他", day.AddDays(1));
+        (await admin.PostAsJsonAsync(savePath, new[] { follow })).EnsureSuccessStatusCode();
+        Assert.Equal(day.AddDays(1), (await SupplierRow()).Rework!.Next);
+        record = (await store.FindAsync(package.Id, default))!;
+        moves = record.State.Movements.ToList();
+        Add(last, "ReworkDelivered", 1);
         await Persist();
-        Assert.Equal(1, (await Quality()).Sum(r => r.ToInspect));
+        var returned = (await Quality()).Single(r => r.LotId == last.Id);
+        Assert.Equal(1, returned.ToReceiveAgain);
+        Assert.Equal(0, returned.ToInspect);
+        Add(last, "ReworkReceived", 1);
+        await Persist();
+        Assert.Equal(1, (await Quality()).Sum(r => r.ToReinspect));
+
+        // 首次复检再退回，同一批次的新一轮不能沿用上一轮承诺和催办。
+        var firstLogs = (await SupplierRow()).Log.Entries;
+        var firstCycle = moves.Last(m => m.Kind == "Rework").Id;
+        Assert.Equal(2, firstLogs.Length);
+        Assert.All(firstLogs, entry => Assert.Equal(firstCycle, entry.ReworkId));
+        Add(last, "Rework", 1);
+        moves[^1] = moves[^1] with { SourceKind = "ReworkReceived", Note = "再次返工" };
+        var secondCycle = moves[^1].Id;
+        await Persist();
+        var again = await SupplierRow();
+        Assert.True(again.Returning);
+        Assert.Equal(2, again.Rework!.Count);
+        Assert.Equal("再次返工", again.Rework.Reason);
+        Assert.Null(again.Rework.Promise);
+        Assert.Equal(day, again.Rework.Next);
+        Assert.Equal(0, (await Quality()).Sum(r => r.ToReinspect));
+        var later = date with { RequestId = Guid.NewGuid(), Text = "第二轮交期", Date = day.AddDays(5) };
+        Assert.Equal(HttpStatusCode.Conflict, (await admin.PostAsJsonAsync(savePath, new[] { later })).StatusCode);
+        later = later with { ExpectedRowVersion = again.Version };
+        (await admin.PostAsJsonAsync(savePath, new[] { later })).EnsureSuccessStatusCode();
+        var remind = follow with { RequestId = Guid.NewGuid(), ExpectedRowVersion = (await SupplierRow()).Version,
+            Text = "第二轮催办", Date = day.AddDays(2) };
+        (await admin.PostAsJsonAsync(savePath, new[] { remind })).EnsureSuccessStatusCode();
+        (await admin.PostAsJsonAsync(savePath, new[] { remind })).EnsureSuccessStatusCode();
+        var confirmed = await SupplierRow();
+        Assert.Equal(waiting.Promise, confirmed.Promise);
+        Assert.Equal(later.Date, confirmed.Rework!.Promise);
+        Assert.Equal(remind.Date, confirmed.Rework.Next);
+        Assert.Equal(4, confirmed.Log.Entries.Length);
+        (await admin.PostAsJsonAsync(savePath, new[] { follow })).EnsureSuccessStatusCode();
+        Assert.Equal(confirmed.Version, (await SupplierRow()).Version);
+        Assert.Equal(firstLogs, confirmed.Log.Entries[..2]);
+        Assert.All(confirmed.Log.Entries[2..], entry => Assert.Equal(secondCycle, entry.ReworkId));
+        record = (await store.FindAsync(package.Id, default))!;
+        moves = record.State.Movements.ToList();
+        Add(last, "ReworkDelivered", 1);
+        await Persist();
+        var pendingReceipt = (await Quality()).Single(r => r.LotId == last.Id);
+        Assert.Equal(1, pendingReceipt.ToReceiveAgain);
+        Assert.Equal(0, pendingReceipt.ToInspect);
+        Add(last, "ReworkReceived", 1);
+        await Persist();
+        Assert.Equal(1, (await Quality()).Sum(r => r.ToReinspect));
         Add(last, "Pass", 1);
+        moves[^1] = moves[^1] with { SourceKind = "ReworkReceived" };
         await Persist();
+        var finished = await SupplierRow();
+        Assert.False(finished.Returning);
+        Assert.Equal(1, finished.Delivered);
+        Assert.Equal(1, finished.Qualified);
+        Assert.Null(finished.Rework!.Next);
         Assert.Equal(1, (await Summary()).Ready);
-        Assert.Equal(1, Assert.Single((await Summary("?month=2027-01-01")).Totals).Rework);
+        var finalTotals = Assert.Single((await Summary("?month=2027-01-01")).Totals);
+        Assert.Equal(2, finalTotals.Rework);
+        Assert.Equal(january.Delivered, finalTotals.Delivered);
+        Assert.Equal(january.Received, finalTotals.Received);
+        Assert.Equal(january.Qualified + 1, finalTotals.Qualified);
+        Assert.Equal(confirmed.Log.Entries, finished.Log.Entries);
+        var trace = finished.Events.Where(e => e.ReworkId.HasValue).ToArray();
+        Assert.Equal(new[] { "Rework", "ReworkDelivered", "ReworkReceived", "Rework", "ReworkDelivered", "ReworkReceived", "Pass" },
+            trace.Select(e => e.Kind));
+        Assert.All(trace[..3], e => Assert.Equal(firstCycle, e.ReworkId));
+        Assert.All(trace[3..], e => Assert.Equal(secondCycle, e.ReworkId));
+        Assert.Equal(firstCycle, Assert.Single(trace, e => e.PreviousReworkId != null).PreviousReworkId);
+        Assert.True(trace[3].Reinspection);
+        Assert.True(trace[^1].Reinspection);
+
+        // 独立的三件批次。同轮分次退回合用承诺，两轮同时待收后不能推测每件来源。
+        var other = record.State.Lots.Single(l => l.Quantity == 3);
+        moves.RemoveAll(m => m.LotId == other.Id && m.Kind == "Pass");
+        Add(other, "Rework", 1);
+        var shared = moves[^1].Id;
+        Add(other, "Rework", 1);
+        Add(other, "ReworkDelivered", 2);
+        Add(other, "Rework", 1);
+        var separate = moves[^1].Id;
+        Add(other, "ReworkDelivered", 1);
+        Add(other, "ReworkReceived", 3);
+        Add(other, "Rework", 1);
+        moves[^1] = moves[^1] with { SourceKind = "ReworkReceived" };
+        var recovered = moves[^1].Id;
+        Add(other, "ReworkDelivered", 1);
+        Add(other, "ReworkReceived", 1);
+        await Persist();
+        var rowsAfter = (await admin.GetFromJsonAsync<SupplyBoard>(path))!.Rows;
+        Assert.Equal(finished.Events, rowsAfter.Single(r => r.LotId == last.Id).Events);
+        var mixed = rowsAfter.Single(r => r.LotId == other.Id).Events
+            .Where(e => e.Kind.StartsWith("Rework", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(new Guid?[] { shared, shared, shared, separate, separate, null, recovered, recovered, recovered },
+            mixed.Select(e => e.ReworkId));
+        Assert.Null(mixed[6].PreviousReworkId);
     }
 
     private HttpClient Client(string username, UserRole role = UserRole.Engineer)

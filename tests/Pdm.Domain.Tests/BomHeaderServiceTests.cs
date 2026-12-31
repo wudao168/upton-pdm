@@ -1094,7 +1094,9 @@ public sealed class BomHeaderServiceTests
         await Publish(3, item, Row(c, 3, 5));
         state.IgnoreControlledChanges = false;
         await Assert.ThrowsAsync<U9BomReviewRequiredException>(() => Service().SynchronizeApprovedAsync(ProjectId, kind, "admin", default));
-        await Assert.ThrowsAsync<U9BomReviewRequiredException>(() => Service().PreviewAsync(ProjectId, kind, "admin", UserRole.Administrator, default));
+        var review = await Service().PreviewAsync(ProjectId, kind, "admin", UserRole.Administrator, default);
+        Assert.Equal(ProjectBomU9SyncState.ReviewRequired, review.State);
+        Assert.Null(review.WritePreview);
         var persisted = Assert.Single(await repository.ReadBomLedgersAsync(ProjectId, default));
         var saved = JsonSerializer.Deserialize<U9BomLedger>(JsonSerializer.Serialize(persisted))!;
         Assert.Equal(2, saved.Rows.Count);
@@ -1821,6 +1823,10 @@ public sealed class BomHeaderServiceTests
         public U9BomReference? RootBom { get; set; }
         public U9BomReference? AdditionalExistingBom { get; set; }
         public bool FailAfterNextBomWrite { get; set; }
+        public bool DisconnectBeforeCreate { get; set; }
+        public U9RequestException? RequestFailure { get; set; }
+        public bool RejectCreate { get; set; }
+        public Func<int, U9BomQueryResult, U9BomQueryResult>? TransformQuery { get; set; }
         public bool PreserveHistoricalRoot { get; set; }
         private U9BomReference? bom;
         private U9ItemReference? createdItem;
@@ -1864,6 +1870,9 @@ public sealed class BomHeaderServiceTests
             }
 
             BomWriteCount++;
+            if (DisconnectBeforeCreate) throw new HttpRequestException("模拟发送后连接中断");
+            if (RequestFailure is not null) throw RequestFailure;
+            if (RejectCreate) return Task.FromResult(new U9BusinessBatchResult(42, "拒绝创建", []));
             LastBomEffectiveDate = row.GetProperty("EffectiveDate").GetString();
             LastComponentEffectiveDates = row.GetProperty("BOMComponents").EnumerateArray()
                 .Select(component => component.GetProperty("EffectiveDate").GetString())
@@ -1934,7 +1943,8 @@ public sealed class BomHeaderServiceTests
             var current = RootBom?.ItemCode == code ? RootBom : bom;
             var found = new[] { current, AdditionalExistingBom }.OfType<U9BomReference>()
                 .Where(row => row.ItemCode == code).ToArray();
-            return Task.FromResult(new U9BomQueryResult(0, null, found));
+            var result = new U9BomQueryResult(0, null, found);
+            return Task.FromResult(TransformQuery?.Invoke(BomQueryCount, result) ?? result);
         }
 
         public Task<U9BomOperationReference?> QueryBomOperationAsync(string baseUrl, string path, string token, string organizationCode, string itemCode, string bomVersionCode, string otherId, CancellationToken cancellationToken) =>

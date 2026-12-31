@@ -714,6 +714,7 @@ public interface IPdmRepository : IGageRecords
     Task<Project> UpdateProjectDetailsAsync(Guid projectId, UpdateProjectDetailsCommand command, CancellationToken cancellationToken);
     Task<Project> UpdateProjectFamilyDetailsAsync(ProjectFamilyDetailsEdit edit, string actor, CancellationToken cancellationToken);
     Task<Project> SetProjectExecutionUnitAsync(Guid projectId, Guid executionUnitId, string actor, CancellationToken cancellationToken);
+    Task<Project> ClaimMainProjectAsync(Guid projectId, Guid companyId, Guid executionUnitId, string actor, CancellationToken cancellationToken);
     Task<Project> SetMainProjectStaffingAsync(Guid projectId, SetMainProjectStaffingCommand command, string actor, CancellationToken cancellationToken);
     Task<Project> SetChildProjectManagerAsync(Guid projectId, string projectManager, string actor, CancellationToken cancellationToken);
     Task<Project> SetChildProjectDesignersAsync(Guid projectId, IReadOnlyList<string> designers, string actor, CancellationToken cancellationToken);

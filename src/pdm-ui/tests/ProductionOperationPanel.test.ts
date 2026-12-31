@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ProductionOperationPanel from '../src/components/ProductionOperationPanel.vue'
 import * as api from '../src/api'
-import type { ProductionReleaseRecord, ProductionScanAction } from '../src/productionTracking'
+import { lotStage, type ProductionReleaseRecord, type ProductionScanAction } from '../src/productionTracking'
 const record = (): ProductionReleaseRecord => ({ rowVersion: 1, state: { releasePackageId: 'release', projectId: 'project', companyId: 'company', projectCode: 'P1', projectName: '项目', packageNumber: 'RP1', scope: 'NonStandardWithDrawing', publishedAt: '', receivedAt: '2026-10-20T00:00:00Z',
   lines: [{ id: 'line', materialKey: 'M', drawingNumber: 'MODEL', name: '支架', revision: 'W1', requiredQuantity: 4, unit: '001', priority: 'Normal' }],
   lots: ['one', 'two'].map(id => ({ id, lineId: 'line', route: 'Self', quantity: 2, paused: false, frozen: false, schedule: [] })), movements: [] } })
@@ -10,6 +10,69 @@ const action = (lotId = 'one', workstationId = 'station'): ProductionScanAction 
 const create = (value = record()) => mount(ProductionOperationPanel, { props: { token: 'token', username: 'operator', record: value, lineId: 'line' } })
 beforeEach(() => { sessionStorage.clear(); vi.spyOn(api, 'readProductionTrackingRelease').mockResolvedValue(record()) })
 afterEach(() => vi.restoreAllMocks())
+it.each([6, 7, 8, '8', 'NonStandardSupplement', 'NonStandardWithDrawing', 'NonStandardLongLead'])('非标包 %s 按原批次区分外协返工各阶段', scope => {
+  const { state } = record()
+  state.scope = scope
+  const lot = state.lots[0]!
+  lot.route = 'External'
+  lot.quantity = 1
+  function move(kind: string, sourceKind?: string) {
+    state.movements.push({ lotId: lot.id, id: kind, requestId: kind, actor: 'operator', occurredAt: '', kind, quantity: 1, sourceKind })
+  }
+  move('ExternalDelivered'); move('QualityReceived'); move('Rework')
+  expect(lotStage(state, lot)).toBe('返工待交货')
+  move('ReworkDelivered')
+  expect(lotStage(state, lot)).toBe('返工待收货')
+  move('ReworkReceived')
+  expect(lotStage(state, lot)).toBe('待复检')
+  move('Pass', 'ReworkReceived')
+  expect(lotStage(state, lot)).toBe('质检完成／合格待领')
+})
+it.each([true, false])('同一工位的初检和返工复检按数量来源分开提交，复检=%s', async reinspection => {
+  const value = record()
+  value.state.lots[0]!.route = 'External'
+  vi.spyOn(api, 'readProductionActions').mockResolvedValue({ actions: [
+    { ...action(), kind: 'Pass', post: 'Inspection', label: '检验合格' },
+    { ...action(), kind: 'Pass', post: 'Inspection', label: '复检合格', remainingQuantity: 1, sourceKind: 'ReworkReceived' },
+  ], hint: '' })
+  const save = vi.spyOn(api, 'recordProductionMovement').mockResolvedValue(value)
+  const wrapper = mount(ProductionOperationPanel, { props: { token: 'token', username: 'operator', record: value,
+    lineId: 'line', preferredLotId: 'one', allowedKinds: ['Pass', 'Rework', 'Scrap'], reinspection } })
+  await flushPromises()
+  expect(wrapper.get('form select').text()).toBe(reinspection ? '复检合格' : '检验合格')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(save.mock.calls[0]![1].quantity).toBe(reinspection ? 1 : 2)
+  expect(save.mock.calls[0]![1].sourceKind).toBe(reinspection ? 'ReworkReceived' : undefined)
+  wrapper.unmount()
+})
+it('复检再次不合格须填写本轮原因并提交重收来源，不占用初检待办', async () => {
+  const value = record()
+  value.state.lots[0]!.route = 'External'
+  vi.spyOn(api, 'readProductionActions').mockResolvedValue({ actions: [
+    { ...action(), kind: 'Rework', post: 'Inspection', label: '检验返工' },
+    { ...action(), kind: 'Pass', post: 'Inspection', label: '复检合格', remainingQuantity: 1, sourceKind: 'ReworkReceived' },
+    { ...action(), kind: 'Rework', post: 'Inspection', label: '复检返工', remainingQuantity: 1, sourceKind: 'ReworkReceived' },
+  ], hint: '' })
+  const save = vi.spyOn(api, 'recordProductionMovement').mockResolvedValue(value)
+  const wrapper = mount(ProductionOperationPanel, { props: { token: 'token', username: 'operator', record: value,
+    lineId: 'line', preferredLotId: 'one', allowedKinds: ['Pass', 'Rework', 'Scrap'], reinspection: true } })
+  await flushPromises()
+  const steps = wrapper.get('form select')
+  const choices = steps.findAll('option')
+  expect(choices.map(option => option.text())).toEqual(['复检合格', '复检返工'])
+  await steps.setValue(choices[1]!.element.value)
+  await wrapper.get('form').trigger('submit')
+  expect(save).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('返工或报废必须填写原因')
+  await wrapper.get('form input[required]:not([type=number])').setValue('第二轮退回原因')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(save).toHaveBeenCalledOnce()
+  expect(save.mock.calls[0]![1]).toMatchObject({ lotId: 'one', kind: 'Rework', sourceKind: 'ReworkReceived',
+    quantity: 1, note: '第二轮退回原因' })
+  wrapper.unmount()
+})
 it('共用收检仅办理指定批次，另一批的待核实发料不能从检验入口重试', async () => {
   const value = record()
   const key = 'pdm-production-pending-operator-release'

@@ -11,6 +11,9 @@ internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger init
 {
     private U9BomLedger ledger = initial;
     private U9BomQueryResult? current;
+    private static readonly TimeSpan PendingGracePeriod = TimeSpan.FromMinutes(2);
+    internal U9BomPendingWrite? Pending => ledger.Pending;
+    internal bool PendingCreate => Pending?.Changes.Operation == U9BomWriteOperation.Create;
     internal bool PreservesHistoricalHeader => preserveHistoricalHeader;
     internal HistoricalElectricalBomCreation? HistoricalCreation => historicalCreation;
     public IReadOnlyList<U9BomComponentCommand> Previous => ledger.Rows.Select(row =>
@@ -56,12 +59,29 @@ internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger init
         }
         catch (PdmRuleException)
         {
-            // A fresh, explicitly confirmed manual operation is allowed only after
-            // the complete before-image has been proved unchanged.
-            if (!manual || clock.GetUtcNow() - pending.StartedAt < TimeSpan.FromMinutes(2)
-                || U9BomWriteService.Fingerprint(read) != U9BomWriteService.Fingerprint(pending.Before))
-                throw new U9BomReviewRequiredException("上次 U9C 写入未获得完整回执，当前回查仍有差异。已暂停自动写入，请人工复核。");
+            if (clock.GetUtcNow() - pending.StartedAt < PendingGracePeriod)
+                throw new U9BomReviewRequiredException(pending.ReviewMessage);
+            if (U9BomWriteService.Fingerprint(read) != U9BomWriteService.Fingerprint(pending.Before)
+                || (PendingCreate && read.Boms.Count != 0))
+                throw new U9BomReviewRequiredException("U9C 当前记录与上次写入前后均不一致，已暂停写入，请人工复核。");
+            if (!manual && (!PendingCreate || pending.AutomaticCreateBlocked || preserveHistoricalHeader ||
+                historicalCreation is not null || pending.PreserveHistoricalHeader || ledger.VerifiedAt.HasValue ||
+                ledger.Rows.Count != 0 || pending.Before.ResponseCode != 0 || pending.Before.Boms.Count != 0 ||
+                pending.Changes.Components.Count == 0 || !pending.InheritDate || !pending.Identities.SequenceEqual(identities) ||
+                pending.Source?.BomVersionId != source?.BomVersionId ||
+                !(pending.Source?.ReleasePackageIds ?? []).SequenceEqual(source?.ReleasePackageIds ?? []) ||
+                (ledger.Key.Kind != ProjectBomHeaderKind.Master &&
+                    source?.BomVersionId is null && source?.ReleasePackageIds.Count is not > 0)))
+                throw new U9BomReviewRequiredException("上次写入未核实或审批依据已变化，已暂停自动写入，请人工复核。");
         }
+    }
+
+    internal void CheckRetry(string requestHash, string target)
+    {
+        if (Pending is not { } pending) return;
+        if ((pending.TargetFingerprint is not null && pending.TargetFingerprint != target) ||
+            (!manual && (!PendingCreate || pending.RequestHash != requestHash)))
+            throw new U9BomReviewRequiredException("U9C 接口配置或审批内容已变化，已停止补建，请人工复核。");
     }
 
     private IEnumerable<U9BomReference> RowsForHeader(U9BomQueryResult read) => read.Boms.Where(b =>
@@ -104,11 +124,17 @@ internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger init
                 throw new U9BomReviewRequiredException($"料号 {identity.Code} 的主档、正式编码或单位已变更，请人工复核。");
     }
 
-    public async Task BeginAsync(U9BomWriteCommand changes, U9BomQueryResult before, string hash, CancellationToken ct)
+    public async Task BeginAsync(U9BomWriteCommand changes, U9BomQueryResult before, string hash, string target, CancellationToken ct)
     {
+        CheckRetry(hash, target);
         var next = ledger with { Revision = ledger.Revision + 1,
             Pending = new(hash, changes with { Session = null }, before, identities, source, clock.GetUtcNow(),
-                changes.InheritEffectiveDateForNewRows, changes.PreserveHistoricalHeader) };
+                changes.InheritEffectiveDateForNewRows, changes.PreserveHistoricalHeader)
+            {
+                TargetFingerprint = target,
+                AutomaticCreateBlocked = manual || Pending is not null || ledger.VerifiedAt.HasValue || preserveHistoricalHeader,
+                FirstFailure = Pending?.FirstFailure
+            } };
         if (historicalCreation is { } creation)
         {
             var request = creation.Request;
@@ -120,6 +146,18 @@ internal sealed class U9BomSyncSession(IU9BomLedgerStore store, U9BomLedger init
         }
         else
             await store.SaveBomLedgerAsync(next, ledger.Revision, ct);
+        ledger = next;
+    }
+
+    internal async Task RecordCreateFailureAsync(string reason, bool rejected, CancellationToken ct)
+    {
+        if (Pending is not { } pending || !PendingCreate) return;
+        var next = ledger with { Revision = ledger.Revision + 1, Pending = pending with
+        {
+            FirstFailure = pending.FirstFailure ?? reason,
+            AutomaticCreateBlocked = pending.AutomaticCreateBlocked || rejected
+        } };
+        await store.SaveBomLedgerAsync(next, ledger.Revision, ct);
         ledger = next;
     }
 

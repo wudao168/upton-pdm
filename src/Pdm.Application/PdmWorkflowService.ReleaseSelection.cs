@@ -6,6 +6,13 @@ public sealed partial class PdmWorkflowService
 {
     private static readonly BomKind[] ReviewKinds = [BomKind.Standard, BomKind.NonStandard, BomKind.Electrical];
 
+    private async Task<BomItem[]> CurrentReleaseCandidatesAsync(ReleasePackage package, BomKind kind, CancellationToken ct)
+    {
+        var rows = await ReadCurrentBomAsync(package.ProjectId, kind, ct);
+        HistoricalReleaseGuard.RequireScope(package.Scope, rows);
+        return rows.Where(IsPublishableBomItem).ToArray();
+    }
+
     // A formal package can reference other kinds' released baselines. It only owns its target version.
     public static Dictionary<Guid, IReadOnlyList<BomItem>> ReviewVersions(ReleasePackage package)
     {
@@ -59,6 +66,7 @@ public sealed partial class PdmWorkflowService
         bool raw = false)
     {
         HistoricalReleaseGuard.RequireAllowed(package);
+        HistoricalReleaseGuard.RequireScope(package.Scope, rows);
         var scope = BomReleaseLock.From(package);
         if (!ReviewKinds.Any(scope.Covers)) return;
         var current = rows.Where(IsPublishableBomItem).ToDictionary(row => row.Id);
@@ -132,7 +140,7 @@ public sealed partial class PdmWorkflowService
     private async Task CheckLongLeadSourceAsync(ReleasePackage package, CancellationToken ct)
     {
         var kind = ReleaseScopeBomKind(package.Scope);
-        var items = (await ReadCurrentBomAsync(package.ProjectId, kind, ct)).Where(IsPublishableBomItem).ToArray();
+        var items = await CurrentReleaseCandidatesAsync(package, kind, ct);
         RequireFrozenSelection(package, items);
         var multiplier = await CurrentBomMultiplierAsync(package.ProjectId, kind, ct);
         var current = items.Select(item => item with { Quantity = item.TotalDemand(multiplier) }).ToArray();
@@ -150,8 +158,7 @@ public sealed partial class PdmWorkflowService
         IReadOnlyCollection<BomItem> requestedBomItems, IReadOnlyCollection<BomItem> currentBomItems,
         IEnumerable<ReleasePackage> packages)
     {
-        if (requestedBomItems.Any(item => item.HistoricalOrigin is not null))
-            throw new PdmRuleException("历史基线物料已有原始需求，请使用正式或增补发布核对变化量。");
+        HistoricalReleaseGuard.RequireScope(requestedScope, currentBomItems);
         static string MaterialKey(BomItem item) => BomReleaseAggregation.MaterialKey(item);
         var currentQuantities = currentBomItems
             .GroupBy(MaterialKey, StringComparer.OrdinalIgnoreCase)

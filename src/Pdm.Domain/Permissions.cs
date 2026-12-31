@@ -66,6 +66,7 @@ public static class PermissionCodes
     public const string ProjectChildCreate = "project.child.create";
     public const string ProjectDelete = "project.delete";
     public const string ProjectExecutionAssign = "project.execution.assign";
+    public const string ProjectManagerClaim = "project.staffing.claim-self";
     public const string ProjectStaffingManage = "project.staffing.manage";
     public const string ProjectDesignerAssign = "project.designer.assign";
     public const string ProjectChildManagerAssign = "project.staffing.child.assign";

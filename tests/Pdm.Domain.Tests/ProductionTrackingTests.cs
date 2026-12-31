@@ -882,8 +882,10 @@ public sealed class ProductionTrackingTests
         await Assert.ThrowsAsync<PdmRuleException>(() => service.RecordAsync(fixture.Package.Id,
             new(lot.Id, "Issue", 7, Guid.NewGuid(), Recipient: "专职领料员"),
             "admin", UserRole.Administrator, Ct));
-        await Move("ReworkCompleted", 2);
-        await Move("Pass", 2);
+        await Move("ReworkDelivered", 2);
+        await Move("ReworkReceived", 2);
+        await service.RecordAsync(fixture.Package.Id, new(lot.Id, "Pass", 2, Guid.NewGuid(), SourceKind: "ReworkReceived"),
+            "admin", UserRole.Administrator, Ct);
         await Move("Issue", 8);
         var result = await service.FindAsync(fixture.Package.Id, "admin", UserRole.Administrator, Ct);
         Assert.Equal("变更已结案", ProductionTrackingRules.Status(result.State));

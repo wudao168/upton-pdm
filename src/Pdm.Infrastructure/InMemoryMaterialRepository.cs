@@ -95,7 +95,7 @@ public sealed partial class InMemoryMaterialRepository : IMaterialRepository
                 || (item.CategoryCode?.StartsWith(normalizedCategory, StringComparison.OrdinalIgnoreCase) ?? false))
             .Where(item => picker is not null || string.IsNullOrWhiteSpace(normalizedBrand)
                 || string.Equals(item.Brand, normalizedBrand, StringComparison.OrdinalIgnoreCase));
-        if (fields is { Name: not null } or { Specification: not null }) filtered = filtered.Where(fields.Matches);
+        if (fields is { Name: not null } or { Specification: not null } or { Code: not null }) filtered = filtered.Where(fields.Matches);
         if (picker is not null) filtered = filtered.Where(item => item.ApprovalStatus == MaterialApprovalStatus.Approved
             && (picker.BomKind is { } kind ? item.Kind == kind : item.U9SyncConfirmed));
         Dictionary<Guid, int>? ranks = null;

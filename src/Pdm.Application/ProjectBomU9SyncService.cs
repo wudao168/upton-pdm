@@ -11,7 +11,8 @@ public enum ProjectBomU9SyncState
     AwaitingApproval,
     ModifyRequired,
     UpToDate,
-    HistoricalReadOnly
+    HistoricalReadOnly,
+    ReviewRequired
 }
 
 public sealed record ProjectBomU9SyncPreview(
@@ -88,7 +89,20 @@ public sealed partial class ProjectBomU9SyncService(
             return new(projectId, kind, historicalCode, 0, ProjectBomU9SyncState.HistoricalReadOnly, null, HistoricalBomProtectionService.ReadOnlyMessage);
         var build = await BuildSyncCommandAsync(projectId, kind, cancellationToken, manual: true, window);
         var command = build.Command;
-        var preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
+        U9BomWritePreview preview;
+        try
+        {
+            preview = await u9BomWriteService.PreviewUpsertAsync(command, cancellationToken);
+        }
+        catch (U9BomReviewRequiredException error) when (command.Session?.Pending is not null)
+        {
+            return new(projectId, kind, command.ItemCode, command.Components.Count,
+                ProjectBomU9SyncState.ReviewRequired, null, error.Message);
+        }
+        // A manual preview is not evidence that the background worker is queued or that the write succeeded.
+        if (command.Session?.Pending is { } pending)
+            return new(projectId, kind, command.ItemCode, command.Components.Count,
+                ProjectBomU9SyncState.ReviewRequired, preview, pending.ReviewMessage);
         if (!build.ComponentsApproved)
             return preview.Operation == U9BomWriteOperation.Create
                 ? new(projectId, kind, command.ItemCode, 0, ProjectBomU9SyncState.CreateRequired, preview)
@@ -249,8 +263,8 @@ public sealed partial class ProjectBomU9SyncService(
         }
     }
 
-    internal async Task<bool> HasPendingWriteAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct) =>
-        (await ((IU9BomLedgerStore)repository).ReadBomLedgersAsync(projectId, ct)).Any(row => row.Key.Kind == kind && row.Pending is not null);
+    internal async Task<U9BomPendingWrite?> PendingWriteAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct) =>
+        (await ((IU9BomLedgerStore)repository).ReadBomLedgersAsync(projectId, ct)).FirstOrDefault(row => row.Key.Kind == kind && row.Pending is not null)?.Pending;
 
     internal async Task<U9ReleaseScope?> FindApprovedSourceAsync(Guid projectId, ProjectBomHeaderKind kind, CancellationToken ct)
     {
@@ -306,7 +320,10 @@ public sealed partial class ProjectBomU9SyncService(
         }).ToArray();
         var key = await u9BomWriteService.LedgerKeyAsync(projectId, kind, OfficialCode(headerMaterial), cancellationToken);
         var store = (IU9BomLedgerStore)repository;
-        var existing = (await store.ReadBomLedgersAsync(projectId, cancellationToken)).SingleOrDefault(row => row.Key == key)
+        var ledgers = await store.ReadBomLedgersAsync(projectId, cancellationToken);
+        if (ledgers.Any(row => row.Key.Kind == kind && row.Key != key && row.Pending is not null))
+            throw new U9BomReviewRequiredException("上次写入尚未核实，当前母件、账套或组织已变化，请先核对原同步记录。");
+        var existing = ledgers.SingleOrDefault(row => row.Key == key)
             ?? new U9BomLedger(key, 0, [], [], null, null, null);
         var ids = approved.Identities ?? components.Select(row => new U9BomIdentity(Guid.Empty, row.ItemCode, row.ItemCode, row.IssueUomCode)).ToArray();
         var preserveHistoricalHeader = window is not null && historicalCreation is null;

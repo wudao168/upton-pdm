@@ -712,6 +712,24 @@ public sealed partial class InMemoryPdmRepository : IPdmRepository
         }
     }
 
+    public Task<Project> ClaimMainProjectAsync(Guid projectId, Guid companyId, Guid executionUnitId, string actor, CancellationToken cancellationToken)
+    {
+        lock (gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!projects.TryGetValue(projectId, out var project) || !project.IsActive || project.ParentProjectId is not null
+                || project.OrganizationId != companyId || project.ExecutionUnitId != executionUnitId
+                || !organizationUnits.TryGetValue(executionUnitId, out var unit) || !unit.IsActive
+                || unit.OrganizationId != companyId || unit.Kind != OrganizationUnitKind.BusinessDivision
+                || !users.Values.Any(u => u.IsActive && u.CompanyId == companyId && string.Equals(u.Username, actor, StringComparison.OrdinalIgnoreCase)))
+                throw new PdmConflictException("项目、执行事业部或账号状态已变化，请刷新后重试。");
+            if (!string.IsNullOrWhiteSpace(project.PrimaryProjectManager))
+                throw new PdmConflictException("该项目已有项目经理，请刷新后查看。");
+            var collaborators = project.CollaborativeProjectManagers.Where(name => !string.Equals(name, actor, StringComparison.OrdinalIgnoreCase)).ToArray();
+            return SetMainProjectStaffingAsync(projectId, new(actor, collaborators, project.DesignLeads), actor, cancellationToken);
+        }
+    }
+
     public Task<Project> SetMainProjectStaffingAsync(Guid projectId, SetMainProjectStaffingCommand command, string actor, CancellationToken cancellationToken)
     {
         lock (gate)

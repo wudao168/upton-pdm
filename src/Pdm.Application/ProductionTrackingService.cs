@@ -30,6 +30,7 @@ public sealed record ProductionLot(
     // 仅跟单接口可读，制造查询、扫码和采购跟踪不返回催办或异常详情。
     [System.Text.Json.Serialization.JsonIgnore] public SupplyLog? Supply { get; init; }
     [System.Text.Json.Serialization.JsonIgnore] public SupplyArchive[] SupplyArchives { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore] public SupplyDetailData? SupplyDetail { get; init; }
     public Guid? AllocationBaselineId { get; init; }
 }
 
@@ -47,6 +48,8 @@ public sealed record ProductionMovement(
     public Guid? WorkstationId { get; init; }
     public string? WorkstationName { get; init; }
     public string? ResourceGroup { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Disposition { get; init; }
     public string? FromStage { get; init; }
     public string? ToStage { get; init; }
     public bool ResetsFlow { get; init; }
@@ -342,7 +345,8 @@ public static partial class ProductionTrackingRules
 
 public sealed partial class ProductionTrackingService(IPdmRepository repository, IProductionTrackingStore store,
     TimeProvider clock, ProductionDrawingService drawings, ProductionSupplierService? suppliers = null,
-    ProductionScanService? scan = null, IReleaseDeliveryStore? deliveryStore = null, IMaterialRepository? materials = null) : IProductionTrackingObserver
+    ProductionScanService? scan = null, IReleaseDeliveryStore? deliveryStore = null, IMaterialRepository? materials = null,
+    IProjectOplStorage? supplyFiles = null) : IProductionTrackingObserver
 {
     private readonly ProductionScanService scanService = scan ?? new(repository, store, clock);
     private static bool TrackedScope(ReleaseScope scope) => scope is ReleaseScope.NonStandardLongLead
@@ -1242,10 +1246,20 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             if (labelCatalog!.Printers.All(item => item.Id != input.LabelPrinterId || !item.IsActive))
                 throw new PdmRuleException("请选择已启用的包装打印机。");
         }
-        if (!ProductionFlowRules.Labels.ContainsKey(input.Kind) && ProductionDepartmentFlow.Node(current.State, originalLot, input.Kind) is null)
+        var dispositionPermission = ExternalInspectionDisposition.Permission(input.Kind);
+        var basis = ExternalInspectionDisposition.Basis(input.Kind);
+        if (dispositionPermission is not null)
+        {
+            if (TenantContext.CompanyId != current.State.CompanyId || !ExternalRework.Applies(current.State, originalLot)
+                || !await AuthorizationPolicy.CanAsync(repository, current.State.ProjectId, actor, dispositionPermission, ct))
+                throw new UnauthorizedAccessException("当前项目或批次不允许此项外协质检处置。");
+            if (string.IsNullOrWhiteSpace(input.Note))
+                throw new PdmRuleException("请填写让步接收或供应商退货原因。");
+        }
+        if (!ProductionFlowRules.Labels.ContainsKey(basis) && ProductionDepartmentFlow.Node(current.State, originalLot, input.Kind) is null)
             throw new PdmRuleException("生产操作类型无效，请刷新可办理步骤。");
         if (!control)
-            await RequirePermissionAsync(actor, role, ProductionFlowRules.Permission(current.State, originalLot, input.Kind), ct);
+            await RequirePermissionAsync(actor, role, ProductionFlowRules.Permission(current.State, originalLot, basis), ct);
         // 即使整包已暂停、转线下或取消，也可以在权限核验后只读确认已入账的原请求。
         // 首次核对和并发重读用同一判断，只有当前版本确实没有该流水时才返回未受理标记。
         bool CheckReplay(ProductionTrackingState state)
@@ -1257,7 +1271,8 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
                 if (!ProductionTrackingRules.IsActive(state)) throw new ProductionMovementInactiveException(state);
                 return false;
             }
-            if (movement.Actor != actor || movement.Kind != input.Kind || movement.LotId != input.LotId || movement.Quantity != input.Quantity
+            if (movement.Actor != actor || movement.Kind != basis || movement.Disposition != (dispositionPermission is null ? null : input.Kind)
+                || movement.LotId != input.LotId || movement.Quantity != input.Quantity
                 || movement.Label?.PrinterId != input.LabelPrinterId
                 || input.WorkstationId.HasValue && (movement.WorkstationId ?? Guid.Empty) != input.WorkstationId
                 || input.SourceKind is not null && movement.SourceKind != input.SourceKind
@@ -1266,7 +1281,7 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             return true;
         }
         if (CheckReplay(current.State)) return current;
-        if (input.Kind is "Pass" or "Rework" or "Scrap" && store is IProcessInspectionStore inspections
+        if (basis is "Pass" or "Rework" or "Scrap" && store is IProcessInspectionStore inspections
             && (await inspections.CatalogAsync(current.State.ProjectId, ct)).Templates.Any(x => x.Kind == "incoming"))
             throw new PdmRuleException("本项目已有来料检验模板，请在手机端「来料检验」中填写检查结果。");
         if ((originalLot.Frozen || originalLot.Paused) && !control) throw new PdmConflictException("该生产批次已暂停或因图纸变更冻结，请先处理后再操作。");
@@ -1277,7 +1292,7 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             : (await scanService.ActionsAsync(current.State, actor, role, ct, includeControls: false)).Actions;
         var options = actions.Where(item => item.LotId == input.LotId && item.Kind == input.Kind
             && (!input.WorkstationId.HasValue || item.WorkstationId == input.WorkstationId)
-            && (input.SourceKind is null || item.SourceKind == input.SourceKind)).ToArray();
+            && (control && input.SourceKind is null || item.SourceKind == input.SourceKind)).ToArray();
         if (options.Length != 1) throw new PdmRuleException(options.Length == 0
             ? "当前账号、工位或前序环节不允许办理此步骤，请刷新可办理步骤后重新选择。" : "请选择本次办理的具体工位或异常发生环节。");
         var grant = options[0];
@@ -1288,18 +1303,21 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             throw new PdmRuleException("历史整批暂停请先全部恢复，再按环节和数量暂停。");
         var account = await repository.FindUserAsync(actor, ct);
         return await MutateAsync(id, actor, role,
-            state => ApplyMovement(state, input, grant, actor, role, account, labelCompany, labelCatalog), ct, CheckReplay);
+            state => ApplyMovement(state, input with { Kind = basis }, grant, actor, role, account, labelCompany, labelCatalog,
+                dispositionPermission is null ? null : input.Kind), ct, CheckReplay);
     }
 
     private ProductionTrackingState ApplyMovement(ProductionTrackingState state, RecordProductionMovement input,
         ProductionScanAction grant, string actor, UserRole role, UserAccount? account,
-        string labelCompany = "", ProductionScanCatalog? labelCatalog = null)
+        string labelCompany = "", ProductionScanCatalog? labelCatalog = null, string? disposition = null)
     {
             var lot = state.Lots.FirstOrDefault(item => item.Id == input.LotId) ?? throw new PdmNotFoundException("生产批次不存在。");
+            if (disposition is not null && !ExternalRework.Applies(state, lot))
+                throw new PdmConflictException("批次已变更，不能办理外协质检处置。");
             var control = ProductionDepartmentFlow.IsControl(input.Kind);
             var pool = control && grant.SourceKind is not null
                 ? ProductionQuantityFlow.Pools(state, lot).FirstOrDefault(item => item.Kind == grant.SourceKind) : null;
-            var available = !control ? ProductionFlowRules.Remaining(state, lot, input.Kind, grant.ResourceGroup)
+            var available = !control ? ProductionQuantityFlow.Remaining(state, lot, input.Kind, grant.ResourceGroup, grant.SourceKind)
                 : pool is not null ? ProductionQuantityFlow.ControlRemaining(pool, input.Kind)
                 : grant.SourceKind is null ? ProductionQuantityFlow.ControlRemaining(state, lot, input.Kind, null) : 0;
             if (ProductionFlowRules.Post(state, lot, input.Kind) != grant.Post || input.Quantity > available)
@@ -1310,7 +1328,7 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
             if (control && string.IsNullOrWhiteSpace(input.Note)) throw new PdmRuleException("暂停、恢复、取消或环节报废必须填写原因及实物处理说明。");
             if (input.Kind == "Issue" && string.IsNullOrWhiteSpace(input.Recipient)) throw new PdmRuleException("领料时必须填写实际领料人。");
             var source = grant.SourceKind;
-            if (input.Kind == "Scrap")
+            if (input.Kind == "Scrap" && source is null)
             {
                 var steps = ProductionQuantityFlow.Steps(state, lot);
                 var index = Array.IndexOf(steps, "Pass");
@@ -1322,7 +1340,7 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
                 ActorName = string.IsNullOrWhiteSpace(account?.DisplayName) ? "姓名待补充" : account.DisplayName, ActorRoles = string.Join(",", account?.EffectiveRoleCodes ?? [role.ToString()]),
                 BindingId = grant.BindingId == Guid.Empty ? null : grant.BindingId, Post = grant.Post, WorkstationId = grant.WorkstationId == Guid.Empty ? null : grant.WorkstationId,
                 WorkstationName = grant.WorkstationId == Guid.Empty ? null : grant.WorkstationName, ResourceGroup = grant.Post is "Machining" or "Trace" ? grant.ResourceGroup : null,
-                FromStage = grant.SourceName ?? ProductionFlowRules.Stage(state, lot), OperationName = grant.Label, SourceKind = source,
+                FromStage = grant.SourceName ?? ProductionFlowRules.Stage(state, lot), OperationName = grant.Label, SourceKind = source, Disposition = disposition,
                 CancelledPauseQuantity = input.Kind is "Cancelled" or "TaskCancelled" ? Math.Min(input.Quantity, pool?.PausedQuantity ?? 0) : 0,
                 FlowCredits = ProductionQuantityFlow.IsRemoval(input.Kind) && source is not null
                     ? ProductionQuantityFlow.RemovalCredits(state, lot, source, input.Quantity) : []

@@ -19,7 +19,7 @@ function description(item: HistoryItem) {
 <template>
   <div class="release-records" role="region" aria-label="发布包记录">
     <header><strong>{{ outside ? '购买记录' : '发布记录' }}</strong>
-      <button v-if="canCreate && selected" type="button" class="pdm-text-action" :disabled="busy" @click="$emit('select','')">{{ outside ? '新建购买' : '＋ 新建发布' }}</button>
+      <button v-if="!outside && canCreate && selected" type="button" class="pdm-text-action" :disabled="busy" @click="$emit('select','')">＋ 新建发布</button>
     </header>
     <button v-for="item in records" :key="item.id" class="release-record" type="button" :disabled="busy"
       :aria-current="item.id === selected" :class="{ 'is-active': item.id === selected }" @click="$emit('select',item.id)">

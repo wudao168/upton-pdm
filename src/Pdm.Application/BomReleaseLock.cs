@@ -72,7 +72,7 @@ public sealed partial record BomReleaseLock
         {
             Sequence = 0, IsComplete = false, IsManuallyOverridden = false, SourceQuantityState = null,
             Files = null, NameplateContent = null, DisplayRevision = null, BomPublishedVersion = null,
-            IsPublishedInBom = null, MaintainedItem = null, SummaryItemIds = null, SummaryFingerprint = null,
+            IsPublishedInBom = null, HistoricalBaselineUnchanged = null, MaintainedItem = null, SummaryItemIds = null, SummaryFingerprint = null,
             ReleaseReviewTokens = null, ReleaseReviewToken = null, ReleaseConfirmation = null,
             ReconciliationStatus = null, ReconciliationNote = null, ReconciliationUpdatedBy = null,
             ReconciliationUpdatedAt = null, PropertyWritebackStatus = null, RelationMainBomItemId = null,

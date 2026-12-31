@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { lineState, lineTotal, productionRequestId, unassignedQuantity, type ProductionReleaseState } from '../src/productionTracking'
+import { lineState, lineTotal, productionEventTime, productionRequestId, unassignedQuantity, type ProductionReleaseState } from '../src/productionTracking'
 
 const release = (): ProductionReleaseState => ({
   releasePackageId: 'release-1', projectId: 'project-1', companyId: 'company-1',
@@ -12,6 +12,26 @@ const release = (): ProductionReleaseState => ({
 })
 
 afterEach(() => vi.unstubAllGlobals())
+
+describe('生产流转记录时间', () => {
+  it('同一时刻的 UTC 和带时区记录在最近记录及完整流水中均以本地时间显示', () => {
+    const instant = '2026-12-30T11:58:36.4497883+00:00'
+    const local = new Date(instant)
+    const two = (n: number) => String(n).padStart(2, '0')
+    const time = `${two(local.getMonth() + 1)}-${two(local.getDate())} ${two(local.getHours())}:${two(local.getMinutes())}`
+    for (const value of [instant, '2026-12-30T19:58:36.4497883+08:00', local.toISOString()]) {
+      expect(productionEventTime(value, 'short')).toBe(time)
+      expect(productionEventTime(value)).toBe(local.toLocaleString('zh-CN', { hour12: false }))
+    }
+  })
+
+  it('跨年和凌晨按本地日期补零，缺失或无效值显示占位符', () => {
+    expect(productionEventTime(new Date(2027, 0, 1, 0, 3).toISOString(), 'short')).toBe('01-01 00:03')
+    expect(productionEventTime(new Date(2026, 11, 31, 23, 59).toISOString(), 'short')).toBe('12-31 23:59')
+    expect(productionEventTime('', 'short')).toBe('—')
+    expect(productionEventTime('无效时间')).toBe('—')
+  })
+})
 
 describe('生产跟踪明细', () => {
   it('报废释放补产数量，取消需求和转版不重复扣减尚未分配数量', () => {

@@ -58,6 +58,11 @@ function canWriteProject(project: ProjectSummary) {
   return project.effectiveProjectPermissions?.includes('project.content.write') === true
 }
 
+export function canClaimMainProject(project: ProjectSummary) {
+  return !project.parentProjectId && !!project.executionUnitId && !project.primaryProjectManager?.trim()
+    && canWriteProject(project) && project.effectiveProjectPermissions?.includes('project.staffing.claim-self') === true
+}
+
 export function canManageMainProjectStaffing(project: ProjectSummary) {
   return !project.parentProjectId && project.canManageMainStaffing && canWriteProject(project)
 }

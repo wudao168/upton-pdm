@@ -511,6 +511,7 @@ public static partial class AuthorizationPolicy
             {
                 var blocked = p.Code switch
                 {
+                    PermissionCodes.ProjectManagerClaim => ProjectManagerClaimBlock(context),
                     PermissionCodes.ProjectStaffingManage when !canManageMainStaffing => "仅可在已指定执行单位且有写入权限的主项目配置人员。",
                     "project.staffing.replace-self" when !primary || !access.ReassignPrimaryManager => "仅当前主项目经理可在有人员配置权限的项目转让本人职务。",
                     PermissionCodes.ProjectChildManagerAssign when !access.AssignChildProjectManager => "仅可在有写入权限的子项目分配负责人。",
@@ -523,6 +524,19 @@ public static partial class AuthorizationPolicy
             }
             return new AuthorizationDecision(p.Code, allowed, reason, Sources(p.Code));
         }).ToArray();
+    }
+
+    private static string? ProjectManagerClaimBlock(Context context)
+    {
+        var project = context.Project;
+        if (project.ParentProjectId is not null || !project.IsActive) return "仅可认领启用的主项目。";
+        if (project.OrganizationId is not Guid company || context.User.CompanyId != company)
+            return "仅可认领本人所属公司的主项目。";
+        if (!string.IsNullOrWhiteSpace(project.PrimaryProjectManager)) return "该项目已有项目经理，请刷新后查看。";
+        if (project.ExecutionUnitId is not Guid unit || !context.Directory.Units.Any(u => u.Id == unit &&
+            u.OrganizationId == company && u.IsActive && u.Kind == OrganizationUnitKind.BusinessDivision))
+            return "请先为主项目分配有效的执行事业部。";
+        return null;
     }
 
     public static bool AssignmentMatches(AuthorizationAssignment assignment, Context context)

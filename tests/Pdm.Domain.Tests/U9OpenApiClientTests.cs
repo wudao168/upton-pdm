@@ -8,6 +8,18 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class U9OpenApiClientTests
 {
+    [Theory]
+    [InlineData("""{"ResCode":0}""")]
+    [InlineData("""{"ResCode":0,"Data":null}""")]
+    [InlineData("""{"ResCode":0,"Data":" "}""")]
+    [InlineData("""{"ResCode":0,"Success":false,"Data":[]}""")]
+    public async Task BomQuery_MissingDataDoesNotProveAbsence(string response)
+    {
+        var client = new U9OpenApiClient(new HttpClient(new RecordingHandler(response)));
+        await Assert.ThrowsAsync<U9BomReviewRequiredException>(() =>
+            client.QueryBomsAsync("http://u9.example.test/U9", U9BomContract.QueryPath, "token", "[]", default));
+    }
+
     [Fact]
     public async Task StockPlanningReadsChineseAndNumericOptionsAndDistinguishesBlankFromMissing()
     {

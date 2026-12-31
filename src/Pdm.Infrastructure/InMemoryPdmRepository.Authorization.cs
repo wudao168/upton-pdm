@@ -38,6 +38,7 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(unified);
             unified = AuthorizationMigration.EnableProjectApplicationPresalesMaintenanceDefaults(unified);
             unified = AuthorizationMigration.EnableBudgetAdditionDefaults(unified);
+            unified = AuthorizationMigration.EnableProjectManagerClaimDefaults(unified);
             unified = AuthorizationMigration.EnableProductCategoryDefaults(unified);
             unified = AuthorizationMigration.EnablePurchaseCostDefaults(unified);
             unified = AuthorizationMigration.EnableHistoricalBomSyncDefaults(unified);
@@ -51,6 +52,7 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableProductionPackageControlDefaults(unified);
             unified = AuthorizationMigration.EnableProductionStatusViewDefaults(unified);
             unified = AuthorizationMigration.EnableSupplyFollowDefaults(unified);
+            unified = AuthorizationMigration.EnableSupplyDetailDefaults(unified);
             unified = AuthorizationMigration.EnableProductionCenterViewDefaults(unified);
             unified = AuthorizationMigration.EnableWorkshopDefaults(unified);
             unified = AuthorizationMigration.EnableElectricalReleaseDefaults(unified);
@@ -109,6 +111,7 @@ public sealed partial class InMemoryPdmRepository
                 ProjectApplicationPresalesDefaultsApplied = authorizationSettings.ProjectApplicationPresalesDefaultsApplied,
                 ProjectApplicationPresalesMaintenanceDefaultsApplied = authorizationSettings.ProjectApplicationPresalesMaintenanceDefaultsApplied,
                 BudgetAdditionDefaultsApplied = authorizationSettings.BudgetAdditionDefaultsApplied,
+                ProjectManagerClaimDefaultsApplied = authorizationSettings.ProjectManagerClaimDefaultsApplied,
                 ProductCategoryDefaultsApplied = authorizationSettings.ProductCategoryDefaultsApplied,
                 HistoricalBomSyncDefaultsApplied = authorizationSettings.HistoricalBomSyncDefaultsApplied,
                 HistoricalBomDetailDefaultsApplied = authorizationSettings.HistoricalBomDetailDefaultsApplied,
@@ -122,6 +125,7 @@ public sealed partial class InMemoryPdmRepository
                 ProductionPackageControlDefaultsApplied = authorizationSettings.ProductionPackageControlDefaultsApplied,
                 ProductionStatusViewDefaultsApplied = authorizationSettings.ProductionStatusViewDefaultsApplied,
                 SupplyFollowDefaultsApplied = authorizationSettings.SupplyFollowDefaultsApplied,
+                SupplyDetailDefaultsApplied = authorizationSettings.SupplyDetailDefaultsApplied,
                 ProductionCenterViewDefaultsApplied = authorizationSettings.ProductionCenterViewDefaultsApplied,
                 WorkshopDefaultsApplied = authorizationSettings.WorkshopDefaultsApplied,
                 ElectricalReleaseDefaultsApplied = authorizationSettings.ElectricalReleaseDefaultsApplied,

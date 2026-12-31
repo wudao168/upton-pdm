@@ -354,15 +354,16 @@ public sealed record ApprovalWorkflowTemplate(
 }
 
 public sealed record ReleaseReviewTiming(
-    int DrawingSeconds = 5,
-    int ItemSeconds = 2,
-    int NodeSeconds = 5,
-    int SheetSeconds = 2,
-    int IdleSeconds = 60)
+    decimal DrawingSeconds = 5,
+    decimal ItemSeconds = 2,
+    decimal NodeSeconds = 5,
+    decimal SheetSeconds = 2,
+    decimal IdleSeconds = 60)
 {
-    // 空闲窗口须长于正常的计时心跳及服务端允许的 2.5 秒网络抖动。
-    public const int MinimumIdleSeconds = 3;
     public const int MaximumSeconds = 3600;
+    public static long Milliseconds(decimal seconds) => checked((long)(seconds * 1000m));
+    private static bool Valid(decimal value) => value is >= 0 and <= MaximumSeconds && decimal.Round(value, 3) == value;
+    public bool IsValid() => Valid(DrawingSeconds) && Valid(ItemSeconds) && Valid(NodeSeconds) && Valid(SheetSeconds) && Valid(IdleSeconds);
     public static ReleaseReviewTiming Default { get; } = new();
 }
 
@@ -794,6 +795,9 @@ public sealed record BomItem(
     public string? HistoricalRestrictionLabel => HistoricalOrigin?.RestrictionLabel;
     public decimal TotalDemand(int sets) => HistoricalOrigin is null ? Quantity * Math.Max(1, sets) : Quantity;
     public bool? IsPublishedInBom { get; init; }
+    // 工作版展示字段，冻结的发布快照及历史来源不保存本次比较结果。
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HistoricalBaselineUnchanged { get; init; }
 
     // Independent production material. The referenced CAD is read-only geometry.
     public Guid? CopiedFromBomItemId { get; init; }

@@ -7,14 +7,15 @@ import UserSelect from './UserSelect'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { readProjectNameplate, saveApplicationProjectOrderDate, PdmApiError } from '../api'
 import { ElMessage } from '../statusMessage'
-import type { MainProjectStaffingInput, OrganizationDirectory, PdmCustomer, PdmUser, ProjectPhaseOwners, ProjectPhaseOwnerUpdateScope, ProjectSummary } from '../types'
+import type { MainProjectStaffingUpdate, OrganizationDirectory, PdmCustomer, PdmUser, ProjectPhaseOwners, ProjectPhaseOwnerUpdateScope, ProjectSummary } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import ProjectNameplateDialog from './ProjectNameplateDialog.vue'
 import ProjectContactInformation from './ProjectContactInformation.vue'
 import ProjectPersonnelAssignment from './ProjectPersonnelAssignment.vue'
+import ProjectManagerClaimButton from './ProjectManagerClaimButton.vue'
 import ProjectStaffingDialog from './ProjectStaffingDialog.vue'
 import ProjectExecutionUnitDialog from './ProjectExecutionUnitDialog.vue'
-import { canAssignChildProjectManager, canAssignProjectDesigners, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners } from '../projectStaffing'
+import { canClaimMainProject, canAssignChildProjectManager, canAssignProjectDesigners, canEditCustomProjectPositions, canManageMainProjectStaffing, canManageProjectPhaseOwners } from '../projectStaffing'
 import { nameplateStatus, type ProjectNameplateView } from '../projectNameplate'
 
 const props = defineProps<{
@@ -27,7 +28,7 @@ const props = defineProps<{
   directory: OrganizationDirectory
   pending?: boolean
   onUpdateExecutionUnit?: (id: string, unitId: string) => Promise<ProjectSummary>
-  onUpdateMainStaffing: (id: string, input: MainProjectStaffingInput) => Promise<ProjectSummary>
+  onUpdateMainStaffing: (id: string, input: MainProjectStaffingUpdate) => Promise<ProjectSummary>
   onUpdateChildManager?: (id: string, username: string) => Promise<ProjectSummary>
   onUpdateDesigners: (id: string, users: string[]) => Promise<ProjectSummary>
   onUpdatePhaseOwners: (id: string, owners: ProjectPhaseOwners, scope?: ProjectPhaseOwnerUpdateScope) => Promise<ProjectSummary>
@@ -181,6 +182,7 @@ defineExpose({ refresh: loadNameplateAccess, refreshIfStale: () => !nameplateLoa
           <div class="project-information__staff-actions">
             <button v-if="missingExecutionUnit && rootProject.canAssignExecutionUnit && onUpdateExecutionUnit" type="button" class="pdm-secondary-action"
               :disabled="pending" @click="executionDialog?.configure(rootProject)">分配事业部</button>
+            <ProjectManagerClaimButton v-if="canClaimMainProject(project)" :project="project" :pending="pending" :on-save="onUpdateMainStaffing" />
             <el-button v-if="canMaintainTeam || canEditCustomProjectPositions(project)" aria-label="分配团队人员" @click="assignment?.configure()">分配</el-button>
             <el-button v-if="canEdit" type="primary" aria-label="保存人员信息" @click="save">保存</el-button>
           </div>

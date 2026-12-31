@@ -68,6 +68,9 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         var page = await client.GetFromJsonAsync<JsonElement>($"/api/materials/page?categoryCode=01&nameFilter={name}&specificationFilter={spec}");
         Assert.Equal(1, page.GetProperty("total").GetInt32());
         Assert.Equal(match.Id, page.GetProperty("items")[0].GetProperty("id").GetGuid());
+        var code = Uri.EscapeDataString(match.MaterialCode);
+        var byCode = await client.GetFromJsonAsync<JsonElement>($"/api/materials/page?codeFilter={code}&nameFilter={name}");
+        Assert.Equal(match.Id, byCode.GetProperty("items")[0].GetProperty("id").GetGuid());
 
         var empty = await client.GetFromJsonAsync<JsonElement>($"/api/materials/page?categoryCode=0102&specificationFilter={spec}");
         Assert.Equal(0, empty.GetProperty("total").GetInt32());

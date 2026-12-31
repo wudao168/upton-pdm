@@ -112,7 +112,7 @@ async function retryAutomatic(header: ProjectBomHeader) {
     }
   } finally { if (scope === applicationScope) retryingApplicationId.value = '' }
 }
-type U9BomViewState = 'checking' | 'synced' | 'empty' | 'approval-pending' | 'waiting-components' | 'create-pending' | 'modify-pending' | 'blocked' | 'failed' | 'historical'
+type U9BomViewState = 'checking' | 'synced' | 'empty' | 'approval-pending' | 'waiting-components' | 'create-pending' | 'modify-pending' | 'review' | 'blocked' | 'failed' | 'historical'
 const u9BomStates = ref<Record<string, U9BomViewState>>({})
 const u9Reasons = ref<Record<string, string>>({})
 const historicalNotice = '已关联 U9C 历史料号。后续新增明细经审批发布后同步，原历史明细的变更需复核。'
@@ -469,6 +469,7 @@ function u9BomStateText(row: (typeof overviewRows.value)[number]) {
   if (state === 'approval-pending') return '待BOM审核'
   if (state === 'waiting-components') return '待首个正式子件'
   if (state === 'create-pending') return '待自动创建'
+  if (state === 'review') return '待人工复核'
   if (state === 'modify-pending') return '待同步子件'
   if (deniedU9Rows.has(row.key)) return '无检查权限'
   if (state === 'failed') return '检查失败'
@@ -488,6 +489,7 @@ function showU9Blockers(blockers: U9SyncBlocker[]) {
 }
 
 function viewStateFromPreview(preview: Awaited<ReturnType<typeof previewProjectBomU9Sync>>): U9BomViewState {
+  if (preview.state === 'ReviewRequired') return 'review'
   if (preview.state === 'HistoricalReadOnly') return 'historical'
   if (preview.state === 'Empty') return 'empty'
   if (preview.state === 'AwaitingApproval') return 'approval-pending'
@@ -527,7 +529,8 @@ async function refreshU9BomStates(viewportOnly = false) {
     try {
       const preview = await previewProjectBomU9Sync(row.project.id, row.headerKind, props.token)
       if (scope !== u9Scope) return
-      u9Reasons.value[row.key] = preview.state === 'HistoricalReadOnly' ? preview.message || historicalNotice : ''
+      u9Reasons.value[row.key] = preview.state === 'HistoricalReadOnly' ? preview.message || historicalNotice
+        : preview.state === 'ReviewRequired' ? preview.message || '请先核对上次写入结果。' : ''
       u9Blockers.value = { ...u9Blockers.value, [row.key]: [] }
       return [row.key, viewStateFromPreview(preview)] as const
     } catch (error) {
@@ -588,19 +591,33 @@ async function syncU9Bom(row: (typeof overviewRows.value)[number]) {
       ElMessage.success('U9C BOM已存在，PLM当前没有需要同步的子件变更')
       return
     }
-    if (!preview.writePreview || !['CreateRequired', 'ModifyRequired'].includes(preview.state))
-      throw new Error('缺少可核实的同步预览，请刷新后重试。')
-    u9BomStates.value = {
-      ...u9BomStates.value,
-      [row.key]: preview.state === 'CreateRequired' ? 'create-pending' : 'modify-pending',
+    const review = preview.state === 'ReviewRequired'
+    if (review) {
+      u9BomStates.value[row.key] = 'review'
+      const reason = preview.message || '请先核对上次写入结果。'
+      u9Reasons.value[row.key] = reason
+      const title = `U9C BOM 待人工复核 · ${preview.itemCode} / A1`
+      const detail = `${reason} 可在「U9C BOM」表头的同步记录中查看回执与明细。`
+      try {
+        if (!preview.writePreview) {
+          await ElMessageBox.alert(detail, title, { type: 'warning', confirmButtonText: '知道了' })
+          return
+        }
+        await ElMessageBox.confirm(detail, title, { type: 'warning', confirmButtonText: '查看预览', cancelButtonText: '取消' })
+      } catch { return }
+      if (scope !== u9Scope || disposed) return
     }
-    const headerOnly = preview.state === 'CreateRequired' && preview.componentCount === 0
+    if (!preview.writePreview || !review && !['CreateRequired', 'ModifyRequired'].includes(preview.state))
+      throw new Error('缺少可核实的同步预览，请刷新后重试。')
+    const creating = preview.state === 'CreateRequired' || review && preview.writePreview.operation === 0
+    if (!review) u9BomStates.value[row.key] = creating ? 'create-pending' : 'modify-pending'
+    const headerOnly = creating && preview.componentCount === 0
     if (headerOnly) {
       u9BomStates.value = { ...u9BomStates.value, [row.key]: 'waiting-components' }
       ElMessage.info('BOM料号已就绪；U9C不接受零子件BOM，BOM审核产生首个正式子件后系统会自动创建A1 BOM，无需二次操作。')
       return
     }
-    const operation = preview.state === 'CreateRequired' ? '创建BOM并同步子件' : '同步审核通过的子件'
+    const operation = creating ? '创建BOM并同步子件' : '同步审核通过的子件'
     const required = preview.writePreview.requiredConfirmation
     try {
       await ElMessageBox.confirm(
@@ -838,7 +855,7 @@ watch(() => props.active, (active, previous) => {
               <span v-if="row.header?.materialCode && u9BomStates[row.key] === 'historical'" class="is-muted">{{ u9BomStateText(row) }}</span>
               <button v-else-if="row.header?.materialCode && u9BomStates[row.key] === 'failed'" type="button" class="bom-overview__reason"
                 @click="ElMessage.error(u9Reasons[row.key])">{{ u9BomStateText(row) }}<small>{{ u9Reasons[row.key] }}</small></button>
-              <button v-else-if="canEditRow(row.project, row.headerKind) && isHeaderEligible(row) && row.header?.materialCode" type="button" class="bom-overview__sync" :class="{ 'is-warning': u9BomStates[row.key] === 'blocked' }" :disabled="!!syncingRowKey" @click="syncU9Bom(row)">{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }}</button>
+              <button v-else-if="canEditRow(row.project, row.headerKind) && isHeaderEligible(row) && row.header?.materialCode" type="button" class="bom-overview__sync" :class="{ 'is-warning': ['blocked', 'review'].includes(u9BomStates[row.key] ?? '') }" :title="u9BomStates[row.key] === 'review' ? u9Reasons[row.key] : undefined" :disabled="!!syncingRowKey" @click="syncU9Bom(row)">{{ syncingRowKey === row.key ? '检查中…' : u9BomStateText(row) }}</button>
               <span v-else :class="row.header?.materialCode ? 'is-muted' : 'is-warning'">{{ u9BomStateText(row) }}</span>
             </td>
             </template>

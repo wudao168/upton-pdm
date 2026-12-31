@@ -37,7 +37,7 @@
   function summary(row) {
     if (!row.lotId) return row.code + ' · ' + row.name;
     return [row.projectCode, row.route === 'Self' ? '自制' : '外协', row.drawingNumber, row.revision, row.partName, row.packageNumber,
-      '批次 ' + row.lotId.slice(0, 8), row.workstationName, '待检 ' + row.remainingQuantity + ' ' + (row.unit || '')].filter(Boolean).join(' · ');
+      '批次 ' + row.lotId.slice(0, 8), row.workstationName, (row.sourceKind === 'ReworkReceived' ? '待复检 ' : '待检 ') + row.remainingQuantity + ' ' + (row.unit || '')].filter(Boolean).join(' · ');
   }
   function fileData(file) {
     return new Promise(function (resolve, reject) {
@@ -165,16 +165,17 @@
         return !r.qualified && remaining(r) > 0 && r.kind === options.kind && r.disposition === 'rework' &&
           (!incoming || r.lotId === target.lotId);
       });
-      var choices = templates.map(function (t, index) {
+      var returned = incoming && target.sourceKind === 'ReworkReceived';
+      var choices = returned ? '' : templates.map(function (t, index) {
         return option('t' + index, (t.station ? t.station + ' · ' : '') + t.name + ' v' + t.version);
       }).join('');
-      if (incoming && !templates.length) choices = option('quick', '按数量检验');
+      if (incoming && !templates.length && (!returned || !rechecks.length)) choices = option('quick', '按数量检验');
       choices += rechecks.map(function (r, i) {
         return option('r' + i, '复检 · ' + r.station + ' · ' + (r.template ? r.template.name : '按数量检验') + ' · ' + r.createdAt.slice(0, 10) +
           (incoming ? ' · 剩余 ' + remaining(r) : '') + ' · ' + r.id.slice(0, 6));
       }).join('');
       var header = '<div class="summary">' + esc(summary(target)) + '</div>';
-      if (!choices) { show(header + '<p>本项目尚无装配模板，请先在项目质量页配置。</p>'); return; }
+      if (!choices) { show(header + (returned ? '<p>请核对该批次原不合格记录及复检数量。</p>' : '<p>本项目尚无装配模板，请先在项目质量页配置。</p>')); return; }
       show(header + '<form novalidate><fieldset id="fields"><label>检验模板' + (rechecks.length ? ' / 复检记录' : '') +
         '<select id="template">' + (templates.length > 1 || !incoming && !templates.length ? option('', '请选择') : '') + choices +
         '</select></label><div id="entry"></div></fieldset></form>');
@@ -279,7 +280,7 @@
         templateVersion: template ? template.version : 0, originalId: original && original.id, station: station, values: values,
         files: attachments.all || [], remark: remark, releasePackageId: incoming ? target.releasePackageId : null,
         lotId: incoming ? target.lotId : null, workstationId: incoming ? target.workstationId : null,
-        quantity: total, failedQuantity: failed, disposition: disposition } };
+        sourceKind: incoming ? target.sourceKind : undefined, quantity: total, failedQuantity: failed, disposition: disposition } };
     }
     async function submit() {
       if (!pending) {

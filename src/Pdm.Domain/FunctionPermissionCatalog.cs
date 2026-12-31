@@ -19,7 +19,7 @@ public static class FunctionPermissionCatalog
         or "release.outside.create" or "release.finalize"
         or PermissionCodes.ElectricalDrawingUpload
         or ElectricalDrawingReleasePermissions.View or ElectricalDrawingReleasePermissions.Submit or ElectricalDrawingReleasePermissions.Final
-        or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign
+        or PermissionCodes.ProjectChildManagerAssign or PermissionCodes.ProjectCustomPositionAssign or PermissionCodes.ProjectManagerClaim
         or PermissionCodes.ProductionFlowControl or PermissionCodes.ProductionStatusView or PermissionCodes.BomEntryOptionsManage
         or PermissionCodes.ProductionTrackingManage or PermissionCodes.ProductionPackageCancel or PermissionCodes.ProductionTrackingSettings
         or PermissionCodes.ProjectApplicationBudgetAdd or PermissionCodes.ProjectBudgetAdjustmentReceive
@@ -42,6 +42,7 @@ public static class FunctionPermissionCatalog
         or AuthorizationActions.ProjectDingTalkBindingManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
         || code is ProductionCenterPermissions.SupplyView or ProductionCenterPermissions.SupplyFollow
+        || ProductionCenterPermissions.SupplyDetailCodes.Contains(code)
         || ProductionCenterPermissions.NewCodes.Contains(code)
         || WorkshopPermissions.Codes.Contains(code)
         || ElectricalReleasePermissions.Codes.Contains(code)
@@ -279,6 +280,13 @@ public static class FunctionPermissionCatalog
             var view = result.FirstOrDefault(item => item.Module == operation.Module && item.Code.EndsWith(".view"));
             if (view is not null) result[result.IndexOf(operation)] = operation with { Dependencies = operation.Dependencies.Append(view.Code).Distinct().ToArray() };
         }
+        // 主项目认领只依赖项目查看和写入，不需要读取历史项目岗位目录。
+        result.Add(new(PermissionCodes.ProjectManagerClaim, "认领主项目（仅本人）", "项目分工",
+            "仅可将本人设为本公司已分配执行事业部且项目经理空缺的主项目经理。不能代他人认领或更换现任经理。", Sensitive: true)
+        {
+            Scope = "project", Action = "edit", Dependencies = [PermissionCodes.ProjectView, ProjectCenterPermissions.Write],
+            Routes = [new("POST", "/api/projects/{projectId:guid}/staffing/claim") { ProjectAuthorizedByHandler = true }]
+        });
         // 生产状态独立授权，不能添加到现有生产操作的通用前置权限。
         result.Add(new(PermissionCodes.ProductionStatusView, "查看生产状态", "生产跟踪", "在授权项目中查看发布包、批次和生产进度。", Sensitive: true)
         {

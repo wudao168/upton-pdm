@@ -118,6 +118,7 @@ public sealed partial class InMemoryPdmRepository : IReleaseReviewStore
     {
         StartedAt = source.StartedAt,
         ElapsedMs = source.ElapsedMs, Seen = source.Seen, Total = source.Total,
+        ViewedPages = source.ViewedPages.ToDictionary(p => p.Key, p => p.Value.ToArray()),
         Times = source.Times.ToDictionary(p => p.Key, p => p.Value.ToArray())
     };
 

@@ -4,8 +4,10 @@ using System.ComponentModel;
 using System.Linq;
 using Microsoft.Win32;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Upton.Pdm.ClientShared;
 using Button = System.Windows.Controls.Button;
 using Color = System.Windows.Media.Color;
 using ColorConverter = System.Windows.Media.ColorConverter;
@@ -17,7 +19,8 @@ namespace Upton.Pdm.Desktop;
 
 public partial class DesktopNotificationPopup : Window
 {
-    private const double CardWidth = 420;
+    private const double CardWidth = 500;
+    private const double CardHeight = 300;
     private const double CardInset = 16;
     private bool closingFromOwner;
     private System.Windows.Point monitorBottomRight;
@@ -25,6 +28,7 @@ public partial class DesktopNotificationPopup : Window
     internal DesktopNotificationPopup(string theme)
     {
         InitializeComponent();
+        Resources["PopupCardHeight"] = CardHeight;
         ApplyTheme(theme);
         SizeChanged += (_, args) => AnchorVertically(args.NewSize.Height);
     }
@@ -37,7 +41,6 @@ public partial class DesktopNotificationPopup : Window
         var scroll = IsVisible ? PopupItems.Template.FindName("PopupScroll", PopupItems) as ScrollViewer : null;
         var offset = scroll?.VerticalOffset ?? 0;
         PopupItems.ItemsSource = messages.Select(message => new DesktopReminderCard(message)).ToArray();
-        PopupCount.Text = $"{messages.Count} 条待关闭";
         if (scroll is null) return;
 
         PositionAtMonitorCorner();
@@ -53,6 +56,7 @@ public partial class DesktopNotificationPopup : Window
         var size = transform.Transform(new System.Windows.Vector(workArea.Width, workArea.Height));
         var padding = PopupItems.Padding;
         Width = Math.Min(CardWidth, size.X - 2 * CardInset) + padding.Left + padding.Right;
+        Resources["PopupCardHeight"] = Math.Min(CardHeight, size.Y - 2 * CardInset);
         MaxHeight = size.Y - 2 * (CardInset - padding.Bottom);
         PositionAtMonitorCorner();
         Show();
@@ -68,6 +72,16 @@ public partial class DesktopNotificationPopup : Window
     private void AnchorVertically(double height) =>
         Top = monitorBottomRight.Y - Math.Min(MaxHeight, height) - CardInset + PopupItems.Padding.Bottom;
 
+    private void CardMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (sender is not ScrollViewer card || PopupItems.Template.FindName("PopupScroll", PopupItems) is not ScrollViewer stack) return;
+        if (e.Delta > 0 ? card.VerticalOffset > 0 : card.VerticalOffset < card.ScrollableHeight) return;
+
+        // 单张卡片滚到边界后，继续滚动整组提醒。
+        e.Handled = true;
+        stack.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = UIElement.MouseWheelEvent });
+    }
+
     private void ApplyTheme(string theme)
     {
         var dark = theme == "c" || theme == "a" && Equals(Registry.GetValue(
@@ -81,9 +95,12 @@ public partial class DesktopNotificationPopup : Window
         Resources["PopupIcon"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#5EE4AB" : "#0F7658");
         Resources["PopupPriorityIcon"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#F5A524" : "#92400E");
         Resources["PopupPrioritySurface"] = highContrast ? SystemColors.WindowBrush : Brush(dark ? "#2D2305" : "#FFF6DF");
-        Resources["PopupAccent"] = highContrast ? SystemColors.WindowTextBrush : Brush("#10B981");
-        Resources["PopupHeading"] = highContrast ? SystemColors.HighlightBrush : Brush("#047857");
-        Resources["PopupHeadingText"] = highContrast ? SystemColors.HighlightTextBrush : Brush("#FFFFFF");
+        var accent = Brush(ClientActionColors.Green);
+        Resources["PopupAccent"] = highContrast ? SystemColors.WindowTextBrush : accent;
+        Resources["PopupAction"] = highContrast ? SystemColors.HighlightBrush : accent;
+        Resources["PopupActionHover"] = highContrast ? SystemColors.HighlightBrush : Brush(ClientActionColors.GreenHover);
+        Resources["PopupActionFocus"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#F4FAF7" : "#174D3D");
+        Resources["PopupActionText"] = highContrast ? SystemColors.HighlightTextBrush : Brush("#FFFFFF");
     }
 
     private static SolidColorBrush Brush(string hex)

@@ -32,6 +32,9 @@ public sealed partial class PdmWorkflowService
 
         var settings = await repository.GetSystemSettingsAsync(cancellationToken);
         var rows = await ReadCurrentBomAsync(projectId, kind, cancellationToken);
+        if (rows.Any(row => row.HistoricalOrigin is not null))
+            return rows.ToDictionary(row => row.Id, row => new List<string> {
+                row.IsHistoricalRestricted ? HistoricalReleaseGuard.Issue(row) : HistoricalReleaseGuard.SupplementOnly });
         var issues = rows.ToDictionary(item => item.Id, _ => new List<string>());
         var included = rows.Where(IsPublishableBomItem).ToArray();
         var required = ReleaseRequiredFields(kind, settings.ValidationRules);

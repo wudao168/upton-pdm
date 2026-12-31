@@ -194,7 +194,7 @@
       state.pendingAction = state.controlInput = null;
       state.controlChoices = [];
     }
-    var actions = availableActions(); state.action = actions.find(function (a) { return prior && a.kind === prior.kind && a.lotId === prior.lotId && a.workstationId === prior.workstationId; }) || (actions.length === 1 ? actions[0] : null); state.quantity = state.action ? state.action.remainingQuantity : 0; }
+    var actions = availableActions(); state.action = actions.find(function (a) { return prior && a.kind === prior.kind && a.sourceKind === prior.sourceKind && a.lotId === prior.lotId && a.workstationId === prior.workstationId; }) || (actions.length === 1 ? actions[0] : null); state.quantity = state.action ? state.action.remainingQuantity : 0; }
   async function scan(code) { if (!code.trim()) throw new Error('请先扫描二维码。'); resetSelection(); render(); var matches = await api('/api/production-mobile/scan?code=' + encodeURIComponent(code.trim())); if (!matches.length) throw new Error('未找到可访问的有效批次，请核对图纸和项目权限。');
     if (matches.length > 1) { state.matches = matches; modal('请选择发布批次', '<select id="scan-match" aria-label="发布批次">' + matches.map(function (m, i) { return '<option value="' + i + '">' + esc(m.packageNumber + ' · ' + m.drawingNumber + ' · ' + m.status) + '</option>'; }).join('') + '</select><p class="muted">此二维码对应多条记录，请按纸质图纸的发布批次核对。</p>', button('返回', 'close') + button('选择', 'choose-scan', 'primary')); return; }
     await select(matches[0]); }
@@ -299,7 +299,7 @@
     if (key === 'printer-create') { var printers = state.printerCatalog.printers.slice(); printers.push({ id: uuid(), name: $('printer-name').value.trim(), printerName: $('printer-queue').value.trim(), agentUsername: $('printer-agent').value.trim(), isActive: true }); await api('/api/production-mobile/printers', 'PUT', { printers: printers, expectedRowVersion: state.printerCatalog.rowVersion }); await loadPrinters(); printerDialog(); return; }
     if (key === 'submit') { if (state.completed || !state.action) return; var a = state.action; validateQuantity(state.quantity, a.remainingQuantity);
       if (opensInspection(a)) { inspect('incoming', a, state.quantity); return; }
-      if (a.kind === 'Issue' || a.kind === 'Rework' || a.kind === 'Scrap') { state.pendingAction = a; modal(a.label, '<p class="body">本次数量 ' + state.quantity + '</p><input id="operation-text" placeholder="' + (a.kind === 'Issue' ? '实际领料人姓名' : '请填写原因') + '">', button('返回', 'close') + button('确认', 'submit-extra', 'primary')); return; }
+      if (['Issue', 'Rework', 'Scrap', 'ConcessionAccepted', 'SupplierReturned'].indexOf(a.kind) >= 0) { state.pendingAction = a; modal(a.label, '<p class="body">本次数量 ' + state.quantity + '</p><input id="operation-text" placeholder="' + (a.kind === 'Issue' ? '实际领料人姓名' : '请填写原因') + '">', button('返回', 'close') + button('确认', 'submit-extra', 'primary')); return; }
       await submit(a, state.quantity); return;
     }
     if (key === 'submit-extra') { var text = $('operation-text').value.trim(); if (!text) throw new Error('请填写领料人或原因。'); await submit(state.pendingAction, state.quantity, state.pendingAction.kind === 'Issue' ? null : text, state.pendingAction.kind === 'Issue' ? text : null); return; }

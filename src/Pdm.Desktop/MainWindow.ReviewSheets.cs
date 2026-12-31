@@ -40,7 +40,7 @@ public partial class MainWindow
             var detail = new
             {
                 documentId, versionId, page = sheet.Page, pageCount = sheet.Count, active,
-                idleSeconds = active ? unchecked((uint)Environment.TickCount - input.Tick) / 1000 : 0
+                idleSeconds = active ? unchecked((uint)Environment.TickCount - input.Tick) / 1000d : 0
             };
             await WorkspaceView.CoreWebView2.ExecuteScriptAsync(
                 $"window.dispatchEvent(new CustomEvent('pdm-review-sheet', {{ detail: {Serialize(detail)} }}));");

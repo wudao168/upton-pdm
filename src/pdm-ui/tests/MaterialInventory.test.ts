@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MaterialInventory from '../src/components/MaterialInventory.vue'
+import { copyText } from '../src/copyText'
 
 const api = vi.hoisted(() => ({
   listMaterialInventory: vi.fn(),
@@ -9,6 +10,7 @@ const api = vi.hoisted(() => ({
 }))
 
 vi.mock('../src/api', () => api)
+vi.mock('../src/copyText', () => ({ copyText: vi.fn() }))
 
 const inventoryRow = {
   organizationCode: '7',
@@ -92,6 +94,27 @@ describe('MaterialInventory', () => {
     expect(searchPanel.find('[aria-label="相似库存查询"]').exists()).toBe(false)
     expect(searchPanel.find('.el-table').exists()).toBe(false)
     expect(wrapper.get('.material-inventory__results').find('.el-table').exists()).toBe(true)
+  })
+
+  it('点击料号和规格复制原值，空规格只显示占位符', async () => {
+    const response = await api.listMaterialInventory()
+    api.listMaterialInventory.mockResolvedValue({
+      ...response,
+      items: [inventoryRow, { ...inventoryRow, materialCode: '01020141560', specification: '' }],
+      total: 2,
+    })
+    const wrapper = mount(MaterialInventory, {
+      props: { token: 'token' },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+
+    await wrapper.get('button[aria-label="复制料号 01020141559"]').trigger('click')
+    await wrapper.get('button[aria-label="复制规格 60W5件套"]').trigger('click')
+    expect(vi.mocked(copyText).mock.calls).toEqual([['01020141559', '料号'], ['60W5件套', '规格']])
+    expect(wrapper.findAll('button[aria-label^="复制规格 "]')).toHaveLength(1)
+    expect(wrapper.findAll('.el-table__body-wrapper tr')[1].findAll('td')[4].text()).toBe('—')
+    wrapper.unmount()
   })
 
   it('修改筛选条件后应用搜索时才请求库存', async () => {

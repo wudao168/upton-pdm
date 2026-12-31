@@ -39,7 +39,9 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
     {
         var status = await StatusAsync(package, taskId, actor, ct);
         if (!status.Complete)
-            throw new PdmRuleException($"还有{status.Total-status.Seen}项未审完，请查看全部图页和明细，还需至少{(status.RemainingMs+999)/1000}秒。");
+            throw new PdmRuleException(status.RemainingMs == 0
+                ? "还有未查看的图页，请查看全部送审图页。"
+                : $"审核计时尚未完成，还需至少 {status.RemainingMs / 1000m:0.###} 秒。");
         if (package.DrawingReview is { } review && review.Items.Any(item =>
             !ReleaseDrawingReviewService.IsDrawingConfirmed(review, item, taskId, actor)))
             throw new PdmRuleException("本次送审图纸尚未逐张确认，请在图档页完成审核。");
@@ -58,14 +60,14 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
             {
                 if (review.HasPreservedConfirmation(taskId, item.Token)) continue;
                 targets.Add(new("drawing:" + item.Token, "drawing", item.DocumentId,
-                    item.FileName, "送审原图", timing.DrawingSeconds * 1000L, item.VersionId));
+                    item.FileName, "送审原图", ReleaseReviewTiming.Milliseconds(timing.DrawingSeconds), item.VersionId));
             }
         }
         foreach (var file in package.ElectricalDrawingFiles)
         {
             var pages = await store.ReadElectricalPageCountAsync(package, file, ct);
             targets.Add(new($"pdf:{file.VersionId}:{file.Sha256}", "pdf", file.FileId, file.FileName,
-                "电气图纸", timing.DrawingSeconds * 1000L, file.VersionId, pages));
+                "电气图纸", ReleaseReviewTiming.Milliseconds(timing.DrawingSeconds), file.VersionId, pages));
         }
 
         var removed = package.ConfirmedRemovedBomItemIds.ToHashSet();
@@ -155,7 +157,7 @@ public sealed class ReleaseReviewService(IPdmRepository repository, TimeProvider
                 detail = $"{plate.Model} · {plate.PowerSupply} · {plate.RatedPower:G29} · {plate.Dimensions} · {plate.AirPressure} · {plate.Weight} · {plate.FactoryDate:yyyy-MM-dd}";
             }
             var key = "item:" + ReleaseReviewPlan.Fingerprint(new { item.Id, label, detail, item.Weight, deletion });
-            targets.Add(new(key,"item",item.Id,label,detail,timing.ItemSeconds * 1000L));
+            targets.Add(new(key,"item",item.Id,label,detail,ReleaseReviewTiming.Milliseconds(timing.ItemSeconds)));
         }
     }
 }

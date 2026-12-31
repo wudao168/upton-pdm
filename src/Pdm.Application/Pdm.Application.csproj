@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Pdm.Domain\Pdm.Domain.csproj" />
+    <EmbeddedResource Include="SupplyNodeTemplates.json" LogicalName="SupplyNodeTemplates.json" />
     <EmbeddedResource Include="PressFitLimits.json" LogicalName="PressFitLimits.json" />
   </ItemGroup>
 </Project>

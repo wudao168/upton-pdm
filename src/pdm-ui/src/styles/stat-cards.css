@@ -112,6 +112,9 @@
   place-items: center;
   color: #fff;
 }
+/* 卡片圆形图标保留图形，区别于工具栏按钮的前导图标。 */
+:root body .pdm-stat-card__icon > svg[data-pdm-leading-icon] { display: block !important; }
+
 :root body .pdm-overview-alerts > .pdm-overview-shipping {
   --pdm-stat-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h11v11H3zM14 10h4l3 4v3h-7'/%3E%3Ccircle cx='7' cy='18' r='2'/%3E%3Ccircle cx='18' cy='18' r='2'/%3E%3C/svg%3E");
 }

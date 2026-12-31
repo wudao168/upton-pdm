@@ -7,9 +7,9 @@ namespace Upton.Pdm.Domain.Tests;
 public sealed partial class HistoricalBomProtectionTests
 {
     [Theory]
-    [InlineData(BomKind.Standard, ReleaseScope.StandardFormal, true, false)]
+    [InlineData(BomKind.Standard, ReleaseScope.StandardSupplement, true, false)]
     [InlineData(BomKind.NonStandard, ReleaseScope.NonStandardSupplement, false, true)]
-    [InlineData(BomKind.Electrical, ReleaseScope.ElectricalFormal, true, true)]
+    [InlineData(BomKind.Electrical, ReleaseScope.ElectricalSupplement, true, true)]
     public async Task RestrictedHistoryBlocksFrozenPackagesAndUnboundU9Commands(
         BomKind kind, ReleaseScope scope, bool archived, bool phantom)
     {

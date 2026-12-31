@@ -635,6 +635,7 @@ export interface RolePermissionDirectory {
 export interface CreateRoleInput { name: string; description: string; sourceRoleCode: string }
 export interface SaveProjectOrganizationInput { id?: string; name: string; projectCompanyCode: string; modelCompanyCode: string; isActive: boolean }
 export interface SaveOrganizationUnitInput { id?: string; organizationId: string; parentUnitId?: string; code: string; name: string; kind: OrganizationUnitKind; canArchiveStandardLibrary?: boolean; canManufacture: boolean; isActive: boolean; sortOrder: number }
+export type MainProjectStaffingUpdate = MainProjectStaffingInput | 'claim-self'
 export interface MainProjectStaffingInput { primaryProjectManager: string; collaborativeProjectManagers: string[]; designLeads: string[] }
 export interface DocumentNode {
   drawingVersion?: string
@@ -947,6 +948,7 @@ export interface BomItem {
   nameplateContent?: import('./projectNameplate').NameplateContent | null
   displayRevision?: string
   isPublishedInBom?: boolean
+  historicalBaselineUnchanged?: boolean
   bomPublishedVersion?: string
   relationOptionId?: string
   maintainedItem?: BomItem
@@ -982,7 +984,7 @@ export interface BomItem {
   parentDrawingNumber?: string
   isHistoricalRestricted?: boolean
   historicalRestrictionLabel?: string | null
-  sourceQuantityState?: { history?: { code?: string; total: number; mother: string; importedAt: string; version: string } | null } | null
+  sourceQuantityState?: { history?: { code?: string; unit?: string; total: number; mother: string; importedAt: string; version: string } | null } | null
   source?: 'U9History' | 'Auto' | 'Manual' | 'MaterialRelation' | 'EngineeringKit' | 'Summary' | 'MaterialCopy'
   relationMainBomItemId?: string
   relationAllocations?: MaterialRelationAllocation[]
@@ -2541,7 +2543,7 @@ export interface U9BomWriteExecution {
   executedAt: string
 }
 
-export type ProjectBomU9SyncState = 'Empty' | 'CreateRequired' | 'AwaitingApproval' | 'ModifyRequired' | 'UpToDate' | 'HistoricalReadOnly'
+export type ProjectBomU9SyncState = 'Empty' | 'CreateRequired' | 'AwaitingApproval' | 'ModifyRequired' | 'UpToDate' | 'HistoricalReadOnly' | 'ReviewRequired'
 
 export interface ProjectBomU9SyncPreview {
   projectId: string
@@ -2867,13 +2869,13 @@ export interface ProjectProcurementTrackingItem {
 export interface ProcurementManufacturing {
   flowStatus?: import('./productionTracking').ProductionPackageFlow
   releasePackageId: string; lineId: string; revision: string; publishedAt: string; receivedAt?: string | null
-  status: string; assignedQuantity: number; submittedQuantity: number; qualifiedQuantity: number; issuedQuantity: number
+  status: string; assignedQuantity: number; submittedQuantity: number; qualifiedQuantity: number; issuedQuantity: number; concededQuantity?: number
   requiredOn?: string | null; forecastOn?: string | null; responsible?: string | null; suppliers?: string | null; latestNote?: string | null
   qualifiedAt?: string | null; issuedAt?: string | null; batches: ProcurementManufacturingBatch[]
 }
 export interface ProcurementManufacturingBatch {
   id: string; route: string; quantity: number; status: string; supplier?: string | null; assignee?: string | null
-  promisedOn?: string | null; deliveredQuantity: number; submittedQuantity: number; qualifiedQuantity: number; issuedQuantity: number
+  promisedOn?: string | null; deliveredQuantity: number; submittedQuantity: number; qualifiedQuantity: number; issuedQuantity: number; concededQuantity?: number
   history: import('./productionTracking').ProductionMovement[]
 }
 

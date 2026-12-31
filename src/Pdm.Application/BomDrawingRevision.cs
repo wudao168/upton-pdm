@@ -152,6 +152,7 @@ public static class BomDrawingRevision
             {
                 DisplayRevision = value,
                 IsPublishedInBom = match is not null,
+                HistoricalBaselineUnchanged = item.HistoricalOrigin is null ? null : HistoricalDetailService.Unchanged(item),
                 BomPublishedVersion = match?.Label
             };
             var label = item.SourceDocumentId is Guid id ? revisions.GetValueOrDefault(id) ?? "未发布" : ForHistory(item, []);

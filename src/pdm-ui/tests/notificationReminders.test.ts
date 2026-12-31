@@ -105,13 +105,15 @@ describe('notification popups', () => {
       await vi.advanceTimersByTimeAsync(9000)
       expect(wrapper.emitted('dismiss')).toBeUndefined()
 
-      await wrapper.findAll('article')[1].get('footer button:first-child').trigger('click')
+      const buttons = wrapper.findAll('article')[1].findAll('footer button')
+      expect(buttons.map(button => button.text())).toEqual(['关闭', '查看'])
+      await buttons[1].trigger('click')
       expect(wrapper.emitted('open')).toEqual([[second]])
       await wrapper.setProps({ notifications: [first] })
       await vi.advanceTimersByTimeAsync(16000)
       await wrapper.get('article').trigger('keydown.esc')
       expect(wrapper.emitted('dismiss')).toBeUndefined()
-      await wrapper.get('footer button:last-child').trigger('click')
+      await wrapper.get('footer button:first-child').trigger('click')
       expect(wrapper.emitted('dismiss')).toEqual([[first.id]])
     } finally {
       wrapper.unmount()

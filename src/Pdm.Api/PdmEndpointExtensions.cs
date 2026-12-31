@@ -824,6 +824,12 @@ public static class PdmEndpointExtensions
             return Results.Ok(await workflow.SetProjectExecutionUnitAsync(projectId, request.ExecutionUnitId, actor, role, cancellationToken));
         });
 
+        api.MapPost("/projects/{projectId:guid}/staffing/claim", async (Guid projectId, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
+        {
+            var (actor, _) = CurrentUser(context.User);
+            return Results.Ok(await workflow.ClaimMainProjectAsync(projectId, actor, cancellationToken));
+        });
+
         api.MapPut("/projects/{projectId:guid}/staffing", async (Guid projectId, UpdateMainProjectStaffingRequest request, HttpContext context, PdmWorkflowService workflow, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);

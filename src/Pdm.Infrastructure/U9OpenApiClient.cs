@@ -329,10 +329,10 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         request.Headers.TryAddWithoutValidation("token", Required(token, "U9C Token"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-        using var response = await SendAsync(request, "U9C业务", cancellationToken);
+        using var response = await SendAsync(request, "U9C业务", cancellationToken, classifyFailure: true);
         var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
-            throw new PdmRuleException($"U9C业务请求失败：HTTP {(int)response.StatusCode}。");
+            throw new U9RequestException($"U9C业务请求失败：HTTP {(int)response.StatusCode}。", (int)response.StatusCode);
 
         using var document = ParseJson(responseJson, "U9C业务响应不是有效JSON。");
         var root = document.RootElement;
@@ -503,15 +503,23 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         request.Headers.TryAddWithoutValidation("token", Required(token, "U9C Token"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-        using var response = await SendAsync(request, "U9C BOM查询", cancellationToken);
+        using var response = await SendAsync(request, "U9C BOM查询", cancellationToken, classifyFailure: !forRemoval);
         var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
-            throw new PdmRuleException($"U9C BOM查询请求失败：HTTP {(int)response.StatusCode}。");
+        {
+            var message = $"U9C BOM查询请求失败：HTTP {(int)response.StatusCode}。";
+            if (forRemoval) throw new PdmRuleException(message);
+            throw new U9RequestException(message, (int)response.StatusCode);
+        }
 
         using var document = ParseJson(responseJson, "U9C BOM查询响应不是有效JSON。");
         var root = document.RootElement;
         var responseCode = ReadInt(root, "ResCode") ?? throw new PdmRuleException("U9C BOM查询响应缺少ResCode。");
         if (forRemoval) RequireRemovalData(root, "母件 BOM");
+        if (responseCode == 0 && (ReadBool(root, "Success") == false ||
+            !TryGet(root, "Data", out var rows) || rows.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ||
+            rows.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(rows.GetString())))
+            throw new U9BomReviewRequiredException("U9C 未返回有效的 BOM 查询结果，无法确认母件是否为空，请人工复核。");
         var data = ReadDataRows(root).ToArray();
         if (history && data.Any(row => !TryGet(row, "BOMComponents", out _) && !TryGet(row, "m_bOMComponents", out _)))
             throw new PdmRuleException("U9C 未返回完整子件集合，请重新核对。");
@@ -663,7 +671,8 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
     private async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,
         string operation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool classifyFailure = false)
     {
         try
         {
@@ -671,10 +680,12 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            if (classifyFailure) throw new U9RequestException($"{operation}请求超时。", timedOut: true);
             throw new PdmRuleException($"{operation}请求超时。");
         }
-        catch (HttpRequestException)
+        catch (HttpRequestException error)
         {
+            if (classifyFailure) throw new U9RequestException($"{operation}无法连接到已配置的U9C地址。", (int?)error.StatusCode);
             throw new PdmRuleException($"{operation}无法连接到已配置的U9C地址。");
         }
     }

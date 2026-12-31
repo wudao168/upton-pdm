@@ -15,10 +15,12 @@ internal static class ProductionStateJson
         var resolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver();
         resolver.Modifiers.Add(type =>
         {
-            if (type.Type != typeof(ProductionLot)) return;
-            foreach (var field in new[] { nameof(ProductionLot.Supply), nameof(ProductionLot.SupplyArchives) })
+            string[] privateFields = type.Type == typeof(ProductionLot)
+                ? [nameof(ProductionLot.Supply), nameof(ProductionLot.SupplyArchives), nameof(ProductionLot.SupplyDetail)]
+                : type.Type == typeof(SupplyArchive) ? [nameof(SupplyArchive.Detail)] : [];
+            foreach (var field in privateFields)
             {
-                var member = typeof(ProductionLot).GetProperty(field)!;
+                var member = type.Type.GetProperty(field)!;
                 var name = JsonNamingPolicy.CamelCase.ConvertName(field);
                 var ignored = type.Properties.FirstOrDefault(p => p.Name == name);
                 if (ignored is not null) type.Properties.Remove(ignored);

@@ -12,7 +12,11 @@ public sealed record InspectionReading(decimal[]? Numbers, bool? Passed, Inspect
 public sealed record InspectionValue(decimal[] Numbers, bool? Passed, InspectionFile[] Files, bool Qualified);
 public sealed record SubmitInspection(Guid RequestId, string Kind, Guid? TemplateId, int TemplateVersion, Guid? OriginalId,
     string? Station, InspectionReading[]? Values, InspectionUpload[]? Files, string? Remark, Guid? ReleasePackageId,
-    Guid? LotId, Guid? WorkstationId, decimal Quantity, decimal FailedQuantity, string? Disposition);
+    Guid? LotId, Guid? WorkstationId, decimal Quantity, decimal FailedQuantity, string? Disposition)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceKind { get; init; }
+}
 public sealed record InspectionResult(Guid Id, Guid ProjectId, string Kind, InspectionTemplate? Template, string Station,
     InspectionValue[] Values, InspectionFile[] Files, string Remark, Guid? ReleasePackageId, Guid? LotId,
     Guid? WorkstationId, decimal Quantity, decimal FailedQuantity, string Disposition, string ActorName,
@@ -28,7 +32,7 @@ public sealed record InspectionEntry(InspectionResult Result, string Actor, stri
 public sealed record InspectionCatalog(long Version, InspectionTemplate[] Templates);
 public sealed record InspectionPending(Guid ProjectId, string ProjectCode, string DrawingNumber, string PartName,
     string Route, Guid ReleasePackageId, Guid LotId, Guid WorkstationId, string WorkstationName, decimal RemainingQuantity,
-    string Unit, string Revision, string PackageNumber);
+    string Unit, string Revision, string PackageNumber, string? SourceKind = null);
 public sealed record InspectionPage(bool CanManage, bool CanAssemble, bool CanIncoming, bool CanReportIssue,
     InspectionTemplate[] Templates, InspectionResult[] Records);
 public sealed record InspectionProject(Guid Id, string Code, string Name);

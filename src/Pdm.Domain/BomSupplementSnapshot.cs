@@ -67,7 +67,7 @@ public static class BomSupplementSnapshot
         && string.Equals(item.Unit.Trim(), old.Unit.Trim(), StringComparison.OrdinalIgnoreCase)
         && item.EngineeringKitReferenceId == old.EngineeringKitReferenceId;
 
-    private static bool SameValues(BomItem item, BomItem old)
+    public static bool SameValues(BomItem item, BomItem old)
     {
         static string Text(string? value) => value?.Trim() ?? string.Empty;
         var sameRevision = Text(item.Revision) == Text(old.Revision);

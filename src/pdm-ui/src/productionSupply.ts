@@ -1,12 +1,18 @@
-import { requestJson } from './api'
+import { downloadExteriorSupplyFile, requestJson } from './api'
 import { productionRequestId } from './productionTracking'
 
 export interface SupplyNode { name: string; planned: string; actual?: string | null }
 export interface SupplyEntry {
-  requestId: string; kind: string; actor: string; at: string; text: string
+  requestId: string; kind: string; actor: string; at: string; text: string; reworkId?: string | null
   channel?: string; next?: string; before?: string; after?: string; party?: string; issueId?: string
+  counterparty?: string; confirmedOn?: string; issueType?: string; solution?: string; escalated?: boolean
+  change?: { number: string; previousQuantity?: number; proposedQuantity?: number; previousPromise?: string; proposedPromise?: string }
 }
-export interface SupplyLog { original?: string; category: string; nodes: SupplyNode[]; entries: SupplyEntry[] }
+export interface SupplyLog { original?: string; category: string; nodes: SupplyNode[]; entries: SupplyEntry[]; material?: { modulePosition?: string; impactStage?: string } }
+export interface SupplyEvent {
+  kind: string; date: string; quantity: number; reason?: string; operator?: string; reinspection?: boolean
+  reworkId?: string | null; previousReworkId?: string | null; disposition?: string; occurredAt?: string
+}
 export interface SupplyRow {
   releaseId: string; lotId: string; version: number; project: string; projectName: string; package: string
   materialCode: string; drawing: string; name: string; revision: string; unit: string
@@ -14,16 +20,38 @@ export interface SupplyRow {
   quantity: number; delivered: number; qualified: number; required?: string; promise?: string
   deliveredOn?: string; last?: string; next?: string; alert: string; node: string; nodeLate: boolean
   canEdit: boolean; canPromise: boolean; active: boolean; pending: boolean; risk: boolean; issues: number
-  events?: Array<{ kind: string; date: string; quantity: number }>; changeReason?: string
+  returning?: boolean; conceded?: number
+  rework?: { count: number; toDeliver: number; toReceive: number; toInspect: number; reason?: string
+    promise?: string; next?: string; overdue: boolean; canPromise: boolean }
+  events?: SupplyEvent[]; changeReason?: string
   log: SupplyLog; archives: Array<{ supplier: string; at: string; log: SupplyLog }>
 }
 export interface SupplyTotals {
-  unit: string; required: number; delivered: number; received: number; qualified: number; rework: number; scrap: number
+  unit: string; required: number; delivered: number; received: number; qualified: number; rework: number; scrap: number; conceded?: number; returned?: number
+}
+export interface SupplyDeliveryCounts {
+  batches: number; completed: number; overdue: number; dueToday: number; dueThree: number
+  dueWeek: number; unconfirmed: number; urgentOpen: number; completeData: number
+}
+export interface SupplyOnTimeRate { onTime: number; sample: number }
+export interface SupplySupplierDelivery { supplier: string; batches: number; overdue: number }
+export interface SupplyBottleneck {
+  lotId: string; drawing: string; name: string; revision: string; package: string
+  supplier: string; owner: string; promise?: string | null; status: string; delayDays: number
+  stage: string; remaining: number; unit: string
+}
+export interface SupplyDeliveryOverview {
+  today: string; counts: SupplyDeliveryCounts; originalOnTime: SupplyOnTimeRate; latestOnTime: SupplyOnTimeRate
+  latestPromise?: string | null; owners: string[]; suppliers: SupplySupplierDelivery[]
+  releaseMonths: { month: string; urgent: boolean; regular: boolean }[]
+  delayCategories: { category: string; count: number }[]; bottlenecks: SupplyBottleneck[]
 }
 export interface SupplyProjectSummary {
   project: string; name: string; drawings: number; ready: number; held: number; totals: SupplyTotals[]
+  overview?: SupplyDeliveryOverview
 }
 export interface QualityLot {
+  toReceiveAgain?: number; toReinspect?: number; reworkReason?: string; conceded?: number
   releaseId: string; lotId: string; project: string; package: string; route: string; drawing: string; name: string
   revision: string; unit: string; supplier?: string; received: number; qualified: number; toReceive: number; toInspect: number; stage: string
 }
@@ -56,4 +84,53 @@ export function supplyPlan(names: string[], start: string, end?: string): Supply
 export function openIssues(log: SupplyLog) {
   const resolved = new Set(log.entries.filter(entry => entry.kind === 'Resolve').map(entry => entry.issueId))
   return log.entries.filter(entry => entry.kind === 'Issue' && !resolved.has(entry.requestId))
+}
+
+export const supplyDetailPermissions = {
+  price: 'production.supply.price.view', editPrice: 'production.supply.price.edit', settlement: 'production.supply.settlement',
+  evidence: 'production.supply.evidence.view', editEvidence: 'production.supply.evidence.edit', change: 'production.supply.change',
+} as const
+
+export interface SupplyPrice {
+  status?: string | null; taxMode?: string | null; taxRate?: number | null; target?: number | null; firstQuote?: number | null
+  finalPrice?: number | null; historicalPrice?: number | null; freight?: number | null; paymentTerms?: string | null
+  contractNumber?: string | null; advance?: number | null; arrival?: number | null; acceptance?: number | null
+  retention?: number | null; deferredPricing?: boolean
+}
+export interface SupplyFinanceEntry {
+  id: string; reference: string; amount: number; date: string; note?: string; actor: string; recordedAt: string
+}
+export interface SupplyCommercial {
+  price: SupplyPrice; payments: SupplyFinanceEntry[]; invoices: SupplyFinanceEntry[]
+  changes: { id: string; number: string; previous?: number; proposed: number; at: string }[]
+  payable?: number | null; paid: number; invoiced: number; paymentStatus: string; invoiceStatus: string
+  savings?: number | null; unpricedAmount?: number | null
+}
+export interface SupplyEvidence {
+  id: string; name: string; kind: string; length: number; actor: string; recordedAt: string; visitId?: string
+}
+export interface SupplyVisit {
+  id: string; date: string; place: string; note: string; actor: string; recordedAt: string
+}
+export interface SupplyDetail {
+  batch: SupplyRow; today: string; drawingIssuedOn: string; material?: string; specification?: string; demand?: number
+  permissions: string[]; commercial?: SupplyCommercial; files: SupplyEvidence[]; visits: SupplyVisit[]
+  attachmentKinds: string[]; issueTypes: string[]; parties: string[]; impactStages: string[]
+  priceStatuses: string[]; taxModes: string[]; paymentTypes: string[]; firstReceipt: number; firstInspection: number
+}
+
+const detailPath = (row: Pick<SupplyRow, 'releaseId' | 'lotId'>) => '/api/production-tracking/supply/' +
+  encodeURIComponent(row.releaseId) + '/lots/' + encodeURIComponent(row.lotId)
+export const readSupplyDetail = (token: string, row: SupplyRow, signal: AbortSignal) =>
+  requestJson<SupplyDetail>(detailPath(row), { signal }, token)
+export const saveSupplyDetail = (token: string, row: SupplyRow, body: Record<string, unknown>) =>
+  requestJson<{ saved: boolean }>(detailPath(row), { method: 'POST', body: JSON.stringify(body) }, token)
+export const uploadSupplyEvidence = (token: string, row: SupplyRow, file: File, kind: string, requestId: string, visitId?: string) => {
+  const body = new FormData()
+  body.append('file', file); body.append('kind', kind); body.append('version', String(row.version)); body.append('requestId', requestId)
+  if (visitId) body.append('visitId', visitId)
+  return requestJson<{ saved: boolean }>(detailPath(row) + '/attachments', { method: 'POST', body }, token)
+}
+export async function downloadSupplyEvidence(token: string, row: SupplyRow, file: SupplyEvidence) {
+  await downloadExteriorSupplyFile(row.releaseId, row.lotId, file.id, file.name, token)
 }

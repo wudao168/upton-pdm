@@ -150,6 +150,7 @@ const u9ValidationResults = reactive<Record<string, U9ValidationResult>>({})
 const materials = ref<PdmMaterial[]>([])
 const materialTotal = ref(0)
 const materialPageLoading = ref(false)
+const materialPageFailed = ref(false)
 const categories = ref<MaterialCategory[]>([])
 const tasks = ref<MaterialSyncTask[]>([])
 type SyncTaskSelectionTable = { clearSelection: () => void }
@@ -192,6 +193,7 @@ const selectedCodeApplications = ref<MaterialCodeApprovalRow[]>([])
 const batchDecidingApplications = ref(false)
 type WorkflowResultLevel = 'success' | 'warning' | 'error'
 const query = ref('')
+const codeFilter = ref('')
 const nameFilter = ref('')
 const specificationFilter = ref('')
 const brandFilter = ref('')
@@ -199,6 +201,7 @@ const brandFilterOptions = ref<string[]>([])
 const brandFilterLoading = ref(false)
 const showArchived = ref(false)
 const appliedQuery = ref('')
+const appliedCodeFilter = ref('')
 const appliedNameFilter = ref('')
 const appliedSpecificationFilter = ref('')
 const appliedBrandFilter = ref('')
@@ -1029,6 +1032,7 @@ function loadMaterialPage(quiet = false): Promise<void> {
   const input = {
     ordinaryOnly: true,
     query: appliedQuery.value,
+    codeFilter: appliedCodeFilter.value,
     nameFilter: appliedNameFilter.value,
     specificationFilter: appliedSpecificationFilter.value,
     categoryCode: selectedMaterialCategoryCode.value,
@@ -1065,9 +1069,11 @@ async function fetchMaterialPage(input: Parameters<typeof listMaterialPage>[1], 
     materials.value = result.items
     materialTotal.value = result.total
     selectedMaterials.value = []
+    materialPageFailed.value = false
   } catch (error) {
     if (loadVersion !== materialLoadVersion || controller.signal.aborted) return
     if (quiet) { synchronizationPolls = 120; return }
+    materialPageFailed.value = true
     ElMessage.error(error instanceof Error ? error.message : '料品主档查询失败')
   } finally {
     if (loadVersion === materialLoadVersion) {
@@ -1085,6 +1091,7 @@ function resetAndLoadMaterialPage() {
 
 function searchMaterials() {
   appliedQuery.value = query.value.trim()
+  appliedCodeFilter.value = codeFilter.value.trim()
   appliedNameFilter.value = nameFilter.value.trim()
   appliedSpecificationFilter.value = specificationFilter.value.trim()
   appliedBrandFilter.value = brandFilter.value
@@ -1092,8 +1099,17 @@ function searchMaterials() {
   resetAndLoadMaterialPage()
 }
 
+const materialEmptyText = computed(() => {
+  if (loading.value || materialPageLoading.value) return '正在加载料品…'
+  if (materialPageFailed.value) return '料品列表加载失败，请点击刷新重试。'
+  return appliedQuery.value || appliedCodeFilter.value || appliedNameFilter.value || appliedSpecificationFilter.value || appliedBrandFilter.value || selectedMaterialCategoryCode.value
+    ? '没有符合筛选条件的料品'
+    : '尚未创建PLM料品'
+})
+
 const materialSearchInProgress = computed(() => materialPageLoading.value && !loading.value
-  && query.value.trim() === appliedQuery.value && nameFilter.value.trim() === appliedNameFilter.value
+  && query.value.trim() === appliedQuery.value && codeFilter.value.trim() === appliedCodeFilter.value
+  && nameFilter.value.trim() === appliedNameFilter.value
   && specificationFilter.value.trim() === appliedSpecificationFilter.value)
 
 function sortMaterials({ prop, order }: { prop?: string; order: 'ascending' | 'descending' | null }) {
@@ -1401,18 +1417,22 @@ async function saveMaterial() {
       materialTable.value?.clearSort()
       ++materialLoadVersion
       const search = appliedQuery.value.trim().toLocaleLowerCase()
+      const code = appliedCodeFilter.value.normalize('NFKC').toUpperCase()
       const hiddenByFilters = (selectedMaterialCategoryCode.value && !saved.categoryCode?.startsWith(selectedMaterialCategoryCode.value))
         || (appliedBrandFilter.value && saved.brand !== appliedBrandFilter.value)
+        || (code && (/^\d{11}$/.test(code) ? saved.materialCode !== code : !saved.materialCode?.toUpperCase().includes(code)))
         || (appliedNameFilter.value && !saved.name.toUpperCase().includes(appliedNameFilter.value.toUpperCase()))
         || (appliedSpecificationFilter.value && saved.specification?.trim().toUpperCase() !== appliedSpecificationFilter.value.toUpperCase())
         || (search && ![saved.materialCode, saved.name, saved.specification, saved.material, saved.brand, saved.categoryCode,
           saved.u9CategoryCode, saved.surfaceTreatment, saved.purchaseLink, saved.remark].some(value => value?.toLocaleLowerCase().includes(search)))
       if (hiddenByFilters) {
         query.value = ''
+        codeFilter.value = ''
         nameFilter.value = ''
         specificationFilter.value = ''
         brandFilter.value = ''
         appliedQuery.value = ''
+        appliedCodeFilter.value = ''
         appliedNameFilter.value = ''
         appliedSpecificationFilter.value = ''
         appliedBrandFilter.value = ''
@@ -1890,6 +1910,7 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
             <div class="material-toolbar pdm-toolbar">
               <div class="material-toolbar__actions pdm-toolbar__group"><el-button :loading="loading" :disabled="loading || materialPageLoading" @click="load">刷新</el-button><el-button class="material-select-drafts" aria-label="勾选本页草稿" :disabled="!pageDrafts.length || loading || materialPageLoading || queryingInventory" @click="selectPageDrafts">勾选本页草稿</el-button><el-button v-if="canCreateMaterial" type="primary" @click="openCreate">新增料品</el-button><el-button v-if="canEdit || canManageValidation" :disabled="selectedMaterials.length > 1 ? !canEdit || !canBatchEditSelected : !canEditSelected" @click="selectedMaterials.length > 1 ? openBatchEdit() : openSelectedEdit()">{{ selectedMaterials.length > 1 ? '批量编辑' : '编辑' }}</el-button><el-button v-if="canApprove" :disabled="!canApproveSelected" @click="approveSelected">批准</el-button><el-button @click="brandLibraryOpen = true">品牌库</el-button><MoreActions><el-button v-if="canCreateMaterial" @click="openMaterialImport">批量导入</el-button><el-button :disabled="selectedMaterials.length === 0" :loading="queryingU9" @click="querySelected">查询U9C</el-button><el-button :loading="queryingInventory" :disabled="Object.values(rowInventoryLoading).some(Boolean)" @click="querySelectedInventory">库存查询</el-button><el-button v-if="canEdit" :disabled="!canArchiveSelected" @click="archiveSelected">停用</el-button><el-button v-if="canEdit" :loading="reactivatingMaterial" :disabled="!canReactivateSelected" @click="reactivateSelected">启用</el-button><el-button v-if="canEdit" type="danger" :disabled="!canDeleteSelected" @click="deleteSelected">删除</el-button></MoreActions></div>
               <div class="material-toolbar__filters pdm-toolbar__group"><el-checkbox v-model="showArchived" @change="searchMaterials">显示已停用</el-checkbox><el-select v-model="brandFilter" class="material-brand-filter" clearable filterable remote remote-show-suffix aria-label="筛选品牌" placeholder="筛选品牌" :remote-method="loadBrandFilterOptions" :loading="brandFilterLoading" @visible-change="openBrandFilter"><el-option v-for="brand in brandFilterOptions" :key="brand" :label="brand" :value="brand" /></el-select>
+              <el-input v-model="codeFilter" class="material-field-filter" clearable maxlength="128" placeholder="料号" aria-label="按料号筛选" @clear="searchMaterials" @keyup.enter="searchMaterials" />
               <el-input v-model="nameFilter" class="material-field-filter" clearable maxlength="128" placeholder="名称关键词" aria-label="按名称筛选" @clear="searchMaterials" @keyup.enter="searchMaterials" />
               <el-input v-model="specificationFilter" class="material-field-filter" clearable maxlength="128" placeholder="完整规格" aria-label="按规格筛选" @clear="searchMaterials" @keyup.enter="searchMaterials" />
               <SearchField><el-input v-model="query" class="material-toolbar__search" clearable maxlength="128" placeholder="名称/料号/型号/品牌" aria-label="搜索料品" @keyup.enter="searchMaterials" /><template #action><el-button type="primary" class="material-toolbar__search-button" :loading="materialSearchInProgress" @click="searchMaterials">搜索</el-button></template></SearchField>
@@ -1897,7 +1918,7 @@ watch(() => props.token, () => { inspectionOpen.value = false; inspection.value 
               </div>
             </div>
             <div class="material-table-shell">
-              <el-table ref="materialTable" class="material-table" data-pdm-column-layout="scroll" :data="pagedMaterials" :row-class-name="materialRowClass" height="100%" stripe row-key="id" table-layout="fixed" :fit="true" :empty-text="loading || materialPageLoading ? '正在加载料品…' : appliedQuery || appliedNameFilter || appliedSpecificationFilter || appliedBrandFilter || selectedMaterialCategoryCode ? '没有符合筛选条件的料品' : '尚未创建PLM料品'" :default-sort="{ prop: 'createdAt', order: 'descending' }" @sort-change="sortMaterials" @selection-change="selectedMaterials = $event">
+              <el-table ref="materialTable" class="material-table" data-pdm-column-layout="scroll" :data="pagedMaterials" :row-class-name="materialRowClass" height="100%" stripe row-key="id" table-layout="fixed" :fit="true" :empty-text="materialEmptyText" :default-sort="{ prop: 'createdAt', order: 'descending' }" @sort-change="sortMaterials" @selection-change="selectedMaterials = $event">
           <el-table-column align="center" header-align="center" type="selection" width="38" fixed="left" class-name="pdm-column-fixed-width" />
           <el-table-column align="center" header-align="center" prop="materialCode" label="物料编码" sortable="custom" :sort-orders="['ascending', 'descending', null]" min-width="140" fixed="left" :show-overflow-tooltip="actionColumnTooltip">
             <template #default="{ row }">

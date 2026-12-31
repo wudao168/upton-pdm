@@ -47,7 +47,7 @@ public static class MaterialEndpointExtensions
             return Results.Ok(await service.ListMaterialBrandsAsync(query, actor, role, cancellationToken));
         });
 
-        api.MapGet("/materials/page", async (string? query, string? nameFilter, string? specificationFilter, string? categoryCode, string? brand, bool? includeArchived, int? page, int? pageSize, string? createdAtOrder, bool? ordinaryOnly, string? sortBy, string? sortOrder, string? picker, string? bomKind, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
+        api.MapGet("/materials/page", async (string? query, string? nameFilter, string? specificationFilter, string? codeFilter, string? categoryCode, string? brand, bool? includeArchived, int? page, int? pageSize, string? createdAtOrder, bool? ordinaryOnly, string? sortBy, string? sortOrder, string? picker, string? bomKind, HttpContext context, MaterialService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             MaterialPickerFilter? filter = (picker, bomKind) switch
@@ -60,7 +60,7 @@ public static class MaterialEndpointExtensions
                 _ => throw new PdmRuleException("选料范围或 BOM 分类不受支持。")
             };
             var result = await service.ListMaterialPageAsync(query, categoryCode, brand, includeArchived ?? false, page ?? 1, pageSize ?? 50, actor, role, cancellationToken, createdAtOrder, ordinaryOnly ?? false, sortBy, sortOrder, filter,
-                new MaterialFieldFilter(nameFilter, specificationFilter));
+                new MaterialFieldFilter(nameFilter, specificationFilter, codeFilter));
             return Results.Ok(new
             {
                 Items = result.Items.Select(MapMaterial),

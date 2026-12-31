@@ -170,6 +170,23 @@ describe('MaterialManagement', () => {
     }))
   })
 
+  it('料品列表加载失败时提示重试，刷新成功后显示料品', async () => {
+    api.listMaterialPage.mockRejectedValueOnce(new Error('料品主档查询失败'))
+    const wrapper = mount(MaterialManagement, {
+      props: { token: 'token', canEdit: true, canApprove: false, canManageIntegration: false },
+      global: { plugins: [ElementPlus] },
+    })
+    try {
+      await flushPromises()
+      expect(wrapper.get('.material-table').text()).toContain('料品列表加载失败，请点击刷新重试。')
+      await wrapper.findAll('.material-toolbar button').find(button => button.text() === '刷新')!.trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.material-table').text()).toContain('光电传感器')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('品牌筛选独立查询全部品牌，已选品牌不限制下一次候选', async () => {
     const wrapper = mount(MaterialManagement, {
       props: { token: 'token', canEdit: true, canApprove: false, canManageIntegration: false },

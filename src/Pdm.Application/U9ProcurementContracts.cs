@@ -224,7 +224,10 @@ public sealed record ProjectProcurementTrackingItem(
 public sealed record ManufacturingBatch(Guid Id, string Route, decimal Quantity, string Status,
     string? Supplier, string? Assignee, DateOnly? PromisedOn, decimal DeliveredQuantity,
     decimal SubmittedQuantity, decimal QualifiedQuantity, decimal IssuedQuantity,
-    IReadOnlyList<ProductionMovement> History);
+    IReadOnlyList<ProductionMovement> History)
+{
+    public decimal ConcededQuantity { get; init; }
+}
 
 public sealed record ManufacturingTracking(Guid ReleasePackageId, Guid LineId, string Revision,
     DateTimeOffset PublishedAt, DateTimeOffset? ReceivedAt, string Status,
@@ -233,6 +236,7 @@ public sealed record ManufacturingTracking(Guid ReleasePackageId, Guid LineId, s
     DateTimeOffset? QualifiedAt, DateTimeOffset? IssuedAt, IReadOnlyList<ManufacturingBatch> Batches)
 {
     public string FlowStatus { get; init; } = "Active";
+    public decimal ConcededQuantity { get; init; }
 }
 
 public sealed record ProjectProcurementTrackingResult(

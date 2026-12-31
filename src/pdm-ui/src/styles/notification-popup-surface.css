@@ -1,0 +1,125 @@
+:root body .pdm-notification-popups {
+  --pdm-popup-width: 500px;
+  --pdm-popup-height: 300px;
+  --pdm-popup-title-size: 20px;
+  --pdm-popup-body-size: 16px;
+  --pdm-popup-action-size: 14px;
+  width: min(calc(var(--pdm-popup-width) + 2 * var(--popup-shadow-space, 12px)), calc(100% - 2 * var(--popup-inset, 4px)));
+}
+
+/* 消息浮层需要在业务页面上保留独立轮廓。 */
+:root body .pdm-notification-popups .pdm-notification-popup {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: min(var(--pdm-popup-height), calc(100dvh - max(16px, env(safe-area-inset-top)) - max(16px, env(safe-area-inset-bottom))));
+  font-size: var(--pdm-popup-body-size);
+  line-height: 24px;
+  overflow: auto;
+  border: 1px solid var(--pdm-action-confirm, var(--pdm-theme-accent)) !important;
+  background-color: var(--pdm-surface);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%) !important;
+}
+
+:root body .pdm-notification-popups .pdm-notification-popup__title {
+  font-size: var(--pdm-popup-title-size);
+  line-height: 28px;
+}
+
+:root body .pdm-notification-popups :is(.pdm-notification-popup__important, .pdm-notification-popup__status) {
+  font-size: var(--pdm-popup-action-size);
+}
+
+:root body .pdm-notification-popups .pdm-notification-popup__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  align-content: start;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+:root body .pdm-notification-popups .pdm-notification-popup__requirement {
+  padding: 0;
+  background: transparent;
+  line-height: 24px;
+}
+
+:root body .pdm-notification-popups .pdm-notification-popup__fields { gap: 8px; }
+:root body .pdm-notification-popups .pdm-notification-popup__fields > div { grid-template-columns: 72px minmax(0, 1fr); }
+
+:root body .pdm-notification-popups .pdm-notification-popup > :not(.pdm-notification-popup__body) { flex-shrink: 0; }
+:root body .pdm-notification-popups .pdm-notification-popup > footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-block-start: auto;
+}
+
+/* 旧版界面和已打开的模拟页复用同一套简化样式。 */
+:root body .pdm-notification-popups > .pdm-notification-popups__heading,
+:root body .pdm-notification-popup__header:has(.pdm-notification-popup__close) .pdm-notification-popup__source {
+  display: none;
+}
+
+:root body .pdm-notification-popups .pdm-notification-popup::before {
+  content: none;
+}
+
+:root body .pdm-notification-popup__header:has(.pdm-notification-popup__close) {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 10px;
+}
+
+:root body .pdm-notification-popup:has(.pdm-notification-popup__close) .pdm-notification-popup__title {
+  padding-inline-end: 30px;
+}
+
+:root body .pdm-notification-popups .pdm-notification-popup footer > button {
+  box-sizing: border-box;
+  min-width: 80px;
+  height: var(--pdm-button-default);
+  border-radius: var(--pdm-radius-control, 999px) !important;
+  box-shadow: none !important;
+}
+
+@layer pdm-button-sizing {
+  :root body .pdm-notification-popups .pdm-notification-popup footer > button {
+    font-size: var(--pdm-popup-action-size) !important;
+    line-height: 20px !important;
+  }
+}
+
+:root body .pdm-notification-popups .pdm-notification-popup footer > button[data-pdm-button-kind="outline"]:not(:focus-visible) {
+  outline-color: var(--pdm-border) !important;
+}
+
+:root body .pdm-notification-popup button.pdm-notification-popup__close {
+  border-radius: var(--pdm-radius-control, 999px) !important;
+  box-shadow: none !important;
+}
+
+/* 兼容只有查看按钮和头部关闭图标的本机既有界面。 */
+:root body .pdm-notification-popup:has(.pdm-notification-popup__close) footer > button:not([data-pdm-primary]) {
+  border-color: transparent !important;
+  background: var(--pdm-action-confirm, var(--pdm-theme-accent)) !important;
+  color: #fff !important;
+  outline: none;
+}
+
+:root body .pdm-notification-popup:has(.pdm-notification-popup__close) footer > button:not([data-pdm-primary]):hover:not(:disabled) {
+  background: var(--pdm-action-confirm-hover, var(--pdm-theme-accent-hover)) !important;
+}
+
+:root body .pdm-notification-popup:has(.pdm-notification-popup__close) footer > button:not([data-pdm-primary]):active:not(:disabled) {
+  background: var(--pdm-action-confirm-pressed, var(--pdm-theme-accent-hover)) !important;
+}
+
+@media (forced-colors: active) {
+  :root body .pdm-notification-popups .pdm-notification-popup {
+    border-color: CanvasText !important;
+    background-color: Canvas;
+  }
+}

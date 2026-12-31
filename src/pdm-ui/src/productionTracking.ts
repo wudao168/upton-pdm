@@ -1,8 +1,9 @@
+import { isNonStandardProduction } from './releaseScope'
 import { u9UnitName } from './u9Units'
 
 export type ProductionRoute = 'Self' | 'External'
 export type ProductionMovementKind = 'ProductionReceived' | 'MachiningReceived' | 'Trace' | 'Pause' | 'Resume' | 'Cancelled' | 'TaskCancelled' | 'StageScrap' | 'Start' | 'MachiningCompleted' | 'PackingStarted' | 'Packed' | 'OutsideSent' | 'OutsideReturned'
-  | 'ExternalDelivered' | 'QualityReceived' | 'Pass' | 'Rework' | 'Scrap' | 'ReworkCompleted' | 'Issue' | `Step:${string}`
+  | 'ExternalDelivered' | 'ReworkDelivered' | 'ReworkReceived' | 'QualityReceived' | 'Pass' | 'ConcessionAccepted' | 'SupplierReturned' | 'Rework' | 'Scrap' | 'ReworkCompleted' | 'Issue' | `Step:${string}`
 
 export interface ProductionLine {
   nameplateContent?: import('./projectNameplate').NameplateContent | null
@@ -123,7 +124,7 @@ export interface ProductionReleaseState {
   projectCode: string
   projectName: string
   packageNumber: string
-  scope: string
+  scope: string | number
   publishedAt: string
   lines: ProductionLine[]
   lots: ProductionLot[]
@@ -150,7 +151,7 @@ export interface ProductionBatchControlInput {
   expectedRowVersion: number
 }
 export const productionPosts: Record<string, string> = { Reception: '生产签收', Machining: '机加', Packing: '包装', QualityReceiving: '质检收料', Inspection: '质量检验', Issue: '领用', SupplyChain: '供应链流转', MachiningReception: '机加主管接图', Trace: '资源组追溯（非必经）', Control: '流程管理' }
-export const productionMovementLabels: Record<string, string> = { MachiningReceived: '机加主管接图', Trace: '资源组扫码追溯', Pause: '暂停流程', Resume: '恢复流程', ProductionReceived: '生产签收', Start: '机加开工', MachiningCompleted: '机加完工', PackingStarted: '包装接收', Packed: '包装完成／交检', QualityReceived: '质检收料', Pass: '检验合格', Rework: '检验返工', Scrap: '检验报废', ReworkCompleted: '返工完成', Issue: '确认领用', OutsideSent: '中间委外送出', OutsideReturned: '中间委外返回', ExternalDelivered: '外协交货', Assigned: '分配批次', Scheduled: '确认排程', AllocationChanged: '修改分配', PromiseChanged: '调整承诺日期', Cancelled: '取消业务需求', TaskCancelled: '取消加工任务', StageScrap: '环节报废', Transferred: '转新版' }
+export const productionMovementLabels: Record<string, string> = { MachiningReceived: '机加主管接图', Trace: '资源组扫码追溯', Pause: '暂停流程', Resume: '恢复流程', ProductionReceived: '生产签收', Start: '机加开工', MachiningCompleted: '机加完工', PackingStarted: '包装接收', Packed: '包装完成／交检', QualityReceived: '质检收料', Pass: '检验合格', ConcessionAccepted: '让步接收', SupplierReturned: '供应商退货', Rework: '检验返工', Scrap: '检验报废', ReworkCompleted: '返工完成', ReworkDelivered: '重新交货', ReworkReceived: '重新收货', ReworkPromiseChanged: '调整返工交期', Issue: '确认领用', OutsideSent: '中间委外送出', OutsideReturned: '中间委外返回', ExternalDelivered: '外协交货', Assigned: '分配批次', Scheduled: '确认排程', AllocationChanged: '修改分配', PromiseChanged: '调整承诺日期', Cancelled: '取消业务需求', TaskCancelled: '取消加工任务', StageScrap: '环节报废', Transferred: '转新版' }
 export function selfProductionState(state: ProductionReleaseState, matches: (lot: ProductionLot) => boolean = () => true): ProductionReleaseState | undefined {
   return routeProductionState(state, 'Self', matches)
 }
@@ -186,7 +187,7 @@ export interface ProductionReleaseSummary {
   projectCode: string
   projectName: string
   packageNumber: string
-  scope: string
+  scope: ProductionReleaseState['scope']
   publishedAt: string
   receivedAt?: string | null
   hasReleaseAttention?: boolean
@@ -227,6 +228,15 @@ export interface ProductionScanResult {
   unit?: string | null
   isSupplement?: boolean
   relatedToLineId?: string | null
+}
+
+/** 最近记录和完整流水按同一客户端时区显示，业务日期不在此转换。 */
+export function productionEventTime(value: string, format: 'full' | 'short' = 'full') {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return '—'
+  if (format === 'full') return date.toLocaleString('zh-CN', { hour12: false })
+  const two = (part: number) => String(part).padStart(2, '0')
+  return `${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`
 }
 
 export function productionScanQuantityLabel(item: ProductionScanResult) {
@@ -299,7 +309,14 @@ export function lotStage(state: ProductionReleaseState, lot: ProductionLot) {
   if (sum('Scrap') >= demand) return '已报废'
   if (sum('Issue') + sum('Scrap') >= demand) return sum('Scrap') > 0 ? '已领用／含报废' : '已领用'
   if (qualifiedQuantity(state, lot) + sum('Scrap') >= demand) return sum('Scrap') > 0 ? '质检完成／含报废' : '质检完成／合格待领'
-  if (sum('Rework') > reworkSettled) return '返工中'
+  if (lot.route === 'External' && isNonStandardProduction(state.scope) && !state.lines.find(line => line.id === lot.lineId)?.nameplateContent) {
+    const used = (source: string) => activeProductionMovements(state, lot.id)
+      .filter(m => m.sourceKind === source && !['Pause', 'Resume'].includes(m.kind))
+      .reduce((total, m) => total + m.quantity, 0)
+    if (sum('Rework') > reworkSettled + sum('ReworkDelivered')) return '返工待交货'
+    if (sum('ReworkDelivered') > sum('ReworkReceived') + used('ReworkDelivered')) return '返工待收货'
+    if (sum('ReworkReceived') > used('ReworkReceived')) return '待复检'
+  } else if (sum('Rework') > reworkSettled) return '返工中'
   if (sum('QualityReceived') > 0) return '质检中'
   if (sum('Packed') > 0 || sum('ExternalDelivered') > 0) return '待质检收料'
   if (sum('PackingStarted') > 0) return '包装中'

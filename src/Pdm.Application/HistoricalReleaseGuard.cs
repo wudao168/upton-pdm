@@ -5,6 +5,41 @@ namespace Upton.Pdm.Application;
 // 限制跟随历史来源。手工修改数量、名称或料号不会解除限制。
 public static class HistoricalReleaseGuard
 {
+    public const string SupplementOnly = "本类 BOM 已有历史基线，仅可通过增补/变更发布实际变化。";
+
+    // 判断整个专业，不能只检查勾选的物料。新加的手工行也应走同一次增补。
+    public static void RequireScope(ReleaseScope scope, IEnumerable<BomItem> rows)
+    {
+        var kind = scope switch
+        {
+            ReleaseScope.StandardFormal or ReleaseScope.StandardLongLead => BomKind.Standard,
+            ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardLongLead => BomKind.NonStandard,
+            ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalLongLead => BomKind.Electrical,
+            _ => (BomKind?)null
+        };
+        if ((kind.HasValue || scope == ReleaseScope.LegacyCombined)
+            && rows.Any(row => row.HistoricalOrigin is not null && (!kind.HasValue || row.Kind == kind)))
+            throw new PdmRuleException(SupplementOnly);
+    }
+
+    // 首次增补逐行比对同步快照，后续已纳入的行改用最近冻结值。顺延的历史行仍按原基线比较。
+    internal static HashSet<Guid> UnchangedIds(IReadOnlyList<BomItem> items, IReadOnlyList<BomItem> previous)
+    {
+        var prior = previous.Where(row => row.HistoricalOrigin is not null).ToDictionary(row => row.Id);
+        var unchanged = new HashSet<Guid>();
+        foreach (var row in items)
+        {
+            if (row.HistoricalOrigin is null) continue;
+            if (!prior.TryGetValue(row.Id, out var old))
+            {
+                if (HistoricalDetailService.Unchanged(row)) unchanged.Add(row.Id);
+                continue;
+            }
+            if (BomSupplementSnapshot.SameValues(row, old)) unchanged.Add(row.Id);
+        }
+        return unchanged;
+    }
+
     public static string Issue(BomItem row) =>
         $"历史基线物料「{row.HistoricalOrigin?.Code ?? row.DrawingNumber}」标记为{row.HistoricalRestrictionLabel}，仅供维护，不能采购、发布或下发 U9。请先核对物料状态和历史来源。";
 

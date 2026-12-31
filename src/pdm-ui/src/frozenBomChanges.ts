@@ -96,6 +96,19 @@ export function changedRows(current: BomItem[], previous: BomItem[], multiplier 
   const rows: Array<{ item: BomItem; previousItem?: BomItem; change: string; details: string[] }> = []
   for (const item of current) {
     const old = matches.get(item)
+    const origin = item.sourceQuantityState?.history
+    if (!old && origin && (!item.isHistoricalRestricted || item.historicalBaselineUnchanged === true)) {
+      // 本行尚未进入 PLM 冻结快照。只对相同料号及单位抵扣原始总量，不能再乘项目套数。
+      const original = { ...item, drawingNumber: origin.code ?? item.drawingNumber, unit: origin.unit ?? item.unit }
+      const sameMaterial = releaseMaterialKey(original) === releaseMaterialKey(item)
+      const before = sameMaterial ? Number(origin.total) : 0
+      const after = releaseItemTotal(item, multiplier, targets)
+      if (sameMaterial && before === after && item.historicalBaselineUnchanged !== false) continue
+      const detail = !sameMaterial ? '历史基线的料号或单位已改变，原数量不抵扣'
+        : before === after ? '历史基线物料属性已修改' : `历史基线数量：${before} → ${after}`
+      rows.push({ item, previousItem: { ...original, quantity: before }, change: '修改', details: [detail] })
+      continue
+    }
     if (!old) { rows.push({ item, change: '新增', details: [isMaterialCopy(item) ? copyDescription(item) : '上一发布版不存在此项'] }); continue }
     const before = releaseItemTotal(old, previousMultiplier, baseline)
     const after = releaseItemTotal(item, multiplier, targets)
@@ -143,7 +156,7 @@ function frozenScopedChanges(rows: ReturnType<typeof changedRows>, items: BomIte
   if (release.scope === 'NonStandardSupplement') {
     for (const item of items) {
       if (item.releaseConfirmation || !releaseInstanceIds(item).some(id => selected.has(id))
-        || result.some(row => row.item === item)) continue
+        || result.some(row => row.item === item || !!item.id && row.item.id === item.id)) continue
       result.push({ item, previousItem: previous.find(old => frozenSummaryKey(old) === frozenSummaryKey(item)),
         change: '修改', details: ['图纸纳入本次发布（以冻结版本为准）'] })
     }
@@ -171,7 +184,9 @@ export function frozenBomChanges(release: ReleasePackageSummary, current: BomIte
     const key = frozenSummaryKey(item)
     const old = previous.get(key)
     previous.delete(key)
-    return changedRows([item], old ? [old] : [], multiplier, previousMultiplier)
+    // 冻结行已通过服务端变化校验。同量的属性变更也要在审批、回看和导出中保留。
+    const row = !old && item.sourceQuantityState?.history ? { ...item, historicalBaselineUnchanged: false } : item
+    return changedRows([row], old ? [old] : [], multiplier, previousMultiplier)
   })
   return frozenScopedChanges([...rows, ...changedRows([], [...previous.values()], multiplier, previousMultiplier)], items, previousItems, release)
     .map(row => ({...row,

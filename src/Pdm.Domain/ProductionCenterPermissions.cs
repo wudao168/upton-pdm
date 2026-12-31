@@ -4,6 +4,14 @@ public static class ProductionCenterPermissions
 {
     public const string SupplyView = "production.supply.view";
     public const string SupplyFollow = "production.supply.follow";
+    public const string SupplyPriceView = "production.supply.price.view";
+    public const string SupplyPriceEdit = "production.supply.price.edit";
+    public const string SupplySettlement = "production.supply.settlement";
+    public const string SupplyEvidenceView = "production.supply.evidence.view";
+    public const string SupplyEvidenceEdit = "production.supply.evidence.edit";
+    public const string SupplyChange = "production.supply.change";
+    public const string SupplyConcession = "production.supply.concession";
+    public const string SupplyReturn = "production.supply.return";
     public const string TrackingView = "production.tracking.view";
     public const string ExternalView = "production.external.view";
     public const string SelfView = "production.self.view";
@@ -13,6 +21,8 @@ public static class ProductionCenterPermissions
     public const string DrawingDownload = "production.drawing.download";
 
     public static readonly string[] NewCodes = [TrackingView, ExternalView, SelfView, CapacityView, ExecutionView, DrawingView, DrawingDownload];
+    public static readonly string[] SupplyDetailCodes = [SupplyPriceView, SupplyPriceEdit, SupplySettlement,
+        SupplyEvidenceView, SupplyEvidenceEdit, SupplyChange, SupplyConcession, SupplyReturn];
 
     public static bool CanViewDrawings(IReadOnlyCollection<string> permissions) =>
         permissions.Contains(DrawingView) || permissions.Contains(PermissionCodes.ProductionDrawingManage);
@@ -29,6 +39,14 @@ public static class ProductionCenterPermissions
             Scope = "project", Action = "edit", ProjectAuthorization = "role", Dependencies = [SupplyView, PermissionCodes.ProjectView],
             Routes = [new("POST", "/api/production-tracking/supply/{id:guid}") { ProjectAuthorizedByHandler = true }]
         },
+        SupplyOperation(SupplyPriceView, "查看外协价格", "view", [SupplyView]),
+        SupplyOperation(SupplyPriceEdit, "维护外协价格", "edit", [SupplyFollow, SupplyPriceView]),
+        SupplyOperation(SupplySettlement, "登记外协付款和发票", "edit", [SupplyFollow, SupplyPriceView]),
+        SupplyOperation(SupplyEvidenceView, "查看外协附件和现场记录", "view", [SupplyView]),
+        SupplyOperation(SupplyEvidenceEdit, "维护外协附件和现场记录", "edit", [SupplyFollow, SupplyEvidenceView]),
+        SupplyOperation(SupplyChange, "登记外协变更影响", "edit", [SupplyFollow]),
+        SupplyOperation(SupplyConcession, "办理外协让步接收", "edit", [PermissionCodes.ProductionInspect]),
+        SupplyOperation(SupplyReturn, "办理外协退货", "edit", [PermissionCodes.ProductionInspect]),
         ProjectView(TrackingView, "查看发布跟踪", "发布跟踪"),
         ProjectView(ExternalView, "查看外协追溯", "外协追溯"),
         ProjectView(SelfView, "查看自制追溯", "自制追溯"),
@@ -41,6 +59,10 @@ public static class ProductionCenterPermissions
             Dependencies = [DrawingView]
         }
     ];
+
+    private static PermissionDefinition SupplyOperation(string code, string name, string action, string[] prerequisites) =>
+        new(code, name, "供应链看板", "仅适用于授权项目的非标外协批次。", Sensitive: true)
+        { Scope = "project", Action = action, ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectView, ..prerequisites] };
 
     private static PermissionDefinition ProjectView(string code, string name, string module) =>
         new(code, name, module, "查看授权项目的生产记录。业务操作及文件下载分别授权。", Sensitive: true)

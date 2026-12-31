@@ -16,6 +16,8 @@ const props = defineProps<{
   pending: boolean
   allowMaster: boolean
   canCancel?: boolean
+  embedded?: boolean
+  initialReasonCode?: string
   initialBom: Record<OutsideKind, BomItem[]>
   release: ReleasePackageSummary | null
 }>()
@@ -26,7 +28,7 @@ const emit = defineEmits<{
 }>()
 const existing = props.release?.plannedOutsidePurchase
 const draft = ref<OutsidePurchase>({
-  reasonCode: existing?.reasonCode ?? '', detail: existing?.detail ?? '',
+  reasonCode: existing?.reasonCode ?? props.initialReasonCode ?? '', detail: existing?.detail ?? '',
   costDepartment: existing?.costDepartment ?? '', createdBy: existing?.createdBy ?? '',
   items: existing?.items.map(row => ({ ...row })) ?? [],
 })
@@ -166,7 +168,7 @@ async function save(submit: boolean) {
 </script>
 
 <template>
-  <ReleaseWorkspace class="outside-editor" aria-label="计划外购买申请">
+  <ReleaseWorkspace class="outside-editor" :content-only="embedded" role="region" aria-label="计划外购买申请">
     <template #actions>
       <div class="outside-actions">
         <button v-if="release || canCancel" type="button" class="pdm-secondary-action" :disabled="busy" @click="emit('cancel')">{{ release ? '取消编辑' : '取消' }}</button>
@@ -175,22 +177,23 @@ async function save(submit: boolean) {
       </div>
     </template>
     <template #info>
-      <div class="outside-fields">
-        <div class="outside-toolbar"><strong>购买信息</strong><small>{{ release ? '编辑中' : '新建' }}</small></div>
-        <label>购买原因
+      <div class="outside-fields" :class="{ 'is-embedded': embedded }">
+        <div v-if="!embedded" class="outside-toolbar"><strong>购买信息</strong><small>{{ release ? '编辑中' : '新建' }}</small></div>
+        <label v-if="!embedded"><span>购买原因<span class="pdm-release-required" aria-hidden="true">*</span></span>
           <select v-model="draft.reasonCode" aria-label="购买原因" :disabled="busy" required>
             <option value="" disabled>请选择原因</option>
             <option v-for="(name, code) in outsideReasons" :key="code" :value="code">{{ name }}</option>
           </select>
         </label>
         <label>费用归属<input v-model="draft.costDepartment" :disabled="busy" maxlength="100" placeholder="部门（选填）"></label>
-        <label>购买说明<input v-model="draft.detail" :disabled="busy" maxlength="500" :required="draft.reasonCode === 'other'"
-          :placeholder="draft.reasonCode === 'other' ? '请填写具体原因（必填）' : '补充说明（选填）'"></label>
+        <label><span>购买说明<span v-if="draft.reasonCode === 'other'" class="pdm-release-required" aria-hidden="true">*</span></span>
+          <input v-model="draft.detail" :disabled="busy" maxlength="500" :required="draft.reasonCode === 'other'"
+            :placeholder="draft.reasonCode === 'other' ? '请填写具体原因' : '补充说明（选填）'"></label>
         <small v-if="release">{{ release.number }}</small>
         <small>仅计额外数量，不随设备复制。</small>
       </div>
     </template>
-    <template #history><slot name="history" /></template>
+    <template v-if="$slots.history" #history><slot name="history" /></template>
     <p v-if="saveError" class="pdm-inline-error" role="alert">{{ saveError }}</p>
     <div class="outside-toolbar"><strong>购买清单 · {{ draft.items.length }} 项</strong><small role="status">{{ problem }}</small></div>
     <div class="pdm-table-scroll outside-list">
@@ -250,6 +253,8 @@ async function save(submit: boolean) {
 .outside-toolbar, .outside-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .outside-actions { margin-inline-start: auto; }
 .outside-fields { display: grid; gap: 8px; }
+.outside-fields.is-embedded { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.outside-fields.is-embedded > small { grid-column: 1 / -1; }
 .outside-fields .outside-toolbar { justify-content: space-between; }
 .outside-fields label { display: grid; grid-template-columns: 4em minmax(0,1fr); align-items: center; gap: 8px; color: var(--pdm-muted); }
 .outside-fields :is(select,input) { width: 100%; }

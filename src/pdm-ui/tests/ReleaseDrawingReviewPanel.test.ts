@@ -81,7 +81,7 @@ describe('原图与冻结BOM联合审核',()=>{
       expect(view.get('.review-actions button').attributes('disabled')).toBeDefined()
       await view.get('.review-actions button').trigger('click')
       expect(api.decideReleaseDrawingNode).not.toHaveBeenCalled()
-      expect(view.text()).toContain('明细 0/1')
+      expect(view.text()).toContain('明细 1 条 × 2 秒')
     } finally { view.unmount() }
   })
  it('无PDF时原图就绪可以提交冻结版本审核',async()=>{const release=fixture();release.drawingReview!.items[0]!.preview=null;const w=render(release);await flushPromises();expect(api.readReleaseDrawingPreview).not.toHaveBeenCalled();expect(api.generateReleaseDrawingPreview).not.toHaveBeenCalled();expect(w.text()).not.toContain('缺少预览');expect(w.text()).not.toContain('本节点全部必审图纸');expect(w.text()).not.toContain('生成预览');vi.mocked(api.decideReleaseDrawing).mockResolvedValue(release);await w.findAll('button').find(b=>b.text()==='通过')!.trigger('click');await flushPromises();expect(api.decideReleaseDrawing).toHaveBeenCalledWith('package',expect.objectContaining({documentId:'drawing',token:'token',status:'Confirmed',approvalTaskId:'main',roundId:'round'}),'login',false);w.unmount()});

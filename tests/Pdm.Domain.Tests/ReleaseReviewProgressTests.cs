@@ -15,6 +15,74 @@ public sealed class ReleaseReviewProgressTests
     private static ReviewTarget Target(string key, string kind = "item", int ms = 2000) =>
         new(key, kind, Guid.NewGuid(), "零件", "机加工", ms);
 
+    private static string Items(ReleaseReviewPlan plan) => plan.Describe(new()).Entries.Single(e => e.Kind == "item").Key;
+
+    [Fact]
+    public void WholeListUsesOneClockAndPreservesLegacyProgress()
+    {
+        var plan = new ReleaseReviewPlan(TaskId, new(ItemSeconds: 0.5m, IdleSeconds: 0),
+            Enumerable.Range(1, 34).Select(n => Target(n.ToString())));
+        var ledger = new ReviewLedger();
+        var first = plan.Describe(ledger);
+        Assert.Equal(34, first.Details!.Count);
+        Assert.Equal(17000, first.RemainingMs);
+        var key = Assert.Single(first.Entries).Key;
+        var pulse = new ReviewPulse("web", key, Revision: plan.Revision);
+        Assert.Throws<PdmConflictException>(() => plan.Pulse(null, ledger, pulse with { Key = "1" }, Start));
+        var tick = plan.Pulse(null, ledger, pulse, Start);
+        for (var i = 1; i <= 16; i++)
+            tick = plan.Pulse(tick.Cursor, ledger, pulse, Start.AddSeconds(i));
+        Assert.Null(tick.Result.Details);
+        tick = plan.Pulse(tick.Cursor, ledger, pulse, Start.AddMilliseconds(16999));
+        Assert.False(tick.Result.Complete);
+        Assert.Equal(1, tick.Result.RemainingMs);
+        Assert.True(plan.Pulse(tick.Cursor, ledger, pulse, Start.AddSeconds(17)).Result.Complete);
+        Assert.Single(ledger.Times);
+
+        var old = new ReviewLedger { Times = { ["1"] = [500], ["2"] = [250], ["removed"] = [500] } };
+        Assert.Equal(16250, plan.Describe(old).RemainingMs);
+        tick = plan.Pulse(null, old, pulse, Start);
+        Assert.Equal(15750, plan.Pulse(tick.Cursor, old, pulse, Start.AddMilliseconds(500)).Result.RemainingMs);
+    }
+
+    [Fact]
+    public void ZeroItemTimeStillRespectsNodeFloorAndDrawingVisits()
+    {
+        var instant = new ReleaseReviewTiming(0, 0, 0, 0, 0);
+        Assert.True(new ReleaseReviewPlan(TaskId, instant, [Target("A")]).Describe(new()).Complete);
+        var plan = new ReleaseReviewPlan(TaskId, instant with { NodeSeconds = 0.5m }, [Target("A")]);
+        var ledger = new ReviewLedger();
+        var pulse = new ReviewPulse("one", "node", Revision: plan.Revision);
+        var start = plan.Pulse(null, ledger, pulse, Start);
+        var tick = plan.Pulse(start.Cursor, ledger, pulse, Start.AddMilliseconds(499));
+        Assert.False(tick.Result.Complete);
+        Assert.True(plan.Pulse(tick.Cursor, ledger, pulse, Start.AddMilliseconds(500)).Result.Complete);
+
+        var pdf = new ReleaseReviewPlan(TaskId, instant, [Target("A","pdf",0) with { KnownPages = 2 }]);
+        ledger = new();
+        Assert.False(pdf.Describe(ledger).Complete);
+        var open = new ReviewPulse("one", "A", 2, 2, pdf.Revision);
+        Assert.False(pdf.Pulse(null, ledger, open, Start).Result.Complete);
+        ledger = System.Text.Json.JsonSerializer.Deserialize<ReviewLedger>(System.Text.Json.JsonSerializer.Serialize(ledger))!;
+        Assert.False(pdf.Pulse(null, ledger, open, Start).Result.Complete);
+        Assert.True(pdf.Pulse(null, ledger, open with { Page = 1 }, Start).Result.Complete);
+    }
+
+    [Fact]
+    public void HalfSecondIdleSettlesOnceAndDoesNotCreditThePause()
+    {
+        var plan = new ReleaseReviewPlan(TaskId, new(ItemSeconds: 1, IdleSeconds: 0.5m, NodeSeconds: 0), [Target("A")]);
+        var ledger = new ReviewLedger();
+        var active = new ReviewPulse("one", Items(plan), Revision: plan.Revision);
+        var pause = active with { Key = null, Idle = true };
+        var start = plan.Pulse(null, ledger, active, Start);
+        var stop = plan.Pulse(start.Cursor, ledger, pause, Start.AddMilliseconds(600));
+        Assert.Equal(500, stop.Result.ElapsedMs);
+        var resume = plan.Pulse(stop.Cursor, ledger, active, Start.AddSeconds(2));
+        Assert.Equal(500, resume.Result.ElapsedMs);
+        Assert.True(plan.Pulse(resume.Cursor, ledger, active, Start.AddMilliseconds(2500)).Result.Complete);
+    }
+
     [Fact]
     public void FrozenRowsAndAllDrawingSheetsHaveSeparateMinimums()
     {
@@ -23,7 +91,7 @@ public sealed class ReleaseReviewProgressTests
         ReviewCursor? cursor = null;
         ReviewProgress Pulse(int time,string key,int page=1)
         {
-            var update=plan.Pulse(cursor,data,new("one",key,page,key=="A"?3:1,plan.Revision),Start.AddMilliseconds(time));
+            var update=plan.Pulse(cursor,data,new("one",key=="A"?key:Items(plan),page,key=="A"?3:1,plan.Revision),Start.AddMilliseconds(time));
             cursor=update.Cursor;
             return update.Result;
         }
@@ -53,7 +121,7 @@ public sealed class ReleaseReviewProgressTests
         ReviewCursor? cursor = null;
         ReviewProgress Pulse(int seconds, string session, string? key)
         {
-            var update=plan.Pulse(cursor,data,new(session,key,Revision:plan.Revision),Start.AddSeconds(seconds));
+            var update=plan.Pulse(cursor,data,new(session,key is "A" or "B" ? Items(plan) : key,Revision:plan.Revision),Start.AddSeconds(seconds));
             cursor=update.Cursor;
             return update.Result;
         }
@@ -79,17 +147,18 @@ public sealed class ReleaseReviewProgressTests
         var data = new ReviewLedger();
         ReviewCursor? cursor = null;
         var elapsed=0;
+        var key = Items(plan);
         foreach(var n in Enumerable.Range(1,126))
         {
             for(int j=0;j<5;j++)
             {
-                var update=plan.Pulse(cursor,data,new("web",n.ToString(),Revision:plan.Revision),Start.AddSeconds(elapsed++));
+                var update=plan.Pulse(cursor,data,new("web",key,Revision:plan.Revision),Start.AddSeconds(elapsed++));
                 cursor=update.Cursor;
                 Assert.False(update.Result.Complete);
             }
             if(n==50 || n==100) Assert.True(plan.Describe(data).RemainingMs>0);
         }
-        var done=plan.Pulse(cursor,data,new("web","126",Revision:plan.Revision),Start.AddSeconds(elapsed)).Result;
+        var done=plan.Pulse(cursor,data,new("web",key,Revision:plan.Revision),Start.AddSeconds(elapsed)).Result;
         Assert.True(done.Complete);
         Assert.Equal(630000,done.ElapsedMs);
     }
@@ -145,7 +214,8 @@ public sealed class ReleaseReviewProgressTests
         Assert.True((await service.RequireNodeAsync(signed,TaskId,"reviewer",default)).Complete);
         await Assert.ThrowsAsync<PdmRuleException>(()=>service.RequireNodeAsync(signed,TaskId,"second",default));
         var updated=package with{NonStandardBomSnapshot=rows.Select(r=>r.Id==rows[3].Id?r with{Material="铜"}:r).ToArray()};
-        Assert.Equal(2000,(await service.StatusAsync(updated,TaskId,"reviewer",default)).RemainingMs);
+        // 冻结清单已改变，旧的整单计时不适用于新清单，已确认的原图不重复计时。
+        Assert.Equal(6000,(await service.StatusAsync(updated,TaskId,"reviewer",default)).RemainingMs);
         await Assert.ThrowsAsync<PdmConflictException>(()=>service.PulseAsync(updated,TaskId,"reviewer",
             new("browser",first.Entries[0].Key,Revision:first.Revision),default));
     }

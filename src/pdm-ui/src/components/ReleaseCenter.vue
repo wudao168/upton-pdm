@@ -14,7 +14,7 @@ import BomSetReleaseTable from './BomSetReleaseTable.vue'
 import { bomQuantityColumns, hasReviewQuantity, indexBomQuantities } from '../bomQuantities'
 import BomQuantitySummary from './BomQuantitySummary.vue'
 import BomQuantityCells from './BomQuantityCells.vue'
-import { historicalRestriction, historicalRestrictionMessage, isUnpublishedHistoricalRecord } from '../historicalBomRestrictions'
+import { hasHistoricalBaseline, historicalRestriction, historicalRestrictionMessage, isUnpublishedHistoricalRecord } from '../historicalBomRestrictions'
 import { previousReleaseBaseline, changedRows, configuredSupplementTotals, frozenBomChanges, frozenMaterialKey, frozenNetChange, frozenSummaryKey, itemKey, releaseInstanceIds, releaseItemTotal, releaseQuantity } from '../frozenBomChanges'
 import PersonName from './PersonName.vue'
 import ApprovalNoteEditor from './ApprovalNoteEditor.vue'
@@ -28,7 +28,7 @@ import { incompleteOutsidePurchase, outsideReasons } from '../outsidePurchase'
 import OutsidePurchaseDetails from './OutsidePurchaseDetails.vue'
 import { isPlannedOutsideReason, otherReleaseReasonOptions, releaseReasonDraft, groupedReleaseReasons } from '../releaseChangeReasons'
 import { useProjectCenterAccess } from '../projectCenterAccess'
-const { write: projectWritable, export: projectExport, canExportBom, generalReleases, planReadable, canViewTab } = useProjectCenterAccess()
+const { write: projectWritable, export: projectExport, canExportBom, generalReleases, canViewTab } = useProjectCenterAccess()
 import NameplateContentPanel from './NameplateContentPanel.vue'
 import { packageRevisionHint, packageRevisionLabel, bomVersionLabel } from '../drawingRevision'
 import { vQuantity } from '../quantityInput'
@@ -43,22 +43,26 @@ const panelFormId = usePanelFormId()
 
 import PanelActions from './PanelActions.vue'
 import { releaseFailureMessage, releasePublishingMessage } from '../releaseFailureMessage'
-import { computed, ref, shallowRef, useId, watch } from 'vue'
-import { addReleaseItemComment, downloadGeneratedFile, getBomInstances, getReleaseItemIssues, getProjectExportMetadata, listApprovalTransferCandidates, listReleaseItemComments, readProjectPlan } from '../api'
+import { computed, onActivated, onDeactivated, ref, shallowRef, useId, watch } from 'vue'
+import { addReleaseItemComment, downloadGeneratedFile, getBomInstances, getReleaseItemIssues, getProjectExportMetadata, listApprovalTransferCandidates, listReleaseItemComments } from '../api'
 import { createProductionBomWorkbook } from '../productionBomWorkbook'
 import { usesDrawingReview, canRetryReleasePreview, requiresReleasePreview, releasePreviewNeedsAttention, releasePreviewStateLabel } from '../releasePreviewState'
-import type { ApprovalTransferCandidate, BomItem, CreateReleasePackageInput, DrawingDeliveryOverride, DrawingPriority, DrawingReviewCandidate, DrawingReviewPackage, FormalSupplementPolicies, ProjectPlan, ReleaseItemComment, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
+import type { ApprovalTransferCandidate, BomItem, CreateReleasePackageInput, DrawingDeliveryOverride, DrawingPriority, DrawingReviewCandidate, DrawingReviewPackage, FormalSupplementPolicies, ReleaseItemComment, ReleasePackageAction, ReleasePackageSummary, ReleaseScope, UpdateReleasePackageDraftInput } from '../types'
 import { useUserDisplayName } from '../userDisplay'
 import type { DocumentNode } from '../types'
 
 const displayUserName = useUserDisplayName()
 const createFormId = `pdm-release-create-${useId()}`
+const active = ref(true)
+onActivated(() => { active.value = true })
+onDeactivated(() => { active.value = false })
 
 const props = withDefaults(defineProps<{
   referenceRoot?: DocumentNode
   releasePackage: ReleasePackageSummary | null
   projectId?: string
   token?: string
+  historicalBaseline?: boolean
   standardItems?: BomItem[]
   releaseItems?: BomItem[]
   initialBomItemIds?: string[]
@@ -66,7 +70,6 @@ const props = withDefaults(defineProps<{
   pending: boolean
   progress: number
   error: string
-  canCreateOutside?: boolean
   canManage: boolean
   canManageAction?: (action: ReleasePackageAction) => boolean
   canDecide: boolean
@@ -74,6 +77,8 @@ const props = withDefaults(defineProps<{
   initiatorName?: string | null
   legacyKind?: 'Standard' | 'NonStandard' | 'Electrical'
   canCancelNew?: boolean
+  canStartOutside?: boolean
+  outsidePurchaseReason?: string
   canEmergencyDecide?: boolean
   allowedScopes?: Array<Exclude<ReleaseScope, 'LegacyCombined'>>
   preferredScope?: Exclude<ReleaseScope, 'LegacyCombined'>
@@ -97,8 +102,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   retryQuantities: []
   editOutside: []
+  startOutside: [reason: string]
   cancelNew: []
-  createOutside: []
   reviewDocuments: [releasePackageId: string, documentId?: string]
   create: [input: CreateReleasePackageInput]
   updateDraft: [releasePackageId: string, input: UpdateReleasePackageDraftInput]
@@ -117,9 +122,9 @@ const releaseTypes: { value: Exclude<ReleaseScope, 'LegacyCombined'>; label: str
   { value: 'StandardLongLead', label: '标准件 · 长交期BOM发布' },
   { value: 'StandardFormal', label: '标准件 · 正式发布' },
   { value: 'StandardSupplement', label: '标准件 · 增补/变更' },
+  { value: 'ElectricalLongLead', label: '电气件 · 长交期BOM发布' },
   { value: 'ElectricalFormal', label: '电气件BOM · 正式发布' },
   { value: 'ElectricalSupplement', label: '电气件BOM · 增补/变更' },
-  { value: 'ElectricalLongLead', label: '电气件 · 长交期BOM发布' },
   { value: 'NonStandardLongLead', label: '非标件 · 长交期BOM发布' },
   { value: 'NonStandardWithDrawing', label: '非标件BOM + 图纸 · 正式发布' },
   { value: 'NonStandardSupplement', label: '非标件 · 增补/变更' },
@@ -127,11 +132,22 @@ const releaseTypes: { value: Exclude<ReleaseScope, 'LegacyCombined'>; label: str
 const isLongLeadScope = (value: ReleaseScope) => value === 'StandardLongLead' || value === 'NonStandardLongLead' || value === 'ElectricalLongLead'
 const isSupplementScope = (value: ReleaseScope) => value === 'StandardSupplement' || value === 'ElectricalSupplement' || value === 'NonStandardSupplement'
 const isNonStandardScope = (value: ReleaseScope) => value === 'NonStandardWithDrawing' || value === 'NonStandardLongLead' || value === 'NonStandardSupplement'
+const releaseTone = (value: ReleaseScope) => isLongLeadScope(value) ? 'blue' : isSupplementScope(value) ? 'orange' : 'green'
+const releaseButtonLabels = { blue: '长交期', green: '正式发布', orange: '增补/变更' } as const
+const deliveryPriorities = [
+  { value: 'Normal', label: '普通', tone: 'neutral' },
+  { value: 'Priority', label: '优先', tone: 'orange' },
+  { value: 'Urgent', label: '紧急', tone: 'red' },
+] as const
 const formalScopeFor = (value: ReleaseScope): ReleaseScope => isNonStandardScope(value) ? 'NonStandardWithDrawing'
   : value.startsWith('Electrical') ? 'ElectricalFormal' : 'StandardFormal'
 const publishedScopes = computed(() => new Set(props.releasePackages
   .filter(previous => previous.state === '已发布').map(previous => previous.scope)))
-const hasPublishedBaseline = (value: ReleaseScope) => publishedScopes.value.has(formalScopeFor(value))
+const historyForScope = (value: ReleaseScope) => {
+  const kind = isNonStandardScope(value) ? 'NonStandard' : value.startsWith('Electrical') ? 'Electrical' : 'Standard'
+  return props.historicalBaseline || hasHistoricalBaseline(props.releaseItems.length ? props.releaseItems : props.standardItems, kind)
+}
+const hasPublishedBaseline = (value: ReleaseScope) => historyForScope(value) || publishedScopes.value.has(formalScopeFor(value))
   || publishedScopes.value.has(isNonStandardScope(value) ? 'NonStandardSupplement'
     : value.startsWith('Electrical') ? 'ElectricalSupplement' : 'StandardSupplement')
 const scopeLabels = { ...Object.fromEntries(releaseTypes.map(item => [item.value, item.label])), Nameplate: '铭牌内容发布', PlannedOutsidePurchase: '计划外购买' } as Record<string, string>
@@ -156,12 +172,17 @@ const workflowNames: Record<string, string> = {
   'nonstandard-release': '非标件BOM与图纸审批',
   'electrical-release': '电气发布审批',
 }
-const visibleReleaseTypes = computed(() => releaseTypes.filter(item =>
+const batchReleaseType = computed(() => releaseTypes.find(item => item.value === props.setBatch?.preview.scope)?.value)
+const releaseTypeFamily = computed(() => formalScopeFor(props.releasePackage?.scope ?? batchReleaseType.value
+  ?? props.allowedScopes[0] ?? props.preferredScope ?? 'StandardLongLead'))
+const releaseButtonOptions = computed(() => releaseTypes.filter(item => formalScopeFor(item.value) === releaseTypeFamily.value))
+const allowedReleaseTypes = computed(() => releaseButtonOptions.value.filter(item =>
   (!props.allowedScopes.length || props.allowedScopes.includes(item.value))
   && (isSupplementScope(item.value) || !hasPublishedBaseline(item.value))))
 const releaseNote = ref('')
 const selectedChangeReasons = ref<string[]>([])
 const otherChangeReason = ref('')
+const outsideReasonActive = ref(false)
 const defaultChangeReasonGroups = [
   { category: '正式补充', reasons: [{ label: '正式补充', value: '正式补充' }] },
   { category: '物料问题', reasons: ['交期不满足', '物料下单晚', '买错物料', '物料漏买'].map(reason => ({ label: reason, value: `物料问题 / ${reason}` })) },
@@ -178,31 +199,16 @@ const changeReasonGroups = computed(() => defaultChangeReasonGroups
   .filter(group => group.category !== '其他' || legacyOutsideDraft.value).map(group => ({ ...group,
   reasons: props.changeReasonTypes == null ? group.reasons : props.changeReasonTypes.filter(key => key === group.category || key.startsWith(group.category + ' / ')).map(value => ({ value, label: props.changeReasonLabels?.[value] || group.reasons.find(item => item.value === value)?.label || value.split(' / ').slice(1).join(' / ') })),
 })))
-const scope = ref<Exclude<ReleaseScope, 'LegacyCombined'>>(visibleReleaseTypes.value.find(item => item.value === props.preferredScope)?.value ?? visibleReleaseTypes.value[0]?.value ?? 'StandardLongLead')
+const selectedReleaseType = ref<Exclude<ReleaseScope, 'LegacyCombined'>>()
+const effectiveReleaseType = computed(() => selectedReleaseType.value ?? batchReleaseType.value
+  ?? allowedReleaseTypes.value.find(item => item.value === props.preferredScope)?.value
+  ?? allowedReleaseTypes.value[0]?.value)
+const scope = computed(() => effectiveReleaseType.value ?? releaseButtonOptions.value[0]?.value ?? 'StandardLongLead')
 const drawingPriority = ref<DrawingPriority>('Normal')
 const drawingRequiredOn = ref('')
 const bomItemDeliveryOverrides = ref<Record<string, DrawingDeliveryOverride>>({})
 // 三类 BOM 在长交期、正式发布和增补阶段均需记录逐项交付要求。
 const deliveryScope = computed(() => true)
-const projectPlan = ref<ProjectPlan | null>(null)
-const datePlusDays = (days: number) => {
-  const date = new Date()
-  date.setHours(0, 0, 0, 0)
-  date.setDate(date.getDate() + days)
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-const assemblyStartDate = computed(() => {
-  const taskStartDates = (projectPlan.value?.tasks ?? [])
-    .filter(task => task.stage === 'Assembly' && task.plannedStart)
-    .map(task => task.plannedStart)
-    .sort()
-  return taskStartDates[0]
-    ?? projectPlan.value?.stageSchedules?.find(schedule => schedule.stage === 'Assembly')?.startDate
-    ?? ''
-})
 const packageVersion = computed(() => {
   const row = props.releasePackage
   if (!row || row.scope === 'LegacyCombined' || row.scope === 'Nameplate') return releaseBomRevisionLabel.value
@@ -210,15 +216,6 @@ const packageVersion = computed(() => {
     : row.scope.startsWith('Electrical') ? row.electricalBomRevision : row.standardBomRevision
   return isLongLeadScope(row.scope) ? code || '未生成' : bomVersionLabel(code) || '未发布'
 })
-const defaultDrawingRequiredOn = computed(() =>
-  (scope.value === 'NonStandardWithDrawing' || isLongLeadScope(scope.value)) && assemblyStartDate.value
-    ? assemblyStartDate.value
-    : datePlusDays(10))
-const usesAssemblyStartRequirementDate = computed(() =>
-  deliveryScope.value
-  && (scope.value === 'NonStandardWithDrawing' || isLongLeadScope(scope.value))
-  && Boolean(assemblyStartDate.value)
-  && drawingRequiredOn.value === assemblyStartDate.value)
 const selectedDrawingCandidates = computed(() => {
   const selected = new Set(selectedScopedBomItemIds.value ?? [])
   return props.drawingReviewCandidates.filter(candidate => candidate.drawingDocumentId
@@ -226,14 +223,16 @@ const selectedDrawingCandidates = computed(() => {
     .filter((candidate, index, all) => all.findIndex(item => item.drawingDocumentId === candidate.drawingDocumentId) === index)
 })
 function itemDeliveryOverride(itemId: string) {
-  return bomItemDeliveryOverrides.value[itemId] ?? { priority: drawingPriority.value, requiredOn: drawingRequiredOn.value }
+  const override = bomItemDeliveryOverrides.value[itemId]
+  return { priority: override?.priority ?? drawingPriority.value, requiredOn: override?.requiredOn || drawingRequiredOn.value }
 }
 function setBomItemDeliveryOverride(itemId: string, priority: DrawingPriority, requiredOn: string) {
   bomItemDeliveryOverrides.value = { ...bomItemDeliveryOverrides.value, [itemId]: { priority, requiredOn } }
 }
 const selectedBomItemDeliveryOverrides = computed(() => {
   const selected = new Set(selectedScopedBomItemIds.value ?? [])
-  return Object.fromEntries(Object.entries(bomItemDeliveryOverrides.value).filter(([itemId]) => selected.has(itemId)))
+  return Object.fromEntries(Object.keys(bomItemDeliveryOverrides.value).filter(itemId => selected.has(itemId))
+    .map(itemId => [itemId, itemDeliveryOverride(itemId)]))
 })
 const selectedDrawingDeliveryOverrides = computed(() => Object.fromEntries(selectedDrawingCandidates.value
   .map(candidate => candidate.drawingDocumentId && candidate.bomItemId
@@ -284,11 +283,21 @@ const selectedSupplementKeys = ref<string[]>([])
 const relatedOplIssueIds = ref<string[]>([])
 const longLeadRequestedQuantities = ref<Record<string, number>>({})
 const editingDraft = ref(false)
+const releaseTypeLocked = computed(() => editingDraft.value || !!batch.value || props.pending)
 // 同一草稿在后台刷新时，不能把已打开编辑器的基准换成别人的新版本。
 const openedElectricalDraftBase = ref<string | null>()
 const canManageReleaseAction = (action: ReleasePackageAction) => projectWritable.value && (props.canManageAction?.(action) ?? props.canManage)
 const canShowReleaseForm = computed(() => props.releasePackage
   ? editingDraft.value && canManageReleaseAction('edit') : canManageReleaseAction('create'))
+const preparingRelease = computed(() => canShowReleaseForm.value && !!effectiveReleaseType.value)
+const viewingBomPackage = computed(() => !canShowReleaseForm.value
+  && releaseButtonOptions.value.some(item => item.value === props.releasePackage?.scope))
+const displayedReleaseType = computed(() => viewingBomPackage.value ? props.releasePackage?.scope : effectiveReleaseType.value)
+const displayedPriority = computed(() => viewingBomPackage.value ? props.releasePackage?.drawingPriority : drawingPriority.value)
+const displayedRequiredDate = computed({
+  get: () => viewingBomPackage.value ? props.releasePackage?.drawingRequiredOn ?? '' : drawingRequiredOn.value,
+  set: value => { if (!viewingBomPackage.value) drawingRequiredOn.value = value || '' },
+})
 const comment = ref('')
 const approvalCommentError = ref('')
 const businessNote = ref<string>()
@@ -368,8 +377,10 @@ const releaseBomRevisionLabel = computed(() => {
 const canPrepare = computed(() => !props.releasePackage || ['草稿', '已退回'].includes(props.releasePackage.state)
   || props.releasePackage.state === '发布失败' && !props.releasePackage.canResumePreviewRetry)
 const isSupplement = computed(() => isSupplementScope(scope.value))
+const showOutsideEntry = computed(() => props.canStartOutside && !props.releasePackage && !props.setBatch
+  && (!canShowReleaseForm.value || isSupplement.value))
 // 老项目没有正式发布记录时，历史物料可能已线下下单。首次及后续增补都须在发布单中主动选择。
-const manualSupplement = computed(() => isSupplement.value && !publishedScopes.value.has(formalScopeFor(scope.value)))
+const manualSupplement = computed(() => isSupplement.value && !historyForScope(scope.value) && !publishedScopes.value.has(formalScopeFor(scope.value)))
 // 增补时为共图工艺、数量表头、勾选标记和交期保留可读宽度，窄屏在表内滚动。
 const deliveryDateWidth = 144
 const quantityWidths = computed(() => projectQuantityColumns.value.map(({ label }) => label.length * 12 + 20))
@@ -390,7 +401,7 @@ const formalSupplementAvailability = computed(() => {
   const formal = props.releasePackages
     .filter(item => item.scope === formalScope && item.state === '已发布' && item.publishedAt)
     .sort((left, right) => new Date(left.publishedAt!).getTime() - new Date(right.publishedAt!).getTime())[0]
-  if (!formal) return { allowed: false, status: '无正式发布记录，请选择实际变更原因并勾选本次物料。', used: 0, active: 0, maximum: 0 as number | null, validUntil: '' }
+  if (!formal) return { allowed: false, status: historyForScope(scope.value) ? '已同步历史基线，仅可增补或变更。请选择实际变更原因。' : '无正式发布记录，请选择实际变更原因并勾选本次物料。', used: 0, active: 0, maximum: 0 as number | null, validUntil: '' }
   const configured = standardPolicy ? props.formalSupplementPolicies.standard : props.formalSupplementPolicies.electrical
   const maximum = formal.formalSupplementPolicySnapshotted ? formal.formalSupplementMaximumCount ?? null : configured.maximumCount ?? null
   const validDays = formal.formalSupplementPolicySnapshotted ? formal.formalSupplementValidDays ?? null : configured.validDays ?? null
@@ -479,7 +490,7 @@ type FrozenDisplayRow = { key: string; materialKey: string; item: BomItem; sourc
 const releaseInstances = ref<BomItem[]>([])
 const releaseInstancesLoading = ref(false)
 const releaseInstancesError = ref('')
-const needsReleaseInstances = computed(() => !batch.value && (!props.releasePackage || editingDraft.value) && (isLongLeadScope(scope.value)
+const needsReleaseInstances = computed(() => preparingRelease.value && !batch.value && (isLongLeadScope(scope.value)
   || ['StandardFormal','NonStandardWithDrawing','ElectricalFormal'].includes(scope.value) && props.longLeadPublishedItems.length > 0)
   && availableReleaseItems.value.some(item => (item.summaryItemIds?.length ?? 0) > 1))
 const instanceReleaseItems = computed(() => availableReleaseItems.value.flatMap(item => {
@@ -659,7 +670,7 @@ const releaseRowIssues = computed(() => {
     const restricted = row.sourceItems.find(item => historicalRestriction(item))
     if (restricted) reasons.unshift(historicalRestrictionMessage(restricted))
     else if (isLongLeadRelease.value && row.sourceItems.some(item => item.sourceQuantityState?.history))
-      reasons.unshift('历史基线已有原始需求，请使用正式或增补发布核对变化量。')
+      reasons.unshift('本类 BOM 已有历史基线，仅可通过增补/变更发布实际变化。')
     if (reviewBlocked(row.item) && (!isLongLeadRelease.value || !row.item.quantity)) reasons.push(reviewBlockedText)
     if (isNonStandardScope(scope.value)) {
       const withoutDrawing = row.sourceItems.filter(item => !itemDrawingReviewReady(item))
@@ -690,7 +701,7 @@ const baselineRelease = computed(() => previousReleaseBaseline(
   props.releasePackage ?? null, props.releasePackages, true))
 const baselineQuantities = computed(() => baselineRelease.value?.setSelection?.demandQuantities)
 // 项目四量包含全部套数。按物料增补时仅用当期已发布配置重算选中行，历史单据只读冻结结果。
-const configurationKind = computed(() => canShowReleaseForm.value && isSupplement.value && !batch.value &&
+const configurationKind = computed(() => preparingRelease.value && isSupplement.value && !batch.value &&
   baselineQuantities.value && !props.quantitiesPending && !props.quantityError
   ? scope.value.startsWith('Electrical') ? 'Electrical' : isNonStandardScope(scope.value) ? 'NonStandard' : 'Standard'
   : undefined)
@@ -747,7 +758,7 @@ const selectedChangeFilter = ref('全部')
 const changeFilters = ['全部','新增','修改','增量','减量','删除','顺延']
 const productionImpact = ref<ProductionBomImpact[]>([])
 const impactState = ref('')
-watch([scope,canShowReleaseForm,()=>props.projectId,()=>props.token],async ([mode,show,projectId,token],_,onCleanup)=>{
+watch([scope,preparingRelease,()=>props.projectId,()=>props.token],async ([mode,show,projectId,token],_,onCleanup)=>{
   let active=true
   onCleanup(()=>{active=false})
   productionImpact.value=[]
@@ -874,7 +885,7 @@ const releaseIssueDraftId = computed(() => editingDraft.value ? props.releasePac
 const releaseItemFingerprint = computed(() => availableReleaseItems.value.map(item => [releaseInstanceIds(item), item.summaryFingerprint,
   item.revision, item.drawingNumber, item.name, item.specification, item.brand, item.unit, item.material, item.surfaceTreatment, item.heatTreatment,
   item.weight, item.remark, item.quantity, item.complete, item.pendingClassification, item.manualUnmatched, historicalRestriction(item)].join(':')).join('\n'))
-watch([scope, canShowReleaseForm, () => props.projectId, () => props.token, releaseIssueDraftId, releaseItemFingerprint, releaseIssuesRetry],
+watch([scope, preparingRelease, () => props.projectId, () => props.token, releaseIssueDraftId, releaseItemFingerprint, releaseIssuesRetry],
   async ([selectedScope, canShow, projectId, token, draftId], _previous, onCleanup) => {
     releaseItemIssues.value = undefined
     releaseIssuesLoading.value = false
@@ -922,6 +933,7 @@ const releaseDetailEmptyText = computed(() => {
   if (checkReleaseItems.value && releaseIssuesError.value) return releaseIssuesError.value
   if (isLongLeadRelease.value) return `当前没有剩余可发布数量的${scope.value === 'NonStandardLongLead' ? '非标件' : scope.value === 'ElectricalLongLead' ? '电气件' : '标准件'}。`
   if (isFormalRelease.value) return '当前没有可发布的物料。'
+  if (historyForScope(scope.value) && !supplementRows.value.length) return '历史基线暂无变化，无需重复发布。'
   return '当前没有增补或变更内容。'
 })
 const hasInvalidLongLeadQuantity = computed(() => selectedLongLeadRows.value.some(row => {
@@ -933,6 +945,10 @@ const hasBlockedNonStandardDrawingReview = computed(() => !batch.value && scope.
 const drawingReviewBlockMessage = computed(() => hasBlockedNonStandardDrawingReview.value
   ? '当前范围存在未关联图纸的非标件，请补齐关联后创建草稿；无需提前发起2D审核。' : '')
 const createDisabled = computed(() => props.pending
+  || !!props.outsidePurchaseReason
+  || showOutsideEntry.value && outsideReasonActive.value
+  || !effectiveReleaseType.value
+  || !isSupplement.value && historyForScope(scope.value)
   || !batch.value && quantitiesUnavailable.value
   || !!batch.value?.rows.some(hasReviewQuantity)
   || (!batch.value && (!!copyProcessProblem.value || selectedUpgrade.value.incomplete))
@@ -995,11 +1011,21 @@ const frozenItems = computed(() => {
   if (isNonStandardScope(props.releasePackage.scope)) return props.releasePackage.nonStandardBomSnapshot
   return props.releasePackage.standardBomSnapshot
 })
+const frozenScopeBlocked = computed(() => {
+  const release = props.releasePackage
+  if (!release || release.state === '已发布' || isSupplementScope(release.scope)) return false
+  if (release.scope === 'LegacyCombined') return [release.standardBomSnapshot, release.nonStandardBomSnapshot, release.electricalBomSnapshot]
+    .some(rows => rows.some(item => item.sourceQuantityState?.history))
+  return releaseTypes.some(item => item.value === release.scope)
+    && (historyForScope(release.scope) || frozenItems.value.some(item => item.sourceQuantityState?.history))
+})
 const restrictedFrozenMessage = computed(() => {
   const selected = new Set(props.releasePackage?.selectedBomItemIds)
   const restricted = frozenItems.value.find(item => historicalRestriction(item)
     && (!selected.size || releaseInstanceIds(item).some(id => selected.has(id))))
-  return restricted ? restricted.drawingNumber + ' ' + historicalRestrictionMessage(restricted) : ''
+  if (restricted) return restricted.drawingNumber + ' ' + historicalRestrictionMessage(restricted)
+  if (frozenScopeBlocked.value) return '本类 BOM 已有历史基线，请改用增补/变更发布。'
+  return ''
 })
 const frozenProcess = computed(() => sharedDrawingLabel(frozenItems.value))
 const frozenSummaryRows = computed<FrozenDisplayRow[]>(() => {
@@ -1166,20 +1192,10 @@ const selectedItemComments = computed(() => itemCommentTarget.value
   ? releaseItemComments.value.filter(item => normalizeCommentMaterialKey(item.materialKey) === itemCommentTarget.value!.materialKey)
   : [])
 
-watch([visibleReleaseTypes, () => props.preferredScope], ([items, preferred], previous) => {
-  if (editingDraft.value || previous?.[1] === preferred && items.some(item => item.value === scope.value)) return
-  const preferredItem = items.find(item => item.value === preferred)
-  if (preferredItem) scope.value = preferredItem.value
-  else if (items.length && !items.some(item => item.value === scope.value)) scope.value = items[0].value
-}, { immediate: true })
-watch([() => props.projectId, () => props.token, planReadable, canShowReleaseForm], async ([projectId, token, readable, editing], _, onCleanup) => {
-  let stale = false
-  onCleanup(() => { stale = true })
-  projectPlan.value = null
-  if (!editing || !readable || !projectId || !token) return
-  const plan = await readProjectPlan(projectId, token).catch(() => null)
-  if (!stale) projectPlan.value = plan
-}, { immediate: true })
+watch([allowedReleaseTypes, () => props.preferredScope], ([items, preferred], [, previousPreferred]) => {
+  if (!editingDraft.value && (preferred !== previousPreferred || !items.some(item => item.value === selectedReleaseType.value)))
+    selectedReleaseType.value = undefined
+})
 watch(() => props.releasePackage?.id, () => {
   relatedOplIssueIds.value = []
   frozenPage.value = 1
@@ -1187,6 +1203,9 @@ watch(() => props.releasePackage?.id, () => {
   frozenShowFullBom.value = false
   frozenExportError.value = ''
   editingDraft.value = false
+  selectedReleaseType.value = undefined
+  drawingRequiredOn.value = ''
+  bomItemDeliveryOverrides.value = {}
   itemCommentOpen.value = false
 })
 watch(showFrozenChanges, () => { frozenPage.value = 1 })
@@ -1205,6 +1224,7 @@ watch([() => props.projectId, () => props.releasePackage?.id, () => props.token,
 watch(scope, () => {
   if (!editingDraft.value) {
     relatedOplIssueIds.value = []
+    bomItemDeliveryOverrides.value = {}
   }
   longLeadPage.value = 1
   formalPage.value = 1
@@ -1212,16 +1232,9 @@ watch(scope, () => {
 })
 watch(() => props.projectId, () => {
   relatedOplIssueIds.value = []
+  drawingRequiredOn.value = ''
+  bomItemDeliveryOverrides.value = {}
 })
-watch([scope, defaultDrawingRequiredOn], ([nextScope, nextDefault], [previousScope, previousDefault]) => {
-  if (!deliveryScope.value || props.releasePackage || editingDraft.value) return
-  const isNewScope = nextScope !== previousScope
-  const isUntouchedDefault = !drawingRequiredOn.value || drawingRequiredOn.value === previousDefault
-  if (isNewScope || isUntouchedDefault) {
-    drawingRequiredOn.value = nextDefault
-    if (isNewScope) bomItemDeliveryOverrides.value = {}
-  }
-}, { immediate: true })
 watch([() => availableReleaseItems.value.length, () => supplementRows.value.length, formalPageCount, longLeadPageCount], () => {
   if (!isLongLeadRelease.value) longLeadPage.value = 1
   else longLeadPage.value = Math.min(longLeadPage.value, longLeadPageCount.value)
@@ -1405,9 +1418,9 @@ function startDraftEdit() {
   if (!canManageReleaseAction('edit') || !releasePackage || releasePackage.state !== '草稿' || releasePackage.scope === 'LegacyCombined') return
   openedElectricalDraftBase.value = releasePackage.scope === 'ElectricalLongLead' ? releasePackage.electricalDraftEditBase : undefined
   relatedOplIssueIds.value = [...(releasePackage.relatedOplIssueIds ?? [])]
-  scope.value = releasePackage.scope
+  selectedReleaseType.value = releasePackage.scope
   drawingPriority.value = releasePackage.drawingPriority ?? 'Normal'
-  drawingRequiredOn.value = releasePackage.drawingRequiredOn ?? defaultDrawingRequiredOn.value
+  drawingRequiredOn.value = releasePackage.drawingRequiredOn ?? ''
   const savedDeliveryOverrides = { ...releasePackage.bomItemDeliveryOverrides }
   for (const candidate of props.drawingReviewCandidates) {
     if (candidate.bomItemId && candidate.drawingDocumentId && !savedDeliveryOverrides[candidate.bomItemId]) {
@@ -1581,15 +1594,17 @@ async function saveItemComment() {
   <component :is="canShowReleaseForm ? 'form' : 'div'" :id="canShowReleaseForm ? createFormId : undefined"
     class="release-center" :class="{ 'pdm-release-create-form': canShowReleaseForm }" aria-label="审批与生产发包" @submit.prevent="canShowReleaseForm && create()">
     <ReleaseWorkspace>
-      <template #actions>
+      <template v-if="!outsidePurchaseReason" #actions>
         <div v-if="canShowReleaseForm" class="pdm-release-draft-actions">
             <button v-if="editingDraft" type="button" class="pdm-secondary-action" :disabled="pending" @click="editingDraft = false">取消编辑</button>
             <button v-else-if="canCancelNew" type="button" class="pdm-secondary-action" :disabled="pending" @click="emit('cancelNew')">取消</button>
             <button type="submit" :form="createFormId" class="pdm-primary-action" :disabled="createDisabled">{{ editingDraft ? '保存草稿' : '创建草稿' }}</button>
         </div>
+        <button v-else-if="showOutsideEntry && canCancelNew" type="button" class="pdm-secondary-action"
+          :disabled="pending" @click="emit('cancelNew')">取消</button>
         <template v-else-if="releasePackage">
           <template v-if="releasePackage.state === '草稿'">
-            <button v-if="canManageReleaseAction('edit')" type="button" class="pdm-secondary-action" :disabled="pending" @click="outside ? emit('editOutside') : startDraftEdit()">编辑草稿</button>
+            <button v-if="canManageReleaseAction('edit')" type="button" class="pdm-secondary-action" :disabled="pending || !!frozenScopeBlocked" @click="outside ? emit('editOutside') : startDraftEdit()">编辑草稿</button>
             <button v-if="canManageReleaseAction('delete')" type="button" class="pdm-danger-action" :disabled="pending" @click="deleteDraft">删除草稿</button>
           </template>
           <template v-if="!missingPurchase && canManageReleaseAction('submit') && canPrepare">
@@ -1621,43 +1636,62 @@ async function saveItemComment() {
         </template>
       </template>
       <template #info>
-        <div v-if="canShowReleaseForm" class="pdm-release-create-header" role="region" aria-label="发布参数">
-          <header class="release-editor-heading"><strong>发布包信息</strong><span>{{ editingDraft ? '草稿' : '新建' }}</span></header>
-        <div class="pdm-release-type-row">
-          <label>发布类型
-            <select v-model="scope" :disabled="editingDraft || !!batch" aria-label="发布类型">
-              <option v-for="item in visibleReleaseTypes" :key="item.value" :value="item.value">{{ item.label }}</option>
-            </select>
-          </label>
+        <div v-if="canShowReleaseForm || showOutsideEntry || releasePackage" class="pdm-release-create-header" role="region"
+          :aria-label="releasePackage && !canShowReleaseForm ? '发布包信息' : '发布参数'">
+          <header class="release-editor-heading">
+            <strong>发布包信息</strong>
+            <span :class="{ 'is-package-status': releasePackage && !canShowReleaseForm }">{{ editingDraft ? '草稿' : releasePackage ? releaseStateLabel : '新建' }}</span>
+          </header>
+        <div v-if="canShowReleaseForm || viewingBomPackage" class="pdm-release-type-row">
+          <div v-if="!editingDraft || releaseButtonOptions.some(item => item.value === scope)"
+            class="release-mode-options" role="group" aria-label="发布类型"
+            :aria-describedby="displayedReleaseType ? undefined : createFormId + '-type-unavailable'">
+            <button v-for="item in releaseButtonOptions" :key="item.value" type="button" class="release-choice"
+              :data-tone="releaseTone(item.value)" :value="item.value" :title="item.label"
+              :aria-pressed="displayedReleaseType === item.value"
+              :disabled="viewingBomPackage || releaseTypeLocked || !allowedReleaseTypes.includes(item)" @click="selectedReleaseType = item.value">
+              <span aria-hidden="true" class="release-choice-check">✓</span>{{ releaseButtonLabels[releaseTone(item.value)] }}
+            </button>
+          </div>
           <div v-if="batch" class="release-set-summary">按套发布 · {{ batchLabel }}</div>
-          <label v-if="deliveryScope">整包紧急程度
-            <select v-model="drawingPriority" aria-label="整包紧急程度"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select>
-          </label>
-          <label v-if="deliveryScope"><span>整包需求日期 <small v-if="usesAssemblyStartRequirementDate" class="pdm-release-assembly-note">计划装配节点</small></span>
-            <ElDatePicker v-model="drawingRequiredOn" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :clearable="false" aria-label="整包需求日期" />
-          </label>
+          <div v-if="displayedReleaseType && deliveryScope" class="release-delivery-row">
+            <div class="release-delivery-field">
+              <span>整包紧急程度</span>
+              <div class="release-priority-options" role="group" aria-label="整包紧急程度">
+                <button v-for="item in deliveryPriorities" :key="item.value" type="button" class="release-choice"
+                  :data-tone="item.tone" :aria-pressed="displayedPriority === item.value" :disabled="viewingBomPackage || pending"
+                  @click="drawingPriority = item.value">
+                  <span aria-hidden="true" class="release-choice-check">✓</span>{{ item.label }}
+                </button>
+              </div>
+            </div>
+            <label class="release-delivery-field release-delivery-date">
+              <span>整包需求日期<span v-if="!viewingBomPackage" class="pdm-release-required" aria-hidden="true">*</span></span>
+              <ElDatePicker v-model="displayedRequiredDate" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :clearable="!viewingBomPackage"
+                :disabled="viewingBomPackage" :placeholder="viewingBomPackage ? '未设置' : '请选择日期'"
+                :aria-required="!viewingBomPackage" aria-label="整包需求日期" />
+            </label>
+          </div>
         </div>
-        <div class="pdm-release-parameter-slot">
+        <div v-if="preparingRelease || showOutsideEntry" class="pdm-release-parameter-slot">
           <p v-if="releaseInstancesLoading" class="pdm-inline-info" role="status">正在核对BOM结构实例及可发布数量…</p>
           <p v-if="releaseInstancesError" class="pdm-inline-warning" role="status">{{ releaseInstancesError }}</p>
           <p v-if="drawingReviewBlockMessage" class="pdm-inline-warning" role="status">{{ drawingReviewBlockMessage }}</p>
-          <label v-if="!isSupplement" class="pdm-release-reason">备注<textarea v-model.trim="releaseNote" rows="3" maxlength="500" placeholder="可填写本次发布备注（选填）"></textarea></label>
+          <label v-if="preparingRelease && !isSupplement" class="pdm-release-reason">备注<textarea v-model.trim="releaseNote" rows="3" maxlength="500" placeholder="可填写本次发布备注（选填）"></textarea></label>
           <ReleaseReasonPicker v-else :key="releasePackage?.id || scope" v-model="selectedChangeReasons" v-model:other="otherChangeReason"
-            :groups="changeReasonGroups" :availability="formalSupplementAvailability" :disabled-reason="changeReasonDisabled"
-            :pending="pending" :outside-link="!!canCreateOutside && !editingDraft" :legacy-warning="hasMixedPlannedOutsideReasons ? plannedOutsideBatchMessage : ''"
-            @create-outside="emit('createOutside')" />
+            :groups="preparingRelease ? changeReasonGroups : []" :availability="formalSupplementAvailability" :disabled-reason="changeReasonDisabled"
+            :pending="pending" :allow-outside-purchase="showOutsideEntry" :outside-in-progress="!!outsidePurchaseReason"
+            :legacy-warning="hasMixedPlannedOutsideReasons ? plannedOutsideBatchMessage : ''"
+            @outside-active="outsideReasonActive = $event" @start-outside="emit('startOutside', $event)" />
         </div>
-        <ReleaseOplPicker v-if="isSupplement" v-model="relatedOplIssueIds" :project-id="projectId" :token="token" :disabled="pending" />
-      </div>
-        <template v-else-if="releasePackage">
-          <section class="pdm-release-summary" aria-label="发布包信息">
-            <header><strong>发布包信息</strong><span>{{ releaseStateLabel }}</span></header>
+        <ReleaseOplPicker v-if="preparingRelease && isSupplement" v-model="relatedOplIssueIds" :project-id="projectId" :token="token" :disabled="pending" />
+          <section v-if="!canShowReleaseForm && releasePackage" class="pdm-release-summary">
             <div v-if="releasePackage.state === '已退回' && rejectedReason"><small>退回原因</small><strong>{{ rejectedReason }}</strong></div>
-            <div><small>发布类型</small><strong>{{ scopeLabels[releasePackage.scope] || '旧版组合发布' }}</strong></div>
+            <div v-if="!viewingBomPackage"><small>发布类型</small><strong>{{ scopeLabels[releasePackage.scope] || '旧版组合发布' }}</strong></div>
             <div v-if="!outside && releaseBomRevisionLabel"><small>发布版本</small><strong>{{ packageVersion }}</strong></div>
-            <div v-if="batch"><small>按套发布</small><strong>{{ batchLabel }}</strong></div>
-            <div v-if="!outside && releasePackage.drawingPriority"><small>紧急程度</small><strong>{{ releasePackage.drawingPriority === 'Urgent' ? '紧急' : releasePackage.drawingPriority === 'Priority' ? '优先' : '普通' }}</strong></div>
-          <div v-if="!outside"><small>整包需求日期</small><strong>{{ releasePackage.drawingRequiredOn || '未设置' }}</strong></div>
+            <div v-if="!viewingBomPackage && batch"><small>按套发布</small><strong>{{ batchLabel }}</strong></div>
+            <div v-if="!viewingBomPackage && !outside && releasePackage.drawingPriority"><small>紧急程度</small><strong>{{ releasePackage.drawingPriority === 'Urgent' ? '紧急' : releasePackage.drawingPriority === 'Priority' ? '优先' : '普通' }}</strong></div>
+          <div v-if="!viewingBomPackage && !outside"><small>整包需求日期</small><strong>{{ releasePackage.drawingRequiredOn || '未设置' }}</strong></div>
           <div v-if="releasePackage.changeNumber && releasePackage.changeNumber !== releasePackage.number"><small>变更单号</small><strong>{{ releasePackage.changeNumber }}</strong></div>
             <div v-if="outside && releasePackage.plannedOutsidePurchase"><small>购买原因</small><strong>{{ outsideReasons[releasePackage.plannedOutsidePurchase.reasonCode] || '其他' }}</strong></div>
             <div v-if="releasePackage.plannedOutsidePurchase?.costDepartment"><small>费用归属</small><strong>{{ releasePackage.plannedOutsidePurchase.costDepartment }}</strong></div>
@@ -1670,6 +1704,8 @@ async function saveItemComment() {
             </template>
             <div v-else-if="!outside && releasePackage.changeReason"><small>{{ isSupplementScope(releasePackage.scope) ? '变更原因' : '备注' }}</small><strong>{{ releasePackage.changeReason }}</strong></div>
           </section>
+      </div>
+        <template v-if="!canShowReleaseForm && releasePackage">
       <ReleaseOplPicker v-if="releasePackage.relatedOplIssueIds?.length" :model-value="releasePackage.relatedOplIssueIds" :project-id="projectId" :token="token" readonly />
           <p v-if="restrictedFrozenMessage" class="pdm-inline-warning" role="alert">{{ restrictedFrozenMessage }}</p>
           <ApprovalNoteEditor v-if="releasePackage" v-model="businessNote" label="发布备注" :identity="releasePackage.id + (currentTask?.id ?? '')" :nodes="releasePackage.steps.map(step => step.participants)" :editable="!!(!assignedApprovalTaskId && !drawingReviewRequired && canHandleCurrentTask && currentTask?.participants?.policy?.editBusinessNote)" />
@@ -1709,24 +1745,27 @@ async function saveItemComment() {
       <ReleaseExecutionPanel v-if="generalReleases && token && ['已发布', '发布中', '发布失败'].includes(releasePackage.state)" :package-id="releasePackage.id" :token="token" :can-manage="canManage" :preview-applicable="requiresReleasePreview(releasePackage)" />
           </details>
         </template>
-        <strong v-else>发布包信息</strong>
+        <strong v-else-if="!canShowReleaseForm && !showOutsideEntry">发布包信息</strong>
       </template>
       <template v-if="$slots.history" #history><slot name="history" /></template>
-      <template v-if="releasePackage && showSteps" #progress>
+      <template v-if="releasePackage && showSteps && active" #progress>
         <ReleaseApprovalProgress :key="releasePackage.id" :steps="releasePackage.steps" :state="releasePackage.state" :username="username" workspace
           @inspect="readReviewHistory">
           <template #record="{ id }">
             <small v-if="reviewHistoryError" role="status">{{ reviewHistoryError }}</small>
             <small v-for="log in reviewHistory.filter(entry => entry.taskId === id)" :key="log.taskId + log.signedAt">
-              {{ displayUserName(log.reviewer) }} · {{ new Date(log.signedAt).toLocaleString('zh-CN') }} · 审核 {{ Math.floor(log.elapsedMs / 1000) }} 秒 · 已核对 {{ log.seen }}/{{ log.total }} 项
+              {{ displayUserName(log.reviewer) }} · {{ new Date(log.signedAt).toLocaleString('zh-CN') }} · 审核 {{ log.elapsedMs / 1000 }} 秒 · 已核对 {{ log.seen }}/{{ log.total }} 项
             </small>
           </template>
         </ReleaseApprovalProgress>
           <ReleaseReviewProgress v-if="!missingPurchase && currentTask && !drawingReviewRequired && (canHandleCurrentTask || canEmergencyCurrent)"
             ref="reviewProgress" :task-id="currentTask.id" :token="token" :assigned="!!assignedApprovalTaskId" :emergency="!canHandleCurrentTask" />
       </template>
+    <slot v-if="outsidePurchaseReason" name="outside-purchase" :reason="outsidePurchaseReason" />
+    <template v-else>
     <p v-if="error" class="pdm-inline-error" role="alert">{{ error }}</p>
-      <BomSetReleaseTable v-if="canShowReleaseForm && batch" :rows="batch.rows" />
+      <p v-if="canShowReleaseForm && !effectiveReleaseType" :id="createFormId + '-type-unavailable'" class="pdm-muted" role="status">当前没有可用的发布类型</p>
+      <BomSetReleaseTable v-else-if="canShowReleaseForm && batch" :rows="batch.rows" />
       <div v-else-if="canShowReleaseForm" class="release-detail-picker" role="region" :aria-labelledby="createFormId + '-details'">
         <BomQuantitySummary v-if="quantityRows" :rows="quantityRows" label="分类合计" />
         <span v-if="quantitiesPending || configurationPending" role="status">{{ releaseDetailEmptyText }}</span>
@@ -1919,6 +1958,7 @@ async function saveItemComment() {
       </div></Transition>
     </template>
     <p v-else class="pdm-empty-info">暂无可查看的发布记录。</p>
+    </template>
     </ReleaseWorkspace>
   </component>
 </template>
@@ -1939,11 +1979,30 @@ async function saveItemComment() {
 .pdm-release-create-header,.pdm-release-type-row {display:grid;gap:9px;grid-template-columns:minmax(0,1fr)}
 .release-editor-heading {display:flex;justify-content:space-between;align-items:center}
 .release-editor-heading span {font-size:var(--pdm-font-size-caption);color:var(--pdm-muted)}
-.pdm-release-type-row label {display:grid;grid-template-columns:82px minmax(0,1fr);gap:6px;align-items:center}
-.pdm-release-type-row label:first-child {grid-template-columns:minmax(0,1fr);gap:4px}
+.release-editor-heading .is-package-status {color:var(--pdm-blue)}
+.pdm-release-type-row > * {grid-column:1 / -1;min-width:0}
+.release-mode-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 92px),1fr));gap:6px}
+.release-choice {--choice-ink:var(--pdm-muted);--choice-fill:color-mix(in srgb,var(--pdm-muted) 12%,var(--pdm-surface));position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:0;padding:2px 14px;border:1px solid transparent;border-radius:999px;background:var(--choice-fill);color:var(--pdm-text);font:inherit;line-height:1.25;text-align:center;cursor:pointer}
+.release-choice[data-tone="blue"] {--choice-ink:var(--pdm-theme-accent);--choice-fill:var(--pdm-theme-accent-soft)}
+.release-choice[data-tone="green"] {--choice-ink:var(--pdm-green);--choice-fill:var(--pdm-green-soft)}
+.release-choice[data-tone="orange"] {--choice-ink:var(--pdm-orange);--choice-fill:var(--pdm-orange-soft)}
+.release-choice[data-tone="red"] {--choice-ink:var(--pdm-danger);--choice-fill:var(--pdm-danger-soft)}
+.release-choice[aria-pressed="true"] {background:color-mix(in srgb,var(--choice-ink) 9%,var(--choice-fill));border-color:color-mix(in srgb,var(--choice-ink) 55%,var(--choice-fill));color:var(--choice-ink);font-weight:600}
+.release-choice:hover:not(:disabled) {border-color:var(--choice-ink)}
+.release-choice:focus-visible {outline:2px solid var(--pdm-theme-accent);outline-offset:2px}
+.release-choice:disabled {cursor:not-allowed;opacity:.65}
+.release-choice-check {position:absolute;inset-inline-start:5px;inset-block-start:50%;transform:translateY(-50%);visibility:hidden;font-size:10px;line-height:1}
+.release-choice[aria-pressed="true"] .release-choice-check {visibility:visible}
+.release-mode-options .release-choice {min-height:36px;font-size:var(--pdm-font-size-heading)}
+.release-mode-options .release-choice:disabled {--choice-ink:var(--pdm-muted);--choice-fill:color-mix(in srgb,var(--pdm-muted) 12%,var(--pdm-surface));color:var(--pdm-muted);opacity:1}
+.release-delivery-row {display:flex;align-items:flex-end;flex-wrap:wrap;gap:4px 8px}
+.release-delivery-field {display:grid;min-width:0;gap:4px}
+.release-delivery-date {flex:1 1 115px}
+.release-priority-options {display:flex;gap:4px}
+.release-priority-options .release-choice {min-height:var(--pdm-button-default);white-space:nowrap}
 .release-set-summary { font-weight: 600; overflow-wrap: anywhere; }
 .pdm-release-type-row :deep(.el-date-editor),.release-detail-picker :deep(.el-date-editor) {width:100%;min-width:0}
-.pdm-release-type-row select,.release-detail-picker select {width:100%;min-width:0;height:28px;border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);border:1px solid var(--pdm-container-border,var(--pdm-border));padding:0 7px}
+.release-detail-picker select {width:100%;min-width:0;height:28px;border-radius:999px;background:var(--pdm-surface);color:var(--pdm-text);border:1px solid var(--pdm-container-border,var(--pdm-border));padding:0 7px}
 .pdm-release-draft-actions {display:flex;gap:6px}
 .pdm-release-reason textarea, .release-workspace__actions textarea {display:block;box-sizing:border-box;width:100%;font:inherit;color:var(--pdm-text);border:1px solid var(--pdm-container-border,var(--pdm-border));background:var(--pdm-surface);padding:5px 10px;border-radius:8px}
 .release-workspace__actions textarea {width:180px;height:28px;resize:vertical;border-radius:14px}
@@ -2023,7 +2082,6 @@ async function saveItemComment() {
 .pdm-release-frozen-table .is-new-issue-quantity{background:var(--pdm-orange-soft)}
 .release-status-tag.is-blocked{background:var(--pdm-orange-soft);color:var(--pdm-orange);font-weight:600}
 .pdm-release-parameter-slot>.pdm-inline-warning{margin:0 0 6px;padding:6px 8px;border-radius:5px;background:var(--pdm-orange-soft);color:var(--pdm-orange)}
-.pdm-release-assembly-note{margin-left:5px;color:var(--pdm-green);font-size:11px;font-weight:600;line-height:1.2}
 .release-detail-picker table.has-delivery td>select{appearance:none;-webkit-appearance:none;background-image:none;padding:0 2px;text-align:center;cursor:pointer}
 .release-center .release-detail-picker :is(th,td),
 .release-center .pdm-release-frozen-table :is(th,td){text-align:center;vertical-align:middle}

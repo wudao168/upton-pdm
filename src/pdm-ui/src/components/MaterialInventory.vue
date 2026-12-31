@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { compareProjectCodesDescending } from '../projectOrder'
+import { copyText } from '../copyText'
 import { ElMessage } from '../statusMessage'
 import type { TableColumnCtx } from 'element-plus'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
@@ -193,10 +194,22 @@ onMounted(() => {
         <div class="material-inventory__table">
           <el-table :data="rows" height="100%" stripe show-summary :summary-method="inventorySummary" empty-text="尚无符合条件的库存记录">
             <el-table-column align="center" prop="warehouseName" label="存储地点名称" min-width="150" show-overflow-tooltip />
-            <el-table-column align="center" prop="materialCode" label="料号" min-width="130" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material.highlight="row.materialCode">{{ row.materialCode }}</span></template></el-table-column>
+            <el-table-column align="center" prop="materialCode" label="料号" min-width="130" show-overflow-tooltip>
+              <template #default="{ row }">
+                <button v-if="row.materialCode" type="button" class="pdm-text-action" v-stocked-material.highlight="row.materialCode"
+                  :aria-label="`复制料号 ${row.materialCode}`" title="点击复制料号" @click.stop="copyText(row.materialCode, '料号')">{{ row.materialCode }}</button>
+                <span v-else>—</span>
+              </template>
+            </el-table-column>
             <el-table-column align="center" prop="itemName" label="品名" min-width="150" show-overflow-tooltip ><template #default="{ row }"><span v-stocked-material="row.materialCode">{{ row.itemName }}</span></template></el-table-column>
             <el-table-column align="center" label="品牌" min-width="110" show-overflow-tooltip><template #default="{ row }">{{ row.brand || '—' }}</template></el-table-column>
-            <el-table-column align="center" label="规格" min-width="190" show-overflow-tooltip><template #default="{ row }">{{ row.specification || '—' }}</template></el-table-column>
+            <el-table-column align="center" label="规格" min-width="190" show-overflow-tooltip>
+              <template #default="{ row }">
+                <button v-if="row.specification" type="button" class="pdm-text-action"
+                  :aria-label="`复制规格 ${row.specification}`" title="点击复制规格" @click.stop="copyText(row.specification, '规格')">{{ row.specification }}</button>
+                <span v-else>—</span>
+              </template>
+            </el-table-column>
             <el-table-column align="center" label="项目号" min-width="120" show-overflow-tooltip><template #default="{ row }">{{ row.projectCode || '—' }}</template></el-table-column>
             <el-table-column align="center" label="项目名称" min-width="150" show-overflow-tooltip><template #default="{ row }">{{ row.projectName || '—' }}</template></el-table-column>
             <el-table-column align="center" label="子项目" min-width="110" show-overflow-tooltip><template #default="{ row }">{{ row.subproject || '—' }}</template></el-table-column>

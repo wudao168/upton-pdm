@@ -20,6 +20,12 @@ public sealed class MaterialKeywordSearchTests
     [InlineData("SMC", "SMC12345", null, MaterialKeywordSearch.NoMatch)]
     [InlineData("SMC", "SMC12345", "SMC", MaterialKeywordSearch.ExactMatch)]
     [InlineData("AD%", "ADN-32", "FESTO", MaterialKeywordSearch.NoMatch)]
+    [InlineData("F620", "F-620", null, MaterialKeywordSearch.NormalizedMatch)]
+    [InlineData("F620", "F6-20", null, MaterialKeywordSearch.NoMatch)]
+    [InlineData("F620", "Ｆ６２０", null, MaterialKeywordSearch.NormalizedMatch)]
+    [InlineData("F620-UPTON99", "F 620-UPTON99", null, MaterialKeywordSearch.NormalizedMatch)]
+    [InlineData("F620-UPTON99", "F620-UPTON9_9", null, MaterialKeywordSearch.NoMatch)]
+    [InlineData("F620-UPTON99", "F620-UPTON９９", null, MaterialKeywordSearch.NormalizedMatch)]
     public void RankingOnlyUsesAcceptedLiteralComparisons(string query, string model, string? brand, int expected) =>
         Assert.Equal(expected, MaterialKeywordSearch.Parse(query).Rank("01020000001", "双动气缸", model, brand));
 
@@ -82,6 +88,12 @@ public sealed class MaterialKeywordSearchTests
         var conflictingCode = await repo.ListMaterialPageAsync(otherModel.MaterialCode, null, null, false, 1, 1, default,
             fields: new("测试", "F620-UPTON99"));
         Assert.Equal(0, conflictingCode.Total);
+        var byCode = await repo.ListMaterialPageAsync(null, category.Code, null, false, 1, 50, default,
+            fields: new(null, null, "０１０２００００１０１"));
+        Assert.Equal(first.Id, Assert.Single(byCode.Items).Id);
+        var byCodeAndName = await repo.ListMaterialPageAsync(null, category.Code, null, false, 1, 50, default,
+            fields: new("测试", null, "0010"));
+        Assert.Equal(new[] { first.Id, otherModel.Id }, byCodeAndName.Items.OrderBy(item => item.MaterialCode).Select(item => item.Id));
     }
 
     [Fact]

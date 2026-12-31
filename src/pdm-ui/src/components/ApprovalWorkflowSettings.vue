@@ -115,7 +115,6 @@ const draft = reactive<ReleaseApprovalSettings>(fallback())
 const timingDefaults: ReleaseReviewTiming = { drawingSeconds: 5, itemSeconds: 2, nodeSeconds: 5, sheetSeconds: 2, idleSeconds: 60 }
 const timingDraft = reactive({ ...timingDefaults })
 const timingLimit = 3600
-const minimumSeconds = (key: keyof ReleaseReviewTiming) => key === 'idleSeconds' ? 3 : 1
 const timingFields = [
   { key: 'drawingSeconds', label: '每张图纸' },
   { key: 'itemSeconds', label: '每条明细' },
@@ -340,8 +339,8 @@ async function save(code: string) {
     if (code === 'review-timing') {
       for (const field of timingFields) {
         const value = timingDraft[field.key]
-        if (!Number.isInteger(value) || value < minimumSeconds(field.key) || value > timingLimit) {
-          validationError.value = `“${field.label}”请填写 ${minimumSeconds(field.key)} 到 ${timingLimit} 之间的整数秒。`
+        if (!Number.isFinite(value) || value < 0 || value > timingLimit || Number(value.toFixed(3)) !== value) {
+          validationError.value = `“${field.label}”请填写 0 到 ${timingLimit} 秒，最多三位小数。`
           return
         }
       }
@@ -567,17 +566,17 @@ function reasonCategoryLabel(category: string) {
             <h2>发布审核时长</h2>
             <button type="button" class="pdm-primary-action" :disabled="pending || saving" @click="save('review-timing')">保存设置</button>
           </header>
-          <p>每位审核人在各节点独立计时。图纸与明细分别累计，全部看完并达到最低时长后才能通过。退回不受时长限制。</p>
+          <p>每位审核人在各节点独立计时。明细总时长按本次送审条数 × 每条明细秒数计算，无需逐条停留。图纸单独计时，合计不低于节点最低时长。退回不限时。</p>
           <div class="review-timing-fields">
             <label v-for="field in timingFields" :key="field.key">
               {{ field.label }}
               <span>
-                <input v-model.number="timingDraft[field.key]" type="number" :min="minimumSeconds(field.key)" :max="timingLimit" step="1" required
+                <input v-model.number="timingDraft[field.key]" type="number" min="0" :max="timingLimit" step="0.001" required
                   :aria-label="field.label + '（秒）'" :disabled="pending || saving" /> 秒
               </span>
             </label>
           </div>
-          <p>多图页的每页查看时间计入该张图纸的审核时间。请填写 1 到 {{ timingLimit }} 之间的整数秒，空闲暂停时间至少 {{ minimumSeconds('idleSeconds') }} 秒。</p>
+          <p>可填 0 到 {{ timingLimit }} 秒，最多三位小数。填 0 取消该项时长要求，图纸仍须逐页查看。每页时间计入图纸时长。空闲暂停填 0 时，无操作不会暂停计时。</p>
         </section>
       </el-tab-pane>
       <el-tab-pane name="change-rules" label="增补/变更规则">

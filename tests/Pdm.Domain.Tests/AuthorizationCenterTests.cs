@@ -15,6 +15,58 @@ public sealed class AuthorizationCenterTests
     private static AuthorizationSettings Settings(params AuthorizationTemplate[] templates) => new(1, templates, [], ProjectPermissionPositions.BuiltIn, DateTimeOffset.UtcNow);
 
     [Fact]
+    public async Task ClaimMainProjectDefaultsToAdministratorOnlyAndRespectsRevocation()
+    {
+        const string claim = PermissionCodes.ProjectManagerClaim;
+        var repo = new InMemoryPdmRepository(TimeProvider.System);
+        var initial = await repo.GetAuthorizationSettingsAsync(default);
+        Assert.True(initial.ProjectManagerClaimDefaultsApplied);
+        Assert.Equal("Administrator", Assert.Single(initial.Templates, t => t.Grants.Any(g => g.Permission == claim)).RoleCode);
+        Assert.True(FunctionPermissionCatalog.RequiresExplicitGrant(claim));
+        var definition = RolePermissionCatalog.ByCode[claim];
+        Assert.True(definition.Sensitive);
+        Assert.Contains(PermissionCodes.ProjectView, definition.Dependencies);
+        Assert.Contains(ProjectCenterPermissions.Write, definition.Dependencies);
+        var revoked = await repo.SaveAuthorizationSettingsAsync(initial with
+        {
+            ProjectManagerClaimDefaultsApplied = false,
+            Templates = initial.Templates.Select(t => t with { Grants = t.Grants.Where(g => g.Permission != claim).ToArray() }).ToArray()
+        }, initial.Revision, default);
+        Assert.True(revoked.ProjectManagerClaimDefaultsApplied);
+        Assert.Same(revoked, AuthorizationMigration.EnableProjectManagerClaimDefaults(revoked));
+        Assert.DoesNotContain(revoked.Templates.SelectMany(t => t.Grants), g => g.Permission == claim);
+    }
+
+    [Fact]
+    public void ClaimMainProjectRequiresVacancyAndSameCompanyButNotSameDivision()
+    {
+        var actor = User();
+        var unit = new OrganizationUnit(Guid.NewGuid(), Company, null, "T2", "事业部", OrganizationUnitKind.BusinessDivision, true, 1);
+        var root = Project() with { ExecutionUnitId = unit.Id };
+        var directory = Directory with { Units = [unit], Memberships = [new(Guid.NewGuid(), actor.Username, true)] };
+        var template = Template("claim", PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProjectCenterPermissions.Write,
+            PermissionCodes.ProjectManagerClaim) with { RoleCode = actor.EffectiveRoleCode };
+        bool Can(Project project, UserAccount? user = null, AuthorizationTemplate? grant = null, OrganizationDirectory? org = null)
+            => AuthorizationPolicy.ApplyCapabilities(Settings(grant ?? template), new(user ?? actor, project, root, org ?? directory))
+                .EffectiveProjectPermissions.Contains(PermissionCodes.ProjectManagerClaim);
+        Assert.True(Can(root));
+        Assert.False(Can(root with { PrimaryProjectManager = "other" }));
+        Assert.False(Can(root with { PrimaryProjectManager = actor.Username }));
+        Assert.False(Can(root with { ParentProjectId = Guid.NewGuid() }));
+        Assert.False(Can(root with { ExecutionUnitId = null }));
+        Assert.False(Can(root with { IsActive = false }));
+        Assert.False(Can(root, actor with { IsActive = false }));
+        Assert.False(Can(root, actor with { CompanyId = Guid.NewGuid(), CrossCompanyView = true }));
+        Assert.False(Can(root, org: directory with { Units = [unit with { IsActive = false }] }));
+        foreach (var required in new[] { PermissionCodes.ProjectView, ProjectCenterPermissions.Write, PermissionCodes.ProjectManagerClaim })
+            Assert.False(Can(root, grant: template with { Grants = template.Grants.Where(g => g.Permission != required).ToArray() }));
+        var restricted = template with { Grants = template.Grants.Select(g => g.Permission == PermissionCodes.ProjectManagerClaim
+            ? g with { Scopes = ["division-member"] } : g).ToArray() };
+        Assert.False(Can(root, grant: restricted));
+        Assert.True(Can(root, grant: restricted, org: directory with { Memberships = [new(unit.Id, actor.Username, true)] }));
+    }
+
+    [Fact]
     public async Task IndependentStaffingDefaultsOnlyOnceForBuiltInAdministrator()
     {
         var repo = new InMemoryPdmRepository(TimeProvider.System);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { postDesktopMessage, readElectricalApprovalDrawing } from '../api'
 import { ElDialog } from 'element-plus'
 import { reviewTime, useReleaseReviewProgress, type ReviewContext, type ReviewEntry, type Sheet } from '../releaseReviewProgress'
@@ -17,24 +17,37 @@ const rowPage = ref(1)
 const pageSize = 50
 const pages = computed(() => Math.ceil(items.value.length / pageSize))
 const rows = computed(() => items.value.slice((rowPage.value - 1) * pageSize, rowPage.value * pageSize))
-const pending = computed(() => items.value.find(e => !e.complete) ?? diagrams.value.find(e => !e.complete))
+const pending = computed(() => diagrams.value.find(e => !e.complete))
 const expanded = ref(false)
 function remaining(entry: ReviewEntry) {
   let missing = 0
   if (entry.pageCount > 1 && state.value) {
-    const floor = state.value.timing.sheetSeconds * 1000
+    const floor = Math.round(state.value.timing.sheetSeconds * 1000)
     for (let p = 0; p < entry.pageCount; p++) missing += Math.max(0, floor - (entry.pagesMs?.[p] ?? 0))
   }
-  return Math.ceil(Math.max(missing, entry.requiredMs - entry.elapsedMs) / 1000)
+  return Math.max(missing, entry.requiredMs - entry.elapsedMs) / 1000
 }
 const seconds = computed(() => selected.value && !selected.value.complete ? remaining(selected.value) : 0)
-const timing = computed(() => state.value ? '有效审核 ' + reviewTime(state.value.elapsedMs) + ' · 剩余 ' + reviewTime(state.value.remainingMs) : '')
+const timing = computed(() => {
+  const value = state.value
+  if (!value) return ''
+  const total = (value.elapsedMs + value.remainingMs) / 1000
+  return '总时长 ' + total + ' 秒 · 剩余 ' + reviewTime(value.remainingMs)
+})
+const status = computed(() => {
+  if (complete.value) return '计时完成'
+  if (pause.value) return pause.value
+  const kind = entries.value.find(e => e.key === activeKey.value)?.kind
+  if (!kind) return '正在核对审核进度…'
+  return (kind === 'item' ? '明细' : kind === 'node' ? '节点' : '图纸') + '计时中'
+})
 const hasPdf = computed(() => diagrams.value.some(d => d.kind === 'pdf'))
 function pageHint(entry: ReviewEntry) {
   if (entry.pageCount < 2 || entry.complete || !state.value) return ''
-  const required = state.value.timing.sheetSeconds * 1000
+  const required = Math.round(state.value.timing.sheetSeconds * 1000)
   for (let i = 0; i < entry.pageCount; i++) {
-    if ((entry.pagesMs?.[i] ?? 0) < required) return '第 ' + (i + 1) + ' 页还需查看'
+    const elapsed = entry.pagesMs?.[i] ?? 0
+    if (elapsed < required || (!entry.viewedPages?.[i] && !elapsed)) return '第 ' + (i + 1) + ' 页还需查看'
   }
   return ''
 }
@@ -79,11 +92,6 @@ async function locate() {
   if (!entry) return
   if (entry.kind === 'drawing') return emit('locateDrawing', entry.id)
   if (entry.kind === 'pdf') return openPdf(entry.versionId)
-  expanded.value = true
-  rowPage.value = Math.floor(items.value.indexOf(entry) / pageSize) + 1
-  await nextTick()
-  Array.from(root.value?.querySelectorAll<HTMLElement>('[data-review-key]') ?? [])
-    .find(row => row.dataset.reviewKey === entry.key)?.scrollIntoView({ block: 'center' })
 }
 watch([() => props.taskId, () => props.token, () => props.assigned, () => props.emergency], () => {
   closePdf()
@@ -101,10 +109,10 @@ defineExpose({ complete, drawingReady, seconds, openPdf, diagrams })
     <template v-else>
       <div class="progress-line">
         <strong v-if="diagrams.length">图纸 {{ completed(diagrams) }}/{{ diagrams.length }}</strong>
-        <strong v-if="items.length">明细 {{ completed(items) }}/{{ items.length }}</strong>
+        <strong v-if="items.length">明细 {{ items.length }} 条 × {{ state.timing.itemSeconds }} 秒</strong>
         <span>{{ timing }}</span>
-        <span v-if="complete" class="progress-ok">查看完成</span>
-        <button v-if="pending && (pending.kind !== 'drawing' || drawing?.ready)" type="button" class="pdm-secondary-action" @click="locate">{{ hasPdf ? '审阅图纸' : '定位未审' }}</button>
+        <strong role="status" :class="{ 'progress-ok': complete || (activeKey && !pause) }">{{ status }}</strong>
+        <button v-if="pending && (pending.kind !== 'drawing' || drawing?.ready)" type="button" class="pdm-secondary-action" @click="locate">{{ hasPdf ? '审阅图纸' : '定位未审图纸' }}</button>
         <button v-if="items.length" type="button" class="pdm-secondary-action" :aria-expanded="expanded" @click="expanded = !expanded">{{ expanded ? '收起明细' : '审核明细' }}</button>
       </div>
       <div v-if="selected && nativeSheet && nativeSheet.pageCount > 1" class="progress-line" aria-label="原图翻页">
@@ -113,17 +121,15 @@ defineExpose({ complete, drawingReady, seconds, openPdf, diagrams })
         <button type="button" class="pdm-secondary-action" :disabled="nativeSheet.page >= nativeSheet.pageCount" @click="switchSheet(1)">下一页</button>
         <span>{{ pageHint(selected) }}</span>
       </div>
-      <small v-if="pause && !complete">{{ pause }}</small>
       <template v-if="expanded">
         <nav v-if="pages > 1" class="progress-line" aria-label="审核明细分页">
           <button type="button" class="pdm-secondary-action" :disabled="rowPage <= 1" @click="rowPage--">上一页</button>
-          <span>第 {{ rowPage }}/{{ pages }} 页 · 本页 {{ completed(rows) }}/{{ rows.length }}</span>
+          <span>第 {{ rowPage }}/{{ pages }} 页 · 共 {{ items.length }} 条</span>
           <button type="button" class="pdm-secondary-action" :disabled="rowPage >= pages" @click="rowPage++">下一页</button>
         </nav>
-        <ol :key="rowPage" class="review-rows" tabindex="0" aria-label="本节点必审明细">
-          <li v-for="(row, index) in rows" :key="row.key" :data-review-key="row.key" :class="{ current: row.key === activeKey }">
+        <ol :key="rowPage" class="review-rows" tabindex="0" aria-label="本节点送审明细">
+          <li v-for="(row, index) in rows" :key="row.id">
             <div><b>{{ (rowPage - 1) * pageSize + index + 1 }}. {{ row.label }}</b> {{ row.detail }}</div>
-            <span :class="{ 'progress-ok': row.complete }">{{ row.complete ? '已查看' : '还需 ' + remaining(row) + ' 秒' }}</span>
           </li>
         </ol>
       </template>
@@ -131,8 +137,8 @@ defineExpose({ complete, drawingReady, seconds, openPdf, diagrams })
     <el-dialog v-if="pdf && preview" :model-value="true" :title="preview.label" append-to-body fullscreen destroy-on-close @close="closePdf">
       <div class="review-pdf">
         <strong v-if="error || pdfError" class="progress-error">{{ error || pdfError }}</strong>
-        <div v-else class="progress-line"><strong>{{ preview.complete ? '本份图纸已查看' : '本份还需 ' + remaining(preview) + ' 秒' }}</strong>
-          <span>{{ pageHint(preview) }}</span><span>{{ timing }}</span>
+        <div v-else class="progress-line"><strong>{{ preview.complete ? '本份图纸已查看' : remaining(preview) ? '本份还需 ' + remaining(preview) + ' 秒' : '请查看全部图页' }}</strong>
+          <span>{{ pageHint(preview) }}</span><span>{{ timing }}</span><span v-if="!preview.complete">{{ status }}</span>
           <button v-if="preview.complete && pending?.kind === 'pdf'" type="button" class="pdm-secondary-action" @click="locate">下一份</button>
           <button type="button" class="pdm-secondary-action" @click="closePdf">返回审批</button>
         </div>
@@ -146,12 +152,10 @@ defineExpose({ complete, drawingReady, seconds, openPdf, diagrams })
 <style scoped>
 .release-review-progress,.review-pdf{display:flex;flex-direction:column;gap:6px;min-width:0;font-size:var(--pdm-font-size-body);line-height:1.5;font-variant-numeric:tabular-nums}
 .progress-line,.review-rows li{display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap}
-.release-review-progress small{font-size:var(--pdm-font-size-caption);color:var(--pdm-muted)}
 .progress-ok{color:var(--pdm-green)}
 .progress-error{color:var(--pdm-danger)}
 .review-rows{list-style:none;padding:0;margin:0;max-height:32vh;overflow:auto;overscroll-behavior:contain}
 .review-rows li{padding:6px;border-bottom:1px solid var(--pdm-container-border,var(--pdm-border))}
-.review-rows li.current{background:var(--pdm-theme-accent-soft)}
 .review-rows li div{flex:1;overflow-wrap:anywhere}
 .review-pdf{height:calc(100dvh - 118px);min-height:220px}
 </style>

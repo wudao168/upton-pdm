@@ -76,16 +76,24 @@ public static class ProductionQuantityFlow
         var steps = Steps(state, lot);
         var pools = new List<ProductionQuantityPool>();
         var open = Outstanding(state, lot);
+        var returns = ExternalRework.Read(state, lot);
         foreach (var source in new[] { "Assigned" }.Concat(steps.SkipLast(1)))
         {
             var next = steps[Array.IndexOf(steps, source) + 1];
             var quantity = Completed(state, lot, source) - Completed(state, lot, next);
-            if (next == "Pass") quantity += Completed(state, lot, "ReworkCompleted") - Raw(state, lot, "Rework");
+            if (next == "Pass") quantity += Completed(state, lot, "ReworkCompleted") - Raw(state, lot, "Rework")
+                + returns.ReceiptCredits - returns.ToInspect;
             if (source == "MachiningCompleted" && !ProductionDepartmentFlow.Applies(state, lot))
                 quantity += Completed(state, lot, "OutsideReturned") - Raw(state, lot, "OutsideSent");
             Add(source, quantity);
         }
-        Add("Rework", Raw(state, lot, "Rework") - Completed(state, lot, "ReworkCompleted"));
+        if (returns.Count > 0)
+        {
+            Add("Rework", returns.ToDeliver);
+            Add(ExternalRework.Delivery, returns.ToReceive);
+            Add(ExternalRework.Receipt, returns.ToInspect);
+        }
+        else Add("Rework", Raw(state, lot, "Rework") - Completed(state, lot, "ReworkCompleted"));
         if (lot.Route == "Self" && !ProductionDepartmentFlow.Applies(state, lot))
             Add("OutsideSent", Raw(state, lot, "OutsideSent") - Completed(state, lot, "OutsideReturned"));
         return pools;
@@ -102,6 +110,7 @@ public static class ProductionQuantityFlow
         "Assigned" => lot.Route == "External" ? "外协加工／待交货" : "待生产签收",
         "ProductionReceived" => "生产已签收", "Start" or "MachiningReceived" => "机加加工中",
         "MachiningCompleted" => "机加完工待交接", "PackingStarted" => "包装中", "Packed" or "ExternalDelivered" => "待质检收料",
+        ExternalRework.Delivery => "返工待收货", ExternalRework.Receipt => "待复检",
         "QualityReceived" => "待检验", "Pass" => "合格待领用", "Rework" => "返工中", "OutsideSent" => "中间委外中",
         _ => state.FlowNodes?.FirstOrDefault(n => n.Kind == source)?.Stage ?? "流程待交接"
     };
@@ -121,11 +130,18 @@ public static class ProductionQuantityFlow
         _ => pool.Quantity - pool.PausedQuantity
     };
 
-    public static decimal Remaining(ProductionTrackingState state, ProductionLot lot, string kind, string group = "")
+    internal static decimal Available(ProductionTrackingState state, ProductionLot lot, IReadOnlyList<ProductionQuantityPool> pools, string source)
+        => CanAdvance(state, lot) ? pools.Where(p => p.Kind == source).Sum(p => p.Quantity - p.PausedQuantity) : 0;
+
+    private static bool CanAdvance(ProductionTrackingState state, ProductionLot lot) =>
+        ProductionTrackingRules.IsActive(state) && state.ReceivedAt.HasValue && !lot.Frozen && !LegacyPaused(state, lot)
+        && (state.Scope != ReleaseScope.NonStandardLongLead || state.FormalReleasePackageId is not null);
+
+    public static decimal Remaining(ProductionTrackingState state, ProductionLot lot, string kind, string group = "", string? sourceKind = null,
+        IReadOnlyList<ProductionQuantityPool>? prepared = null)
     {
-        if (!ProductionTrackingRules.IsActive(state) || !state.ReceivedAt.HasValue || lot.Frozen || LegacyPaused(state, lot)
-            || state.Scope == ReleaseScope.NonStandardLongLead && state.FormalReleasePackageId is null) return 0;
-        var pools = Pools(state, lot);
+        if (!CanAdvance(state, lot)) return 0;
+        var pools = prepared ?? Pools(state, lot);
         decimal Available(string source) => pools.Where(p => p.Kind == source).Sum(p => p.Quantity - p.PausedQuantity);
         if (ProductionDepartmentFlow.Node(state, lot, kind) is { Required: false } optional)
         {
@@ -138,7 +154,10 @@ public static class ProductionQuantityFlow
             var parent = state.FlowNodes?.FirstOrDefault(n => n.Id == node?.AfterNodeId)?.Kind ?? "MachiningReceived";
             return Completed(state, lot, parent) > 0 ? Math.Max(0, Outstanding(state, lot) - Paused(state, lot)) : 0;
         }
-        if (kind == "ReworkCompleted") return Available("Rework");
+        if (kind == "ReworkCompleted") return ExternalRework.Applies(state, lot) ? 0 : Available("Rework");
+        if (kind == ExternalRework.Delivery) return ExternalRework.Applies(state, lot) ? Available("Rework") : 0;
+        if (kind == ExternalRework.Receipt) return Available(ExternalRework.Delivery);
+        if (ExternalRework.Inspection(kind) && sourceKind == ExternalRework.Receipt) return Available(ExternalRework.Receipt);
         if (kind == "OutsideReturned") return Available("OutsideSent");
         if (kind == "OutsideSent") return lot.Route == "Self" && !ProductionDepartmentFlow.Applies(state, lot) ? Available("MachiningCompleted") : 0;
         if (lot.Route == "Self" && !ProductionDepartmentFlow.Applies(state, lot) && kind is "Start" or "MachiningCompleted")
@@ -161,6 +180,7 @@ public static class ProductionQuantityFlow
         var index = Array.IndexOf(steps, source);
         var result = new List<ProductionFlowCredit>();
         if (source == "Rework") { result.Add(new("ReworkCompleted", quantity)); index = Array.IndexOf(steps, "Pass") - 1; }
+        if (source is ExternalRework.Delivery or ExternalRework.Receipt) index = Array.IndexOf(steps, "Pass") - 1;
         if (source == "OutsideSent") { result.Add(new("OutsideReturned", quantity)); index = Array.IndexOf(steps, "MachiningCompleted"); }
         foreach (var kind in steps.Skip(index + 1))
         {

@@ -100,7 +100,7 @@ public sealed class ProductionExceptionFlowTests : IDisposable
             var context = await Scan.ActionsAsync(record.State, "admin", UserRole.Administrator, default);
             var action = context.Actions.FirstOrDefault(a => a.LotId == lotId && a.Post != "Control" && a.Kind is not ("Trace" or "Scrap" or "Rework" or "OutsideSent"));
             if (action is null) return;
-            await Move(action.Kind, action.RemainingQuantity, workstationId: action.WorkstationId);
+            await Move(action.Kind, action.RemainingQuantity, action.SourceKind, workstationId: action.WorkstationId);
         }
         Assert.Fail("正常流转未能在有限步骤内结束。");
     }
@@ -527,6 +527,131 @@ public sealed class ProductionExceptionFlowTests : IDisposable
         await Assert.ThrowsAsync<PdmRuleException>(() => Service.CancelUnassignedDemandAsync(releaseId, input with { RequestId = Guid.NewGuid(), Quantity = 1 }, "admin", UserRole.Administrator, default));
     }
 
+    [Theory]
+    [InlineData("DepartmentHandover")]
+    [InlineData("ResourceOperations")]
+    public async Task SecondReturnRequiresAnotherHandoverAndPreservesBothPromises(string mode)
+    {
+        var assigned = await Create("External", mode, 1);
+        var permissions = await repository.GetRolePermissionsAsync(UserRole.Administrator, default);
+        await repository.SetRolePermissionsAsync("Administrator", permissions.Concat(new[] {
+            ProductionCenterPermissions.SupplyView, ProductionCenterPermissions.SupplyFollow
+        }).Distinct().ToArray(), default);
+        var original = assigned.State.Lots.Single().PromisedOn;
+        var day = SupplyRules.Day(DateTimeOffset.UtcNow);
+        await Move("ExternalDelivered", 1);
+        await Move("QualityReceived", 1);
+        SupplyEntry[] first = [];
+        for (var round = 1; round <= 2; round++)
+        {
+            var failed = await Move("Rework", 1, round == 1 ? null : "ReworkReceived");
+            var cycle = failed.State.Movements.Last().Id;
+            var date = new SupplyCommand(Guid.NewGuid(), lotId, failed.RowVersion, "ReworkPromise", $"第{round}轮交期", Date: day.AddDays(round));
+            await Service.SaveSupplyAsync(releaseId, [date], "admin", UserRole.Administrator, default);
+            var reminder = new SupplyCommand(Guid.NewGuid(), lotId, (await Read()).RowVersion, "ReworkContact", $"第{round}轮催办", "其他", day.AddDays(round));
+            await Service.SaveSupplyAsync(releaseId, [reminder], "admin", UserRole.Administrator, default);
+            var sent = await Move("ReworkDelivered", 1);
+            var lot = sent.State.Lots.Single();
+            Assert.Equal(original, lot.PromisedOn);
+            var logs = lot.Supply!.Entries;
+            Assert.Equal(2 * round, logs.Length);
+            Assert.All(logs[^2..], item => Assert.Equal(cycle, item.ReworkId));
+            Assert.Equal(date.Date, logs[^2].After);
+            Assert.Equal(reminder.Text, logs[^1].Text);
+            if (round == 1) first = logs;
+            else Assert.Equal(first, logs[..2]);
+            Assert.Equal("返工待收货", ProductionFlowRules.Stage(sent.State, lot));
+            await Assert.ThrowsAsync<PdmRuleException>(() => Move("Pass", 1, "ReworkReceived"));
+            await Assert.ThrowsAsync<PdmRuleException>(() => Move("ReworkDelivered", 1));
+            var received = await Move("ReworkReceived", 1);
+            Assert.Equal("待复检", ProductionFlowRules.Stage(received.State, received.State.Lots.Single()));
+            await Assert.ThrowsAsync<PdmRuleException>(() => Move("ReworkReceived", 1));
+        }
+        var finished = (await Move("Pass", 1, "ReworkReceived")).State;
+        Assert.Equal("质检完成／合格待领", ProductionFlowRules.Stage(finished, finished.Lots.Single()));
+        Assert.Equal(1, ProductionQuantityFlow.Qualified(finished, finished.Lots.Single()));
+        Assert.Single(finished.Movements, m => m.Kind == "ExternalDelivered");
+        Assert.Single(finished.Movements, m => m.Kind == "QualityReceived");
+        Assert.DoesNotContain(finished.Movements, m => m.Kind == "Issue");
+        Assert.Equal(2, finished.Movements.Count(m => m.Kind == "ReworkPromiseChanged"));
+    }
+
+    [Fact]
+    public async Task ConcessionAndSupplierReturnUseTheSameQuantityPoolsWithSeparateAudit()
+    {
+        await Create("External", "DepartmentHandover", 4);
+        await Move("ExternalDelivered", 4);
+        await Move("QualityReceived", 4);
+        var initialPermissions = await repository.GetRolePermissionsAsync(UserRole.Administrator, default);
+        await repository.SetRolePermissionsAsync("Administrator",
+            initialPermissions.Where(code => code != ProductionCenterPermissions.SupplyConcession
+                && code != ProductionCenterPermissions.SupplyReturn).ToArray(), default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Move("ConcessionAccepted", 1));
+        await repository.SetRolePermissionsAsync("Administrator", initialPermissions.Concat(new[]
+        {
+            ProductionCenterPermissions.SupplyConcession, ProductionCenterPermissions.SupplyReturn
+        }).Distinct().ToArray(), default);
+        await Move("Pass", 1);
+        var request = Guid.NewGuid();
+        var accepted = await Move("ConcessionAccepted", 1, request: request);
+        var replay = await Move("ConcessionAccepted", 1, request: request);
+        Assert.Equal(accepted.RowVersion, replay.RowVersion);
+        await Assert.ThrowsAsync<PdmConflictException>(() => Move("Pass", 1, request: request));
+        var returned = await Move("SupplierReturned", 2);
+        Assert.Equal(2, ProductionQuantityFlow.Remaining(returned.State, returned.State.Lots[0], "ReworkDelivered"));
+        Assert.Equal(2, ProductionQuantityFlow.Qualified(returned.State, returned.State.Lots[0]));
+        Assert.Equal(1, returned.State.Movements.Where(m => m.Disposition == "ConcessionAccepted").Sum(m => m.Quantity));
+        Assert.Equal(2, ProductionQuantityFlow.Remaining(returned.State, returned.State.Lots[0], "Issue"));
+        await Move("ReworkDelivered", 1);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Pass", 1, "ReworkReceived"));
+        await Move("ReworkReceived", 1);
+        await Move("Pass", 1, "ReworkReceived");
+        await Move("ReworkDelivered", 1);
+        await Move("ReworkReceived", 1);
+        var closed = (await Move("Pass", 1, "ReworkReceived")).State;
+        Assert.Equal(4, ProductionQuantityFlow.Qualified(closed, closed.Lots[0]));
+        Assert.Equal(1, closed.Movements.Where(m => m.Disposition == "ConcessionAccepted").Sum(m => m.Quantity));
+        Assert.Single(closed.Movements, move => move.Disposition == "SupplierReturned" && move.Kind == "Rework");
+        Assert.Single(closed.Movements, move => move.Disposition == "ConcessionAccepted" && move.Kind == "Pass");
+        Assert.Single(closed.Movements, move => move.Kind == "ExternalDelivered");
+        Assert.Single(closed.Movements, move => move.Kind == "QualityReceived");
+        Assert.DoesNotContain(closed.Movements, move => move.Kind is "Issue" or "Scrap");
+    }
+
+    [Theory]
+    [InlineData("DepartmentHandover")]
+    [InlineData("ResourceOperations")]
+    public async Task ExternalReturnsRequireReceiptAndNeverConsumeFirstInspection(string mode)
+    {
+        await Create("External", mode);
+        await Move("ExternalDelivered", 6);
+        await Move("QualityReceived", 5);
+        await Move("Rework", 3);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("ReworkReceived", 1));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("ReworkDelivered", 4));
+        var request = Guid.NewGuid();
+        await Move("ReworkDelivered", 2, request: request);
+        var sent = await Move("ReworkDelivered", 2, request: request);
+        Assert.Single(sent.State.Movements, m => m.Kind == "ReworkDelivered");
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Pass", 1, "ReworkReceived"));
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("ReworkReceived", 3));
+        await Move("ReworkReceived", 1);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Pass", 3));
+        await Move("Pass", 2);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Pass", 1));
+        await Move("Pass", 1, "ReworkReceived");
+        await Move("StageScrap", 1, "ReworkDelivered");
+        await Move("ReworkDelivered", 1);
+        await Move("ReworkReceived", 1);
+        await Move("Pause", 1, "ReworkReceived");
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Pass", 1, "ReworkReceived"));
+        await Move("Resume", 1, "ReworkReceived");
+        var final = (await Move("Pass", 1, "ReworkReceived")).State;
+        Assert.Equal(4, ProductionQuantityFlow.Qualified(final, final.Lots.Single()));
+        Assert.Equal(6, ProductionTrackingRules.Total(final, lotId, "ExternalDelivered"));
+        Assert.Equal(5, ProductionTrackingRules.Total(final, lotId, "QualityReceived"));
+    }
+
     [Fact]
     public async Task RepeatedReworkPartialDeliveriesAndQualityScrapDoNotDuplicateQualifiedQuantity()
     {
@@ -535,12 +660,16 @@ public sealed class ProductionExceptionFlowTests : IDisposable
         await Move("QualityReceived", 6);
         await Move("Pass", 2);
         await Move("Rework", 4);
-        await Move("ReworkCompleted", 4);
-        await Move("Rework", 3);
-        await Move("Scrap", 1);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("ReworkCompleted", 4));
+        await Move("ReworkDelivered", 4);
+        await Assert.ThrowsAsync<PdmRuleException>(() => Move("Pass", 1, "ReworkReceived"));
+        await Move("ReworkReceived", 4);
+        await Move("Rework", 3, "ReworkReceived");
+        await Move("Scrap", 1, "ReworkReceived");
         await Move("StageScrap", 1, "Rework");
-        await Move("ReworkCompleted", 2);
-        await Move("Pass", 2);
+        await Move("ReworkDelivered", 2);
+        await Move("ReworkReceived", 2);
+        await Move("Pass", 2, "ReworkReceived");
         await Move("Issue", 4);
         await Move("ExternalDelivered", 4);
         await FinishAvailable();

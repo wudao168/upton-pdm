@@ -51,6 +51,7 @@ public sealed partial class MySqlPdmRepository
             && stored.ProductionPackageControlDefaultsApplied
             && stored.ProductionStatusViewDefaultsApplied
             && stored.SupplyFollowDefaultsApplied
+            && stored.SupplyDetailDefaultsApplied
             && stored.ProductionCenterViewDefaultsApplied
             && stored.WorkshopDefaultsApplied
             && stored.ElectricalReleaseDefaultsApplied && stored.ElectricalDrawingReleaseDefaultsApplied
@@ -71,6 +72,7 @@ public sealed partial class MySqlPdmRepository
                 && stored.ProjectApplicationPresalesDefaultsApplied && stored.PurchaseCostDefaultsApplied && stored.HistoricalBomSyncDefaultsApplied && stored.HistoricalBomDetailDefaultsApplied
                 && stored.ProjectApplicationPresalesMaintenanceDefaultsApplied
                 && stored.BudgetAdditionDefaultsApplied
+                && stored.ProjectManagerClaimDefaultsApplied
                 && stored.ProductCategoryDefaultsApplied
                 && stored.BomMasterApplyDefaultsApplied) return stored;
             var defaults = AuthorizationMigration.EnableAiWebDefaults(AuthorizationMigration.EnableDingTalkSelfBindingDefaults(stored));
@@ -97,6 +99,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProjectApplicationPresalesDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProjectApplicationPresalesMaintenanceDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableBudgetAdditionDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableProjectManagerClaimDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductCategoryDefaults(upgraded);
             upgraded = AuthorizationMigration.EnablePurchaseCostDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableHistoricalBomSyncDefaults(upgraded);
@@ -110,6 +113,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProductionPackageControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableSupplyFollowDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableSupplyDetailDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkshopDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableElectricalReleaseDefaults(upgraded);
@@ -189,6 +193,7 @@ public sealed partial class MySqlPdmRepository
             ProjectApplicationPresalesDefaultsApplied = previous.ProjectApplicationPresalesDefaultsApplied || settings.ProjectApplicationPresalesDefaultsApplied,
             ProjectApplicationPresalesMaintenanceDefaultsApplied = previous.ProjectApplicationPresalesMaintenanceDefaultsApplied || settings.ProjectApplicationPresalesMaintenanceDefaultsApplied,
             BudgetAdditionDefaultsApplied = previous.BudgetAdditionDefaultsApplied || settings.BudgetAdditionDefaultsApplied,
+            ProjectManagerClaimDefaultsApplied = previous.ProjectManagerClaimDefaultsApplied || settings.ProjectManagerClaimDefaultsApplied,
             ProductCategoryDefaultsApplied = previous.ProductCategoryDefaultsApplied || settings.ProductCategoryDefaultsApplied,
             HistoricalBomSyncDefaultsApplied = previous.HistoricalBomSyncDefaultsApplied || settings.HistoricalBomSyncDefaultsApplied,
             HistoricalBomDetailDefaultsApplied = previous.HistoricalBomDetailDefaultsApplied || settings.HistoricalBomDetailDefaultsApplied,
@@ -202,6 +207,7 @@ public sealed partial class MySqlPdmRepository
             ProductionPackageControlDefaultsApplied = previous.ProductionPackageControlDefaultsApplied || settings.ProductionPackageControlDefaultsApplied,
             ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,
             SupplyFollowDefaultsApplied = previous.SupplyFollowDefaultsApplied || settings.SupplyFollowDefaultsApplied,
+            SupplyDetailDefaultsApplied = previous.SupplyDetailDefaultsApplied || settings.SupplyDetailDefaultsApplied,
             ProductionCenterViewDefaultsApplied = previous.ProductionCenterViewDefaultsApplied || settings.ProductionCenterViewDefaultsApplied,
             WorkshopDefaultsApplied = previous.WorkshopDefaultsApplied || settings.WorkshopDefaultsApplied,
             ElectricalReleaseDefaultsApplied = previous.ElectricalReleaseDefaultsApplied || settings.ElectricalReleaseDefaultsApplied,

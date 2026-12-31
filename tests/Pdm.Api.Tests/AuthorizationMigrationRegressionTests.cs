@@ -36,6 +36,55 @@ public sealed class AuthorizationMigrationRegressionTests
         Assert.DoesNotContain(saved.Templates.SelectMany(role => role.Grants), grant => grant.Permission == permission);
     }
 
+    [Fact]
+    public async Task SupplyDetailDefaultsUpgradeOnlyAdministratorAndKeepRevocation()
+    {
+        var repository = new InMemoryPdmRepository(TimeProvider.System);
+        var initial = await repository.GetAuthorizationSettingsAsync(default);
+        var codes = ProductionCenterPermissions.SupplyDetailCodes;
+        Assert.Equal(8, codes.Distinct().Count());
+        Assert.True(initial.SupplyDetailDefaultsApplied);
+        Assert.All(codes, code =>
+        {
+            var definition = Assert.Single(RolePermissionCatalog.Permissions, item => item.Code == code);
+            Assert.Equal("project", definition.Scope);
+            Assert.True(definition.Sensitive);
+            Assert.True(FunctionPermissionCatalog.RequiresExplicitGrant(code));
+            Assert.Contains(PermissionCodes.ProjectView, definition.Dependencies);
+        });
+        var admin = Assert.Single(initial.Templates, role => role.RoleCode == nameof(UserRole.Administrator));
+        Assert.All(initial.Templates.Where(role => role.Key != admin.Key),
+            role => Assert.DoesNotContain(role.Grants, grant => codes.Contains(grant.Permission)));
+        var previous = initial with
+        {
+            SupplyDetailDefaultsApplied = false,
+            Templates = initial.Templates.Select(role => role == admin
+                ? role with { Grants = role.Grants.Where(grant => !codes.Contains(grant.Permission)).ToArray() }
+                : role).ToArray()
+        };
+        var upgraded = AuthorizationMigration.EnableSupplyDetailDefaults(previous);
+        Assert.True(upgraded.SupplyDetailDefaultsApplied);
+        Assert.Same(previous.Assignments, upgraded.Assignments);
+        var upgradedAdmin = Assert.Single(upgraded.Templates, role => role.Key == admin.Key);
+        Assert.Equal(admin.Grants.Select(grant => grant.Permission).Order(), upgradedAdmin.Grants.Select(grant => grant.Permission).Order());
+        Assert.All(upgradedAdmin.Grants.Where(grant => codes.Contains(grant.Permission)),
+            grant => Assert.Equal(new[] { "company" }, grant.Scopes));
+        Assert.All(previous.Templates.Where(role => role.Key != admin.Key),
+            role => Assert.Same(role, Assert.Single(upgraded.Templates, current => current.Key == role.Key)));
+
+        var revoked = upgraded with
+        {
+            Templates = upgraded.Templates.Select(role => role == upgradedAdmin
+                ? role with { Grants = role.Grants.Where(grant => grant.Permission != ProductionCenterPermissions.SupplyReturn).ToArray() }
+                : role).ToArray()
+        };
+        await repository.SaveAuthorizationSettingsAsync(revoked, initial.Revision, default);
+        var reloaded = await repository.GetAuthorizationSettingsAsync(default);
+        Assert.Same(reloaded, AuthorizationMigration.EnableSupplyDetailDefaults(reloaded));
+        Assert.DoesNotContain(reloaded.Templates.SelectMany(role => role.Grants),
+            grant => grant.Permission == ProductionCenterPermissions.SupplyReturn);
+    }
+
     // Both repository directory formats have already expanded legacy input before migration.
     private static AuthorizationSettings Migrate(IEnumerable<string> stored, bool includeCompatibilityAliases)
     {

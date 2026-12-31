@@ -7,7 +7,7 @@ namespace Upton.Pdm.Api;
 
 public sealed record ReceiveProductionRelease(Guid RequestId);
 
-public static class ProductionTrackingEndpoints
+public static partial class ProductionTrackingEndpoints
 {
     private static (string Actor, UserRole Role) User(HttpContext context) =>
         (context.User.Identity?.Name ?? throw new UnauthorizedAccessException("登录信息无效。"),
@@ -41,6 +41,7 @@ public static class ProductionTrackingEndpoints
             await service.SaveSupplyAsync(id, commands, actor, role, ct);
             return Results.Ok(new { Saved = true });
         });
+        MapSupplyDetail(api);
         api.MapGet("/scan-settings", async (HttpContext context, ProductionScanService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);

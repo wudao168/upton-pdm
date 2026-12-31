@@ -2,26 +2,38 @@
 .pdm-app-shell {
   --pdm-shell-frame-bg: #f9f9f9;
   --pdm-shell-frame-border: #ebebeb;
+  --pdm-shell-outline: color-mix(in srgb, var(--pdm-shell-frame-border) 55%, var(--pdm-shell-frame-bg));
 }
 
 :root body .pdm-app-shell .pdm-sidebar {
   background: var(--pdm-shell-frame-bg) !important;
-  border: 0 !important;
+  border: 1px solid var(--pdm-shell-outline) !important;
+  border-block-start-width: 0 !important;
 }
 
 :root body .pdm-app-shell .pdm-titlebar,
 :root body .pdm-app-shell .pdm-sidebar .pdm-sidebar__brand {
   box-sizing: border-box;
   background: var(--pdm-shell-frame-bg) !important;
-  border: 1px solid var(--pdm-shell-frame-border) !important;
   border-radius: 0 !important;
 }
 
-/* 两个容器相接处由右侧页头画线，避免出现双倍宽的边框。 */
+:root body .pdm-app-shell .pdm-titlebar {
+  border: 1px solid var(--pdm-shell-outline) !important;
+}
+
 :root body .pdm-app-shell .pdm-sidebar .pdm-sidebar__brand {
+  border: 1px solid var(--pdm-shell-outline) !important;
+  border-inline-width: 0 !important;
   height: var(--pdm-titlebar-measured-height, 50px);
   flex-basis: var(--pdm-titlebar-measured-height, 50px);
-  border-right-width: 0 !important;
+}
+
+/* 页头与侧栏共用交界处的一条线。窄屏收起侧栏后页头自行绘制左边线。 */
+@media (width > 760px) {
+  :root body .pdm-app-shell .pdm-sidebar + .pdm-shell-content .pdm-titlebar {
+    border-inline-start-width: 0 !important;
+  }
 }
 
 :root body .pdm-app-shell .pdm-titlebar :is(

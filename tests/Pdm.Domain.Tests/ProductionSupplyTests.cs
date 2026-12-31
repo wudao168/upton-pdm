@@ -60,6 +60,78 @@ public sealed class ProductionSupplyTests(ITestOutputHelper output)
     public void Boundaries(int days, string expected) =>
         Assert.Equal(expected, SupplyRules.Alert(Today.AddDays(days), Today));
 
+    private sealed class ReportClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task DeliveryOverviewCountsReceiptOnlyOnceAndKeepsHeldLotsOutsideRiskTotals()
+    {
+        var company = Guid.Parse("70000000-0000-0000-0000-000000000001");
+        TenantContext.Set(new(Guid.NewGuid(), company, company, "admin", "Administrator", false,
+            new HashSet<string> { PermissionCodes.ProjectView, PermissionCodes.ProjectContentView, ProductionCenterPermissions.SupplyView }));
+        try
+        {
+            var clock = new ReportClock();
+            var repository = BusinessTestRepository.Create(clock);
+            var store = new InMemoryProductionTrackingStore();
+            var service = new ProductionTrackingService(repository, store, clock, new ProductionDrawingService(repository));
+            var project = await repository.CreateProjectAsync(new("OVERVIEW", "外协交付验证", "admin", "vault", "release"), "admin", default);
+            var lines = Enumerable.Range(1, 5).Select(i => new ProductionLine(Guid.NewGuid(), $"M{i}", [], $"D{i}",
+                "测试支架", "B", "件", 10, i == 3 ? "Urgent" : "Normal", Today, null, null, null, null)).ToArray();
+            var received = External() with { LineId = lines[0].Id, PromisedOn = Today.AddDays(1),
+                Supply = new(Today.AddDays(-2), "机加工", [], []) };
+            var overdue = External() with { LineId = lines[1].Id, PromisedOn = Today.AddDays(-2),
+                Supply = new(Today.AddDays(-2), "机加工", [],
+                    [new(Guid.NewGuid(), "Issue", "admin", Now, "缺料待补") { IssueType = "材料问题" }]) };
+            var cycleId = Guid.NewGuid();
+            var rework = External() with { LineId = lines[2].Id, PromisedOn = Today.AddDays(4),
+                Supply = new(Today.AddDays(4), "机加工", [],
+                    [new(Guid.NewGuid(), "ReworkPromise", "admin", Now, "重新交货", After: Today.AddDays(-1), ReworkId: cycleId)]) };
+            var missing = External() with { LineId = lines[3].Id, PromisedOn = null };
+            var paused = External() with { LineId = lines[4].Id, PromisedOn = Today.AddDays(-5), Paused = true };
+            static ProductionMovement Move(ProductionLot lot, string kind, decimal qty, DateTimeOffset at) =>
+                new(Guid.NewGuid(), Guid.NewGuid(), lot.Id, kind, qty, "admin", at);
+            ProductionMovement[] moves =
+            [
+                Move(received, "ExternalDelivered", 10, Now.AddDays(-3)),
+                Move(received, "QualityReceived", 4, Now.AddDays(-1)),
+                Move(received, "QualityReceived", 6, Now),
+                Move(received, "Pass", 10, Now.AddMinutes(1)) with { Disposition = "ConcessionAccepted" },
+                Move(rework, "ExternalDelivered", 10, Now.AddDays(-3)),
+                Move(rework, "QualityReceived", 10, Now.AddDays(-2)),
+                Move(rework, "Rework", 10, Now.AddDays(-1)) with { Id = cycleId }
+            ];
+            var state = new ProductionTrackingState(Guid.NewGuid(), project.Id, company, project.Code, project.Name,
+                "RP-OVERVIEW", ReleaseScope.NonStandardWithDrawing, Now.AddDays(-7), lines,
+                [received, overdue, rework, missing, paused], moves, "admin", Now.AddDays(-6));
+            await store.CreateAsync(state, default);
+            var summary = Assert.Single(await service.SupplySummaryAsync(null, "admin", UserRole.Administrator, default));
+            var overview = Assert.IsType<SupplyDeliveryOverview>(summary.Overview);
+            Assert.Equal(4, overview.Counts.Batches);
+            Assert.Equal(1, overview.Counts.Completed);
+            Assert.Equal(2, overview.Counts.Overdue);
+            Assert.Equal(1, overview.Counts.Unconfirmed);
+            Assert.Equal(1, overview.Counts.UrgentOpen);
+            Assert.Equal(1, summary.Held);
+            Assert.Equal(1, summary.Ready);
+            Assert.Equal(new SupplyOnTimeRate(1, 2), overview.OriginalOnTime);
+            Assert.Equal(new SupplyOnTimeRate(2, 2), overview.LatestOnTime);
+            Assert.Equal(new[] { overdue.Id, rework.Id, missing.Id }.Order(),
+                overview.Bottlenecks.Select(row => row.LotId).Order());
+            Assert.Equal(1, overview.Bottlenecks.Single(row => row.LotId == rework.Id).DelayDays);
+            Assert.Contains(overview.DelayCategories, item => item.Category == "材料问题" && item.Count == 1);
+            Assert.Equal(2, Assert.Single(overview.Suppliers).Overdue);
+            Assert.Equal(new SupplyReleaseMonth(new DateOnly(2026, 12, 1), true, true), Assert.Single(overview.ReleaseMonths));
+
+            var monthly = Assert.Single(await service.SupplySummaryAsync(Today, "admin", UserRole.Administrator, default));
+            Assert.Null(monthly.Overview);
+            Assert.Equal(20m, Assert.Single(monthly.Totals).Received);
+        }
+        finally { TenantContext.Clear(); }
+    }
+
     [Theory]
     [InlineData(7)]
     [InlineData(100)]

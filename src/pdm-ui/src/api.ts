@@ -4,6 +4,7 @@ import type { CalculatorReportType } from './designTools/calculatorPdfTitle'
 import type { MaterialKind, U9MaterialCodeSyncRow } from './types'
 import { documentViewHeader, folderIdHeader, nameplateViewHeader, plmHeader, requestIdHeader, sessionExpiredEvent, setPlmHeader } from './plmProtocol'
 import { activeCompanyKey, legacyPlmKey, readPlmStorage } from './plmStorage'
+import { forwardAbortSignal } from './requestCancellation'
 import type { BonusView, BonusSettings, BonusSettingsView, BonusPerson, BonusEvidence, BonusScore, BonusBook } from './projectBonus'
 export const getProjectBonus = (id: string, token: string) => requestJson<BonusView>(`/api/projects/${id}/bonus`, {}, token)
 export const getProjectBonusHistory = (id: string, token: string) => requestJson<BonusBook[]>(`/api/projects/${id}/bonus/history`, {}, token)
@@ -59,6 +60,7 @@ export const saveProductionSupplier = (id: string, input: SaveProductionSupplier
 import type { ProjectExportMetadata } from './exportFormat'
 import type { ReleaseExecutionView } from './releaseDelivery'
 import type { ProductionProject, ProductionReleaseRecord, ProductionCapacityView, ProductionScanResult, ProductionScheduleSlot, ProductionMovementKind, ProductionRoute } from './productionTracking'
+import { mapReleaseScope } from './releaseScope'
 import { productionRequestId } from './productionTracking'
 import type { ProductionPackageAction, ProductionPackageControl, ProductionPackagePreview, ProductionTrackingSettings } from './productionTracking'
 export const readProductionTrackingSettings = (token: string) =>
@@ -181,7 +183,7 @@ export async function readOplAttachment(projectId: string, issueId: string, atta
   if (!response.ok) throw new Error(response.status === 401 ? '登录已过期，请重新登录后查看附件。' : '附件读取失败，请刷新清单或联系管理员检查文件。')
   return response.blob()
 }
-import type { OutsidePurchaseInput, AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingInput, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, ReleaseScope, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
+import type { OutsidePurchaseInput, AddDrawingReviewMarkupInput, ApprovalStep, ApprovalU9AutomationResult, AuditEntry, BatchUpdateBomItemsInput, BomClassification, BomEmptyDeclaration, BomGenerationResult, BomHeaderKind, BomItem, BomKind, BomValidationRules, BomVersion, BomVersionState, CreateProjectInput, CreateReleasePackageInput, CreateRoleInput, CreateSubprojectInput, CrmConnectionTestResult, CrmCustomerSyncResult, CrmIntegrationSettings, DocumentKind, DocumentModelDrawingRelation, DocumentNode, DocumentVersionComparison, DocumentVersionSummary, DocumentWhereUsed, DrawingReviewCandidate, DrawingReviewDecision, DrawingReviewPackage, DrawingReviewTarget, EditLockSummary, EngineeringKit, EngineeringKitExpansion, EquipmentTypeDefinition, FolderPermissionRule, MainProjectStaffingUpdate, ManagedDocument, ManufacturingBomBaseline, MaterialApprovalRule, MaterialAttachment, MaterialAttachmentKind, MaterialCategory, MaterialCodeApplication, MaterialCodeApplicationStatus, MaterialCodeDecisionResult, MaterialCodeResolution, MaterialDuplicateRule, MaterialImportPreview, MaterialImportResult, MaterialNumberingSettings, MaterialPage, MaterialRemovalReadiness, MaterialRemovalResult, MaterialSyncExecutionResult, MaterialSyncTask, MyApprovalTask, OrganizationDirectory, OrganizationUnit, PasswordResetTask, PdmCustomer, PdmMaterial, PdmSystemSettings, PdmUser, PdmUserProfile, ProgramTemplate, ProgramTemplateApprovalDecision, ProgramTemplateAttachmentKind, ProgramTemplateDraftInput, ProgramTemplateRevision, ProgramTemplateTask, ProgramTemplateVersionBump, ProjectBomHeader, ProjectBomU9SyncExecution, ProjectBomU9SyncPreview, ProjectFile, ProjectFileVersion, ProjectFolder, ProjectFolderTemplateNode, ProjectNumberingOptions, ProjectOrganization, ProjectProcurementTrackingResult, ProjectSummary, ReferenceStatus, ReleaseItemComment, ReleasePackageSummary, RolePermissionDirectory, SaveMaterialInput, SaveOrganizationUnitInput, SavePdmUserInput, SaveProjectOrganizationInput, StandardLibraryCategory, StandardLibraryMaterialPage, U9BomQueryExecution, U9BomQueryInput, U9BomWriteExecution, U9BomWriteInput, U9BomWritePreview, U9ConnectionTestResult, U9InventoryFilters, U9InventoryPage, U9InventorySyncSettings, U9InventorySyncStatusResponse, U9ItemQueryResult, U9MaterialFullSyncStatusResponse, U9MaterialIntegrationSettings, U9MaterialSampleImportResult, U9MaterialSamplePreview, U9ProcurementSyncSettings, U9ProcurementSyncStatusResponse, UpdateCrmIntegrationInput, UpdateProjectInput, UpdateReleasePackageDraftInput, UpdateU9MaterialIntegrationInput } from './types'
 import type { CadPropertyWritebackVersion } from './types'
 import type { DrawingDeliveryOverride, ProductionDrawingItem } from './types'
 import type { MaterialSyncBatch } from './types'
@@ -560,6 +562,7 @@ interface ApiBomItem {
   copiedFromReleasePackageId?: string | null
   isSummaryQuantity?: boolean
   isPublishedInBom?: boolean | null
+  historicalBaselineUnchanged?: boolean | null
   bomPublishedVersion?: string | null
   relationOptionId?: string | null
   files?: import('./bomFiles').BomFileReference[] | null
@@ -732,6 +735,7 @@ export const listMaterialStockPlans = (token: string) => requestJson<import('./m
 export async function requestJson<T>(path: string, init: RequestInit = {}, token?: string, timeoutMs = 0, timeoutMessage = 'BOM保存等待超时，服务端保存结果尚未确认。当前修改已保留在页面中，请勿刷新或关闭页面，请核对保存结果后再操作。'): Promise<T> {
   if (timeoutMs > 0) {
     const controller = new AbortController()
+    const releaseAbortListener = forwardAbortSignal(init.signal, controller)
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -741,9 +745,10 @@ export async function requestJson<T>(path: string, init: RequestInit = {}, token
     })
     try {
       // Bound the complete response, including a stalled response body, not only headers.
-      return await Promise.race([requestJson<T>(path, { ...init, signal: init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal }, token), timeout])
+      return await Promise.race([requestJson<T>(path, { ...init, signal: controller.signal }, token), timeout])
     } finally {
       clearTimeout(timer)
+      releaseAbortListener?.()
     }
   }
   if (init.method && init.method.toUpperCase() !== 'GET') pendingJsonReads.clear()
@@ -957,13 +962,14 @@ export function listMaterials(token: string, query = '', includeArchived = false
   if (includeArchived) parameters.set('includeArchived', 'true')
   if (limit !== 100) parameters.set('limit', String(limit))
   if (categoryCode.trim()) parameters.set('categoryCode', categoryCode.trim())
-  const suffix = parameters.size ? `?${parameters}` : ''
+  const queryString = parameters.toString()
+  const suffix = queryString ? `?${queryString}` : ''
   return requestJson<PdmMaterial[]>(`/api/materials${suffix}`, { signal }, token)
 }
 
 export function matchApprovedMaterials(token: string, field: 'drawingNumber' | 'specification' | 'name', value: string): Promise<PdmMaterial[]> {
   const parameters = new URLSearchParams({ field, value: value.trim() })
-  return requestJson<PdmMaterial[]>(`/api/materials/matches?${parameters}`, { signal: AbortSignal.timeout(5000) }, token)
+  return requestJson<PdmMaterial[]>(`/api/materials/matches?${parameters}`, {}, token, 5000, '匹配料品查询超时，请重试。')
 }
 
 export function listPendingMasterMaterials(token: string): Promise<PdmMaterial[]> {
@@ -1064,11 +1070,12 @@ export function removeBomHeader(target: import('./types').BomHeaderRemovalTarget
   return requestJson<{ message: string }>('/api/materials/bom-headers/remove', { method: 'POST', body: JSON.stringify(target) }, token)
 }
 
-export function listMaterialPage(token: string, input: { query?: string; nameFilter?: string; specificationFilter?: string; categoryCode?: string; brand?: string; includeArchived?: boolean; page?: number; pageSize?: number; createdAtOrder?: 'asc' | 'desc'; sortBy?: 'materialCode' | 'name' | 'specification' | 'brand' | 'createdBy' | 'createdAt'; sortOrder?: 'asc' | 'desc'; ordinaryOnly?: boolean; picker?: { type: 'bomReference'; kind: Exclude<PdmMaterial['kind'], 'Product'> } | { type: 'stockedMaterial' } }, signal?: AbortSignal): Promise<MaterialPage> {
+export function listMaterialPage(token: string, input: { query?: string; nameFilter?: string; specificationFilter?: string; codeFilter?: string; categoryCode?: string; brand?: string; includeArchived?: boolean; page?: number; pageSize?: number; createdAtOrder?: 'asc' | 'desc'; sortBy?: 'materialCode' | 'name' | 'specification' | 'brand' | 'createdBy' | 'createdAt'; sortOrder?: 'asc' | 'desc'; ordinaryOnly?: boolean; picker?: { type: 'bomReference'; kind: Exclude<PdmMaterial['kind'], 'Product'> } | { type: 'stockedMaterial' } }, signal?: AbortSignal): Promise<MaterialPage> {
   const parameters = new URLSearchParams()
   if (input.query?.trim()) parameters.set('query', input.query.trim())
   if (input.nameFilter?.trim()) parameters.set('nameFilter', input.nameFilter.trim())
   if (input.specificationFilter?.trim()) parameters.set('specificationFilter', input.specificationFilter.trim())
+  if (input.codeFilter?.trim()) parameters.set('codeFilter', input.codeFilter.trim())
   if (input.categoryCode?.trim()) parameters.set('categoryCode', input.categoryCode.trim())
   if (input.brand?.trim()) parameters.set('brand', input.brand.trim())
   if (input.includeArchived) parameters.set('includeArchived', 'true')
@@ -1082,7 +1089,8 @@ export function listMaterialPage(token: string, input: { query?: string; nameFil
     parameters.set('picker', input.picker.type)
     if (input.picker.type === 'bomReference') parameters.set('bomKind', input.picker.kind)
   }
-  const suffix = parameters.size ? `?${parameters}` : ''
+  const queryString = parameters.toString()
+  const suffix = queryString ? `?${queryString}` : ''
   const read = () => requestJson<MaterialPage>(`/api/materials/page${suffix}`, { signal }, token, 15_000, '料品主档查询超时，请重试或缩小查询范围。')
   return input.picker?.type === 'bomReference' ? readBomData(read, signal) : read()
 }
@@ -1518,7 +1526,8 @@ export async function listMaterialCodeApplications(token: string, projectId?: st
   const parameters = new URLSearchParams()
   if (projectId) parameters.set('projectId', projectId)
   if (status) parameters.set('status', status)
-  return requestJson<MaterialCodeApplication[]>(`/api/material-code/applications${parameters.size ? `?${parameters}` : ''}`, {}, token).catch(error => {
+  const queryString = parameters.toString()
+  return requestJson<MaterialCodeApplication[]>(`/api/material-code/applications${queryString ? `?${queryString}` : ''}`, {}, token).catch(error => {
     if (error instanceof PdmApiError && error.status === 404) return []
     throw error
   })
@@ -2241,7 +2250,9 @@ export async function updateProject(projectId: string, input: UpdateProjectInput
   return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/details`, { method: 'PUT', body: JSON.stringify(input) }, token))
 }
 
-export async function updateMainProjectStaffing(projectId: string, input: MainProjectStaffingInput, token: string): Promise<ProjectSummary> {
+export async function updateMainProjectStaffing(projectId: string, input: MainProjectStaffingUpdate, token: string): Promise<ProjectSummary> {
+  if (input === 'claim-self')
+    return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/staffing/claim`, { method: 'POST' }, token))
   return mapProject(await requestJson<ApiProject>(`/api/projects/${projectId}/staffing`, { method: 'PUT', body: JSON.stringify(input) }, token))
 }
 
@@ -3446,6 +3457,13 @@ export function readProjectSpreadsheetPreview(projectId: string, fileId: string,
   return requestJson(`/api/projects/${projectId}/files/${fileId}/preview?${query}`, { signal }, token,
     30_000, 'Excel 预览加载超时，请稍后重试。')
 }
+export async function downloadExteriorSupplyFile(releaseId: string, lotId: string, fileId: string, name: string, token: string) {
+  const path = '/api/production-tracking/supply/' + encodeURIComponent(releaseId) + '/lots/' + encodeURIComponent(lotId)
+  const response = await fetch(apiBase + path + '/attachments/' + encodeURIComponent(fileId), { headers: authenticatedHeaders(token), cache: 'no-store' })
+  if (!response.ok) throw new PdmApiError('无法读取外协附件，请核对项目授权后刷新。', response.status)
+  await downloadGeneratedFile(await response.blob(), name)
+}
+
 export async function downloadProjectFile(projectId: string, file: ProjectFile, token: string, versionId?: string, preview = false, signal?: AbortSignal): Promise<void> {
   const query = new URLSearchParams({ download: preview ? 'false' : 'true' })
   if (versionId) query.set('versionId', versionId)
@@ -3910,6 +3928,7 @@ function mapBomItem(item: ApiBomItem): BomItem {
     copiedFromReleasePackageId: item.copiedFromReleasePackageId ?? undefined,
     isSummaryQuantity:item.isSummaryQuantity ?? false,
     isPublishedInBom: item.isPublishedInBom ?? undefined,
+    historicalBaselineUnchanged: item.historicalBaselineUnchanged ?? undefined,
     bomPublishedVersion: item.bomPublishedVersion ?? undefined,
     relationOptionId: item.relationOptionId ?? undefined,
     files: item.files ?? undefined,
@@ -4112,12 +4131,6 @@ function mapReleasePackage(releasePackage: ApiReleasePackage): ReleasePackageSum
     createdAt: releasePackage.createdAt ?? undefined,
     publishedAt: releasePackage.publishedAt ?? undefined,
   }
-}
-
-function mapReleaseScope(value?: string | number): ReleaseScope {
-  if (value === 12) return 'PlannedOutsidePurchase'
-  if (typeof value === 'string') return value as ReleaseScope
-  return ['LegacyCombined', 'StandardLongLead', 'StandardFormal', 'StandardSupplement', 'ElectricalFormal', 'ElectricalSupplement', 'NonStandardWithDrawing', 'NonStandardLongLead', 'NonStandardSupplement', 'ElectricalLongLead', 'Nameplate'][value ?? 0] as ReleaseScope
 }
 
 function mapReleaseMechanicalSnapshot(packageData: ApiReleasePackage, kind: 'Standard' | 'NonStandard') {

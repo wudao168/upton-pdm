@@ -104,9 +104,24 @@ public sealed class ProcessInspectionApiTests(PdmApiFactory factory) : IClassFix
         Assert.Equal(4,updated.Movements.Count);
         Assert.Equal(8,ProductionQuantityFlow.Qualified(updated,lot));
         Assert.Equal(8,ProductionQuantityFlow.Remaining(updated,lot,"Issue"));
-        Assert.Equal(2,ProductionQuantityFlow.Remaining(updated,lot,"ReworkCompleted"));
+        Assert.Equal(0,ProductionQuantityFlow.Remaining(updated,lot,"ReworkCompleted"));
+        Assert.Equal(2,ProductionQuantityFlow.Remaining(updated,lot,"ReworkDelivered"));
+        var next = incoming with { RequestId = Guid.NewGuid(), OriginalId = incoming.RequestId,
+            Quantity = 2, FailedQuantity = 0, Disposition = "", Remark = "", SourceKind = "ReworkReceived" };
+        async Task AddReturn(string kind)
+        {
+            var current = (await store.FindAsync(release.Id, default))!;
+            var movement = new ProductionMovement(Guid.NewGuid(), Guid.NewGuid(), lot.Id, kind, 2, actor, DateTimeOffset.UtcNow);
+            Assert.True(await store.SaveAsync(new(current.State with { Movements = [..current.State.Movements, movement] },
+                current.RowVersion + 1), current.RowVersion, default));
+        }
+        await AddReturn("ReworkDelivered");
+        Assert.False((await client.PostAsJsonAsync(records,next)).IsSuccessStatusCode);
+        await AddReturn("ReworkReceived");
+        Assert.True((await Read<InspectionResult>(await client.PostAsJsonAsync(records,next))).Qualified);
+        Assert.Equal(10, ProductionQuantityFlow.Qualified((await store.FindAsync(release.Id,default))!.State, lot));
         var page = await Read<InspectionPage>(await client.GetAsync(path));
-        Assert.Equal(3,page.Records.Length);
+        Assert.Equal(4,page.Records.Length);
         var self = lot with { Id = Guid.NewGuid(), Route = "Self", Supplier = null };
         var record = (await store.FindAsync(release.Id, default))!;
         var selfState = record.State with { Lots = [lot, self], Movements = [..record.State.Movements,

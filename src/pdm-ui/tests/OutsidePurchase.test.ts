@@ -173,9 +173,9 @@ it('从项目发布进入计划外购买，移除权限后只能查看原记录'
     requestedBomKind: 'Release', pending: false }, global: { ...global, provide: { [projectCenterAccessKey as symbol]: computed(() => permissions) } } })
   try {
     await flushPromises()
-    await wrapper.findAll('button').find(b => b.text() === '计划外购买')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '计划外购买记录')!.trigger('click')
     await flushPromises()
-    expect(wrapper.text()).toContain('新建购买')
+    expect(wrapper.text()).not.toContain('新建购买')
     expect(wrapper.text()).toContain('编辑草稿')
     await wrapper.findAll('button').find(b => b.text() === '提交审批')!.trigger('click')
     expect(wrapper.emitted('releaseSubmit')?.[0]).toEqual(['outside'])
@@ -205,7 +205,7 @@ it.each(['Release', 'Standard'] as const)('%s 入口保存中撤销购买权限�
     const canLeave = () => inline ? wrapper.get('.release-category-tabs button').attributes('disabled') === undefined
       : wrapper.find('.release-surface-drawer .el-drawer__close-btn').exists()
     if (!inline) await click('发布')
-    await click('计划外购买')
+    await click('计划外购买记录')
     await click('编辑草稿')
     await click('提交审批')
     expect(saveOutsidePurchase).toHaveBeenCalledTimes(1)
@@ -234,6 +234,70 @@ it.each(['Release', 'Standard'] as const)('%s 入口保存中撤销购买权限�
     expect(wrapper.emitted('outsideSaved')).toHaveLength(1)
     expect(history().attributes('disabled')).toBeUndefined()
     expect(canLeave()).toBe(true)
+  } finally { wrapper.unmount() }
+})
+
+it.each([true, false])('计划外购买只从变更原因进入，普通 BOM 发布权限 %s', async allowedToReleaseBom => {
+  const access = allowedToReleaseBom ? [...permissions, 'release.create'] : permissions
+  const project = { id: 'P1', effectiveProjectPermissions: access, permissionSchemaVersion: 2 } as ProjectSummary
+  const saved = { ...release, id: 'outside-new', plannedOutsidePurchase: { ...purchase, reasonCode: 'repair', items: [purchase.items[0]!] } }
+  const historyRecord = { ...release, state: '已发布' } as ReleasePackageSummary
+  vi.mocked(saveOutsidePurchase).mockResolvedValueOnce(saved)
+  const wrapper = mount(BomManager, { props: { project, username: 'applicant', projectId: project.id, token: 'test', declarations: [],
+    standard: [standard], nonStandard: [], electrical: [], releasePackages: [historyRecord], requestedBomKind: 'Release',
+    canManageMechanicalRelease: allowedToReleaseBom, pending: false },
+    attrs: { onOutsideSaved: (row: ReleasePackageSummary) => void wrapper.setProps({ releasePackages: [row, historyRecord] }) },
+    global: { ...global, provide: { [projectCenterAccessKey as symbol]: computed(() => access) } } })
+  try {
+    const click = async (label: string) => {
+      await wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    await flushPromises()
+    expect(wrapper.findAll('button').some(button => button.text() === '计划外购买')).toBe(false)
+    await click('标准件BOM')
+    if (allowedToReleaseBom) {
+      await wrapper.get('.release-mode-options button[value="StandardSupplement"]').trigger('click')
+      await wrapper.get('input[aria-label="整包需求日期"]').setValue('2027-01-15')
+    }
+    await wrapper.get('.release-change-reason-picker [role="tab"][aria-label="计划外购买"]').trigger('click')
+    const reason = wrapper.get('.release-change-reason-picker select[aria-label="购买原因"]')
+    expect(wrapper.get('.reason-outside-purchase .pdm-primary-action').attributes('disabled')).toBeDefined()
+    expect(wrapper.findComponent(OutsidePurchaseEditor).exists()).toBe(false)
+    await reason.setValue('repair')
+    const sidebar = wrapper.get('.release-workspace__side').element
+    await click('继续')
+    expect(wrapper.get('.release-workspace__side').element).toBe(sidebar)
+    expect(sidebar.querySelector('.outside-editor')).toBeNull()
+    expect(reason.element).toHaveProperty('value', 'repair')
+    expect(saveOutsidePurchase).not.toHaveBeenCalled()
+    await wrapper.get('.outside-actions .pdm-secondary-action').trigger('click')
+    expect(wrapper.findComponent(OutsidePurchaseEditor).exists()).toBe(false)
+    expect(reason.element).toHaveProperty('value', 'repair')
+    if (allowedToReleaseBom) expect(wrapper.get('input[aria-label="整包需求日期"]').element).toHaveProperty('value', '2027-01-15')
+    await click('继续')
+    await wrapper.get('.outside-results button').trigger('click')
+    await wrapper.get('input[aria-label="A001 额外数量"]').setValue(2)
+    await wrapper.get('.release-category-tabs button:last-child').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.release-workspace__history button.is-active').text()).toContain(historyRecord.number)
+    expect(wrapper.find('.outside-actions').exists()).toBe(false)
+    await wrapper.get('.release-category-tabs button:first-child').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.release-workspace__side').element).toBe(sidebar)
+    expect(wrapper.get('input[aria-label="A001 额外数量"]').element).toHaveProperty('value', '2')
+    expect(reason.element).toHaveProperty('value', 'repair')
+    if (allowedToReleaseBom) expect(wrapper.get('input[aria-label="整包需求日期"]').element).toHaveProperty('value', '2027-01-15')
+    await wrapper.findAll('.outside-actions button').find(button => button.text() === '提交审批')!.trigger('click')
+    await flushPromises()
+    expect(saveOutsidePurchase).toHaveBeenCalledOnce()
+    expect(saveOutsidePurchase).toHaveBeenCalledWith('P1', expect.objectContaining({
+      reasonCode: 'repair', items: [{ bomItemId: 'real-a', kind: 'Standard', quantity: 2 }],
+    }), 'test', undefined)
+    expect(wrapper.emitted('releaseSubmit')).toEqual([['outside-new']])
+    expect(wrapper.emitted('releaseCreate')).toBeUndefined()
+    expect(wrapper.get('.release-workspace__history').text()).toContain(saved.number)
+    expect(wrapper.text()).not.toContain('新建购买')
   } finally { wrapper.unmount() }
 })
 

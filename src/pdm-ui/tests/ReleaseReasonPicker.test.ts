@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { defineComponent, ref } from 'vue'
 import ReleaseReasonPicker from '../src/components/ReleaseReasonPicker.vue'
 import { groupedReleaseReasons, releaseReasonDraft } from '../src/releaseChangeReasons'
@@ -42,18 +42,15 @@ describe('发布变更原因', () => {
     wrapper.unmount()
   })
 
-  it('草稿默认显示已选分类，额度、保存中、已下架选项与计划外入口独立处理', async () => {
-    const create = vi.fn()
+  it('草稿默认显示已选分类，继续校验额度、保存中和已下架选项', async () => {
     const wrapper = mount(ReleaseReasonPicker, { props: {
       groups, availability: { ...availability, allowed: false, status: '次数已用完' },
       modelValue: [custom], other: '', disabledReason: value => value === '正式补充',
-      outsideLink: true, onCreateOutside: create,
     } })
     expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toContain('设计')
     expect(wrapper.get('[value="正式补充"]').attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('次数已用完')
-    await wrapper.get('.reason-outside button').trigger('click')
-    expect(create).toHaveBeenCalledOnce()
+    expect(wrapper.text()).not.toContain('计划外购买')
     await wrapper.setProps({ pending: true })
     expect(wrapper.findAll('input').every(input => input.attributes('disabled') !== undefined)).toBe(true)
     await wrapper.setProps({ groups: groups.slice(0, 2), pending: false })

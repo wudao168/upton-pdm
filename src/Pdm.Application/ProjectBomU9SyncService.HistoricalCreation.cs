@@ -38,7 +38,7 @@ public sealed partial class ProjectBomU9SyncService
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {
-                if (await HasPendingWriteAsync(projectId, kind, ct))
+                if (await PendingWriteAsync(projectId, kind, ct) is not null)
                     await (retryStore ?? BomU9AutomationRetryQueue.Fallback).ScheduleAsync(projectId, kind,
                         "电气件 A1 补建尚待 U9C 回查，请查看原同步回执。", timeProvider.GetUtcNow(), ct);
                 throw;

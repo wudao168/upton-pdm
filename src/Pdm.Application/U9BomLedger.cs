@@ -11,7 +11,18 @@ public sealed record U9BomIdentity(Guid MaterialId, string Code, string Official
 
 public sealed record U9BomPendingWrite(string RequestHash, U9BomWriteCommand Changes, U9BomQueryResult Before,
     IReadOnlyList<U9BomIdentity> Identities, U9ReleaseScope? Source, DateTimeOffset StartedAt, bool InheritDate,
-    bool PreserveHistoricalHeader = false);
+    bool PreserveHistoricalHeader = false)
+{
+    // Stored in the existing ledger JSON. A retry consumes its allowance before the remote call.
+    public bool AutomaticCreateBlocked { get; init; }
+    public string? TargetFingerprint { get; init; }
+    public string? FirstFailure { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ReviewMessage => (FirstFailure ?? "上次 U9C 写入未获得完整回执。") +
+        (AutomaticCreateBlocked || Changes.Operation != U9BomWriteOperation.Create
+            ? "已暂停自动写入，请人工复核。"
+            : "请核对 U9C 记录。系统仅在确认母件没有任何 BOM 版本且审批内容一致后尝试一次自动补建。");
+}
 
 public sealed record U9BomLedger(U9BomLedgerKey Key, long Revision, IReadOnlyList<U9BomComponentReference> Rows,
     IReadOnlyList<U9BomIdentity> Identities, U9ReleaseScope? Source, DateTimeOffset? VerifiedAt,

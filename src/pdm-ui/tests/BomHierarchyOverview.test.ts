@@ -834,6 +834,31 @@ describe('BomHierarchyOverview', () => {
     expect(api.executeProjectBomU9Sync).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])('未核实的电气件首先展示复核原因，已允许手工预览 %s', async allowed => {
+    const root = project({ id: 'root', code: 'P702248', name: '9625拧紧设备' })
+    api.listBom.mockResolvedValue([])
+    api.listBomVersions.mockResolvedValue([])
+    api.listProjectBomHeaders.mockResolvedValue([{ projectId: 'root', kind: 'Electrical', materialCode: '02011000003', materialId: 'electrical', rowVersion: 1 }])
+    const message = '上次 U9C 写入未获得完整回执。'
+    api.previewProjectBomU9Sync.mockResolvedValue({ projectId: 'root', kind: 'Electrical', itemCode: '02011000003', componentCount: 34,
+      state: 'ReviewRequired', message, writePreview: allowed ? { operation: 0, requestSha256: 'sha', requiredConfirmation: '创建 02011000003/A1' } : null })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValue(new Error('cancel'))
+    const alert = vi.spyOn(ElMessageBox, 'alert').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.alert>>)
+    const wrapper = mount(BomHierarchyOverview, { props: { project: root, projects: [root], token: 'token', editable: true }, global: { plugins: [ElementPlus] } })
+    try {
+      await flushPromises()
+      const button = wrapper.get('button.bom-overview__sync')
+      expect(button.text()).toBe('待人工复核')
+      expect(button.attributes('title')).toBe(message)
+      await button.trigger('click')
+      await flushPromises()
+      expect(allowed ? confirm : alert).toHaveBeenCalledWith(expect.stringContaining(message), expect.stringContaining('02011000003'), expect.any(Object))
+      expect(confirm).toHaveBeenCalledTimes(allowed ? 1 : 0)
+      expect(button.text()).toBe('待人工复核')
+      expect(api.executeProjectBomU9Sync).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('previews reductions and deletions and does not write when cancelled', async () => {
     const root = project({ id: 'root', code: 'P700005-3', name: '测试项目', rootProjectId: 'root' })
     api.listBom.mockResolvedValue([])

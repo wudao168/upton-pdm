@@ -148,7 +148,7 @@ public sealed partial class ProjectBomU9SyncService
             var records = ledgers.Where(r => r.Key.Kind == kind).ToArray();
             foreach (var row in records)
                 result.Add(new(kind.ToString(), row.Key.ItemCode, row.Pending is not null ? "Unknown" : "Verified",
-                    row.Pending is not null ? "上次写入未完成回查，请人工复核。" : "已有核实回执，仅代表上次回查。",
+                    row.Pending?.ReviewMessage ?? "已有核实回执，仅代表上次回查。",
                     row.VerifiedAt, row.Source?.ReleasePackageIds ?? [], row.Pending?.Source?.ReleasePackageIds ?? [],
                     row.Key.Organization, row.Key.Version)
                 {

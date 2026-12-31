@@ -427,6 +427,34 @@ public sealed partial class MySqlPdmRepository
         return await FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("主项目不存在。");
     }
 
+    public async Task<Project> ClaimMainProjectAsync(Guid projectId, Guid companyId, Guid executionUnitId, string actor, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var args = new { ProjectId = projectId, CompanyId = companyId, ExecutionUnitId = executionUnitId, Actor = actor, Now = timeProvider.GetUtcNow().UtcDateTime };
+        // 和事业部分配、人员配置锁同一主项目，在锁内再次核对空缺，避免后到的认领覆盖先到者。
+        var eligible = await connection.ExecuteScalarAsync<int>(new CommandDefinition("""
+            SELECT 1 FROM project p
+            JOIN organization_unit u ON u.id=p.execution_unit_id AND u.organization_id=p.organization_id
+                AND u.kind='BusinessDivision' AND u.is_active=1
+            JOIN pdm_user account ON account.username=@Actor AND account.company_id=p.organization_id AND account.is_active=1
+            WHERE p.id=@ProjectId AND p.parent_project_id IS NULL AND p.is_active=1
+                AND p.organization_id=@CompanyId AND p.execution_unit_id=@ExecutionUnitId FOR UPDATE
+            """, args, transaction, cancellationToken: cancellationToken));
+        if (eligible != 1) throw new PdmConflictException("项目、执行事业部或账号状态已变化，请刷新后重试。");
+        var occupied = await connection.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT 1 FROM project_assignment WHERE project_id=@ProjectId AND assignment_type='PrimaryProjectManager' LIMIT 1 FOR UPDATE",
+            args, transaction, cancellationToken: cancellationToken));
+        if (occupied == 1) throw new PdmConflictException("该项目已有项目经理，请刷新后查看。");
+        await connection.ExecuteAsync(new CommandDefinition("""
+            DELETE FROM project_assignment WHERE project_id=@ProjectId AND username=@Actor AND assignment_type='CollaborativeProjectManager';
+            INSERT INTO project_assignment(project_id,username,assignment_type,assigned_by,assigned_at)
+                VALUES(@ProjectId,@Actor,'PrimaryProjectManager',@Actor,@Now);
+            """, args, transaction, cancellationToken: cancellationToken));
+        await transaction.CommitAsync(cancellationToken);
+        return await FindProjectAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("主项目不存在。");
+    }
+
     public async Task<Project> SetMainProjectStaffingAsync(Guid projectId, SetMainProjectStaffingCommand command, string actor, CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow().UtcDateTime;

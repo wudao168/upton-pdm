@@ -2,6 +2,7 @@ import { activeCompanyKey, readPlmStorage } from './plmStorage'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { ProjectFile, ProjectSummary, ReleasePackageSummary } from './types'
 import { canAccessBomRows, projectCenterPermissions, useProjectCenterAccess } from './projectCenterAccess'
+import { forwardAbortSignal } from './requestCancellation'
 
 type Context = { project: ProjectSummary; currentUsername?: string; companyId?: string; token?: string; activeTab: string; active?: boolean; readingActiveTab?: boolean; releasePackages?: ReleasePackageSummary[] }
 type Row = Record<string, any>
@@ -136,7 +137,8 @@ export function useProjectTabUpdates(context: Context) {
     if (!isActive() || !projectAccess.canViewTab(tab) || !urls?.length || !context.token || !context.currentUsername) return
     const current = generation, project = context.project, order = ++serial
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 20000)
-    const signal = backgroundSignal ? AbortSignal.any([backgroundSignal, controller.signal]) : controller.signal
+    const signal = controller.signal
+    const releaseAbortListener = forwardAbortSignal(backgroundSignal, controller)
     controllers.add(controller)
     const headers = new Headers({ Authorization: `Bearer ${context.token}` })
     const companyId = company()
@@ -157,7 +159,11 @@ export function useProjectTabUpdates(context: Context) {
       if (current !== generation || signal.aborted) return
       applySnapshot(tab, projectTabSnapshot(tab, data, project), order, acknowledge)
     } catch { /* 读取失败不制造红点，也不清除尚未查看的更新。 */ }
-    finally { clearTimeout(timeout); controllers.delete(controller) }
+    finally {
+      clearTimeout(timeout)
+      releaseAbortListener?.()
+      controllers.delete(controller)
+    }
   }
   function markSeen(tab: string) {
     if (acknowledgements.has(tab)) return acknowledgements.get(tab)!

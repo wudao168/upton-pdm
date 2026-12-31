@@ -890,7 +890,7 @@ onBeforeUnmount(() => {
     <el-drawer v-model="manufacturingDetailOpen" title="非标件制造明细" size="min(1100px, 95vw)" append-to-body>
       <template v-if="manufacturingDetail">
         <p>{{ manufacturingDetail.materialCode }} · {{ manufacturingDetail.materialName }} · {{ manufacturingDetail.specification }} · {{ manufacturingDetail.manufacturing?.revision || '无版次' }}</p>
-        <p>发布包：{{ manufacturingDetail.releasePackageNumber }}　需求：{{ formatNumber(manufacturingDetail.quantity) }}　合格：{{ formatNumber(manufacturingDetail.manufacturing?.qualifiedQuantity ?? 0) }}　已领用：{{ formatNumber(manufacturingDetail.manufacturing?.issuedQuantity ?? 0) }}</p>
+        <p>发布包：{{ manufacturingDetail.releasePackageNumber }}　需求：{{ formatNumber(manufacturingDetail.quantity) }}　合格：{{ formatNumber((manufacturingDetail.manufacturing?.qualifiedQuantity ?? 0) - (manufacturingDetail.manufacturing?.concededQuantity ?? 0)) }}<template v-if="manufacturingDetail.manufacturing?.concededQuantity">　让步接收：{{ formatNumber(manufacturingDetail.manufacturing.concededQuantity) }}</template>　已领用：{{ formatNumber(manufacturingDetail.manufacturing?.issuedQuantity ?? 0) }}</p>
         <p v-if="manufacturingDetail.manufacturing?.flowStatus === 'Offline'">线下执行，仅展示转线下前的制造记录。齐套按已记录的合格数量判断。</p>
         <p>制造状态：{{ manufacturingDetail.manufacturing?.status || '待生产接收' }}　生产接收：{{ formatDate(manufacturingDetail.manufacturing?.receivedAt,true) }}</p>
         <p>交货、交检不代表检验合格；合格待领用来自制造记录，不是U9C仓库库存。</p>
@@ -898,7 +898,7 @@ onBeforeUnmount(() => {
         <section v-for="batch in manufacturingDetail.manufacturing?.batches" :key="batch.id" class="procurement-manufacturing-batch">
           <h3>{{ batch.route === 'Self' ? '自制' : '外协' }} · {{ batch.id.slice(0,8) }}　{{ batch.status }}</h3>
           <p>负责人：<PersonName :name="displayUserName(batch.assignee, '待分配')" />　供应商：{{ batch.supplier || '—' }}　承诺日期：{{ batch.promisedOn || '待确认' }}</p>
-          <p>有效批次数量：{{ formatNumber(batch.quantity) }}　外协交货：{{ formatNumber(batch.deliveredQuantity) }}　已交检：{{ formatNumber(batch.submittedQuantity) }}　合格：{{ formatNumber(batch.qualifiedQuantity) }}　已领用：{{ formatNumber(batch.issuedQuantity) }}</p>
+          <p>有效批次数量：{{ formatNumber(batch.quantity) }}　外协交货：{{ formatNumber(batch.deliveredQuantity) }}　已交检：{{ formatNumber(batch.submittedQuantity) }}　合格：{{ formatNumber(batch.qualifiedQuantity - (batch.concededQuantity ?? 0)) }}<template v-if="batch.concededQuantity">　让步接收：{{ formatNumber(batch.concededQuantity) }}</template>　已领用：{{ formatNumber(batch.issuedQuantity) }}</p>
           <table class="procurement-manufacturing-history" aria-label="制造批次流转记录"><thead><tr><th>时间</th><th>操作</th><th>数量</th><th>操作人</th><th>备注</th></tr></thead><tbody><tr v-for="event in batch.history" :key="event.id"><td>{{ formatDate(event.occurredAt,true) }}</td><td>{{ event.operationName || productionMovementLabels[event.kind] || '流程记录' }}</td><td>{{ formatNumber(event.quantity) }}</td><td><PersonName :name="event.actorName || displayUserName(event.actor)" /></td><td>{{ event.note || '—' }}</td></tr></tbody></table>
         </section>
       </template>

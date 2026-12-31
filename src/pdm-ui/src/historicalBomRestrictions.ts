@@ -1,5 +1,9 @@
 import type { BomItem } from './types'
 
+export function hasHistoricalBaseline(items: readonly BomItem[], kind: string) {
+  return items.some(item => item.kind === kind && !!item.sourceQuantityState?.history)
+}
+
 export function isUnpublishedHistoricalRecord(item: Pick<BomItem, 'sourceQuantityState' | 'isPublishedInBom'>) {
   return !!item.sourceQuantityState?.history && !item.isPublishedInBom
 }

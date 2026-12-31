@@ -1,14 +1,29 @@
+using System.Text.Json.Serialization;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
 public sealed record QualityLot(Guid ReleaseId, Guid LotId, string Project, string Package, string Route,
     string Drawing, string Name, string Revision, string Unit, string? Supplier, decimal Received, decimal Qualified,
-    decimal ToReceive, decimal ToInspect, string Stage);
+    decimal ToReceive, decimal ToInspect, string Stage)
+{
+    public decimal Conceded { get; init; }
+    public decimal ToReceiveAgain { get; init; }
+    public decimal ToReinspect { get; init; }
+    public string? ReworkReason { get; init; }
+}
 
 public sealed record SupplyTotals(string Unit, decimal Required, decimal Delivered, decimal Received, decimal Qualified,
-    decimal Rework, decimal Scrap);
-public sealed record SupplyProjectSummary(string Project, string Name, int Drawings, int Ready, int Held, SupplyTotals[] Totals);
+    decimal Rework, decimal Scrap)
+{
+    public decimal Conceded { get; init; }
+    public decimal Returned { get; init; }
+}
+public sealed record SupplyProjectSummary(string Project, string Name, int Drawings, int Ready, int Held, SupplyTotals[] Totals)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SupplyDeliveryOverview? Overview { get; init; }
+}
 
 public sealed partial class ProductionTrackingService
 {
@@ -30,11 +45,12 @@ public sealed partial class ProductionTrackingService
 
     public async Task<SupplyProjectSummary[]> SupplySummaryAsync(DateOnly? month, string actor, UserRole role, CancellationToken ct)
     {
-        var (_, rows) = await SupplyDataAsync(actor, role, ct, summary: true, history: month.HasValue);
-        return SummarizeSupply(rows, month);
+        var (today, rows) = await SupplyDataAsync(actor, role, ct, summary: true, history: month.HasValue,
+            includeSuppliers: !month.HasValue);
+        return SummarizeSupply(rows, month, today);
     }
 
-    internal static SupplyProjectSummary[] SummarizeSupply(IEnumerable<SupplyRow> rows, DateOnly? month)
+    internal static SupplyProjectSummary[] SummarizeSupply(IEnumerable<SupplyRow> rows, DateOnly? month, DateOnly today)
     {
         var result = new List<SupplyProjectSummary>();
         foreach (var project in rows.GroupBy(r => r.Project).OrderBy(g => g.Key))
@@ -50,16 +66,22 @@ public sealed partial class ProductionTrackingService
                         && e.Kind is "ExternalDelivered" or "QualityReceived" or "Pass" or "Rework" or "Scrap" or "StageScrap")
                     .Select(e => (row.Unit, Event: e))).GroupBy(x => x.Unit).Select(group =>
                     {
-                        decimal Sum(string kind) => group.Where(x => x.Event.Kind == kind).Sum(x => x.Event.Quantity);
+                        decimal Sum(string kind) => group.Where(x => x.Event.Kind == kind && x.Event.Disposition is null).Sum(x => x.Event.Quantity);
+                        decimal Disposition(string kind) => group.Where(x => x.Event.Disposition == kind).Sum(x => x.Event.Quantity);
                         return new SupplyTotals(group.Key, 0, Sum("ExternalDelivered"), Sum("QualityReceived"),
-                            Sum("Pass"), Sum("Rework"), Sum("Scrap") + Sum("StageScrap"));
+                            Sum("Pass"), Sum("Rework"), Sum("Scrap") + Sum("StageScrap"))
+                        { Conceded = Disposition(ExternalInspectionDisposition.Concession), Returned = Disposition(ExternalInspectionDisposition.Return) };
                     }).ToArray();
                 if (totals.Length == 0) continue;
             }
             else totals = active.GroupBy(r => r.Unit).Select(g => new SupplyTotals(g.Key, g.Sum(r => r.Quantity),
-                g.Sum(r => r.Delivered), 0, g.Sum(r => r.Qualified), 0, 0)).ToArray();
+                g.Sum(r => r.Delivered), 0, g.Sum(r => r.Qualified), 0, 0)
+                { Conceded = g.Sum(r => r.Conceded) }).ToArray();
             result.Add(new(project.Key, project.First().ProjectName, drawings.Length,
-                drawings.Count(g => g.All(r => r.Qualified >= r.Quantity)), project.Count(r => !r.Active), totals));
+                drawings.Count(g => g.All(r => r.Qualified + r.Conceded >= r.Quantity)), project.Count(r => !r.Active), totals)
+            {
+                Overview = month.HasValue ? null : SupplyDeliveryReport.Build(active, today)
+            });
         }
         return result.ToArray();
     }
@@ -88,14 +110,24 @@ public sealed partial class ProductionTrackingService
             if (!lines.TryGetValue(lot.LineId, out var line) || lot.Route == "External" &&
                 (!SupplyRules.NonStandard(state.Scope) || line.NameplateContent is not null)) continue;
             var local = state with { Lots = [lot], Movements = moves[lot.Id].ToArray() };
-            var receive = ProductionFlowRules.Remaining(local, lot, "QualityReceived");
-            var inspect = ProductionFlowRules.Remaining(local, lot, "Pass");
+            var quantities = ProductionQuantityFlow.Pools(local, lot);
+            var receive = ProductionQuantityFlow.Remaining(local, lot, "QualityReceived", prepared: quantities);
+            var inspect = ProductionQuantityFlow.Remaining(local, lot, "Pass", prepared: quantities);
+            var again = ProductionQuantityFlow.Available(local, lot, quantities, ExternalRework.Delivery);
+            var recheck = ProductionQuantityFlow.Available(local, lot, quantities, ExternalRework.Receipt);
             var received = ProductionTrackingRules.Total(local, lot.Id, "QualityReceived");
-            var qualified = ProductionQuantityFlow.Qualified(local, lot);
-            if (receive == 0 && inspect == 0 && received == 0 && qualified == 0) continue;
+            var accepted = ProductionQuantityFlow.Qualified(local, lot);
+            var conceded = ExternalInspectionDisposition.Conceded(local, lot);
+            var qualified = accepted - conceded;
+            if (receive == 0 && inspect == 0 && again == 0 && recheck == 0 && received == 0 && accepted == 0) continue;
             yield return new(state.ReleasePackageId, lot.Id, state.ProjectCode, state.PackageNumber, lot.Route,
                 line.DrawingNumber, line.Name, line.DisplayRevision ?? DrawingRevision.Display(line.Revision), line.Unit,
-                lot.Supplier, received, qualified, receive, inspect, ProductionFlowRules.Stage(local, lot));
+                lot.Supplier, received, qualified, receive + again, inspect + recheck, ProductionFlowRules.Stage(local, lot))
+            {
+                Conceded = conceded,
+                ToReceiveAgain = again, ToReinspect = recheck,
+                ReworkReason = again + recheck > 0 ? ExternalRework.Read(local, lot).Reason : null
+            };
         }
     }
 }

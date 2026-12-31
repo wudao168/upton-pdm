@@ -184,12 +184,16 @@ public sealed class ApprovalU9AutomationService(
                 {
                     var message = exception is PdmRuleException or PdmConflictException or UnauthorizedAccessException
                         ? exception.Message : "U9C BOM同步或回查未完成，请查看集成日志。";
+                    var pending = await bomSync.PendingWriteAsync(project.Id, kind, cancellationToken);
+                    var pendingReadback = pending is not null;
+                    if (pending?.FirstFailure is not null)
+                        message = exception is U9BomReviewRequiredException && !message.Contains(pending.FirstFailure, StringComparison.Ordinal)
+                            ? pending.FirstFailure + message : pending.ReviewMessage;
                     outcomes.Add(new(project.Id, project.Code, kind, null, message, Failed: true));
-                    var pendingReadback = await bomSync.HasPendingWriteAsync(project.Id, kind, cancellationToken);
                     var ambiguous = exception is U9BomReviewRequiredException || pendingReadback ||
                         exception is PdmRuleException && (message.Contains("回查不一致", StringComparison.Ordinal)
                         || message.Contains("人工复核", StringComparison.Ordinal) || message.Contains("无法确认成功", StringComparison.Ordinal));
-                    // A pending intent gates every automatic write. Retry only to read the outcome.
+                    // Read back first. Only an unchanged, provably absent initial create can be replayed once.
                     var shouldRetry = (!ambiguous || pendingReadback) && attempt < 5 && exception is not UnauthorizedAccessException
                         && exception is not HttpRequestException { StatusCode: System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden };
                     if (shouldRetry)

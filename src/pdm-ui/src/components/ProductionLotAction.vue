@@ -4,7 +4,7 @@ import { readProductionTrackingRelease } from '../api'
 import type { ProductionReleaseRecord } from '../productionTracking'
 import ProductionOperationPanel from './ProductionOperationPanel.vue'
 
-const props = defineProps<{ token: string; username: string; releaseId: string; lotId: string; kinds: string[] }>()
+const props = defineProps<{ token: string; username: string; releaseId: string; lotId: string; kinds: string[]; reinspection?: boolean }>()
 const emit = defineEmits<{ updated: [] }>()
 const record = shallowRef<ProductionReleaseRecord>()
 const error = ref(''), lineId = ref('')
@@ -32,7 +32,7 @@ function update(data: ProductionReleaseRecord) {
 
 <template>
   <ProductionOperationPanel v-if="record" :token="token" :username="username" :record="record" :line-id="lineId"
-    :preferred-lot-id="lotId" :allowed-kinds="kinds" @updated="update" />
+    :preferred-lot-id="lotId" :allowed-kinds="kinds" :reinspection="reinspection" @updated="update" />
   <p v-else-if="error" role="alert">{{ error }}</p>
   <p v-else role="status">正在读取批次…</p>
 </template>

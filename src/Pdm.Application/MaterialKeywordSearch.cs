@@ -7,22 +7,28 @@ public sealed class MaterialFieldFilter
 {
     public string? Name { get; }
     public string? Specification { get; }
+    public string? Code { get; }
+    public string? ExactCode => Code is { Length: 11 } && Code.All(char.IsAsciiDigit) ? Code : null;
 
-    public MaterialFieldFilter(string? name, string? specification)
+    public MaterialFieldFilter(string? name, string? specification, string? code = null)
     {
         Name = Normalize(name);
         Specification = Normalize(specification);
+        var normalizedCode = Normalize(code);
+        Code = normalizedCode is null ? null : MaterialKeywordSearch.Fold(normalizedCode);
     }
 
     public bool Matches(PdmMaterial item) =>
         (Name is null || (item.Name?.Contains(Name, StringComparison.OrdinalIgnoreCase) ?? false))
-        && (Specification is null || string.Equals(item.Specification?.Trim(), Specification, StringComparison.OrdinalIgnoreCase));
+        && (Specification is null || string.Equals(item.Specification?.Trim(), Specification, StringComparison.OrdinalIgnoreCase))
+        && (Code is null || (ExactCode is { } exact ? MaterialKeywordSearch.Fold(item.MaterialCode) == exact
+            : MaterialKeywordSearch.Fold(item.MaterialCode).Contains(Code, StringComparison.Ordinal)));
 
     private static string? Normalize(string? value)
     {
         var trimmed = value?.Trim();
         if (trimmed?.Length > MaterialKeywordSearch.MaximumLength)
-            throw new PdmRuleException($"名称或规格筛选最多可输入{MaterialKeywordSearch.MaximumLength}个字符。");
+            throw new PdmRuleException($"料号、名称或规格筛选最多可输入{MaterialKeywordSearch.MaximumLength}个字符。");
         return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 }
@@ -125,7 +131,7 @@ public sealed class MaterialKeywordSearch
             folded.Length == 11 && folded.All(char.IsAsciiDigit));
     }
 
-    private static string Fold(string? value)
+    internal static string Fold(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
         var trimmed = value.Trim();

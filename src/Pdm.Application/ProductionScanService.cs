@@ -66,6 +66,7 @@ public static class ProductionFlowRules
     {
         ["ProductionReceived"] = "生产签收", ["Start"] = "机加开工", ["MachiningCompleted"] = "机加完工",
         ["PackingStarted"] = "包装接收", ["Packed"] = "包装完成／交检", ["QualityReceived"] = "质检收料",
+        [ExternalRework.Delivery] = "重新交货", [ExternalRework.Receipt] = "重新收货",
         ["Pass"] = "检验合格", ["Rework"] = "检验返工", ["Scrap"] = "检验报废", ["ReworkCompleted"] = "返工完成",
         ["Issue"] = "确认领用", ["OutsideSent"] = "中间委外送出", ["OutsideReturned"] = "中间委外返回", ["ExternalDelivered"] = "外协交货",
         ["MachiningReceived"] = "机加主管接图", ["Trace"] = "资源组扫码追溯", ["Pause"] = "暂停流程", ["Resume"] = "恢复流程",
@@ -75,7 +76,7 @@ public static class ProductionFlowRules
     {
         "ReworkCompleted" when route == "Self" && flowMode == "DepartmentHandover" => "MachiningReception",
         "ProductionReceived" => "Reception", "Start" or "MachiningCompleted" => "Machining",
-        "PackingStarted" or "Packed" => "Packing", "QualityReceived" => "QualityReceiving",
+        "PackingStarted" or "Packed" => "Packing", "QualityReceived" or ExternalRework.Receipt => "QualityReceiving",
         "Pass" or "Rework" or "Scrap" => "Inspection", "Issue" => "Issue",
         "ReworkCompleted" when route == "Self" => "Machining", "MachiningReceived" => "MachiningReception",
         "Trace" => "Trace", "Pause" or "Resume" or "Cancelled" or "TaskCancelled" or "StageScrap" => "Control", _ => "SupplyChain"
@@ -130,7 +131,11 @@ public static class ProductionFlowRules
         if (Sum("Scrap") >= demand) return "已报废";
         if (Sum("Issue") + Sum("Scrap") >= demand) return Sum("Scrap") > 0 ? "已领用／含报废" : "已领用";
         if (ProductionQuantityFlow.Qualified(state, lot) + Sum("Scrap") >= demand) return Sum("Scrap") > 0 ? "质检完成／含报废" : "质检完成／合格待领";
-        if (Sum("Rework") > ProductionQuantityFlow.Completed(state, lot, "ReworkCompleted")) return "返工中";
+        if (ExternalRework.Applies(state, lot))
+        {
+            if (ExternalRework.Read(state, lot).Stage is { } stage) return stage;
+        }
+        else if (Sum("Rework") > ProductionQuantityFlow.Completed(state, lot, "ReworkCompleted")) return "返工中";
         if (Sum("QualityReceived") > 0) return "质检中";
         if (Sum("Packed") > 0 || Sum("ExternalDelivered") > 0) return "待质检收料";
         if (Sum("PackingStarted") > 0) return "包装中";
@@ -235,21 +240,59 @@ public sealed class ProductionScanService(IPdmRepository repository, IProduction
                 allowed[permission] = permitted = permissions?.Contains(permission) ?? await repository.HasUserPermissionAsync(actor, role, permission, ct);
             return permitted;
         }
+        // 同一份批次状态在本次查询中只计算一次数量，不跨请求或授权变更复用。
+        var byLot = state.Movements.ToLookup(item => item.LotId);
         foreach (var lot in state.Lots)
-        foreach (var kind in ProductionFlowRules.Labels.Keys.Concat(ProductionDepartmentFlow.Nodes(state, lot)?.Select(node => node.Kind) ?? []).Distinct())
         {
-            if (ProductionDepartmentFlow.IsControl(kind) || prepared != null && kind != "Pass") continue;
-            var node = ProductionDepartmentFlow.Node(state, lot, kind);
-            var permission = ProductionFlowRules.Permission(state, lot, kind);
-            if (!await AllowedAsync(permission)) continue;
-            var post = ProductionFlowRules.Post(state, lot, kind);
-            foreach (var binding in bindings.Where(item => item.Post == post && (catalog.FlowMode != "DepartmentHandover" || !item.FlowNodeId.HasValue || item.FlowNodeId == node?.Id)))
-            foreach (var station in catalog.Workstations.Where(item => item.IsActive && binding.WorkstationIds.Contains(item.Id)))
+            var local = state with { Lots = [lot], Movements = byLot[lot.Id].ToArray() };
+            var pools = ProductionQuantityFlow.Pools(local, lot);
+            var hasReturns = pools.Any(p => p.Kind == ExternalRework.Receipt);
+            foreach (var kind in ProductionFlowRules.Labels.Keys.Concat(ProductionDepartmentFlow.Nodes(state, lot)?.Select(node => node.Kind) ?? []).Distinct())
             {
-                if (post == "Machining" && !ProductionFlowRules.ResourceGroups(lot).Contains(station.ResourceGroup, StringComparer.OrdinalIgnoreCase)) continue;
-                var remaining = ProductionFlowRules.Remaining(state, lot, kind, station.ResourceGroup);
-                if (remaining > 0 && !actions.Any(item => item.LotId == lot.Id && item.Kind == kind && item.WorkstationId == station.Id))
-                    actions.Add(new(lot.Id, kind, node is not null && kind == node.Kind ? node.Name : ProductionFlowRules.Labels.GetValueOrDefault(kind, "流程办理"), remaining, binding.Id, post, station.Id, station.Name, station.ResourceGroup));
+                if (ProductionDepartmentFlow.IsControl(kind) || prepared != null && kind != "Pass") continue;
+                var node = ProductionDepartmentFlow.Node(state, lot, kind);
+                var permission = ProductionFlowRules.Permission(state, lot, kind);
+                if (!await AllowedAsync(permission)) continue;
+                var post = ProductionFlowRules.Post(state, lot, kind);
+                foreach (var binding in bindings.Where(item => item.Post == post && (catalog.FlowMode != "DepartmentHandover" || !item.FlowNodeId.HasValue || item.FlowNodeId == node?.Id)))
+                foreach (var station in catalog.Workstations.Where(item => item.IsActive && binding.WorkstationIds.Contains(item.Id)))
+                {
+                    if (post == "Machining" && !ProductionFlowRules.ResourceGroups(lot).Contains(station.ResourceGroup, StringComparer.OrdinalIgnoreCase)) continue;
+                    if (hasReturns && ExternalRework.Inspection(kind))
+                    {
+                        var recheck = ProductionQuantityFlow.Available(local, lot, pools, ExternalRework.Receipt);
+                        if (recheck > 0 && !actions.Any(i => i.LotId == lot.Id && i.Kind == kind && i.WorkstationId == station.Id && i.SourceKind == ExternalRework.Receipt))
+                            actions.Add(new(lot.Id, kind, ExternalRework.Label(kind), recheck, binding.Id, post, station.Id, station.Name, station.ResourceGroup)
+                                { SourceKind = ExternalRework.Receipt, SourceName = "待复检" });
+                    }
+                    var remaining = ProductionQuantityFlow.Remaining(local, lot, kind, station.ResourceGroup, prepared: pools);
+                    if (remaining > 0 && !actions.Any(item => item.LotId == lot.Id && item.Kind == kind && item.WorkstationId == station.Id && item.SourceKind == null))
+                        actions.Add(new(lot.Id, kind, node is not null && kind == node.Kind ? node.Name : ProductionFlowRules.Labels.GetValueOrDefault(kind, "流程办理"), remaining, binding.Id, post, station.Id, station.Name, station.ResourceGroup));
+                }
+            }
+        }
+        // 特殊质检处置沿用检验岗位、工位和实时数量，只在授权项目的非标外协批次上提供。
+        if (prepared is null && actions.Any(action => action.Kind == "Pass") && state.CompanyId == TenantContext.CompanyId
+            && SupplyRules.NonStandard(state.Scope))
+        {
+            var inspection = actions.Where(action => action.Kind == "Pass").ToArray();
+            IReadOnlySet<string>? scoped = null;
+            var eligible = state.Lots.Where(lot => ExternalRework.Applies(state, lot)).Select(lot => lot.Id).ToHashSet();
+            bool? requiresTemplate = null;
+            foreach (var disposition in new[] { ExternalInspectionDisposition.Concession, ExternalInspectionDisposition.Return })
+            {
+                var permission = ExternalInspectionDisposition.Permission(disposition)!;
+                if (!await AllowedAsync(permission)) continue;
+                scoped ??= await ControlPermissionsAsync(state.ProjectId, actor, ct);
+                if (!scoped.Contains(permission)) continue;
+                requiresTemplate ??= store is IProcessInspectionStore inspections
+                    && (await inspections.CatalogAsync(state.ProjectId, ct)).Templates.Any(x => x.Kind == "incoming");
+                if (requiresTemplate.Value) break;
+                actions.AddRange(inspection.Where(option => eligible.Contains(option.LotId)).Select(option => option with
+                {
+                    Kind = disposition,
+                    Label = ExternalInspectionDisposition.Label(disposition, option.SourceKind == ExternalRework.Receipt)
+                }));
             }
         }
         var controlPermissions = includeControls ? await ControlPermissionsAsync(state.ProjectId, actor, ct) : null;

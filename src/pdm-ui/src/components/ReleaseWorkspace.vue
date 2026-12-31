@@ -1,26 +1,36 @@
 <script setup lang="ts">
 import PanelActions from './PanelActions.vue'
+import { onActivated, onDeactivated, ref } from 'vue'
+
+defineProps<{ contentOnly?: boolean }>()
+const active = ref(true)
+onActivated(() => { active.value = true })
+onDeactivated(() => { active.value = false })
 </script>
 
 <template>
-  <section class="release-workspace" data-review-scope>
-    <PanelActions v-if="$slots.actions">
+  <section class="release-workspace" :class="{ 'is-content-only': contentOnly }" data-review-scope>
+    <PanelActions v-if="active && $slots.actions">
       <div class="release-workspace__actions"><slot name="actions" /></div>
     </PanelActions>
     <div class="release-workspace__body">
-      <aside class="release-workspace__side" data-pdm-native-scroll>
+      <aside v-if="!contentOnly" class="release-workspace__side" data-pdm-native-scroll>
         <div class="release-workspace__info" data-pdm-native-scroll><slot name="info" /></div>
         <div v-if="$slots.history" class="release-workspace__history" data-pdm-native-scroll><slot name="history" /></div>
       </aside>
       <div class="release-workspace__content">
         <div v-if="$slots.progress" class="release-workspace__progress"><slot name="progress" /></div>
-        <div class="release-workspace__main" data-pdm-native-scroll><slot /></div>
+        <div class="release-workspace__main" data-pdm-native-scroll>
+          <slot v-if="contentOnly" name="info" />
+          <slot />
+        </div>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
+:global(.pdm-release-required) { color: var(--pdm-danger); margin-inline-start: 3px; }
 .release-workspace,.release-workspace__content,.release-workspace__main,.release-workspace__side {
   display:flex; flex-direction:column; gap:8px; min-width:0; min-height:0; flex:1 1 0;
 }
@@ -52,4 +62,8 @@ import PanelActions from './PanelActions.vue'
   .release-workspace__history { order:4; flex:0 0 auto; max-height:250px; }
   .release-workspace__main { flex:1 0 auto; max-height:max(380px,68dvh); }
 }
+.release-workspace.is-content-only { container:none; height:auto; }
+.is-content-only > .release-workspace__body,
+.is-content-only > .release-workspace__body > .release-workspace__content,
+.is-content-only > .release-workspace__body > .release-workspace__content > .release-workspace__main { display:contents; }
 </style>

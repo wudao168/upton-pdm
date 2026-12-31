@@ -98,6 +98,13 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectApplicationPresalesMaintain)
         };
 
+    public static AuthorizationSettings EnableProjectManagerClaimDefaults(AuthorizationSettings settings) =>
+        settings.ProjectManagerClaimDefaultsApplied ? settings : settings with
+        {
+            ProjectManagerClaimDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, PermissionCodes.ProjectManagerClaim)
+        };
+
     public static AuthorizationSettings EnableProductCategoryDefaults(AuthorizationSettings settings) =>
         settings.ProductCategoryDefaultsApplied ? settings : settings with
         {
@@ -413,6 +420,13 @@ public static class AuthorizationMigration
         {
             SupplyFollowDefaultsApplied = true,
             Templates = GrantAdministratorDefaults(settings, ProductionCenterPermissions.SupplyView, ProductionCenterPermissions.SupplyFollow)
+        };
+
+    public static AuthorizationSettings EnableSupplyDetailDefaults(AuthorizationSettings settings) =>
+        settings.SupplyDetailDefaultsApplied ? settings : settings with
+        {
+            SupplyDetailDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ProductionCenterPermissions.SupplyDetailCodes)
         };
 
     public static AuthorizationSettings EnableProductionCenterViewDefaults(AuthorizationSettings settings) =>

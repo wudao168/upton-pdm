@@ -60,7 +60,7 @@ public sealed class ProcessInspectionService(IPdmRepository repository, IProduct
                 var line = state.Lines.Single(l => l.Id == lot.LineId);
                 list.Add(new(state.ProjectId, state.ProjectCode, line.DrawingNumber, line.Name, lot.Route,
                     state.ReleasePackageId, lot.Id, action.WorkstationId, action.WorkstationName, action.RemainingQuantity,
-                    line.Unit, line.DisplayRevision ?? line.Revision, state.PackageNumber));
+                    line.Unit, line.DisplayRevision ?? line.Revision, state.PackageNumber, action.SourceKind));
             }
         }
         return list;
@@ -152,13 +152,13 @@ public sealed class ProcessInspectionService(IPdmRepository repository, IProduct
         ProductionTrackingRecord? release = null;
         if (result.Kind == "incoming")
         {
-            (release, result) = await tracking.PrepareInspectionAsync(result, actor, role, ct);
+            (release, result) = await tracking.PrepareInspectionAsync(result, actor, role, ct, input.SourceKind);
             if (original != null)
             {
                 var moves = ProductionFlowRules.ActiveMovements(release.State, result.LotId!.Value);
-                var available = moves.Where(m => m.Kind == "ReworkCompleted" && m.OccurredAt >= original.CreatedAt).Sum(m => m.Quantity);
+                var available = moves.Where(m => m.Kind is "ReworkCompleted" or ExternalRework.Receipt && m.OccurredAt >= original.CreatedAt).Sum(m => m.Quantity);
                 var used = history.Where(r => r.LotId == result.LotId && r.OriginalId.HasValue && r.CreatedAt >= original.CreatedAt).Sum(r => r.Quantity);
-                if (result.Quantity + used > available) throw new PdmRuleException("请先完成生产返工交接，当前可复检数量不足。");
+                if (result.Quantity + used > available) throw new PdmRuleException("请先完成返工交接，外协件需重新收货后才能复检。");
             }
         }
         var entry = new InspectionEntry(result, actor, hash);
