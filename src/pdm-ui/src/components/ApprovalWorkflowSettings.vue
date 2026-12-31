@@ -532,13 +532,15 @@ function reasonCategoryLabel(category: string) {
                 <option v-for="user in activeUsers" :key="user.username" :value="user.username">转给{{ user.displayName }}</option>
               </select></label>
             </details>
-            <div v-if="index > 0 && !isTwoStepElectrical(flow)" class="workflow-node-actions">
+            <div v-if="index > 0" class="workflow-node-actions">
               <button type="button" class="pdm-secondary-action" :disabled="pending || saving" @click="step.copyOnApproval ??= { source: 'Submitter', target: '', message: step.name + '已通过。' }; selectedNodes[flow.code] = 'copy:' + step.stage">{{ step.copyOnApproval ? '编辑抄送' : '添加抄送' }}</button>
-              <button type="button" class="pdm-secondary-action" :disabled="pending || saving" aria-label="上移节点" @click="moveStep(flow, index, -1)">上移</button>
-              <button type="button" class="pdm-secondary-action" :disabled="pending || saving" aria-label="下移节点" @click="moveStep(flow, index, 1)">下移</button>
-              <button type="button" class="pdm-secondary-action" :disabled="pending || saving || flow.steps.length <= 2" aria-label="删除节点" @click="removeNode(flow,step.stage)">删除</button>
+              <template v-if="!isTwoStepElectrical(flow)">
+                <button type="button" class="pdm-secondary-action" :disabled="pending || saving" aria-label="上移节点" @click="moveStep(flow, index, -1)">上移</button>
+                <button type="button" class="pdm-secondary-action" :disabled="pending || saving" aria-label="下移节点" @click="moveStep(flow, index, 1)">下移</button>
+                <button type="button" class="pdm-secondary-action" :disabled="pending || saving || flow.steps.length <= 2" aria-label="删除节点" @click="removeNode(flow,step.stage)">删除</button>
+              </template>
             </div>
-            <label v-if="index>0">移动到<select aria-label="审核节点移动到" value="" :disabled="pending||saving" @change="moveTo(flow,step.stage,($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value='' "><option value="" disabled>请选择位置</option><option v-for="target in destinations(flow)" :key="target.id" :value="target.id">{{target.name}}</option></select></label>
+            <label v-if="index > 0 && !isTwoStepElectrical(flow)">移动到<select aria-label="审核节点移动到" value="" :disabled="pending||saving" @change="moveTo(flow,step.stage,($event.target as HTMLSelectElement).value);($event.target as HTMLSelectElement).value='' "><option value="" disabled>请选择位置</option><option v-for="target in destinations(flow)" :key="target.id" :value="target.id">{{target.name}}</option></select></label>
             </div>
           </li>
         </ol>

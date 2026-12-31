@@ -64,6 +64,49 @@ describe('ApprovalWorkflowSettings', () => {
     } finally { wrapper.unmount() }
   })
 
+  it.each([
+    { name: '电气发布审批', key: 'electrical', code: 'electrical-release' },
+    { name: '电气图纸发布审批', key: 'electricalDrawing', code: 'electrical-drawing-release' },
+  ] as const)('$name可单独配置终审抄送，保留固定审批顺序', async ({ name, key, code }) => {
+    const onSave = vi.fn(async (value: PdmSystemSettings) => value)
+    const wrapper = mount(ApprovalWorkflowSettings, { props: { settings: {} as PdmSystemSettings, pending: false, onSave } })
+    try {
+      const card = wrapper.get(`[aria-label="${name}"]`)
+      const button = (label: string) => card.findAll('button').find(item => item.text() === label)!
+      const canvas = card.getComponent(ApprovalFlowCanvas)
+      expect(canvas.props('lockRoute')).toBe(true)
+      expect(card.find('[aria-label="审核节点移动到"]').exists()).toBe(false)
+      expect(card.find('[aria-label="删除节点"]').exists()).toBe(false)
+      await button('添加抄送').trigger('click')
+      await button('添加抄送对象').trigger('click')
+      await button('保存审批设置').trigger('click')
+      expect(onSave).not.toHaveBeenCalled()
+      expect(wrapper.get('[role="alert"]').text()).toContain('选择有效的接收对象')
+
+      await card.get('select[aria-label="抄送对象2范围"]').setValue('Role')
+      await card.get('select[aria-label="抄送对象2角色"]').setValue('Engineer')
+      await card.get('textarea').setValue('终审已通过')
+      await button('保存审批设置').trigger('click')
+      await flushPromises()
+      const saved = onSave.mock.calls[0]![0]
+      const template = saved.approvalWorkflows![key]!
+      expect(template.code).toBe(code)
+      expect(template.steps.map(step => step.stage)).toEqual(['HardwareEngineer', 'StandardizationSupervisor'])
+      expect(template.steps[0]?.copyOnApproval).toBeNull()
+      const copy = template.steps[1]?.copyOnApproval
+      expect(copy?.message).toBe('终审已通过')
+      expect(copy?.recipients).toMatchObject([{ source: 'Submitter' }, { source: 'Role', target: 'Engineer' }])
+
+      await wrapper.setProps({ settings: saved })
+      await card.get('.copy-node').trigger('click')
+      expect(card.get('textarea').element.value).toBe(copy?.message)
+      await button('移除抄送').trigger('click')
+      await button('保存审批设置').trigger('click')
+      await flushPromises()
+      expect(onSave.mock.calls[1]![0].approvalWorkflows![key]!.steps[1]?.copyOnApproval).toBeNull()
+    } finally { wrapper.unmount() }
+  })
+
   it('计划外购买沿用标准件模板后独立保存，互不覆盖', async () => {
     const standard: ReleaseApprovalSettings['mechanical'] = {
       code: 'standard-release', name: '标准件BOM审批', version: 7, emergencyRoleCodes: ['Approver'],

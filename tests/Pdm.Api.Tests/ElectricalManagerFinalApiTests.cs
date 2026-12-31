@@ -12,6 +12,7 @@ namespace Upton.Pdm.Api.Tests;
 public sealed class ElectricalManagerFinalApiTests(ITestOutputHelper output)
 {
     private const string Lead = "electrical-unit-lead", Author = "electrical-author", Job = "HardwareEngineer";
+    private const string CopyMessage = "电气件 BOM 终审已通过";
     private const string Inbox = "/api/approval-tasks/mine";
     private static readonly Guid Company = Guid.Parse("70000000-0000-0000-0000-000000000001");
 
@@ -25,7 +26,8 @@ public sealed class ElectricalManagerFinalApiTests(ITestOutputHelper output)
                 Layout = null, Steps = [
                     new(ApprovalStage.HardwareEngineer, "发布人员自审", ApprovalAssigneeSource.Submitter),
                     new(ApprovalStage.StandardizationSupervisor, "标准化主管终审", source, reviewer,
-                        source == ApprovalAssigneeSource.FixedUnitManager ? Unit.Id : null)]
+                        source == ApprovalAssigneeSource.FixedUnitManager ? Unit.Id : null)
+                    { CopyOnApproval = new("Submitter", "", CopyMessage) }]
             };
             await Store.UpdateSystemSettingsAsync(settings with
             {
@@ -124,6 +126,9 @@ public sealed class ElectricalManagerFinalApiTests(ITestOutputHelper output)
         Assert.Null(final.Decision);
         Assert.NotEqual(self.Id, final.Id);
         Assert.Equal(f.Unit.Id, final.Participants.ElectricalApproval!.Assignment!.FixedUnitId);
+        Assert.Equal(submitter, Assert.Single(final.Participants.CopyOnApproval!.Recipients));
+        Assert.DoesNotContain(await f.Store.ListUserNotificationsAsync(submitter, 50, default),
+            notice => notice.ReleasePackageId == id && notice.Category == "ApprovalNodeCopy");
         var url = $"/api/electrical-approval-tasks/{final.Id}";
         async Task<bool> Visible(HttpClient user) =>
             (await user.GetFromJsonAsync<JsonElement[]>(Inbox))!.Any(task => task.GetProperty("id").GetGuid() == final.Id);
@@ -162,6 +167,8 @@ public sealed class ElectricalManagerFinalApiTests(ITestOutputHelper output)
         Assert.False(signed.IsSubmitterSkipped);
         Assert.False(await Visible(lead));
         Assert.False((await lead.PostAsJsonAsync(url+"/decision", approve)).IsSuccessStatusCode);
+        Assert.Equal(CopyMessage, Assert.Single(await f.Store.ListUserNotificationsAsync(submitter, 50, default),
+            notice => notice.ReleasePackageId == id && notice.Category == "ApprovalNodeCopy").Content);
     }
 
     [Fact]
@@ -240,6 +247,8 @@ public sealed class ElectricalManagerFinalApiTests(ITestOutputHelper output)
         Assert.Equal(ReleasePackageState.Rejected, rejected.State);
         Assert.Equal(Lead, rejected.ApprovalTasks[1].DecisionBy);
         Assert.Equal(reject.comment, rejected.ApprovalTasks[1].Comment);
+        Assert.DoesNotContain(await f.Store.ListUserNotificationsAsync(Lead, 50, default),
+            notice => notice.ReleasePackageId == id && notice.Category == "ApprovalNodeCopy");
         await f.Configure(ApprovalAssigneeSource.FixedUser, Author);
         await f.Store.SetProjectPhaseOwnersAsync(f.Project.Id, new Dictionary<string,string> { ["ElectricalHardware"] = Author }, "admin", default);
         await ReadId(await other.PostAsync(submit, null));
@@ -248,6 +257,7 @@ public sealed class ElectricalManagerFinalApiTests(ITestOutputHelper output)
         Assert.Equal(first.ApprovalTasks.Select(t => t.Id), retry.ApprovalTasks.Select(t => t.Id));
         Assert.Equal(Author, retry.ApprovalTasks[0].DecisionBy);
         Assert.Equal(Lead, retry.ApprovalTasks[1].Assignee);
+        Assert.Equal(Lead, Assert.Single(retry.ApprovalTasks[1].Participants!.CopyOnApproval!.Recipients));
         Assert.Null(retry.ApprovalTasks[1].Decision);
         Assert.Equal(HttpStatusCode.Forbidden, (await other.PostAsJsonAsync(url, reject)).StatusCode);
     }

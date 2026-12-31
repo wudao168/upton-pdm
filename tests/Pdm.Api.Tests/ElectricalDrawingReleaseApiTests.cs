@@ -33,6 +33,22 @@ public sealed class ElectricalDrawingReleaseApiTests(ITestOutputHelper output)
             new(2026, 10, 1), 1, "admin", factory.VaultRoot, Path.Combine(factory.VaultRoot, "release")), default);
         await ApiTestAuthorization.CreateUserAsync(repository, new(Guid.NewGuid(), "electrical-terminal", "标准化主管测试",
             "unused", UserRole.Approver, true, RoleCode: nameof(UserRole.Approver), CompanyId: company), default);
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Approver),
+            AuthorizationActions.BusinessNotifications, PermissionCodes.ProjectContentView);
+        var systemSettings = (await admin.GetFromJsonAsync<PdmSystemSettings>("/api/system-settings"))!;
+        var drawingWorkflow = systemSettings.ApprovalWorkflows.ElectricalDrawing!;
+        const string copyMessage = "电气图纸终审已通过";
+        var savedSettings = await admin.PutAsJsonAsync("/api/system-settings", systemSettings with
+        {
+            ApprovalWorkflows = systemSettings.ApprovalWorkflows with
+            {
+                ElectricalDrawing = drawingWorkflow with { Steps = [drawingWorkflow.Steps[0], drawingWorkflow.Steps[1] with
+                {
+                    CopyOnApproval = new("User", "electrical-terminal", copyMessage)
+                }] }
+            }
+        });
+        Assert.True(savedSettings.IsSuccessStatusCode, await savedSettings.Content.ReadAsStringAsync());
         var sourceFolder = (await repository.FindProjectFolderByKeyAsync(project.Id, "electrical", default))!;
         Directory.CreateDirectory(factory.VaultRoot);
         using var document = new PdfSharp.Pdf.PdfDocument();
@@ -76,6 +92,9 @@ public sealed class ElectricalDrawingReleaseApiTests(ITestOutputHelper output)
         Assert.Equal(ReleasePackageState.Approval, package.State);
         Assert.Equal(new[] { ApprovalStage.HardwareEngineer, ApprovalStage.StandardizationSupervisor }, package.ApprovalTasks.Select(task => task.Stage));
         Assert.Equal("admin", package.ApprovalTasks[0].DecisionBy);
+        Assert.Equal("electrical-terminal", Assert.Single(package.ApprovalTasks[1].Participants!.CopyOnApproval!.Recipients));
+        Assert.DoesNotContain(await repository.ListUserNotificationsAsync("electrical-terminal", 50, default),
+            notice => notice.ReleasePackageId == id && notice.Category == "ApprovalNodeCopy");
         Assert.Null(await projects.FindPlanAsync(project.Id, default));
         var approval = $"/api/electrical-approval-tasks/{package.ApprovalTasks[1].Id}";
         await SaveDrawing("electrical-v2.pdf", Encoding.UTF8.GetBytes("%PDF-1.4\n% electrical drawing V2"));
@@ -116,6 +135,8 @@ public sealed class ElectricalDrawingReleaseApiTests(ITestOutputHelper output)
         await ReleaseReviewTestClient.ViewAsync(terminal,package.ApprovalTasks[1].Id);
         var decision = await terminal.PostAsJsonAsync($"{approval}/decision", new { decision = "Approved", comment = "图纸已核对" });
         Assert.True(decision.StatusCode == HttpStatusCode.NoContent, await decision.Content.ReadAsStringAsync());
+        Assert.Equal(copyMessage, Assert.Single(await repository.ListUserNotificationsAsync("electrical-terminal", 50, default),
+            notice => notice.ReleasePackageId == id && notice.Category == "ApprovalNodeCopy").Content);
         var deadline = DateTime.UtcNow.AddSeconds(12);
         ProjectPlanTask completed;
         ReleasePackage published;
