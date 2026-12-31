@@ -251,9 +251,15 @@ function selectMetric(metric: ProcurementMetric) {
   resetFilters(true)
   filters.metric = metric
 }
+function showStockLabel(row: ProjectProcurementTrackingItem, key: string) {
+  if (isManufacturing(row) || row.isWarehouseMovementRow) return false
+  if (key === 'purchaseRequisitionStatus') return !row.purchaseRequisitionNumbers?.length && !!materialStockPlan(row.materialCode)
+  if (key === 'purchaseOrderStatus') return !row.purchaseOrderNumbers?.length && !!materialStockPlan(row.materialCode)
+  return false
+}
 function filterValues(row: ProjectProcurementTrackingItem, key: FilterKey) {
   if (key === 'purchaseRequisitionStatus' && row.isDemandCanceled) return ['已取消']
-  if (['purchaseRequisitionStatus', 'purchaseOrderStatus'].includes(key) && materialStockPlan(row.materialCode)) return ['常备件']
+  if (showStockLabel(row, key)) return ['常备件']
   const value = String(manufacturingValue(row, key) ?? '').trim()
   return key === 'buyerName' ? value.split('；').map(name => name.trim()).filter(Boolean) : value ? [value] : []
 }
@@ -395,6 +401,17 @@ function resetColumns() {
   columnSettings.setDraft(defaultColumnKeys)
 }
 
+const procurementNotice = computed(() => {
+  const data = result.value
+  if (!data || manufacturingOnly.value || !data.items.some(row => !isManufacturing(row))) return ''
+  const running = data.procurementSyncStatus === 'Running'
+  const reason = running ? '后台正在同步。' : data.lastRefreshError || ''
+  if (!data.lastSuccessfulRefreshAt) return `${reason}暂无完整采购快照，请购、采购和出入库状态待核实。`
+  if (!reason && !data.snapshotPredatesRelease) return ''
+  const age = data.snapshotPredatesRelease ? '早于本项目最近一次采购物料发布，' : ''
+  return `${reason}请购、采购和出入库数据截至 ${formatDate(data.lastSuccessfulRefreshAt, true)}，${age}暂未反映后续变化。`
+})
+
 async function load(refreshProjectOnly = false) {
   const version = ++loadVersion
   returnRow.value = null
@@ -434,8 +451,11 @@ async function load(refreshProjectOnly = false) {
             : item
         }),
       }
-      if (refreshProjectOnly && projectWritable.value)
-        ElMessage.success(manufacturingOnly.value ? '制造进度已刷新' : '当前项目备料状态已刷新')
+      if (refreshProjectOnly) {
+        if (procurementNotice.value) ElMessage.warning('采购及出入库数据待核实')
+        else if (currentBom.some(request => request.status === 'rejected')) ElMessage.warning('部分 BOM 信息未能读取，请核对权限后重试。')
+        else ElMessage.success(manufacturingOnly.value ? '制造进度已刷新' : '已重新读取当前项目和已有采购快照')
+      }
     }
   } catch (error) {
     if (version === loadVersion) ElMessage.error(error instanceof Error ? error.message : '采购跟踪加载失败')
@@ -593,7 +613,7 @@ function cellText(row: ProjectProcurementTrackingItem, key: ColumnKey) {
   }
   if (key === 'purchaseRequisitionStatus' && row.isDemandCanceled) return '已取消'
   if (key === 'files') return row.files?.map(file => file.fileName).join('、') || '—'
-  if (['purchaseRequisitionStatus', 'purchaseOrderStatus'].includes(key) && materialStockPlan(row.materialCode)) return '常备件'
+  if (showStockLabel(row, key)) return '常备件'
   if (isMovementColumn(key)) return movementText(row, key)
   if (key === 'impactStage') return row.impactStage === 'Assembly' ? '装配' : row.impactStage === 'Commissioning' ? '调试' : '—'
   if (row.isWarehouseMovementRow && ['purchaseQuantity', 'arrivedQuantity', 'inventoryQuantity'].includes(key)) return '—'
@@ -748,7 +768,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <el-alert v-if="result?.lastRefreshError && !manufacturingOnly" :title="`U9C最近一次刷新失败，采购数据继续显示上次完整快照：${result.lastRefreshError}`" type="warning" :closable="false" show-icon />
+    <el-alert v-if="procurementNotice" :title="procurementNotice" type="warning" :closable="false" show-icon />
 
     <div class="procurement-tracking__stats" role="group" aria-label="采购跟踪统计">
       <article v-for="card in statsCards" :key="card.key" class="pdm-stat-card procurement-stats-card"
@@ -779,6 +799,7 @@ onBeforeUnmount(() => {
       :cell-class-name="cellClassName"
       height="100%"
       stripe
+      data-pdm-column-layout="scroll"
       class="procurement-tracking__table"
     >
       <template #empty>
@@ -803,6 +824,7 @@ onBeforeUnmount(() => {
         :label="column.label"
         :sortable="deliveryColumns.includes(column.key as DeliveryColumn) ? 'custom' : false"
         :width="column.fixedWidth"
+        :class-name="column.fixedWidth ? 'pdm-column-fixed-width' : undefined"
         :min-width="column.fixedWidth ? undefined : column.width / 2.5"
         :resizable="true"
         :align="column.align ?? 'left'"
@@ -819,7 +841,7 @@ onBeforeUnmount(() => {
           <span v-else-if="column.key === 'purchaseGap' && (purchaseSummary(row)?.purchaseExcess ?? 0) > 0" class="is-excess">{{ cellText(row, column.key) }}</span>
           <span v-else-if="isMovementColumn(column.key)" class="procurement-tracking__movement" :class="movementTone(row, column.key)" :title="movementHint(row, column.key)">{{ movementText(row, column.key) }}</span>
           <el-tag v-else-if="column.key === 'purchaseRequisitionStatus' && row.isDemandCanceled" type="danger" size="small" title="该物料需求已在BOM正式发布中取消，历史请购、采购单据的实际状态保留在明细中。">已取消</el-tag>
-          <span v-else-if="(column.key === 'purchaseRequisitionStatus' || column.key === 'purchaseOrderStatus') && materialStockPlan(row.materialCode)" v-stocked-material="row.materialCode">常备件</span>
+          <span v-else-if="showStockLabel(row, column.key)" v-stocked-material="row.materialCode">常备件</span>
           <el-tag v-else-if="(column.key === 'purchaseRequisitionStatus' || column.key === 'purchaseOrderStatus') && !row.isWarehouseMovementRow" :type="statusType(String(manufacturingValue(row,column.key)))" size="small">{{ cellText(row,column.key) }}</el-tag>
           <el-button v-else-if="isManufacturing(row) && column.key === 'purchaseOrderNumbers'" link :aria-label="`查看${row.materialName}制造明细`" @click="showManufacturing(row)">{{ row.manufacturing?.batches.length ? cellText(row,column.key) : '查看制造明细' }}</el-button>
           <el-tag v-else-if="column.key === 'impactStage' && row.impactStage" :type="row.impactStage === 'Assembly' ? 'warning' : 'info'" size="small">{{ cellText(row, column.key) }}</el-tag>
@@ -832,7 +854,7 @@ onBeforeUnmount(() => {
     </el-table>
 
     <div class="procurement-tracking__pagination" aria-label="备料明细分页">
-      <span class="procurement-tracking__updated" :title="hasManufacturing ? `制造数据读取：${formatDate(result?.manufacturingReadAt, true)}` : ''">{{ manufacturingOnly ? '制造读取' : '刷新' }}：{{ formatDate(manufacturingOnly ? result?.manufacturingReadAt : result?.lastSuccessfulRefreshAt, true) }}</span>
+      <span class="procurement-tracking__updated" :title="hasManufacturing ? `制造数据读取：${formatDate(result?.manufacturingReadAt, true)}` : ''">{{ manufacturingOnly ? '制造读取' : '采购及出入库快照' }}：{{ formatDate(manufacturingOnly ? result?.manufacturingReadAt : result?.lastSuccessfulRefreshAt, true) }}</span>
       <span>共 {{ filteredItems.length }} 条<span v-if="result && filteredItems.length !== result.items.length">（全部 {{ result.items.length }} 条）</span></span>
       <template v-if="result?.items.length">
         <select v-model.number="pageSize" aria-label="备料明细每页条数"><option :value="30">30条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option><option :value="200">200条/页</option></select>

@@ -863,7 +863,7 @@ onMounted(() => {
         <section class="pdm-panel u9-settings-card u9-inventory-sync-card pdm-loading-host" aria-label="U9C采购跟踪自动全量刷新">
           <SquareLoader v-if="procurementSyncLoading" overlay label="正在加载采购跟踪同步状态" />
           <header class="u9-card-heading">
-            <div><h2>U9C采购跟踪自动全量刷新</h2><p>每15分钟只读同步PLM有效项目范围内的请购与标准采购行状态；不读取价格、税额、币种及财务信息，失败时继续使用上一次完整快照。</p></div>
+            <div><h2>U9C采购跟踪自动全量刷新</h2><p>按执行计划只读同步 PLM 有效项目的请购、标准采购和出入库明细。整轮成功后更新备料数据，失败时保留上一次完整快照。</p></div>
             <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" @click="runProcurementSyncNow">立即同步</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
           </header>
           <el-form label-position="top" class="u9-settings-form">

@@ -804,11 +804,62 @@ public sealed class U9OpenApiClientTests
     }
 
     [Fact]
+    public async Task QueryProcurement_BatchesUseProjectOrSubprojectAndVerifyWarehouseSources()
+    {
+        const string empty = """{"ResCode":0,"Data":[]}""";
+        var handler = new SequenceHandler(
+            """{"ResCode":0,"Data":[{"ID":"1","IssueApplyDoc":{"ID":"70","Org":{"Code":"7"}},"Project":{"Code":"P1"},"ItemInfo":{"ID":"8"}}]}""",
+            empty,
+            """{"ResCode":0,"Data":[{"ID":"202","DocLineNo":"10","PurchaseOrder":{"DocNo":"PO1","Org":{"Code":"7"},"DocumentType":{"ShortName":"PO01"}},"Status":"已核准","ItemInfo":{"ItemCode":"M1","ItemName":"零件"},"Project":{"Code":"P1"},"PurQtyTU":"4","TotalRecievedQtyTU":"2"}]}""",
+            """
+            {"ResCode":0,"Data":[
+              {"ID":"3","DocLineNo":"1","Receivement":{"DocNo":"IN","Org":{"Code":"7"},"RcvDocType":{"Code":"RCV01"}},"Status":"已入库","ItemInfo":{"ItemCode":"M1"},"Project":{"Code":"P1"},"SrcPO":{"SrcDocLine":{"EntityID":"202","EntityType":"UFIDA.U9.PM.PO.POLine"}},"ConfirmDate":"2026-12-30","RcvQtyTU":"2"},
+              {"ID":"4","Receivement":{"Org":{"Code":"7"},"RcvDocType":{"Code":"RCV01"}},"Status":"已入库","Cancel":{"Canceled":"1"}},
+              {"ID":"5","Receivement":{"Org":{"Code":"8"}}}
+            ]}
+            """,
+            """
+            {"ResCode":0,"Data":[
+              {"ID":"6","DocLineNo":"1","MaterialDeliveryDoc":{"DocNo":"DL","Org":{"Code":"7"},"DocState":"已审核","IssueType":"材料出库","ConfirmDate":"2026-12-30"},"ItemInfo":{"ID":"8","Code":"M1"},"IssuedQtyUOM":3,"SourceDoc":{"SrcDocLine":{"EntityID":"1","EntityType":"UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine"},"SrcDoc":{"EntityID":"70"}}},
+              {"ID":"7","DocLineNo":"2","MaterialDeliveryDoc":{"DocNo":"DL","Org":{"Code":"7"},"DocState":"已关闭","IssueType":"0","ConfirmDate":"2026-12-30"},"ItemInfo":{"Code":"M1"},"Project":{"Code":"P2"},"IssuedQtyUOM":1},
+              {"ID":"8","MaterialDeliveryDoc":{"Org":{"Code":"7"},"DocState":"已关闭","IssueType":"0","Cancel":{"Canceled":"true"}}}
+            ]}
+            """,
+            """{"ResCode":0,"Data":[{"ID":"9","DocLineNo":"1","MiscShip":{"DocNo":"MS","Org":{"Code":"7"},"Status":"已核准","BusinessDate":"2026-12-30"},"ItemInfo":{"ItemCode":"M1"},"Project":{"Code":"P2"},"StoreUOMQty":1}]}""",
+            """
+            {"ResCode":0,"Data":[
+              {"ID":"10","DocLineNo":"1","TransferFormL":{"TransferForm":{"DocNo":"TF","Org":{"Code":"7"},"Status":"已核准","BusinessDate":"2026-12-30"},"Project":{"ID":"12"},"TransferFormType":0},"TransferFormType":1,"Project":{"ID":"13","Code":"P2"},"ItemInfo":{"ItemCode":"M1"},"StoreUOMQty":4},
+              {"ID":"11","TransferFormL":{"TransferForm":{"Org":{"Code":"7"},"Status":"已核准"},"Project":{"ID":"13"},"TransferFormType":0},"TransferFormType":1,"Project":{"ID":"13","Code":"P2"}}
+            ]}
+            """, empty);
+        var result = await new U9OpenApiClient(new HttpClient(handler)).QueryProcurementAsync(
+            "http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1","P2","p1"], default);
+        Assert.Equal(new[] { "PO", "RCV", "DIRECT", "ISSUE", "MISC", "TRANSFER" }, result.Rows.Select(row => row.RecordKind));
+        Assert.Equal("202", result.Rows[1].SourcePoLineId);
+        Assert.Equal("P1", result.Rows[2].ProjectCode);
+        Assert.Equal(new decimal?[] { 2, 3, 1, 1, 4 }, result.Rows.Skip(1).Select(row => row.MovementQuantity));
+        foreach (var request in handler.Requests.Take(7))
+        {
+            using var parsed = JsonDocument.Parse(request.Body);
+            var group = parsed.RootElement.GetProperty("Filters")[0];
+            Assert.Equal("or", group.GetProperty("Logic").GetString());
+            var filters = group.GetProperty("Filters");
+            Assert.Equal("Project.Code", filters[0].GetProperty("Field").GetString());
+            Assert.All(filters.EnumerateArray().Take(2), f =>
+            {
+                Assert.Equal("in", f.GetProperty("Operator").GetString());
+                Assert.Equal("P1,P2", f.GetProperty("Value").GetString());
+            });
+        }
+    }
+
+    [Fact]
     public async Task QueryProcurement_CommonEntityRejectsRepeatedPagination()
     {
         var page = JsonSerializer.Serialize(new { ResCode = 0, Data = Enumerable.Range(1, 200).Select(id => new { ID = id.ToString() }) });
         var handler = new SequenceHandler("""{"ResCode":0,"Data":[]}""", page, page);
-        var error = await Assert.ThrowsAsync<PdmRuleException>(() => new U9OpenApiClient(new HttpClient(handler))
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => new U9OpenApiClient(new HttpClient(handler),
+            procurementTuning: new() { PageSize = 200 })
             .QueryProcurementAsync("http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1"], default));
         Assert.Contains("重复ID", error.Message);
         using var request = JsonDocument.Parse(handler.Requests[2].Body);

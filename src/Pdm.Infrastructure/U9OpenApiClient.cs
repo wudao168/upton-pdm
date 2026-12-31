@@ -2,12 +2,15 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Logging;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePolicy? policy = null) : IU9OpenApiClient, IU9InventoryClient, IU9ProcurementClient, IU9BomQueryClient
+public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePolicy? policy = null,
+    U9ProcurementSyncTuning? procurementTuning = null, ILogger<U9OpenApiClient>? logger = null)
+    : IU9OpenApiClient, IU9InventoryClient, IU9ProcurementClient, IU9BomQueryClient
 {
     public async Task<U9AuthenticationResult> AuthenticateAsync(
         U9AuthenticationRequest request,
@@ -88,10 +91,25 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         string token,
         string organizationCode,
         IReadOnlyCollection<string> projectCodes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<string>>? renew = null,
+        Action? pageRead = null)
     {
         if (path.TrimEnd('/').Equals("/webapi/CommonEntity/Query", StringComparison.OrdinalIgnoreCase))
-            return await QueryProcurementEntitiesAsync(baseUrl, token, organizationCode, projectCodes, cancellationToken);
+        {
+            var session = new ProcurementReadSession(token, renew, pageRead, Math.Clamp((procurementTuning ?? new()).PageSize, 1, 1000));
+            try
+            {
+                return await QueryProcurementEntitiesAsync(baseUrl, session, organizationCode, projectCodes, cancellationToken);
+            }
+            catch (Exception error)
+            {
+                // 只记录读取位置，不记录令牌、请求参数和单据内容。
+                logger?.LogWarning("U9C 采购读取未完成，最近实体 {Entity} 第 {Page} 页，已校验 {PagesRead} 页，异常类型 {Reason}。",
+                    session.Entity, session.Page, session.PagesRead, error.GetType().Name);
+                throw;
+            }
+        }
         var normalizedCodes = projectCodes
             .Where(code => !string.IsNullOrWhiteSpace(code))
             .Select(code => code.Trim())

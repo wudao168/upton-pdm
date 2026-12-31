@@ -96,7 +96,13 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         var row = await connection.QueryFirstOrDefaultAsync<RunRow>(new CommandDefinition(
-            "SELECT * FROM u9_procurement_sync_run ORDER BY started_at DESC LIMIT 1", cancellationToken: cancellationToken));
+            """
+            SELECT latest.*, active.completed_at AS snapshot_at
+            FROM u9_procurement_sync_run latest
+            LEFT JOIN u9_procurement_sync_setting setting ON setting.id=1
+            LEFT JOIN u9_procurement_sync_run active ON active.id=setting.current_snapshot_run_id AND active.status='Succeeded'
+            ORDER BY latest.started_at DESC LIMIT 1
+            """, cancellationToken: cancellationToken));
         return row is null ? null : MapRun(row);
     }
 
@@ -286,7 +292,8 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         row.AutoSyncEnabled, row.SyncIntervalMinutes, row.QueryPath, row.CurrentSnapshotRunId, row.UpdatedBy, Utc(row.UpdatedAt));
     private static U9ProcurementSyncRun MapRun(RunRow row) => new(
         row.Id, row.TriggerKind, Enum.Parse<U9InventorySyncStatus>(row.Status), row.SourceRowCount,
-        row.StoredRowCount, row.ProjectCount, row.LastError, Utc(row.StartedAt), Utc(row.CompletedAt));
+        row.StoredRowCount, row.ProjectCount, row.LastError, Utc(row.StartedAt), Utc(row.CompletedAt))
+        { SnapshotAt = Utc(row.SnapshotAt) };
     private static U9ProcurementSnapshotRow MapSnapshot(SnapshotRow row) => new(
         row.SnapshotRunId, row.OrganizationCode, row.RecordKind, row.LineId, row.SourcePrLineId,
         row.DocumentNumber, row.LineNumber, row.LineStatus, row.IsCanceled, Utc(row.BusinessDate),
@@ -340,6 +347,7 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         public string? LastError { get; init; }
         public DateTime StartedAt { get; init; }
         public DateTime? CompletedAt { get; init; }
+        public DateTime? SnapshotAt { get; init; }
     }
 
     private sealed class SnapshotRow

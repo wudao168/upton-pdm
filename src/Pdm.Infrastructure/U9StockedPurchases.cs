@@ -47,7 +47,7 @@ public sealed partial class U9OpenApiClient
         var expectedDates = new Dictionary<string, DateOnly?>();
         foreach (var batch in orders.Where(item => Quantity(item.Value, "PurQtyTU") > Quantity(item.Value, "TotalRecievedQtyTU"))
             .Select(item => item.Key).Chunk(ProcurementShipmentBatchSize))
-            foreach (var ship in await QueryPurchaseShipmentsAsync(baseUrl, token, batch, cancellationToken))
+            foreach (var ship in await QueryPurchaseShipmentsAsync(baseUrl, new ProcurementReadSession(token), batch, cancellationToken))
             {
                 var id = EntityText(ship, "POLine.ID") ?? "";
                 if (!batch.Contains(id)) continue;

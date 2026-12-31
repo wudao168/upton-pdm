@@ -9,7 +9,6 @@ public sealed class U9ProcurementSyncCoordinator(
     IHostApplicationLifetime applicationLifetime,
     U9ScheduledSyncRuns runs)
 {
-    private static readonly TimeSpan MaximumRunDuration = TimeSpan.FromMinutes(15);
     private readonly object gate = new();
     private Task? activeRun;
 
@@ -27,8 +26,6 @@ public sealed class U9ProcurementSyncCoordinator(
     {
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(applicationLifetime.ApplicationStopping);
-            timeout.CancelAfter(MaximumRunDuration);
             await runs.WithRunAsync(U9ScheduledSyncKind.Procurement, async ct =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
@@ -37,7 +34,7 @@ public sealed class U9ProcurementSyncCoordinator(
                 logger.LogInformation(
                     "U9C procurement synchronization completed: {Status}; source rows {SourceRows}; stored rows {StoredRows}; projects {Projects}.",
                     run.Status, run.SourceRowCount, run.StoredRowCount, run.ProjectCount);
-            }, timeout.Token);
+            }, applicationLifetime.ApplicationStopping);
         }
         catch (OperationCanceledException) when (applicationLifetime.ApplicationStopping.IsCancellationRequested)
         {
@@ -45,7 +42,7 @@ public sealed class U9ProcurementSyncCoordinator(
         }
         catch (OperationCanceledException)
         {
-            logger.LogWarning("U9C procurement synchronization exceeded the fifteen-minute timeout and was stopped.");
+            logger.LogWarning("U9C 采购同步已中断，请核对本轮进度及最近成功时间。");
         }
         catch (Exception exception)
         {

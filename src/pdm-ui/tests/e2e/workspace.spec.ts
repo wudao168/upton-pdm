@@ -8689,7 +8689,7 @@ test('procurement summary cards keep ten pixel vertical gaps and fit their detai
   await expect(panel.getByText(/当前项目尚无已发布/)).toBeVisible()
   const pagination = panel.getByLabel('备料明细分页')
   await expect(pagination).toContainText('共 0 条')
-  await expect(pagination.locator('.procurement-tracking__updated')).toHaveText('刷新：—')
+  await expect(pagination.locator('.procurement-tracking__updated')).toHaveText('采购及出入库快照：—')
   const actions = panel.locator('.procurement-tracking__actions')
   await expect(actions.locator(':scope > button')).toHaveText(['刷新'])
   const moreActions = actions.locator('summary', { hasText: '更多操作' })
@@ -8722,6 +8722,59 @@ test('procurement summary cards keep ten pixel vertical gaps and fit their detai
   }
   await page.screenshot({ path: testInfo.outputPath('procurement-summary-gaps.png'), animations: 'disabled' })
   await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  expectNoRuntimeErrors(errors)
+})
+
+test('procurement refresh shows the last complete snapshot when a purchase sync is interrupted', async ({ page }, testInfo) => {
+  await mockPlanCompanionPanels(page)
+  await page.route('**/api/material-inventory?*', route => route.fulfill({ json: { items: [], total: 0, warehouseNames: [] } }))
+  let reads = 0
+  const requests: string[] = []
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.route(`**/api/projects/${projectId}/procurement-tracking`, route => route.fulfill({ json: {
+    projectId, projectCode: 'PRJ-REAL-001', hasPublishedBom: true, lastSuccessfulRefreshAt: '2026-12-22T08:11:59Z',
+    procurementSyncStatus: ++reads === 1 ? 'Running' : 'Interrupted', snapshotPredatesRelease: true,
+    lastRefreshError: reads === 1 ? null : '采购刷新已中断或超时。',
+    items: Array.from({ length: 47 }, (_, i) => ({
+      sequence: i + 1, projectCode: 'PRJ-REAL-001', materialCode: 'ELEC-' + i, materialName: '电气件' + i,
+      quantity: 1, bomKind: '电气件', purchaseRequisitionNumbers: [], purchaseRequisitionStatus: '未请购',
+      purchaseOrderNumbers: [], purchaseOrderStatus: '未采购', purchaseQuantity: 0, arrivedQuantity: 0, details: [],
+    })),
+  } }))
+  await page.setViewportSize({ width: 1787, height: 982 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  await login.getByRole('textbox', { name: '账号' }).fill('engineer')
+  await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+  await login.getByRole('button', { name: '登录', exact: true }).click()
+  await enterProject(page)
+  await page.getByRole('button', { name: '备料', exact: true }).click()
+  const panel = page.getByLabel('采购跟踪', { exact: true })
+  await expect(panel.getByRole('alert')).toContainText('后台正在同步')
+  await expect(panel.getByLabel('备料明细分页')).toContainText('共 47 条')
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (/procurement-tracking|\/boms\/|procurement-sync|purchase-analysis/.test(path)) requests.push(req.method() + ' ' + path)
+  })
+  const start = performance.now()
+  await panel.getByRole('button', { name: '刷新', exact: true }).click()
+  await expect(panel.getByRole('alert')).toContainText('采购刷新已中断或超时')
+  await expect(panel.getByRole('alert')).toContainText('早于本项目最近一次采购物料发布')
+  await expect(panel.getByLabel('备料明细分页')).toContainText('采购及出入库快照：2026/12/22')
+  expect(requests.sort()).toEqual(['boms/Electrical', 'boms/NonStandard', 'boms/Standard', 'procurement-tracking']
+    .map(path => `GET /api/projects/${projectId}/${path}`))
+  console.log('采购页刷新', Math.round(performance.now() - start), 'ms', requests.length, '次请求')
+  for (const width of [1787, 1000]) {
+    await page.setViewportSize({ width, height: 982 })
+    await expect(panel.getByRole('alert')).toBeInViewport()
+    await expect(panel.locator('.el-table__body-wrapper')).toBeInViewport()
+    for (const label of ['请购状态', '采购状态']) {
+      const header = panel.getByRole('columnheader', { name: label, exact: true })
+      await expect.poll(async () => (await header.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(59)
+    }
+    await page.screenshot({ path: testInfo.outputPath(`procurement-snapshot-${width}.png`) })
+  }
   expectNoRuntimeErrors(errors)
 })
 
@@ -8784,7 +8837,7 @@ test('procurement BOM kind filter stays on one line and filters all three kinds'
   const pagination = procurement.getByLabel('备料明细分页')
   const refreshedAt = pagination.locator('.procurement-tracking__updated')
   const total = pagination.getByText('共 3 条', { exact: true })
-  await expect(refreshedAt).toHaveText(/^刷新：2026\/9\/17/)
+  await expect(refreshedAt).toHaveText(/^采购及出入库快照：2026\/9\/17/)
   const timestampBox = (await refreshedAt.boundingBox())!
   const totalBox = (await total.boundingBox())!
   expect(timestampBox.x + timestampBox.width).toBeLessThan(totalBox.x)

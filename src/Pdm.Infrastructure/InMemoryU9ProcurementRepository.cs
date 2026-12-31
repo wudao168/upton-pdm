@@ -7,6 +7,7 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
     private readonly object gate = new();
     private U9ProcurementSyncSettings settings = new(true, 15, "/webapi/QueryCommon/QueryInfoBySql", null, null, null);
     private U9ProcurementSyncRun? latestRun;
+    private DateTimeOffset? snapshotAt;
     private readonly List<U9ProcurementSnapshotRow> rows = [];
     private readonly Dictionary<(Guid Project, string Org, string Material, string PoLine), ProcurementReturnReview> latestReviews = [];
     private readonly Dictionary<Guid, ProcurementReturnReview> reviewHistory = [];
@@ -52,7 +53,7 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
 
     public Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken)
     {
-        lock (gate) return Task.FromResult(latestRun);
+        lock (gate) return Task.FromResult(latestRun is null ? null : latestRun with { SnapshotAt = snapshotAt });
     }
 
     public Task<U9ProcurementSyncRun> SaveRunAsync(U9ProcurementSyncRun run, CancellationToken cancellationToken)
@@ -92,6 +93,7 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
             cancellationToken.ThrowIfCancellationRequested();
             rows.Clear();
             rows.AddRange(next);
+            snapshotAt = refreshedAt;
             settings = settings with { CurrentSnapshotRunId = snapshotRunId };
             if (completion is not null) latestRun = completion;
         }

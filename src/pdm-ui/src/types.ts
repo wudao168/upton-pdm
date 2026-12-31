@@ -2887,6 +2887,8 @@ export interface ProjectProcurementTrackingResult {
   items: ProjectProcurementTrackingItem[]
   lastSuccessfulRefreshAt?: string | null
   lastRefreshError?: string | null
+  procurementSyncStatus?: string | null
+  snapshotPredatesRelease?: boolean
   hasPublishedBom: boolean
   manufacturingReadAt?: string | null
 }

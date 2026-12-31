@@ -54,6 +54,12 @@ public sealed record U9ProcurementQueryResult(
     string? ResponseMessage,
     IReadOnlyList<U9ProcurementSourceRow> Rows);
 
+public sealed class U9ProcurementSyncTuning
+{
+    public int IdleMinutes { get; init; } = 15;
+    public int PageSize { get; init; } = 1000;
+}
+
 public interface IU9ProcurementClient
 {
     Task<U9ProcurementQueryResult> QueryProcurementAsync(
@@ -62,7 +68,9 @@ public interface IU9ProcurementClient
         string token,
         string organizationCode,
         IReadOnlyCollection<string> projectCodes,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<string>>? renew = null,
+        Action? pageRead = null);
 }
 
 public sealed record U9ProcurementSyncSettings(
@@ -82,7 +90,10 @@ public sealed record U9ProcurementSyncRun(
     int ProjectCount,
     string? LastError,
     DateTimeOffset StartedAt,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt)
+{
+    public DateTimeOffset? SnapshotAt { get; init; }
+}
 
 public sealed record U9ProcurementSnapshotRow(
     Guid SnapshotRunId,
@@ -249,5 +260,7 @@ public sealed record ProjectProcurementTrackingResult(
     bool HasPublishedBom)
 {
     public DateTimeOffset? ManufacturingReadAt { get; init; }
+    public string? ProcurementSyncStatus { get; init; }
+    public bool SnapshotPredatesRelease { get; init; }
     public bool CanConfirmReturns { get; init; }
 }

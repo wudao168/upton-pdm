@@ -12,7 +12,8 @@ public sealed class U9ProcurementService(
     IU9ProcurementClient procurementClient,
     TimeProvider timeProvider,
     ProductionTrackingService? production = null,
-    BomFileService? bomFiles = null)
+    BomFileService? bomFiles = null,
+    U9ProcurementSyncTuning? tuning = null)
 {
     public Task<ProjectProcurementTrackingResult> ListProjectAsync(
         Guid projectId, string actor, UserRole role, CancellationToken cancellationToken) =>
@@ -109,16 +110,24 @@ public sealed class U9ProcurementService(
             .Select((row, index) => row with { Sequence = index + 1 }).ToArray();
         var canReview = checkReviewAccess && rows.Any(row => row.ReturnLines.Count > 0)
             && await CanReviewAsync(projectId, actor, cancellationToken);
+        var snapshotAt = sourceRows.FirstOrDefault()?.RefreshedAt ?? latestRun?.SnapshotAt;
+        var purchasePackages = published.Where(line => line.IsPurchase)
+            .SelectMany(line => line.PackageNumbers.Split('、')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var lastPublication = releases.Where(package => purchasePackages.Contains(package.Number))
+            .Max(package => package.PublishedAt);
         return new ProjectProcurementTrackingResult(
             projectId,
             root.Code,
             subprojectCode,
             rows,
-            latestRun?.Status == U9InventorySyncStatus.Succeeded ? latestRun.CompletedAt : null,
-            latestRun?.Status == U9InventorySyncStatus.Failed ? latestRun.LastError : null,
+            snapshotAt,
+            latestRun?.Status is U9InventorySyncStatus.Failed or U9InventorySyncStatus.Interrupted
+                ? latestRun.LastError ?? Interrupted : null,
             published.Count > 0 || manufacturing.Count > 0)
         {
             ManufacturingReadAt = manufacturing.Count > 0 ? timeProvider.GetUtcNow() : null,
+            ProcurementSyncStatus = latestRun?.Status.ToString(),
+            SnapshotPredatesRelease = snapshotAt < lastPublication,
             CanConfirmReturns = canReview
         };
     }
@@ -172,6 +181,7 @@ public sealed class U9ProcurementService(
     public async Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken)
     {
         var run = await procurement.GetLatestRunAsync(cancellationToken);
+        if (run?.Status == U9InventorySyncStatus.Interrupted) return run with { LastError = Interrupted };
         return run is not { Status: U9InventorySyncStatus.Failed, LastError: not null } ? run : run with { LastError = FailureHint(run.LastError) };
     }
 
@@ -257,7 +267,13 @@ public sealed class U9ProcurementService(
                 .ToArray();
             if (projectCodes.Length == 0 && settings.CurrentSnapshotRunId.HasValue)
                 throw new PdmRuleException(NoProjects);
-            var result = await QueryAsync(configuration, settings.QueryPath, projectCodes, cancellationToken);
+            // 大项目和多批来源行可能持续超过一个调度周期。每页校验完成才重置空闲计时。
+            var idleLimit = TimeSpan.FromMinutes(Math.Clamp((tuning ?? new()).IdleMinutes, 1, 1440));
+            using var idle = new CancellationTokenSource(idleLimit, timeProvider);
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
+            var result = await QueryAsync(configuration, settings.QueryPath, projectCodes, read.Token,
+                () => idle.CancelAfter(idleLimit));
+            read.Token.ThrowIfCancellationRequested();
             EnsureSuccessful(result);
             var refreshedAt = timeProvider.GetUtcNow();
             run = run with
@@ -266,7 +282,8 @@ public sealed class U9ProcurementService(
                 SourceRowCount = result.Rows.Count,
                 StoredRowCount = result.Rows.Count,
                 ProjectCount = projectCodes.Length,
-                CompletedAt = refreshedAt
+                CompletedAt = refreshedAt,
+                SnapshotAt = refreshedAt
             };
             await procurement.ReplaceSnapshotAsync(run.Id, result.Rows, refreshedAt, cancellationToken, run);
         }
@@ -417,19 +434,20 @@ public sealed class U9ProcurementService(
         U9MaterialIntegrationConfiguration configuration,
         string queryPath,
         IReadOnlyCollection<string> projectCodes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? pageRead = null)
     {
         var secret = secretProtector.Unprotect(configuration.ClientSecretCiphertext);
-        var authentication = await authenticationClient.AuthenticateAsync(new(
+        async Task<string> Authenticate(CancellationToken ct) => (await authenticationClient.AuthenticateAsync(new(
             configuration.BaseUrl,
             configuration.EnterpriseCode,
             configuration.OrganizationCode,
             configuration.UserCode,
             configuration.ClientId,
-            secret), cancellationToken);
+            secret), ct)).Token;
         return await procurementClient.QueryProcurementAsync(
-            configuration.BaseUrl, ProcurementQueryPath(queryPath), authentication.Token,
-            configuration.OrganizationCode, projectCodes, cancellationToken);
+            configuration.BaseUrl, ProcurementQueryPath(queryPath), await Authenticate(cancellationToken),
+            configuration.OrganizationCode, projectCodes, cancellationToken, Authenticate, pageRead);
     }
 
     private static string ProcurementQueryPath(string path) =>

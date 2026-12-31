@@ -13,7 +13,7 @@ public sealed partial class U9ProcurementServiceTests
     [Fact]
     public async Task ProcurementRetryOnlyReissuesInterruptedPageAndReadsHeadersOnce()
     {
-        var page = JsonSerializer.Serialize(new { ResCode = 0, Data = Enumerable.Range(1, 200).Select(id => new { ID = id }) });
+        var page = JsonSerializer.Serialize(new { ResCode = 0, Data = Enumerable.Range(1, new U9ProcurementSyncTuning().PageSize).Select(id => new { ID = id }) });
         using var fixture = await SyncFixture.CreateAsync((n, _) => n switch
         {
             1 => Response(page),
@@ -124,6 +124,76 @@ public sealed partial class U9ProcurementServiceTests
         Assert.DoesNotContain("sensitive", latest.LastError);
     }
 
+    [Fact]
+    public async Task ExpiredSessionRenewsOnlyCurrentPageAndDoesNotLoseOtherEntities()
+    {
+        using var fixture = await SyncFixture.CreateAsync((n, _) => Response(n switch
+        {
+            2 => Requisition,
+            3 => """{"ResCode":402}""",
+            _ => Empty
+        }));
+        var run = await fixture.RunAsync();
+        Assert.Equal(2, fixture.Handler.LoginCount);
+        Assert.Equal(8, fixture.Handler.Pages.Count);
+        Assert.Equal(fixture.Handler.Pages[2], fixture.Handler.Pages[3]);
+        Assert.Equal("NEW", Assert.Single(await fixture.Store.ListForProjectAsync("P1", null, default)).MaterialCode);
+        Assert.Equal(run.CompletedAt, (await fixture.Store.GetLatestRunAsync(default))!.SnapshotAt);
+    }
+
+    [Fact]
+    public async Task RepeatedExpirationFailsClosedAndKeepsSuccessfulSnapshotTime()
+    {
+        using var fixture = await SyncFixture.CreateAsync((_, _) => Response("""{"ResCode":402}"""));
+        await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
+        Assert.Equal(2, fixture.Handler.LoginCount);
+        Assert.Equal(2, fixture.Handler.Pages.Count);
+        await fixture.AssertUnchangedAsync();
+    }
+
+    [Fact]
+    public async Task ActivePagingCanExceedFifteenMinutesButIdleReadIsInterrupted()
+    {
+        var clock = new PageClock();
+        using var active = await SyncFixture.CreateAsync((n, _) =>
+        {
+            clock.Advance(3);
+            return Response(n == 2 ? Requisition : Empty);
+        }, clock);
+        var completed = await active.RunAsync();
+        Assert.Equal(TimeSpan.FromMinutes(21), completed.CompletedAt - completed.StartedAt);
+        Assert.Equal(U9InventorySyncStatus.Succeeded, completed.Status);
+        using var idle = await SyncFixture.CreateAsync((_, token) =>
+        {
+            clock.Advance(16);
+            token.ThrowIfCancellationRequested();
+            return Response(Empty);
+        }, clock);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => idle.RunAsync());
+        await idle.AssertUnchangedAsync(U9InventorySyncStatus.Interrupted);
+    }
+
+    private sealed class PageClock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UtcNow;
+        private PageTimer? timer;
+        public override DateTimeOffset GetUtcNow() => now;
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => timer = new PageTimer(this, callback, state, now + dueTime);
+        public void Advance(int minutes)
+        {
+            now = now.AddMinutes(minutes);
+            timer?.Tick(now);
+        }
+        private sealed class PageTimer(PageClock clock, TimerCallback callback, object? state, DateTimeOffset due) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) { due = clock.now + dueTime; return true; }
+            public void Tick(DateTimeOffset time) { if (time >= due) callback(state); }
+            public void Dispose() => due = DateTimeOffset.MaxValue;
+            public ValueTask DisposeAsync() { Dispose(); return default; }
+        }
+    }
+
     private const string Empty = """{"ResCode":0,"Data":[]}""";
     private const string Requisition = """{"ResCode":0,"Data":[{"ID":"101","DocLineNo":"1","PR":{"DocNo":"PR1","Org":{"Code":"7"}},"Status":"已核准","ItemInfo":{"ItemCode":"NEW","ItemName":"备件"},"Project":{"Code":"P1"},"ReqQtyReqUOM":"4"}]}""";
 
@@ -139,24 +209,24 @@ public sealed partial class U9ProcurementServiceTests
         private readonly Guid originalId = Guid.NewGuid();
         private readonly HttpClient http;
 
-        private SyncFixture(SyncHandler handler, InMemoryMaterialRepository materials, ProjectReader reader)
+        private SyncFixture(SyncHandler handler, InMemoryMaterialRepository materials, ProjectReader reader, TimeProvider clock)
         {
             Handler = handler;
             Projects = reader;
             http = new HttpClient(handler);
             var client = new U9OpenApiClient(http);
             Service = new(Store, materials, (IPdmRepository)reader, new InMemoryProjectPlanningRepository(),
-                this, client, client, TimeProvider.System);
+                this, client, client, clock);
         }
 
-        public static async Task<SyncFixture> CreateAsync(Func<int, CancellationToken, HttpResponseMessage> onPage)
+        public static async Task<SyncFixture> CreateAsync(Func<int, CancellationToken, HttpResponseMessage> onPage, TimeProvider? clock = null)
         {
             var materials = new InMemoryMaterialRepository(TimeProvider.System);
             await materials.SaveIntegrationConfigurationAsync(new("https://fixture.invalid", "test", "7", "test",
                 "test", "test", "", "", false, null, null), default);
             var reader = (ProjectReader)DispatchProxy.Create<IPdmRepository, ProjectReader>();
             reader.Project = Assert.Single(await new InMemoryPdmRepository(TimeProvider.System).ListProjectsAsync(default)) with { Code = "P1" };
-            var fixture = new SyncFixture(new SyncHandler(onPage), materials, reader);
+            var fixture = new SyncFixture(new SyncHandler(onPage), materials, reader, clock ?? TimeProvider.System);
             await fixture.Store.ReplaceSnapshotAsync(fixture.originalId, [new("7", "PR", "1", null, "PR0", 1, 2, false,
                 null, "OLD", "原明细", null, null, "P1", null, null, 1, 1, 0, 0, null, null, null)], DateTimeOffset.UtcNow, default);
             return fixture;
@@ -171,6 +241,7 @@ public sealed partial class U9ProcurementServiceTests
             Assert.Equal("OLD", Assert.Single(await Store.ListForProjectAsync("P1", null, default)).MaterialCode);
             var run = Assert.IsType<U9ProcurementSyncRun>(await Service.GetLatestRunAsync(default));
             Assert.Equal(expected, run.Status);
+            Assert.Equal(Assert.Single(await Store.ListForProjectAsync("P1", null, default)).RefreshedAt, run.SnapshotAt);
             Assert.DoesNotContain("sensitive", run.LastError);
             Assert.Matches("[\\u4e00-\\u9fff]", run.LastError);
             Assert.Equal(0, Projects.Audits);

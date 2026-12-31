@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { refreshMaterialStockPlans, setMaterialStockContext } from '../src/materialStockPlans'
 import ProcurementTracking from '../src/components/ProcurementTracking.vue'
@@ -633,7 +633,7 @@ describe('ProcurementTracking', () => {
     expect(wrapper.text()).toContain('01020000089')
     expect(wrapper.text()).not.toContain('PR2601130042')
     expect(wrapper.text()).toContain('PO2601130099')
-    expect(wrapper.text()).toContain('刷新：')
+    expect(wrapper.text()).toContain('采购及出入库快照：')
     expect(wrapper.text()).toContain('2026/1/12')
     expect(wrapper.text()).toContain('孟丹')
     expect(wrapper.get('.procurement-tracking__heading').element.firstElementChild?.classList.contains('procurement-tracking__filters')).toBe(true)
@@ -645,7 +645,7 @@ describe('ProcurementTracking', () => {
     expect(wrapper.get('[aria-label="采购跟踪筛选"]').element.nextElementSibling).toBe(wrapper.get('.procurement-tracking__actions').element)
     const pagination = wrapper.get('[aria-label="备料明细分页"]')
     expect(pagination.element.firstElementChild).toBe(wrapper.get('.procurement-tracking__updated').element)
-    expect(pagination.get('.procurement-tracking__updated').text()).toContain('刷新：2026/9/7')
+    expect(pagination.get('.procurement-tracking__updated').text()).toContain('采购及出入库快照：2026/9/7')
     expect(pagination.get('.procurement-tracking__updated').element.nextElementSibling?.textContent).toBe('共 1 条')
     expect(wrapper.findAll('.procurement-tracking__delay-filter').map(label => label.text())).toEqual(['延期'])
     expect(wrapper.get('[aria-label="筛选品牌"]').attributes('list')).toBe('procurement-brands-project-1')
@@ -840,6 +840,48 @@ describe('ProcurementTracking', () => {
     await flushPromises()
     for (const label of optionalLabels) expect(headerText()).not.toContain(label)
     expect(wrapper.find('.el-table__header-wrapper th').text()).toBe('序号')
+    wrapper.unmount()
+  })
+
+  it('常备件已有单据时按单据列显示、筛选和导出', async () => {
+    const base = await api.getProjectProcurementTracking()
+    setMaterialStockContext('procurement-stock-with-documents')
+    await refreshMaterialStockPlans(async () => ({ enterpriseCode: '01', organizationCode: '7', items: [{ enterpriseCode: '01', organizationCode: '7', materialCode: base.items[0].materialCode, isEffective: true, safetyStockQuantity: 15, reorderQuantity: 50, unitName: '个', syncedAt: '2026-10-23T08:00:00Z' }] }))
+    const wrapper = mount(ProcurementTracking, { props: { projectId: 'project-1', token: 'token', username: 'engineer' }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    const table = wrapper.get('.el-table__body-wrapper')
+    expect(table.text()).toContain('已核准')
+    expect(table.text()).toContain('执行中')
+    await wrapper.get('[aria-label="筛选采购状态"]').trigger('click')
+    await flushPromises()
+    const options = document.body.querySelector('[aria-label="采购状态多选项"]') ?? wrapper.element.querySelector('[aria-label="采购状态多选项"]')
+    expect(options?.textContent).toContain('执行中')
+    await wrapper.findAll('button').find(button => button.text() === '导出 Excel')!.trigger('click')
+    await flushPromises()
+    const args = vi.mocked(downloadProcurementWorkbook).mock.calls[0]!, headers = args[1], row = args[2][0]!
+    expect(row[headers.indexOf('请购状态')]).toBe('已核准')
+    expect(row[headers.indexOf('采购状态')]).toBe('执行中')
+    wrapper.unmount()
+  })
+
+  it.each([
+    [{ procurementSyncStatus: 'Running' }, '后台正在同步'],
+    [{ procurementSyncStatus: 'Interrupted', lastRefreshError: '采购刷新已中断或超时。' }, '已中断或超时'],
+    [{ procurementSyncStatus: 'Failed', lastRefreshError: '未切换快照。' }, '未切换快照'],
+    [{ snapshotPredatesRelease: true }, '早于本项目最近一次采购物料发布'],
+    [{ lastSuccessfulRefreshAt: null }, '暂无完整采购快照'],
+  ] as const)('采购同步异常或数据过旧时明确提示，不能误报刷新成功 %s', async (state, hint) => {
+    const base = await api.getProjectProcurementTracking()
+    api.getProjectProcurementTracking.mockResolvedValue({ ...base, ...state })
+    const success = vi.spyOn(ElMessage, 'success')
+    const wrapper = mount(ProcurementTracking, { props: { projectId: 'project-1', token: 'token', username: 'engineer' }, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.el-alert').text()).toContain(hint)
+    expect(wrapper.get('.el-alert').text()).toContain('出入库')
+    expect(success).not.toHaveBeenCalled()
+    success.mockRestore()
     wrapper.unmount()
   })
 

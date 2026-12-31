@@ -24,18 +24,19 @@ public sealed partial class U9OpenApiClient
         new("UFIDA.U9.InvDoc.TransferForm.TransferFormSL", "TRANSFER", "TransferFormL.TransferForm", "SeibanCode", "ItemInfo.ItemCode", "StoreUOMQty", "TransferFormL.TransferForm.BusinessDate", "StoreUOM.Name")
     ];
 
-    private async Task<U9ProcurementQueryResult> QueryProcurementEntitiesAsync(string baseUrl, string token,
+    private async Task<U9ProcurementQueryResult> QueryProcurementEntitiesAsync(string baseUrl, ProcurementReadSession session,
         string organization, IReadOnlyCollection<string> projectCodes, CancellationToken cancellationToken)
     {
         var codes = projectCodes.Where(code => !string.IsNullOrWhiteSpace(code)).Select(code => code.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (codes.Length == 0) return new(0, true, null, []);
+        var projectSet = codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
         organization = Required(organization, "组织编码");
         var output = new List<U9ProcurementSourceRow>();
         var prIds = new List<string>();
         var orders = new Dictionary<string, U9ProcurementSourceRow>();
         var applyFields = new[] { "ID", "IssueApplyDoc.ID", "IssueApplyDoc.Org.Code", "ItemInfo.ID", "Project.Code", "Project.ShortName", "IssueOrgSeibanNo" };
-        var applications = (await QueryProcurementScopedEntitiesAsync(baseUrl, token,
+        var applications = (await QueryProcurementScopedEntitiesAsync(baseUrl, session,
             "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], cancellationToken))
             .Where(row => EntityText(row, "IssueApplyDoc.Org.Code") == organization)
             .ToDictionary(row => EntityText(row, "ID")!);
@@ -57,13 +58,13 @@ public sealed partial class U9OpenApiClient
             fields.AddRange(extra);
             var linkedField = spec.Kind == "PO" ? "SrcDocInfo.SrcDocLine.EntityID" : spec.Kind == "ISSUE" ? "SourceDoc.SrcDocLine.EntityID" : null;
             var linkedIds = spec.Kind == "PO" ? prIds.ToArray() : spec.Kind == "ISSUE" ? applications.Keys.ToArray() : [];
-            var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, token, spec.Entity, fields.Distinct().ToArray(),
+            var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, session, spec.Entity, fields.Distinct().ToArray(),
                 codes, spec.Subproject, linkedField, linkedIds, cancellationToken);
             foreach (var row in rows)
             {
                 if (EntityText(row, h + ".Org.Code") != organization) continue;
                 var kind = spec.Kind;
-                var canceled = EntityText(row, h + ".Cancel.Canceled") == "True" || EntityText(row, "Cancel.Canceled") == "True";
+                var canceled = Canceled(row, h);
                 var statusField = kind == "ISSUE" ? h + ".DocState" : kind is "MISC" or "TRANSFER" ? h + ".Status" : "Status";
                 var statusText = EntityText(row, statusField);
                 var status = ProcurementStatus(kind, statusText);
@@ -87,7 +88,7 @@ public sealed partial class U9OpenApiClient
                     subproject = EntityText(application, "IssueOrgSeibanNo");
                     if (string.IsNullOrEmpty(EntityText(row, "Project.Code")) && string.IsNullOrEmpty(EntityText(row, spec.Subproject))) kind = "DIRECT";
                 }
-                if (spec.Kind == "ISSUE" && !codes.Contains(projectCode, StringComparer.OrdinalIgnoreCase) && !codes.Contains(subproject, StringComparer.OrdinalIgnoreCase)) continue;
+                if (spec.Kind == "ISSUE" && !projectSet.Contains(projectCode ?? "") && !projectSet.Contains(subproject ?? "")) continue;
                 var mapped = new Dictionary<string, object?> {
                     ["OrganizationCode"] = EntityText(row, h + ".Org.Code"), ["RecordKind"] = kind, ["LineId"] = EntityText(row, "ID"),
                     ["SourcePrLineId"] = kind == "PR" ? EntityText(row, "ID") : kind == "PO" ? EntityText(row, "SrcDocInfo.SrcDocLine.EntityID") : null,
@@ -121,7 +122,7 @@ public sealed partial class U9OpenApiClient
             var shipRows = new List<JsonElement>();
             foreach (var batch in orders.Keys.Chunk(ProcurementShipmentBatchSize))
             {
-                var rows = await QueryPurchaseShipmentsAsync(baseUrl, token, batch, cancellationToken);
+                var rows = await QueryPurchaseShipmentsAsync(baseUrl, session, batch, cancellationToken);
                 if (rows.Any(row => !batch.Contains(EntityText(row, "POLine.ID"))))
                     throw new PdmRuleException("U9C采购交期查询返回范围外明细或缺少采购行标识，已保留上次采购快照。");
                 shipRows.AddRange(rows);
@@ -139,28 +140,46 @@ public sealed partial class U9OpenApiClient
 
     // 长串 OR 会超过 U9C 的 SQL 表达式限制，交期查询统一使用分批 IN。
     private Task<IReadOnlyList<JsonElement>> QueryPurchaseShipmentsAsync(
-        string baseUrl, string token, string[] orderIds, CancellationToken ct) =>
-        QueryProcurementEntityPagesAsync(baseUrl, token, "UFIDA.U9.PM.PO.POShipLine",
+        string baseUrl, ProcurementReadSession session, string[] orderIds, CancellationToken ct) =>
+        QueryProcurementEntityPagesAsync(baseUrl, session, "UFIDA.U9.PM.PO.POShipLine",
             ["ID", "POLine.ID", "DeliveryDate", "PlanArriveDate"],
             [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct);
 
-    private async Task<IReadOnlyList<JsonElement>> QueryProcurementScopedEntitiesAsync(string baseUrl, string token,
+    private async Task<IReadOnlyList<JsonElement>> QueryProcurementScopedEntitiesAsync(string baseUrl, ProcurementReadSession session,
         string entity, string[] fields, string[] codes, string subproject, string? linkedField, string[] linkedIds, CancellationToken ct)
     {
         var rows = new Dictionary<string, JsonElement>();
-        var filters = codes.SelectMany(code => new[] { new { Field = "Project.Code", Operator = "eq", Value = code },
-            new { Field = subproject, Operator = "eq", Value = code } }).ToList();
-        if (linkedField is not null) filters.AddRange(linkedIds.Select(id => new { Field = linkedField, Operator = "eq", Value = id }));
-        // Bound request size and deduplicate overlapping project and source-line scopes.
-        foreach (var batch in filters.Chunk(200))
-            foreach (var row in await QueryProcurementEntityPagesAsync(baseUrl, token, entity, fields,
-                [new { Logic = "or", Filters = batch }], ct)) rows[EntityText(row, "ID")!] = row;
+        // 同一批次的项目、制番号与来源行取并集。含逗号的旧项目号不能作为 IN 列表拆分。
+        static object Filter(string field, string[] values) =>
+            new { Field = field, Operator = values.Length == 1 ? "eq" : "in", Value = string.Join(',', values) };
+        var groups = codes.Where(code => !code.Contains(',')).Chunk(ProcurementShipmentBatchSize)
+            .Concat(codes.Where(code => code.Contains(',')).Select(code => new[] { code })).ToArray();
+        var links = linkedIds.Chunk(ProcurementShipmentBatchSize).ToArray();
+        for (var index = 0; index < Math.Max(groups.Length, links.Length); index++)
+        {
+            var filters = new List<object>(3);
+            if (index < groups.Length)
+            {
+                filters.Add(Filter("Project.Code", groups[index]));
+                filters.Add(Filter(subproject, groups[index]));
+            }
+            if (linkedField is not null && index < links.Length) filters.Add(Filter(linkedField, links[index]));
+            object[] scope = filters.Count == 1 ? [filters[0]] : [new { Logic = "or", Filters = filters }];
+            foreach (var row in await QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields, scope, ct))
+                rows[EntityText(row, "ID")!] = row;
+        }
         return rows.Values.ToArray();
     }
-    private sealed class ProcurementReadSession(string token, Func<CancellationToken, Task<string>>? renew = null)
+    private sealed class ProcurementReadSession(string token, Func<CancellationToken, Task<string>>? renew = null,
+        Action? pageRead = null, int pageSize = 200)
     {
         public string Token { get; set; } = token;
         public Func<CancellationToken, Task<string>>? Renew { get; } = renew;
+        public Action? PageRead { get; } = pageRead;
+        public int PageSize { get; } = pageSize;
+        public string? Entity { get; set; }
+        public int Page { get; set; }
+        public int PagesRead { get; set; }
     }
 
     private Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, string token,
@@ -170,12 +189,14 @@ public sealed partial class U9OpenApiClient
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, ProcurementReadSession session,
         string entity, string[] fields, object[] filters, CancellationToken cancellationToken)
     {
-        const int pageSize = 200;
+        var pageSize = session.PageSize;
         const int expiredTokenCode = 402;
         var result = new List<JsonElement>();
         var ids = new HashSet<string>();
         for (var page = 1; ; page++)
         {
+            session.Entity = entity;
+            session.Page = page;
             var payload = JsonSerializer.Serialize(new { EntityFullName = entity, ReturnFields = fields,
                 PageIndex = page, PageSize = pageSize, Filters = filters });
             // 每页最多续期一次。续期只重发当前请求，之前已校验的行继续保留。
@@ -209,6 +230,8 @@ public sealed partial class U9OpenApiClient
                     if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{entity}；保留上一份快照。");
                     result.Add(row.Clone());
                 }
+                session.PagesRead++;
+                session.PageRead?.Invoke();
                 if (rows.Count < pageSize) return result;
                 break;
             }

@@ -364,6 +364,7 @@ builder.Services.AddHostedService(provider => provider.GetRequiredService<Histor
 builder.Services.AddSingleton<U9MaterialFullSyncCoordinator>();
 builder.Services.AddScoped<U9InventoryService>();
 builder.Services.AddSingleton<U9InventorySyncCoordinator>();
+builder.Services.AddSingleton(builder.Configuration.GetSection("U9ProcurementSync").Get<U9ProcurementSyncTuning>() ?? new());
 builder.Services.AddScoped<U9ProcurementService>();
 builder.Services.AddScoped<ReleasePreviewService>();
 builder.Services.AddScoped<ProductionDrawingService>();

@@ -52,8 +52,13 @@ public sealed partial class U9ProcurementServiceTests
             StandardBomSnapshot = [publishedItem]
         }, default);
 
+        var procurement = new InMemoryU9ProcurementRepository();
+        var lastSuccess = time.GetUtcNow().AddDays(-8);
+        await procurement.ReplaceSnapshotAsync(Guid.NewGuid(), [], lastSuccess, default);
+        await procurement.SaveRunAsync(new(Guid.NewGuid(), "Scheduled", U9InventorySyncStatus.Interrupted,
+            0, 0, 0, null, time.GetUtcNow().AddMinutes(-15), time.GetUtcNow()), default);
         var service = new U9ProcurementService(
-            new InMemoryU9ProcurementRepository(),
+            procurement,
             new InMemoryMaterialRepository(time),
             repository,
             new InMemoryProjectPlanningRepository(),
@@ -64,6 +69,10 @@ public sealed partial class U9ProcurementServiceTests
 
         var result = await service.ListProjectAsync(project.Id, "admin", UserRole.Administrator, default);
 
+        Assert.Equal(lastSuccess, result.LastSuccessfulRefreshAt);
+        Assert.Equal("Interrupted", result.ProcurementSyncStatus);
+        Assert.Contains("中断", result.LastRefreshError);
+        Assert.True(result.SnapshotPredatesRelease);
         var row = Assert.Single(result.Items);
         Assert.Equal(ProjectPlanStage.Assembly, row.ImpactStage);
         Assert.Equal(2, row.Quantity);
