@@ -43,17 +43,18 @@ public sealed partial class U9OpenApiClient
         foreach (var spec in ProcurementEntities)
         {
             var h = spec.Header;
-            var fields = new List<string> { "ID", "DocLineNo", h + ".ID", h + ".Org.Code", h + ".DocNo", h + ".BusinessDate", "CreatedOn",
-                "Project.ID", "Project.Code", "Project.ShortName", spec.Subproject, spec.Item, spec.Item.Replace("Code", "Name"), spec.Quantity, h + ".Cancel.Canceled" };
+            var fields = new List<string> { "ID", "DocLineNo", h + ".Org.Code", h + ".DocNo", h + ".BusinessDate",
+                spec.Kind is "ISSUE" or "MISC" ? h + ".CreatedOn" : "CreatedOn",
+                "Project.Code", "Project.ShortName", spec.Subproject, spec.Item, spec.Item.Replace("Code", "Name"), spec.Quantity, h + ".Cancel.Canceled" };
             if (spec.Date is not null) fields.Add(spec.Date);
             if (spec.Unit is not null) fields.Add(spec.Unit);
             var extra = spec.Kind switch {
                 "PR" => new[] { "Status", "Cancel.Canceled", "ApprovedQtyReqUOM", "DeliveryDate", "ItemInfo.ItemID.SPECS", "ItemInfo.ItemID.DescFlexField.PubDescSeg3" },
                 "PO" => new[] { "NetMnyAC", "Status", "Cancel.Canceled", "TotalRecievedQtyTU", "PurchaseOrder.PurOper.Name", "PurchaseOrder.PurAdviceMemo", "PurchaseOrder.DocumentType.ShortName", "SrcDocInfo.SrcDocLine.EntityID", "ItemInfo.ItemID.SPECS", "ItemInfo.ItemID.DescFlexField.PubDescSeg3" },
                 "RCV" => new[] { "Status", "Cancel.Canceled", "Receivement.RcvDocType.Code", "SrcPO.SrcDocLine.EntityID", "SrcPO.SrcDocLine.EntityType" },
-                "ISSUE" => new[] { "MaterialDeliveryDoc.DocState", "MaterialDeliveryDoc.IssueType", "MaterialDeliveryDoc.CreatedOn", "ItemInfo.ID", "SourceDoc.SrcDocLine.EntityID", "SourceDoc.SrcDocLine.EntityType", "SourceDoc.SrcDoc.EntityID" },
-                "MISC" => new[] { "MiscShip.Status", "MiscShip.CreatedOn" },
-                _ => new[] { "TransferFormL.TransferForm.Status", "TransferFormType", "TransferFormL.TransferFormType", "TransferFormL.Project.ID", "TransferFormL.SeibanCode" }
+                "ISSUE" => new[] { "MaterialDeliveryDoc.DocState", "MaterialDeliveryDoc.IssueType", "ItemInfo.ID", "SourceDoc.SrcDocLine.EntityID", "SourceDoc.SrcDocLine.EntityType", "SourceDoc.SrcDoc.EntityID" },
+                "MISC" => new[] { "MiscShip.Status" },
+                _ => new[] { "Project.ID", "TransferFormL.TransferForm.Status", "TransferFormType", "TransferFormL.TransferFormType", "TransferFormL.Project.ID", "TransferFormL.SeibanCode" }
             };
             fields.AddRange(extra);
             var linkedField = spec.Kind == "PO" ? "SrcDocInfo.SrcDocLine.EntityID" : spec.Kind == "ISSUE" ? "SourceDoc.SrcDocLine.EntityID" : null;
@@ -148,25 +149,54 @@ public sealed partial class U9OpenApiClient
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementScopedEntitiesAsync(string baseUrl, ProcurementReadSession session,
         string entity, string[] fields, string[] codes, string subproject, string? linkedField, string[] linkedIds, CancellationToken ct)
     {
-        var rows = new Dictionary<string, JsonElement>();
-        // 同一批次的项目、制番号与来源行取并集。含逗号的旧项目号不能作为 IN 列表拆分。
+        // 分字段查询，避免 U9C 在项目关联、制番号和来源行之间做跨表 OR。
+        // 含逗号的历史编号只能单独等值匹配。每个条件独立分页，跨条件按行 ID 取并集。
+        var limit = Math.Clamp((procurementTuning ?? new()).ScopeBatchSize, 1, 500);
+        IEnumerable<string[]> Batches(IEnumerable<string> values) =>
+            values.Where(value => !value.Contains(',')).Chunk(limit)
+                .Concat(values.Where(value => value.Contains(',')).Select(value => new[] { value }));
         static object Filter(string field, string[] values) =>
             new { Field = field, Operator = values.Length == 1 ? "eq" : "in", Value = string.Join(',', values) };
-        var groups = codes.Where(code => !code.Contains(',')).Chunk(ProcurementShipmentBatchSize)
-            .Concat(codes.Where(code => code.Contains(',')).Select(code => new[] { code })).ToArray();
-        var links = linkedIds.Chunk(ProcurementShipmentBatchSize).ToArray();
-        for (var index = 0; index < Math.Max(groups.Length, links.Length); index++)
+        Task<IReadOnlyList<JsonElement>> Read(string field, string[] values, string[] select) =>
+            QueryProcurementEntityPagesAsync(baseUrl, session, entity, select, [Filter(field, values)], ct);
+
+        var rows = new Dictionary<string, JsonElement>();
+        foreach (var batch in Batches(codes))
         {
-            var filters = new List<object>(3);
-            if (index < groups.Length)
-            {
-                filters.Add(Filter("Project.Code", groups[index]));
-                filters.Add(Filter(subproject, groups[index]));
-            }
-            if (linkedField is not null && index < links.Length) filters.Add(Filter(linkedField, links[index]));
-            object[] scope = filters.Count == 1 ? [filters[0]] : [new { Logic = "or", Filters = filters }];
-            foreach (var row in await QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields, scope, ct))
+            foreach (var row in await Read("Project.Code", batch, fields))
                 rows[EntityText(row, "ID")!] = row;
+            foreach (var row in await Read(subproject, batch, fields))
+                rows[EntityText(row, "ID")!] = row;
+        }
+
+        if (linkedField is not null && linkedIds.Length > 0)
+        {
+            // 请购转单和领料申请可能关联未填写项目号的行。先只取标识，已读明细无需再传。
+            foreach (var batch in Batches(linkedIds))
+            {
+                var links = await Read(linkedField, batch, ["ID"]);
+                var missing = links.Select(link => EntityText(link, "ID")!).Where(id => !rows.ContainsKey(id)).ToArray();
+                if (missing.Length == 0) continue;
+                var sources = batch.ToHashSet(StringComparer.Ordinal);
+                foreach (var ids in Batches(missing))
+                {
+                    // 部分 U9C 版本可按来源行过滤出库单，但返回的来源字段为空。
+                    // 补查时同时约束原来源和明细行号。归属仍由上层按实际返回的项目和来源证据判定。
+                    var pending = ids.ToHashSet(StringComparer.Ordinal);
+                    var details = await QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields,
+                        [Filter("ID", ids), Filter(linkedField, batch)], ct);
+                    foreach (var row in details)
+                    {
+                        var id = EntityText(row, "ID")!;
+                        var source = EntityText(row, linkedField);
+                        if (!pending.Remove(id) || (!string.IsNullOrEmpty(source) && !sources.Contains(source)))
+                            throw new PdmRuleException("U9C采购关联明细超出查询范围或来源已变更，已保留上次快照。");
+                        rows.Add(id, row);
+                    }
+                    if (pending.Count != 0)
+                        throw new PdmRuleException("U9C采购关联明细读取不完整，已保留上次快照。");
+                }
+            }
         }
         return rows.Values.ToArray();
     }

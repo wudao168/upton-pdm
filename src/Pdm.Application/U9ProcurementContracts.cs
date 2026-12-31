@@ -58,6 +58,7 @@ public sealed class U9ProcurementSyncTuning
 {
     public int IdleMinutes { get; init; } = 15;
     public int PageSize { get; init; } = 1000;
+    public int ScopeBatchSize { get; init; } = 500;
 }
 
 public interface IU9ProcurementClient

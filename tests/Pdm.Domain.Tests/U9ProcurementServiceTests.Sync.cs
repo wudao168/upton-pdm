@@ -18,7 +18,7 @@ public sealed partial class U9ProcurementServiceTests
         {
             1 => Response(page),
             2 => throw new HttpRequestException(HttpRequestError.ConnectionError, "test connection reset"),
-            4 => Response(Requisition),
+            5 => Response(Requisition),
             _ => Response(Empty)
         });
         var run = await fixture.RunAsync();
@@ -30,7 +30,7 @@ public sealed partial class U9ProcurementServiceTests
         Assert.Equal(1, fixture.Projects.Headers);
         Assert.Equal(1, fixture.Projects.Audits);
         Assert.Equal(1, fixture.Handler.LoginCount);
-        Assert.Equal(9, fixture.Handler.Pages.Count);
+        Assert.Equal(17, fixture.Handler.Pages.Count);
         Assert.Equal(fixture.Handler.Pages[1], fixture.Handler.Pages[2]);
         using var retried = JsonDocument.Parse(fixture.Handler.Pages[2]);
         Assert.Equal(2, retried.RootElement.GetProperty("PageIndex").GetInt32());
@@ -47,14 +47,14 @@ public sealed partial class U9ProcurementServiceTests
     {
         using var fixture = await SyncFixture.CreateAsync((n, _) => n switch
         {
-            1 => Response(Empty),
-            2 => Response(Requisition),
+            1 or 2 => Response(Empty),
+            3 => Response(Requisition),
             _ => new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) }
         });
         await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
         Assert.Equal(1, fixture.Handler.LoginCount);
-        Assert.Equal(2 + attempts, fixture.Handler.Pages.Count);
-        Assert.Single(fixture.Handler.Pages.Skip(2).Distinct());
+        Assert.Equal(3 + attempts, fixture.Handler.Pages.Count);
+        Assert.Single(fixture.Handler.Pages.Skip(3).Distinct());
         await fixture.AssertUnchangedAsync();
     }
 
@@ -93,14 +93,14 @@ public sealed partial class U9ProcurementServiceTests
         await fixture.AssertUnchangedAsync();
         fixture.Projects.Enabled = true;
         Assert.Equal(0, (await fixture.RunAsync()).StoredRowCount);
-        Assert.Equal(7, fixture.Handler.Pages.Count);
+        Assert.Equal(14, fixture.Handler.Pages.Count);
         Assert.Empty(await fixture.Store.ListForProjectAsync("P1", null, default));
     }
 
     [Fact]
     public async Task AuditFailureDoesNotReclassifyCommittedSnapshotOrRetry()
     {
-        using var fixture = await SyncFixture.CreateAsync((n, _) => Response(n == 2 ? Requisition : Empty));
+        using var fixture = await SyncFixture.CreateAsync((n, _) => Response(n == 3 ? Requisition : Empty));
         fixture.Projects.FailAudit = true;
         await Assert.ThrowsAsync<IOException>(() => fixture.RunAsync());
         var committed = Assert.IsType<U9ProcurementSyncRun>(await fixture.Service.GetLatestRunAsync(default));
@@ -129,14 +129,14 @@ public sealed partial class U9ProcurementServiceTests
     {
         using var fixture = await SyncFixture.CreateAsync((n, _) => Response(n switch
         {
-            2 => Requisition,
-            3 => """{"ResCode":402}""",
+            3 => Requisition,
+            4 => """{"ResCode":402}""",
             _ => Empty
         }));
         var run = await fixture.RunAsync();
         Assert.Equal(2, fixture.Handler.LoginCount);
-        Assert.Equal(8, fixture.Handler.Pages.Count);
-        Assert.Equal(fixture.Handler.Pages[2], fixture.Handler.Pages[3]);
+        Assert.Equal(16, fixture.Handler.Pages.Count);
+        Assert.Equal(fixture.Handler.Pages[3], fixture.Handler.Pages[4]);
         Assert.Equal("NEW", Assert.Single(await fixture.Store.ListForProjectAsync("P1", null, default)).MaterialCode);
         Assert.Equal(run.CompletedAt, (await fixture.Store.GetLatestRunAsync(default))!.SnapshotAt);
     }
@@ -158,10 +158,10 @@ public sealed partial class U9ProcurementServiceTests
         using var active = await SyncFixture.CreateAsync((n, _) =>
         {
             clock.Advance(3);
-            return Response(n == 2 ? Requisition : Empty);
+            return Response(n == 3 ? Requisition : Empty);
         }, clock);
         var completed = await active.RunAsync();
-        Assert.Equal(TimeSpan.FromMinutes(21), completed.CompletedAt - completed.StartedAt);
+        Assert.Equal(TimeSpan.FromMinutes(45), completed.CompletedAt - completed.StartedAt);
         Assert.Equal(U9InventorySyncStatus.Succeeded, completed.Status);
         using var idle = await SyncFixture.CreateAsync((_, token) =>
         {
@@ -171,6 +171,24 @@ public sealed partial class U9ProcurementServiceTests
         }, clock);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => idle.RunAsync());
         await idle.AssertUnchangedAsync(U9InventorySyncStatus.Interrupted);
+    }
+
+    [Theory]
+    [InlineData("""{"ResCode":0,"Data":[]}""")]
+    [InlineData("""{"ResCode":0,"Data":[{"ID":"999"}]}""")]
+    [InlineData("""{"ResCode":0,"Data":[{"ID":"202","SrcDocInfo":{"SrcDocLine":{"EntityID":"999"}}}]}""")]
+    public async Task MissingOrChangedSourceDetailCannotReplaceSnapshot(string detail)
+    {
+        using var fixture = await SyncFixture.CreateAsync((n, _) => Response(n switch
+        {
+            3 => Requisition,
+            7 => """{"ResCode":0,"Data":[{"ID":"202"}]}""",
+            8 => detail,
+            _ => Empty
+        }));
+        await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
+        Assert.Equal(8, fixture.Handler.Pages.Count);
+        await fixture.AssertUnchangedAsync();
     }
 
     private sealed class PageClock : TimeProvider

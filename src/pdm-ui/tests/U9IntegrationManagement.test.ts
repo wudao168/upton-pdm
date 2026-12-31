@@ -102,7 +102,7 @@ describe('U9IntegrationManagement', () => {
       settings: { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '/webapi/QueryCommon/QueryInfoBySql' },
       latestRun: null,
     })
-    api.startU9ProcurementFullSync.mockResolvedValue({ message: '采购跟踪全量刷新已启动' })
+    api.startU9ProcurementFullSync.mockResolvedValue({ message: '项目采购与出入库同步已启动' })
     api.updateU9ProcurementSyncSettings.mockImplementation(async input => ({ ...input }))
     api.updateU9MaterialIntegration.mockImplementation(async input => ({ ...input, clientSecretConfigured: true }))
     api.testU9MaterialIntegration.mockResolvedValue({ ...settings, testedAt: '2026-08-20T00:00:00Z' })
@@ -233,7 +233,33 @@ describe('U9IntegrationManagement', () => {
     wrapper.unmount()
   })
 
-  it('区分采购跟踪的状态刷新和立即同步', async () => {
+  it('切换公司或撤销权限后放弃旧的同步确认，恢复权限后重新读取状态', async () => {
+    const wrapper = mountPage()
+    const confirm = vi.spyOn(ElMessageBox, 'confirm')
+    let finish!: () => void
+    confirm.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    }))
+    try {
+      await flushPromises()
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '料品同步')!.trigger('click')
+      const card = wrapper.get('[aria-label="U9C 项目采购与出入库同步"]')
+      await card.findAll('button').find(button => button.text() === '立即同步')!.trigger('click')
+      await wrapper.setProps({ companyId: 'org-new', canManageBase: false })
+      finish()
+      await flushPromises()
+      expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(1)
+      await wrapper.setProps({ token: 'new-session', canManageBase: true })
+      await flushPromises()
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenLastCalledWith('new-session')
+    } finally {
+      confirm.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('区分项目采购与出入库的状态刷新和立即同步', async () => {
     const wrapper = mountPage()
     const confirm = vi.spyOn(ElMessageBox, 'confirm')
       .mockRejectedValueOnce('cancel')
@@ -242,7 +268,10 @@ describe('U9IntegrationManagement', () => {
       await flushPromises()
       await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '料品同步')!.trigger('click')
       await flushPromises()
-      const card = wrapper.get('[aria-label="U9C采购跟踪自动全量刷新"]')
+      const card = wrapper.get('[aria-label="U9C 项目采购与出入库同步"]')
+      expect(card.text()).toContain('用于备料、项目预算和风险统计')
+      expect(card.text()).toContain('采购分析和库存另行同步')
+      expect(card.text()).toContain('上轮结束后间隔 15 分钟')
       await card.findAll('button').find(button => button.text() === '刷新状态')!.trigger('click')
       await flushPromises()
       expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(2)
@@ -254,6 +283,7 @@ describe('U9IntegrationManagement', () => {
       await synchronize.trigger('click')
       await flushPromises()
       expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token')
+      expect(confirm.mock.calls[0][0]).toContain('采购行未税金额用于项目预算')
     } finally {
       confirm.mockRestore()
       wrapper.unmount()

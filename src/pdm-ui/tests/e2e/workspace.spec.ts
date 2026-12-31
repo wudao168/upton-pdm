@@ -17033,6 +17033,71 @@ test('system interface configuration starts with the customer interface', async 
   await settings.screenshot({ path: testInfo.outputPath('interface-settings.png') })
 })
 
+test('project procurement sync explains shared data and polls running results without starting a sync', async ({ page, baseURL }, testInfo) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.context().route('**/*', route => {
+    const url = new URL(route.request().url())
+    return url.origin === baseURL && !url.pathname.startsWith('/api/') && url.pathname !== '/health'
+      ? route.continue() : route.abort()
+  })
+  let running = true
+  const requests: string[] = []
+  await page.route('**/api/u9-procurement-sync/**', route => {
+    requests.push(route.request().method())
+    if (route.request().method() !== 'GET') return route.abort()
+    const completedAt = running ? null : '2026-12-31T22:52:14.658+08:00'
+    return route.fulfill({ json: {
+      settings: { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '' },
+      latestRun: { status: running ? 'Running' : 'Succeeded', startedAt: '2026-12-31T22:45:21.027+08:00',
+        completedAt, projectCount: running ? 0 : 239, sourceRowCount: running ? 0 : 3700, storedRowCount: running ? 0 : 3700 },
+      lastSuccessAt: completedAt ?? '2026-12-31T22:29:39+08:00',
+    } })
+  })
+  await page.setViewportSize({ width: 1786, height: 980 })
+  await page.goto('/')
+  const login = page.getByLabel('登录PLM')
+  const system = page.getByRole('button', { name: '系统设置', exact: true })
+  await expect(login.or(system).first()).toBeVisible()
+  if (await login.isVisible()) {
+    await login.getByRole('textbox', { name: '账号' }).fill('admin')
+    await login.getByRole('textbox', { name: '密码' }).fill('correct-password')
+    await login.getByRole('button', { name: '登录', exact: true }).click()
+  }
+  await system.click()
+  await page.getByRole('button', { name: '系统接口', exact: true }).click()
+  await page.getByRole('tab', { name: '料品同步', exact: true }).click()
+  const card = page.getByRole('region', { name: 'U9C 项目采购与出入库同步' })
+  await expect(card).toContainText('用于备料、项目预算和风险统计')
+  await expect(card).toContainText('上轮结束后间隔 15 分钟')
+  const run = card.getByRole('button', { name: '立即同步' })
+  await expect(run).toBeDisabled()
+  await expect(card.locator('dd').last()).toHaveText('—')
+  await card.screenshot({ path: testInfo.outputPath('running.png') })
+  const minutes = card.getByRole('spinbutton')
+  await minutes.fill('30')
+  await minutes.blur()
+  running = false
+  await expect(card).toContainText('同步成功 · 6 分 54 秒', { timeout: 18_000 })
+  await expect(card.locator('dd').last()).toHaveText('239')
+  await expect(card.getByText('3700', { exact: true })).toHaveCount(2)
+  await expect(minutes).toHaveValue('30')
+  const reads = requests.length
+  await card.getByRole('button', { name: '刷新状态' }).click()
+  await expect.poll(() => requests.length).toBe(reads + 1)
+  await expect(minutes).toHaveValue('30')
+  await expect(run).toBeEnabled()
+  await card.screenshot({ path: testInfo.outputPath('complete.png') })
+  await run.click()
+  await expect(page.getByText(/采购行未税金额用于项目预算/)).toBeVisible()
+  await page.getByRole('button', { name: '取消', exact: true }).last().click()
+  await page.setViewportSize({ width: 780, height: 900 })
+  await expect.poll(() => card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  await card.screenshot({ path: testInfo.outputPath('narrow.png') })
+  expect(requests.every(method => method === 'GET')).toBe(true)
+  expect(errors).toEqual([])
+})
+
 test('system interfaces select material sync categories and compare local and U9C counts', async ({ page, baseURL }, testInfo) => {
   test.setTimeout(60_000)
   const errors: string[] = []

@@ -195,7 +195,7 @@ public sealed class U9ProcurementService(
     {
         await RequireManageAsync(actor, role, cancellationToken);
         if (syncIntervalMinutes is < 15 or > 1440)
-            throw new PdmRuleException("采购跟踪自动同步间隔必须在15分钟到24小时之间。");
+            throw new PdmRuleException("项目采购与出入库自动同步间隔必须在15分钟到24小时之间。");
         var normalizedPath = ProcurementQueryPath(Required(queryPath, "采购查询接口路径"));
         if (!normalizedPath.StartsWith("/webapi/", StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("采购查询接口路径必须以/webapi/开头。");
@@ -211,7 +211,7 @@ public sealed class U9ProcurementService(
         }, cancellationToken);
         await repository.AppendAuditAsync(new AuditEntry(
             Guid.NewGuid(), now, actor, "u9.procurement.settings.update", nameof(U9ProcurementSyncSettings), "u9c",
-            $"采购跟踪自动同步：{(autoSyncEnabled ? "启用" : "关闭")}；间隔：{syncIntervalMinutes}分钟；查询路径：{normalizedPath}。"), cancellationToken);
+            $"项目采购与出入库自动同步：{(autoSyncEnabled ? "启用" : "关闭")}；间隔：{syncIntervalMinutes}分钟；查询路径：{normalizedPath}。"), cancellationToken);
         return saved;
     }
 
@@ -305,7 +305,7 @@ public sealed class U9ProcurementService(
         // 快照和成功状态已经提交。后续审计异常只报诊断，不能将该批次改为失败。
         await repository.AppendAuditAsync(new AuditEntry(
             Guid.NewGuid(), run.CompletedAt!.Value, actor, "u9.procurement.full-sync", nameof(U9ProcurementSyncRun), run.Id.ToString(),
-            $"U9C请购、采购状态全量只读刷新：源明细{run.SourceRowCount}，项目范围{run.ProjectCount}；完整成功后切换快照，未执行U9C写入。"), CancellationToken.None);
+            $"U9C 项目采购与出入库全量只读同步：源明细{run.SourceRowCount}，项目范围{run.ProjectCount}；完整成功后切换快照，未执行U9C写入。"), CancellationToken.None);
         return run;
     }
 
@@ -470,7 +470,7 @@ public sealed class U9ProcurementService(
     private async Task RequireManageAsync(string actor, UserRole role, CancellationToken cancellationToken)
     {
         if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken))
-            throw new UnauthorizedAccessException("当前角色无权维护U9C采购跟踪同步设置。");
+            throw new UnauthorizedAccessException("当前用户无权维护 U9C 项目采购与出入库同步设置。");
     }
 
     internal static ProcurementDocumentDetail Detail(U9ProcurementSnapshotRow row, string kind, string matchKind) => new(

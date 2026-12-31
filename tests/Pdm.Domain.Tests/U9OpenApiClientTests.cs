@@ -772,10 +772,12 @@ public sealed class U9OpenApiClientTests
     public async Task QueryProcurement_CommonEntityMapsNestedRowsAndPurchaseDeliveryDates()
     {
         const string empty = """{"ResCode":0,"Success":true,"Data":[]}""";
-        var handler = new SequenceHandler(empty,
+        var handler = new SequenceHandler(empty, empty,
             """{"ResCode":0,"Data":[{"ID":"101","DocLineNo":"10","PR":{"DocNo":"PR1","Org":{"Code":"7"}},"Status":"已核准","ItemInfo":{"ItemCode":"M1","ItemName":"Part"},"Project":{"Code":"P1"},"ReqQtyReqUOM":"4","ApprovedQtyReqUOM":"4"}]}""",
+            empty, empty, empty,
+            """{"ResCode":0,"Data":[{"ID":"202"}]}""",
             """{"ResCode":0,"Data":[{"ID":"202","DocLineNo":"10","PurchaseOrder":{"DocNo":"PO1","Org":{"Code":"7"},"DocumentType":{"ShortName":"PO01"},"PurOper":{"Name":"Buyer"}},"Status":"自然关闭","ItemInfo":{"ItemCode":"M1","ItemName":"Part"},"SrcDocInfo":{"SrcDocLine":{"EntityID":"101"}},"PurQtyTU":"4","TotalRecievedQtyTU":"2"}]}""",
-            empty, empty, empty, empty,
+            empty, empty, empty, empty, empty, empty, empty, empty,
             """{"ResCode":0,"Data":[{"ID":"303","POLine":{"ID":"202"},"DeliveryDate":"2026-10-02 00:00:00","PlanArriveDate":"2026-10-03 00:00:00"}]}""");
         var result = await new U9OpenApiClient(new HttpClient(handler)).QueryProcurementAsync(
             "http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1"], default);
@@ -790,7 +792,14 @@ public sealed class U9OpenApiClientTests
             Assert.DoesNotContain("SqlString", request.Body);
             Assert.DoesNotContain("OrderPrice", request.Body);
         });
-        Assert.Contains("SrcDocInfo.SrcDocLine.EntityID", handler.Requests[2].Body);
+        using var sourceLookup = JsonDocument.Parse(handler.Requests[6].Body);
+        Assert.Equal("ID", Assert.Single(sourceLookup.RootElement.GetProperty("ReturnFields").EnumerateArray()).GetString());
+        Assert.Equal("SrcDocInfo.SrcDocLine.EntityID", sourceLookup.RootElement.GetProperty("Filters")[0].GetProperty("Field").GetString());
+        using var detail = JsonDocument.Parse(handler.Requests[7].Body);
+        var filters = detail.RootElement.GetProperty("Filters");
+        Assert.Equal("ID", filters[0].GetProperty("Field").GetString());
+        Assert.Equal("202", filters[0].GetProperty("Value").GetString());
+        Assert.Equal(sourceLookup.RootElement.GetProperty("Filters")[0].GetRawText(), filters[1].GetRawText());
     }
 
     [Fact]
@@ -809,8 +818,9 @@ public sealed class U9OpenApiClientTests
         const string empty = """{"ResCode":0,"Data":[]}""";
         var handler = new SequenceHandler(
             """{"ResCode":0,"Data":[{"ID":"1","IssueApplyDoc":{"ID":"70","Org":{"Code":"7"}},"Project":{"Code":"P1"},"ItemInfo":{"ID":"8"}}]}""",
-            empty,
+            empty, empty, empty,
             """{"ResCode":0,"Data":[{"ID":"202","DocLineNo":"10","PurchaseOrder":{"DocNo":"PO1","Org":{"Code":"7"},"DocumentType":{"ShortName":"PO01"}},"Status":"已核准","ItemInfo":{"ItemCode":"M1","ItemName":"零件"},"Project":{"Code":"P1"},"PurQtyTU":"4","TotalRecievedQtyTU":"2"}]}""",
+            empty,
             """
             {"ResCode":0,"Data":[
               {"ID":"3","DocLineNo":"1","Receivement":{"DocNo":"IN","Org":{"Code":"7"},"RcvDocType":{"Code":"RCV01"}},"Status":"已入库","ItemInfo":{"ItemCode":"M1"},"Project":{"Code":"P1"},"SrcPO":{"SrcDocLine":{"EntityID":"202","EntityType":"UFIDA.U9.PM.PO.POLine"}},"ConfirmDate":"2026-12-30","RcvQtyTU":"2"},
@@ -818,6 +828,7 @@ public sealed class U9OpenApiClientTests
               {"ID":"5","Receivement":{"Org":{"Code":"8"}}}
             ]}
             """,
+            empty,
             """
             {"ResCode":0,"Data":[
               {"ID":"6","DocLineNo":"1","MaterialDeliveryDoc":{"DocNo":"DL","Org":{"Code":"7"},"DocState":"已审核","IssueType":"材料出库","ConfirmDate":"2026-12-30"},"ItemInfo":{"ID":"8","Code":"M1"},"IssuedQtyUOM":3,"SourceDoc":{"SrcDocLine":{"EntityID":"1","EntityType":"UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine"},"SrcDoc":{"EntityID":"70"}}},
@@ -825,31 +836,83 @@ public sealed class U9OpenApiClientTests
               {"ID":"8","MaterialDeliveryDoc":{"Org":{"Code":"7"},"DocState":"已关闭","IssueType":"0","Cancel":{"Canceled":"true"}}}
             ]}
             """,
+            empty, """{"ResCode":0,"Data":[{"ID":"6"}]}""",
             """{"ResCode":0,"Data":[{"ID":"9","DocLineNo":"1","MiscShip":{"DocNo":"MS","Org":{"Code":"7"},"Status":"已核准","BusinessDate":"2026-12-30"},"ItemInfo":{"ItemCode":"M1"},"Project":{"Code":"P2"},"StoreUOMQty":1}]}""",
+            empty,
             """
             {"ResCode":0,"Data":[
               {"ID":"10","DocLineNo":"1","TransferFormL":{"TransferForm":{"DocNo":"TF","Org":{"Code":"7"},"Status":"已核准","BusinessDate":"2026-12-30"},"Project":{"ID":"12"},"TransferFormType":0},"TransferFormType":1,"Project":{"ID":"13","Code":"P2"},"ItemInfo":{"ItemCode":"M1"},"StoreUOMQty":4},
               {"ID":"11","TransferFormL":{"TransferForm":{"Org":{"Code":"7"},"Status":"已核准"},"Project":{"ID":"13"},"TransferFormType":0},"TransferFormType":1,"Project":{"ID":"13","Code":"P2"}}
             ]}
-            """, empty);
+            """, empty, empty);
         var result = await new U9OpenApiClient(new HttpClient(handler)).QueryProcurementAsync(
             "http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1","P2","p1"], default);
         Assert.Equal(new[] { "PO", "RCV", "DIRECT", "ISSUE", "MISC", "TRANSFER" }, result.Rows.Select(row => row.RecordKind));
         Assert.Equal("202", result.Rows[1].SourcePoLineId);
         Assert.Equal("P1", result.Rows[2].ProjectCode);
         Assert.Equal(new decimal?[] { 2, 3, 1, 1, 4 }, result.Rows.Skip(1).Select(row => row.MovementQuantity));
-        foreach (var request in handler.Requests.Take(7))
+        Assert.Equal(16, handler.Requests.Count); // 已读的出库行 6 只核对标识，不再次读取明细。
+        foreach (var request in handler.Requests.Take(15))
         {
             using var parsed = JsonDocument.Parse(request.Body);
-            var group = parsed.RootElement.GetProperty("Filters")[0];
-            Assert.Equal("or", group.GetProperty("Logic").GetString());
-            var filters = group.GetProperty("Filters");
-            Assert.Equal("Project.Code", filters[0].GetProperty("Field").GetString());
-            Assert.All(filters.EnumerateArray().Take(2), f =>
+            var filter = Assert.Single(parsed.RootElement.GetProperty("Filters").EnumerateArray());
+            if (filter.GetProperty("Field").GetString() == "SourceDoc.SrcDocLine.EntityID")
             {
-                Assert.Equal("in", f.GetProperty("Operator").GetString());
-                Assert.Equal("P1,P2", f.GetProperty("Value").GetString());
+                Assert.Equal("1", filter.GetProperty("Value").GetString());
+                Assert.Equal("ID", Assert.Single(parsed.RootElement.GetProperty("ReturnFields").EnumerateArray()).GetString());
+                continue;
+            }
+            Assert.Contains(filter.GetProperty("Field").GetString(), new[] { "Project.Code", "IssueOrgSeibanNo", "SeiBanCode", "SeibanCode" });
+            Assert.Equal("in", filter.GetProperty("Operator").GetString());
+            Assert.Equal("P1,P2", filter.GetProperty("Value").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task LinkedIssueRequiresProjectOrVerifiedApplicationEvenIfU9FiltersBySource()
+    {
+        const string empty = """{"ResCode":0,"Data":[]}""";
+        var handler = new SequenceHandler(
+            """{"ResCode":0,"Data":[{"ID":"1","IssueApplyDoc":{"ID":"70","Org":{"Code":"7"}},"Project":{"Code":"P1"},"ItemInfo":{"ID":"8"}}]}""",
+            empty, empty, empty, empty, empty, empty, empty, empty, empty,
+            """{"ResCode":0,"Data":[{"ID":"6"},{"ID":"7"}]}""",
+            """
+            {"ResCode":0,"Data":[
+              {"ID":"6","DocLineNo":"1","MaterialDeliveryDoc":{"DocNo":"DL","Org":{"Code":"7"},"DocState":"已审核","IssueType":"材料出库","ConfirmDate":"2026-12-30"},"ItemInfo":{"ID":"8","Code":"M1"},"IssuedQtyUOM":3,"SourceDoc":{"SrcDocLine":{"EntityID":null,"EntityType":null},"SrcDoc":{"EntityID":null}}},
+              {"ID":"7","DocLineNo":"2","MaterialDeliveryDoc":{"DocNo":"DL","Org":{"Code":"7"},"DocState":"已审核","IssueType":"材料出库","ConfirmDate":"2026-12-30"},"ItemInfo":{"ID":"8","Code":"M1"},"IssuedQtyUOM":1,"SourceDoc":{"SrcDocLine":{"EntityID":"1","EntityType":"UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine"},"SrcDoc":{"EntityID":"70"}}}
+            ]}
+            """, empty, empty, empty, empty);
+        var result = await new U9OpenApiClient(new HttpClient(handler)).QueryProcurementAsync(
+            "http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1"], default);
+        var direct = Assert.Single(result.Rows);
+        Assert.Equal("DIRECT", direct.RecordKind);
+        Assert.Equal("7", direct.LineId);
+        Assert.Equal("P1", direct.ProjectCode);
+        using var request = JsonDocument.Parse(handler.Requests[11].Body);
+        var filters = request.RootElement.GetProperty("Filters");
+        Assert.Equal("6,7", filters[0].GetProperty("Value").GetString());
+        Assert.Equal("SourceDoc.SrcDocLine.EntityID", filters[1].GetProperty("Field").GetString());
+        Assert.Equal("1", filters[1].GetProperty("Value").GetString());
+    }
+
+    [Fact]
+    public async Task ProcurementScopeCoversAllCodesAndKeepsCommaCodesIntact()
+    {
+        var handler = new SequenceHandler(Enumerable.Repeat("""{"ResCode":0,"Data":[]}""", 42).ToArray());
+        var client = new U9OpenApiClient(new HttpClient(handler), procurementTuning: new() { ScopeBatchSize = 2 });
+        var result = await client.QueryProcurementAsync("http://u9.example.test/U9", "/webapi/CommonEntity/Query",
+            "token", "7", [" P1 ", "P2", "p1", "P3", "P,4"], default);
+        Assert.Empty(result.Rows);
+        Assert.Equal(42, handler.Requests.Count);
+        foreach (var group in handler.Requests.Chunk(6))
+        {
+            var values = group.Select(request =>
+            {
+                using var parsed = JsonDocument.Parse(request.Body);
+                var filter = Assert.Single(parsed.RootElement.GetProperty("Filters").EnumerateArray());
+                return filter.GetProperty("Operator").GetString() + ":" + filter.GetProperty("Value").GetString();
             });
+            Assert.Equal(new[] { "in:P1,P2", "in:P1,P2", "eq:P3", "eq:P3", "eq:P,4", "eq:P,4" }, values);
         }
     }
 

@@ -98,8 +98,8 @@ public static class ProcurementEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             _ = await service.GetSettingsAsync(actor, role, cancellationToken);
             if (!coordinator.TryStart(actor, "Manual"))
-                return Results.Conflict(new { Message = "已有U9C采购跟踪刷新正在运行，请稍后再试。" });
-            return Results.Accepted("/api/u9-procurement-sync/status", new { Message = "U9C请购、采购状态只读刷新已在后台启动。" });
+                return Results.Conflict(new { Message = "项目采购与出入库同步正在运行，请稍后刷新状态。" });
+            return Results.Accepted("/api/u9-procurement-sync/status", new { Message = "U9C 项目采购与出入库同步已在后台启动。" });
         });
     }
 
