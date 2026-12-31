@@ -76,8 +76,11 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
   padding-block-start: 15px;
 }
 .approval-node-row > .node[aria-pressed=true] {
-  border-block-start: 4px solid var(--pdm-theme-accent);
-  padding-block-start: 12px;
+  border-color: var(--pdm-theme-accent);
+  outline: none;
+}
+.approval-node-row > .node[aria-pressed=true]:focus-visible {
+  background-color: var(--pdm-theme-accent-soft-strong);
 }
 .approval-node-row > .endpoint {
   justify-self: center;
