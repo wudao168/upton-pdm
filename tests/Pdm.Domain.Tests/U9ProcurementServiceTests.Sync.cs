@@ -191,6 +191,19 @@ public sealed partial class U9ProcurementServiceTests
         await fixture.AssertUnchangedAsync();
     }
 
+    [Fact]
+    public async Task OutOfScopeReceiptCannotReplaceSnapshot()
+    {
+        const string outside = """
+            {"ResCode":0,"Data":[{"ID":"21","DocLineNo":"1","Receivement":{"DocNo":"IN","Org":{"Code":"7"},"RcvDocType":{"Code":"RCV01"}},
+              "Status":"已入库","Project":{"Code":"OTHER"},"ItemInfo":{"ItemCode":"M1"},"ConfirmDate":"2026-12-30","RcvQtyTU":2}]}
+            """;
+        using var fixture = await SyncFixture.CreateAsync((n, _) => Response(n == 7 ? outside : Empty));
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
+        Assert.Contains("超出项目范围", error.Message);
+        await fixture.AssertUnchangedAsync();
+    }
+
     private sealed class PageClock : TimeProvider
     {
         private DateTimeOffset now = DateTimeOffset.UtcNow;

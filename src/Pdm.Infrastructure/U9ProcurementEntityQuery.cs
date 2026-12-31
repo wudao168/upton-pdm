@@ -10,6 +10,7 @@ namespace Upton.Pdm.Infrastructure;
 public sealed partial class U9OpenApiClient
 {
     private const int ProcurementShipmentBatchSize = 100;
+    private const string PurchaseReceiptType = "RCV01";
     private static readonly TimeSpan[] ProcurementPageRetryDelays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(1)];
 
     private sealed record ProcurementEntity(string Entity, string Kind, string Header, string Subproject,
@@ -37,7 +38,7 @@ public sealed partial class U9OpenApiClient
         var orders = new Dictionary<string, U9ProcurementSourceRow>();
         var applyFields = new[] { "ID", "IssueApplyDoc.ID", "IssueApplyDoc.Org.Code", "ItemInfo.ID", "Project.Code", "Project.ShortName", "IssueOrgSeibanNo" };
         var applications = (await QueryProcurementScopedEntitiesAsync(baseUrl, session,
-            "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], cancellationToken))
+            "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], [], cancellationToken))
             .Where(row => EntityText(row, "IssueApplyDoc.Org.Code") == organization)
             .ToDictionary(row => EntityText(row, "ID")!);
         foreach (var spec in ProcurementEntities)
@@ -59,8 +60,13 @@ public sealed partial class U9OpenApiClient
             fields.AddRange(extra);
             var linkedField = spec.Kind == "PO" ? "SrcDocInfo.SrcDocLine.EntityID" : spec.Kind == "ISSUE" ? "SourceDoc.SrcDocLine.EntityID" : null;
             var linkedIds = spec.Kind == "PO" ? prIds.ToArray() : spec.Kind == "ISSUE" ? applications.Keys.ToArray() : [];
+            // 采购入库在两路查询中都先限定组织和单据类型，返回后仍按原规则核验。
+            // 状态可能是编码或中文，保留本地判定，不能依赖采购来源行筛选入库单。
+            object[] fixedFilters = spec.Kind == "RCV"
+                ? [ProcurementFilter(h + ".Org.Code", organization), ProcurementFilter(h + ".RcvDocType.Code", PurchaseReceiptType)]
+                : [];
             var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, session, spec.Entity, fields.Distinct().ToArray(),
-                codes, spec.Subproject, linkedField, linkedIds, cancellationToken);
+                codes, spec.Subproject, linkedField, linkedIds, fixedFilters, cancellationToken);
             foreach (var row in rows)
             {
                 if (EntityText(row, h + ".Org.Code") != organization) continue;
@@ -70,7 +76,7 @@ public sealed partial class U9OpenApiClient
                 var statusText = EntityText(row, statusField);
                 var status = ProcurementStatus(kind, statusText);
                 if (kind == "PO" && EntityText(row, h + ".DocumentType.ShortName") != "PO01") continue;
-                if (kind == "RCV" && (canceled || EntityText(row, h + ".RcvDocType.Code") != "RCV01" || status is not (4 or 5))) continue;
+                if (kind == "RCV" && (canceled || EntityText(row, h + ".RcvDocType.Code") != PurchaseReceiptType || status is not (4 or 5))) continue;
                 if (kind == "ISSUE" && (canceled || status is not (2 or 3) || EntityText(row, h + ".IssueType") is not ("材料出库" or "0"))) continue;
                 if (kind is "MISC" or "TRANSFER" && (canceled || status != 2)) continue;
                 if (kind == "TRANSFER" && (EntityText(row, "TransferFormType") is not ("转换后" or "1")
@@ -110,6 +116,8 @@ public sealed partial class U9OpenApiClient
                 var source = ReadProcurementRows(parsed.RootElement, organization).Single();
                 if (spec.Date is not null && source.MovementQuantity == 0) continue;
                 if (kind == "TRANSFER" && source.MovementQuantity <= 0) continue;
+                if (kind == "RCV" && !projectSet.Contains(projectCode?.Trim() ?? "") && !projectSet.Contains(subproject?.Trim() ?? ""))
+                    throw new PdmRuleException("U9C采购入库明细超出项目范围，已保留上次快照。");
                 if (kind == "PR") prIds.Add(source.LineId);
                 if (kind == "PO") orders[source.LineId] = source;
                 if (kind == "RCV" && EntityText(row, "SrcPO.SrcDocLine.EntityType") == "UFIDA.U9.PM.PO.POLine"
@@ -146,8 +154,12 @@ public sealed partial class U9OpenApiClient
             ["ID", "POLine.ID", "DeliveryDate", "PlanArriveDate"],
             [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct);
 
+    private static object ProcurementFilter(string field, params string[] values) =>
+        new { Field = field, Operator = values.Length == 1 ? "eq" : "in", Value = string.Join(',', values) };
+
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementScopedEntitiesAsync(string baseUrl, ProcurementReadSession session,
-        string entity, string[] fields, string[] codes, string subproject, string? linkedField, string[] linkedIds, CancellationToken ct)
+        string entity, string[] fields, string[] codes, string subproject, string? linkedField, string[] linkedIds,
+        object[] fixedFilters, CancellationToken ct)
     {
         // 分字段查询，避免 U9C 在项目关联、制番号和来源行之间做跨表 OR。
         // 含逗号的历史编号只能单独等值匹配。每个条件独立分页，跨条件按行 ID 取并集。
@@ -155,10 +167,8 @@ public sealed partial class U9OpenApiClient
         IEnumerable<string[]> Batches(IEnumerable<string> values) =>
             values.Where(value => !value.Contains(',')).Chunk(limit)
                 .Concat(values.Where(value => value.Contains(',')).Select(value => new[] { value }));
-        static object Filter(string field, string[] values) =>
-            new { Field = field, Operator = values.Length == 1 ? "eq" : "in", Value = string.Join(',', values) };
         Task<IReadOnlyList<JsonElement>> Read(string field, string[] values, string[] select) =>
-            QueryProcurementEntityPagesAsync(baseUrl, session, entity, select, [Filter(field, values)], ct);
+            QueryProcurementEntityPagesAsync(baseUrl, session, entity, select, [.. fixedFilters, ProcurementFilter(field, values)], ct);
 
         var rows = new Dictionary<string, JsonElement>();
         foreach (var batch in Batches(codes))
@@ -184,7 +194,7 @@ public sealed partial class U9OpenApiClient
                     // 补查时同时约束原来源和明细行号。归属仍由上层按实际返回的项目和来源证据判定。
                     var pending = ids.ToHashSet(StringComparer.Ordinal);
                     var details = await QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields,
-                        [Filter("ID", ids), Filter(linkedField, batch)], ct);
+                        [.. fixedFilters, ProcurementFilter("ID", ids), ProcurementFilter(linkedField, batch)], ct);
                     foreach (var row in details)
                     {
                         var id = EntityText(row, "ID")!;

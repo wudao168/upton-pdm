@@ -855,7 +855,7 @@ public sealed class U9OpenApiClientTests
         foreach (var request in handler.Requests.Take(15))
         {
             using var parsed = JsonDocument.Parse(request.Body);
-            var filter = Assert.Single(parsed.RootElement.GetProperty("Filters").EnumerateArray());
+            var filter = AssertProcurementScopeFilter(parsed.RootElement, "7");
             if (filter.GetProperty("Field").GetString() == "SourceDoc.SrcDocLine.EntityID")
             {
                 Assert.Equal("1", filter.GetProperty("Value").GetString());
@@ -895,13 +895,61 @@ public sealed class U9OpenApiClientTests
         Assert.Equal("1", filters[1].GetProperty("Value").GetString());
     }
 
+    private static JsonElement AssertProcurementScopeFilter(JsonElement payload, string organization)
+    {
+        var filters = payload.GetProperty("Filters");
+        if (payload.GetProperty("EntityFullName").GetString() != "UFIDA.U9.PM.Rcv.RcvLine")
+            return Assert.Single(filters.EnumerateArray());
+
+        Assert.Equal(3, filters.GetArrayLength());
+        Assert.Equal("Receivement.Org.Code", filters[0].GetProperty("Field").GetString());
+        Assert.Equal(organization, filters[0].GetProperty("Value").GetString());
+        Assert.Equal("Receivement.RcvDocType.Code", filters[1].GetProperty("Field").GetString());
+        Assert.Equal("RCV01", filters[1].GetProperty("Value").GetString());
+        Assert.All(filters.EnumerateArray().Take(2), filter => Assert.Equal("eq", filter.GetProperty("Operator").GetString()));
+        return filters[2];
+    }
+
+    [Fact]
+    public async Task ProcurementReceiptsKeepBothScopesAcrossPagesAndRecheckReturnedRows()
+    {
+        const string empty = """{"ResCode":0,"Data":[]}""";
+        static object Receipt(string id, string project, string subproject, int quantity, object status,
+            string type = "RCV01", bool canceled = false) => new
+        {
+            ID = id, DocLineNo = id, Project = new { Code = project }, SeiBanCode = subproject,
+            Receivement = new { Org = new { Code = "7" }, RcvDocType = new { Code = type }, DocNo = "IN", Cancel = new { Canceled = canceled } },
+            Status = status, ItemInfo = new { ItemCode = "M1" }, ConfirmDate = "2022-06-02", RcvQtyTU = quantity
+        };
+        static string Page(params object[] rows) => JsonSerializer.Serialize(new { ResCode = 0, Data = rows });
+        var common = Receipt("1", "P1", "P2", 3, "已入库");
+        var handler = new SequenceHandler(empty, empty, empty, empty, empty, empty,
+            Page(common, Receipt("2", "P1", "", 2, 4), Receipt("3", "P1", "", 10, 5, "RCV02")),
+            Page(Receipt("4", "P1", "", 10, 4, canceled: true), Receipt("5", "P1", "", 10, 1)),
+            Page(common, Receipt("6", "", "P2", -1, "业务关闭"), Receipt("7", "", "P2", 0, 4)),
+            empty, empty, empty, empty, empty, empty, empty);
+        var result = await new U9OpenApiClient(new HttpClient(handler), procurementTuning: new() { PageSize = 3 })
+            .QueryProcurementAsync("http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1", "P2"], default);
+        Assert.Equal(new[] { "1", "2", "6" }, result.Rows.Select(row => row.LineId));
+        Assert.Equal(new decimal?[] { 3, 2, -1 }, result.Rows.Select(row => row.MovementQuantity));
+        Assert.All(result.Rows, row => Assert.Null(row.SourcePoLineId));
+        var scopes = handler.Requests.Skip(6).Take(4).Select(request =>
+        {
+            using var parsed = JsonDocument.Parse(request.Body);
+            var filter = AssertProcurementScopeFilter(parsed.RootElement, "7");
+            Assert.Equal("P1,P2", filter.GetProperty("Value").GetString());
+            return filter.GetProperty("Field").GetString() + ":" + parsed.RootElement.GetProperty("PageIndex").GetInt32();
+        });
+        Assert.Equal(new[] { "Project.Code:1", "Project.Code:2", "SeiBanCode:1", "SeiBanCode:2" }, scopes);
+    }
+
     [Fact]
     public async Task ProcurementScopeCoversAllCodesAndKeepsCommaCodesIntact()
     {
         var handler = new SequenceHandler(Enumerable.Repeat("""{"ResCode":0,"Data":[]}""", 42).ToArray());
         var client = new U9OpenApiClient(new HttpClient(handler), procurementTuning: new() { ScopeBatchSize = 2 });
         var result = await client.QueryProcurementAsync("http://u9.example.test/U9", "/webapi/CommonEntity/Query",
-            "token", "7", [" P1 ", "P2", "p1", "P3", "P,4"], default);
+            "token", "23", [" P1 ", "P2", "p1", "P3", "P,4"], default);
         Assert.Empty(result.Rows);
         Assert.Equal(42, handler.Requests.Count);
         foreach (var group in handler.Requests.Chunk(6))
@@ -909,7 +957,7 @@ public sealed class U9OpenApiClientTests
             var values = group.Select(request =>
             {
                 using var parsed = JsonDocument.Parse(request.Body);
-                var filter = Assert.Single(parsed.RootElement.GetProperty("Filters").EnumerateArray());
+                var filter = AssertProcurementScopeFilter(parsed.RootElement, "23");
                 return filter.GetProperty("Operator").GetString() + ":" + filter.GetProperty("Value").GetString();
             });
             Assert.Equal(new[] { "in:P1,P2", "in:P1,P2", "eq:P3", "eq:P3", "eq:P,4", "eq:P,4" }, values);
