@@ -27,8 +27,9 @@ export function supplyReworkTrace(row?: Pick<SupplyRow, 'events' | 'log'>) {
       const current = resolve(id)
       current.returns.push(event)
       // 复检退回是上轮结果，同时是本轮起点。未交完时并入原承诺，不重复展示同一笔。
-      if (event.reinspection && previous !== current) previous.steps.push(event)
-    } else if (id || event.reinspection || ['ReworkDelivered', 'ReworkReceived', 'ReworkCompleted'].includes(event.kind)) {
+      if ((event.reinspection || event.sourceUnclear) && previous !== current) previous.steps.push(event)
+    } else if (id || event.reinspection || event.sourceUnclear || ['ReworkDelivered', 'ReworkReceived', 'ReworkCompleted'].includes(event.kind)
+      || ['Rework', 'ReworkDelivered', 'ReworkReceived'].includes(event.sourceKind || '')) {
       resolve(id).steps.push(event)
     }
   }
@@ -45,6 +46,7 @@ export function supplyReworkTrace(row?: Pick<SupplyRow, 'events' | 'log'>) {
   function movement(event: SupplyEvent, within?: Round) {
     const label = productionMovementLabels[event.disposition || event.kind] || '流程变更'
     const result = event.reinspection ? '复检' + label.replace(/^检验/, '') : label
+    if (event.sourceUnclear) return result + '（来源未明确）'
     const current = resolve(event.reworkId)
     if (event.kind === 'Rework' && event.reinspection) {
       const prior = resolve(event.previousReworkId)

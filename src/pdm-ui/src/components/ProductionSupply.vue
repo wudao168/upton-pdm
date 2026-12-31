@@ -3,13 +3,15 @@ import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue
 import { CalendarClock, CircleAlert, ClipboardList, Clock3, PhoneCall, Truck } from '@lucide/vue'
 import { ElPagination } from 'element-plus'
 import { u9UnitName } from '../u9Units'
-import { readSupply, supplyFilter, type SupplyBoard, type SupplyRow } from '../productionSupply'
+import { readSupply, supplyFilter, type SupplyBoard, type SupplyRow, type SupplyTraceTarget } from '../productionSupply'
 import ProductionSupplyDetail from './ProductionSupplyDetail.vue'
 import SearchField from './SearchField.vue'
 
-const props = defineProps<{ token: string; username: string; initialProject?: string; active: boolean; canFollow: boolean; canAssign: boolean }>()
+const props = defineProps<{ token: string; username: string; initialProject?: string; initialBatch?: SupplyTraceTarget;
+  active: boolean; canFollow: boolean; canAssign: boolean }>()
+const emit = defineEmits<{ returnTrace: [] }>()
 
-const filter = reactive({ ...supplyFilter(), project: props.initialProject || '' })
+const filter = reactive({ ...supplyFilter(), project: props.initialProject || '', search: props.initialBatch?.lotId || '' })
 watch(() => props.initialProject, value => { filter.project = value || '' })
 const board = shallowRef<SupplyBoard>()
 const loading = ref(false), error = ref(''), checked = ref<string[]>([])
@@ -17,6 +19,7 @@ const selected = shallowRef<SupplyRow[]>([])
 const bulk = computed(() => (board.value?.rows ?? []).filter(item => checked.value.includes(item.lotId)))
 const open = ref(false), detail = ref('物料'), bulkContact = ref(false)
 const changed = ref(false)
+let pendingBatch = props.initialBatch
 const cards = [
   ['待交货', Truck, '', '有效外协批次'], ['待跟进', PhoneCall, '', '今日需催办'],
   ['已延期', Clock3, 'is-danger', '超过承诺日'], ['今日到期', CalendarClock, 'is-warning', '当日待交'],
@@ -41,7 +44,19 @@ async function load(page = 1) {
   checked.value = []; loading.value = true; error.value = ''
   try {
     const result = await readSupply(props.token, filter, page, request.signal)
-    if (!request.signal.aborted) board.value = result
+    if (!request.signal.aborted) {
+      board.value = result
+      if (pendingBatch) {
+        const target = pendingBatch
+        const matching = result.rows.find(row => row.lotId === target.lotId && row.releaseId === target.releaseId)
+        pendingBatch = undefined
+        if (matching) {
+          detail.value = '分批交付'
+          selected.value = [matching]
+          open.value = true
+        }
+      }
+    }
   } catch {
     if (!request.signal.aborted) { board.value = undefined; error.value = '加载失败，请检查网络及项目跟单权限后刷新。' }
   } finally { if (!request.signal.aborted) loading.value = false }
@@ -56,6 +71,7 @@ watch(filter, () => {
 })
 onBeforeUnmount(stop)
 function reset() {
+  pendingBatch = undefined
   if (JSON.stringify(filter) === JSON.stringify(supplyFilter())) void load()
   else Object.assign(filter, supplyFilter())
 }
@@ -69,6 +85,7 @@ function inspect(items: SupplyRow[], kind = '', tab = '物料') {
 }
 
 function back() {
+  if (props.initialBatch) { emit('returnTrace'); return }
   open.value = false
   selected.value = []
   if (changed.value) void load(board.value?.page)
@@ -78,6 +95,7 @@ function back() {
 <template>
   <section v-show="!open" class="supply" aria-label="非标件外协跟单" :aria-busy="loading">
     <div class="supply-controls pdm-toolbar">
+      <button v-if="initialBatch" class="pdm-secondary-action" @click="emit('returnTrace')">返回追溯</button>
       <SearchField><input v-model="filter.search" type="search" aria-label="搜索项目、图号、物料或发布包" title="搜索项目、图号、物料或发布包" placeholder="项目/图号/物料"></SearchField>
       <select v-model="filter.project" aria-label="筛选项目"><option value="">全部项目</option><option v-for="p in board?.projects" :key="p">{{ p }}</option></select>
       <select v-model="filter.supplier" aria-label="筛选供应商"><option value="">全部供应商</option><option v-for="s in board?.suppliers" :key="s">{{ s }}</option></select>
@@ -135,6 +153,7 @@ function back() {
   </section>
   <ProductionSupplyDetail v-if="open && board && selected.length" :key="selected[0]?.lotId" :items="selected"
     :token="token" :username="username" :board="board" :initial-tab="detail" :bulk-contact="bulkContact"
+    :back-label="initialBatch ? '返回追溯' : undefined"
     :can-follow="canFollow" :can-assign="canAssign" @back="back" @changed="changed = true" />
 </template>
 

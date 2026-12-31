@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { productionScope } from '../releaseScope'
+import { isNonStandardProduction, productionScope } from '../releaseScope'
 import ProductionQuality from './ProductionQuality.vue'
 import ProductionSupplySummary from './ProductionSupplySummary.vue'
 import ProductionSupply from './ProductionSupply.vue'
+import ProductionSupplyTrace from './ProductionSupplyTrace.vue'
+import SupplyDetailTable from './SupplyDetailTable.vue'
+import type { SupplyTraceTarget } from '../productionSupply'
 import PersonName from './PersonName.vue'
 import { useUserDisplayName as usePersonDisplayName } from '../userDisplay'
 const displayUserName = usePersonDisplayName()
@@ -55,6 +58,8 @@ const workbenchRoot = ref<HTMLElement | null>(null)
 const scanPreviewKey = ref(0)
 const showAllocationEdit = ref(false)
 const supplyProject = ref('')
+const traceTarget = shallowRef<SupplyTraceTarget>()
+const supplyTarget = shallowRef<SupplyTraceTarget>()
 const selfTab = rememberedTab<string>('production.tab', 'tracking', [...productionTabs.self, 'quality'])
 const externalTab = rememberedTab<string>('production.external.tab', 'supply', [...productionTabs.external, 'quality'])
 const tab = computed({
@@ -70,13 +75,23 @@ const labels: Record<string, string> = {
   quality: '质量收货与检验',
 }
 const areaTitle = computed(() => props.area === 'external' ? '外协管理' : '自制生产')
-function showSupply(project = '') { supplyProject.value = project; tab.value = 'supply' }
+function showSupply(project = '', target?: SupplyTraceTarget) {
+  if (!target) traceTarget.value = undefined
+  supplyProject.value = project
+  supplyTarget.value = target
+  tab.value = 'supply'
+}
+function returnToTrace() {
+  supplyTarget.value = undefined
+  tab.value = 'external'
+}
 const projects = ref<ProductionProject[]>([])
 const listAttention = useProjectAttention(() => props.token, () => projects.value.map(item => item.id), () => props.active)
 const record = ref<ProductionReleaseRecord | null>(null)
 const allCategories = ref(false), allRecords = ref<ProductionReleaseRecord[]>([])
 const trackingOnlyUnassigned = ref(false), trackingOnlyOpen = ref(true)
-const externalOnlyOpen = ref(true), selfOnlyOpen = ref(true)
+const externalOnlyOpen = ref(false), selfOnlyOpen = ref(true)
+const includeExternalComplete = ref(true)
 const currentOnlyOpen = computed({
   get: () => tab.value === 'external' ? externalOnlyOpen.value : tab.value === 'schedule' ? selfOnlyOpen.value : trackingOnlyOpen.value,
   set: (value: boolean) => { if (tab.value === 'external') externalOnlyOpen.value = value; else if (tab.value === 'schedule') selfOnlyOpen.value = value; else trackingOnlyOpen.value = value },
@@ -145,6 +160,9 @@ const selectedProject = computed(() => projects.value.find(item => item.id === s
 const selectedSummary = computed(() => selectedProject.value?.packages.find(item => item.releasePackageId === selectedReleaseId.value))
 const releaseSources = computed(() => allCategories.value ? allRecords.value.map(item => item.state) : record.value ? [record.value.state] : [])
 const externalBase = computed(() => record.value && externalProductionState(record.value.state))
+const traceBatchList = computed(() => tab.value === 'external' && !allCategories.value
+  && !!externalBase.value && isNonStandardProduction(externalBase.value.scope)
+  && externalBase.value.lines.some(line => line.nameplateContent == null))
 const selfBase = computed(() => record.value && selfProductionState(record.value.state))
 const selfSources = computed(() => releaseSources.value.flatMap(source => selfProductionState(source) ?? []))
 const externalSources = computed(() => releaseSources.value.flatMap(source => externalProductionState(source) ?? []))
@@ -226,7 +244,7 @@ function resetExternalFilters() {
   externalSupplier.value = ''; externalCategory.value = ''; externalStage.value = ''
   externalDateType.value = 'required'; externalStart.value = ''; externalEnd.value = ''
   lineSearch.value = ''; lineFilter.value = 'all'
-  externalOnlyOpen.value = true
+  externalOnlyOpen.value = false
 }
 function resetSelfFilters() {
   selfResource.value = ''; selfAssignee.value = ''; selfStage.value = ''
@@ -281,7 +299,8 @@ const visibleProjects = computed(() => {
   const query = projectSearch.value.trim().toLowerCase()
   return projects.value.map(project => ({
     ...project,
-    packages: project.packages.filter(item => matchesProductionStatus(packageStatus(item), statusFilter.value, tab.value !== 'tracking' && includeComplete.value, item.issuedLines)
+    packages: project.packages.filter(item => matchesProductionStatus(packageStatus(item), statusFilter.value,
+      tab.value === 'external' ? includeExternalComplete.value : tab.value !== 'tracking' && includeComplete.value, item.issuedLines)
       && (!query || `${project.code} ${project.name} ${item.packageNumber}`.toLowerCase().includes(query))).sort(comparePublished),
   })).filter(project => project.packages.length > 0)
 })
@@ -378,10 +397,26 @@ const visibleLineRows = computed(() => lineRows.value.filter(({ source, line }) 
   if (lineFilter.value === 'open' && !isProductionLineOpen(source, line)) return false
   if (lineFilter.value === 'urgent' && line.priority !== 'Urgent') return false
   const query = lineSearch.value.trim().toLowerCase()
-  return !query || `${line.drawingNumber} ${line.materialCode ?? ''} ${line.name} ${line.material ?? ''} ${allCategories.value ? `${source.projectCode} ${source.projectName} ${source.packageNumber}` : ''}`.toLowerCase().includes(query)
+  return !query || `${line.drawingNumber} ${line.materialCode ?? ''} ${line.name} ${line.material ?? ''} ${allCategories.value || traceBatchList.value ? `${source.projectCode} ${source.projectName} ${source.packageNumber} ${line.displayRevision || line.revision || ''}` : ''}`.toLowerCase().includes(query)
+    || traceBatchList.value && source.lots.some(lot => lot.lineId === line.id && `${lot.id} ${lot.supplier ?? ''}`.toLowerCase().includes(query))
 }))
 const visibleLines = computed(() => visibleLineRows.value.map(item => item.line))
-const linePageCount = computed(() => Math.max(1, Math.ceil(visibleLines.value.length / pageSize.value)))
+const traceRows = computed(() => {
+  if (!traceBatchList.value || !state.value) return []
+  const source = state.value
+  const lines = new Map(visibleLines.value.map(line => [line.id, line]))
+  const query = lineSearch.value.trim().toLowerCase()
+  return source.lots.flatMap(lot => {
+    const line = lines.get(lot.lineId)
+    if (!line || line.nameplateContent != null) return []
+    const searchText = `${source.projectCode} ${source.projectName} ${source.packageNumber} ${line.drawingNumber} ${line.name} ${line.displayRevision || line.revision || ''} ${line.materialCode ?? ''} ${line.material ?? ''} ${lot.id} ${lot.supplier ?? ''}`
+    if (query && !searchText.toLowerCase().includes(query)) return []
+    if (lineFilter.value === 'open' && !isProductionLotOpen(source, lot)) return []
+    return [{ lot, line, stage: lotStage(source, lot) }]
+  })
+})
+const linePageCount = computed(() => Math.max(1, Math.ceil((traceBatchList.value ? traceRows.value.length : visibleLines.value.length) / pageSize.value)))
+const pagedTraceRows = computed(() => traceRows.value.slice((linePage.value - 1) * pageSize.value, linePage.value * pageSize.value))
 const pagedLineRows = computed(() => visibleLineRows.value.slice((linePage.value - 1) * pageSize.value,
   linePage.value * pageSize.value))
 const checkedLines = computed(() => {
@@ -748,6 +783,7 @@ watch(() => state.value?.lines, lines => {
   if (lines) checkedLineIds.value = checkedLineIds.value.filter(id => lines.some(line => line.id === id))
 })
 watch(tab, value => {
+  if (value !== 'external' && !(value === 'supply' && supplyTarget.value)) traceTarget.value = undefined
   allCategories.value = false; allRecords.value = []
   linePage.value = 1; schedulePage.value = 1
   checkedLineIds.value = []; checkedScheduleIds.value = []
@@ -757,6 +793,7 @@ watch(tab, value => {
   if (value === 'capacity') void loadCapacity()
   else if (isProductionStatusTab(value) || value === 'execution' && executionStatusOnly.value) { projects.value = []; statusFilter.value = ''; void refresh() }
 })
+watch(() => [props.token, props.active], () => { traceTarget.value = undefined; supplyTarget.value = undefined })
 watch(selectedLineId, id => {
   if (id && record.value?.state.releasePackageId === selectedReleaseId.value) rememberedLines.set(selectedReleaseId.value, id)
   if (!state.value?.lots.some(item => item.id === selectedLotId.value && item.lineId === id))
@@ -955,17 +992,22 @@ function printLotCard() {
     <ProductionQuality v-if="tab === 'quality' && availableTabs.includes(tab)" :token="token" :username="username" :active="active" />
     <ProductionSupplySummary v-else-if="(tab === 'overview' || tab === 'monthly') && availableTabs.includes(tab)"
       :token="token" :active="active" :monthly="tab === 'monthly'" @project="showSupply" />
-    <ProductionSupply :initial-project="supplyProject" v-else-if="tab === 'supply' && availableTabs.includes('supply')" :token="props.token" :active="props.active"
-      :username="username" :can-follow="can('production.supply.follow')" :can-assign="can('production.assign')" />
+    <ProductionSupply :initial-project="supplyProject" :initial-batch="supplyTarget" v-else-if="tab === 'supply' && availableTabs.includes('supply')"
+      :key="supplyTarget?.lotId || 'ledger'" :token="props.token" :active="props.active"
+      :username="username" :can-follow="can('production.supply.follow')" :can-assign="can('production.assign')" @return-trace="returnToTrace" />
     <template v-else-if="isProductionStatusTab(tab)">
-      <div class="production-workbench__grid" :class="{ 'production-workbench__grid--schedule': tab === 'schedule' }">
+      <ProductionSupplyTrace v-if="tab === 'external' && traceTarget" :token="token" :active="active" :target="traceTarget"
+        @back="traceTarget = undefined" @follow="showSupply" />
+      <div v-show="tab !== 'external' || !traceTarget" class="production-workbench__grid"
+        :class="{ 'production-workbench__grid--schedule': tab === 'schedule', 'production-workbench__grid--batch-trace': traceBatchList }">
         <aside class="production-workbench__tree pdm-panel" aria-label="项目与发布包">
           <div class="production-workbench__toolbar" :class="{ 'production-workbench__toolbar--tracking': tab === 'tracking' }">
             <select v-model="statusFilter" aria-label="筛选生产状态">
               <option value="">全部状态</option>
               <option v-for="name in tab === 'tracking' ? productionTrackingStatusFilters : productionStatusFilters" :key="name" :value="name">{{ name }}</option>
             </select>
-            <label v-if="tab !== 'tracking'"><input v-model="includeComplete" type="checkbox">已完结</label>
+            <label v-if="tab === 'external'"><input v-model="includeExternalComplete" type="checkbox">已完结</label>
+            <label v-else-if="tab !== 'tracking'"><input v-model="includeComplete" type="checkbox">已完结</label>
             <button type="button" class="pdm-secondary-action" :disabled="pending" @click="refresh()">刷新</button>
           </div>
           <div class="production-workbench__tree-search">
@@ -1056,7 +1098,8 @@ function printLotCard() {
             </div>
             <p v-if="tab === 'tracking' && invalidTrackingDates" class="production-workbench__filter-error" role="alert">开始日期不能晚于结束日期。</p>
             <div v-if="tab === 'external'" class="production-workbench__external-filters production-workbench__trace-filters pdm-toolbar" aria-label="外协追溯筛选" title="筛选当前发布包的外协批次，日期包含起止当天">
-              <label><SearchField><input v-model="lineSearch" type="search" placeholder="搜索图号、名称或材质" aria-label="搜索本包物料"></SearchField></label>
+              <label><SearchField><input v-model="lineSearch" type="search" :placeholder="traceBatchList ? '图号/名称/批次' : '搜索图号、名称或材质'"
+                :aria-label="traceBatchList ? '搜索图号、名称、供应商或批次号' : '搜索本包物料'"></SearchField></label>
               <label><select v-model="externalSupplier" aria-label="筛选供应商"><option value="">全部供应商</option><option v-for="item in externalSupplierOptions" :key="item.value" :value="item.value">{{ item.label }}</option></select></label>
               <label><select v-model="externalCategory" aria-label="筛选供应商类型"><option value="">全部类型</option><option v-for="item in externalSuppliers.categories" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
               <label><select v-model="externalStage" aria-label="筛选当前环节"><option value="">全部环节</option><option v-for="item in externalStageOptions" :key="item" :value="item">{{ item }}</option></select></label>
@@ -1082,7 +1125,26 @@ function printLotCard() {
               </template>
             </div>
             <p v-if="downloadStatus" class="production-workbench__download-status" role="status">{{ downloadStatus }}</p>
-            <div class="production-workbench__table-wrap production-workbench__trace-table"><table class="pdm-fit-columns" data-pdm-min-width="680">
+            <div v-if="traceBatchList" class="production-workbench__table-wrap production-workbench__trace-table supply-trace-list">
+              <SupplyDetailTable label="非标外协批次" :min-width="760" :empty="!pagedTraceRows.length"
+                :columns="[canReadDrawings ? '选择图纸' : '等级', '图号／版次', '物料名称', '外协批次', '供应商', '分配数量', '承诺交期', '当前环节', '生产资料', '操作']">
+                <tr v-for="{ lot, line, stage } in pagedTraceRows" :key="lot.id">
+                  <td><input v-if="canReadDrawings" v-model="checkedLineIds" type="checkbox" :value="line.id"
+                    :aria-label="`选择物料 ${line.drawingNumber} ${line.revision}`" :disabled="pending">
+                    <span v-else>{{ productionPriority(line.priority) }}</span></td>
+                  <td><strong v-stocked-material="line.materialCode">{{ line.drawingNumber || line.materialCode }}</strong><small>{{ line.displayRevision || line.revision || '—' }}</small></td>
+                  <td>{{ line.name }}<small v-if="canReadDrawings && line.priority === 'Urgent'">紧急</small></td>
+                  <td :title="lot.id">{{ lot.id.slice(0, 8) }}</td>
+                  <td>{{ lot.supplier || '未指定供应商' }}</td><td>{{ lot.quantity }} {{ u9UnitName(line.unit) }}</td>
+                  <td>{{ dateLabel(lot.promisedOn) }}</td><td>{{ stage }}</td>
+                  <td><div class="pdm-drawing-actions"><button type="button" :disabled="!canPreviewDrawing(line)" @click="showLineDrawing(line, 'preview', state)">预览</button>
+                    <button type="button" :disabled="!canDownloadDrawings" @click="showLineDrawing(line, 'download', state)">下载</button></div></td>
+                  <td><button type="button" class="pdm-text-action" :aria-label="'追溯批次 ' + lot.id.slice(0, 8)"
+                    @click="traceTarget = { releaseId: state.releasePackageId, lotId: lot.id }">查看追溯</button></td>
+                </tr>
+              </SupplyDetailTable>
+            </div>
+            <div v-else class="production-workbench__table-wrap production-workbench__trace-table"><table class="pdm-fit-columns" data-pdm-min-width="680">
               <colgroup><col v-for="(weight, index) in detailColumnWeights" :key="index" :data-pdm-fixed-width="detailFixedWidths[index] || undefined" :style="{ width: detailColumnWidth(index, weight) }"></colgroup>
               <thead><tr><th><template v-if="allCategories">查看</template><input v-else type="checkbox" aria-label="全选当前筛选物料（跨页）" :checked="allVisibleChecked" :indeterminate="someVisibleChecked" :disabled="!visibleLines.length || pending || tab === 'external' && !canReadDrawings" @change="toggleVisibleLines"></th><th>等级</th><th>图号／名称</th><th>版次</th><th>材质</th><th>表面处理</th><th>热处理</th><th>合格／需求</th><th>已领</th><th>当前环节</th><th>需求日期</th><th>预计完成</th><th>生产资料</th></tr></thead>
               <tbody><tr v-for="{ source, line, key } in pagedLineRows" :key="key" :class="{ selected: !allCategories && selectedLineId === line.id }" @click="allCategories ? openOverviewLine(source, line) : selectedLineId = line.id">
@@ -1095,10 +1157,10 @@ function printLotCard() {
                 <td class="production-workbench__drawing-links" @click.stop><div class="pdm-drawing-actions"><button type="button" :aria-label="line.nameplateContent ? `查看铭牌内容 ${line.drawingNumber}` : `预览图纸 ${line.drawingNumber}`" :disabled="!canPreviewDrawing(line)" :title="canPreviewDrawing(line) ? undefined : drawingAccessHint" @click="showLineDrawing(line, 'preview', source)">{{ line.nameplateContent ? '铭牌内容' : '预览' }}</button><button v-if="!line.nameplateContent" type="button" :aria-label="`下载图纸 ${line.drawingNumber}`" :disabled="!canDownloadDrawings" :title="canDownloadDrawings ? undefined : drawingAccessHint" @click="showLineDrawing(line, 'download', source)">下载</button></div></td>
               </tr></tbody>
             </table><p v-if="!visibleLines.length" class="production-workbench__empty">当前筛选下没有物料</p></div>
-            <footer><span>{{ allCategories ? `全部发布包 ${lineRows.length} 项；点击物料进入所属发布包办理。` : `本次发布 ${state.lines.length} 项；点击物料查看批次、质量记录和领料进度。` }}</span><nav aria-label="物料分页"><select v-model.number="pageSize" aria-label="每页条数"><option v-for="size in pageSizes" :key="size" :value="size">{{ size }}条/页</option></select><button type="button" :disabled="linePage <= 1" @click="linePage--">上一页</button><span>{{ linePage }}／{{ linePageCount }}</span><button type="button" :disabled="linePage >= linePageCount" @click="linePage++">下一页</button></nav></footer>
+            <footer><span>{{ traceBatchList ? `符合条件 ${traceRows.length} 个外协批次` : allCategories ? `全部发布包 ${lineRows.length} 项；点击物料进入所属发布包办理。` : `本次发布 ${state.lines.length} 项；点击物料查看批次、质量记录和领料进度。` }}</span><nav :aria-label="traceBatchList ? '外协批次分页' : '物料分页'"><select v-model.number="pageSize" aria-label="每页条数"><option v-for="size in pageSizes" :key="size" :value="size">{{ size }}条/页</option></select><button type="button" :disabled="linePage <= 1" @click="linePage--">上一页</button><span>{{ linePage }}／{{ linePageCount }}</span><button type="button" :disabled="linePage >= linePageCount" @click="linePage++">下一页</button></nav></footer>
           </template><p v-else class="production-workbench__empty">{{ allCategories ? pending ? '正在读取全部项目与发布包…' : error || '暂无可显示的物料，请刷新后重试。' : '请选择左侧发布包' }}</p>
         </main>
-        <aside class="production-workbench__right" aria-label="生产详细状态与发布包汇总">
+        <aside v-if="!traceBatchList" class="production-workbench__right" aria-label="生产详细状态与发布包汇总">
           <section class="pdm-panel production-workbench__detail">
             <section v-if="batchControlRelease" class="production-workbench__batch-control" aria-label="批量流程操作">
               <div class="production-workbench__batch-control-actions">
@@ -1293,6 +1355,11 @@ function printLotCard() {
 }
 
 .production-workbench__batch-control { padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--pdm-container-border, var(--pdm-border)); }
+.production-workbench__grid.production-workbench__grid--batch-trace{grid-template-columns:clamp(180px,12vw,250px) minmax(0,1fr)}
+.supply-trace-list :deep(.supply-detail-grid){min-width:0;max-width:100%;overflow:auto}
+.supply-trace-list :deep(table){width:100%}
+.supply-trace-list :deep(small){display:block;color:var(--pdm-text-soft)}
+@media(max-width:700px){.production-workbench__grid.production-workbench__grid--batch-trace{grid-template-columns:minmax(0,1fr)}}
 .production-workbench__batch-control p { margin: 5px 0 0; color: var(--pdm-text-secondary); }
 .production-workbench__batch-control-actions {
   display: grid;

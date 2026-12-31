@@ -14987,6 +14987,52 @@ test('production areas share assignment and quality with a separate external del
   await page.screenshot({ path: info.outputPath('monthly-dark.png') })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   console.log({ first, filtered, boards, releases })
+  const traceRelease = { releasePackageId: 'pkg', projectId, projectCode: item.project, projectName: item.projectName,
+    packageNumber: item.package, scope: 'NonStandardWithDrawing', publishedAt: '2026-12-20T08:00:00Z',
+    receivedAt: '2026-12-21T08:00:00Z', status: '已完结', totalLines: 1, totalQuantity: 4, qualifiedLines: 1, issuedLines: 1 }
+  await page.route('**/api/production-tracking/projects?*', route => route.fulfill({ json: [
+    { id: projectId, code: item.project, name: item.projectName, packages: [traceRelease] },
+  ] }))
+  await page.route('**/api/production-tracking/status/releases/pkg*', route => route.fulfill({ json: {
+    rowVersion: 1, state: { ...traceRelease, companyId: 'org-ks',
+      lines: [{ id: 'line', drawingNumber: item.drawing, name: item.name, revision: item.revision,
+        materialCode: item.materialCode, unit: item.unit, requiredQuantity: 4, priority: 'Normal' }],
+      lots: [{ id: 'lot-0', lineId: 'line', route: 'External', supplier: item.supplier, quantity: 4, schedule: [] }],
+      movements: [],
+    },
+  } }))
+  await page.route('**/api/production-tracking/status/releases/pkg/external-suppliers*', route =>
+    route.fulfill({ json: { companyId: 'org-ks', suppliers: [], categories: [] } }))
+  let traceReads = 0
+  await page.route('**/api/production-tracking/status/releases/pkg/external-trace/lot-0', route => {
+    traceReads++
+    return route.fulfill({ json: { ...item, lotId: 'lot-0', received: 4, qualified: 4, conceded: 0, pools: [],
+      reworkEntries: rounds.flatMap(round => round.entries), previousEvents: [], canOpenFollowUp: false,
+      events: [...item.events, { kind: 'QualityReceived', quantity: 4, date: '2026-12-30' }, ...rounds.flatMap(round => round.events),
+        { kind: 'Pass', quantity: 1, date: '2026-12-31', reinspection: true, reworkId: 'second' },
+        { kind: 'ReworkReceived', quantity: 2, date: '2026-12-31' }],
+    } })
+  })
+  await page.setViewportSize({ width: 1560, height: 910 })
+  await button('外协追溯').click()
+  const traceSearch = page.getByRole('searchbox', { name: '搜索图号、名称、供应商或批次号' })
+  await traceSearch.fill('lot-0')
+  await page.getByRole('button', { name: '追溯批次 lot-0' }).click()
+  const batchTrace = page.getByRole('region', { name: '外协批次追溯详情' })
+  await expect(batchTrace.getByRole('table', { name: '分批交货与首检流水' })).toContainText('质检收料')
+  await expect(batchTrace.getByRole('table', { name: '第 1 轮流转流水' })).toContainText('查看第 2 轮')
+  await batchTrace.getByRole('button', { name: '查看第 2 轮', exact: true }).first().click()
+  await expect(batchTrace.getByRole('table', { name: '第 2 轮流转流水' })).toContainText('复检合格')
+  await expect(batchTrace.getByRole('table', { name: '来源未明确的流水' })).toContainText('重新收货')
+  await expect(batchTrace.getByText('首次催办', { exact: false })).toBeVisible()
+  await expect(batchTrace.getByRole('button', { name: /登记|确认|保存/ })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('batch-trace.png') })
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await batchTrace.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+  await page.screenshot({ path: info.outputPath('batch-trace-narrow.png') })
+  await batchTrace.getByRole('button', { name: '返回批次' }).click()
+  await expect(traceSearch).toHaveValue('lot-0')
+  expect(traceReads).toBe(1)
   expect(errors).toEqual([])
 })
 

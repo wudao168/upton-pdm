@@ -10,9 +10,21 @@ export interface SupplyEntry {
 }
 export interface SupplyLog { original?: string; category: string; nodes: SupplyNode[]; entries: SupplyEntry[]; material?: { modulePosition?: string; impactStage?: string } }
 export interface SupplyEvent {
+  id?: string; sourceKind?: string; sourceUnclear?: boolean
   kind: string; date: string; quantity: number; reason?: string; operator?: string; reinspection?: boolean
   reworkId?: string | null; previousReworkId?: string | null; disposition?: string; occurredAt?: string
 }
+export interface SupplyBatchTrace {
+  lotId: string; project: string; projectName: string; package: string
+  drawing: string; revision: string; name: string; supplier: string; unit: string; stage: string
+  quantity: number; delivered: number; received: number; qualified: number; conceded: number
+  pools: { kind: string; name: string; quantity: number; pausedQuantity: number }[]
+  events: SupplyEvent[]; previousEvents: SupplyEvent[]; reworkEntries: SupplyEntry[]; canOpenFollowUp: boolean
+}
+export interface SupplyTraceTarget { releaseId: string; lotId: string }
+export const readSupplyTrace = (token: string, target: SupplyTraceTarget, signal: AbortSignal) =>
+  requestJson<SupplyBatchTrace>('/api/production-tracking/status/releases/' + encodeURIComponent(target.releaseId) +
+    '/external-trace/' + encodeURIComponent(target.lotId), { signal }, token)
 export interface SupplyRow {
   releaseId: string; lotId: string; version: number; project: string; projectName: string; package: string
   materialCode: string; drawing: string; name: string; revision: string; unit: string

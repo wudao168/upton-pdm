@@ -127,6 +127,11 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.DoesNotContain("模拟发票", JsonSerializer.Serialize(await store.FindAsync(package.Id, default)));
         var limitedDetail = await ReadDetail(follower);
         Assert.Null(limitedDetail.Commercial);
+        var tracePath = $"/api/production-tracking/status/releases/{package.Id}/external-trace/{updated.LotId}";
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(tracePath)).StatusCode);
+        var traceBody = await admin.GetStringAsync(tracePath);
+        Assert.DoesNotContain("模拟发票", traceBody);
+        Assert.DoesNotContain("commercial", traceBody, StringComparison.OrdinalIgnoreCase);
         var visitId = Guid.NewGuid();
         var visit = new SupplyDetailCommand(visitId, detail.Batch.Version, "Visit",
             Visit: new(today, "模拟现场", "核对返工进度"));
@@ -174,14 +179,18 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.DoesNotContain("丙厂", limited.Suppliers);
         Assert.All(limited.Rows, r => { Assert.Equal(project.Code, r.Project); Assert.False(r.CanEdit); });
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(post, commands)).StatusCode);
-        scoped = scoped with { Grants = [.. scoped.Grants, new(ProductionCenterPermissions.SupplyFollow, ["company"])] };
+        scoped = scoped with { Grants = [.. scoped.Grants, new(ProductionCenterPermissions.SupplyFollow, ["company"]),
+            new(ProductionCenterPermissions.ExternalView, ["company"])] };
         settings = await repo.SaveAuthorizationSettingsAsync(settings with {
             Templates = settings.Templates.Select(t => t.Key == scoped.Key ? scoped : t).ToArray()
         }, settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(path + "/" + second.Id, commands)).StatusCode);
+        Assert.NotNull(await follower.GetFromJsonAsync<SupplyBatchTrace>(tracePath));
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync($"/api/production-tracking/status/releases/{second.Id}/external-trace/{updated.LotId}")).StatusCode);
         using var outside = Client(actor);
         outside.DefaultRequestHeaders.Add("X-Company-Id", Guid.NewGuid().ToString());
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(tracePath)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.PostAsJsonAsync(post, commands)).StatusCode);
         var row = (await follower.GetFromJsonAsync<SupplyBoard>(path))!.Rows.First();
         Assert.True(row.CanEdit);
@@ -201,6 +210,7 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(post, new[] { winning })).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path + "/summary")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(tracePath)).StatusCode);
     }
 
     [Fact]
@@ -365,6 +375,19 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(firstCycle, Assert.Single(trace, e => e.PreviousReworkId != null).PreviousReworkId);
         Assert.True(trace[3].Reinspection);
         Assert.True(trace[^1].Reinspection);
+        string TracePath(Guid id) => api + $"status/releases/{package.Id}/external-trace/{id}";
+        var detail = (await admin.GetFromJsonAsync<SupplyBatchTrace>(TracePath(last.Id)))!;
+        Assert.Equal(record.RowVersion, (await store.FindAsync(package.Id, default))!.RowVersion);
+        Assert.Equal(1, detail.Quantity);
+        Assert.Equal(1, detail.Received);
+        Assert.Equal(1, detail.Qualified);
+        Assert.Equal(2, detail.Events.Count(e => e.Kind == "ReworkDelivered"));
+        Assert.Equal(firstCycle, Assert.Single(detail.Events, e => e.Id == secondCycle).PreviousReworkId);
+        Assert.Equal(confirmed.Log.Entries, detail.ReworkEntries);
+        Assert.True(detail.CanOpenFollowUp);
+        Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(TracePath(record.State.Lots.Single(l => l.Route == "Self").Id))).StatusCode);
+        var exact = (await admin.GetFromJsonAsync<SupplyBoard>(api + "supply?search=" + last.Id))!;
+        Assert.Equal(last.Id, Assert.Single(exact.Rows).LotId);
 
         // 独立的三件批次。同轮分次退回合用承诺，两轮同时待收后不能推测每件来源。
         var other = record.State.Lots.Single(l => l.Quantity == 3);
@@ -390,6 +413,28 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(new Guid?[] { shared, shared, shared, separate, separate, null, recovered, recovered, recovered },
             mixed.Select(e => e.ReworkId));
         Assert.Null(mixed[6].PreviousReworkId);
+        var uncertain = (await admin.GetFromJsonAsync<SupplyBatchTrace>(TracePath(other.Id)))!;
+        var bulkReceipt = Assert.Single(uncertain.Events, e => e.Kind == "ReworkReceived" && e.Quantity == 3);
+        Assert.Null(bulkReceipt.ReworkId);
+        Assert.Null(Assert.Single(uncertain.Events, e => e.Id == recovered).PreviousReworkId);
+
+        // 旧版直接返工回交与首检共池。清空后新到货可恢复明确的首检归属。
+        moves.RemoveAll(m => m.LotId == other.Id);
+        Add(other, "ExternalDelivered", 2);
+        Add(other, "QualityReceived", 2);
+        Add(other, "Pass", 1);
+        Add(other, "Rework", 1);
+        Add(other, "ReworkCompleted", 1);
+        Add(other, "Pass", 1);
+        var legacy = moves[^1].Id;
+        Add(other, "ExternalDelivered", 1);
+        Add(other, "QualityReceived", 1);
+        Add(other, "Pass", 1);
+        var nextFirst = moves[^1].Id;
+        await Persist();
+        var legacyTrace = (await admin.GetFromJsonAsync<SupplyBatchTrace>(TracePath(other.Id)))!;
+        Assert.True(Assert.Single(legacyTrace.Events, e => e.Id == legacy).SourceUnclear);
+        Assert.False(Assert.Single(legacyTrace.Events, e => e.Id == nextFirst).SourceUnclear);
     }
 
     private HttpClient Client(string username, UserRole role = UserRole.Engineer)

@@ -8,6 +8,9 @@ public static partial class ProductionTrackingEndpoints
 {
     private static void MapSupplyDetail(RouteGroupBuilder api)
     {
+        api.MapGet("/status/releases/{releaseId:guid}/external-trace/{lotId:guid}",
+            async (Guid releaseId, Guid lotId, HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
+                Results.Ok(await service.ReadSupplyTraceAsync(releaseId, lotId, User(context).Actor, ct)));
         var detail = api.MapGroup("/supply/{releaseId:guid}/lots/{lotId:guid}");
         detail.MapGet("", async (Guid releaseId, Guid lotId, HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
             Results.Ok(await service.ReadSupplyDetailAsync(releaseId, lotId, User(context).Actor, ct)));

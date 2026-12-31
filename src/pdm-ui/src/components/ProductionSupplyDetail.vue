@@ -15,7 +15,7 @@ import ProductionSupplyEvidence from './ProductionSupplyEvidence.vue'
 import SupplyDetailTable from './SupplyDetailTable.vue'
 
 const props = defineProps<{ token: string; username: string; items: SupplyRow[]; board: SupplyBoard; initialTab: string;
-  bulkContact: boolean; canFollow: boolean; canAssign: boolean }>()
+  bulkContact: boolean; canFollow: boolean; canAssign: boolean; backLabel?: string }>()
 const emit = defineEmits<{ back: []; changed: [] }>()
 const tabs = ['物料', '工序节点', '分批交付', '交期留痕', '催办记录', '异常', '变更', '质检', '返工记录', '价格', '附件']
 const activeTab = ref(props.bulkContact ? '催办记录' : props.initialTab)
@@ -209,7 +209,7 @@ async function movementSaved() {
   <section class="supply-detail" aria-label="外协跟单工作台" :aria-busy="loading || saving">
     <header class="supply-detail-header">
       <div>
-        <button ref="focusBack" type="button" class="pdm-secondary-action" :disabled="saving" @click="$emit('back')">返回主表</button>
+        <button ref="focusBack" type="button" class="pdm-secondary-action" :disabled="saving" @click="$emit('back')">{{ backLabel || '返回主表' }}</button>
         <h2>{{ bulkContact ? '批量催办 · ' + items.length + ' 批' : row.supplier }}</h2>
         <p>{{ row.project }} · {{ row.projectName }} · {{ row.package }} · 图号 {{ row.drawing || '—' }} {{ row.revision }} · {{ row.name }} · {{ row.stage }}
           <strong v-if="row.nodeLate" class="supply-detail-danger">卡在 {{ row.node }}（已过计划）</strong>

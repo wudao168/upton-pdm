@@ -8,6 +8,12 @@ public sealed record SupplyQuery(string? Search = null, string? Supplier = null,
 public sealed record SupplyEvent(string Kind, DateOnly Date, decimal Quantity)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? Id { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SourceKind { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SourceUnclear { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Operator { get; init; }
@@ -61,6 +67,10 @@ public sealed partial class ProductionTrackingService
 {
     private const int SupplyPageSize = 30;
 
+    private static decimal SupplyEffectiveQuantity(ProductionTrackingState state, ProductionLot lot) => lot.Quantity
+        - ProductionFlowRules.ActiveMovements(state, lot.Id).Where(item =>
+            ProductionQuantityFlow.IsRemoval(item.Kind)).Sum(item => item.Quantity);
+
     private static IEnumerable<SupplyRow> SupplyRows(ProductionTrackingRecord record, Project project,
         IReadOnlyDictionary<Guid, ProductionSupplier> directory, DateOnly today, bool canAssign, bool history = false, bool includeTime = false)
     {
@@ -78,7 +88,7 @@ public sealed partial class ProductionTrackingService
             // 只遍历当前批次的流水，交货和合格沿用制造数量规则。
             var local = state with { Lots = [lot], Movements = moves[lot.Id].ToArray() };
             decimal Total(string kind) => ProductionTrackingRules.Total(local, lot.Id, kind);
-            var quantity = lot.Quantity - Total("Cancelled") - Total("Transferred") - Total("TaskCancelled") - Total("Scrap");
+            var quantity = SupplyEffectiveQuantity(local, lot);
             if (quantity <= 0 && !history) continue;
             var active = ProductionTrackingRules.IsActive(state) && !lot.Frozen && !lot.Paused && ProductionQuantityFlow.Paused(local, lot) == 0;
             var delivered = Math.Min(quantity, Total("ExternalDelivered"));
@@ -143,13 +153,15 @@ public sealed partial class ProductionTrackingService
     {
         var (today, all) = await SupplyDataAsync(actor, role, ct);
         var search = filter.Search?.Trim();
+        var exactLot = Guid.TryParse(search, out var lotId);
         var rows = all.Where(r => (string.IsNullOrEmpty(filter.Supplier) || r.Supplier == filter.Supplier)
                 && (string.IsNullOrEmpty(filter.Project) || r.Project == filter.Project)
                 && (string.IsNullOrEmpty(filter.Owner) || (filter.Owner == "@mine" ? actor == r.Owner :
                     filter.Owner == "@none" ? r.Owner == "" : r.Owner == filter.Owner))
                 && (string.IsNullOrEmpty(filter.Category) || r.Log.Category == filter.Category)
-                && (string.IsNullOrEmpty(search) || $"{r.Project} {r.ProjectName} {r.Package} {r.MaterialCode} {r.Drawing} {r.Name} {r.Supplier} {r.OwnerName}"
-                    .Contains(search, StringComparison.OrdinalIgnoreCase))).ToArray();
+                && (string.IsNullOrEmpty(search) || exactLot && r.LotId == lotId
+                    || $"{r.Project} {r.ProjectName} {r.Package} {r.MaterialCode} {r.Drawing} {r.Name} {r.Supplier} {r.OwnerName}"
+                        .Contains(search, StringComparison.OrdinalIgnoreCase))).ToArray();
         string[] metrics = ["全部", "待交货", "待跟进", "已延期", "今日到期", "3天内到期", "7天内到期", "未结异常", "加急", "风险", "待确认", "节点逾期", "已交货", "返工待交货", "返工逾期", "返工待收货", "待复检"];
         var counts = metrics.ToDictionary(key => key, key => rows.Count(r => r.Matches(key, today)));
         var matched = rows.Where(r => r.Matches(filter.Metric, today))
@@ -198,7 +210,7 @@ public sealed partial class ProductionTrackingService
                 || !state.Lines.Any(l => l.Id == lot.LineId && l.NameplateContent is null))
                 throw new PdmConflictException("批次暂停或变更中，请先处理制造任务。");
             decimal Total(string kind) => ProductionTrackingRules.Total(state, lot.Id, kind);
-            var quantity = lot.Quantity - Total("Cancelled") - Total("Transferred") - Total("TaskCancelled") - Total("Scrap");
+            var quantity = SupplyEffectiveQuantity(state, lot);
             if (quantity <= 0 || (command.Kind is "Contact" or "Plan" or "Promise" && Total("ExternalDelivered") >= quantity))
                 throw new PdmConflictException("该批次已交货或没有有效需求，请刷新。");
             var rework = command.Kind is "ReworkContact" or "ReworkPromise";
