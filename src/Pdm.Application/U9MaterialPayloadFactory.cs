@@ -29,8 +29,7 @@ public static class U9MaterialPayloadFactory
     }
 
     /// <summary>
-    /// PLM 建档的料品在 U9C 统一按 2020-01-01 生效：U9C 要求 BOM 生效日期不得早于单内料品的生效日期，
-    /// 固定一个足够早的日期即可保证 BOM 内所有物料生效日期都早于 BOM 生效日期。
+    /// PLM 建档的默认生效日。历史 BOM 可能更早，创建 BOM 时按 U9C 返回的实际料品有效期核对。
     /// </summary>
     public static readonly DateOnly MaterialEffectiveDate = new(2020, 1, 1);
 

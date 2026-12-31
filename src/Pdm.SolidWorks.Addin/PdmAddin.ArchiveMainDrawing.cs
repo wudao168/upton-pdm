@@ -10,11 +10,14 @@ namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
 {
-    private ArchiveMainDrawingReview ReadArchiveMainDrawing(CadTreeNode root, DocumentDto registered, ProjectDto project = null)
+    private ArchiveMainDrawingReview ReadArchiveMainDrawing(CadTreeNode root, DocumentDto registered,
+        ProjectDto project = null, bool identityOnly = false)
     {
         if (registered != null && (registered.Id != root.DocumentId || project != null && registered.ProjectId != project.Id))
             registered = null;
         var review = ArchiveMainDrawingReview.ForSource(root.FullPath, root.Configuration, registered?.Id, registered?.Name);
+        review.IdentityOnly = identityOnly;
+        review.HasComparisonFields = !identityOnly;
         if (project != null) review = review.ForProject(project.Id, project.Name, project.SerialNumbers);
         try
         {
@@ -23,6 +26,7 @@ public sealed partial class PdmAddin
             review.DocumentLoaded = true;
             if (root.Kind != CadDocumentKind.Drawing)
                 review.Configuration = document.ConfigurationManager?.ActiveConfiguration?.Name ?? review.Configuration;
+            if (identityOnly) return review;
             var extension = document.Extension;
             if (extension == null) return review;
             var configuration = root.Kind == CadDocumentKind.Drawing ? null : review.Configuration;
@@ -119,7 +123,8 @@ public sealed partial class PdmAddin
             throw MainDrawingChanged("归属项目");
         // A new local file can receive its first binding during registration preflight.
         // Keep its original file-based name until the next selection.
-        var actual = ReadArchiveMainDrawing(currentTree, confirmed.RegisteredDocumentId.HasValue ? registered : null, project);
+        var actual = ReadArchiveMainDrawing(currentTree, confirmed.RegisteredDocumentId.HasValue ? registered : null,
+            project, confirmed.IdentityOnly);
         var differences = string.Join("、", confirmed.Differences(actual));
         if (differences.Length != 0) throw MainDrawingChanged(differences);
     }

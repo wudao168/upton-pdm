@@ -33,7 +33,7 @@ public sealed class U9BomCreateRecoveryTests(Xunit.Abstractions.ITestOutputHelpe
         public Task<ProjectBomU9AutomaticResult> Run() => Service.SynchronizeApprovedAsync(Id, Electrical, "admin", default);
         public Task<ProjectBomU9SyncPreview> Preview() => Service.PreviewAsync(Id, Electrical, "admin", UserRole.Administrator, default);
         public async Task<U9BomLedger> Ledger() => Assert.Single(await Repo.ReadBomLedgersAsync(Id, default));
-        public async Task Seed()
+        public async Task Seed(bool historicalRoot = false)
         {
             Id = (await Repo.CreateProjectAsync(new("P702248", "9625拧紧设备", "admin", "vault", "release"), "admin", default)).Id;
             await Materials.SaveIntegrationConfigurationAsync(new("http://u9.example.test/U9", "01", "7", "pdm", "PDM", "protected:test-secret",
@@ -41,12 +41,30 @@ public sealed class U9BomCreateRecoveryTests(Xunit.Abstractions.ITestOutputHelpe
             var header = await AddMaterial(Materials, MaterialKind.Product, MaterialApprovalStatus.Approved, "0201", Mother, Mother, true,
                 DateTimeOffset.Parse("2019-12-01T00:00:00+08:00"));
             await Repo.SaveProjectBomHeaderBindingAsync(Id, Electrical, header.Id, 0, "admin", default);
+            if (historicalRoot)
+            {
+                const string root = "03020006660";
+                var master = await AddMaterial(Materials, MaterialKind.Product, MaterialApprovalStatus.Approved, "0302", root, root, true);
+                await Repo.SaveProjectBomHeaderBindingAsync(Id, ProjectBomHeaderKind.Master, master.Id, 0, "admin", default);
+                var inherited = DateTimeOffset.Parse("2019-12-01T00:00:00+08:00");
+                U9BomComponentReference Old(int seq, string code) => new(seq, null, code, null, null, 1, "001", "个", 1, 0,
+                    true, inherited, null, null, null, 0, 0, false, false);
+                Client.RootBom = new(null, root, null, "A1", "7", null, 0, 1, "001", null, inherited,
+                    null, 0, 0, 0, "P702248", "历史主清单", null, false, 0, 0, [Old(10, "02010010337"), Old(20, "02010010336")]);
+                Client.ItemValidity[Mother] = new(new(2020, 1, 1), DateOnly.MaxValue);
+            }
             var rows = new List<BomItem>();
+            string[] codes = ["01010004426","01010004060","01010000156","01010000601","01010002494","01020158086",
+                "01010000508","01010000530","01010001141","01020066646","01010000465","01010000485","01010005126",
+                "01010000441","01010001645","01010000691","01010003523","01010002906","01010004560","01010001122",
+                "01010000712","01010001133","0104070000365","01010000492","01010000406","01010002149","01010002150",
+                "01010000394","01010000395","01010000399","01010000401","01010000405","01010002795","01010001144"];
+            int[] amounts = [1,1,1,1,1,1,1,1,1,1,1,1,3,1,1,1,1,1,6,6,1,1,1,2,4,2,2,2,2,2,1,9,1,1];
             for (var i = 1; i <= 34; i++)
             {
-                var code = $"0101{i:0000000}";
+                var code = historicalRoot ? codes[i - 1] : $"0101{i:0000000}";
                 await AddMaterial(Materials, MaterialKind.Standard, MaterialApprovalStatus.Approved, "0101", code, code, true);
-                rows.Add(new(Guid.NewGuid(), Id, BomKind.Electrical, i, code, "电气件", 1, "001", null, null, "A", true));
+                rows.Add(new(Guid.NewGuid(), Id, BomKind.Electrical, i, code, "电气件", historicalRoot ? amounts[i - 1] : 1, "001", null, null, "A", true));
             }
             await Repo.CreateReleasePackageAsync(new ReleasePackage(Guid.NewGuid(), Id, "RP-P702248-0-20261231-0002",
                 ReleasePackageState.Published, Guid.NewGuid(), "BOM", "BOM", [], Time.Now, Time.Now, "test")
@@ -59,6 +77,117 @@ public sealed class U9BomCreateRecoveryTests(Xunit.Abstractions.ITestOutputHelpe
             Client.DisconnectBeforeCreate = false;
             Time.Now = Time.Now.AddMinutes(3);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task P702248_HistoricalRoot_CreatesOnlyElectricalOnce(bool manual)
+    {
+        var f = new Fixture();
+        await f.Seed(historicalRoot: true);
+        var root = JsonSerializer.Serialize(f.Client.RootBom);
+        var clock = Stopwatch.StartNew();
+        var preview = (await f.Preview()).WritePreview!;
+        var elapsed = clock.Elapsed.TotalMilliseconds;
+        Assert.Equal(new DateOnly(2020, 1, 1), preview.HierarchyEffectiveDate);
+        Assert.Equal(34, preview.AddedComponentCount);
+        Assert.Equal(63, preview.ComponentChanges.Sum(c => c.Quantity));
+        Assert.Equal(0, f.Client.BomWriteCount);
+        clock.Restart();
+        if (manual)
+            await f.Service.ExecuteAsync(f.Id, Electrical, preview.RequestSha256, preview.RequiredConfirmation,
+                "admin", UserRole.Administrator, default);
+        else
+            Assert.Equal(ProjectBomU9AutomaticState.Created, (await f.Run()).State);
+        var write = clock.Elapsed.TotalMilliseconds;
+        Assert.Equal("2020-01-01", f.Client.LastBomEffectiveDate);
+        Assert.Equal(34, f.Client.LastComponentEffectiveDates.Count);
+        Assert.All(f.Client.LastComponentEffectiveDates, value => Assert.Equal("2020-01-01", value));
+        var checks = f.Client.ValidityRequests.Count;
+        Assert.All(f.Client.ValidityRequests, batch => Assert.Equal(35, batch.Distinct().Count()));
+        clock.Restart();
+        Assert.Equal(ProjectBomU9AutomaticState.UpToDate, (await f.Run()).State);
+        Assert.Equal(ProjectBomU9SyncState.UpToDate, (await f.Preview()).State);
+        Assert.Equal(checks, f.Client.ValidityRequests.Count);
+        Assert.Equal(root, JsonSerializer.Serialize(f.Client.RootBom));
+        Assert.Equal(0, f.Client.ItemWriteCount);
+        Assert.Equal(1, f.Client.BomWriteCount);
+        var ledger = await f.Ledger();
+        Assert.Equal(Mother, ledger.Key.ItemCode);
+        Assert.Equal(63m, ledger.Rows.Sum(row => row.UsageQty));
+        Assert.Null(ledger.Pending);
+        output.WriteLine($"P702248 手动={manual} 34行/63件 日期={f.Client.LastBomEffectiveDate} 预览={elapsed:F2}ms 执行={write:F2}ms 重复核对={clock.Elapsed.TotalMilliseconds:F2}ms 料号写入=0 BOM写入=1 历史主表未变化");
+    }
+
+    [Fact]
+    public async Task P702248_PriorDateRejection_NeedsFreshManualConfirmation()
+    {
+        var f = new Fixture();
+        await f.Seed(historicalRoot: true);
+        var original = JsonSerializer.Serialize(f.Client.RootBom);
+        // Recreate the old, rejected payload, then restore the actual U9C validity information.
+        f.Client.ItemValidity.Clear();
+        var old = (await f.Preview()).WritePreview!;
+        Assert.Equal(new DateOnly(2019, 12, 1), old.HierarchyEffectiveDate);
+        f.Client.RejectCreate = true;
+        await Assert.ThrowsAsync<PdmRuleException>(f.Run);
+        Assert.True((await f.Ledger()).Pending!.AutomaticCreateBlocked);
+        f.Time.Now = f.Time.Now.AddMinutes(4);
+        f.Client.RejectCreate = false;
+        f.Client.ItemValidity[Mother] = new(new(2020, 1, 1), DateOnly.MaxValue);
+        await Assert.ThrowsAsync<U9BomReviewRequiredException>(f.Run);
+        await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.ExecuteAsync(f.Id, Electrical,
+            old.RequestSha256, old.RequiredConfirmation, "admin", UserRole.Administrator, default));
+        Assert.Equal(1, f.Client.BomWriteCount);
+        var preview = await f.Preview();
+        Assert.Equal(ProjectBomU9SyncState.ReviewRequired, preview.State);
+        var corrected = preview.WritePreview!;
+        Assert.Equal(new DateOnly(2020, 1, 1), corrected.HierarchyEffectiveDate);
+        Assert.NotEqual(old.RequestSha256, corrected.RequestSha256);
+        await f.Service.ExecuteAsync(f.Id, Electrical, corrected.RequestSha256, corrected.RequiredConfirmation,
+            "admin", UserRole.Administrator, default);
+        Assert.Equal(ProjectBomU9AutomaticState.UpToDate, (await f.Run()).State);
+        Assert.Null((await f.Ledger()).Pending);
+        Assert.Equal(2, f.Client.BomWriteCount); // One rejection, then one confirmed create.
+        Assert.Equal(0, f.Client.ItemWriteCount);
+        Assert.Equal(original, JsonSerializer.Serialize(f.Client.RootBom));
+    }
+
+    [Fact]
+    public async Task P702248_ChildBoundsAndPreviewChanges_AreCheckedBeforeWriting()
+    {
+        var f = new Fixture();
+        await f.Seed(historicalRoot: true);
+        var preview = (await f.Preview()).WritePreview!;
+        const string child = "01010004426";
+        f.Client.ItemValidity[child] = new(new(2023, 4, 1), new(2031, 5, 1));
+        await Assert.ThrowsAsync<PdmRuleException>(() => f.Service.ExecuteAsync(f.Id, Electrical,
+            preview.RequestSha256, preview.RequiredConfirmation, "admin", UserRole.Administrator, default));
+        Assert.Equal(0, f.Client.BomWriteCount);
+        var refreshed = (await f.Preview()).WritePreview!;
+        using var json = JsonDocument.Parse(refreshed.RequestPreview);
+        var row = json.RootElement[0].GetProperty("BOMComponents").EnumerateArray()
+            .Single(row => row.GetProperty("ItemMaster").GetProperty("Code").GetString() == child);
+        Assert.Equal("2023-04-01", row.GetProperty("EffectiveDate").GetString());
+        Assert.Equal("2031-05-01", row.GetProperty("DisableDate").GetString());
+        Assert.Equal(ProjectBomU9AutomaticState.Created, (await f.Run()).State);
+        Assert.Single(f.Client.LastComponentEffectiveDates, date => date == "2023-04-01");
+        Assert.Equal(33, f.Client.LastComponentEffectiveDates.Count(date => date == "2020-01-01"));
+    }
+
+    [Fact]
+    public async Task P702248_NoCommonValidity_BlocksManualAndAutomaticBeforeLedger()
+    {
+        var f = new Fixture();
+        await f.Seed(historicalRoot: true);
+        f.Client.ItemValidity[Mother] = new(new(2020, 1, 1), new(2028, 1, 1));
+        f.Client.ItemValidity["01010004426"] = new(new(2029, 1, 1), DateOnly.MaxValue);
+        Assert.Contains("01010004426", (await Assert.ThrowsAsync<PdmRuleException>(f.Preview)).Message);
+        await Assert.ThrowsAsync<PdmRuleException>(f.Run);
+        Assert.Empty(await f.Repo.ReadBomLedgersAsync(f.Id, default));
+        Assert.Equal(0, f.Client.BomWriteCount);
+        Assert.Equal(0, f.Client.ItemWriteCount);
     }
 
     [Fact]

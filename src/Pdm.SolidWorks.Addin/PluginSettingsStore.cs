@@ -15,6 +15,7 @@ internal sealed class PluginSettings
     public int PlannedTaskScrollIntervalSeconds { get; set; } = 30;
     public int CacheLimitGigabytes { get; set; } = 20;
     public bool BlockArchiveOnMissingReferences { get; set; }
+    public bool CheckDrawingNumberAndSerial { get; set; } = true;
 
     public void Normalize()
     {

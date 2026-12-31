@@ -13,6 +13,7 @@ internal sealed class PluginSettingsDialog : Form
     private readonly Label connectionStatus = new Label();
     private readonly Label installedVersion = new Label();
     private readonly CheckBox blockMissingReferences = new CheckBox();
+    private readonly CheckBox checkDrawingNumberAndSerial = new CheckBox();
     private readonly ComboBox plannedTaskScrollInterval = new ComboBox();
     private readonly Button saveButton = new Button();
     private readonly Button cancelButton = new Button();
@@ -151,6 +152,13 @@ internal sealed class PluginSettingsDialog : Form
         plannedTaskScrollInterval.Margin = Padding.Empty;
         plannedTaskScrollInterval.AccessibleName = "任务滚动间隔";
         taskLayout.Controls.Add(plannedTaskScrollInterval, 1, 0);
+        checkDrawingNumberAndSerial.Text = "校验图号和序列号";
+        checkDrawingNumberAndSerial.AccessibleName = checkDrawingNumberAndSerial.Text;
+        checkDrawingNumberAndSerial.AccessibleDescription = "关闭后隐藏存档主图对照，仍需点击「确认提交」。";
+        checkDrawingNumberAndSerial.Checked = initialSettings.CheckDrawingNumberAndSerial;
+        checkDrawingNumberAndSerial.Margin = new Padding(16, 0, 0, 0);
+        checkDrawingNumberAndSerial.Dock = DockStyle.Fill;
+        taskLayout.Controls.Add(checkDrawingNumberAndSerial, 2, 0);
         blockMissingReferences.Text = "引用缺失记入诊断，存档与获取可继续";
         blockMissingReferences.Enabled = false;
         blockMissingReferences.AccessibleName = blockMissingReferences.Text;
@@ -325,6 +333,7 @@ internal sealed class PluginSettingsDialog : Form
                 ServerAddress = serverAddress.Text,
                 CacheLimitGigabytes = (int)cacheLimit.Value,
                 BlockArchiveOnMissingReferences = blockMissingReferences.Checked,
+                CheckDrawingNumberAndSerial = checkDrawingNumberAndSerial.Checked,
             });
             connectionStatus.ForeColor = Color.FromArgb(0, 128, 96);
             connectionStatus.Text = result?.Message ?? "设置已保存";
@@ -347,6 +356,7 @@ internal sealed class PluginSettingsDialog : Form
         actionRunning = running;
         serverAddress.Enabled = !running;
         plannedTaskScrollInterval.Enabled = !running;
+        checkDrawingNumberAndSerial.Enabled = !running;
         cacheLimit.Enabled = !running;
         cleanupCacheButton.Enabled = !running && CleanControlledCache != null;
         testConnectionButton.Enabled = !running;

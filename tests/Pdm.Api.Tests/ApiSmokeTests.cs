@@ -2943,6 +2943,11 @@ public sealed class TestCrmCredentialProtector : ICrmCredentialProtector
 
 public sealed class TestU9OpenApiClient : IU9OpenApiClient, IU9BomQueryClient
 {
+    public Task<IReadOnlyDictionary<string, U9BomItemValidity>> QueryBomItemValidityAsync(
+        string baseUrl, string token, string organizationCode, IReadOnlyList<string> itemCodes, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, U9BomItemValidity>>(itemCodes.Distinct()
+            .ToDictionary(code => code, _ => new U9BomItemValidity(new(1900, 1, 1), DateOnly.MaxValue)));
+
     public U9AuthenticationRequest? LastRequest { get; private set; }
     public U9ItemQueryResult QueryResult { get; set; } = new(0, null, []);
     public Queue<U9ItemQueryResult> QueryResults { get; } = new();

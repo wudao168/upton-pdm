@@ -11,110 +11,227 @@ internal static partial class Program
 {
  static void ComponentRenameAndFillScenario(Form host)
  {
-  foreach(var mode in new[]{"loaded","closed","lightweight","ancestor-lightweight","suppressed","not-attached","wrong-path","read-only","patterned","held-tree","embedded-unloaded"})
-   ComponentRenameCheck(host,mode);
+  ComponentRenameScenario();
   ModelFillCheck(false);ModelFillCheck(true);PropertyReadFailureCheck();PartialPropertyReadCheck();PartialPropertyCardScenario();
   ProjectIdentityFillCheck();
  }
 
- static void ComponentRenameCheck(Form host,string mode)
+ static readonly string[] ComponentRenameModes={"loaded","closed","lightweight","suppressed","not-attached","wrong-path",
+    "read-only","patterned","held-tree","embedded-unloaded","dirty-child","dirty-hidden","wrong-configuration"};
+ static void ComponentRenameScenario()=>RelatedRenameRegressions(ComponentRenameModes);
+
+ static void RelatedRenameRegressions(IEnumerable<string> modes)
  {
-  var interop=Type("PdmAddin").GetField("application",Flags).FieldType.Assembly;
-  var renameErrors=Type("PdmAddin").GetMethod("RenameDocumentErrorText",Flags).GetParameters()[0].ParameterType;
-  var patternedError=Convert.ToInt32(Enum.Parse(renameErrors,"swRenameDocumentError_PatternedComponent"));
-  var unloadedError=Convert.ToInt32(Enum.Parse(renameErrors,"swRenameDocumentError_NoModelLoaded"));
-  var folder=Path.Combine(Path.GetTempPath(),"pdm-component-rename-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
-  var rootPath=Path.Combine(folder,"ROOT.SLDASM");File.WriteAllText(rootPath,"root original");
-  var paths=new[]{Path.Combine(folder,"FIRST.SLDPRT"),Path.Combine(folder,"SECOND.SLDPRT")};
-  if(mode=="patterned")paths[1]=paths[0];
-  foreach(var path in paths)File.WriteAllText(path,"part original");
-  var ready=new[]{true,mode=="loaded"||mode=="held-tree"};
-  if(mode=="patterned")ready[1]=false;
-  var states=new[]{2,mode=="lightweight"||mode=="patterned"?1:mode=="suppressed"?0:2};
-  var modelPaths=(string[])paths.Clone();var selected=-1;var renames=0;var opens=0;var resolved=0;var activations=0;var parentState=1;
-  var models=new object[2];var components=new object[2];object active=null;object rootModel=null;
-  for(var index=0;index<2;index++)
+  var failures=new List<Exception>();
+  foreach(var mode in modes)
   {
-   var current=index;
-   models[index]=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true),call=>
+   try{RelatedRenameCheck(mode,ComponentRenameModes.Contains(mode));}
+   catch(Exception error){failures.Add(new Exception("Related rename "+mode,error));}
+  }
+  if(failures.Count!=0)throw new AggregateException(failures);
+ }
+
+ // The fake document's first line represents its contents. Remaining lines are its
+ // persisted native references, including repeated occurrences of the same file.
+ static void RelatedRenameCheck(string mode,bool children)
+ {
+  var type=Type("PdmAddin");var appType=type.GetField("application",Flags).FieldType;
+  System.Type Native(string name)=>appType.Assembly.GetType("SolidWorks.Interop.sldworks."+name,true);
+  var recoveryField=type.GetField("documentRenameRecoveryDirectory",Flags);var previous=recoveryField.GetValue(null);
+  var isolated=Path.Combine(Path.GetTempPath(),"pdm-rename-"+Guid.NewGuid().ToString("N"));
+  var folder=Directory.CreateDirectory(Path.Combine(isolated,"models")).FullName;
+  var recovery=Path.Combine(isolated,"recovery");
+  recoveryField.SetValue(null,recovery);
+  try
+  {
+   var rootPath=Path.Combine(folder,"旧总装.SLDASM");var newRoot=Path.Combine(folder,"QA-总装.SLDASM");
+   var first=Path.Combine(folder,"FIRST.SLDPRT");var second=Path.Combine(folder,"SECOND.SLDPRT");
+   var drawing=Path.Combine(folder,"不同名工程图.SLDDRW");
+   var parent=Path.Combine(Directory.CreateDirectory(Path.Combine(folder,"其他项目")).FullName,"父装配.SLDASM");
+   var hasParent=mode.EndsWith("-parent")||mode=="multiple-parents";
+   var repeated=mode=="patterned";
+   var rootChildren=children&&!repeated?new[]{first,mode=="not-attached"?first:second}:new[]{first,first};
+   File.WriteAllLines(rootPath,new[]{"assembly"}.Concat(rootChildren));
+   File.WriteAllLines(first,children?new[]{"first"}:new[]{"first",rootPath});
+   if(children&&!repeated)File.WriteAllLines(second,new[]{"second"});
+   File.WriteAllLines(drawing,new[]{"drawing",children?first:rootPath});
+   if(hasParent)File.WriteAllLines(parent,new[]{"parent",rootPath,rootPath});
+   if(mode=="multiple-parents")File.WriteAllLines(Path.Combine(folder,"另一父装配.SLDASM"),new[]{"other",rootPath});
+   if(mode=="read-only-local-dependent")File.SetAttributes(first,FileAttributes.ReadOnly);
+   var original=Directory.GetFiles(folder,"*",SearchOption.AllDirectories).ToDictionary(p=>p,File.ReadAllText);
+   object Node(string path,string kind)
    {
-    if(call.MethodName=="GetPathName")return current==1&&mode=="wrong-path"?Path.Combine(folder,"OTHER.SLDPRT"):modelPaths[current];
-    if(call.MethodName=="IsOpenedReadOnly")return current==1&&mode=="read-only";
-    if(call.MethodName=="SetReadOnlyState")return false;
-    if(call.MethodName=="GetSaveFlag")return false;
-    throw new Exception("Unexpected model mutation "+call.MethodName);
-   }).GetTransparentProxy();
-   object parent=null;
-   if(index==1&&mode=="ancestor-lightweight")parent=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.Component2",true),call=>
-   {if(call.MethodName=="GetParent")return null;if(call.MethodName=="GetSuppression")return parentState;if(call.MethodName=="get_Name2")return "SUB-1";if(call.MethodName=="SetSuppression2"){parentState=(int)call.Args[0];ready[1]=true;resolved++;return 0;}throw new Exception(call.MethodName);}).GetTransparentProxy();
-   components[index]=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.Component2",true),call=>
+    var node=New("CadTreeNode");Set(node,"FullPath",path);Set(node,"FileName",Path.GetFileName(path));
+    Set(node,"Kind",Enum.Parse(Type("CadDocumentKind"),kind));Set(node,"Configuration","CONFIG-A");return node;
+   }
+   var root=Node(rootPath,"Assembly");var rows=(IList)Get(root,"Children");
+   rows.Add(Node(first,"Part"));
+   if(children)rows.Add(Node(repeated?first:second,"Part"));
+   rows.Add(Node(drawing,"Drawing"));
+   if(mode=="owned-dependent"){Set(rows[0],"DocumentId",Guid.NewGuid());Set(rows[0],"CheckedOutBy","other-user");}
+   if(mode=="pending-dependent")Set(rows[0],"IsRenamePendingSave",true);
+   if(mode=="embedded-unloaded")Set(rows[1],"Status",Enum.Parse(Type("CadReferenceStatus"),"Virtual"));
+   if(mode=="embedded-virtual")
    {
-    if(call.MethodName=="get_Name2")return (current==0?"FIRST":"SECOND")+"-1";
-    if(call.MethodName=="GetPathName")return modelPaths[current];
-    if(call.MethodName=="GetModelDoc2")return ready[current]?models[current]:null;
-    if(call.MethodName=="GetParent")return parent;
-    if(call.MethodName=="GetSuppression")return states[current];
-    if(call.MethodName=="SetSuppression2"){states[current]=(int)call.Args[0];ready[current]=true;resolved++;return 0;}
-    if(call.MethodName=="Select4"){selected=current;return true;}
-    if(call.MethodName=="IsPatternInstance")return mode=="patterned"&&current==0;
+    var embedded=Node(Path.Combine(folder,"VIRTUAL.SLDPRT"),"Part");
+    Set(embedded,"Status",Enum.Parse(Type("CadReferenceStatus"),"Virtual"));rows.Add(embedded);
+   }
+   var targets=children?(repeated?new[]{first}:new[]{first,second}):new[]{rootPath};
+   var nodes=Array.CreateInstance(Type("CadTreeNode"),targets.Length);
+   var names=children?targets.Select((_,i)=>"RENAMED-"+i).ToArray():new[]{"QA-总装"};
+   var destinations=targets.Select((path,i)=>Path.Combine(folder,names[i]+Path.GetExtension(path))).ToArray();
+   for(var i=0;i<targets.Length;i++)nodes.SetValue(!children?root:mode=="held-tree"?Node(targets[i],"Part"):rows[i],i);
+   var cwd="original-working-directory";var active=rootPath;
+   var windows=new Dictionary<string,object>(StringComparer.OrdinalIgnoreCase);
+   var closed=new List<string>();var opened=new List<string>();var replacements=0;var saves=0;
+   var pack=new Proxy(Native("PackAndGo"),call=>{
+    if(call.MethodName=="set_IncludeDrawings"||call.MethodName=="set_IncludeSuppressed")return null;
+    if(call.MethodName=="GetDocumentNames")
+    {
+     var output=(object[])call.Args.Clone();output[0]=new[]{active,first,drawing};
+     return new ReturnMessage(true,output,output.Length,call.LogicalCallContext,call);
+    }
     throw new Exception(call.MethodName);
    }).GetTransparentProxy();
+   var extension=new Proxy(Native("ModelDocExtension"),call=>{
+    if(call.MethodName=="GetPackAndGo")return pack;
+    if(call.MethodName=="HasRenamedDocuments")return mode=="pending-native";
+    if(call.MethodName=="get_ToolboxPartType")return 0;
+    throw new Exception("Unplanned extension call "+call.MethodName);
+   }).GetTransparentProxy();
+   var configuration=new Proxy(Native("Configuration"),call=>call.MethodName=="get_Name"?"CONFIG-A":throw new Exception(call.MethodName)).GetTransparentProxy();
+   var manager=new Proxy(Native("ConfigurationManager"),call=>call.MethodName=="get_ActiveConfiguration"?configuration:throw new Exception(call.MethodName)).GetTransparentProxy();
+   object Component(string path)=>new Proxy(Native("Component2"),call=>{
+    switch(call.MethodName)
+    {
+     case "GetModelDoc2":return windows.TryGetValue(path,out var held)?held:null;
+     case "GetPathName":return path;
+     case "get_ReferencedConfiguration":return mode=="wrong-configuration"&&path==destinations[0]?"CHANGED":"CONFIG-A";
+     case "GetSuppression":case "GetSuppression2":return mode=="suppressed"?0:mode=="lightweight"?1:2;
+     default:throw new Exception("Unexpected instance operation "+call.MethodName);
+    }
+   }).GetTransparentProxy();
+   object Window(string path,bool visible=true)
+   {
+    var assemblyModel=path.EndsWith(".SLDASM");
+    object Dispatch(IMethodCallMessage call)
+    {
+     switch(call.MethodName)
+     {
+      case "GetPathName":return path;
+      case "GetTitle":return Path.GetFileName(path);
+      case "GetType":return assemblyModel?2:1;
+      case "get_Visible":return visible;
+      case "get_ConfigurationManager":return manager;
+      case "get_Extension":return extension;
+      case "IsOpenedReadOnly":return mode=="read-only"&&path==second;
+      case "GetSaveFlag":return mode=="dirty-root"&&path==rootPath||mode=="dirty-parent"&&path==parent
+       ||mode=="dirty-dependent"&&path==first||(mode=="dirty-child"||mode=="dirty-hidden")&&path==second;
+      case "Save3":saves++;throw new Exception("Unexpected automatic save");
+      case "GetComponents":return File.ReadAllLines(path).Skip(1).Select(p=>Component(
+       mode=="wrong-path"&&p==second?Path.Combine(folder,"other","SECOND.SLDPRT"):p)).ToArray();
+      case "GetViews":return Array.Empty<object>(); // AssemblyProxy also supports the drawing interface.
+      default:throw new Exception("Unexpected model call "+call.MethodName);
+     }
+    }
+    return windows[path]=assemblyModel?new AssemblyProxy(Native("ModelDoc2"),Dispatch).GetTransparentProxy()
+      :new Proxy(Native("ModelDoc2"),Dispatch).GetTransparentProxy();
+   }
+   Window(rootPath);
+   if(mode=="open-parent"||mode=="dirty-parent")Window(parent);
+   if(mode=="open-dependent"||mode=="dirty-dependent")Window(first);
+   if(mode=="loaded"||mode=="read-only"||mode=="dirty-child"||mode=="dirty-hidden")Window(second,mode!="dirty-hidden");
+   var initialWindows=windows.Keys.ToArray();
+   string lastOwner=null;
+   var app=new Proxy(appType,call=>{
+    switch(call.MethodName)
+    {
+     case "GetCurrentWorkingDirectory":return cwd;
+     case "SetCurrentWorkingDirectory":cwd=(string)call.Args[0];return true;
+     case "get_ActiveDoc":return active==null?null:windows[active];
+     case "GetDocuments":return windows.Values.ToArray();
+     case "GetDocumentDependencies2":
+      var file=(string)call.Args[0];cwd=Path.GetDirectoryName(file);
+      var lines=File.ReadAllLines(file);
+      if(mode=="readback-omits-drawing"&&lines[0]=="drawing"&&lines.Contains(newRoot))return Array.Empty<string>();
+      return lines.Skip(1).SelectMany(p=>new[]{Path.GetFileName(p),p}).ToArray();
+     case "CloseDoc":
+      var path=windows.Keys.Single(p=>Path.GetFileName(p)==(string)call.Args[0]);
+      closed.Add(path);windows.Remove(path);if(active==path)active=windows.Keys.FirstOrDefault();return null;
+     case "ReplaceReferencedDocument":
+      var stage=(string)call.Args[0];var oldPath=(string)call.Args[1];var nextPath=(string)call.Args[2];
+      if(original.ContainsKey(stage)||!File.Exists(nextPath))throw new Exception("Not a staged replacement");
+      var content=File.ReadAllLines(stage);if(!content.Contains(oldPath))throw new Exception("Wrong source path");
+      var owner=original.Keys.Single(p=>original[p].StartsWith(content[0]+Environment.NewLine,StringComparison.Ordinal));
+      replacements++;
+      if(mode=="replace-failure"&&replacements==2)return false;
+      if(mode=="concurrent-edit"&&lastOwner!=null)File.WriteAllText(lastOwner,"external user change");
+      if(mode=="concurrent-before-write")File.WriteAllText(owner,"external user change");
+      lastOwner=owner;
+      File.WriteAllLines(stage,content.Select(v=>v==oldPath?nextPath:v));return true;
+     case "OpenDoc6":
+      var requested=(string)call.Args[0];opened.Add(requested);
+      if(mode=="reopen-failure"&&requested==newRoot)throw new InvalidOperationException("模拟复开失败");
+      if(!File.Exists(requested)||(string)call.Args[3]!="CONFIG-A")throw new Exception("Incorrect reopen path or configuration");
+      active=requested;return Window(active);
+     case "ActivateDoc3":
+      active=windows.Keys.Single(p=>Path.GetFileName(p)==(string)call.Args[0]);return windows[active];
+     default:throw new Exception("Unexpected native operation "+call.MethodName);
+    }
+   }).GetTransparentProxy();
+   var plugin=New("PdmAddin");SetField(plugin,"application",app);SetField(plugin,"currentTree",root);
+   Exception rejected=null;
+   try
+   {
+    if(!(bool)type.GetMethod("RunRenameAcceptance",Flags).Invoke(plugin,new object[]{nodes,names,new[]{folder}}))
+     throw new Exception("Unexpected cancellation");
+   }
+   catch(TargetInvocationException error)when(error.InnerException is IOException||error.InnerException is InvalidOperationException){rejected=error.InnerException;}
+   var success=new[]{"context-and-drawing","embedded-virtual","open-dependent","closed-parent","open-parent",
+    "loaded","closed","lightweight","suppressed","patterned","held-tree"}.Contains(mode);
+   var failedAfterWrite=new[]{"replace-failure","reopen-failure","readback-omits-drawing","concurrent-edit","concurrent-before-write","wrong-configuration"}.Contains(mode);
+   if(success!=(rejected==null)||saves!=0||cwd!="original-working-directory"||(int)Field(plugin,"draftSnapshotInProgress")!=0)
+    throw new Exception("Incorrect related rename result "+mode,rejected);
+   if(mode.StartsWith("dirty-")&&!rejected.Message.Contains("未保存"))
+    throw new Exception("Unsaved document was rejected for an unrelated reason "+mode,rejected);
+   string Final(string path){var index=Array.IndexOf(targets,path);return success&&index>=0?destinations[index]:path;}
+   if(success)
+   {
+    foreach(var pair in original)
+    {
+     var expected=pair.Value;
+     for(var i=0;i<targets.Length;i++)expected=expected.Replace(targets[i],destinations[i]);
+     if(File.ReadAllText(Final(pair.Key))!=expected)throw new Exception("Lost content or reference "+pair.Key);
+    }
+    if(targets.Any(File.Exists)||replacements==0||closed.Count==0||opened.Count==0)throw new Exception("Incomplete persisted rename "+mode);
+    foreach(var row in rows.Cast<object>().Prepend(root))
+     if(targets.Contains((string)Get(row,"FullPath"))||(bool)Get(row,"IsRenamePendingSave"))throw new Exception("Tree retained a pending rename");
+   }
+   else if(mode.StartsWith("concurrent-"))
+   {
+    if(!original.Keys.Any(p=>File.Exists(p)&&File.ReadAllText(p)=="external user change"))throw new Exception("Concurrent change was lost");
+    if(mode=="concurrent-before-write"&&(File.Exists(newRoot)||!File.Exists(rootPath)||File.ReadAllText(rootPath)!=original[rootPath]))
+     throw new Exception("Prior rename not reverted after a concurrent edit",rejected);
+   }
+   else
+   {
+    if(original.Any(p=>!File.Exists(p.Key)||File.ReadAllText(p.Key)!=p.Value)||destinations.Any(File.Exists))
+     throw new Exception("Partial rename "+mode,rejected);
+    if(!failedAfterWrite&&(closed.Count!=0||opened.Count!=0||replacements!=0))throw new Exception("Preflight modified windows or files "+mode,rejected);
+   }
+   if(mode!="concurrent-edit"&&(active!=Final(rootPath)||!new HashSet<string>(initialWindows.Select(Final)).SetEquals(windows.Keys)))
+    throw new Exception("Window restoration failed "+mode,rejected);
+   if(mode=="read-only-local-dependent"&&(File.GetAttributes(first)&FileAttributes.ReadOnly)==0)throw new Exception("Read-only flag changed");
+   if(failedAfterWrite!=(Directory.Exists(recovery)&&Directory.EnumerateFiles(recovery,"rename.json",SearchOption.AllDirectories).Any()))
+    throw new Exception("Unexpected recovery state "+mode,rejected);
+   Console.WriteLine("PASS: related rename "+mode);
   }
-  var extension=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDocExtension",true),call=>
+  finally
   {
-   if(call.MethodName!="RenameDocument")throw new Exception(call.MethodName);
-   if(mode=="patterned"&&selected==0)return patternedError;
-   if(selected<0)throw new Exception("No component selected");
-   if(!ready[selected])return unloadedError;
-   renames++;var old=modelPaths[selected];var renamed=Path.Combine(folder,(string)call.Args[0]+".SLDPRT");
-   for(var i=0;i<2;i++)if(modelPaths[i]==old)modelPaths[i]=renamed;
-   return 0;
-  }).GetTransparentProxy();
-  rootModel=new AssemblyProxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true),call=>
-  {
-   if(call.MethodName=="GetType")return 2;if(call.MethodName=="GetPathName")return rootPath;if(call.MethodName=="GetTitle")return "ROOT.SLDASM";
-   if(call.MethodName=="GetComponents")return components;if(call.MethodName=="get_Extension")return extension;if(call.MethodName=="get_SelectionManager")return null;
-   if(call.MethodName=="ClearSelection2"){selected=-1;return null;}if(call.MethodName=="IsOpenedReadOnly"||call.MethodName=="GetSaveFlag")return false;
-   throw new Exception(call.MethodName);
-  }).GetTransparentProxy();active=rootModel;
-  var appType=Type("PdmAddin").GetField("application",Flags).FieldType;
-  var app=new Proxy(appType,call=>
-  {
-   if(call.MethodName=="get_ActiveDoc")return active;
-   if(call.MethodName=="GetDocuments")return new[]{rootModel}.Concat(models.Where((model,index)=>ready[index])).ToArray();
-   if(call.MethodName=="GetDocumentVisible")return true;if(call.MethodName=="DocumentVisible")return null;
-   if(call.MethodName=="OpenDoc6"){opens++;if((string)call.Args[0]!=paths[1])throw new Exception("Opened another file");if(mode!="not-attached")ready[1]=true;active=models[1];return models[1];}
-   if(call.MethodName=="ActivateDoc3"){activations++;active=rootModel;return rootModel;}
-   throw new Exception("Unexpected native operation "+call.MethodName);
-  }).GetTransparentProxy();
-  var root=New("CadTreeNode");Set(root,"FullPath",rootPath);Set(root,"FileName","ROOT.SLDASM");Set(root,"Kind",Enum.ToObject(Type("CadDocumentKind"),0));
-  var requests=Array.CreateInstance(Type("BatchDocumentRenameRequest"),mode=="patterned"?1:2);var nodes=new object[2];
-  for(var index=0;index<2;index++)
-  {
-   nodes[index]=New("CadTreeNode");Set(nodes[index],"FullPath",paths[index]);Set(nodes[index],"FileName",Path.GetFileName(paths[index]));Set(nodes[index],"Kind",Enum.ToObject(Type("CadDocumentKind"),1));Set(nodes[index],"Configuration","默认");Set(nodes[index],"ComponentSelectionName",(index==0?"FIRST":"SECOND")+"-1");
-   if(index==1&&mode=="embedded-unloaded")Set(nodes[index],"Status",Enum.ToObject(Type("CadReferenceStatus"),4));
-   var treeNode=nodes[index];
-   if(mode=="held-tree"){treeNode=New("CadTreeNode");Set(treeNode,"FullPath",paths[index]);Set(treeNode,"FileName",Path.GetFileName(paths[index]));Set(treeNode,"Kind",Enum.ToObject(Type("CadDocumentKind"),1));}
-   ((IList)Get(root,"Children")).Add(treeNode);
-   var item=RenamePropertyItem(nodes[index],new Dictionary<string,string>());
-   if(index<requests.Length)requests.SetValue(New("BatchDocumentRenameRequest",item,"RENAMED-"+index),index);
+   recoveryField.SetValue(null,previous);
+   foreach(var file in Directory.GetFiles(isolated,"*",SearchOption.AllDirectories))File.SetAttributes(file,FileAttributes.Normal);
+   Directory.Delete(isolated,true);
   }
-  var plugin=New("PdmAddin");SetField(plugin,"application",app);SetField(plugin,"currentTree",root);
-  using(var pane=(Control)New("PdmTaskPaneControl","改名回归"))
-  {
-   host.Controls.Add(pane);SetField(plugin,"taskPaneControl",pane);
-   var result=(IDictionary)Type("PdmAddin").GetMethod("ExecuteBatchDocumentRenames",Flags).Invoke(plugin,new object[]{requests,null});
-   var shouldFail=mode=="suppressed"||mode=="not-attached"||mode=="wrong-path"||mode=="read-only"||mode=="embedded-unloaded";
-   var successes=result.Values.Cast<string>().Count(status=>status=="已完成");
-   if(shouldFail?(renames!=0||successes!=0):(renames!=requests.Length||successes!=requests.Length))throw new Exception("Rename outcome "+mode+": "+string.Join(";",result.Values.Cast<string>()));
-   if(paths.Any(path=>File.ReadAllText(path)!="part original")||File.ReadAllText(rootPath)!="root original")throw new Exception("Preflight or pending rename wrote source bytes");
-   if(mode=="closed"&&(opens!=1||activations!=1))throw new Exception("Closed model was not safely loaded and root restored");
-   if((mode=="lightweight"||mode=="ancestor-lightweight")&&resolved==0)throw new Exception("Lightweight model was not resolved");
-   if(active!=rootModel)throw new Exception("Preparation left another document active after success/failure");
-   if(mode=="embedded-unloaded"&&opens!=0)throw new Exception("Embedded virtual model opened as an independent file");
-   if(mode=="held-tree")for(var i=0;i<2;i++)if((string)Get(nodes[i],"FullPath")!=modelPaths[i]||(string)Get(((IList)Get(root,"Children"))[i],"FullPath")!=modelPaths[i])throw new Exception("Held dialog row or refreshed tree retained old name");
-  }
-  Console.WriteLine("PASS: component rename validates every model before the first rename "+mode);
  }
 
  static object RenamePropertyItem(object node,Dictionary<string,string> values) => New("BatchPropertyEditItem",New("BatchOperationItem",node,1),"","","默认",values,new Dictionary<string,string>(),values.Keys.ToArray(),"","");

@@ -17940,7 +17940,7 @@ test('U9C BOM recovery shows the failed receipt before any manual preview', asyn
       categories: [{ kind: 'Electrical', itemCount: 34, effectiveCount: 34, unresolvedCount: 0, longLeadPublished: false, version: 'E-P702248-0-B01', releasedAt: '2026-12-31T12:57:11+08:00' }] }] })
     if (path.endsWith('/u9-preview')) return route.fulfill({ json: { projectId, kind: 'Electrical', itemCode: code, state: 'ReviewRequired', message: reason,
       componentCount: 34, writePreview: { operation: 0, requestSha256: 'test', requiredConfirmation: '创建 02011000003/A1',
-        addedComponentCount: 34, retainedHistoricalComponentCount: 0, quantityReconciliations: [], componentChanges: [] } } })
+        hierarchyEffectiveDate: '2020-01-01', addedComponentCount: 34, retainedHistoricalComponentCount: 0, quantityReconciliations: [], componentChanges: [] } } })
     if (path.endsWith('/u9-execute')) { writes++; return route.fulfill({ status: 409 }) }
     return route.fallback()
   })
@@ -17965,6 +17965,9 @@ test('U9C BOM recovery shows the failed receipt before any manual preview', asyn
   await page.screenshot({ path: testInfo.outputPath('review.png'), animations: 'disabled' })
   await page.getByRole('button', { name: '查看预览' }).click()
   await expect(page.getByText('确认创建BOM并同步子件')).toBeVisible()
+  await expect(page.locator('.u9-sync-preview__summary')).toContainText('2020-01-01')
+  await expect(page.locator('.u9-sync-preview__notes')).toContainText('已有 BOM 和历史子件的日期保持不变')
+  await page.screenshot({ path: testInfo.outputPath('dates.png'), animations: 'disabled' })
   await page.getByRole('button', { name: '取消', exact: true }).last().click()
   await expect(cell).toBeVisible()
   expect(writes).toBe(0)

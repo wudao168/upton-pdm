@@ -8,6 +8,47 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class U9OpenApiClientTests
 {
+    [Fact]
+    public async Task BomValidity_ReadsUniqueCodesInBatchesWithinOrganization()
+    {
+        var codes = Enumerable.Range(1, 51).Select(i => i.ToString("D11")).ToArray();
+        string Page(IEnumerable<string> items) => JsonSerializer.Serialize(new
+        {
+            ResCode = 0,
+            Data = items.Select(code => new { Code = code, Org = new { Code = "7" },
+                Effective = new { IsEffective = true, EffectiveDate = "2020-01-01 00:00:00", DisableDate = "9999-12-31 23:59:59" } })
+        });
+        var handler = new SequenceHandler(Page(codes.Take(50)), Page(codes.Skip(50)));
+        using var http = new HttpClient(handler);
+        var result = await new U9OpenApiClient(http).QueryBomItemValidityAsync(
+            "http://u9.example.test/U9", "token", "7", [.. codes, codes[0]], default);
+        Assert.Equal(51, result.Count);
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.All(result.Values, item => Assert.Equal(new U9BomItemValidity(new(2020, 1, 1), DateOnly.MaxValue), item));
+        Assert.All(handler.Requests, request =>
+        {
+            Assert.EndsWith("/webapi/CommonEntity/Query", request.Url);
+            using var json = JsonDocument.Parse(request.Body);
+            Assert.Equal("7", json.RootElement.GetProperty("Filters")[0].GetProperty("Value").GetString());
+        });
+    }
+
+    [Theory]
+    [InlineData("8", true, "2020-01-01", "9999-12-31", 1)]
+    [InlineData("7", false, "2020-01-01", "9999-12-31", 1)]
+    [InlineData("7", true, "", "9999-12-31", 1)]
+    [InlineData("7", true, "2020-01-01", "2019-12-31", 1)]
+    [InlineData("7", true, "2020-01-01", "9999-12-31", 0)]
+    [InlineData("7", true, "2020-01-01", "9999-12-31", 2)]
+    public async Task BomValidity_IncompleteAmbiguousOrInactiveStopsWrite(string org, bool enabled, string start, string end, int count)
+    {
+        var row = new { Code = "02011000003", Org = new { Code = org },
+            Effective = new { IsEffective = enabled, EffectiveDate = start, DisableDate = end } };
+        using var http = new HttpClient(new RecordingHandler(JsonSerializer.Serialize(new { ResCode = 0, Data = Enumerable.Repeat(row, count) })));
+        await Assert.ThrowsAsync<PdmRuleException>(() => new U9OpenApiClient(http)
+            .QueryBomItemValidityAsync("http://u9.example.test/U9", "token", "7", ["02011000003"], default));
+    }
+
     [Theory]
     [InlineData("""{"ResCode":0}""")]
     [InlineData("""{"ResCode":0,"Data":null}""")]

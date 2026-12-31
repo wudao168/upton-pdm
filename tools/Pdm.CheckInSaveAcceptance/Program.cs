@@ -33,6 +33,18 @@ internal static partial class Program
   }
   AppDomain.CurrentDomain.AssemblyResolve+=(_,e)=>{var path=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[0])),new AssemblyName(e.Name).Name+".dll");return File.Exists(path)?Assembly.LoadFrom(path):null;};
   assembly=Assembly.LoadFrom(Path.GetFullPath(args[0]));
+  if(args.Length>1&&args[1]=="--related-rename-regression")
+  {
+   try{RelatedRenameRegressions(RootRenameModes.Concat(ComponentRenameModes));}
+   catch(Exception error){Console.Error.WriteLine(error);Environment.ExitCode=1;}
+   return;
+  }
+  if(args.Length>1&&args[1]=="--archive-main-drawing-preference")
+  {
+   try{ArchiveMainDrawingPreferenceScenario();}
+   catch(Exception error){Console.Error.WriteLine(error);Environment.ExitCode=1;}
+   return;
+  }
   if(args.Length>1&&(args[1]=="--checkout-occurrence-session-regression"||args[1]=="--checkout-occurrence-session-fixture"))
   {
    try{if(args[1]=="--checkout-occurrence-session-fixture") CheckoutOccurrenceSessionFixture(args[2],args[3]); else CheckoutOccurrenceSessionScenario();}
@@ -1195,74 +1207,11 @@ internal static partial class Program
    }
   }
  }
- static void RootRenameScenario()
- {
-  var appType=Type("PdmAddin").GetField("application",Flags).FieldType;var interop=appType.Assembly;
-  var recoveryField=Type("PdmAddin").GetField("documentRenameRecoveryDirectory",Flags);var previousRecovery=recoveryField.GetValue(null);
-  foreach(var mode in new[]{"context-and-drawing","read-only-local-dependent","embedded-virtual","owned-dependent","open-dependent","replace-failure","reopen-failure","native-omits-drawing","concurrent-edit","concurrent-before-write","pending-dependent","pending-save-error","pending-save-omits-file"})
-  {
-   var folder=Path.Combine(Path.GetTempPath(),"pdm-root-rename-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
-   var oldPath=Path.Combine(folder,"旧总装.SLDASM");var newPath=Path.Combine(folder,"P700017-3.00.00.SLDASM");
-   var part=Path.Combine(folder,"PART.SLDPRT");var drawing=Path.Combine(folder,"不同名工程图.SLDDRW");
-   var virtualPath=Path.Combine(folder,"EMBEDDED.SLDPRT");if(mode=="embedded-virtual")File.WriteAllText(virtualPath,"embedded original bytes");
-   var recovery=Path.Combine(folder,"recovery");recoveryField.SetValue(null,recovery);
-   File.WriteAllText(oldPath,"original assembly bytes");File.WriteAllText(part,"original part bytes");File.WriteAllText(drawing,"original drawing bytes");
-   var pendingMode=mode.StartsWith("pending-");var pendingSave=pendingMode;var savedPart=Path.Combine(folder,"OLD-PART.SLDPRT");
-   if(pendingMode)File.Move(part,savedPart);
-   if(mode=="read-only-local-dependent")File.SetAttributes(part,FileAttributes.ReadOnly);
-   var loaded=true;var openPath=oldPath;var closes=0;var replaces=0;var cwd="original-working-directory";
-   object model=null,extension=null;
-   var pack=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.PackAndGo",true),call=>{
-    if(call.MethodName=="set_IncludeDrawings"||call.MethodName=="set_IncludeSuppressed")return null;
-    if(call.MethodName=="GetDocumentNames"){var output=(object[])call.Args.Clone();output[0]=mode=="native-omits-drawing"&&openPath==newPath?new[]{openPath,part}:new[]{openPath,pendingSave?savedPart:part,drawing};return new ReturnMessage(true,output,output.Length,call.LogicalCallContext,call);}throw new Exception(call.MethodName);
-   }).GetTransparentProxy();
-   extension=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDocExtension",true),call=>call.MethodName=="GetPackAndGo"?pack:call.MethodName=="HasRenamedDocuments"?false:throw new Exception(call.MethodName)).GetTransparentProxy();
-   var configuration=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.Configuration",true),call=>call.MethodName=="get_Name"?"CONFIG-A":throw new Exception(call.MethodName)).GetTransparentProxy();
-   var manager=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ConfigurationManager",true),call=>call.MethodName=="get_ActiveConfiguration"?configuration:throw new Exception(call.MethodName)).GetTransparentProxy();
-   model=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true),call=>{
-    switch(call.MethodName){case "GetPathName":return openPath;case "GetTitle":return Path.GetFileName(openPath);case "GetSaveFlag":return pendingSave;
-     case "Save3":if(pendingSave){if(mode=="pending-save-error"){call.Args[1]=1;return true;}pendingSave=false;if(mode!="pending-save-omits-file")File.Move(savedPart,part);}return true;
-     case "get_ConfigurationManager":return manager;case "get_Extension":return extension;default:throw new Exception(call.MethodName);}
-   }).GetTransparentProxy();
-   var dependent=new Proxy(interop.GetType("SolidWorks.Interop.sldworks.ModelDoc2",true),call=>call.MethodName=="GetPathName"?part:call.MethodName=="get_Visible"?true:call.MethodName=="IsOpenedReadOnly"?false:throw new Exception(call.MethodName)).GetTransparentProxy();
-   var app=new Proxy(appType,call=>{
-    switch(call.MethodName)
-    {
-     case "GetCurrentWorkingDirectory":return cwd;case "SetCurrentWorkingDirectory":cwd=(string)call.Args[0];return true;
-     case "GetDocuments":return loaded?(mode=="open-dependent"?new[]{model,dependent}:new[]{model}):new object[0];
-     case "GetDocumentDependencies2":var path=(string)call.Args[0];if(path==virtualPath)throw new Exception("Embedded component read independently");return path==part||path==savedPart||path==drawing?new[]{"CONTEXT",File.ReadAllText(path).Contains("new-context")?newPath:oldPath}:new string[0];
-     case "CloseDoc":loaded=false;closes++;return null;
-     case "ReplaceReferencedDocument":replaces++;var target=(string)call.Args[0];if(mode=="replace-failure"&&target==drawing)return false;
-      if(mode=="concurrent-edit"&&target==drawing)File.WriteAllText(part,"external user change");if(mode=="concurrent-before-write"&&target==part)File.WriteAllText(drawing,"external drawing change");File.AppendAllText(target,"|new-context");return true;
-     case "OpenDoc6":var requested=(string)call.Args[0];if(mode=="reopen-failure"&&requested==newPath){call.Args[4]=1;call.Args[5]=0;return null;}openPath=requested;loaded=true;call.Args[4]=0;call.Args[5]=0;return model;
-     case "ActivateDoc3":return model;
-     default:throw new Exception("Unexpected rename application call "+call.MethodName);
-    }
-   }).GetTransparentProxy();
-   var plugin=New("PdmAddin");SetField(plugin,"application",app);SetField(plugin,"authenticatedUsername","tester");
-   var root=New("CadTreeNode");Set(root,"FullPath",oldPath);Set(root,"FileName",Path.GetFileName(oldPath));Set(root,"Kind",Enum.Parse(Type("CadDocumentKind"),"Assembly"));
-   foreach(var path in new[]{part,drawing}){var node=New("CadTreeNode");Set(node,"FullPath",path);Set(node,"FileName",Path.GetFileName(path));Set(node,"Kind",Enum.Parse(Type("CadDocumentKind"),path==part?"Part":"Drawing"));if(mode=="owned-dependent"&&path==part){Set(node,"DocumentId",Guid.NewGuid());Set(node,"CheckedOutBy","other-user");}((IList)Get(root,"Children")).Add(node);}
-   if(pendingMode){var pending=((IList)Get(root,"Children"))[0];Set(pending,"SourceReferencePath",savedPart);Set(pending,"IsRenamePendingSave",true);}
-   if(mode=="embedded-virtual"){var node=New("CadTreeNode");Set(node,"FullPath",virtualPath);Set(node,"Status",Enum.Parse(Type("CadReferenceStatus"),"Virtual"));((IList)Get(root,"Children")).Add(node);}
-   SetField(plugin,"currentTree",root);var rejected=false;Exception renameError=null;
-   try{Type("PdmAddin").GetMethod("RenameRootDocumentAndReferences",Flags).Invoke(plugin,new object[]{root,model,newPath,null});}
-   catch(TargetInvocationException error)when(error.InnerException is IOException||error.InnerException is InvalidOperationException){rejected=true;renameError=error.InnerException;}
-   var success=mode=="context-and-drawing"||mode=="read-only-local-dependent"||mode=="embedded-virtual"||mode=="pending-dependent";
-   if(rejected==success||cwd!="original-working-directory"||(int)Field(plugin,"draftSnapshotInProgress")!=0)throw new Exception("Incorrect rename result "+mode+" "+renameError);
-   if(success){if(File.Exists(oldPath)||!File.Exists(newPath)||File.ReadAllText(newPath)!="original assembly bytes"||!File.ReadAllText(part).Contains("new-context")||!File.ReadAllText(drawing).Contains("new-context")||openPath!=newPath)throw new Exception("Rename lost bytes, references or active model");}
-   else if(pendingMode){if(!File.Exists(oldPath)||File.Exists(newPath)||File.Exists(part)||File.ReadAllText(savedPart)!="original part bytes"||closes!=0||replaces!=0)throw new Exception("Failed child save moved root or lost original bytes");}
-   else if(mode=="concurrent-edit"){if(File.ReadAllText(part)!="external user change"||!Directory.EnumerateFiles(recovery,"rename.json",SearchOption.AllDirectories).Any())throw new Exception("Concurrent edit overwritten or recovery omitted");}
-   else if(mode=="concurrent-before-write"){if(!File.Exists(oldPath)||File.Exists(newPath)||File.ReadAllText(part)!="original part bytes"||File.ReadAllText(drawing)!="external drawing change")throw new Exception("Unmodified external edit overwritten during rollback");}
-   else if(!File.Exists(oldPath)||File.Exists(newPath)||File.ReadAllText(part)!="original part bytes"||File.ReadAllText(drawing)!="original drawing bytes")throw new Exception("Failed rename left a partial file/reference change "+mode);
-   if(mode=="owned-dependent"||mode=="open-dependent")if(closes!=0||replaces!=0)throw new Exception("Rename permission/window preflight changed source files");
-   if(mode=="read-only-local-dependent"&&(File.GetAttributes(part)&FileAttributes.ReadOnly)==0)throw new Exception("Dependent read-only attribute not restored");
-   if(mode=="embedded-virtual"&&File.ReadAllText(virtualPath)!="embedded original bytes")throw new Exception("Embedded content changed during root rename");
-   if(mode!="concurrent-edit"&&Directory.Exists(recovery)&&Directory.GetFiles(recovery,"*",SearchOption.AllDirectories).Length!=0)throw new Exception("Completed rename left recovery garbage");
-   foreach(var file in Directory.GetFiles(folder,"*",SearchOption.AllDirectories))File.SetAttributes(file,FileAttributes.Normal);
-   Directory.Delete(folder,true);recoveryField.SetValue(null,previousRecovery);
-   Console.WriteLine("PASS: root rename preserves bytes/configuration and updates exact context/drawing references "+mode);
-  }
- }
+ static readonly string[] RootRenameModes={"context-and-drawing","read-only-local-dependent","embedded-virtual","owned-dependent",
+   "open-dependent","dirty-dependent","dirty-root","pending-dependent","pending-native","replace-failure",
+   "reopen-failure","readback-omits-drawing","concurrent-edit","concurrent-before-write","closed-parent",
+   "open-parent","dirty-parent","multiple-parents"};
+ static void RootRenameScenario()=>RelatedRenameRegressions(RootRenameModes);
  sealed class LifecycleControl:Control{public void RemoveHandle()=>DestroyHandle();}
  static void ReadOnlyOpenScenario()
  {

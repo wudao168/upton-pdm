@@ -454,6 +454,8 @@ public sealed partial class MaterialApiTests : IClassFixture<PdmApiFactory>
         var stampedExplain = Assert.Single(createPayload.RootElement.EnumerateArray()).GetProperty("Explain").GetString()!;
         Assert.StartsWith("pdm-bom-", marker);
         Assert.Contains($"[PDM:{marker}]", stampedExplain, StringComparison.OrdinalIgnoreCase);
+        // Confirm absence during request preparation and again immediately before writing.
+        fake.BomResults.Enqueue(new(0, null, []));
         fake.BomResults.Enqueue(new(0, null, []));
         var baseline = Existing(null, [ExistingComponent(10, "01020000057", 2m)], stampedExplain);
         fake.BomResults.Enqueue(new(0, null, [baseline]));

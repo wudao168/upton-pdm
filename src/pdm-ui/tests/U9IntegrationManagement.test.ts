@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import U9IntegrationManagement from '../src/components/U9IntegrationManagement.vue'
 import type { U9MaterialFullSyncSettings, U9MaterialSyncOption } from '../src/types'
@@ -150,7 +150,37 @@ describe('U9IntegrationManagement', () => {
     expect(interfacePage.get('input[name="u9InventoryQueryPath"]').element).toHaveProperty('value', '/webapi/Invtrans/QueryQohAndAvailable')
     expect(interfacePage.get('input[name="u9ProcurementQueryPath"]').element).toHaveProperty('value', '/webapi/QueryCommon/QueryInfoBySql')
     expect(interfacePage.get('input[name="u9BomCreatePath"]').element).toHaveProperty('value', settings.bomCreatePath)
-    expect(interfacePage.text()).toContain('启用人工确认后的真实写入')
+    expect(interfacePage.get('.el-checkbox').text()).toBe('启用 U9C 真实写入')
+    expect(interfacePage.get('.u9-write-note').text()).toBe('开启后，审批通过的料品及 BOM 可自动同步至 U9C，手动同步仍需预览并确认。关闭后仅允许查询。')
+    expect(interfacePage.get('input[type="checkbox"]').element).toHaveProperty('checked', false)
+  })
+
+  it('保留已开启的真实写入设置，确认弹窗与页面说明一致，取消时不保存', async () => {
+    api.getU9MaterialIntegration.mockResolvedValueOnce({ ...settings, writeEnabled: true })
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel')
+      .mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    const wrapper = mountPage()
+    try {
+      await flushPromises()
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text().includes('接口设置'))!.trigger('click')
+      await flushPromises()
+      const panel = wrapper.get('[aria-label="U9C接口设置"]')
+      const save = panel.findAll('button').find(button => button.text().includes('保存接口设置'))!
+      expect(panel.get('input[type="checkbox"]').element).toHaveProperty('checked', true)
+      await save.trigger('click')
+      await flushPromises()
+      expect(confirm).toHaveBeenCalledWith(panel.get('.u9-write-note').text(), '确认开启 U9C 真实写入', expect.any(Object))
+      expect(api.updateU9MaterialIntegration).not.toHaveBeenCalled()
+      expect(api.updateU9InventorySyncSettings).not.toHaveBeenCalled()
+      expect(api.updateU9ProcurementSyncSettings).not.toHaveBeenCalled()
+      await save.trigger('click')
+      await flushPromises()
+      expect(api.updateU9MaterialIntegration).toHaveBeenCalledTimes(1)
+      expect(api.updateU9MaterialIntegration).toHaveBeenCalledWith(expect.objectContaining({ writeEnabled: true }), 'token')
+    } finally {
+      confirm.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('历史同步保存的连接和命令超时分别显示中文原因', async () => {
@@ -360,6 +390,7 @@ describe('U9IntegrationManagement', () => {
       baseUrl: settings.baseUrl,
       clientId: settings.clientId,
       clientSecret: null,
+      writeEnabled: false,
       customerQueryPath: settings.customerQueryPath,
       bomCreatePath: settings.bomCreatePath,
       bomBipQueryPagePath: settings.bomBipQueryPagePath,

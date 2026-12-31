@@ -45,7 +45,7 @@ internal sealed partial class BatchOperationDialog
     {
         if (workflowHeader == null || IsDisposed) return;
         var busy = workflowDisplayOnly;
-        execute.Text = acquire.Checked ? "获取权限" : RequiresMainDrawingReview ? "确认提交" : "确认存档";
+        execute.Text = acquire.Checked ? "获取权限" : IsProjectArchive ? "确认提交" : "确认存档";
         execute.Width = acquire.Checked ? ArchiveActionSize.Width :
             Math.Max(ArchiveInputWidth, TextRenderer.MeasureText(execute.Text, Font).Width + 12);
         execute.Enabled = !workflowFinished && !archiveAnalysisInProgress && !busy

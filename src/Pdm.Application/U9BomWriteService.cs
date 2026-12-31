@@ -49,31 +49,12 @@ public sealed class U9BomWriteService(
         CancellationToken cancellationToken)
     {
         await DemandPermissionAsync(actor, role, cancellationToken);
-        return await PreviewCoreAsync(command, cancellationToken);
+        return (await PrepareAsync(command, false, cancellationToken)).Preview;
     }
 
     internal async Task<U9BomWritePreview> PreviewUpsertAsync(
-        U9BomWriteCommand command,
-        CancellationToken cancellationToken)
-    {
-        var normalized = Normalize(command with { Operation = U9BomWriteOperation.Create });
-        var context = await LoadContextAsync(cancellationToken);
-        await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
-        var current = await ReadWriteTargetAsync(context, normalized, cancellationToken);
-        normalized.Session?.ReadCurrent(current);
-        if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
-        var operation = FindMatching(current, normalized) is null
-            ? U9BomWriteOperation.Create
-            : U9BomWriteOperation.Modify;
-        normalized = normalized with { Operation = operation };
-        normalized = WithLedgerBaseline(normalized, context, current);
-        var reconciliation = ReconcileComponentTotals(normalized, current);
-        normalized = reconciliation.Command;
-        ValidateCurrent(normalized, current);
-        var preview = BuildPreview(context, normalized, current, reconciliation.Quantities);
-        normalized.Session?.CheckRetry(preview.RequestSha256, TargetFingerprint(context));
-        return preview;
-    }
+        U9BomWriteCommand command, CancellationToken cancellationToken) =>
+        (await PrepareAsync(command, true, cancellationToken)).Preview;
 
     private async Task CheckRestrictedComponentsAsync(U9BomWriteCommand command, WriteContext context, CancellationToken ct)
     {
@@ -84,21 +65,75 @@ public sealed class U9BomWriteService(
             throw new PdmRuleException("本次写入包含历史基线中的已归档物料或虚拟件，请先核对来源，不能下发 U9。");
     }
 
-    private async Task<U9BomWritePreview> PreviewCoreAsync(
-        U9BomWriteCommand command,
-        CancellationToken cancellationToken)
+    private async Task<(U9BomWritePreview Preview, U9BomWriteCommand Command, WriteContext Context, string Token)> PrepareAsync(
+        U9BomWriteCommand command, bool upsert, CancellationToken ct)
     {
-        var normalized = Normalize(command);
-        var context = await LoadContextAsync(cancellationToken);
-        await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
-        var current = await ReadWriteTargetAsync(context, normalized, cancellationToken);
-        if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, cancellationToken);
+        var normalized = Normalize(upsert ? command with { Operation = U9BomWriteOperation.Create } : command);
+        var context = await LoadContextAsync(ct);
+        await CheckRestrictedComponentsAsync(normalized, context, ct);
+        var auth = await AuthenticateAsync(context, ct);
+        var current = await ReadWriteTargetAsync(context, normalized, ct, auth.Token);
+        if (upsert) normalized.Session?.ReadCurrent(current);
+        if (historyProtection is not null) await historyProtection.CheckWriteAsync(normalized, current, ct);
+        if (upsert && FindMatching(current, normalized) is not null)
+            normalized = normalized with { Operation = U9BomWriteOperation.Modify };
         normalized = WithLedgerBaseline(normalized, context, current);
         var reconciliation = ReconcileComponentTotals(normalized, current);
         normalized = reconciliation.Command;
         ValidateCurrent(normalized, current);
-        return BuildPreview(context, normalized, current, reconciliation.Quantities);
+        normalized = await ResolveNewDatesAsync(normalized, current, context, auth.Token, ct);
+        var preview = BuildPreview(context, normalized, current, reconciliation.Quantities);
+        normalized.Session?.CheckRetry(preview.RequestSha256, TargetFingerprint(context));
+        return (preview, normalized, context, auth.Token);
     }
+
+    private async Task<U9BomWriteCommand> ResolveNewDatesAsync(U9BomWriteCommand command, U9BomQueryResult current,
+        WriteContext context, string token, CancellationToken ct)
+    {
+        var header = FindMatching(current, command);
+        var existing = (header?.Components ?? []).Where(row => row.IsDelete != true)
+            .Select(row => row.Sequence).ToHashSet();
+        bool NewRow(U9BomComponentCommand row) => !row.IsDelete && !existing.Contains(row.Sequence);
+        var codes = command.Components.Where(NewRow).Select(row => row.ItemCode).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (header is not null && codes.Count == 0) return command;
+
+        // Only new records need dates. Never change a historical header or a prior quantity line.
+        codes.Insert(0, command.ItemCode);
+        var items = await queryClient.QueryBomItemValidityAsync(context.BaseUrl, token, context.OrganizationCode, codes, ct);
+        U9BomItemValidity Resolve(string code, DateOnly from, DateOnly until)
+        {
+            if (!items.TryGetValue(code, out var item))
+                throw new PdmRuleException($"未查到 U9C 料号 {code} 的有效期，已停止同步，请核对料品主档。");
+            var first = from > item.EffectiveDate ? from : item.EffectiveDate;
+            var last = until < item.DisableDate ? until : item.DisableDate;
+            if (first > last || last < DateOnly.FromDateTime(timeProvider.GetLocalNow().DateTime))
+                throw new PdmRuleException($"料号 {code} 已失效或与 BOM 没有共同有效期，请核对 U9C 料品主档。");
+            return new(first, last);
+        }
+
+        // Appending to an existing BOM still inherits the project date, not the existing header's creation date.
+        var start = command.EffectiveDate ?? DefaultEffectiveDate;
+        var end = command.DisableDate ?? DateOnly.MaxValue;
+        if (header?.DisableDate is { } oldEnd && DateOnly.FromDateTime(oldEnd.DateTime) < end)
+            end = DateOnly.FromDateTime(oldEnd.DateTime);
+        var parent = Resolve(command.ItemCode, start, end);
+        var components = command.Components.Select(row =>
+        {
+            if (!NewRow(row)) return row;
+            var child = Resolve(row.ItemCode,
+                row.EffectiveDate is { } first && first > parent.EffectiveDate ? first : parent.EffectiveDate,
+                row.DisableDate is { } last && last < parent.DisableDate ? last : parent.DisableDate);
+            return row with { EffectiveDate = child.EffectiveDate, DisableDate = child.DisableDate };
+        }).ToArray();
+        return command with
+        {
+            EffectiveDate = parent.EffectiveDate,
+            DisableDate = parent.DisableDate,
+            Components = components
+        };
+    }
+
+    private static readonly DateOnly DefaultEffectiveDate = new(2000, 1, 1);
 
     public async Task<U9BomWriteExecution> ExecuteAsync(
         U9BomWriteCommand command,
@@ -134,26 +169,20 @@ public sealed class U9BomWriteService(
         string actor,
         CancellationToken cancellationToken)
     {
-        var preview = await PreviewCoreAsync(command, cancellationToken);
+        var (preview, normalized, context, token) = await PrepareAsync(command, false, cancellationToken);
         if (!string.Equals(preview.RequestSha256, Required(requestSha256, "请求SHA-256"), StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("BOM请求已变化，请重新生成预览后再确认。");
         if (!string.Equals(preview.RequiredConfirmation, confirmation?.Trim(), StringComparison.Ordinal))
             throw new PdmRuleException($"确认文字不正确，请输入“{preview.RequiredConfirmation}”。");
 
-        var normalized = Normalize(command);
-        var context = await LoadContextAsync(cancellationToken);
-        var authentication = await AuthenticateAsync(context, cancellationToken);
-        var current = normalized.Session?.HistoricalCreation is not null || normalized.Session?.PendingCreate == true
-            ? await ReadWriteTargetAsync(context, normalized, cancellationToken, authentication.Token)
-            : normalized.Operation == U9BomWriteOperation.Create
-            ? new U9BomQueryResult(0, null, [])
-            : await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
+        if (context != await LoadContextAsync(cancellationToken))
+            throw new U9BomReviewRequiredException("U9C 配置已变化，请重新生成预览。");
+        var current = await ReadWriteTargetAsync(context, normalized, cancellationToken, token);
         if (normalized.Session?.PendingCreate == true && current.Boms.Count != 0)
             throw new U9BomReviewRequiredException("写入前已查到该母件的 BOM，已停止补建，请刷新核对。");
-        normalized = WithLedgerBaseline(normalized, context, current);
-        normalized = ReconcileComponentTotals(normalized, current).Command;
-        if (normalized.Operation != U9BomWriteOperation.Create
-            && !string.Equals(Fingerprint(current), preview.BaselineSha256, StringComparison.OrdinalIgnoreCase))
+        // Use exactly the dated rows included in the confirmed request and its verification ledger.
+        normalized.Session?.ValidateRows(current, context.EnterpriseCode, context.OrganizationCode);
+        if (!string.Equals(Fingerprint(current), preview.BaselineSha256, StringComparison.OrdinalIgnoreCase))
             throw new PdmRuleException("BOM在确认后已被其他客户端修改，请重新生成预览。");
         await CheckRestrictedComponentsAsync(normalized, context, cancellationToken);
         if (preview.ModifiedComponentCount > 0 || preview.DeletedComponentCount > 0)
@@ -169,11 +198,11 @@ public sealed class U9BomWriteService(
         try
         {
             if (preview.ModifiedComponentCount > 0 || preview.DeletedComponentCount > 0)
-                (write, verification) = await ExecuteControlledStepsAsync(context, authentication.Token, normalized, current, preview, actor, cancellationToken);
+                (write, verification) = await ExecuteControlledStepsAsync(context, token, normalized, current, preview, actor, cancellationToken);
             else
             {
                 write = response = await writeClient.PostBatchAsync(
-                    context.BaseUrl, preview.Path, authentication.Token, preview.RequestPreview, cancellationToken);
+                    context.BaseUrl, preview.Path, token, preview.RequestPreview, cancellationToken);
                 EnsureWriteSucceeded(write, "写入");
                 phase = "写入后回查";
                 verification = await QueryAsync(context, normalized.ItemCode, normalized.BomVersionCode, cancellationToken);
@@ -532,7 +561,7 @@ public sealed class U9BomWriteService(
             throw new PdmRuleException("U9C自动回查的BOM缺少PLM来源标识。");
         if (command.InheritEffectiveDateForNewRows && command.Operation == U9BomWriteOperation.Create
             && matching.EffectiveDate?.Date != command.EffectiveDate?.ToDateTime(TimeOnly.MinValue))
-            throw new PdmRuleException("U9C回查发现BOM生效日期未与主项目一致，不能确认同步成功，请核对后重试。");
+            throw new PdmRuleException("U9C回查发现BOM生效日期与已确认的写入日期不一致，不能确认同步成功，请核对后重试。");
 
         var expected = command.Components.OrderBy(component => component.Sequence).ToArray();
         var actual = matching.Components.Where(component => component.IsDelete != true).OrderBy(component => component.Sequence).ToArray();
@@ -542,7 +571,7 @@ public sealed class U9BomWriteService(
         if (command.InheritEffectiveDateForNewRows && expected.Where(component => !component.IsDelete
             && !baselineBySequence.Contains(component.Sequence)).Any(component =>
             !actualBySequence[component.Sequence].Any(row => SameEffectiveDate(component, row))))
-            throw new PdmRuleException("U9C回查发现子件生效日期未与主项目一致，不能确认同步成功，请核对后重试。");
+            throw new PdmRuleException("U9C回查发现子件生效日期与已确认的写入日期不一致，不能确认同步成功，请核对后重试。");
         if (command.Operation == U9BomWriteOperation.Create)
         {
             if (expected.Length == actual.Length && expected.All(component =>
@@ -673,8 +702,8 @@ public sealed class U9BomWriteService(
             ["AlternateType"] = 0,
             ["Lot"] = command.Lot,
             ["ProductUOM"] = Archive(command.ProductUomCode),
-            ["EffectiveDate"] = FormatDate(command.EffectiveDate ?? new DateOnly(2000, 1, 1)),
-            ["DisableDate"] = FormatDate(command.DisableDate ?? new DateOnly(9999, 12, 31)),
+            ["EffectiveDate"] = FormatDate(command.EffectiveDate ?? DefaultEffectiveDate),
+            ["DisableDate"] = FormatDate(command.DisableDate ?? DateOnly.MaxValue),
             ["FromQty"] = 0,
             ["ToQty"] = 0,
             ["IsPrimaryLot"] = true,
@@ -786,8 +815,8 @@ public sealed class U9BomWriteService(
             ["ComponentType"] = component.ComponentType,
             ["ItemVersionCode"] = component.ItemVersionCode ?? string.Empty,
             ["IsEffective"] = component.IsEffective,
-            ["EffectiveDate"] = FormatDate(component.EffectiveDate ?? new DateOnly(2000, 1, 1)),
-            ["DisableDate"] = FormatDate(component.DisableDate ?? new DateOnly(9999, 12, 31)),
+            ["EffectiveDate"] = FormatDate(component.EffectiveDate ?? DefaultEffectiveDate),
+            ["DisableDate"] = FormatDate(component.DisableDate ?? DateOnly.MaxValue),
             ["Remark"] = component.Remark ?? string.Empty,
             ["IssueStyle"] = component.IssueStyle,
             ["SupplyStyle"] = component.SupplyStyle,

@@ -735,7 +735,7 @@ internal sealed class ArchiveSelection
     public Guid? SelectedProjectId;
     public string SelectedProjectDisplay;
     public string ChangeNote;
-    public ArchiveMainDrawingReview ConfirmedMainDrawing;
+    public ArchiveMainDrawingReview MainDrawingSnapshot;
     public bool KeepEditing;
     public string HandoffTo;
     public bool ArchiveToStandardLibrary;
@@ -746,7 +746,7 @@ internal sealed class ArchiveSelection
         Result = result, Operation = dialog.Operation, SelectedItems = dialog.SelectedItems,
         SelectedProjectId = dialog.SelectedProjectId, SelectedProjectDisplay = dialog.SelectedProjectDisplay,
         ChangeNote = dialog.ChangeNote, KeepEditing = dialog.KeepEditing, HandoffTo = dialog.HandoffTo,
-        ConfirmedMainDrawing = dialog.ConfirmedMainDrawing,
+        MainDrawingSnapshot = dialog.MainDrawingSnapshot,
         ArchiveToStandardLibrary = dialog.ArchiveToStandardLibrary, StandardLibraryDrawingType = dialog.StandardLibraryDrawingType
     };
 }

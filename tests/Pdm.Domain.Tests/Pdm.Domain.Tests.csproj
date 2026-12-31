@@ -32,6 +32,7 @@
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\NativePropertyCardCatalog.cs" Link="NativePropertyCardCatalog.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\BatchLocalDocumentRule.cs" Link="BatchLocalDocumentRule.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\BatchRenameRule.cs" Link="BatchRenameRule.cs" />
+    <Compile Include="..\..\src\Pdm.SolidWorks.Addin\DocumentRenamePlan.cs" Link="DocumentRenamePlan.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\BatchProjectRootRule.cs" Link="BatchProjectRootRule.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\BatchCheckInDependencyRule.cs" Link="BatchCheckInDependencyRule.cs" />
     <Compile Include="..\..\src\Pdm.SolidWorks.Addin\BatchCheckInRegistrationOrderRule.cs" Link="BatchCheckInRegistrationOrderRule.cs" />

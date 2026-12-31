@@ -174,8 +174,13 @@ public sealed record U9BomQueryExecution(
     DateTimeOffset QueriedAt,
     U9BomQueryResult Result);
 
+public sealed record U9BomItemValidity(DateOnly EffectiveDate, DateOnly DisableDate);
+
 public interface IU9BomQueryClient
 {
+    Task<IReadOnlyDictionary<string, U9BomItemValidity>> QueryBomItemValidityAsync(
+        string baseUrl, string token, string organizationCode, IReadOnlyList<string> itemCodes, CancellationToken ct);
+
     Task<U9AuthenticationResult> AuthenticateAsync(
         U9AuthenticationRequest request,
         CancellationToken cancellationToken);

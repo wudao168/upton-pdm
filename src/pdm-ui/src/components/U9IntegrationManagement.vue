@@ -43,6 +43,7 @@ const props = defineProps<{
 type U9Tab = 'base' | 'interfaces' | 'customers' | 'material-sync' | 'purchase-collection' | 'dingtalk'
 
 const purchaseSettingsTitle = '采购采集设置'
+const writeEnabledNote = '开启后，审批通过的料品及 BOM 可自动同步至 U9C，手动同步仍需预览并确认。关闭后仅允许查询。'
 const slots = useSlots()
 const independentTab = () => slots['stocked-materials'] ? 'stocked-materials' : 'purchase-cost'
 const activeTab = ref<U9Tab | 'stocked-materials' | 'purchase-cost'>(props.canViewU9 === false ? independentTab() : 'base')
@@ -528,7 +529,7 @@ async function saveInterfaceSettings() {
   if (integration.writeEnabled) {
     try {
       await ElMessageBox.confirm(
-        '开启后，获授权人员可从同步任务页手工向 U9C 创建料品。系统仍会先按料号幂等查询，且不会自动批量写入。',
+        writeEnabledNote,
         '确认开启 U9C 真实写入',
         { type: 'warning', confirmButtonText: '确认开启', cancelButtonText: '保持关闭' },
       )
@@ -705,8 +706,8 @@ onMounted(() => {
                 <el-form-item label="BOM记录定位接口路径"><el-input v-model="integration.bomBipQueryPagePath" name="u9BomBipQueryPagePath" /></el-form-item>
               </div>
             </section>
-            <el-checkbox v-model="integration.writeEnabled">启用人工确认后的真实写入</el-checkbox>
-            <p class="u9-write-note">开启后仍不会自动写入；料品和BOM写入均须先生成预览并由获授权人员确认。</p>
+            <el-checkbox v-model="integration.writeEnabled">启用 U9C 真实写入</el-checkbox>
+            <p class="u9-write-note">{{ writeEnabledNote }}</p>
             <div class="u9-actions"><el-button type="primary" :loading="savingInterfaces" @click="saveInterfaceSettings">保存接口设置</el-button></div>
           </el-form>
         </section>

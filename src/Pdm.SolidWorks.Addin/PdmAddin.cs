@@ -1308,6 +1308,7 @@ public sealed partial class PdmAddin : ISwAddin
                 PlannedTaskScrollIntervalSeconds = pluginSettings?.PlannedTaskScrollIntervalSeconds ?? 30,
                 CacheLimitGigabytes = pluginSettings?.CacheLimitGigabytes ?? 20,
                 BlockArchiveOnMissingReferences = pluginSettings?.BlockArchiveOnMissingReferences == true,
+                CheckDrawingNumberAndSerial = pluginSettings?.CheckDrawingNumberAndSerial != false,
             },
             LoadedPluginVersion,
             TestPluginConnectionAsync,
@@ -1591,49 +1592,6 @@ public sealed partial class PdmAddin : ISwAddin
         finally { selectingFromPluginTree = false; }
     }
 
-    private bool TrySelectComponentForNode(IModelDoc2 assemblyModel, CadTreeNode node, out IComponent2 selectedComponent)
-    {
-        selectedComponent = null;
-        if (assemblyModel == null || node == null || assemblyModel.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
-        {
-            return false;
-        }
-
-        var assembly = assemblyModel as IAssemblyDoc;
-        var components = (assembly?.GetComponents(false) as object[] ?? Array.Empty<object>())
-            .OfType<IComponent2>()
-            .ToArray();
-        selectedComponent = components.FirstOrDefault(component =>
-            string.Equals(component.Name2, node.ComponentSelectionName, StringComparison.OrdinalIgnoreCase));
-        if (selectedComponent == null && !string.IsNullOrWhiteSpace(node.FullPath))
-        {
-            var pathMatches = components.Where(component =>
-                {
-                    try
-                    {
-                        return PathsEqual(component.GetPathName(), node.FullPath);
-                    }
-                    catch
-                    {
-                        return false;
-                    }
-                })
-                .Take(2)
-                .ToArray();
-            selectedComponent = pathMatches.Length == 1 ? pathMatches[0] : null;
-        }
-        if (selectedComponent == null)
-        {
-            LogOperation(string.Concat(
-                "Component select lookup failed name=", node.ComponentSelectionName,
-                " path=", node.FullPath,
-                " candidates=", components.Length));
-            return false;
-        }
-
-        return SelectAssemblyComponent(assemblyModel, selectedComponent);
-    }
-
     private bool SelectAssemblyComponent(IModelDoc2 assemblyModel, IComponent2 component)
     {
         assemblyModel.ClearSelection2(true);
@@ -1821,209 +1779,30 @@ public sealed partial class PdmAddin : ISwAddin
     private static string NormalizeRenamedDocumentName(string requestedName, string extension)
         => BatchRenameRule.NormalizeFileBaseName(requestedName, extension);
 
-    private void ApplyControlledDocumentRename(
-        CadTreeNode node,
-        string requestedBaseName,
-        IModelDoc2 assemblyModel,
-        bool renamingRoot,
-        Func<string, bool> includeDrawing)
-    {
-        var extension = Path.GetExtension(node.FileName);
-        var currentBaseName = Path.GetFileNameWithoutExtension(node.FileName);
-        var newBaseName = NormalizeRenamedDocumentName(requestedBaseName, extension);
-        if (string.Equals(currentBaseName, newBaseName, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        var oldPath = Path.GetFullPath(node.FullPath);
-        var newPath = Path.Combine(Path.GetDirectoryName(oldPath) ?? string.Empty, string.Concat(newBaseName, extension));
-        var matchingNodes = EnumerateCadNodes(currentTree).Where(candidate => PathsEqual(candidate.FullPath, oldPath))
-            .Concat(new[] { node }).Distinct().ToArray();
-        if (File.Exists(newPath) && !PathsEqual(oldPath, newPath))
-        {
-            throw new IOException(string.Concat("目标文件已存在：", Path.GetFileName(newPath)));
-        }
-
-        if (renamingRoot)
-        {
-            assemblyModel.ClearSelection2(true);
-            PdmDocumentIdentityStore.TryReadLocalMetadata(oldPath, out var previousMetadata);
-            RenameRootDocumentAndReferences(node, assemblyModel, newPath, includeDrawing);
-
-            foreach (var matching in matchingNodes)
-            {
-                matching.FullPath = newPath;
-                matching.SourceReferencePath = newPath;
-                matching.FileName = Path.GetFileName(newPath);
-                matching.DisplayName = newBaseName;
-                matching.DrawingNumber = newBaseName;
-                matching.IsModifiedInSolidWorks = false;
-                matching.IsRenamePendingSave = false;
-                matching.Status = CadReferenceStatus.Normal;
-                matching.CurrentRevision = "本地修改";
-                matching.WorkState = CadWorkState.PendingCheckIn;
-            }
-            if (node.DocumentId.HasValue)
-            {
-                if (previousMetadata?.DocumentId == node.DocumentId && previousMetadata.VersionId.HasValue)
-                    PdmDocumentIdentityStore.TryWriteControlledVersion(newPath, node.DocumentId.Value, previousMetadata.ProjectId,
-                        previousMetadata.VersionId.Value, previousMetadata.Revision, previousMetadata.Sha256, previousMetadata.FileLength ?? new FileInfo(newPath).Length);
-                else PdmDocumentIdentityStore.TryWrite(newPath, node.DocumentId.Value, currentProjectId);
-            }
-            if (currentProjectId.HasValue)
-            {
-                RememberExplicitProjectPath(newPath, currentProjectId.Value);
-            }
-            currentDocumentIdentity = newPath;
-            InvalidateTreeCacheForPath(oldPath);
-            InvalidateTreeCacheForPath(newPath);
-            taskPaneControl.SetTree(currentTree);
-            ScheduleTreeRefresh();
-            LogOperation(string.Concat("Root document rename saved old=", oldPath, " new=", newPath, " document=", node.DocumentId));
-            return;
-        }
-
-        if (!TrySelectComponentForNode(assemblyModel, node, out var renameComponent))
-        {
-            throw new InvalidOperationException("SolidWorks无法选中该零部件，请刷新设计树后重试。");
-        }
-        EnsureRenameComponentLoaded(assemblyModel, node, renameComponent);
-        if (!TrySelectComponentForNode(assemblyModel, node, out _))
-            throw new InvalidOperationException("加载模型后无法重新选中零部件，请刷新设计树后重试：" + node.FileName);
-
-        var renameStatus = (swRenameDocumentError_e)assemblyModel.Extension.RenameDocument(newBaseName);
-        assemblyModel.ClearSelection2(true);
-        if (renameStatus == swRenameDocumentError_e.swRenameDocumentError_PatternedComponent)
-        {
-            var components = ((assemblyModel as IAssemblyDoc)?.GetComponents(false) as object[] ?? Array.Empty<object>())
-                .OfType<IComponent2>();
-            foreach (var component in components)
-            {
-                if (!PathsEqual(component.GetPathName(), oldPath)) continue;
-                var patterned = false;
-                for (var ancestor = component; ancestor != null; ancestor = ancestor.GetParent())
-                {
-                    if (ancestor.IsPatternInstance())
-                    {
-                        patterned = true;
-                        break;
-                    }
-                }
-                if (patterned) continue;
-                assemblyModel.ClearSelection2(true);
-                var selectData = (assemblyModel.SelectionManager as ISelectionMgr)?.CreateSelectData();
-                if (!component.Select4(false, selectData, false)) continue;
-                EnsureRenameComponentLoaded(assemblyModel, node, component);
-                if (!component.Select4(false, selectData, false)) continue;
-                renameStatus = (swRenameDocumentError_e)assemblyModel.Extension.RenameDocument(newBaseName);
-                assemblyModel.ClearSelection2(true);
-                if (renameStatus != swRenameDocumentError_e.swRenameDocumentError_PatternedComponent) break;
-            }
-        }
-        if (renameStatus != swRenameDocumentError_e.swRenameDocumentError_None)
-        {
-            LogOperation("Native component rename failed path=" + oldPath + " status=" + renameStatus + " code=" + (int)renameStatus);
-            throw new InvalidOperationException(string.Concat(RenameDocumentErrorText(renameStatus), " 错误码：", (int)renameStatus, "。"));
-        }
-
-        foreach (var matchingNode in matchingNodes)
-        {
-            matchingNode.FullPath = newPath;
-            matchingNode.FileName = Path.GetFileName(newPath);
-            matchingNode.DisplayName = newBaseName;
-            matchingNode.DrawingNumber = newBaseName;
-            matchingNode.IsModifiedInSolidWorks = true;
-            matchingNode.IsRenamePendingSave = true;
-            matchingNode.Status = CadReferenceStatus.Normal;
-            matchingNode.WorkState = CadWorkState.ModifiedUnsaved;
-        }
-        currentTree.IsModifiedInSolidWorks = true;
-        currentTree.WorkState = CadWorkState.ModifiedUnsaved;
-        if (currentProjectId.HasValue)
-        {
-            RememberExplicitProjectPath(newPath, currentProjectId.Value);
-        }
-
-        taskPaneControl.SetTree(currentTree);
-        ScheduleTreeRefresh();
-        LogOperation(string.Concat("Document rename staged old=", oldPath, " new=", newPath, " document=", node.DocumentId));
-    }
-
     private void ApplyDocumentRenameWithLinkedDrawing(
-        CadTreeNode node,
-        string requestedBaseName,
-        IModelDoc2 assemblyModel,
-        bool renamingRoot,
+        CadTreeNode node, string requestedBaseName, IModelDoc2 assemblyModel, bool renamingRoot,
         Func<string, bool> includeDrawing = null)
     {
-        EnsureLocalRenameFileWritable(node, true);
-        var linkedDrawing = BuildLinkedDrawingRenamePlan(node, requestedBaseName, true, includeDrawing);
-        ApplyControlledDocumentRename(node, requestedBaseName, assemblyModel, renamingRoot, includeDrawing);
-        if (linkedDrawing != null)
-        {
-            ApplyLinkedDrawingRename(linkedDrawing);
-        }
-    }
-
-    private void EnsureRenameComponentLoaded(IModelDoc2 assemblyModel, CadTreeNode node, IComponent2 component)
-    {
+        if (!TryBeginWorkspaceOperation("正在核对改名和引用")) { ShowWorkspaceOperationBusy(); return; }
+        Interlocked.Increment(ref refreshSuppressionDepth);
         try
         {
-            var model = component.GetModelDoc2() as IModelDoc2;
-            if (model == null)
-            {
-                var chain = new Stack<IComponent2>();
-                for (var current = component; current != null; current = current.GetParent()) chain.Push(current);
-                while (chain.Count > 0)
-                {
-                    var current = chain.Pop();
-                    var state = current.GetSuppression();
-                    if (state == (int)swComponentSuppressionState_e.swComponentSuppressed)
-                        throw new InvalidOperationException("组件或其上级处于压缩状态，尚未执行重命名。请先还原该组件后重试：" + node.FileName);
-                    if (state == (int)swComponentSuppressionState_e.swComponentLightweight
-                        || state == (int)swComponentSuppressionState_e.swComponentFullyLightweight)
-                    {
-                        var result = current.SetSuppression2((int)swComponentSuppressionState_e.swComponentFullyResolved);
-                        LogOperation("Rename resolve component=" + current.Name2 + " result=" + result);
-                    }
-                }
-                model = component.GetModelDoc2() as IModelDoc2;
-                if (model == null)
-                {
-                    if (node.Status == CadReferenceStatus.Virtual)
-                        throw new InvalidOperationException("嵌入模型尚未在父装配体中加载。请在父装配体内还原该组件后重试；无需独立登记或保存该组件：" + node.FileName);
-                    // Property reading may have closed a temporary model. Keep this native model
-                    // loaded until the parent saves the pending rename and its references.
-                    OpenDocumentInvisiblyForBatch(node.FullPath, ToSolidWorksDocumentType(node.Kind), node.Configuration ?? string.Empty);
-                    model = component.GetModelDoc2() as IModelDoc2;
-                    if (model == null)
-                        throw new InvalidOperationException("已读取文件，但装配实例的模型仍未加载，尚未执行重命名。请还原组件、检查引用路径并刷新设计树：" + node.FileName);
-                }
-            }
-            if (!PathsEqual(model.GetPathName(), node.FullPath))
-                throw new InvalidOperationException("组件实际加载了其他路径的同名文件，已停止重命名。请核对引用路径：" + node.FileName);
-            EnsureDocumentEditable(model, node.FullPath);
+            if (assemblyModel == null || !PathsEqual(assemblyModel.GetPathName(), currentTree?.FullPath)
+                || renamingRoot != PathsEqual(node.FullPath, currentTree.FullPath))
+                throw new InvalidOperationException("设计树已变化，请刷新后重试。");
+            RunRelatedRenames(taskPaneControl, new[] { (node, requestedBaseName) }, includeDrawing);
         }
         finally
         {
-            if (!PathsEqual((application.ActiveDoc as IModelDoc2)?.GetPathName(), assemblyModel.GetPathName()))
-            {
-                var errors = 0;
-                var active = application.ActivateDoc3(assemblyModel.GetTitle(), false,
-                    (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors) as IModelDoc2;
-                if (active == null || !PathsEqual(active.GetPathName(), assemblyModel.GetPathName()))
-                    throw new InvalidOperationException("模型加载后未能恢复主装配体，尚未执行重命名。请激活主装配体后重试。");
-            }
+            Interlocked.Decrement(ref refreshSuppressionDepth);
+            EndWorkspaceOperation();
+            ScheduleTreeRefresh(forceScan: true);
         }
-        LogOperation("Rename model ready path=" + node.FullPath + " configuration=" + node.Configuration);
     }
 
-    private LinkedDrawingRenamePlan BuildLinkedDrawingRenamePlan(
+    private (string OldDrawingPath, string NewDrawingPath)? BuildLinkedDrawingRenamePlan(
         CadTreeNode model,
-        string requestedBaseName,
-        bool prepareLocalFiles = false,
-        Func<string, bool> includeDrawing = null)
+        string requestedBaseName, Func<string, bool> includeDrawing = null)
     {
         if (model == null || model.Kind != CadDocumentKind.Part && model.Kind != CadDocumentKind.Assembly)
         {
@@ -2085,88 +1864,14 @@ public sealed partial class PdmAddin : ISwAddin
         {
             throw new FileNotFoundException("关联工程图的本地文件不存在。", drawingPath);
         }
-        EnsureDrawingCanBeChanged(drawingPath, true, prepareLocalFiles);
-        if (FindLoadedDocument(drawingPath) != null)
-        {
-            throw new InvalidOperationException("关联工程图当前已打开。请先保存并关闭工程图，再执行模型联动改名。");
-        }
-
+        // Permission, native ownership and file conflicts depend on the confirmed mode.
         var newBaseName = NormalizeRenamedDocumentName(requestedBaseName, ".SLDDRW");
         var newDrawingPath = Path.Combine(Path.GetDirectoryName(drawingPath) ?? string.Empty, string.Concat(newBaseName, ".SLDDRW"));
-        if (!PathsEqual(drawingPath, newDrawingPath) && File.Exists(newDrawingPath))
-        {
-            throw new IOException(string.Concat("关联工程图目标文件已存在：", Path.GetFileName(newDrawingPath)));
-        }
 
-        var newModelPath = Path.Combine(modelDirectory, string.Concat(
-            NormalizeRenamedDocumentName(requestedBaseName, Path.GetExtension(modelPath)),
-            Path.GetExtension(modelPath)));
-        return new LinkedDrawingRenamePlan(drawingNode, drawingPath, newDrawingPath, modelPath, newModelPath);
+        return (drawingPath, newDrawingPath);
     }
 
-    private void ApplyLinkedDrawingRename(LinkedDrawingRenamePlan plan)
-    {
-        if (plan == null)
-        {
-            return;
-        }
-
-        File.Move(plan.OldDrawingPath, plan.NewDrawingPath);
-        try
-        {
-            var references = ReadRenameReferences(plan.NewDrawingPath, false);
-            if ((references.Any(path => PathsEqual(path, plan.OldModelPath)) || !references.Any(path => PathsEqual(path, plan.NewModelPath)))
-                && !application.ReplaceReferencedDocument(
-                    plan.NewDrawingPath,
-                    plan.OldModelPath,
-                    plan.NewModelPath))
-            {
-                throw new InvalidOperationException("SolidWorks未能更新工程图中的模型引用。");
-            }
-        }
-        catch
-        {
-            if (File.Exists(plan.NewDrawingPath) && !File.Exists(plan.OldDrawingPath))
-            {
-                File.Move(plan.NewDrawingPath, plan.OldDrawingPath);
-            }
-            throw;
-        }
-
-        if (plan.DrawingNode != null)
-        {
-            foreach (var matchingNode in EnumerateCadNodes(currentTree)
-                .Where(candidate => PathsEqual(candidate.FullPath, plan.OldDrawingPath)))
-            {
-                matchingNode.FullPath = plan.NewDrawingPath;
-                matchingNode.FileName = Path.GetFileName(plan.NewDrawingPath);
-                matchingNode.DisplayName = Path.GetFileNameWithoutExtension(plan.NewDrawingPath) + " 工程图";
-                matchingNode.DrawingNumber = Path.GetFileNameWithoutExtension(plan.NewDrawingPath);
-                matchingNode.IsModifiedInSolidWorks = false;
-                matchingNode.IsRenamePendingSave = false;
-                matchingNode.Status = CadReferenceStatus.Normal;
-                matchingNode.CurrentRevision = "本地修改";
-                matchingNode.WorkState = CadWorkState.PendingCheckIn;
-                if (matchingNode.DocumentId.HasValue)
-                {
-                    PdmDocumentIdentityStore.TryWrite(
-                        plan.NewDrawingPath,
-                        matchingNode.DocumentId.Value,
-                        currentProjectId);
-                }
-            }
-        }
-        if (currentProjectId.HasValue)
-        {
-            RememberExplicitProjectPath(plan.NewDrawingPath, currentProjectId.Value);
-        }
-        LogOperation(string.Concat(
-            "Linked drawing rename completed old=", plan.OldDrawingPath,
-            " new=", plan.NewDrawingPath,
-            " model=", plan.NewModelPath));
-    }
-
-    private void EnsureLocalRenameFileWritable(CadTreeNode node, bool prepareForSolidWorksRename = false)
+    private void EnsureLocalRenameFileWritable(CadTreeNode node)
     {
         if (node == null || string.IsNullOrWhiteSpace(node.FullPath) || !File.Exists(node.FullPath))
         {
@@ -2175,10 +1880,6 @@ public sealed partial class PdmAddin : ISwAddin
         var loaded = FindLoadedDocument(node.FullPath);
         if (!node.DocumentId.HasValue)
         {
-            if (prepareForSolidWorksRename)
-            {
-                PrepareUnregisteredLocalFileForSolidWorksRename(node.FullPath, loaded);
-            }
             return;
         }
         if ((File.GetAttributes(node.FullPath) & FileAttributes.ReadOnly) != 0)
@@ -2281,6 +1982,7 @@ public sealed partial class PdmAddin : ISwAddin
             PlannedTaskScrollIntervalSeconds = requestedSettings.PlannedTaskScrollIntervalSeconds,
             CacheLimitGigabytes = requestedSettings.CacheLimitGigabytes,
             BlockArchiveOnMissingReferences = requestedSettings.BlockArchiveOnMissingReferences,
+            CheckDrawingNumberAndSerial = requestedSettings.CheckDrawingNumberAndSerial,
         };
         PluginSettingsStore.Save(settings);
         pluginSettings = settings;
@@ -2321,20 +2023,6 @@ public sealed partial class PdmAddin : ISwAddin
         }
 
         return connection;
-    }
-
-    private static void PrepareUnregisteredLocalFileForSolidWorksRename(string path, IModelDoc2 loadedDocument)
-    {
-        SetFileReadOnly(path, false);
-        if ((File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
-        {
-            throw new IOException(string.Concat(Path.GetFileName(path), "无法解除本地只读属性。"));
-        }
-        if (loadedDocument?.IsOpenedReadOnly() == true
-            && (!loadedDocument.SetReadOnlyState(false) || loadedDocument.IsOpenedReadOnly()))
-        {
-            throw new IOException(string.Concat(Path.GetFileName(path), "无法切换为SolidWorks可编辑状态。"));
-        }
     }
 
     private IReadOnlyDictionary<Guid, string> ValidateBatchDocumentRenames(
@@ -2457,11 +2145,6 @@ public sealed partial class PdmAddin : ISwAddin
                 }
                 targetPaths.Add(new KeyValuePair<BatchDocumentRenameRequest, string>(request, newPath));
 
-                var linkedDrawing = BuildLinkedDrawingRenamePlan(node, newBaseName, includeDrawing: includeDrawing);
-                if (linkedDrawing != null)
-                {
-                    targetPaths.Add(new KeyValuePair<BatchDocumentRenameRequest, string>(request, linkedDrawing.NewDrawingPath));
-                }
             }
             catch (Exception exception)
             {
@@ -2506,72 +2189,24 @@ public sealed partial class PdmAddin : ISwAddin
             return requests.ToDictionary(request => request.NodeId, _ => "未执行：已有工作文件操作正在进行");
         }
 
-        var statuses = requests.ToDictionary(request => request.NodeId, _ => "未处理");
         Interlocked.Increment(ref refreshSuppressionDepth);
         try
         {
-            taskPaneControl.UseWaitCursor = true;
-            var activeDocument = application?.ActiveDoc as IModelDoc2
-                ?? throw new InvalidOperationException("请先激活当前设计树对应的主图档。");
-            var loadFailures = new Dictionary<Guid, string>();
-            var checkedModels = 0;
-            foreach (var request in requests)
-            {
-                var node = request.Item.OperationItem.Node;
-                if (PathsEqual(node.FullPath, currentTree?.FullPath)) continue;
-                try
-                {
-                    taskPaneControl.SetWorkspaceOperationProgress("重命名前检查：正在加载 " + node.FileName, checkedModels++, requests.Length);
-                    if (!TrySelectComponentForNode(activeDocument, node, out var component))
-                        throw new InvalidOperationException("无法选中装配实例，请刷新设计树后重试。");
-                    EnsureRenameComponentLoaded(activeDocument, node, component);
-                }
-                catch (Exception error)
-                {
-                    loadFailures[request.NodeId] = "不可执行：" + RenamePreparationError(error);
-                    LogDiagnostic("Batch rename load preflight." + node.FileName, error);
-                }
-            }
-            if (loadFailures.Count > 0)
-                return requests.ToDictionary(request => request.NodeId, request => loadFailures.TryGetValue(request.NodeId, out var failure)
-                    ? failure : "未执行：其他图档的模型加载检查未通过，本批次尚未重命名");
-            for (var index = 0; index < requests.Length; index++)
-            {
-                var request = requests[index];
-                var node = request.Item.OperationItem.Node;
-                taskPaneControl.SetWorkspaceOperationProgress(
-                    string.Concat("重命名图档", System.Environment.NewLine, node.FileName),
-                    index,
-                    requests.Length);
-                try
-                {
-                    var renamingRoot = currentTree != null && PathsEqual(node.FullPath, currentTree.FullPath);
-                    ApplyDocumentRenameWithLinkedDrawing(node, request.NewBaseName, activeDocument, renamingRoot, includeDrawing);
-                    statuses[request.NodeId] = "已完成";
-                }
-                catch (Exception exception)
-                {
-                    statuses[request.NodeId] = string.Concat("失败：", RenamePreparationError(exception));
-                    LogDiagnostic(string.Concat("ExecuteBatchDocumentRenames.", node.FileName), exception);
-                    for (var remaining = index + 1; remaining < requests.Length; remaining++)
-                    {
-                        statuses[requests[remaining].NodeId] = string.Concat("未执行：因 ", node.FileName, " 改名失败而停止");
-                    }
-                    break;
-                }
-            }
-            var completed = statuses.Count(pair => string.Equals(pair.Value, "已完成", StringComparison.Ordinal));
-            taskPaneControl.SetWorkspaceOperationProgress("批量重命名结束", completed, requests.Length);
-            taskPaneControl.SetTree(currentTree);
-            LogOperation(string.Concat("Batch document rename completed=", completed, "/", requests.Length));
-            return statuses;
+            var done = RunRelatedRenames(Form.ActiveForm ?? (IWin32Window)taskPaneControl,
+                requests.Select(r => (r.Item.OperationItem.Node, r.NewBaseName)).ToArray(), includeDrawing);
+            taskPaneControl.SetWorkspaceOperationProgress("批量重命名结束", done ? requests.Length : 0, requests.Length);
+            return requests.ToDictionary(r => r.NodeId, _ => done ? "已完成" : "已取消");
+        }
+        catch (Exception error)
+        {
+            LogDiagnostic("批量关联改名", error);
+            return requests.ToDictionary(r => r.NodeId, _ => "失败：" + RenamePreparationError(error));
         }
         finally
         {
-            taskPaneControl.UseWaitCursor = false;
             Interlocked.Decrement(ref refreshSuppressionDepth);
             EndWorkspaceOperation();
-            ScheduleTreeRefresh();
+            ScheduleTreeRefresh(forceScan: true);
         }
     }
 
@@ -2586,48 +2221,10 @@ public sealed partial class PdmAddin : ISwAddin
         errors[nodeId] = normalized;
     }
 
-    private static string RenameDocumentErrorText(swRenameDocumentError_e error)
-    {
-        switch (error)
-        {
-            case swRenameDocumentError_e.swRenameDocumentError_NoModelLoaded:
-                return "零部件的模型未加载，请还原组件并刷新设计树后重试。";
-            case swRenameDocumentError_e.swRenameDocumentError_InvalidSelection:
-                return "SolidWorks未识别到可重命名的零部件。";
-            case swRenameDocumentError_e.swRenameDocumentError_ComponentNotResolved:
-            case swRenameDocumentError_e.swRenameDocumentError_LightWeightComponent:
-                return "零部件尚未完全解析，请先将其设为还原状态后重试。";
-            case swRenameDocumentError_e.swRenameDocumentError_FileAlreadyExists:
-            case swRenameDocumentError_e.swRenameDocumentError_DocumentNameInUse:
-            case swRenameDocumentError_e.swRenameDocumentError_PendingNameAlreadyInUse:
-                return "目标名称已被现有文件或已打开图档占用。";
-            case swRenameDocumentError_e.swRenameDocumentError_InvalidCharactersInName:
-                return "新文件名包含SolidWorks不允许的字符。";
-            case swRenameDocumentError_e.swRenameDocumentError_NameTooLong:
-                return "新文件名过长。";
-            case swRenameDocumentError_e.swRenameDocumentError_ReadOnlyDocument:
-                return "图档仍为只读状态，请重新获取编辑权限后重试。";
-            case swRenameDocumentError_e.swRenameDocumentError_DocumentNotSaved:
-                return "该图档尚未保存，不能重命名。";
-            case swRenameDocumentError_e.swRenameDocumentError_RoutingComponent:
-                return "布线零部件不支持直接重命名。";
-            case swRenameDocumentError_e.swRenameDocumentError_ToolboxComponent:
-                return "Toolbox零部件不支持直接重命名。";
-            case swRenameDocumentError_e.swRenameDocumentError_PatternedComponent:
-                return "选中的是阵列实例，且未找到可重命名的原始实例。";
-            case swRenameDocumentError_e.swRenameDocumentError_VirtualComponent:
-            case swRenameDocumentError_e.swRenameDocumentError_InvalidVirtualComponent:
-                return "该零部件类型不支持直接重命名。";
-            case swRenameDocumentError_e.swRenameDocumentError_NotAllowedWithPDM:
-                return "SolidWorks拒绝了本次PLM环境下的重命名操作。";
-            default:
-                return "SolidWorks未能重命名该组件，请检查组件加载状态、文件权限和目标名称。";
-        }
-    }
 
     private static string RenamePreparationError(Exception error) =>
         error is InvalidOperationException && error.Message.Any(character => character >= '\u4e00' && character <= '\u9fff')
-            ? error.Message : "模型加载检查失败，请检查引用路径、文件权限及组件状态后重试；技术详情已记录到诊断日志。";
+            ? error.Message : "改名检查未完成，请核对目录、引用及文件权限。详细原因已记入插件诊断。";
 
     private void OnOpenReleaseCenterRequested(object sender, EventArgs eventArgs)
     {
@@ -2688,49 +2285,6 @@ public sealed partial class PdmAddin : ISwAddin
             if (!string.IsNullOrWhiteSpace(value)) return value;
         }
         return string.Empty;
-    }
-
-    private void EnsureDrawingCanBeChanged(
-        string drawingPath,
-        bool allowUnregisteredReadOnly = false,
-        bool prepareUnregisteredForSolidWorksRename = false)
-    {
-        if (IsReadOnlyPreviewPath(drawingPath))
-        {
-            throw new InvalidOperationException("只读预览工程图不能更新。");
-        }
-
-        var drawingNode = FindCadNodeByPath(currentTree, drawingPath);
-        if (drawingNode?.DocumentId.HasValue == true && !IsCheckedOutByCurrentUser(drawingNode))
-        {
-            throw new InvalidOperationException(string.IsNullOrWhiteSpace(drawingNode.CheckedOutBy)
-                ? "该工程图已入库。请先获取工程图的编辑权限，再进行更新。"
-                : string.Concat("该工程图正在由", ResolveUserDisplayName(drawingNode.CheckedOutBy), "编辑。"));
-        }
-
-        var loaded = FindLoadedDocument(drawingPath);
-        if (allowUnregisteredReadOnly && drawingNode?.DocumentId.HasValue != true)
-        {
-            if (prepareUnregisteredForSolidWorksRename)
-            {
-                PrepareUnregisteredLocalFileForSolidWorksRename(drawingPath, loaded);
-            }
-            return;
-        }
-
-        if ((File.GetAttributes(drawingPath) & FileAttributes.ReadOnly) != 0)
-        {
-            throw new InvalidOperationException(drawingNode?.DocumentId.HasValue == true
-                ? "关联工程图为只读文件。请先获取工程图编辑权限。"
-                : "未入库的关联工程图为本地只读文件，不能联动改名。");
-        }
-
-        if (loaded?.IsOpenedReadOnly() == true)
-        {
-            throw new InvalidOperationException(drawingNode?.DocumentId.HasValue == true
-                ? "关联工程图当前以只读方式打开。请关闭后获取编辑权限。"
-                : "未入库的关联工程图当前以只读方式打开，不能联动改名。");
-        }
     }
 
     private CadTreeNode ResolveActiveDrawingSource(CadTreeNode drawingRoot, CadTreeNode previousTree)
@@ -5505,11 +5059,13 @@ public sealed partial class PdmAddin : ISwAddin
         ArchiveSession.Current?.SetStage("正在核对图档归属，准备项目和文件选择…");
         var inheritedDrawingProjects = await ResolveInheritedDrawingProjectsAsync(items, initialProjectId);
         LogCheckInCheckpoint("batch-dialog-create", currentTree.FullPath);
-        ArchiveSession.Current?.SetStep(2, "请选择本次存档项目和图档，点击确认存档后将自动检查并完成提交。", 1);
+        ArchiveSession.Current?.SetStep(2, "请选择本次存档项目和图档，确认提交后将自动检查并完成存档。", 1);
         var selectionClient = apiClient;
         var selectionActor = authenticatedUsername;
         var selectionScope = selectionClient.EditJournalScope;
-        var mainDrawing = ReadArchiveMainDrawing(currentTree, mainDrawingDocument);
+        // Capture the preference once. The dialog, late-edit retry and upload share this snapshot.
+        var mainDrawing = ReadArchiveMainDrawing(currentTree, mainDrawingDocument,
+            identityOnly: pluginSettings?.CheckDrawingNumberAndSerial == false);
         var dialog = ShowArchiveSelection(() => CreateBatchOperationDialog(
             currentTree,
             items,
@@ -5560,7 +5116,7 @@ public sealed partial class PdmAddin : ISwAddin
                     if (selectionClient != apiClient || selectionActor != authenticatedUsername || selectionScope != apiClient.EditJournalScope
                         || !PathsEqual(currentTree.FullPath, (application.ActiveDoc as IModelDoc2)?.GetPathName()))
                         throw new InvalidOperationException("确认范围期间活动图档或登录身份已切换，请从目标图档重新存档。");
-                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId, mainDrawingDocument);
+                    VerifyArchiveMainDrawing(dialog.MainDrawingSnapshot, selectedProjectId, mainDrawingDocument);
                     if (session != null)
                     {
                         session.ArchiveProjectId = selectedProjectId;
@@ -5569,7 +5125,7 @@ public sealed partial class PdmAddin : ISwAddin
                             .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                     }
                     if (await TryResumePreparedArchiveAsync(currentTree.FullPath, selectedProjectId, selectedItems,
-                        dialog.ConfirmedMainDrawing, operationToken)) return;
+                        dialog.MainDrawingSnapshot, operationToken)) return;
                     if (!await ReconcileArchiveBatchesAsync())
                     {
                         ShowError("上次整批存档结果尚未核对，请确认服务器连接后重试。本地文件和恢复记录已保留。");
@@ -5709,7 +5265,7 @@ public sealed partial class PdmAddin : ISwAddin
                     ValidateHistoricalReferenceScope(currentTree, checkInPlan.Items);
 
                     batchCancellation.Token.ThrowIfCancellationRequested();
-                    VerifyArchiveMainDrawing(dialog.ConfirmedMainDrawing, selectedProjectId, mainDrawingDocument);
+                    VerifyArchiveMainDrawing(dialog.MainDrawingSnapshot, selectedProjectId, mainDrawingDocument);
                     reportBatchStage("正在准备全部文件权限…");
                     LogOperation(string.Concat("Batch check-in execution start items=", checkInPlan.Items.Count));
                     var result = await CheckInBatchAsync(
@@ -5721,7 +5277,7 @@ public sealed partial class PdmAddin : ISwAddin
                         null,
                         null,
                         registrationDecisions,
-                        checkInPlan.Preflights, dialog.KeepEditing, dialog.HandoffTo, dialog.ConfirmedMainDrawing);
+                        checkInPlan.Preflights, dialog.KeepEditing, dialog.HandoffTo, dialog.MainDrawingSnapshot);
                     foreach (var pendingDrawing in checkInPlan.DeferredDrawings)
                         result.BomWarnings.Add(pendingDrawing.FileName + "：关联工程图待更新，本次未提交该工程图；更新并审核后才能用于本次变更发布。原因：" + pendingDrawing.DrawingUpdatePendingReason);
                     LogOperation(string.Concat(
@@ -12593,29 +12149,6 @@ public sealed partial class PdmAddin : ISwAddin
 
         public IReadOnlyList<DocumentVersionDto> Versions { get; }
         public DateTime ExpiresUtc { get; }
-    }
-
-    private sealed class LinkedDrawingRenamePlan
-    {
-        public LinkedDrawingRenamePlan(
-            CadTreeNode drawingNode,
-            string oldDrawingPath,
-            string newDrawingPath,
-            string oldModelPath,
-            string newModelPath)
-        {
-            DrawingNode = drawingNode;
-            OldDrawingPath = oldDrawingPath;
-            NewDrawingPath = newDrawingPath;
-            OldModelPath = oldModelPath;
-            NewModelPath = newModelPath;
-        }
-
-        public CadTreeNode DrawingNode { get; }
-        public string OldDrawingPath { get; }
-        public string NewDrawingPath { get; }
-        public string OldModelPath { get; }
-        public string NewModelPath { get; }
     }
 
     private enum RegistrationMatchKind

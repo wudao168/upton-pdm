@@ -367,7 +367,7 @@ internal sealed class BatchRenameControl : UserControl
 
         layout.Controls.Add(new Label
         {
-            Text = "先生成改名前后预览，再执行。图档改名通过SolidWorks更新引用；唯一关联工程图随模型联动。",
+            Text = "先生成改名前后预览，再执行。图档改名通过SolidWorks更新引用；执行前核对引用和配图。",
             AutoSize = true,
             ForeColor = Color.FromArgb(73, 88, 108),
             Margin = new Padding(0, 0, 0, 8)
@@ -726,7 +726,7 @@ internal sealed class BatchRenameControl : UserControl
         var page = new TabPage("图档文件名改名");
         page.Controls.Add(new Label
         {
-            Text = "只处理已勾选的零件和装配体，扩展名保持不变。唯一关联的工程图会随模型同步改名并更新引用。",
+            Text = "只处理已勾选的零件和装配体，扩展名保持不变。全局改名联动已核实配图，另存替换仅更新所选父装配。",
             Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleLeft,
             Padding = new Padding(10),
@@ -1312,7 +1312,7 @@ internal sealed class BatchRenameControl : UserControl
             if (linkedModels.Length == 1)
             {
                 row.NewValue = string.Concat(linkedModels[0].NewBaseName, ".SLDDRW");
-                row.Status = string.Concat("将随模型 ", linkedModels[0].Item.FileName, " 联动");
+                row.Status = string.Concat("待核实模型 ", linkedModels[0].Item.FileName, " 的引用及改名方式");
             }
             else if (linkedModels.Length > 1)
             {
@@ -1493,7 +1493,7 @@ internal sealed class BatchRenameControl : UserControl
                     ? string.Concat(linkedModels[0].NewBaseName, ".SLDDRW")
                     : item.FileName,
                 Status = linkedModels.Length == 1
-                    ? string.Concat("将随模型 ", linkedModels[0].Item.FileName, " 联动")
+                    ? string.Concat("待核实模型 ", linkedModels[0].Item.FileName, " 的引用及改名方式")
                     : linkedModels.Length > 1
                         ? "关联模型不唯一，不单独处理"
                         : "未匹配到改名模型，不单独处理",
@@ -1672,17 +1672,7 @@ internal sealed class BatchRenameControl : UserControl
             MessageBox.Show(this, "没有检查通过且已勾选的图档。", "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        var confirmation = MessageBox.Show(
-            this,
-            string.Concat(
-                "将重命名 ", requests.Length, " 个零件或装配体；唯一关联工程图将同步改名并更新引用。\r\n",
-                string.IsNullOrWhiteSpace(rootFileName) ? string.Empty : string.Concat("影响主装配体：", rootFileName, "\r\n"),
-                "已入库图档执行后需连同主装配体一起提交存档；未入库图档直接保留本地改名结果。是否继续？"),
-            "确认批量重命名图档",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Warning,
-            MessageBoxDefaultButton.Button2);
-        if (confirmation != DialogResult.Yes) return;
+        // The shared review includes unloaded owners and confirms the exact action per source.
         if (executeDocumentRenames == null)
         {
             MessageBox.Show(this, "受控重命名未初始化。", "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1694,6 +1684,11 @@ internal sealed class BatchRenameControl : UserControl
         try
         {
             var statuses = executeDocumentRenames(requests) ?? new Dictionary<Guid, string>();
+            if (statuses.Count != 0 && statuses.Values.All(status => status == "已取消"))
+            {
+                RefreshApplyState();
+                return;
+            }
             foreach (var row in previewRows.Where(row => row.DocumentRequest != null))
             {
                 if (statuses.TryGetValue(row.DocumentRequest.NodeId, out var status))
@@ -1709,7 +1704,7 @@ internal sealed class BatchRenameControl : UserControl
                 && string.Equals(status, "已完成", StringComparison.Ordinal));
             if (completed == requests.Length)
             {
-                MessageBox.Show(this, string.Concat("已完成 ", completed, " 个模型重命名；关联工程图已联动处理。已入库图档请连同主装配体一起提交存档。"), "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, string.Concat("已按确认范围处理 ", completed, " 个模型并核对引用。请重新打开属性窗口查看最新结构，受控图档请连同受影响的装配和配图一起存档。"), "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 Completed?.Invoke(this, EventArgs.Empty);
             }
             else
@@ -1724,7 +1719,7 @@ internal sealed class BatchRenameControl : UserControl
                     statuses.TryGetValue(blockedRequest.NodeId, out var blockedStatus) ? blockedStatus : "未返回执行结果");
                 MessageBox.Show(this, string.Concat("批量重命名未全部完成：已完成 ", completed, "/", requests.Length,
                     " 项。", failureDetail, completed == 0
-                        ? "\r\n本批次尚未重命名。请先处理以上问题，再重新生成预览。"
+                        ? "\r\n请先核实上述提示和文件状态，再重新生成预览。"
                         : "\r\n已完成项目予以保留，其余项目未执行，请查看状态列。"), "UPLM", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }

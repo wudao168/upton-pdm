@@ -25,7 +25,10 @@ internal sealed partial class BatchOperationDialog
     private TableLayoutPanel mainDrawingPanel;
 
     internal ArchiveMainDrawingReview ConfirmedMainDrawing { get; private set; }
-    private bool RequiresMainDrawingReview => checkIn.Checked && !ArchiveToStandardLibrary;
+    private bool IsProjectArchive => checkIn.Checked && !ArchiveToStandardLibrary;
+    private bool RequiresMainDrawingReview => IsProjectArchive && mainDrawing?.IdentityOnly != true;
+    internal ArchiveMainDrawingReview MainDrawingSnapshot =>
+        mainDrawingReview?.IdentityOnly == true ? mainDrawingReview : ConfirmedMainDrawing;
     private bool MainDrawingConfirmed => ConfirmedMainDrawing != null && ConfirmedMainDrawing.SameAs(mainDrawingReview);
 
     private void AddMainDrawingPanel(TableLayoutPanel layout)
@@ -100,11 +103,16 @@ internal sealed partial class BatchOperationDialog
     private void RefreshMainDrawingReview()
     {
         var project = projectSelector.SelectedProject;
-        mainDrawingReview = RequiresMainDrawingReview && project != null
+        mainDrawingReview = IsProjectArchive && project != null
             ? mainDrawing?.ForProject(project.Id, project.Name, project.SerialNumbers) : null;
-        if (!MainDrawingConfirmed) ConfirmedMainDrawing = null;
+        if (!RequiresMainDrawingReview || !MainDrawingConfirmed) ConfirmedMainDrawing = null;
         mainDrawingPanel.Visible = RequiresMainDrawingReview;
-        AcceptButton = RequiresMainDrawingReview ? null : execute;
+        AcceptButton = IsProjectArchive ? null : execute;
+        if (!RequiresMainDrawingReview)
+        {
+            UpdateWorkflowButtons();
+            return;
+        }
 
         var review = mainDrawingReview;
         SetMainDrawingValue(mainDrawingProject, project?.Name, "未填写");
@@ -186,7 +194,7 @@ internal sealed partial class BatchOperationDialog
 
     protected override bool ProcessDialogKey(Keys keyData)
     {
-        if (RequiresMainDrawingReview && keyData == Keys.Enter && !(ActiveControl is Button))
+        if (IsProjectArchive && keyData == Keys.Enter && !(ActiveControl is Button))
             return true;
         return base.ProcessDialogKey(keyData);
     }

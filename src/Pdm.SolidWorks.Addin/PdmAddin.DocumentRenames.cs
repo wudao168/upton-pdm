@@ -1,12 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
-using System.Web.Script.Serialization;
+using System.Windows.Forms;
 using SolidWorks.Interop.sldworks;
-using SolidWorks.Interop.swconst;
-
 using Upton.Pdm.LocalSettings;
 
 namespace Upton.Pdm.SolidWorks;
@@ -14,244 +13,280 @@ namespace Upton.Pdm.SolidWorks;
 public sealed partial class PdmAddin
 {
     private static string documentRenameRecoveryDirectory = PlmClientDataPaths.GetPath("rename-recovery");
+    private static readonly StringComparer RenamePaths = StringComparer.OrdinalIgnoreCase;
 
-    private string[] ReadRenameReferences(string path, bool search)
+    private Array ReadRenameDependencyPairs(string path, bool search)
     {
         var previous = application.GetCurrentWorkingDirectory();
-        try
-        {
-            var values = application.GetDocumentDependencies2(path, false, search, false) as Array;
-            if (values == null) return Array.Empty<string>();
-            if (values.Length % 2 != 0) throw new InvalidOperationException("图档引用清单不完整，已停止改名：" + Path.GetFileName(path));
-            return values.Cast<object>().Where((value, index) => index % 2 == 1).Select(Convert.ToString)
-                .Where(value => !string.IsNullOrWhiteSpace(value))
-                .Select(value => Path.GetFullPath(Path.IsPathRooted(value) ? value : Path.Combine(Path.GetDirectoryName(path), value)))
-                .ToArray();
-        }
-        finally { application.SetCurrentWorkingDirectory(previous ?? string.Empty); }
-    }
-
-    private void RenameRootDocumentAndReferences(CadTreeNode node, IModelDoc2 document, string newPath, Func<string, bool> includeDrawing = null)
-    {
-        var oldPath = Path.GetFullPath(node.FullPath);
-        var hasEmbeddedComponents = EnumerateCadNodes(currentTree).Any(candidate => candidate.Status == CadReferenceStatus.Virtual);
-        PluginDiagnosticLog.Record("重命名", "正在核对主图档的工程图及外部上下文引用：" + oldPath);
-        var configuration = document.ConfigurationManager?.ActiveConfiguration?.Name ?? node.Configuration;
-        var candidates = EnumerateCadNodes(currentTree).Where(candidate => !string.IsNullOrWhiteSpace(candidate.FullPath)
-            && candidate.Status != CadReferenceStatus.Virtual && !IsSolidWorksTemporaryVirtualComponentPath(candidate.FullPath))
-            .GroupBy(candidate => candidate.FullPath, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToList();
-        var nativePack = document.Extension.GetPackAndGo() as IPackAndGo;
-        if (nativePack == null) throw new InvalidOperationException("无法读取完整图档清单，已停止主图档改名。");
-        nativePack.IncludeSuppressed = true; nativePack.IncludeDrawings = true;
-        if (!nativePack.GetDocumentNames(out var nativeNames) || !(nativeNames is Array nativePaths))
-            throw new InvalidOperationException("SolidWorks未返回完整图档清单，已停止主图档改名。");
-        if (nativePaths.Length == 0 || nativePaths.Cast<object>().Select(Convert.ToString).Any(string.IsNullOrWhiteSpace))
-            throw new InvalidOperationException("原生图档清单为空或包含空路径，已停止主图档改名。");
-        var embeddedReferences = NativeArchiveManifest.VerifiedEmbeddedReferences(currentTree, nativePaths.Cast<object>().Select(Convert.ToString));
-        foreach (var path in nativePaths.Cast<object>().Select(Convert.ToString).Where(path => !string.IsNullOrWhiteSpace(path)))
-        {
-            if (embeddedReferences.Contains(path)) continue;
-            if (IsSolidWorksTemporaryVirtualComponentPath(path)) throw new InvalidOperationException("嵌入式组件的原生路径尚未完整核对，已停止主图档改名。");
-            if (candidates.Any(candidate => PathsEqual(candidate.FullPath, path)
-                || candidate.IsRenamePendingSave && PathsEqual(candidate.SourceReferencePath, path))) continue;
-            var kind = DocumentKindFromPath(path);
-            if (kind != CadDocumentKind.Part && kind != CadDocumentKind.Assembly && kind != CadDocumentKind.Drawing) continue;
-            var candidate = new CadTreeNode { FullPath = path, SourceReferencePath = path, FileName = Path.GetFileName(path), Kind = kind };
-            RestorePersistedDocumentIdentities(candidate);
-            candidates.Add(candidate);
-        }
-        // Include unopened, differently named drawings, and suppressed model dependencies.
-        // Only saved/resolved full paths establish a link to the root; filenames never do.
-        var dependents = new List<CadTreeNode>();
-        foreach (var candidate in candidates.Where(candidate => !PathsEqual(candidate.FullPath, oldPath)))
-        {
-            var readablePath = File.Exists(candidate.FullPath) ? candidate.FullPath : candidate.SourceReferencePath;
-            if (string.IsNullOrWhiteSpace(readablePath) || !File.Exists(readablePath)) continue;
-            if (candidate.Kind == CadDocumentKind.Drawing && includeDrawing != null && !includeDrawing(readablePath)) continue;
-            if (!ReadRenameReferences(readablePath, true).Any(path => PathsEqual(path, oldPath))) continue;
-            if (candidate.IsExternalProvenance || candidate.IsReadOnlyPreview)
-                throw new InvalidOperationException("引用当前总装的图档不是可编辑工作副本，请先从所属项目获取：" + candidate.FileName);
-            if (candidate.DocumentId.HasValue && !IsCheckedOutByCurrentUser(candidate))
-                throw new InvalidOperationException("请先获取引用当前总装的图档的编辑权限：" + candidate.FileName);
-            // RenameDocument can change the in-memory path before SaveReferenced creates
-            // that path on disk. Validate the known original, then recheck the saved target.
-            var pendingPath = candidate.IsRenamePendingSave && !PathsEqual(readablePath, candidate.FullPath);
-            EnsureLocalRenameFileWritable(pendingPath
-                ? new CadTreeNode { FullPath = readablePath, DocumentId = candidate.DocumentId } : candidate);
-            var loadedDependent = FindLoadedDocument(candidate.FullPath)
-                ?? (pendingPath ? FindLoadedDocument(readablePath) : null);
-            if (loadedDependent?.Visible == true)
-                throw new InvalidOperationException("请先保存并关闭引用当前总装的图档，再执行改名：" + candidate.FileName);
-            if (loadedDependent?.IsOpenedReadOnly() == true)
-                throw new InvalidOperationException("引用当前总装的图档以只读方式打开，已停止改名：" + candidate.FileName);
-            dependents.Add(candidate);
-        }
-        if (document.GetSaveFlag() || document.Extension.HasRenamedDocuments())
-        {
-            var errors = 0; var warnings = 0;
-            if (!document.Save3((int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_SaveReferenced), ref errors, ref warnings)
-                || errors != 0 || document.GetSaveFlag())
-                throw new IOException("总装及待改名子件尚未保存，已停止主图档改名。请先保存后重试。错误码：" + errors + "，警告码：" + warnings);
-        }
-        foreach (var pending in candidates.Where(candidate => candidate.IsRenamePendingSave))
-            if (!File.Exists(pending.FullPath) || new FileInfo(pending.FullPath).Length == 0)
-                throw new IOException("待改名子件的新文件尚未完整保存，已停止主图档改名：" + pending.FileName);
-        var references = dependents.ToDictionary(candidate => candidate.FullPath,
-            candidate =>
-            {
-                var saved = ReadRenameReferences(candidate.FullPath, false);
-                var resolved = ReadRenameReferences(candidate.FullPath, true);
-                if (saved.Length != resolved.Length) throw new InvalidOperationException("图档引用在核对期间发生变化，已停止改名：" + candidate.FileName);
-                var matching = saved.Where((path, index) => PathsEqual(path, oldPath) || PathsEqual(resolved[index], oldPath))
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                if (matching.Length == 0) throw new InvalidOperationException("图档的原总装引用已变化，已停止改名：" + candidate.FileName);
-                return matching;
-            }, StringComparer.OrdinalIgnoreCase);
-        PluginDiagnosticLog.Record("重命名", "已核对需要迁移的引用图档：" + references.Count + "份；新名称：" + newPath);
-        var recovery = Path.Combine(documentRenameRecoveryDirectory, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(recovery);
-        var backups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var originalAttributes = new Dictionary<string, FileAttributes>(StringComparer.OrdinalIgnoreCase);
-        var writtenHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var moved = false; var completed = false; var closed = false;
-        try
-        {
-            foreach (var path in new[] { oldPath }.Concat(references.Keys))
-            {
-                var backup = Path.Combine(recovery, backups.Count.ToString("D4") + Path.GetExtension(path));
-                backups.Add(path, backup); originalAttributes.Add(path, File.GetAttributes(path));
-                File.Copy(path, backup, false);
-                if (ArchiveFileFingerprint.Read(path) != ArchiveFileFingerprint.Read(backup))
-                    throw new IOException("图档在改名前发生变化，已停止操作：" + Path.GetFileName(path));
-            }
-            File.WriteAllText(Path.Combine(recovery, "rename.json"), new JavaScriptSerializer().Serialize(new { oldPath, newPath, backups, originalAttributes }));
-            Interlocked.Increment(ref draftSnapshotInProgress);
-            try
-            {
-                application.CloseDoc(document.GetTitle()); closed = true;
-                foreach (var path in backups.Keys)
-                    if (FindLoadedDocument(path) != null)
-                        throw new InvalidOperationException("图档仍被其他已打开的装配引用，请先关闭相关窗口：" + Path.GetFileName(path));
-                foreach (var pair in backups)
-                    if (ArchiveFileFingerprint.Read(pair.Key) != ArchiveFileFingerprint.Read(pair.Value))
-                        throw new IOException("图档在关闭期间发生变化，已停止改名：" + Path.GetFileName(pair.Key));
-                File.Move(oldPath, newPath); moved = true;
-                writtenHashes[newPath] = ArchiveFileFingerprint.Read(newPath);
-                foreach (var pair in references)
-                {
-                    if (ArchiveFileFingerprint.Read(pair.Key) != ArchiveFileFingerprint.Read(backups[pair.Key]))
-                        throw new IOException("引用图档在改名期间发生变化，已停止操作：" + Path.GetFileName(pair.Key));
-                    File.SetAttributes(pair.Key, originalAttributes[pair.Key] & ~FileAttributes.ReadOnly);
-                    try
-                    {
-                        // Saved paths can differ from the resolved working directory. Determine
-                        // the exact saved reference from its paired resolved entry, not its name.
-                        var matching = pair.Value;
-                        foreach (var original in matching)
-                            if (!application.ReplaceReferencedDocument(pair.Key, original, newPath))
-                                throw new IOException("SolidWorks未能更新总装引用：" + Path.GetFileName(pair.Key));
-                        var verified = ReadRenameReferences(pair.Key, false);
-                        if (!verified.Any(path => PathsEqual(path, newPath)) || verified.Any(path => matching.Contains(path, StringComparer.OrdinalIgnoreCase)))
-                            throw new IOException("总装新引用未完整写入，已停止改名：" + Path.GetFileName(pair.Key));
-                    }
-                    finally { writtenHashes[pair.Key] = ArchiveFileFingerprint.Read(pair.Key); File.SetAttributes(pair.Key, originalAttributes[pair.Key]); }
-                }
-                foreach (var pair in writtenHashes)
-                    if (ArchiveFileFingerprint.Read(pair.Key) != pair.Value)
-                        throw new IOException("图档在改名期间被其他程序更改，已停止操作：" + Path.GetFileName(pair.Key));
-                var opened = OpenRenamedRoot(newPath, configuration);
-                if (hasEmbeddedComponents)
-                {
-                    // Reopening changes virtual owner names in memory; persist them in
-                    // the parent instead of trusting the old Pack and Go temp paths.
-                    var errors = 0; var warnings = 0;
-                    try
-                    {
-                        if (!opened.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)
-                            || errors != 0 || opened.GetSaveFlag())
-                            throw new IOException("主图档改名后的嵌入式组件尚未保存完整，已停止操作。错误码：" + errors + "，警告码：" + warnings);
-                    }
-                    finally { writtenHashes[newPath] = ArchiveFileFingerprint.Read(newPath); }
-                }
-                var pack = opened.Extension.GetPackAndGo() as IPackAndGo;
-                if (pack != null) { pack.IncludeSuppressed = true; pack.IncludeDrawings = true; }
-                if (pack == null || !pack.GetDocumentNames(out var names) || !(names is Array native)
-                    || native.Cast<object>().Select(Convert.ToString).Any(path => PathsEqual(path, oldPath)))
-                    throw new IOException("改名后的原生引用核对未通过，已停止操作。");
-                var verifiedPaths = native.Cast<object>().Select(Convert.ToString).ToArray();
-                foreach (var original in nativePaths.Cast<object>().Select(Convert.ToString).Where(path => !embeddedReferences.Contains(path)))
-                {
-                    var expected = PathsEqual(original, oldPath) ? newPath : candidates.FirstOrDefault(candidate => PathsEqual(candidate.SourceReferencePath, original))?.FullPath ?? original;
-                    if (!verifiedPaths.Any(path => PathsEqual(path, expected)))
-                        throw new IOException("改名后遗漏了原有关联图档，已停止操作：" + Path.GetFileName(original));
-                }
-                foreach (var pending in candidates.Where(candidate => candidate.IsRenamePendingSave && File.Exists(candidate.FullPath)))
-                { pending.IsRenamePendingSave = false; pending.IsModifiedInSolidWorks = false; pending.WorkState = CadWorkState.PendingCheckIn; }
-                foreach (var dependent in dependents)
-                { dependent.IsModifiedInSolidWorks = false; dependent.CurrentRevision = "本地修改"; dependent.WorkState = CadWorkState.PendingCheckIn; }
-                foreach (var entry in localEdits.Values.Where(entry => PathsEqual(entry.SourcePath, oldPath)))
-                { entry.SourcePath = newPath; editJournal?.Save(entry); }
-                completed = true;
-                PluginDiagnosticLog.Record("重命名", "主图档及引用已更新并重新打开核对；原名称已移除，未创建存档版本：" + newPath);
-            }
-            finally { Interlocked.Decrement(ref draftSnapshotInProgress); }
-        }
-        catch (Exception error)
-        {
-            if (moved)
-            {
-                Interlocked.Increment(ref draftSnapshotInProgress);
-                try
-                {
-                    var opened = FindLoadedDocument(newPath);
-                    if (opened != null) application.CloseDoc(opened.GetTitle());
-                    foreach (var pair in writtenHashes)
-                        if (!File.Exists(pair.Key) || ArchiveFileFingerprint.Read(pair.Key) != pair.Value)
-                            throw new IOException("改名期间图档被其他程序更改，已保留恢复副本：" + recovery);
-                    File.Move(newPath, oldPath);
-                    File.SetAttributes(oldPath, originalAttributes[oldPath] & ~FileAttributes.ReadOnly);
-                    File.Copy(backups[oldPath], oldPath, true);
-                    File.SetAttributes(oldPath, originalAttributes[oldPath]);
-                    foreach (var pair in backups.Where(pair => !PathsEqual(pair.Key, oldPath) && writtenHashes.ContainsKey(pair.Key)))
-                    { File.SetAttributes(pair.Key, originalAttributes[pair.Key] & ~FileAttributes.ReadOnly); File.Copy(pair.Value, pair.Key, true); File.SetAttributes(pair.Key, originalAttributes[pair.Key]); }
-                    OpenRenamedRoot(oldPath, configuration);
-                    completed = true;
-                }
-                catch (Exception rollback) { throw new IOException("主图档改名未完成，恢复资料已保留，请勿删除：" + recovery, new AggregateException(error, rollback)); }
-                finally { Interlocked.Decrement(ref draftSnapshotInProgress); }
-            }
-            else if (closed && FindLoadedDocument(oldPath) == null) OpenRenamedRoot(oldPath, configuration);
-            LogDiagnostic("主图档改名", error);
-            throw new InvalidOperationException(moved
-                ? "主图档改名未完成，已恢复原名称和引用。请关闭相关图档窗口后重试；技术详情已写入诊断日志。"
-                : "主图档改名未完成，原文件已保留。请关闭相关图档窗口后重试；技术详情已写入诊断日志。", error);
-        }
+        try { return application.GetDocumentDependencies2(path, false, search, false) as Array; }
         finally
         {
-            if (completed || !moved)
-            {
-                try
-                {
-                    foreach (var backup in backups.Values.Where(File.Exists)) { File.SetAttributes(backup, FileAttributes.Normal); File.Delete(backup); }
-                    var journal = Path.Combine(recovery, "rename.json"); if (File.Exists(journal)) File.Delete(journal);
-                    Directory.Delete(recovery, false);
-                }
-                catch (IOException cleanup) { LogDiagnostic("清理主图档改名恢复资料", cleanup); }
-                catch (UnauthorizedAccessException cleanup) { LogDiagnostic("清理主图档改名恢复资料", cleanup); }
-            }
+            if (!RenamePaths.Equals(previous, application.GetCurrentWorkingDirectory())
+                && !application.SetCurrentWorkingDirectory(previous ?? string.Empty))
+                throw new InvalidOperationException("核对引用后无法恢复工作目录，已停止改名。");
         }
-        LogOperation("Root document references renamed old=" + oldPath + " new=" + newPath + " dependents=" + references.Count);
     }
 
-    private IModelDoc2 OpenRenamedRoot(string path, string configuration)
+    private string[] ReadRenameReferences(string path, bool search) =>
+        PdmDependencyEntries(ReadRenameDependencyPairs(path, search), path).SelectMany(e => e.Value).ToArray();
+
+    private static bool RenameFileKind(string path) =>
+        new[] { ".SLDASM", ".SLDPRT", ".SLDDRW" }.Contains(Path.GetExtension(path), RenamePaths);
+
+    private static Dictionary<string, (long, long)> RenameFilesInScope(IEnumerable<string> roots, IEnumerable<string> known)
     {
-        var errors = 0; var warnings = 0;
-        var opened = application.OpenDoc6(path, (int)(DocumentKindFromPath(path) == CadDocumentKind.Assembly
-            ? swDocumentTypes_e.swDocASSEMBLY : swDocumentTypes_e.swDocPART),
-            (int)swOpenDocOptions_e.swOpenDocOptions_Silent, configuration ?? string.Empty, ref errors, ref warnings) as IModelDoc2;
-        if (opened == null || errors != 0 || !PathsEqual(opened.GetPathName(), path))
-            throw new IOException("改名后的主图档未能重新打开。错误码：" + errors + "，警告码：" + warnings);
-        application.ActivateDoc3(path, false, (int)swRebuildOnActivation_e.swDontRebuildActiveDoc, ref errors);
-        return opened;
+        var files = new Dictionary<string, (long, long)>(RenamePaths);
+        var folders = new HashSet<string>(RenamePaths);
+        var queue = new Queue<string>(roots.Select(Path.GetFullPath));
+        void Add(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !RenameFileKind(path) || Path.GetFileName(path).StartsWith("~$", StringComparison.Ordinal)
+                || IsSolidWorksTemporaryVirtualComponentPath(path)) return;
+            var file = new FileInfo(path);
+            if (files.ContainsKey(file.FullName)) return;
+            if (!file.Exists || file.Length == 0 || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("检查范围内存在缺失、空白或链接图档，请核实实际文件：" + path);
+            files.Add(file.FullName, (file.Length, file.LastWriteTimeUtc.Ticks));
+        }
+        foreach (var path in known) Add(path);
+        while (queue.Count > 0)
+        {
+            var directory = new DirectoryInfo(queue.Dequeue());
+            if (!folders.Add(directory.FullName)) continue;
+            if (!directory.Exists || (directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("无法完整检查此目录，请确认其真实位置：" + directory.FullName);
+            foreach (var child in directory.EnumerateFileSystemInfos())
+            {
+                if ((child.Attributes & FileAttributes.Directory) != 0) queue.Enqueue(child.FullName);
+                else Add(child.FullName);
+            }
+        }
+        return files;
+    }
+
+    private IEnumerable<string> RenameSearchSuggestions(IEnumerable<string> targets)
+    {
+        var project = availableProjects?.FirstOrDefault(p => p.Id == currentProjectId);
+        if (project != null && !string.IsNullOrWhiteSpace(project.Code))
+        {
+            var folder = WorkspaceLocalStateReader.ProjectDirectory(WorkspaceSettingsStore.GetWorkspaceRoot(), project.Code);
+            if (Directory.Exists(folder) && IsPathWithinDirectory(currentTree.FullPath, folder)) yield return folder;
+        }
+        yield return Path.GetDirectoryName(currentTree.FullPath);
+        foreach (var path in targets) yield return Path.GetDirectoryName(path);
+    }
+
+    private Dictionary<string, string> RenameLinks(string path, HashSet<string> targets, HashSet<string> names)
+    {
+        var pairs = ReadRenameDependencyPairs(path, false);
+        var saved = PdmDependencyEntries(pairs, path).SelectMany(entry => entry.Value).Distinct(RenamePaths).ToArray();
+        if (pairs == null && (RenamePaths.Equals(Path.GetExtension(path), ".SLDASM")
+            || RenamePaths.Equals(Path.GetExtension(path), ".SLDDRW")))
+            throw new InvalidOperationException("未能核实图档的引用清单，请检查文件或搜索范围：" + path);
+        var links = saved.ToDictionary(p => p, p => p, RenamePaths);
+        // Resolve only relocated references. A different existing file with the same name is never a match.
+        var unresolved = saved.Where(p => names.Contains(Path.GetFileName(p)) && !targets.Contains(p) && !File.Exists(p)).ToArray();
+        if (unresolved.Length != 0)
+        {
+            var aliases = BuildPdmDependencyAliases(pairs, ReadRenameDependencyPairs(path, true), path, targets);
+            foreach (var source in unresolved)
+            {
+                if (!aliases.TryGetValue(source, out var target))
+                    throw new InvalidOperationException("找不到同名引用的实际文件，请先核实：" + path + " → " + source);
+                links[source] = target;
+            }
+        }
+        return links;
+    }
+
+    private IModelDoc2[] RenameLoaded()
+    {
+        var loaded = application.GetDocuments() as Array;
+        if (loaded == null && application.ActiveDoc != null)
+            throw new InvalidOperationException("无法核实当前已加载图档，已暂停改名。");
+        return loaded?.OfType<IModelDoc2>().ToArray() ?? Array.Empty<IModelDoc2>();
+    }
+
+    private static IEnumerable<string> LiveRenameChildren(IModelDoc2 owner)
+    {
+        if (owner is IAssemblyDoc assembly && assembly.GetComponents(true) is Array children)
+            foreach (var component in children.OfType<IComponent2>())
+            {
+                var child = (component.GetModelDoc2() as IModelDoc2)?.GetPathName() ?? component.GetPathName();
+                if (!string.IsNullOrWhiteSpace(child)) yield return child;
+            }
+        if (owner is IDrawingDoc drawing)
+            foreach (var view in (drawing.GetViews() as Array ?? Array.Empty<object>()).OfType<Array>()
+                .SelectMany(sheet => sheet.Cast<object>().Skip(1)).OfType<IView>())
+            {
+                var model = (view.ReferencedDocument as IModelDoc2)?.GetPathName() ?? view.GetReferencedModelName();
+                if (!string.IsNullOrWhiteSpace(model)) yield return model;
+            }
+    }
+
+    private void CheckRenameSession(Dictionary<string, Dictionary<string, string>> links, HashSet<string> targets)
+    {
+        foreach (var open in RenameLoaded())
+        {
+            var owner = open.GetPathName();
+            links.TryGetValue(owner ?? "", out var saved);
+            foreach (var child in LiveRenameChildren(open))
+            {
+                if (targets.Contains(child) && (saved == null || !saved.Values.Contains(child, RenamePaths)))
+                    throw new InvalidOperationException("打开的图档有尚未保存或未核实的引用，请先处理：" + open.GetTitle());
+                if (saved != null && saved.Values.Any(p => targets.Contains(p) && !PathsEqual(p, child)
+                    && RenamePaths.Equals(Path.GetFileName(p), Path.GetFileName(child))))
+                    throw new InvalidOperationException("保存引用和当前加载的同名文件路径不一致：" + open.GetTitle());
+            }
+        }
+    }
+
+    private static bool RenameDirty(IModelDoc2 doc) => doc.GetSaveFlag() || doc is IAssemblyDoc && doc.Extension.HasRenamedDocuments();
+
+    private void EnsureRenameWritable(string path)
+    {
+        var node = FindCadNodeByPath(currentTree, path);
+        if (!File.Exists(path) || IsReadOnlyPreviewPath(path) || node?.IsReadOnlyPreview == true || node?.IsExternalProvenance == true
+            || node?.DrawingReviewLocked == true || node?.IsRenamePendingSave == true
+            || RenamePaths.Equals(node?.LifecycleState, "InReview") || RenamePaths.Equals(node?.LifecycleState, "Obsolete")
+            || node?.DocumentId.HasValue == true && !IsCheckedOutByCurrentUser(node)
+            || (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+            throw new InvalidOperationException("图档缺失、只读、已锁定或没有编辑权限，请先核实：" + path);
+    }
+
+    // The unattended acceptance runner supplies its isolated directories. It never
+    // resolves ambiguous ownership or suppresses a multi-parent decision.
+    private bool RunRenameAcceptance(CadTreeNode[] nodes, string[] newBaseNames, string[] explicitSearchRoots)
+    {
+        if (explicitSearchRoots == null || nodes.Length != newBaseNames.Length) throw new ArgumentException();
+        return RunRelatedRenames(null, nodes.Select((node, i) => (node, newBaseNames[i])).ToArray(), null, explicitSearchRoots);
+    }
+
+    private IEnumerable<string> RenamePackFiles()
+    {
+        var pack = (application.ActiveDoc as IModelDoc2)?.Extension.GetPackAndGo() as IPackAndGo;
+        if (pack == null) throw new InvalidOperationException("无法核实当前图档的原生打包清单。");
+        pack.IncludeSuppressed = true;
+        pack.IncludeDrawings = true;
+        if (!pack.GetDocumentNames(out var data) || !(data is Array names) || names.Length == 0)
+            throw new InvalidOperationException("无法核实压缩组件和配套工程图，请检查原生引用。");
+        var paths = names.Cast<object>().Select(Convert.ToString).ToArray();
+        var embedded = NativeArchiveManifest.VerifiedEmbeddedReferences(currentTree, paths);
+        foreach (var path in paths)
+        {
+            if (embedded.Contains(path)) continue;
+            if (string.IsNullOrWhiteSpace(path) || IsSolidWorksTemporaryVirtualComponentPath(path))
+                throw new InvalidOperationException("原生打包清单含未核实的嵌入组件或空路径，请先核实。");
+            if (File.Exists(path)) yield return path;
+        }
+    }
+
+    private bool RunRelatedRenames(IWin32Window owner, IReadOnlyList<(CadTreeNode Node, string Name)> requests,
+        Func<string, bool> includeDrawing, string[] suppliedRoots = null)
+    {
+        if (requests.Count == 0) return false;
+        var active = (application.ActiveDoc as IModelDoc2)?.GetPathName();
+        if (currentTree == null || !PathsEqual(currentTree.FullPath, active))
+            throw new InvalidOperationException("请先激活当前设计树对应的图档。");
+        var session = authenticatedSessionJson;
+        var project = currentProjectId;
+        var token = lifetime?.Token ?? CancellationToken.None;
+        var targets = new HashSet<string>(requests.Select(r => Path.GetFullPath(r.Node.FullPath)), RenamePaths);
+        var names = new HashSet<string>(targets.Select(Path.GetFileName), RenamePaths);
+        var toolbox = SolidWorksToolboxPaths.BrowserDirectory(application);
+        if (requests.Any(r => r.Node.Status == CadReferenceStatus.Virtual || r.Node.IsStoredImport || r.Node.IsInterconnectImport
+            || !RenameFileKind(r.Node.FullPath) || SolidWorksToolboxPaths.IsBrowserPart(r.Node.FullPath, toolbox)
+            || r.Node.Kind == CadDocumentKind.Part && SolidWorksToolboxPaths.HasNativeToolboxType(FindLoadedDocument(r.Node.FullPath))))
+            throw new InvalidOperationException("嵌入组件、外部导入模型和 Toolbox 标准件不能直接改名。");
+        var roots = suppliedRoots ?? DocumentRenameReviewDialog.ChooseSearchRoots(owner, RenameSearchSuggestions(targets));
+        if (roots == null) return false;
+        if (roots.Length == 0 || targets.Any(path => !roots.Any(root => IsPathWithinDirectory(path, root))))
+            throw new InvalidOperationException("检查范围必须包括本次改名图档所在目录。");
+        var elapsed = Stopwatch.StartNew();
+        var known = EnumerateCadNodes(currentTree).Where(n => n.Status != CadReferenceStatus.Virtual)
+            .Select(n => n.FullPath).Where(File.Exists).Concat(RenameLoaded().Select(d => d.GetPathName()).Where(File.Exists))
+            .Concat(targets).Concat(RenamePackFiles()).Distinct(RenamePaths).ToList();
+        var files = RenameFilesInScope(roots, known);
+        var control = ReadRenameControlAsync(targets, files.Keys, token).GetAwaiter().GetResult();
+        foreach (var parent in control.Parents.Values.SelectMany(paths => paths).Distinct(RenamePaths))
+        {
+            if (files.ContainsKey(parent)) continue;
+            known.Add(parent);
+            var file = new FileInfo(parent);
+            files.Add(parent, (file.Length, file.LastWriteTimeUtc.Ticks));
+        }
+        var links = new Dictionary<string, Dictionary<string, string>>(RenamePaths);
+        foreach (var path in files.Keys)
+        {
+            token.ThrowIfCancellationRequested();
+            if (links.Count % 25 == 0)
+                taskPaneControl?.SetWorkspaceOperationProgress("正在检查装配体和工程图引用", links.Count, files.Count);
+            links.Add(path, RenameLinks(path, targets, names));
+        }
+        CheckRenameSession(links, targets);
+        var reverse = links.SelectMany(ownerEntry => ownerEntry.Value.Values.Distinct(RenamePaths)
+            .Where(targets.Contains).Select(child => new { child, ownerEntry.Key })).ToLookup(p => p.child, p => p.Key, RenamePaths);
+        var items = new List<DocumentRenameReviewItem>();
+        foreach (var request in requests)
+        {
+            var source = Path.GetFullPath(request.Node.FullPath);
+            var ext = Path.GetExtension(source);
+            var name = NormalizeRenamedDocumentName(request.Name, ext);
+            var owners = reverse[source].ToArray();
+            var item = new DocumentRenameReviewItem
+            {
+                SourcePath = source, TargetPath = Path.Combine(Path.GetDirectoryName(source), name + ext),
+                PreferredParentPath = active,
+                ParentPaths = owners.Where(p => RenamePaths.Equals(Path.GetExtension(p), ".SLDASM")).ToArray(),
+                DrawingPaths = owners.Where(p => RenamePaths.Equals(Path.GetExtension(p), ".SLDDRW")).ToArray(),
+                OtherReferencePaths = owners.Where(p => RenamePaths.Equals(Path.GetExtension(p), ".SLDPRT")).ToArray()
+            };
+            if (!PathsEqual(source, active) && item.ParentPaths.Length == 0)
+                throw new InvalidOperationException("未找到所选实例的直接父装配，请先检查保存引用：" + source);
+            if (control.Issues.TryGetValue(source, out var reason)) item.GlobalBlockReason = reason;
+            if (control.Parents.TryGetValue(source, out var required) && required.Except(owners, RenamePaths).Any())
+                item.GlobalBlockReason = "UPLM 使用位置和本机实际引用不一致，请补齐或核实关联图档。";
+            var drawing = BuildLinkedDrawingRenamePlan(request.Node, name, includeDrawing: includeDrawing);
+            if (drawing.HasValue && !PathsEqual(drawing.Value.OldDrawingPath, drawing.Value.NewDrawingPath)
+                && item.DrawingPaths.Contains(drawing.Value.OldDrawingPath, RenamePaths))
+            {
+                item.RenameDrawingPath = drawing.Value.OldDrawingPath;
+                item.RenameDrawingTargetPath = drawing.Value.NewDrawingPath;
+            }
+            if (item.OtherReferencePaths.Length != 0)
+                item.CopyBlockReason = "含外部上下文引用，无法保证副本独立，请先核实设计关联。";
+            items.Add(item);
+        }
+        LogOperation($"关联改名检查 图档={files.Count} 目标={targets.Count} 毫秒={elapsed.ElapsedMilliseconds}");
+        if (suppliedRoots == null && !DocumentRenameReviewDialog.Confirm(owner, items)) return false;
+        if (suppliedRoots != null && items.Any(i => i.ParentPaths.Length > 1))
+            throw new InvalidOperationException("多父装配必须先选择改名方式。");
+        var plan = DocumentRenamePlan.Create(items, links);
+        elapsed.Restart();
+        void Recheck()
+        {
+            token.ThrowIfCancellationRequested();
+            if (project != currentProjectId || session != authenticatedSessionJson)
+                throw new InvalidOperationException("登录会话或当前项目已变更，请重新预览。");
+            var latest = RenameFilesInScope(roots, known);
+            if (latest.Count != files.Count || files.Any(p => !latest.TryGetValue(p.Key, out var stamp) || p.Value != stamp))
+                throw new InvalidOperationException("检查范围内的文件已经变化，请重新预览。");
+            foreach (var path in plan.Writes) EnsureRenameWritable(path);
+            var loadedNames = new HashSet<string>(RenameLoaded().Select(d => Path.GetFileName(d.GetPathName())), RenamePaths);
+            foreach (var path in plan.Targets)
+            {
+                if (File.Exists(path) || Directory.Exists(path) || loadedNames.Contains(Path.GetFileName(path)))
+                    throw new InvalidOperationException("目标名称已被占用：" + path);
+                EnsureRenameCopyDestination(path);
+            }
+        }
+        if (!PathsEqual((application.ActiveDoc as IModelDoc2)?.GetPathName(), active))
+            throw new InvalidOperationException("当前图档已切换，请重新预览。");
+        Recheck();
+        CheckRenameSession(links, targets);
+        VerifyRenameWriteAccessAsync(plan.Writes.Concat(plan.Copies.Keys), token).GetAwaiter().GetResult();
+        ExecuteRelatedRenames(plan, links, active, Recheck);
+        LogOperation($"关联改名完成 改名={plan.Moves.Count} 另存={plan.Copies.Count} 更新引用={plan.Replacements.Count} 毫秒={elapsed.ElapsedMilliseconds}");
+        return true;
     }
 }

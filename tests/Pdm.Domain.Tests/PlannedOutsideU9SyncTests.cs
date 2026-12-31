@@ -24,6 +24,10 @@ public sealed class PlannedOutsideU9SyncTests(ITestOutputHelper output)
     // 现有建单模拟器支持增量写入。为减量补充 U9C 对 IsDelete 项次的实际回查语义。
     private sealed class SimulatedU9 : IU9OpenApiClient, IU9BomQueryClient
     {
+        public Task<IReadOnlyDictionary<string, U9BomItemValidity>> QueryBomItemValidityAsync(
+            string baseUrl, string token, string organizationCode, IReadOnlyList<string> itemCodes, CancellationToken ct) =>
+            client.QueryBomItemValidityAsync(baseUrl, token, organizationCode, itemCodes, ct);
+
         private readonly BomHeaderServiceTests.ApprovalAutomationClient client = new();
         private readonly HashSet<int> removed = [];
         public int BomWriteCount => client.BomWriteCount;

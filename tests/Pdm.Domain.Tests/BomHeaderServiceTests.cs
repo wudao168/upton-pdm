@@ -1375,6 +1375,15 @@ public sealed class BomHeaderServiceTests
         Assert.Equal("2026-09-01", payload.RootElement[0].GetProperty("EffectiveDate").GetString());
         Assert.All(payload.RootElement[0].GetProperty("BOMComponents").EnumerateArray(),
             row => Assert.Equal("2026-09-01", row.GetProperty("EffectiveDate").GetString()));
+
+        client.ItemValidity["CHILD"] = new(new(2026, 10, 1), DateOnly.MaxValue);
+        client.ItemValidity["ITEM"] = new(new(2026, 11, 1), DateOnly.MaxValue);
+        var revised = await service.PreviewAsync(child.Id, kind, "admin", UserRole.Administrator, default);
+        using var shifted = JsonDocument.Parse(revised.WritePreview!.RequestPreview);
+        Assert.Equal("2026-10-01", shifted.RootElement[0].GetProperty("EffectiveDate").GetString());
+        Assert.All(shifted.RootElement[0].GetProperty("BOMComponents").EnumerateArray(),
+            row => Assert.Equal("2026-11-01", row.GetProperty("EffectiveDate").GetString()));
+        Assert.Equal(0, client.BomWriteCount);
     }
 
     [Fact]
@@ -1754,6 +1763,10 @@ public sealed class BomHeaderServiceTests
 
     private sealed class BomQueryClient(BomWriteState state) : IU9BomQueryClient
     {
+        public Task<IReadOnlyDictionary<string, U9BomItemValidity>> QueryBomItemValidityAsync(
+            string baseUrl, string token, string organizationCode, IReadOnlyList<string> itemCodes, CancellationToken ct) =>
+            new ApprovalAutomationClient().QueryBomItemValidityAsync(baseUrl, token, organizationCode, itemCodes, ct);
+
         public Task<U9AuthenticationResult> AuthenticateAsync(U9AuthenticationRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(new U9AuthenticationResult("token"));
 
@@ -1820,6 +1833,16 @@ public sealed class BomHeaderServiceTests
 
     internal sealed class ApprovalAutomationClient : IU9OpenApiClient, IU9BomQueryClient
     {
+        public Dictionary<string, U9BomItemValidity> ItemValidity { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string[]> ValidityRequests { get; } = [];
+        public Task<IReadOnlyDictionary<string, U9BomItemValidity>> QueryBomItemValidityAsync(
+            string baseUrl, string token, string organizationCode, IReadOnlyList<string> itemCodes, CancellationToken ct)
+        {
+            ValidityRequests.Add(itemCodes.ToArray());
+            return Task.FromResult<IReadOnlyDictionary<string, U9BomItemValidity>>(itemCodes.Distinct()
+                .ToDictionary(code => code, code => ItemValidity.GetValueOrDefault(code, new U9BomItemValidity(new(1900, 1, 1), DateOnly.MaxValue))));
+        }
+
         public U9BomReference? RootBom { get; set; }
         public U9BomReference? AdditionalExistingBom { get; set; }
         public bool FailAfterNextBomWrite { get; set; }

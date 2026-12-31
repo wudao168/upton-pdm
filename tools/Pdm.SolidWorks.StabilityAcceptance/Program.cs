@@ -749,29 +749,71 @@ internal static partial class Program
         using (var pane = (Control)Activator.CreateInstance(plugin.GetType("Upton.Pdm.SolidWorks.PdmTaskPaneControl", true), Members & ~BindingFlags.Static, null, new object[] { "改名存档验收" }, null))
         {
             type.GetField("taskPaneControl", Members).SetValue(addin, pane);
+            var copies = (string)Report["copies"];
+            var requests = new List<object> { root };
+            var names = new List<string> { "QA-改名后总装" };
+            var originalPaths = new List<string> { oldPath };
             if (Equals(Report["pendingChildRenameFixture"], true))
             {
                 var candidate = Flatten(root).Where(item => Get(item, "Kind").ToString() == "Part")
                     .GroupBy(item => (string)Get(item, "FullPath"), StringComparer.OrdinalIgnoreCase).Select(group => group.First())
                     .First(item => ((string[])type.GetMethod("ReadRenameReferences", Members).Invoke(addin, new object[] { Get(item, "FullPath"), true }))
                         .Any(path => string.Equals(path, oldPath, StringComparison.OrdinalIgnoreCase)));
-                var beforePath = (string)Get(candidate, "FullPath");
-                type.GetMethod("ApplyDocumentRenameWithLinkedDrawing", Members).Invoke(addin,
-                    new object[] { candidate, "QA-待落盘子件", model, false, null });
-                var pendingPath = (string)Get(candidate, "FullPath");
-                Report["pendingChildBeforeRootRename"] = new { beforePath, pendingPath,
-                    pending = Get(candidate, "IsRenamePendingSave"), targetExists = File.Exists(pendingPath) };
-                if (File.Exists(pendingPath) || !(bool)Get(candidate, "IsRenamePendingSave"))
-                    throw new InvalidOperationException("真实样本未形成待落盘改名状态，不能算作该回归通过。");
-                Console.WriteLine("RENAME: child renamed in memory; target absent on disk; now renaming root");
+                requests.Add(candidate);
+                names.Add("QA-联动改名子件");
+                originalPaths.Add((string)Get(candidate, "FullPath"));
             }
-            Console.WriteLine("RENAME: applying production rename");
-            type.GetMethod("ApplyDocumentRenameWithLinkedDrawing", Members).Invoke(addin, new object[] { root, "QA-改名后总装", model, true, null });
-            model = (IModelDoc2)app.GetOpenDocumentByName((string)Get(root, "FullPath"));
+            var scope = Path.GetFullPath(copies).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (originalPaths.Any(path => !Path.GetFullPath(path).StartsWith(scope, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("改名样本不在隔离目录内。");
+            var nodes = Array.CreateInstance(root.GetType(), requests.Count);
+            for (int index = 0; index < requests.Count; index++) nodes.SetValue(requests[index], index);
+            var rename = type.GetMethod("RunRenameAcceptance", Members) ?? throw new MissingMethodException("RunRenameAcceptance");
+            bool Run() => (bool)rename.Invoke(addin, new object[] { nodes, names.ToArray(), new[] { copies } });
+            if (model.GetSaveFlag() || model.Extension.HasRenamedDocuments())
+                throw new InvalidOperationException("原样本存在未保存内容，已暂停改名验收。");
+            if (requests.Count > 1)
+            {
+                // Mark only the clean isolated copy. The production path must reject the
+                // entire batch before the first write, including the child component.
+                var beforeDirty = HashFiles(copies);
+                model.SetSaveFlag();
+                var rejected = false;
+                try { Run(); }
+                catch (TargetInvocationException error) when (error.InnerException is InvalidOperationException
+                    && error.InnerException.Message.Contains("未保存")) { rejected = true; }
+                if (!rejected || !model.GetSaveFlag() || !SameHashes(beforeDirty, HashFiles(copies))
+                    || !string.Equals((app.ActiveDoc as IModelDoc2)?.GetPathName(), oldPath, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("未保存状态下改名未被完整阻止，或窗口、文件发生改变。");
+                Report["dirtyRenameRejected"] = true;
+                if (!model.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings)
+                    || errors != 0 || model.GetSaveFlag())
+                    throw new InvalidOperationException("隔离验收样本未能恢复为已保存状态。");
+            }
+            Console.WriteLine("RENAME: persisting the entire group and checking all references");
+            if (!Run()) throw new InvalidOperationException("未完成整组改名。");
+            for (int i = 0; i < requests.Count; i++)
+            {
+                var target = Path.Combine(Path.GetDirectoryName(originalPaths[i]), names[i] + Path.GetExtension(originalPaths[i]));
+                if (!File.Exists(target) || File.Exists(originalPaths[i]) || (bool)Get(requests[i], "IsRenamePendingSave")
+                    || !string.Equals((string)Get(requests[i], "FullPath"), target, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("图档改名未落盘或仍处于待保存状态。" + target);
+            }
+            var newPath = (string)Get(root, "FullPath");
+            model = app.ActiveDoc as IModelDoc2;
+            if (model == null || !string.Equals(model.GetPathName(), newPath, StringComparison.OrdinalIgnoreCase)
+                || (string)Get(root, "DisplayName") != names[0])
+                throw new InvalidOperationException("复开后未恢复当前总装窗口或显示名称。");
             Report["renamedRoot"] = model.GetPathName();
             Report["oldRootRemains"] = File.Exists(oldPath);
-            if (File.Exists(oldPath) || (string)Get(root, "DisplayName") != "QA-改名后总装")
-                throw new InvalidOperationException("主图档改名留下重复原文件或旧显示名称。");
+            if (requests.Count > 1)
+            {
+                var childPath = (string)Get(requests[1], "FullPath");
+                var links = (string[])type.GetMethod("ReadRenameReferences", Members).Invoke(addin, new object[] { childPath, false });
+                if (!links.Contains(newPath, StringComparer.OrdinalIgnoreCase) || links.Contains(oldPath, StringComparer.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("子件保存的上下文没有更新为新总装路径。");
+                Report["persistedChild"] = childPath;
+            }
             if (File.Exists(extraDrawing))
             {
                 var drawingReferences = ((Array)app.GetDocumentDependencies2(extraDrawing, false, false, false)).Cast<string>().Where((value, index) => index % 2 == 1).ToArray();
