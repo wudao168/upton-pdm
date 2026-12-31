@@ -49,7 +49,10 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
   <div v-if="root" class="approval-node-row approval-end-row">
    <span class="endpoint">结束</span>
    <div v-if="showNotification" class="copy-branch completion-copy-branch">
-    <button type="button" class="copy-node" :aria-pressed="selected === 'notification'" @click="emit('select', 'notification')">完成时抄送</button>
+    <button type="button" class="copy-node" aria-label="完成时抄送" title="完成时抄送" :aria-pressed="selected === 'notification'" @click="emit('select', 'notification')">
+     <span class="copy-heading">抄送</span>
+     <span class="copy-message">流程完成时</span>
+    </button>
    </div>
   </div>
  </div>

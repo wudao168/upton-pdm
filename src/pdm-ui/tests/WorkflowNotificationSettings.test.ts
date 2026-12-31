@@ -67,7 +67,10 @@ describe('完成抄送',()=>{
     expect(card.get('.workflow-card-title').findAll('button')).toHaveLength(0)
     expect(card.get('.flow-canvas .flow-canvas-actions button').text()).toBe('保存审批设置')
     expect(card.get('.flow-canvas .completion-copy-branch').element.previousElementSibling?.textContent).toBe('结束')
-    expect(card.get('.completion-copy-branch button').text()).toBe('完成时抄送')
+    const copy = card.get('.completion-copy-branch .copy-node')
+    expect(copy.attributes('aria-label')).toBe('完成时抄送')
+    expect(copy.get('.copy-heading').text()).toBe('抄送')
+    expect(copy.get('.copy-message').text()).toBe('流程完成时')
    }
    const standard = cards[0]!
    const branch = standard.get('.completion-copy-branch button')
