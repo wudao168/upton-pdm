@@ -188,11 +188,11 @@ public sealed class NotificationReminderApiTests
 
         var allowed = await Popups();
         var own = Assert.Single(allowed, item => item.NotificationId == handoff.Id);
-        Assert.Contains(new NotificationPopupField("项目", project.Code), own.Fields);
+        Assert.Contains(new NotificationPopupField("项目", $"{project.Code} · {project.Name}"), own.Fields);
         // 常规审批自统一待办后在待审批中办理，交接提醒仍需弹出。
         Assert.DoesNotContain(allowed, popup => popup.NotificationId == approval.Id);
         Assert.All(allowed, popup => Assert.True(popup.Important));
-        Assert.DoesNotContain(allowed.SelectMany(item => item.Fields), field => field.Value == external.Code);
+        Assert.DoesNotContain(allowed.SelectMany(item => item.Fields), field => field.Value.Contains(external.Code, StringComparison.Ordinal));
 
         var settings = await repository.GetAuthorizationSettingsAsync(default);
         var projectPermissions = RolePermissionCatalog.Permissions.Where(permission => permission.Scope == "project")
@@ -207,5 +207,7 @@ public sealed class NotificationReminderApiTests
         var revoked = Assert.Single(await Popups(), item => item.NotificationId == handoff.Id);
         Assert.DoesNotContain(revoked.Fields, field => field.Label == "项目");
         Assert.Contains(new NotificationPopupField("图档", "A.SLDPRT"), revoked.Fields);
+        var inboxAfterRevocation = (await client.GetFromJsonAsync<UserNotification[]>(Inbox))!;
+        Assert.Equal(handoff.Content, Assert.Single(inboxAfterRevocation, item => item.Id == handoff.Id).Content);
     }
 }

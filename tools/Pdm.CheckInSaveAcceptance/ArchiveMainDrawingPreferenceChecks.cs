@@ -69,14 +69,22 @@ internal static partial class Program
         var appType = Type("PdmAddin").GetField("application", Flags).FieldType;
         var modelType = appType.Assembly.GetType("SolidWorks.Interop.sldworks.ModelDoc2", true);
         var nativeReads = 0;
+        var unavailableCard = false;
         var model = new Proxy(modelType, call =>
         {
             if (call.MethodName == "GetPathName") return path;
-            if (call.MethodName == "get_Extension") { nativeReads++; return null; }
+            if (call.MethodName == "get_Extension")
+            {
+                nativeReads++;
+                if (unavailableCard) throw new InvalidCastException("测试属性接口不可用");
+                return null;
+            }
             throw new Exception("意外的模型访问 " + call.MethodName);
         }).GetTransparentProxy();
+        var loaded = true;
         SetField(plugin, "application", new Proxy(appType, call =>
-            call.MethodName == "GetDocuments" ? new[] { model } : throw new Exception(call.MethodName)).GetTransparentProxy());
+            call.MethodName == "GetDocuments" ? (loaded ? new[] { model } : Array.Empty<object>())
+                : throw new Exception(call.MethodName)).GetTransparentProxy());
         SetField(plugin, "currentTree", node);
         object Read(bool identityOnly) => TreeCall(plugin, "ReadArchiveMainDrawing", node, null, project, identityOnly);
         var full = Read(false);
@@ -84,28 +92,108 @@ internal static partial class Program
         TreeCheck(nativeReads == 1 && !(bool)Get(core, "HasComparisonFields") && Get(core, "Serial") == null, "关闭后仍在读取对照字段。");
         var comparison = Type("ArchiveMainDrawingReview");
         object Roundtrip(object review) => serializer.Deserialize(serializer.Serialize(review), comparison);
-        bool CanResume(object current, object previous) =>
-            !((IEnumerable<string>)TreeCall(current, "DifferencesForResume", previous, null)).Any();
-        TreeCheck(CanResume(core, Roundtrip(core)) && CanResume(core, full) && !CanResume(full, core)
-            && !CanResume(core, null) && !CanResume(core, New("ArchiveMainDrawingReview")), "暂存续提模式核对异常。");
-        var incoherent = Roundtrip(full);
-        Set(incoherent, "IdentityOnly", true);
-        TreeCheck(!CanResume(core, incoherent) && !(bool)TreeCall(core, "SameAs", full) && !(bool)TreeCall(full, "SameAs", core),
-            "校验设置冲突时沿用了旧确认。");
-        var changedFields = Roundtrip(full);
-        Set(changedFields, "DrawingNumber", "90000000");
-        Set(changedFields, "MaterialName", "另一物料");
-        TreeCheck(!CanResume(full, changedFields) && CanResume(core, changedFields), "主图字段校验未跟随本次设置。");
-        foreach (var name in new[] { "Path", "Configuration", "ProjectId", "RegisteredDocumentId", "DocumentLoaded" })
+        bool CanResume(object current, object previous, Guid? stagedId = null) =>
+            !((IEnumerable<string>)TreeCall(current, "DifferencesForResume", previous, stagedId)).Any();
+        bool Same(object current, object previous) => (bool)TreeCall(current, "SameAs", previous);
+        var legacy = serializer.Deserialize(serializer.Serialize(new
         {
-            var changed = Roundtrip(core);
-            object value = name.EndsWith("Id") ? Guid.NewGuid() : name == "DocumentLoaded" ? false : "another";
-            Set(changed, name, value);
-            TreeCheck(!CanResume(core, changed), "关闭后未保留保护 " + name);
+            ProjectId = projectId, Path = path, Configuration = Get(full, "Configuration"), DocumentLoaded = true
+        }), comparison);
+        foreach (var current in new[] { full, core })
+        {
+            TreeCheck(CanResume(current, Roundtrip(full)) && CanResume(current, Roundtrip(core)) && CanResume(current, legacy),
+                "暂存续提误将提醒开关或历史对照字段缺失作为阻断条件。");
+            TreeCheck(!CanResume(current, null) && !CanResume(current, New("ArchiveMainDrawingReview")),
+                "缺少整份主图身份记录时不能直接续提。");
+            foreach (var name in new[] { "Path", "Configuration", "ProjectId", "RegisteredDocumentId", "DocumentLoaded" })
+            {
+                var changed = Roundtrip(current);
+                object value = name.EndsWith("Id") ? Guid.NewGuid() : name == "DocumentLoaded" ? false : "another";
+                Set(changed, name, value);
+                TreeCheck(!Same(current, changed) && !CanResume(current, changed), "主图身份保护失效 " + name);
+            }
         }
+        var matched = Roundtrip(full);
+        Set(matched, "MaterialName", Get(project, "Name"));
+        Set(matched, "DrawingNumber", "70000001.01");
+        Set(matched, "Model", "70000001.02");
+        TreeCheck(!(bool)Get(matched, "HasWarning") && Same(full, core), "正常对照或同身份判断异常。");
+        foreach (var name in new[] { "ProjectName", "Serial", "Name", "MaterialName", "DrawingNumber", "Model" })
+        foreach (var value in new[] { "另一条记录", "", null })
+        {
+            var changed = Roundtrip(matched);
+            Set(changed, name, value);
+            TreeCheck(Same(matched, changed) && CanResume(matched, changed) && CanResume(core, changed),
+                "对照信息变化不应撤销确认或阻止续提 " + name);
+            TreeCheck(((IEnumerable<string>)TreeCall(matched, "AdvisoryDifferences", changed)).Any(),
+                "对照信息变化后未提示 " + name);
+        }
+        Console.WriteLine("PASS 六个提醒字段变化、空值、无法读取均只提醒，旧暂存及开关切换按真实身份核对");
+
+        // Check the actual pre-submit verifier against a registered source and a
+        // model whose property manager is unavailable, without a native session.
+        var registered = New("DocumentDto");
+        var documentId = Guid.NewGuid();
+        Set(registered, "Id", documentId);
+        Set(registered, "ProjectId", projectId);
+        Set(registered, "Name", "登记名称已更新");
+        Set(node, "DocumentId", documentId);
+        var prior = Roundtrip(matched);
+        Set(prior, "RegisteredDocumentId", documentId);
+        Set(prior, "ProjectName", "原项目名称");
+        Set(prior, "Serial", "90000000");
+        TreeCheck(CanResume(prior, legacy, documentId) && !CanResume(prior, legacy, Guid.NewGuid()),
+            "旧暂存首次登记的图档身份没有按暂存根图复核。");
+        void Verify(object confirmed) => TreeCall(plugin, "VerifyArchiveMainDrawing", confirmed, projectId, registered, project);
+        void ExpectBlocked(object confirmed, string reason)
+        {
+            try { Verify(confirmed); }
+            catch (TargetInvocationException error) when (error.InnerException is InvalidOperationException) { return; }
+            throw new InvalidOperationException("提交前未拦截 " + reason);
+        }
+        // Install just the in-memory result accumulator. No dialog thread, PLM
+        // request or SOLIDWORKS instance is needed for the three checkpoints.
+        var currentSession = Type("ArchiveSession").GetField("current", Flags);
+        TreeCheck(currentSession.GetValue(null) == null, "测试需要独立的存档会话。");
+        using (var session = (IDisposable)New("ArchiveSession", System.Threading.CancellationToken.None))
+        {
+            currentSession.SetValue(null, session);
+            try
+            {
+                var silent = Roundtrip(prior);
+                Set(silent, "IdentityOnly", true);
+                Set(silent, "HasComparisonFields", false);
+                var initialReads = nativeReads;
+                Verify(silent);
+                TreeCheck(nativeReads == initialReads && Get(session, "MainDrawingReminder") == null,
+                    "关闭提醒后仍访问主图属性或产生提醒。");
+                unavailableCard = true;
+                Verify(prior);
+                unavailableCard = false;
+                Verify(prior);
+                Verify(prior);
+                var notice = (string)Get(session, "MainDrawingReminder");
+                foreach (var text in new[] { "项目名称", "项目序列号", "主图名称", "主图物料名称", "主图图号", "主图型号" })
+                    TreeCheck(notice != null && notice.Contains(text) && notice.IndexOf(text, StringComparison.Ordinal)
+                        == notice.LastIndexOf(text, StringComparison.Ordinal), "提醒缺失或重复 " + text);
+                Console.WriteLine("PASS 三次复核含属性接口异常，主图变更按字段合并，每项只提醒一次");
+            }
+            finally { currentSession.SetValue(null, null); unavailableCard = false; }
+        }
+        foreach (var name in new[] { "Path", "Configuration", "ProjectId", "RegisteredDocumentId" })
+        {
+            var wrong = Roundtrip(prior);
+            Set(wrong, name, name.EndsWith("Id") ? (object)Guid.NewGuid() : "another");
+            ExpectBlocked(wrong, name);
+        }
+        loaded = false;
+        ExpectBlocked(prior, "主图已卸载");
+        loaded = true;
+        Set(node, "DocumentId", null);
+        var beforeDisabled = nativeReads;
         TreeCall(plugin, "VerifyArchiveMainDrawing", core, projectId, null, project);
-        TreeCheck(nativeReads == 1, "提交前复核意外读取属性。");
-        Console.WriteLine("PASS 未读取对照属性，主图身份、路径、项目、配置、加载状态和暂存续提均核验");
+        TreeCheck(nativeReads == beforeDisabled, "关闭提醒后提交前复核意外读取属性。");
+        Console.WriteLine("PASS 提交前允许名称、序列号和属性变化，仍拦截主图身份、路径、项目、配置和加载状态变化");
 
         var mode = Enum.Parse(Type("BatchOperationKind"), "CheckIn");
         using var dialog = (Form)New("BatchOperationDialog", node, LinkedItems(node), projects, projectId, "tester",
@@ -116,7 +204,11 @@ internal static partial class Program
         dialog.MinimumSize = Size.Empty;
         dialog.Dock = DockStyle.Fill;
         host.Controls.Add(dialog);
-        TreeCall(dialog, "SetMainDrawing", full);
+        var mismatch = Roundtrip(matched);
+        Set(mismatch, "MaterialName", "别的物料");
+        Set(mismatch, "DrawingNumber", "90000000.00");
+        Set(mismatch, "Model", "90000000.01");
+        TreeCall(dialog, "SetMainDrawing", mismatch);
         dialog.Visible = true;
         host.CreateControl();
         var panel = (Control)Field(dialog, "mainDrawingPanel");
@@ -125,9 +217,37 @@ internal static partial class Program
         SetField(dialog, "archiveAnalysisReady", true);
         ((HashSet<string>)Field(dialog, "checkedPaths")).Add(path);
         TreeCall(dialog, "UpdateWorkflowButtons");
-        TreeCheck(panel.Visible && confirm.Enabled && !submit.Enabled && dialog.AcceptButton == null, "开启状态必须手动确认。");
+        TreeCheck(panel.Visible && confirm.Enabled && !submit.Enabled && dialog.AcceptButton == null
+            && new[] { "materialNameCheck", "drawingNumberCheck", "modelCheck" }
+                .All(key => ((Label)Field(dialog, key)).Text.Contains("不符")), "不符时应标记并等待人工确认。");
         confirm.PerformClick();
-        TreeCheck(submit.Enabled && Get(dialog, "ConfirmedMainDrawing") != null, "人工确认后提交未启用。");
+        void CheckConfirmed(string context)
+        {
+            TreeCheck(submit.Enabled && !confirm.Enabled && Get(dialog, "ConfirmedMainDrawing") != null
+                && dialog.DialogResult == DialogResult.None && dialog.AcceptButton == null, "确认后应等待手动提交 " + context);
+        }
+        CheckConfirmed("图号、型号、物料均不符");
+        Set(project, "Name", "调整后的项目");
+        Set(project, "SerialNumbers", new List<string> { "70000002" });
+        TreeCall(dialog, "RefreshMainDrawingReview");
+        CheckConfirmed("同一项目改名和变更序列号");
+        TreeCheck(((TextBox)Field(dialog, "mainDrawingProject")).Text == "调整后的项目"
+            && ((TextBox)Field(dialog, "mainDrawingSerial")).Text == "70000002", "确认后未刷新最新项目对照值。");
+        foreach (var value in new[] { "变更", "", null })
+        {
+            var refreshed = Roundtrip(matched);
+            foreach (var name in new[] { "Name", "MaterialName", "DrawingNumber", "Model" }) Set(refreshed, name, value);
+            TreeCall(dialog, "SetMainDrawing", refreshed);
+            CheckConfirmed("主图信息变化、空值或读取失败");
+        }
+        Set(project, "Name", "对照测试");
+        Set(project, "SerialNumbers", new List<string> { "70000001" });
+        TreeCall(dialog, "SetMainDrawing", matched);
+        CheckConfirmed("恢复匹配");
+        var newIdentity = Roundtrip(matched);
+        Set(newIdentity, "Path", path + ".other");
+        TreeCall(dialog, "SetMainDrawing", newIdentity);
+        TreeCheck(!submit.Enabled && Get(dialog, "ConfirmedMainDrawing") == null, "主图发生切换后仍沿用旧确认。");
         TreeCall(dialog, "SetMainDrawing", core);
         TreeCheck(!panel.Visible && !confirm.Enabled && submit.Enabled && submit.Text == "确认提交"
             && dialog.AcceptButton == null && dialog.DialogResult == DialogResult.None && Get(dialog, "ConfirmedMainDrawing") == null,
@@ -138,9 +258,11 @@ internal static partial class Program
         TreeCall(dialog, "RefreshMainDrawingReview");
         TreeCheck(!submit.Enabled, "撤销项目权限后仍可提交。");
         Set(project, "CanSubmitArchive", true);
-        TreeCall(dialog, "SetMainDrawing", full);
-        TreeCheck(panel.Visible && !submit.Enabled && confirm.Enabled, "恢复校验后沿用了旧确认。");
-        Console.WriteLine("PASS 对照区域、人工确认、提交、项目权限及旧确认失效");
+        TreeCall(dialog, "SetMainDrawing", matched);
+        TreeCheck(panel.Visible && !submit.Enabled && confirm.Enabled, "开启提醒时完全匹配仍须手动确认。");
+        confirm.PerformClick();
+        CheckConfirmed("完全匹配");
+        Console.WriteLine("PASS 匹配和不符均须一次人工确认，提醒值刷新保留确认，切换主图失效，关闭跳过对照且仍需提交");
         foreach (var identityOnly in new[] { false, true })
         {
             var before = nativeReads;

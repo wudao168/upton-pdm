@@ -12,8 +12,8 @@ internal sealed partial class DrawingDimensioner
     private DrawingBounds sheetTableFrame;
     private DrawingBounds[] sheetTableReserved;
     private readonly List<DrawingBounds> placedColumns=new();
-    internal IEnumerable<DrawingBounds> TableFootprints => placedColumns;
-    internal DrawingBounds[] TableClearance => placedColumns.Select(b=>b.Inset(-Rules.CoordinateGap)).ToArray();
+    internal IEnumerable<DrawingBounds> TableFootprints => homeIndexBounds.Valid?placedColumns.Append(homeIndexBounds):placedColumns;
+    internal DrawingBounds[] TableClearance => TableFootprints.Select(b=>b.Inset(-Rules.CoordinateGap)).ToArray();
     private DrawingBounds[] fixedTableObstacles;
     // 只有确认空间不足才允许转孔表附页。关联、精度、数据不一致均不触发。
     private bool insufficientTableSpace;

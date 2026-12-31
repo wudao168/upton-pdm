@@ -135,6 +135,8 @@ public sealed record ProjectPlanChangeRequest(Guid Id, IReadOnlyList<ProjectPlan
 public sealed record ProjectPlanHoliday(DateOnly Date, string Name, bool IsOffDay);
 public sealed record ProjectWorkNotice(Guid Id, Guid[] AffectedIds, string Title, string Reason, string Actor, DateTimeOffset CreatedAt);
 
+public sealed record AuxiliaryPlanDetails(string Name, string? Owner, string? Notes);
+
 public sealed record ProjectPlan(
     Guid Id,
     Guid ProjectId,
@@ -154,6 +156,7 @@ public sealed record ProjectPlan(
     DateTimeOffset UpdatedAt,
     long RowVersion)
 {
+    public AuxiliaryPlanDetails? Auxiliary { get; init; }
     public IReadOnlyList<ProjectPlanHoliday> HolidayOverrides { get; init; } = [];
     public bool FollowsParentPlan { get; init; }
     public ProjectPlanChangeRequest? ChangeRequest { get; init; }
@@ -214,4 +217,7 @@ public sealed record ProjectPlanPortfolio(
     int RiskProjectCount,
     DateOnly? PlannedStart,
     DateOnly? PlannedFinish,
-    IReadOnlyList<ProjectPlanPortfolioItem> Projects);
+    IReadOnlyList<ProjectPlanPortfolioItem> Projects)
+{
+    public IReadOnlyList<ProjectPlanPortfolioItem> AuxiliaryPlans { get; init; } = [];
+}

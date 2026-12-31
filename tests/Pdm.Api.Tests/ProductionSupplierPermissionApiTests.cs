@@ -174,6 +174,16 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(2, overview.Bottlenecks.Length);
         Assert.DoesNotContain(overview.Bottlenecks, row => row.Supplier == "丙厂");
         Assert.DoesNotContain("模拟发票", await follower.GetStringAsync(path + "/summary"));
+        var monthly = path + "/monthly?month=" + SupplyRules.Day(DateTimeOffset.UtcNow).ToString("yyyy-MM-01");
+        var monthView = (await follower.GetFromJsonAsync<SupplyMonthReport>(monthly))!.Summary!;
+        Assert.Equal(project.Id.ToString(), Assert.Single(monthView.Filters.Projects).Key);
+        Assert.False(monthView.Filters.DirectoryVisible);
+        Assert.DoesNotContain("模拟发票", await follower.GetStringAsync(monthly));
+        Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(monthly)).StatusCode);
+        var monthDetails = (await follower.GetFromJsonAsync<SupplyMonthReport>(monthly + "&metric=batches"))!.Details!;
+        Assert.Equal(2, monthDetails.Total);
+        Assert.All(monthDetails.Rows, r => { Assert.False(r.CanTrace); Assert.Equal(project.Code, r.Project); });
+        Assert.Empty((await follower.GetFromJsonAsync<SupplyMonthReport>(monthly + "&metric=batches&project=" + second.ProjectId))!.Details!.Rows);
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(path + "/summary")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync("/api/production-tracking/quality")).StatusCode);
         Assert.DoesNotContain("丙厂", limited.Suppliers);
@@ -186,11 +196,14 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         }, settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(path + "/" + second.Id, commands)).StatusCode);
         Assert.NotNull(await follower.GetFromJsonAsync<SupplyBatchTrace>(tracePath));
+        Assert.All((await follower.GetFromJsonAsync<SupplyMonthReport>(monthly + "&metric=batches"))!.Details!.Rows,
+            r => Assert.True(r.CanTrace));
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync($"/api/production-tracking/status/releases/{second.Id}/external-trace/{updated.LotId}")).StatusCode);
         using var outside = Client(actor);
         outside.DefaultRequestHeaders.Add("X-Company-Id", Guid.NewGuid().ToString());
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(tracePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(monthly)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.PostAsJsonAsync(post, commands)).StatusCode);
         var row = (await follower.GetFromJsonAsync<SupplyBoard>(path))!.Rows.First();
         Assert.True(row.CanEdit);
@@ -211,6 +224,7 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path + "/summary")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(tracePath)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(monthly + "&metric=batches")).StatusCode);
     }
 
     [Fact]

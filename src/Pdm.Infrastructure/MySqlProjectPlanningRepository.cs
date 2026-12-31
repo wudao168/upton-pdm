@@ -92,6 +92,26 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
         return rows.Select(ReadCurrentPlan).Where(plan => !plan.IsDeleted).ToArray();
     }
 
+    public async Task<ProjectPlan?> FindAuxiliaryPlanAsync(Guid projectId, Guid planId, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var row = await connection.QuerySingleOrDefaultAsync<PayloadRow>(new CommandDefinition(
+            "SELECT payload_json,row_version FROM project_auxiliary_plan WHERE project_id=@ProjectId AND id=@PlanId",
+            new { ProjectId = projectId, PlanId = planId }, cancellationToken: ct));
+        return row is not null && ReadCurrentPlan(row) is { IsDeleted: false, Auxiliary: not null } plan
+            && plan.Id == planId && plan.ProjectId == projectId ? plan : null;
+    }
+
+    public async Task<IReadOnlyList<ProjectPlan>> ListAuxiliaryPlansAsync(IReadOnlyCollection<Guid>? projectIds, CancellationToken ct)
+    {
+        if (projectIds is { Count: 0 }) return [];
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<PayloadRow>(new CommandDefinition(
+            "SELECT payload_json,row_version FROM project_auxiliary_plan" + (projectIds is null ? "" : " WHERE project_id IN @Ids"),
+            new { Ids = projectIds?.ToArray() }, cancellationToken: ct));
+        return rows.Select(ReadCurrentPlan).Where(p => !p.IsDeleted && p.Auxiliary is not null).ToArray();
+    }
+
     private static ProjectPlan ReadCurrentPlan(PayloadRow row) =>
         ProjectPlanBaseline.RestorePendingDraft(Deserialize<ProjectPlan>(row) with { RowVersion = row.RowVersion });
 
@@ -100,7 +120,7 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
         // 收件箱频繁刷新，只查版本清单。按库、计划和行版本复用解析结果，不缓存权限或个人待办。
         await using var connection = await OpenAsync(ct);
         var versions = await connection.QueryAsync<(Guid Id, Guid ProjectId, long Version)>(new CommandDefinition(
-            "SELECT id, project_id, row_version FROM project_plan", cancellationToken: ct));
+            "SELECT id, project_id, row_version FROM project_plan UNION ALL SELECT id, project_id, row_version FROM project_auxiliary_plan", cancellationToken: ct));
         var sources = new List<PlanTodoSource>();
         var missing = new List<Guid>();
         foreach (var (id, projectId, version) in versions)
@@ -109,13 +129,13 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
             {
                 if (hit.Tasks.Count > 0) sources.Add(hit);
             }
-            else missing.Add(projectId);
+            else missing.Add(id);
         }
         foreach (var batch in missing.Chunk(256))
         {
             var rows = await connection.QueryAsync<PayloadRow>(new CommandDefinition(
-                "SELECT payload_json,row_version FROM project_plan WHERE project_id IN @ProjectIds",
-                new { ProjectIds = batch }, cancellationToken: ct));
+                "SELECT payload_json,row_version FROM project_plan WHERE id IN @Ids UNION ALL SELECT payload_json,row_version FROM project_auxiliary_plan WHERE id IN @Ids",
+                new { Ids = batch }, cancellationToken: ct));
             foreach (var row in rows)
             {
                 var plan = Deserialize<ProjectPlan>(row);
@@ -263,11 +283,13 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
 
     private static async Task<ProjectPlan> SavePlanCoreAsync(MySqlConnection connection, MySqlTransaction transaction, ProjectPlan plan, long? expectedRowVersion, ProjectPlanVersion? version, CancellationToken cancellationToken)
     {
+        var auxiliary = plan.Auxiliary is not null;
         var currentRow = await connection.QuerySingleOrDefaultAsync<PayloadRow>(new CommandDefinition(
-            "SELECT payload_json,row_version FROM project_plan WHERE project_id=@ProjectId FOR UPDATE", new { plan.ProjectId }, transaction, cancellationToken: cancellationToken));
+            auxiliary ? "SELECT payload_json,row_version FROM project_auxiliary_plan WHERE id=@Id FOR UPDATE"
+                : "SELECT payload_json,row_version FROM project_plan WHERE project_id=@ProjectId FOR UPDATE", new { plan.ProjectId, plan.Id }, transaction, cancellationToken: cancellationToken));
         var current = currentRow is null ? null : Deserialize<ProjectPlan>(currentRow);
         var currentVersion = currentRow?.RowVersion;
-        if (current is { IsDeleted: true } && expectedRowVersion is null)
+        if (!auxiliary && current is { IsDeleted: true } && expectedRowVersion is null)
         {
             // Reuse the archived container, preserving history and rejecting stale edits through its revision.
             plan = plan with { Id = current.Id };
@@ -280,21 +302,24 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
         if (currentVersion is null)
         {
             await connection.ExecuteAsync(new CommandDefinition(
-                "INSERT INTO project_plan(id,project_id,template_id,current_stage,planned_start,planned_finish,forecast_finish,payload_json,updated_at,row_version) VALUES(@Id,@ProjectId,@TemplateId,@CurrentStage,@PlannedStart,@PlannedFinish,@ForecastFinish,@Payload,@UpdatedAt,1)",
+                auxiliary ? "INSERT INTO project_auxiliary_plan(id,project_id,current_stage,planned_start,planned_finish,forecast_finish,payload_json,updated_at,row_version) VALUES(@Id,@ProjectId,@CurrentStage,@PlannedStart,@PlannedFinish,@ForecastFinish,@Payload,@UpdatedAt,1)"
+                    : "INSERT INTO project_plan(id,project_id,template_id,current_stage,planned_start,planned_finish,forecast_finish,payload_json,updated_at,row_version) VALUES(@Id,@ProjectId,@TemplateId,@CurrentStage,@PlannedStart,@PlannedFinish,@ForecastFinish,@Payload,@UpdatedAt,1)",
                 PlanParameters(saved), transaction, cancellationToken: cancellationToken));
         }
         else
         {
             await connection.ExecuteAsync(new CommandDefinition(
-                "UPDATE project_plan SET template_id=@TemplateId,current_stage=@CurrentStage,planned_start=@PlannedStart,planned_finish=@PlannedFinish,forecast_finish=@ForecastFinish,payload_json=@Payload,updated_at=@UpdatedAt,row_version=@RowVersion WHERE id=@Id",
+                auxiliary ? "UPDATE project_auxiliary_plan SET project_id=@ProjectId,current_stage=@CurrentStage,planned_start=@PlannedStart,planned_finish=@PlannedFinish,forecast_finish=@ForecastFinish,payload_json=@Payload,updated_at=@UpdatedAt,row_version=@RowVersion WHERE id=@Id"
+                    : "UPDATE project_plan SET template_id=@TemplateId,current_stage=@CurrentStage,planned_start=@PlannedStart,planned_finish=@PlannedFinish,forecast_finish=@ForecastFinish,payload_json=@Payload,updated_at=@UpdatedAt,row_version=@RowVersion WHERE id=@Id",
                 PlanParameters(saved), transaction, cancellationToken: cancellationToken));
         }
         if (version is not null)
         {
-            var number = await connection.ExecuteScalarAsync<int>(new CommandDefinition("SELECT COALESCE(MAX(version_number),0)+1 FROM project_plan_version WHERE plan_id=@PlanId", new { PlanId = plan.Id }, transaction, cancellationToken: cancellationToken));
+            var versionTable = auxiliary ? "project_auxiliary_plan_version" : "project_plan_version";
+            var number = await connection.ExecuteScalarAsync<int>(new CommandDefinition($"SELECT COALESCE(MAX(version_number),0)+1 FROM {versionTable} WHERE plan_id=@PlanId", new { PlanId = plan.Id }, transaction, cancellationToken: cancellationToken));
             var numbered = version with { VersionNumber = number };
             await connection.ExecuteAsync(new CommandDefinition(
-                "INSERT INTO project_plan_version(id,plan_id,version_number,change_reason,snapshot_json,created_by,created_at) VALUES(@Id,@PlanId,@VersionNumber,@ChangeReason,@Snapshot,@CreatedBy,@CreatedAt)",
+                $"INSERT INTO {versionTable}(id,plan_id,version_number,change_reason,snapshot_json,created_by,created_at) VALUES(@Id,@PlanId,@VersionNumber,@ChangeReason,@Snapshot,@CreatedBy,@CreatedAt)",
                 new { numbered.Id, numbered.PlanId, numbered.VersionNumber, numbered.ChangeReason, Snapshot = Serialize(numbered.Snapshot), numbered.CreatedBy, CreatedAt = numbered.CreatedAt.UtcDateTime }, transaction, cancellationToken: cancellationToken));
         }
         return saved;
@@ -304,7 +329,7 @@ public sealed class MySqlProjectPlanningRepository : IProjectPlanningRepository
     {
         await using var connection = await OpenAsync(cancellationToken);
         var rows = await connection.QueryAsync<VersionRow>(new CommandDefinition(
-            "SELECT id,plan_id,version_number,change_reason,snapshot_json,created_by,created_at FROM project_plan_version WHERE plan_id=@PlanId ORDER BY version_number DESC",
+            "SELECT id,plan_id,version_number,change_reason,snapshot_json,created_by,created_at FROM project_plan_version WHERE plan_id=@PlanId UNION ALL SELECT id,plan_id,version_number,change_reason,snapshot_json,created_by,created_at FROM project_auxiliary_plan_version WHERE plan_id=@PlanId ORDER BY version_number DESC",
             new { PlanId = planId }, cancellationToken: cancellationToken));
         return rows.Select(row => new ProjectPlanVersion(row.Id, row.PlanId, row.VersionNumber, row.ChangeReason, JsonSerializer.Deserialize<ProjectPlan>(row.SnapshotJson, JsonOptions)!, row.CreatedBy, new DateTimeOffset(DateTime.SpecifyKind(row.CreatedAt, DateTimeKind.Utc)))).ToArray();
     }

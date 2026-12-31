@@ -1,0 +1,79 @@
+.supply-month > * { flex: 0 0 auto; min-inline-size: 0; }
+.supply-month nav.pdm-tabs { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 2px; }
+.supply-month .pdm-toolbar .pdm-tabs button { min-width: auto; padding-inline: 10px; }
+:root body .supply-month .pdm-stat-card > span { font-size: 14px; }
+.supply-month h3 { font-size: var(--pdm-font-size-heading); margin: 0; }
+.supply-month .pdm-toolbar .pdm-search-field { width: 208px; }
+.supply-month .pdm-toolbar select:is([aria-label="筛选月度项目"],[aria-label="筛选月度供应商"]) { width: 162px; }
+.supply-month .pdm-toolbar .pdm-search-field button { min-width: 0; }
+.supply-month__scope, .supply-month__pages {
+  display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap;
+}
+.supply-month__amount, .supply-month__metric, .supply-month .supply-month__metric > small {
+  display: inline-flex; align-items: center; vertical-align: middle; white-space: nowrap; min-inline-size: max-content;
+}
+.supply-month__amount { gap: 3px; }
+.supply-month__amount + .supply-month__amount { margin-inline-start: 10px; }
+.supply-month__pages { margin-inline-start: auto; }
+.supply-month__scope, .supply-month__caption, .supply-month__amount > span:last-child, .supply-month h3 span {
+  color: var(--pdm-text-soft); font-weight: normal; font-size: var(--pdm-font-size-caption);
+}
+.supply-month h3 span { margin-inline-start: 8px; }
+.supply-month__cards {
+  display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 164px), 1fr));
+  padding-block: 3px 6px;
+}
+:root body .supply-month .supply-month__cards > .pdm-stat-card {
+  min-height: 110px; height: auto; min-width: 0; opacity: 1;
+}
+.supply-month .pdm-stat-card > strong > small { display: inline; }
+.supply-month .pdm-stat-card__icon { order: -1; }
+.supply-month .pdm-stat-card:disabled { cursor: default; }
+.supply-month__trend {
+  background: var(--pdm-surface); border-radius: var(--pdm-stat-card-radius); box-shadow: var(--pdm-stat-card-shadow);
+  padding: 16px;
+}
+.supply-month__trend > div { display: grid; grid-template-columns: repeat(12, minmax(70px, 1fr)); overflow-x: auto; }
+:root body .supply-month .supply-month__trend button.pdm-chart-row-button {
+  display: flex; flex-direction: column; align-items: center; justify-content: end; gap: 3px;
+  height: 104px; width: 100%; border: 0; border-radius: 0; padding: 4px; background: transparent;
+  color: var(--pdm-text); font: inherit; cursor: pointer;
+}
+.supply-month__trend i { width: min(48px, 80%); min-height: 2px; background: var(--pdm-blue); opacity: .65; border-radius: 5px 5px 0 0; }
+.supply-month__trend [aria-current] i, .supply-month__trend button:hover i { background: var(--pdm-green); opacity: 1; }
+.supply-month__trend [aria-current] small { color: var(--pdm-green); font-weight: 600; }
+.supply-month__table {
+  /* 原批次明细的一行正文、一行辅助文字和底部分隔线。 */
+  --pdm-detail-row-height: calc((var(--pdm-font-size-body) + var(--pdm-font-size-caption)) * 1.5 + 1px);
+  overflow: auto; max-inline-size: 100%;
+}
+.supply-month__table table:not(.pdm-fit-columns) { width: max-content; min-width: 100%; }
+.supply-month__table :is(td,th) { padding: 0 8px; white-space: nowrap; }
+.supply-month__table thead th { height: calc(var(--pdm-button-default) + 1px); }
+.supply-month__table tbody :is(th,td) { height: var(--pdm-detail-row-height); }
+.supply-month__table :is(td,th):first-child { position: sticky; left: 0; background: var(--pdm-surface); z-index: 2; }
+.supply-month__table thead th:first-child { z-index: 3; }
+.supply-month__table table[aria-label="月度分组统计"] tbody tr:first-child > td {
+  font-weight: 600; background: var(--pdm-table-header);
+}
+.supply-month__table .supply-month__note { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.supply-month__table td > small { overflow: hidden; text-overflow: ellipsis; }
+.supply-month .supply-month__table :is(td,th) button {
+  background: transparent; color: var(--pdm-blue); border: 0; cursor: pointer; font: inherit; width: auto;
+  min-width: 0; padding: 0 3px; height: 24px; white-space: nowrap;
+}
+.supply-month .supply-month__table th button, .supply-month .supply-month__table button:disabled {
+  color: inherit; opacity: 1; text-decoration: none;
+}
+.supply-month .supply-month__table button:disabled { cursor: default; }
+.supply-month__rows { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.supply-month__rows .supply-month__table { max-height: 68vh; }
+.supply-month button:focus-visible { outline: 2px solid var(--pdm-blue); outline-offset: -2px; }
+.supply-trace .supply-trace__selected-event > td { background: color-mix(in srgb, var(--pdm-blue) 12%, var(--pdm-surface)); }
+@media (max-width: 680px) {
+  .supply-month__cards { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .supply-month .pdm-toolbar { gap: 6px; }
+  .supply-month .pdm-toolbar select { max-width: calc(50% - 4px); }
+  .supply-month__table :is(td,th):first-child { max-width: 130px; }
+  .supply-month .supply-month__table td:first-child button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}

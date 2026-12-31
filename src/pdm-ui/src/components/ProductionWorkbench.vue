@@ -2,6 +2,7 @@
 import { isNonStandardProduction, productionScope } from '../releaseScope'
 import ProductionQuality from './ProductionQuality.vue'
 import ProductionSupplySummary from './ProductionSupplySummary.vue'
+import ProductionSupplyMonth from './ProductionSupplyMonth.vue'
 import ProductionSupply from './ProductionSupply.vue'
 import ProductionSupplyTrace from './ProductionSupplyTrace.vue'
 import SupplyDetailTable from './SupplyDetailTable.vue'
@@ -990,8 +991,9 @@ function printLotCard() {
         @click="key === 'supply' ? showSupply() : tab = key">{{ key === 'tracking' && area === 'external' ? '接图分配' : labels[key] }}</button>
     </nav>
     <ProductionQuality v-if="tab === 'quality' && availableTabs.includes(tab)" :token="token" :username="username" :active="active" />
-    <ProductionSupplySummary v-else-if="(tab === 'overview' || tab === 'monthly') && availableTabs.includes(tab)"
-      :token="token" :active="active" :monthly="tab === 'monthly'" @project="showSupply" />
+    <ProductionSupplyMonth v-else-if="tab === 'monthly' && availableTabs.includes(tab)" :token="token" :active="active" />
+    <ProductionSupplySummary v-else-if="tab === 'overview' && availableTabs.includes(tab)"
+      :token="token" :active="active" @project="showSupply" />
     <ProductionSupply :initial-project="supplyProject" :initial-batch="supplyTarget" v-else-if="tab === 'supply' && availableTabs.includes('supply')"
       :key="supplyTarget?.lotId || 'ledger'" :token="props.token" :active="props.active"
       :username="username" :can-follow="can('production.supply.follow')" :can-assign="can('production.assign')" @return-trace="returnToTrace" />

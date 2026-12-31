@@ -35,6 +35,9 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
         var receiving = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var drawingCache = new Dictionary<Guid, DrawingReviewPackage?>();
         var reworkPackages = new Dictionary<Guid, ReleasePackage?>();
+        var baselineProjects = notices.Where(n => n.ProjectId.HasValue && n.SourceKey?.StartsWith("project-plan-baseline:", StringComparison.Ordinal) == true)
+            .Select(n => n.ProjectId!.Value).Distinct().ToArray();
+        var auxiliaryPlans = (await plans.ListAuxiliaryPlansAsync(baselineProjects, ct)).ToDictionary(p => (p.ProjectId, p.Id));
         var planCache = new Dictionary<Guid, ProjectPlan?>();
         var applicationCache = new Dictionary<Guid, ProjectApplication?>();
         var userCache = new Dictionary<string, UserAccount?>(StringComparer.OrdinalIgnoreCase);
@@ -112,7 +115,10 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
             }
             else if (notice.Category is "project-plan" or "project-plan-approval" && notice.ProjectId is Guid projectId)
             {
-                if (!planCache.TryGetValue(projectId, out var plan)) planCache[projectId] = plan = await plans.FindPlanAsync(projectId, ct, includeDeleted: true);
+                ProjectPlan? plan = null;
+                if (key[0] == "project-plan-baseline" && TryId(key, 1, out var requestedPlan))
+                    plan = auxiliaryPlans.GetValueOrDefault((projectId, requestedPlan));
+                if (plan is null && !planCache.TryGetValue(projectId, out plan)) planCache[projectId] = plan = await plans.FindPlanAsync(projectId, ct, includeDeleted: true);
                 if (plan is null)
                 {
                     if (await repository.FindProjectAsync(projectId, ct) is not null) decisions[notice.Id] = new(notice, true, "本轮项目计划已不存在");
@@ -130,7 +136,8 @@ public sealed class NotificationInboxService(IPdmRepository repository, IProject
                     if (plan.IsDeleted || !TryId(key, 1, out var baselinePlanId) || plan.Id != baselinePlanId
                         || key.Length < 4 || !int.TryParse(key[2], out var version) || effective.BaselineVersion != version)
                         decisions[notice.Id] = new(notice, true, "该计划基线已结束或被新基线替代");
-                    else if (!effective.Tasks.Any(task => string.Equals(task.Assignee, notice.Recipient, StringComparison.OrdinalIgnoreCase)))
+                    else if (!string.Equals(effective.Auxiliary?.Owner, notice.Recipient, StringComparison.OrdinalIgnoreCase)
+                        && !effective.Tasks.Any(task => string.Equals(task.Assignee, notice.Recipient, StringComparison.OrdinalIgnoreCase)))
                         decisions[notice.Id] = new(notice, false, "已不再负责该计划的任务");
                 }
                 else if (key[0] == "project-plan-change-approval")

@@ -22,7 +22,7 @@ internal sealed class ArchiveMainDrawingReview
     public string Model { get; set; }
     public bool DocumentLoaded { get; set; }
     public bool HasComparisonFields { get; set; }
-    // Explicitly distinguish an opt-out from an incomplete older journal entry.
+    // Persist the display mode for advisory comparisons, never as proof of identity.
     public bool IdentityOnly { get; set; }
 
     internal ArchiveMainDrawingFieldCheck MaterialNameCheck => Compare(MaterialName, ProjectName,
@@ -79,6 +79,7 @@ internal sealed class ArchiveMainDrawingReview
     private static bool IsIdentifierCharacter(char value) =>
         char.IsDigit(value) || value is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
 
+    // Confirmation follows the selected source, not its descriptive fields.
     internal bool SameAs(ArchiveMainDrawingReview other) => !Differences(other).Any();
 
     internal IEnumerable<string> Differences(ArchiveMainDrawingReview other) =>
@@ -86,41 +87,43 @@ internal sealed class ArchiveMainDrawingReview
 
     internal IEnumerable<string> DifferencesForResume(ArchiveMainDrawingReview previous, Guid? stagedRootId)
     {
-        // Older journals and first registrations may not know the ID until staging.
-        // Drawing-only legacy journals still require every original comparison field.
-        var changed = previous?.RegisteredDocumentId is Guid previousId
-            ? RegisteredDocumentId != previousId
-            : RegisteredDocumentId.HasValue && stagedRootId.HasValue && RegisteredDocumentId != stagedRootId;
-        return Differences(previous, changed, resuming: true);
+        // A new source may first receive an ID during staging. Check all known
+        // identities, including the payload, independently of the reminder setting.
+        var changed = previous?.RegisteredDocumentId is Guid previousId && RegisteredDocumentId != previousId
+            || RegisteredDocumentId.HasValue && stagedRootId.HasValue && RegisteredDocumentId != stagedRootId;
+        return Differences(previous, changed);
     }
 
-    private IEnumerable<string> Differences(ArchiveMainDrawingReview other, bool identityChanged, bool resuming = false)
+    private IEnumerable<string> Differences(ArchiveMainDrawingReview other, bool identityChanged)
     {
-        // Exactly one snapshot mode must be present. A fresh manual review cannot
-        // validate an older upload for which comparison fields were never read.
-        if (other == null || IdentityOnly == HasComparisonFields || other.IdentityOnly == other.HasComparisonFields)
+        if (other == null)
         {
             yield return "主图确认记录不完整";
             yield break;
         }
-        if (IdentityOnly != other.IdentityOnly && !(resuming && IdentityOnly))
-        {
-            yield return "主图校验设置已变化";
-            yield break;
-        }
-        if (ProjectId != other.ProjectId) yield return "归属项目";
-        if (!IdentityOnly && ProjectName != other.ProjectName) yield return "项目名称";
-        if (!IdentityOnly && Serial != other.Serial) yield return "项目序列号";
-        if (!string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase)) yield return "主图路径";
+        if (ProjectId == Guid.Empty || ProjectId != other.ProjectId) yield return "归属项目";
+        if (string.IsNullOrWhiteSpace(Path) || !string.Equals(Path, other.Path, StringComparison.OrdinalIgnoreCase))
+            yield return "主图路径";
         if (identityChanged) yield return "主图登记身份";
-        if (!IdentityOnly && Name != other.Name) yield return "主图名称";
         if (!DocumentLoaded || !other.DocumentLoaded)
         {
             yield return "主图未加载";
             yield break;
         }
         if (Configuration != other.Configuration) yield return "主图配置";
-        if (IdentityOnly) yield break;
+    }
+
+    internal IEnumerable<string> AdvisoryDifferences(ArchiveMainDrawingReview other)
+    {
+        if (IdentityOnly || other == null) yield break;
+        if (other.IdentityOnly || !other.HasComparisonFields)
+        {
+            yield return "原批次未记录完整对照信息";
+            yield break;
+        }
+        if (ProjectName != other.ProjectName) yield return "项目名称";
+        if (Serial != other.Serial) yield return "项目序列号";
+        if (Name != other.Name) yield return "主图名称";
         if (MaterialName != other.MaterialName) yield return "主图物料名称";
         if (DrawingNumber != other.DrawingNumber) yield return "主图图号";
         if (Model != other.Model) yield return "主图型号";

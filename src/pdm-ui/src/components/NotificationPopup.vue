@@ -1,5 +1,15 @@
 <script setup lang="ts">
 import type { NotificationPopupItem } from '../notificationReminders'
+import icons from '../notificationIcons.json'
+
+function notificationIcon(message: NotificationPopupItem) {
+  const category = message.category ?? ''
+  if (category === 'ReleaseDepartment' && !/^release-notice:[0-9a-f]{32}:(Published|Changed)$/i.test(message.sourceKey))
+    return icons[icons.length - 1]
+  return icons.find(icon => icon.categories.includes(category))
+    ?? icons.find(icon => icon.categories.some(key => key.endsWith('*') && category.startsWith(key.slice(0, -1))))
+    ?? icons[icons.length - 1]
+}
 
 defineProps<{ notifications: NotificationPopupItem[]; closingIds?: string[]; failedCloseId?: string }>()
 const emit = defineEmits<{ open: [notification: NotificationPopupItem]; dismiss: [id: string] }>()
@@ -18,6 +28,13 @@ const requirement = (notification: NotificationPopupItem) => notification.popup?
           <strong class="pdm-notification-popup__title">{{ message.popup?.title ?? message.title }}</strong>
           <span v-if="message.popup?.important" class="pdm-notification-popup__important">重要</span>
           <span v-if="message.resolvedAt || message.readAt" class="pdm-notification-popup__status">{{ message.resolvedAt ? '已处理' : '已读' }}</span>
+          <span class="pdm-notification-popup__icon" role="img" :aria-label="notificationIcon(message).name"
+            :title="notificationIcon(message).name" :data-tone="notificationIcon(message).tone">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path :d="notificationIcon(message).path"/>
+            </svg>
+          </span>
         </header>
         <div class="pdm-notification-popup__body">
           <p

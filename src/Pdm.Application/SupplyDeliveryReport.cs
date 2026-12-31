@@ -73,7 +73,9 @@ internal static class SupplyDeliveryReport
         return new(row, shortage, promise, alert, fullReceipt, complete);
     }
 
-    internal static DateOnly? FullReceipt(SupplyRow row)
+    internal static DateOnly? FullReceipt(SupplyRow row) => FullReceiptEvent(row)?.Date;
+
+    internal static SupplyEvent? FullReceiptEvent(SupplyRow row)
     {
         if (row.Quantity <= 0) return null;
         decimal received = 0;
@@ -81,7 +83,7 @@ internal static class SupplyDeliveryReport
         {
             if (move.Kind != "QualityReceived") continue;
             received += move.Quantity;
-            if (received >= row.Quantity) return move.Date;
+            if (received >= row.Quantity) return move;
         }
         return null;
     }

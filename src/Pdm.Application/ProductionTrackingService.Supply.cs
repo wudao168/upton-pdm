@@ -73,7 +73,7 @@ public sealed partial class ProductionTrackingService
 
     private static IEnumerable<SupplyRow> SupplyRows(ProductionTrackingRecord record, Project project,
         IReadOnlyDictionary<Guid, ProductionSupplier> directory, DateOnly today, bool canAssign, bool history = false,
-        bool includeTime = false, bool includeClosed = false)
+        bool includeTime = false, bool includeClosed = false, bool summaryOnly = false)
     {
         var state = record.State;
         if (!SupplyRules.NonStandard(state.Scope) || state.ProjectId != project.Id || state.CompanyId != project.OrganizationId
@@ -87,14 +87,14 @@ public sealed partial class ProductionTrackingService
         {
             if (lot.Route != "External" || !lines.TryGetValue(lot.LineId, out var line) || line.NameplateContent is not null) continue;
             // 只遍历当前批次的流水，交货和合格沿用制造数量规则。
-            var local = state with { Lots = [lot], Movements = moves[lot.Id].ToArray() };
+            var local = state with { Lines = [line], Lots = [lot], Movements = moves[lot.Id].ToArray() };
             decimal Total(string kind) => ProductionTrackingRules.Total(local, lot.Id, kind);
             var quantity = SupplyEffectiveQuantity(local, lot);
             if (quantity <= 0 && !history) continue;
             var active = ProductionTrackingRules.IsActive(state) && !lot.Frozen && !lot.Paused && ProductionQuantityFlow.Paused(local, lot) == 0;
             var delivered = Math.Min(quantity, Total("ExternalDelivered"));
-            var accepted = Math.Min(quantity, ProductionQuantityFlow.Qualified(local, lot));
-            var conceded = Math.Min(accepted, ExternalInspectionDisposition.Conceded(local, lot));
+            var accepted = summaryOnly ? 0 : Math.Min(quantity, ProductionQuantityFlow.Qualified(local, lot));
+            var conceded = accepted == 0 ? 0 : Math.Min(accepted, ExternalInspectionDisposition.Conceded(local, lot));
             var qualified = accepted - conceded;
             var pending = active && delivered < quantity;
             var log = lot.Supply ?? SupplyLog.Start(lot);
@@ -114,7 +114,7 @@ public sealed partial class ProductionTrackingService
                 state.PackageNumber, line.MaterialCode, line.DrawingNumber, line.Name,
                 line.DisplayRevision ?? DrawingRevision.Display(line.Revision), line.Unit,
                 lot.SupplierId, supplier?.Name ?? lot.Supplier ?? "供应商待补充", supplier?.Owner ?? "",
-                supplier?.OwnerName ?? "未分管", ProductionFlowRules.Stage(local, lot), line.Priority == "Urgent",
+                supplier?.OwnerName ?? "未分管", summaryOnly ? "" : ProductionFlowRules.Stage(local, lot), line.Priority == "Urgent",
                 quantity, delivered, qualified, line.RequiredOn, lot.PromisedOn, actual,
                 last is null ? null : SupplyRules.Day(last.At), next, alert,
                 node?.Name ?? (log.Nodes.Length == 0 ? "未计划" : "节点完成"), pending && node?.Planned < today,

@@ -75,6 +75,18 @@ public sealed class ProjectPlanningServiceTests
             }, settings.Revision, default);
         }
         await GrantProjects(root.Id, first.Id);
+        var extra = await service.CreateAuxiliaryAsync(first.Id, new("工装整改", null, null, false), actor, default);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.CreateAuxiliaryAsync(second.Id, new("越权", null, null, false), actor, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.UpdateAuxiliaryAsync(first.Id, extra.Id, new(second.Id, "转移", null, null, extra.RowVersion), actor, default));
+        Assert.Equal(extra.Id, Assert.Single((await service.GetPortfolioAsync(root.Id, actor, role, default)).AuxiliaryPlans).Plan!.Id);
+        await GrantProjects(root.Id);
+        Assert.Empty((await service.GetPortfolioAsync(root.Id, actor, role, default)).AuxiliaryPlans);
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            service.UpdateAuxiliaryAsync(first.Id, extra.Id, new(first.Id, "撤销后", null, null, extra.RowVersion), actor, default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => service.ListAssigneesAsync(first.Id, actor, default, true));
+        await GrantProjects(root.Id, first.Id);
         var generate = new GenerateProjectPlanCommand(template.Id, new DateOnly(2026, 9, 10), 60, false, null);
         var draft = await service.GenerateAsync(root.Id, generate, actor, role, default);
         var follower = (await plans.FindPlanAsync(first.Id, default))!;

@@ -186,12 +186,13 @@ public sealed partial class ProjectPlanningService
     {
         var projectIds = ids.ToHashSet();
         var projectPlans = plans.ListPlansAsync(ids, ct);
+        var auxiliary = plans.ListAuxiliaryPlansAsync(ids, ct);
         var approvals = repository.ListPendingApprovalTasksByProjectAsync(ids, ct);
         var records = repository.ListPendingProjectRecordTodosAsync(ids, ct);
         var issues = opl?.ListAsync(ProjectWorkGate.RootId(project), ct) ?? Task.FromResult<IReadOnlyList<OplIssue>>([]);
-        await Task.WhenAll(projectPlans, approvals, records, issues);
+        await Task.WhenAll(projectPlans, auxiliary, approvals, records, issues);
         return (
-            (await projectPlans).SelectMany(item => EffectivePlan(item).Tasks.Where(task => task.Status != ProjectPlanTaskStatus.Completed)
+            (await projectPlans).Concat(await auxiliary).SelectMany(item => EffectivePlan(item).Tasks.Where(task => task.Status != ProjectPlanTaskStatus.Completed)
                 .Select(task => (item.ProjectId, Task: task))).ToLookup(item => item.ProjectId, item => item.Task),
             (await issues).Where(item => ProjectOplService.Open(item) && projectIds.Contains(item.RelatedProjectId ?? item.ProjectId))
                 .ToLookup(item => item.RelatedProjectId ?? item.ProjectId),

@@ -4,7 +4,7 @@ import '../styles/opl-board.css'
 import { copyText } from '../copyText'
 import PanelActions from './PanelActions.vue'
 import PlanTodoDetails from './PlanTodoDetails.vue'
-import { planTodoKey, planTodoStatus, planTodoTitle, type PlanTodoGroup, type PlanTodoItem } from '../taskNotifications'
+import { planTodoKey, planTodoStatus, planTodoTaskName, planTodoTitle, type PlanTodoGroup, type PlanTodoItem } from '../taskNotifications'
 import StockAlertDetails from './StockAlertDetails.vue'
 import { computed, ref, watch, nextTick } from 'vue'
 import SearchField from './SearchField.vue'
@@ -334,7 +334,7 @@ function cardInfo(row: TaskCenterRow) {
     action: '展开明细',
   }
   if (row.planTodo) return {
-    title: row.planTodo.taskName, summary: row.planTodo.projectCode + (row.planTodo.items.length > 1 ? ' · ' + row.planTodo.items.length + ' 项' : ''),
+    title: planTodoTaskName(row.planTodo), summary: row.planTodo.projectCode + (row.planTodo.items.length > 1 ? ' · ' + row.planTodo.items.length + ' 项' : ''),
     status: row.status, tone: row.statusClass, due: row.planTodo.dueDate, time: '', number: '',
     action: row.planTodo.items.length > 1 ? '展开明细' : '查看任务',
   }

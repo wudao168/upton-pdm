@@ -227,10 +227,11 @@ async function openPlanTodo(item: PlanTodoItem) {
   const current = () => request === projectGeneration && currentToken === token.value && !disposed && page.value === 'tasks'
   error.value = ''
   try {
-    const result = await readProjectPlan(item.projectId, currentToken)
+    const result = await readProjectPlan(item.auxiliaryId ? { projectId: item.projectId, auxiliaryId: item.auxiliaryId } : item.projectId, currentToken)
     if (!current()) return
     const found = currentPlanTodo(result, item, session.value.username)
-    if (found) focusedTodo.value = { item, task: found.task }
+    if (found) focusedTodo.value = { item, task: found.owner.auxiliary
+      ? { ...found.task, name: found.owner.auxiliary.name + ' · ' + found.task.name } : found.task }
     else { notice.value = '计划任务已调整或已完成，正在刷新待办。'; void refresh() }
   } catch (cause) {
     if (current()) error.value = failure(cause, '无法读取计划任务，请刷新待办后重试。')
@@ -238,7 +239,7 @@ async function openPlanTodo(item: PlanTodoItem) {
 }
 watch(planTodos, groups => {
   const target = focusedTodo.value?.item
-  if (target && !groups.some(group => group.items.some(item => item.projectId === target.projectId && item.taskId === target.taskId))) focusedTodo.value = undefined
+  if (target && !groups.some(group => group.items.some(item => item.projectId === target.projectId && item.auxiliaryId === target.auxiliaryId && item.taskId === target.taskId))) focusedTodo.value = undefined
 })
 let previousTaskPosition = 0
 function openTask(task: MyApprovalTask) {

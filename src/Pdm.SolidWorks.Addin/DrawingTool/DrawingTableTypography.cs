@@ -16,6 +16,8 @@ internal sealed partial class DrawingDimensioner
         internal string[,] Text;
         internal double[] Widths,Heights,MinWidths,MinHeights;
         internal double Smallest=double.MaxValue;
+        internal Dictionary<(string X,string Y),int> RowsByPosition;
+        internal string[] Specifications;
     }
 
     private readonly Dictionary<string,TablePrint> resizedTables=new(StringComparer.Ordinal);
@@ -67,7 +69,7 @@ internal sealed partial class DrawingDimensioner
         internal FontMeasureFailure(Exception cause) : base("孔表字形度量不可用",cause) { }
     }
 
-    private TablePrint ReadTablePrint(ITableAnnotation table,TablePrint before=null)
+    private TablePrint ReadTablePrint(ITableAnnotation table,bool combinedSize,TablePrint before=null)
     {
         var rows=table.RowCount;
         var columns=table.ColumnCount;
@@ -92,7 +94,6 @@ internal sealed partial class DrawingDimensioner
             {
                 stop.ThrowIfCancellationRequested();
                 var text=print.Text[row,col]=(table.get_DisplayedText2(row,col,false)??"").Replace("\r\n","\n").Replace('\r','\n');
-                if(before!=null && before.Text[row,col]!=text) return null;
                 if(text.Length==0) continue;
                 var font=table.GetCellTextFormat(row,col)??basis;
                 if(font==null || !Rules.Positive(font.CharHeight)) return null;
@@ -116,11 +117,45 @@ internal sealed partial class DrawingDimensioner
                 print.Heights[row]=Math.Max(print.Heights[row],Math.Max(Rules.CoordinateMinHeight,h));
             }
         }
+        var layout=new HoleRows(new[]{table});
+        print.RowsByPosition=new Dictionary<(string X,string Y),int>();
+        print.Specifications=new string[rows];
+        string previousSpec=null;
+        for(int i=1;i<rows;i++)
+        {
+            var row=layout.Physical(i);
+            var key=(print.Text[row,layout.X],print.Text[row,layout.Y]);
+            if(print.RowsByPosition.ContainsKey(key)) return null;
+            print.RowsByPosition.Add(key,row);
+            print.Specifications[row]=EffectiveSpec(print.Text[row,layout.Size],combinedSize,ref previousSpec);
+        }
+        if(before!=null)
+            for(int i=0;i<rows;i++)
+            {
+                var row=layout.Physical(i);
+                if(!OriginalPrintRow(layout,before,i,print.Text[row,layout.X],print.Text[row,layout.Y],out var original))
+                    return null;
+                if(i>0 && print.Specifications[row]!=before.Specifications[original]) return null;
+                for(int c=0;c<columns;c++)
+                    if((i==0 || c!=layout.Tag && c!=layout.Size) && print.Text[row,c]!=before.Text[original,c]) return null;
+            }
         return print.Smallest<double.MaxValue?print:null;
     }
 
+    private static bool OriginalPrintRow(HoleRows layout,TablePrint print,int logical,string x,string y,out int row)
+    {
+        row=layout.Physical(logical);
+        return logical==0 || print.RowsByPosition.TryGetValue((x,y),out row);
+    }
+
+    private static string PrintedCell(ITableAnnotation table,int row,int column) =>
+        (table.get_DisplayedText2(row,column,false)??"").Replace("\r\n","\n").Replace('\r','\n');
+
+    private static string EffectiveSpec(string text,bool combinedSize,ref string last) =>
+        combinedSize && string.IsNullOrWhiteSpace(text)?last:(last=text);
+
     // 历史图仅报告。新表压缩后，比较原生实显内容、纸面字高和允许收紧的下限。
-    private bool TablePrintValid(IView view,HoleRows layout,List<string> findings,out string[,] checkedText)
+    private bool TablePrintValid(IView view,HoleRows layout,bool combinedSize,List<string> findings,out string[,] checkedText)
     {
         const double eps=Rules.HoleTableSizeTolerance;
         var name=view.GetName2();
@@ -146,18 +181,35 @@ internal sealed partial class DrawingDimensioner
                 if(required.Widths[c]>0 && (table.get_ColumnHidden(c) || table.GetColumnWidth(c)+eps<required.Widths[c]))
                     return Fail($"孔表第 {c+1} 列实宽不足");
         }
+        var matched=new HashSet<int>();
+        string previousSpec=null;
         for(int logical=0;logical<rows;logical++)
         {
             stop.ThrowIfCancellationRequested();
             var r=layout.Physical(logical);
             table=layout.Owners[logical];
-            if(required!=null && table.GetRowHeight(r)+eps<required.Heights[r]) return Fail($"孔表第 {r+1} 行高度不足");
+            var original=r;
+            if(required!=null)
+            {
+                if(!OriginalPrintRow(layout,required,logical,
+                    checkedText[r,layout.X]=PrintedCell(table,r,layout.X),
+                    checkedText[r,layout.Y]=PrintedCell(table,r,layout.Y),out original) || !matched.Add(original))
+                    return Fail($"第 {layout.Columns[logical]} 栏原生行 {r} 无法唯一对应排版前的坐标");
+                if(table.GetRowHeight(r)+eps<required.Heights[original]) return Fail($"孔表第 {r+1} 行高度不足");
+                if(logical>0)
+                {
+                    var spec=checkedText[r,layout.Size]=PrintedCell(table,r,layout.Size);
+                    if(EffectiveSpec(spec,combinedSize,ref previousSpec)!=required.Specifications[original])
+                        return Fail($"孔表第 {r+1} 行的孔规格或公差发生变化");
+                }
+            }
             for(int c=0;c<columns;c++)
             {
-                if(required!=null && required.Text[r,c]!=null)
+                if(required!=null && required.Text[original,c]!=null)
                 {
-                    var text=checkedText[r,c]=(table.get_DisplayedText2(r,c,false)??"").Replace("\r\n","\n").Replace('\r','\n');
-                    if(text!=required.Text[r,c]) return Fail($"第 {layout.Columns[logical]} 栏原生行 {r} 第 {c+1} 列实显文字有变，原「{required.Text[r,c]}」现「{text}」");
+                    var cellText=checkedText[r,c]??=PrintedCell(table,r,c);
+                    if((logical==0 || c!=layout.Tag && c!=layout.Size) && cellText!=required.Text[original,c])
+                        return Fail($"第 {layout.Columns[logical]} 栏原生行 {r} 第 {c+1} 列实显文字有变，原「{required.Text[original,c]}」现「{cellText}」");
                 }
                 var cell=table.GetCellTextFormat(r,c)??font;
                 if(!(cell.CharHeight>=Rules.HoleTableMinimumText-eps))
@@ -173,7 +225,8 @@ internal sealed partial class DrawingDimensioner
         const int option=(int)swTableRowColSizeChangeBehavior_e.swTableRowColChange_TableSizeCanChange;
         const double min=Rules.HoleTableMinimumText,eps=Rules.HoleTableSizeTolerance;
         resizedTables.TryGetValue(name,out var prior);
-        var print=ReadTablePrint(table,prior);
+        var combinedSize=native.CombineSameSize;
+        var print=ReadTablePrint(table,combinedSize,prior);
         if(print==null) return RejectTable("孔表文字或行列变化，无法核实可压缩范围");
         if(!smaller && prior==null && PrintedCapacityShort(table,print))
             return NoTableSpace("按实显内容和最低允许字高试排仍放不下，跳过首页行列写入");
@@ -184,7 +237,7 @@ internal sealed partial class DrawingDimensioner
             var original=format.CharHeight;
             format.CharHeight=min;
             if(!table.SetTextFormat(false,format)) return RejectTable("仅调整本次孔表文字未被接受");
-            var updated=ReadTablePrint(table,print);
+            var updated=ReadTablePrint(table,combinedSize,print);
             if(updated==null) return RejectTable("调整孔表字高后实显文字与原表不一致");
             print=updated;
             TraceTable($"D130c 仅新表字高 {original*1000:F3} → 最小实显 {print.Smallest*1000:F3} 毫米");

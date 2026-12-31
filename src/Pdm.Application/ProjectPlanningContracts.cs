@@ -22,6 +22,15 @@ public sealed record GenerateProjectPlanCommand(
     IReadOnlyList<ProjectPlanStageSchedule>? IndependentStages = null,
     IReadOnlyList<string>? DeferredStages = null);
 
+public sealed record CreateAuxiliaryPlanCommand(string Name, string? Owner, string? Notes, bool CopySchedule)
+{
+    public Guid? RootProjectId { get; init; }
+    public Guid? TemplateId { get; init; }
+    public DateOnly? StartDate { get; init; }
+    public int? TotalDurationDays { get; init; }
+}
+public sealed record UpdateAuxiliaryPlanCommand(Guid ProjectId, string Name, string? Owner, string? Notes, long ExpectedRowVersion);
+
 public sealed record SaveProjectPlanCommand(
     IReadOnlyList<ProjectPlanTask> Tasks,
     string ChangeReason,
@@ -96,13 +105,18 @@ public static class ProjectPlanBaseline
 public sealed record PlanTodoSource(Guid ProjectId, DateTimeOffset UpdatedAt, IReadOnlyList<ProjectPlanTask> Tasks)
 {
     public IReadOnlyList<ProjectPlanStageDefinition> Stages { get; init; } = ProjectPlanStage.Defaults;
+    public Guid? AuxiliaryId { get; init; }
+    public string? AuxiliaryName { get; init; }
     public static PlanTodoSource From(ProjectPlan plan)
     {
         var effective = plan.ChangeDraftSource ?? plan;
         return new(plan.ProjectId, effective.UpdatedAt,
             !plan.IsDeleted && !effective.IsDeleted && plan.ApprovalStatus == ProjectPlanApprovalStatus.Approved
                 && effective.ApprovalStatus == ProjectPlanApprovalStatus.Approved
-                ? effective.Tasks.Where(t => t.Status != ProjectPlanTaskStatus.Completed).ToArray() : []) { Stages = effective.Stages };
+                ? effective.Tasks.Where(t => t.Status != ProjectPlanTaskStatus.Completed).ToArray() : []) {
+                    Stages = effective.Stages, AuxiliaryId = plan.Auxiliary is null ? null : plan.Id,
+                    AuxiliaryName = effective.Auxiliary?.Name
+                };
     }
 }
 
@@ -113,8 +127,10 @@ public interface IProjectPlanningRepository
     Task<ProjectPlanTemplate> SaveTemplateAsync(ProjectPlanTemplate template, long? expectedRowVersion, CancellationToken cancellationToken);
     Task<ProjectPlan?> FindPlanAsync(Guid projectId, CancellationToken cancellationToken, bool includeDeleted = false);
     Task<IReadOnlyList<ProjectPlan>> ListPlansAsync(IReadOnlyCollection<Guid>? projectIds, CancellationToken cancellationToken);
+    Task<IReadOnlyList<ProjectPlan>> ListAuxiliaryPlansAsync(IReadOnlyCollection<Guid>? projectIds, CancellationToken ct);
+    Task<ProjectPlan?> FindAuxiliaryPlanAsync(Guid projectId, Guid planId, CancellationToken ct);
     async Task<IReadOnlyList<PlanTodoSource>> ListPlanTodoSourcesAsync(CancellationToken ct) =>
-        (await ListPlansAsync(null, ct)).Select(PlanTodoSource.From).Where(s => s.Tasks.Count > 0).ToArray();
+        (await ListPlansAsync(null, ct)).Concat(await ListAuxiliaryPlansAsync(null, ct)).Select(PlanTodoSource.From).Where(s => s.Tasks.Count > 0).ToArray();
     Task<IReadOnlyDictionary<Guid, string>> ListStoppedStagesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct);
     Task<ProjectWorkControl?> FindWorkControlAsync(Guid projectId, CancellationToken ct);
     Task<ProjectWorkControl> SaveWorkControlAsync(ProjectWorkControl control, CancellationToken ct);

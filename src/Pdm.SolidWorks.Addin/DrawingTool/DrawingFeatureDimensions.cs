@@ -220,39 +220,46 @@ internal sealed partial class DrawingDimensioner
     }
     internal void FilterImportedSketches(IEnumerable<IView> views,List<string> findings)
     {
-        foreach(var view in views.Where(v=>v.ReferencedDocument is IPartDoc))
-        foreach(var d in Dimensions(view).ToArray())
-        try
+        foreach(var view in views)
         {
-            if(d.GetAnnotation() is not IAnnotation a || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
-                a.IsDangling()) continue;
-            var call=d.IsHoleCallout();
-            if(!call && ReferenceOnly(d) && d.GetNameForSelection() is {Length:>0} reference)
-                originalReferences.Add((view.GetName2(),reference));
-            CaptureTolerance(view,d,call,call?null:d.GetDimension2(0),findings);
-            var owner=DisplayFeature(view,d);
-            var move=string.Equals(owner?.GetTypeName2(),"MoveFace",StringComparison.OrdinalIgnoreCase);
-            if(!move && !ModelSketchSource(view,d,a,null)) continue;
-            if(CanReplacePlainDimension(d) || d.Type2==(int)swDimensionType_e.swDiameterDimension && PlainDiameter(d))
+            stop.ThrowIfCancellationRequested();
+            if(view.ReferencedDocument is not IPartDoc) continue;
+            var viewName=view.GetName2();
+            foreach(var d in Dimensions(view).ToArray())
+            try
             {
-                if(!move && d.GetDimension2(0)?.IsReference()==false && a.GetPosition() is double[] pos && pos.Length>=2)
-                foreach(var span in ReadLinearSpans(view,new[]{d}))
+                stop.ThrowIfCancellationRequested();
+                if(d.GetAnnotation() is not IAnnotation a || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                    a.IsDangling()) continue;
+                var call=d.IsHoleCallout();
+                if(!call && ReferenceOnly(d) && d.GetNameForSelection() is {Length:>0} reference)
+                    originalReferences.Add((viewName,reference));
+                var parameter=call?null:d.GetDimension2(0);
+                CaptureTolerance(view,d,call,parameter,findings);
+                var owner=DisplayFeature(view,d);
+                var move=string.Equals(owner?.GetTypeName2(),"MoveFace",StringComparison.OrdinalIgnoreCase);
+                if(!move && !ModelSketchSource(view,d,a,null)) continue;
+                if(CanReplacePlainDimension(d) || d.Type2==(int)swDimensionType_e.swDiameterDimension && PlainDiameter(d))
                 {
-                    if(!sketchSpans.TryGetValue(view,out var list)) sketchSpans.Add(view,list=new());
-                    list.Add((span.Horizontal,span.Start,span.End,ReadValue(d),pos[span.Horizontal?1:0]));
+                    if(!move && parameter?.IsReference()==false && a.GetPosition() is double[] pos && pos.Length>=2)
+                    foreach(var span in ReadLinearSpans(view,new[]{d}))
+                    {
+                        if(!sketchSpans.TryGetValue(view,out var list)) sketchSpans.Add(view,list=new());
+                        list.Add((span.Horizontal,span.Start,span.End,ReadValue(d),pos[span.Horizontal?1:0]));
+                    }
+                    HideDimension(d);
+                    if(a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
                 }
-                HideDimension(d);
-                if(a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+                var message=viewName+" · D188 草图尺寸含独立要求或无法隐藏，请核对实体及公差。";
+                if(d.Type2==(int)swDimensionType_e.swDiameterDimension && d.GetNameForSelection() is {Length:>0} key)
+                    pendingSketchTolerances[key]=message;
+                else findings.Add(message);
             }
-            var message=view.GetName2()+" · D188 草图尺寸含独立要求或无法隐藏，请核对实体及公差。";
-            if(d.Type2==(int)swDimensionType_e.swDiameterDimension && d.GetNameForSelection() is {Length:>0} key)
-                pendingSketchTolerances[key]=message;
-            else findings.Add(message);
-        }
-        catch(System.Runtime.InteropServices.COMException ex)
-        {
-            RecordNativeAnnotation("导入草图来源",view,ex);
-            findings.Add(view.GetName2()+" · D188 未核实尺寸来源，请检查草图及实体关联。");
+            catch(System.Runtime.InteropServices.COMException ex) when(!DrawingAnnotationRules.IsDraftDisconnect(ex.ErrorCode))
+            {
+                PluginDiagnosticLog.Record("工程图导入草图来源",viewName+" · "+ex);
+                findings.Add(viewName+" · D188 未核实尺寸来源，请检查草图及实体关联。");
+            }
         }
     }
 

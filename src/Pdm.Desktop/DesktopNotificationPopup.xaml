@@ -60,21 +60,39 @@
         </Style>
         <DataTemplate x:Key="PopupCard">
             <Grid Height="{DynamicResource PopupCardHeight}" Margin="0,8,0,0" TextElement.Foreground="{DynamicResource PopupText}">
-                <Border CornerRadius="20" Background="{DynamicResource PopupSurface}" IsHitTestVisible="False">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="12" ShadowDepth="4" Direction="270" Opacity="0.12"/>
-                    </Border.Effect>
-                </Border>
                 <Border CornerRadius="20" Padding="16" BorderThickness="1" UseLayoutRounding="True"
-                        Background="{DynamicResource PopupSurface}" BorderBrush="{DynamicResource PopupAccent}">
+                        Background="{DynamicResource PopupGlass}" BorderBrush="{DynamicResource PopupAccent}">
                     <DockPanel>
-                        <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,12,0,0">
+                        <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,10,0,0">
                             <Button Content="关闭" Tag="{Binding Id}" Margin="0,0,5,0"
                                     automation:AutomationProperties.Name="关闭提醒" Style="{StaticResource PopupButton}" Click="DismissClick"/>
                             <Button Content="查看" Tag="{Binding Id}" automation:AutomationProperties.Name="{Binding ViewLabel}"
                                     Style="{StaticResource PrimaryPopupButton}" Click="ViewClick"/>
                         </WrapPanel>
-                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12">
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                            <Grid DockPanel.Dock="Right" Width="28" Height="28" Margin="8,0,0,0"
+                                  ToolTip="{Binding Icon.Name}" automation:AutomationProperties.Name="{Binding Icon.Name}">
+                                <Viewbox Width="26" Height="26">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Data="{Binding Icon.Path}" StrokeThickness="1.9" StrokeLineJoin="Round"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                                            <Path.Style>
+                                                <Style TargetType="Path">
+                                                    <Setter Property="Stroke" Value="{DynamicResource PopupIcon}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Icon.Tone}" Value="warning">
+                                                            <Setter Property="Stroke" Value="{DynamicResource PopupPriorityIcon}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding Icon.Tone}" Value="danger">
+                                                            <Setter Property="Stroke" Value="{DynamicResource PopupDanger}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Path.Style>
+                                        </Path>
+                                    </Canvas>
+                                </Viewbox>
+                            </Grid>
                             <TextBlock DockPanel.Dock="Right" Margin="6,2,0,0" Text="{Binding Status}" FontSize="14"
                                        Foreground="{DynamicResource PopupMuted}" Visibility="{Binding HasStatus, Converter={StaticResource ShowWhenTrue}}"/>
                             <TextBlock DockPanel.Dock="Right" Margin="6,2,0,0" Text="重要" FontSize="14"
@@ -88,10 +106,10 @@
                                                Visibility="{Binding HasEmphasis, Converter={StaticResource ShowWhenTrue}}"/>
                                     <TextBlock Text="{Binding Requirement}" TextWrapping="Wrap" LineHeight="24"/>
                                 </StackPanel>
-                                <ItemsControl ItemsSource="{Binding Fields}" Margin="0,12,0,0" Visibility="{Binding HasFields, Converter={StaticResource ShowWhenTrue}}">
+                                <ItemsControl ItemsSource="{Binding Fields}" Margin="0,10,0,0" Visibility="{Binding HasFields, Converter={StaticResource ShowWhenTrue}}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Grid Margin="0,0,0,8">
+                                            <Grid Margin="0,0,0,5">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="72"/>
                                                     <ColumnDefinition Width="*"/>

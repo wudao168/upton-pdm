@@ -2682,7 +2682,8 @@ public static class PdmEndpointExtensions
                 || item.ProjectId is Guid projectId && oplProjects.Contains(projectId)).ToArray(), actor, role, cancellationToken);
             var visible = notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
                 ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item).ToArray();
-            if (returnComments is null && groupStockAlerts != true && includePlanTodos != true && includeWorkItems != true) return Results.Ok(visible);
+            if (returnComments is null && groupStockAlerts != true && includePlanTodos != true && includeWorkItems != true)
+                return Results.Ok(await reminders.DisplayInboxAsync(TenantContext.Current, visible, cancellationToken));
             UserNotification[] materialTasks = [];
             if ((includeWorkItems == true || includePopups == true) && TenantContext.Current is { } tenant
                 && repository is IMaterialWatchStore && (canReceive || includeWorkItems != true
@@ -2691,7 +2692,8 @@ public static class PdmEndpointExtensions
                 materialTasks = await context.RequestServices.GetRequiredService<MaterialWatchService>().MineAsync(tenant, cancellationToken);
                 visible = visible.Concat(materialTasks.Where(n => includeWorkItems == true || n.Category == UnreleasedMaterials.Category)).ToArray();
             }
-            var popupInbox = returnComments is null ? new NotificationInboxWithPopups(visible, [])
+            var popupInbox = returnComments is null
+                ? new NotificationInboxWithPopups(await reminders.DisplayInboxAsync(TenantContext.Current, visible, cancellationToken), [])
                 : persistentPopups == true
                     ? await reminders.PersistentPopupInboxAsync(TenantContext.Current, visible,
                         materialTasks.Where(item => item.Category == UnreleasedMaterials.Category).ToArray(), returnComments, cancellationToken)

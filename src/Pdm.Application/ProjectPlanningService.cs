@@ -4,10 +4,11 @@ namespace Upton.Pdm.Application;
 
 public sealed record ProjectPlanAssignee(string Username, string DisplayName);
 
-public sealed record PlanTodoItem(Guid ProjectId, string ProjectCode, Guid TaskId);
+public sealed record PlanTodoItem(Guid ProjectId, string ProjectCode, Guid TaskId, Guid? AuxiliaryId = null);
 public sealed record PlanTodoGroup(string ProjectCode, string TaskName, DateOnly DueDate, int DaysLeft,
     DateTimeOffset UpdatedAt, IReadOnlyList<PlanTodoItem> Items)
 {
+    public string? AuxiliaryName { get; init; }
     public string? RootCode { get; init; }
     public string? Stage { get; init; }
 }
@@ -138,23 +139,42 @@ public sealed partial class ProjectPlanningService(
     }
 
     public async Task<ProjectPlan?> GetPlanAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken,
-        bool effectiveTasksOnly = false)
+        bool effectiveTasksOnly = false, Guid? auxiliaryId = null)
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken);
-        var plan = await plans.FindPlanAsync(projectId, cancellationToken);
-        if (plan is null) return null;
+        var plan = await ReadPlanAsync(projectId, auxiliaryId, cancellationToken);
         var stopped = (await work.ReadAsync([access.Resource.Project], cancellationToken)).GetValueOrDefault(projectId);
         if (effectiveTasksOnly)
         {
-            if (stopped is not null || plan.ApprovalStatus != ProjectPlanApprovalStatus.Approved) return null;
-            var effective = EffectivePlan(plan);
-            return FilterSyncResults(effective with { RowVersion = plan.RowVersion, ChangeDraftSource = null,
-                Tasks = effective.Tasks.Where(task => task.Status != ProjectPlanTaskStatus.Completed
-                    && string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase)).ToArray() });
+            if (stopped is not null) return null;
+            var candidates = new List<ProjectPlan>();
+            if (plan is not null) candidates.Add(plan);
+            if (!auxiliaryId.HasValue) candidates.AddRange(await plans.ListAuxiliaryPlansAsync([projectId], cancellationToken));
+            var active = candidates.Where(p => p.ApprovalStatus == ProjectPlanApprovalStatus.Approved).ToArray();
+            if (active.Length == 0) return null;
+            var tasks = active.Select(EffectivePlan).SelectMany(p => p.Tasks.Where(t => t.Status != ProjectPlanTaskStatus.Completed
+                && string.Equals(t.Assignee, actor, StringComparison.OrdinalIgnoreCase))
+                .Select(t => p.Auxiliary is null ? t : t with { Name = $"{p.Auxiliary.Name} · {t.Name}" })).ToArray();
+            return FilterSyncResults(EffectivePlan(active[0]) with { RowVersion = active[0].RowVersion, ChangeDraftSource = null, Tasks = tasks });
         }
+        if (plan is null) return null;
         var visible = await VisibleSyncProjectsAsync(access, [plan], actor, cancellationToken);
         var displayed = FilterSyncResults(VisiblePlan(plan, actor), visible);
         return WithTaskBounds(WithWorkStage(displayed, stopped));
+    }
+
+    private async Task<ProjectPlanTemplate> ReadGenerationTemplateAsync(Guid templateId, int totalDays,
+        string actor, UserRole role, CancellationToken cancellationToken)
+    {
+        if (totalDays is < 1 or > 3650) throw new PdmRuleException("计划总工期必须为1至3650个自然日。");
+        var template = await plans.FindTemplateAsync(templateId, cancellationToken)
+            ?? (await EnsureDefaultTemplateAsync(false, actor, cancellationToken)).FirstOrDefault(item => item.Id == templateId)
+            ?? throw new PdmNotFoundException("计划模板不存在。");
+        template = await EffectiveTemplateAsync(NormalizeLegacyWorkflowTasks(template), cancellationToken);
+        if (template.Scope == ProjectPlanTemplateScope.Personal && !string.Equals(template.OwnerUsername, actor, StringComparison.OrdinalIgnoreCase) && !await CanManageTemplatesAsync(actor, role, cancellationToken))
+            throw new UnauthorizedAccessException("无权使用其他项目经理的个人计划模板。");
+        if (!template.IsActive) throw new PdmRuleException("停用模板不能用于生成计划。");
+        return template;
     }
 
     public async Task<ProjectPlan> GenerateAsync(Guid projectId, GenerateProjectPlanCommand command, string actor, UserRole role, CancellationToken cancellationToken)
@@ -162,20 +182,22 @@ public sealed partial class ProjectPlanningService(
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectPlanPermissions.Create);
         var project = access.Resource.Project;
         await work.RequireRunningAsync(projectId, cancellationToken);
-        if (command.TotalDurationDays is < 1 or > 3650) throw new PdmRuleException("计划总工期必须为1至3650个自然日。");
-        var template = await plans.FindTemplateAsync(command.TemplateId, cancellationToken)
-            ?? (await EnsureDefaultTemplateAsync(false, actor, cancellationToken)).FirstOrDefault(item => item.Id == command.TemplateId)
-            ?? throw new PdmNotFoundException("计划模板不存在。");
-        template = await EffectiveTemplateAsync(NormalizeLegacyWorkflowTasks(template), cancellationToken);
-        if (template.Scope == ProjectPlanTemplateScope.Personal && !string.Equals(template.OwnerUsername, actor, StringComparison.OrdinalIgnoreCase) && !await CanManageTemplatesAsync(actor, role, cancellationToken))
-            throw new UnauthorizedAccessException("无权使用其他项目经理的个人计划模板。");
-        if (!template.IsActive) throw new PdmRuleException("停用模板不能用于生成计划。");
+        var template = await ReadGenerationTemplateAsync(command.TemplateId, command.TotalDurationDays, actor, role, cancellationToken);
         var current = await plans.FindPlanAsync(projectId, cancellationToken);
         if (current?.ApprovalStatus == ProjectPlanApprovalStatus.Approved) throw new PdmRuleException("已生效计划请通过任务编辑或批量调整修改，不能重新生成首版计划。");
         if (current is not null && !command.ReplaceExisting) throw new PdmConflictException("项目已经有计划。如需重新生成，请选择替换并填写变更原因。");
         if (current is not null && !access.Allows(ProjectPlanPermissions.Update))
             throw new UnauthorizedAccessException("重新生成已有计划还需要该项目的计划编辑权限。");
         var reason = current is null ? "生成初始草稿" : Optional(command.ChangeReason, 300) ?? "重新生成草稿";
+        var plan = await BuildTemplateDraftAsync(project, template, command, current, actor, cancellationToken);
+        var saved = await SaveWithChildrenAsync(project, plan, current?.RowVersion, actor, cancellationToken);
+        await AuditAsync(actor, current is null ? "project-plan.generate" : "project-plan.regenerate", nameof(ProjectPlan), saved.Id, $"{project.Code}；模板{template.Name}；{reason}", cancellationToken);
+        return saved;
+    }
+
+    private async Task<ProjectPlan> BuildTemplateDraftAsync(Project project, ProjectPlanTemplate template,
+        GenerateProjectPlanCommand command, ProjectPlan? current, string actor, CancellationToken cancellationToken)
+    {
         var now = timeProvider.GetUtcNow();
         ValidateAllocation(template.Stages, template.Tasks);
         var activeTemplate = SelectStagesToGenerate(template, command.DeferredStages);
@@ -184,9 +206,10 @@ public sealed partial class ProjectPlanningService(
             var contact = await contacts.FindAsync(project.RootProjectId ?? project.ParentProjectId ?? project.Id, cancellationToken);
             if (contact is not null) project = project with { PhaseOwners = new Dictionary<string,string>(project.PhaseOwners) { ["SalesPeople"] = contact.SalesPeople, ["PresalesPeople"] = contact.PresalesPeople } };
         }
-        var generatedTasks = Schedule(activeTemplate, command.StartDate, command.TotalDurationDays, project, command.IndependentStages);
-        var plan = new ProjectPlan(
-            current?.Id ?? Guid.NewGuid(), projectId, template.Id, template.Name,
+        var windows = AllocateStageSchedules(activeTemplate.Stages, command.StartDate, command.TotalDurationDays, command.IndependentStages);
+        var generatedTasks = Schedule(activeTemplate, windows, project);
+        return new ProjectPlan(
+            current?.Id ?? Guid.NewGuid(), project.Id, template.Id, template.Name,
             EvaluateStage(generatedTasks, null, activeTemplate.Stages), null, null,
             generatedTasks.Min(item => item.PlannedStart), generatedTasks.Max(item => item.PlannedFinish), ForecastFinish(generatedTasks),
             current?.BaselineVersion ?? 0, generatedTasks,
@@ -194,11 +217,8 @@ public sealed partial class ProjectPlanningService(
         {
             Stages = activeTemplate.Stages,
             HolidayOverrides = current?.HolidayOverrides ?? [],
-            StageSchedules = AllocateStageSchedules(activeTemplate.Stages, command.StartDate, command.TotalDurationDays, command.IndependentStages)
+            StageSchedules = windows
         };
-        var saved = await SaveWithChildrenAsync(project, plan, current?.RowVersion, actor, cancellationToken);
-        await AuditAsync(actor, current is null ? "project-plan.generate" : "project-plan.regenerate", nameof(ProjectPlan), saved.Id, $"{project.Code}；模板{template.Name}；{reason}", cancellationToken);
-        return saved;
     }
 
     public async Task<ProjectPlan> SupplementStageScheduleAsync(Guid projectId, DateOnly startDate, int totalDurationDays, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
@@ -225,16 +245,24 @@ public sealed partial class ProjectPlanningService(
         return FilterSyncResults(saved);
     }
 
-    public async Task DeleteDraftAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken, bool includeIndependentChildren = false)
+    public async Task DeleteDraftAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken, bool includeIndependentChildren = false, Guid? auxiliaryId = null)
     {
         var project = await RequireManageAsync(projectId, actor, ProjectPlanPermissions.Delete, cancellationToken);
-        var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var current = await ReadPlanAsync(projectId, auxiliaryId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("计划数据已更新，请重新确认后操作。");
         var deletingApprovedPlan = current.ApprovalStatus == ProjectPlanApprovalStatus.Approved;
         if (deletingApprovedPlan && (current.ChangeDraftSource is null || current.ChangeRequest?.Status != ProjectPlanApprovalStatus.Approved))
             throw new PdmRuleException("已生效计划不能直接删除，请先申请并取得变更权限。");
         if (deletingApprovedPlan && !string.Equals(actor, current.ChangeRequest!.SubmittedBy, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("仅变更申请人可以删除本次变更草稿及原计划。");
+        if (current.Auxiliary is not null)
+        {
+            await plans.SavePlanAsync(current with { IsDeleted = true, UpdatedBy = actor, UpdatedAt = timeProvider.GetUtcNow() },
+                expectedRowVersion, null, cancellationToken);
+            await AuditAsync(actor, "project-plan.auxiliary.delete", nameof(ProjectPlan), current.Id,
+                $"{project.Code}；已删除副计划 {current.Auxiliary.Name}", cancellationToken, projectId);
+            return;
+        }
         var deleted = new List<(Project Project, ProjectPlan Plan)> { (project, current) };
         if (project.ParentProjectId is null)
         {
@@ -258,10 +286,10 @@ public sealed partial class ProjectPlanningService(
     }
 
     public async Task<ProjectPlan> SaveHolidaysAsync(Guid projectId, IReadOnlyList<ProjectPlanHoliday>? holidays, long expectedRowVersion,
-        string actor, UserRole role, CancellationToken ct)
+        string actor, UserRole role, CancellationToken ct, Guid? auxiliaryId = null)
     {
         var project = await RequireManageAsync(projectId, actor, ProjectPlanPermissions.Update, ct);
-        var current = await plans.FindPlanAsync(projectId, ct) ?? throw new PdmNotFoundException("请先建立当前项目的计划。");
+        var current = await ReadPlanAsync(projectId, auxiliaryId, ct) ?? throw new PdmNotFoundException("请先建立当前项目的计划。");
         if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("计划已更新，请刷新后重新编辑假期。");
         if (holidays is null || holidays.Count > 366 || holidays.Any(day => day is null || day.Date.Year is < 2000 or > 2199)
             || holidays.Select(day => day.Date).Distinct().Count() != holidays.Count)
@@ -276,12 +304,12 @@ public sealed partial class ProjectPlanningService(
         return FilterSyncResults(VisiblePlan(saved, actor));
     }
 
-    public async Task<ProjectPlan> SaveAsync(Guid projectId, SaveProjectPlanCommand command, string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<ProjectPlan> SaveAsync(Guid projectId, SaveProjectPlanCommand command, string actor, UserRole role, CancellationToken cancellationToken, Guid? auxiliaryId = null)
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectPlanPermissions.Update);
         var project = access.Resource.Project;
         await work.RequireRunningAsync(projectId, cancellationToken);
-        var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var current = await ReadPlanAsync(projectId, auxiliaryId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         var (next, editingChangeDraft) = await PreparePlanUpdateAsync(access.Resource, current, command, actor, cancellationToken);
         // 变更草稿完成前，继续沿用当前生效的计划联动方式。
         var saved = editingChangeDraft
@@ -302,8 +330,16 @@ public sealed partial class ProjectPlanningService(
             throw new PdmRuleException("已生效计划不能直接修改，请先申请并取得变更权限。");
         if (editingChangeDraft && !string.Equals(actor, current.ChangeRequest!.SubmittedBy, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("仅变更申请人可以编辑本次变更草稿。");
-        current = current with { Tasks = current.Tasks.Select(NormalizeLegacyWorkflowTask).ToArray() };
+        if (current.Auxiliary is null) current = current with { Tasks = current.Tasks.Select(NormalizeLegacyWorkflowTask).ToArray() };
         var tasks = NormalizeTasks(command.Tasks);
+        // 空白副计划可先搭建阶段。不能藉此删除最后一项任务或提交空基线。
+        if (current.Auxiliary is not null && current.BaselineVersion == 0 && current.Tasks.Count == 0
+            && tasks.Count == 0 && command.Stages is not null)
+        {
+            var emptyStages = ValidateUpdatedStages(current, command.Stages, tasks);
+            return (current with { Stages = emptyStages, CurrentStage = emptyStages[0].Code,
+                UpdatedBy = actor, UpdatedAt = timeProvider.GetUtcNow() }, false);
+        }
         var addedTasks = tasks.Where(task => current.Tasks.All(old => old.Id != task.Id)).ToArray();
         if (addedTasks.Any(task => !task.IsCustom))
             throw new PdmRuleException("只能通过任务编辑新增自定义任务。");
@@ -330,16 +366,7 @@ public sealed partial class ProjectPlanningService(
         if (editingChangeDraft && tasks.Any(task => current.Tasks.Any(old => old.Id == task.Id && old.Status == ProjectPlanTaskStatus.Completed
             && (task.PlannedStart != old.PlannedStart || task.PlannedFinish != old.PlannedFinish || task.Assignee != old.Assignee))))
             throw new PdmRuleException("已完成任务的计划日期和责任人不能在变更草稿中调整。");
-        var stages = ValidateStages(command.Stages ?? current.Stages, tasks.Select(item => item.Stage));
-        if (current.Stages.All(stage => stage.ParticipatesInDelivery is not null))
-        {
-            if (stages.Count != current.Stages.Count || stages.Any(stage => !current.Stages.Any(old => old.Code == stage.Code
-                && old.ParticipatesInDelivery == stage.ParticipatesInDelivery && old.DurationRatio == stage.DurationRatio
-                && old.ProgressRatio == stage.ProgressRatio && old.IndependentDurationDays == stage.IndependentDurationDays)))
-                throw new PdmRuleException("阶段分配采用生成计划时的模板快照，不能通过任务编辑修改分配规则。");
-            if (stages.Any(stage => tasks.Any(task => task.Stage == stage.Code) && tasks.Where(task => task.Stage == stage.Code).Sum(task => task.Weight) <= 0))
-                throw new PdmRuleException("每个阶段的子任务总权重必须大于0。");
-        }
+        var stages = ValidateUpdatedStages(current, command.Stages ?? current.Stages, tasks);
         if (tasks.Any(item => item.Status != (current.Tasks.FirstOrDefault(old => old.Id == item.Id)?.Status ?? ProjectPlanTaskStatus.NotStarted)
             || item.CompletionPercent != (current.Tasks.FirstOrDefault(old => old.Id == item.Id)?.CompletionPercent ?? 0)
             || item.ActualStart != current.Tasks.FirstOrDefault(old => old.Id == item.Id)?.ActualStart
@@ -390,9 +417,9 @@ public sealed partial class ProjectPlanningService(
         return (next, editingChangeDraft);
     }
 
-    public async Task<IReadOnlyList<ProjectPlanAssignee>> ListAssigneesAsync(Guid projectId, string actor, CancellationToken ct)
+    public async Task<IReadOnlyList<ProjectPlanAssignee>> ListAssigneesAsync(Guid projectId, string actor, CancellationToken ct, bool forCreation = false)
     {
-        var access = await RequirePlanAccessAsync(projectId, actor, ct, ProjectPlanPermissions.Update);
+        var access = await RequirePlanAccessAsync(projectId, actor, ct, forCreation ? ProjectPlanPermissions.Create : ProjectPlanPermissions.Update);
         return await ReadAssigneesAsync(access.Resource, null, ct);
     }
 
@@ -440,7 +467,7 @@ public sealed partial class ProjectPlanningService(
             : new(plan, expected, NewVersion(plan, BaselineTitle(plan.BaselineVersion, baselineChangeReason), actor, plan.UpdatedAt),
                 Notifications: BuildBaselineNotifications(settings!, access!.Resource, plan, baselineChangeReason));
 
-        if (project.ParentProjectId is not null)
+        if (source.Auxiliary is not null || project.ParentProjectId is not null)
             return (await plans.SavePlansAsync([Write(source, expectedRowVersion, baselineAccess)], cancellationToken))[0];
         var writes = new List<ProjectPlanWrite>();
         var results = new List<ProjectPlanSyncResult>();
@@ -572,10 +599,10 @@ public sealed partial class ProjectPlanningService(
         return differences;
     }
 
-    public async Task<ProjectPlan> UpdateProgressAsync(Guid projectId, Guid taskId, UpdateProjectPlanTaskProgressCommand command, string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<ProjectPlan> UpdateProgressAsync(Guid projectId, Guid taskId, UpdateProjectPlanTaskProgressCommand command, string actor, UserRole role, CancellationToken cancellationToken, Guid? auxiliaryId = null)
     {
         var project = await RequireManageAsync(projectId, actor, ProjectPlanPermissions.Progress, cancellationToken);
-        var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var current = await ReadPlanAsync(projectId, auxiliaryId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         RequireEffective(current);
         if (current.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("计划数据已更新，请重新确认后操作。");
         var task = EffectivePlan(current).Tasks.FirstOrDefault(item => item.Id == taskId) ?? throw new PdmNotFoundException("计划任务不存在。");
@@ -789,10 +816,10 @@ public sealed partial class ProjectPlanningService(
         return savedPlans;
     }
 
-    public async Task<IReadOnlyList<ProjectPlanVersion>> ListVersionsAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ProjectPlanVersion>> ListVersionsAsync(Guid projectId, string actor, UserRole role, CancellationToken cancellationToken, Guid? auxiliaryId = null)
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken);
-        var plan = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var plan = await ReadPlanAsync(projectId, auxiliaryId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         var versions = await plans.ListVersionsAsync(plan.Id, cancellationToken);
         var visible = await VisibleSyncProjectsAsync(access, versions.Select(item => item.Snapshot), actor, cancellationToken);
         return versions.Select(item => item with { Snapshot = FilterSyncResults(item.Snapshot, visible) }).ToArray();
@@ -811,14 +838,18 @@ public sealed partial class ProjectPlanningService(
             .ThenBy(item => item.ChildSequence ?? 0)
             .ToArray();
         var visible = projects.Where(item => item.ParentProjectId == rootId).Select(item => item.Id).ToHashSet();
-        var loaded = (await plans.ListPlansAsync(projects.Select(item => item.Id).ToArray(), cancellationToken))
+        var projectIds = projects.Select(item => item.Id).ToArray();
+        var primaryTask = plans.ListPlansAsync(projectIds, cancellationToken);
+        var auxiliaryTask = plans.ListAuxiliaryPlansAsync(projectIds, cancellationToken);
+        await Task.WhenAll(primaryTask, auxiliaryTask);
+        var loaded = (await primaryTask)
             .Select(plan => WithTaskBounds(plan)!).ToDictionary(item => item.ProjectId);
         var master = loaded.GetValueOrDefault(rootId);
         var stopped = await work.ReadAsync(projects, cancellationToken);
         var today = DateOnly.FromDateTime(timeProvider.GetUtcNow().LocalDateTime);
-        var items = projects.Select(project =>
+        ProjectPlanPortfolioItem Item(Project project, ProjectPlan? plan)
         {
-            loaded.TryGetValue(project.Id, out var plan);
+            var auxiliary = plan?.Auxiliary is not null;
             var effective = plan?.ApprovalStatus == ProjectPlanApprovalStatus.Approved;
             var stop = stopped.GetValueOrDefault(project.Id);
             var operational = plan is null ? null : WithWorkStage(EffectivePlan(plan), stop);
@@ -826,9 +857,9 @@ public sealed partial class ProjectPlanningService(
             var lagging = stop is null && effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish < today);
             var atRisk = stop is null && !lagging && effective && operational!.Tasks.Any(task => task.Status != ProjectPlanTaskStatus.Completed && task.PlannedFinish >= today && task.PlannedFinish <= today.AddDays(7));
             var visiblePlan = plan is null ? null : WithWorkStage(FilterSyncResults(VisiblePlan(plan, actor), visible), stop);
-            var differences = master is not null && visiblePlan is not null && project.Id != rootId
+            var differences = !auxiliary && master is not null && visiblePlan is not null && project.Id != rootId
                 && !IsFollowingPlan(visiblePlan, master) ? ComparePlanSchedules(EffectivePlan(master), visiblePlan) : null;
-            return new ProjectPlanPortfolioItem(project.Id, project.Code, project.Name, project.Id == rootId, plan is not null, stop ?? (effective ? operational!.CurrentStage : null), percent,
+            return new ProjectPlanPortfolioItem(project.Id, project.Code, project.Name, !auxiliary && project.Id == rootId, plan is not null, stop ?? (effective ? operational!.CurrentStage : null), percent,
                 operational?.PlannedStart, operational?.PlannedFinish, operational?.ForecastFinish, lagging, atRisk,
                 visiblePlan)
             {
@@ -836,13 +867,18 @@ public sealed partial class ProjectPlanningService(
                 BatchEditBlockedReason = differences is { Count: > 0 }
                     ? ChildPlanEditBlock(plan!, actor, stop, CanWrite(grants.GetValueOrDefault(project.Id), ProjectPlanPermissions.Update)) : null,
             };
-        }).ToArray();
+        }
+        var items = projects.Select(p => Item(p, loaded.GetValueOrDefault(p.Id))).ToArray();
+        var byId = projects.ToDictionary(p => p.Id);
+        var auxiliaryItems = (await auxiliaryTask).Where(p => byId.ContainsKey(p.ProjectId))
+            .OrderBy(p => p.CreatedAt).ThenBy(p => p.Id).Select(p => Item(byId[p.ProjectId], WithTaskBounds(p))).ToArray();
         var active = items.Where(item => item.Plan?.ApprovalStatus == ProjectPlanApprovalStatus.Approved && item.CurrentStage is not (ProjectPlanStage.Cancelled or ProjectPlanStage.Terminated)).ToArray();
         var stage = stopped.GetValueOrDefault(rootId) ?? (active.Any(item => item.CurrentStage == ProjectPlanStage.Paused)
             ? ProjectPlanStage.Paused
             : active.OrderBy(item => Array.FindIndex(item.Plan!.Stages.ToArray(), stage => stage.Code == item.CurrentStage)).Select(item => item.CurrentStage!).FirstOrDefault(ProjectPlanStage.Design));
         var weighted = active.Length == 0 ? 0 : (int)Math.Round(active.Average(item => item.CompletionPercent));
-        return new ProjectPlanPortfolio(rootId, stage, weighted, items.Count(item => item.IsLagging), items.Count(item => item.IsAtRisk), active.MinOrDefault(item => item.PlannedStart), active.MaxOrDefault(item => item.PlannedFinish), items);
+        return new ProjectPlanPortfolio(rootId, stage, weighted, items.Count(item => item.IsLagging), items.Count(item => item.IsAtRisk), active.MinOrDefault(item => item.PlannedStart), active.MaxOrDefault(item => item.PlannedFinish), items)
+            { AuxiliaryPlans = auxiliaryItems };
     }
 
     private static ProjectPlan WithWorkStage(ProjectPlan plan, string? stop)
@@ -863,7 +899,7 @@ public sealed partial class ProjectPlanningService(
         var pending = sources.SelectMany(plan => plan.Tasks.Where(task => task.PlannedFinish <= through
                 && string.Equals(task.Assignee, actor, StringComparison.OrdinalIgnoreCase))
                 .Select(task => (plan, task)))
-            .DistinctBy(x => (x.plan.ProjectId, x.task.Id)).ToArray();
+            .DistinctBy(x => (x.plan.ProjectId, x.plan.AuxiliaryId, x.task.Id)).ToArray();
         if (pending.Length == 0) return [];
         var projects = (await repository.FindProjectsAsync(pending.Select(x => x.plan.ProjectId).Distinct().ToArray(), ct))
             .Where(p => p.IsActive && (companyId is null || p.OrganizationId == companyId)).ToDictionary(p => p.Id);
@@ -879,28 +915,28 @@ public sealed partial class ProjectPlanningService(
         var grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, resources.Keys.ToArray(), resources.Values, actor, ct);
         var allowed = visible.Where(p => CanRead(grants.GetValueOrDefault(p.Id))).Select(p => p.Id).ToHashSet();
         return pending.Where(x => allowed.Contains(x.plan.ProjectId))
-            .Select(x => (project: resources[x.plan.ProjectId], x.task, x.plan.UpdatedAt, x.plan.Stages))
-            .GroupBy(x => (Root: ProjectWorkGate.RootId(x.project), x.task.Stage, x.task.WorkflowKey,
+            .Select(x => (project: resources[x.plan.ProjectId], x.task, x.plan.UpdatedAt, x.plan.Stages, x.plan.AuxiliaryId, x.plan.AuxiliaryName))
+            .GroupBy(x => (Root: ProjectWorkGate.RootId(x.project), x.AuxiliaryId, x.task.Stage, x.task.WorkflowKey,
                 Name: x.task.Name.Trim(), x.task.PlannedFinish))
             .Select(group =>
             {
                 var items = group.OrderBy(x => x.project.ChildSequence ?? 0).ThenBy(x => x.project.Code).ThenBy(x => x.task.SortOrder)
-                    .Select(x => new PlanTodoItem(x.project.Id, x.project.Code, x.task.Id)).ToArray();
+                    .Select(x => new PlanTodoItem(x.project.Id, x.project.Code, x.task.Id, x.AuxiliaryId)).ToArray();
                 var root = CanRead(grants.GetValueOrDefault(group.Key.Root)) ? resources[group.Key.Root].Code : null;
                 var code = items.Length == 1 ? items[0].ProjectCode : root ?? "同组项目";
                 return new PlanTodoGroup(code, group.Key.Name, group.Key.PlannedFinish,
                     group.Key.PlannedFinish.DayNumber - today.DayNumber, group.Max(x => x.UpdatedAt), items)
-                    { RootCode = root, Stage = group.First().Stages.FirstOrDefault(s => s.Code == group.Key.Stage)?.Name };
+                    { RootCode = root, AuxiliaryName = group.First().AuxiliaryName, Stage = group.First().Stages.FirstOrDefault(s => s.Code == group.Key.Stage)?.Name };
             })
             .OrderBy(group => group.DueDate).ThenBy(group => group.ProjectCode).ThenBy(group => group.TaskName).ToArray();
     }
 
-    public async Task<ProjectPlan> SubmitChangeAsync(Guid projectId, SubmitProjectPlanChangeCommand command, string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<ProjectPlan> SubmitChangeAsync(Guid projectId, SubmitProjectPlanChangeCommand command, string actor, UserRole role, CancellationToken cancellationToken, Guid? auxiliaryId = null)
     {
         var access = await RequirePlanAccessAsync(projectId, actor, cancellationToken, ProjectPlanPermissions.Change);
         var project = access.Resource.Project;
         await work.RequireRunningAsync(projectId, cancellationToken);
-        var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var current = await ReadPlanAsync(projectId, auxiliaryId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         RequireEffective(current);
         if (current.RowVersion != command.ExpectedRowVersion) throw new PdmConflictException("计划已被修改，请刷新后重新申请。");
         if (current.ChangeDraftSource is not null) throw new PdmRuleException("已有变更草稿，请先完成或放弃后再发起新的申请。");
@@ -921,10 +957,10 @@ public sealed partial class ProjectPlanningService(
         return FilterSyncResults(saved);
     }
 
-    public async Task<ProjectPlan> AbandonChangeAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken)
+    public async Task<ProjectPlan> AbandonChangeAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken cancellationToken, Guid? auxiliaryId = null)
     {
         var project = await RequireManageAsync(projectId, actor, ProjectPlanPermissions.ChangeAbandon, cancellationToken);
-        var current = await plans.FindPlanAsync(projectId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var current = await ReadPlanAsync(projectId, auxiliaryId, cancellationToken) ?? throw new PdmNotFoundException("项目计划不存在。");
         if (current.RowVersion != expectedRowVersion) throw new PdmConflictException("计划数据已更新，请刷新后重新确认。");
         var source = current.ChangeDraftSource ?? throw new PdmRuleException("当前没有可放弃的变更草稿。");
         var request = current.ChangeRequest ?? throw new PdmRuleException("变更申请记录不存在。");
@@ -938,18 +974,18 @@ public sealed partial class ProjectPlanningService(
         return FilterSyncResults(saved);
     }
 
-    public Task<ProjectPlan> SubmitBaselineAsync(Guid projectId, long expectedRowVersion, string actor, CancellationToken ct)
-        => PublishBaselineAsync(projectId, expectedRowVersion, actor, false, ct);
+    public Task<ProjectPlan> SubmitBaselineAsync(Guid projectId, long expectedRowVersion, string actor, CancellationToken ct, Guid? auxiliaryId = null)
+        => PublishBaselineAsync(projectId, expectedRowVersion, actor, false, ct, auxiliaryId);
 
     public Task<ProjectPlan> CompleteChangeAsync(Guid projectId, long expectedRowVersion, string actor, UserRole role, CancellationToken ct)
         => PublishBaselineAsync(projectId, expectedRowVersion, actor, true, ct);
 
     private async Task<ProjectPlan> PublishBaselineAsync(Guid projectId, long expectedRowVersion, string actor,
-        bool changeOnly, CancellationToken ct)
+        bool changeOnly, CancellationToken ct, Guid? auxiliaryId = null)
     {
         var access = await RequirePlanAccessAsync(projectId, actor, ct);
         var project = access.Resource.Project;
-        var current = await plans.FindPlanAsync(projectId, ct) ?? throw new PdmNotFoundException("项目计划不存在。");
+        var current = await ReadPlanAsync(projectId, auxiliaryId, ct) ?? throw new PdmNotFoundException("项目计划不存在。");
         var changing = current.ApprovalStatus == ProjectPlanApprovalStatus.Approved;
         if (!CanWrite(access, changeOnly || changing ? ProjectPlanPermissions.ChangeComplete : ProjectPlanPermissions.Submit))
             throw new UnauthorizedAccessException("当前账号没有该项目的基线提交权限，请核对权限中心的授权。");
@@ -984,6 +1020,7 @@ public sealed partial class ProjectPlanningService(
             baselineAccess: access, baselineChangeReason: reason);
         await AuditAsync(actor, "project-plan.baseline.submit", nameof(ProjectPlan), saved.Id, $"{project.Code} · {BaselineTitle(nextBaseline, reason)}", ct);
 
+        if (saved.Auxiliary is not null) return saved;
         if (previous is not null)
         {
             await ProjectActivityFeed.EmitAsync(repository, project, "Plan", "项目计划变更已生效",
@@ -1046,9 +1083,11 @@ public sealed partial class ProjectPlanningService(
     {
         var recipients = plan.Tasks.Where(task => !string.IsNullOrWhiteSpace(task.Assignee))
             .Select(task => task.Assignee!.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (plan.Auxiliary?.Owner is { } owner) recipients.Add(owner);
         var key = $"project-plan-baseline:{plan.Id:N}:{plan.BaselineVersion}:{plan.RowVersion + 1}";
         var title = $"项目计划基线V{plan.BaselineVersion}已生效";
         var content = $"{resource.Project.Code} · {plan.PlannedStart:yyyy-MM-dd} 至 {plan.PlannedFinish:yyyy-MM-dd}";
+        if (plan.Auxiliary is not null) content = $"副计划 {plan.Auxiliary.Name} · {content}";
         if (!string.IsNullOrWhiteSpace(reason)) content += $" · {reason}";
         return resource.Directory.Users
             .Where(user => user.IsActive && user.CompanyId == resource.Project.OrganizationId && recipients.Contains(user.Username)
@@ -1228,10 +1267,9 @@ public sealed partial class ProjectPlanningService(
         return windows.Select(item => new ProjectPlanStageSchedule(item.Key, item.Value.Start, item.Value.Days)).ToArray();
     }
 
-    private static IReadOnlyList<ProjectPlanTask> Schedule(ProjectPlanTemplate template, DateOnly start, int totalDays, Project project, IReadOnlyList<ProjectPlanStageSchedule>? independentStages)
+    private static IReadOnlyList<ProjectPlanTask> Schedule(ProjectPlanTemplate template, IReadOnlyList<ProjectPlanStageSchedule> schedules, Project project)
     {
-        var windows = AllocateStageSchedules(template.Stages, start, totalDays, independentStages)
-            .ToDictionary(item => item.Stage, item => (Start: item.StartDate, Days: item.DurationDays));
+        var windows = schedules.ToDictionary(item => item.Stage, item => (Start: item.StartDate, Days: item.DurationDays));
         var result = new List<ProjectPlanTask>();
         var scheduled = new Dictionary<int, ProjectPlanTask>();
         var sources = template.Tasks.ToDictionary(item => item.SortOrder);
@@ -1416,6 +1454,26 @@ public sealed partial class ProjectPlanningService(
         }
         var totalWeight = tasks.Sum(item => item.Weight > 0 ? item.Weight : 1);
         return totalWeight <= 0 ? 0 : (int)Math.Round(tasks.Sum(item => (item.Weight > 0 ? item.Weight : 1) * item.CompletionPercent) / totalWeight);
+    }
+
+    private static IReadOnlyList<ProjectPlanStageDefinition> ValidateUpdatedStages(ProjectPlan current,
+        IReadOnlyList<ProjectPlanStageDefinition> requested, IReadOnlyList<ProjectPlanTask> tasks)
+    {
+        var stages = ValidateStages(requested, tasks.Select(task => task.Stage));
+        if (current.Stages.Count == 0 || current.Stages.Any(stage => stage.ParticipatesInDelivery is null)) return stages;
+
+        // 模板交付后阶段有固定工期。项目追加的阶段由任务排期，不分配模板工期和进度。
+        static bool Independent(ProjectPlanStageDefinition stage) => stage is
+            { ParticipatesInDelivery: false, DurationRatio: 0, ProgressRatio: 0, IndependentDurationDays: 0 };
+        var existing = current.Stages.ToDictionary(stage => stage.Code);
+        if (!current.Stages.Where(s => !Independent(s)).Select(s => s.Code)
+                .SequenceEqual(stages.Where(s => !Independent(s)).Select(s => s.Code))
+            || stages.Any(stage => existing.TryGetValue(stage.Code, out var old)
+                ? (old with { Name = stage.Name }) != stage : !Independent(stage)))
+            throw new PdmRuleException("模板阶段只允许改名，新增阶段独立排期，不能修改原有阶段的分配规则。");
+        if (tasks.GroupBy(task => task.Stage).Any(group => group.Sum(task => task.Weight) <= 0))
+            throw new PdmRuleException("每个阶段的子任务总权重必须大于0。");
+        return stages;
     }
 
     private static IReadOnlyList<ProjectPlanStageDefinition> ValidateStages(IReadOnlyList<ProjectPlanStageDefinition> stages, IEnumerable<string> taskStages)

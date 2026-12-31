@@ -125,7 +125,7 @@ internal sealed partial class DrawingDimensioner
     {
         if(!HasFaceTables) return true;
         try { return PositionSheetTables(labels,frame,reserved,findings); }
-        catch(Exception ex) when(ex is DrawingToolException or InvalidComObjectException ||
+        catch(Exception ex) when(ex is DrawingToolException ||
             ex is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode))
         {
             return RejectTable("孔表定排未能完成原生回读。"+ex.Message);
@@ -238,7 +238,7 @@ internal sealed partial class DrawingDimensioner
                 return true;
             }
         }
-        catch(Exception error) when(error is DrawingToolException or InvalidComObjectException ||
+        catch(Exception error) when(error is DrawingToolException ||
             error is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode))
         {
             TraceTable("PG09 原生建表或读取异常 "+error.Message);
@@ -248,8 +248,7 @@ internal sealed partial class DrawingDimensioner
         if(onNewHoleSheet) return RejectTable("新增孔表页未通过核实，转入附页撤回");
         bool restored;
         try { restored=DiscardNewTable(view,created,before); }
-        catch(Exception error) when(error is InvalidComObjectException ||
-            error is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode))
+        catch(COMException error) when(!Rules.IsDraftDisconnect(error.ErrorCode))
         {
             TraceTable("PG09 撤回后未能核实原对象 "+error.Message);
             restored=false;
@@ -262,6 +261,8 @@ internal sealed partial class DrawingDimensioner
 
         bool CreateAndRead()
         {
+            NativeHoleTableStarted?.Invoke();
+            TraceTable($"D130 开始原生建表 · {view.GetName2()} · {holes.Length} 孔");
             var obj=DrawingSheetLayout.PlaceNativeAnnotation(document,()=>view.InsertHoleTable3(false,space.Left,space.Top,1,"1",templateFile,
                 (int)swHoleTableTagOrder_e.swHoleTableTagOrder_XY,(int)swHoleTableTagStyle_e.swHoleTable_NumericTags,null));
             if(obj is not ITableAnnotation table || obj is not IHoleTableAnnotation ht)
@@ -270,11 +271,15 @@ internal sealed partial class DrawingDimensioner
             // SW33 只在 InsertHoleTable3 返回的新表上调整 X、Y，不改文档、模板或合号方式。
             bool combined=native.CombineTags;
             TraceTable($"新建孔位 {holes.Length} · 可见行/总行 {table.RowCount}/{table.TotalRowCount} · 模板合号 {combined}");
-            if(native.DatumOrigin is IDatumOrigin axes && axes.GetAxisPoints2() is double[] tips &&
-                Rules.PositiveTableAxes(tips) is double[] corrected)
+            bool refresh=false;
+            if(native.DatumOrigin is not IDatumOrigin axes || axes.GetAxisPoints2() is not double[] tips)
+                return RejectTable("新建孔表原点或坐标轴不可读");
+            if(!Rules.VerifiedTableAxes(tips))
             {
-                bool applied=axes.SetAxisPoints(corrected);
-                TraceTable("校准孔表箭头 "+applied+" · "+string.Join(",",tips)+" → "+string.Join(",",corrected));
+                if(Rules.PositiveTableAxes(tips) is not double[] corrected || !axes.SetAxisPoints(corrected))
+                    return RejectTable("新建孔表坐标轴校准失败");
+                refresh=true;
+                TraceTable("校准孔表箭头 · "+string.Join(",",tips)+" → "+string.Join(",",corrected));
             }
             if(table.ColumnCount<4 || table.Anchored || table.GetAnnotation() is not IAnnotation)
                 return RejectTable($"原生孔表列数 {table.ColumnCount}，锚定 {table.Anchored}，请核实表格与定位");
@@ -288,9 +293,48 @@ internal sealed partial class DrawingDimensioner
                 TraceTable($"NU09 新建孔表坐标精度 {digits} 位，申请 {target} 位，回读 {actual} 位，设置成功 {applied}");
                 if(!applied || actual<target || native.GetHoleLocationUseDocPrecision())
                     return RejectTable("新建孔表独立坐标精度未能生效");
+                refresh=true;
             }
             // 先确定精度再按实绘列宽、行高分栏。复开和历史图只执行后面的只读检查。
+            bool RefreshCoordinates(bool full)
+            {
+                stop.ThrowIfCancellationRequested();
+                requireActiveDraft?.Invoke();
+                TraceTable("D130g 开始刷新新孔表原点和坐标");
+                using(DrawingBatchObservation.Measure("刷新新孔表原点和坐标"))
+                {
+                    if(full) document.ForceRebuild3(false);
+                    else document.EditRebuild3();
+                }
+                requireActiveDraft?.Invoke();
+                if(view.GetDatumOriginCount()!=1 || view.GetFirstDatumOrigin() is not IDatumOrigin refreshed ||
+                    refreshed.Table is not IHoleTable current)
+                    return RejectTable("刷新后孔表原点、坐标轴或原生表未核实");
+                // 只接受本次创建的表。若原生对象被换掉，由清理路径核实归属。
+                if(!Equals(created,current)) return RejectTable("刷新后不能确认仍为本次新建的孔表");
+                native=current;
+                return true;
+            }
+            if(refresh && !RefreshCoordinates(false)) return false;
             var initial=CaptureHoleRows(native,new HoleRows(Pieces(native)),"分栏前");
+            bool CoordinatesAgree(Dictionary<string,(double X,double Y)> captured)
+            {
+                var rows=captured.Values.ToArray();
+                var matches=Rules.MatchTableRows(tableHoles,rows);
+                var readingDigits=native.GetHoleLocationPrecision();
+                return matches.Length==tableHoles.Length && readingDigits>=target &&
+                    Rules.VerifiedTableAxes(native.DatumOrigin?.GetAxisPoints2() as double[]) &&
+                    rows.Select((xy,i)=>(Shown:xy,Expected:tableHoles[matches[i]])).All(pair=>
+                        Rules.TableCoordinateMatches(pair.Expected.X,pair.Shown.X,readingDigits) &&
+                        Rules.TableCoordinateMatches(pair.Expected.Y,pair.Shown.Y,readingDigits));
+            }
+            if(!CoordinatesAgree(initial))
+            {
+                if(!refresh || !RefreshCoordinates(true))
+                    return RejectTable("排版前实际坐标与模型孔位不符，已跳过行列调整");
+                initial=CaptureHoleRows(native,new HoleRows(Pieces(native)),"重建后分栏前");
+                if(!CoordinatesAgree(initial)) return RejectTable("重建后实际坐标仍与模型孔位不符");
+            }
             if(!PlaceColumns(native,view)) return false;
             var layout=new HoleRows(Pieces(native));
             var printed=CaptureHoleRows(native,layout,"分栏后");
@@ -420,8 +464,8 @@ internal sealed partial class DrawingDimensioner
         var rows=layout.Count;
         var total=parts[0].TotalRowCount;
         TraceTable($"复核孔位 {expected.Length} · 可见行/总行 {rows}/{total} · 分栏 {parts.Length} · 合号 {native.CombineTags}");
-        if(!TablePrintValid(view,layout,findings,out var checkedText)) return false;
         var combinedSize=native.CombineSameSize;
+        if(!TablePrintValid(view,layout,combinedSize,findings,out var checkedText)) return false;
         var entries=new List<(string Tag,string Specification)>();
         string spec=null;
         var heights=new double[rows+1];
@@ -745,7 +789,7 @@ internal sealed partial class DrawingDimensioner
     internal bool VerifySavedTable(IDrawingDoc drawing,DrawingReadback saved,List<string> findings)
     {
         if(!HasFaceTables) return true;
-        foreach(var plan in faceTables.Values)
+        foreach(var plan in TablePlans)
         {
             if(plan.AppendixView!=null)
             {

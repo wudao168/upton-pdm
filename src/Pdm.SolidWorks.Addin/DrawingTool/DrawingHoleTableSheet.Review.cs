@@ -29,14 +29,20 @@ internal sealed partial class DrawingDimensioner
             var last=At(order.Last());
             if(first==null || last?.Length!=2 || last[1] is not IView detail || detail.GetDatumOriginCount()!=1 ||
                 !detail.GetVisible() || !snapshot.ViewOnPaper(detail) || !DrawingSheetLayout.HasLinkedScale(detail)) return false;
-            bool HasIndex(object[] group,string text) => group.OfType<IView>()
-                .SelectMany(snapshot.Notes).Count(n=>(n.GetText()??"").Trim()==text && n.GetAnnotation() is IAnnotation a &&
-                    a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && snapshot.OnPaper(a))==1;
-            if(!HasIndex(first,Rules.HolePageIndex(order.Length))) return RejectTable("首页至孔表页的索引未核实");
+            INote Index(object[] group,string text)
+            {
+                var hits=group.OfType<IView>().SelectMany(snapshot.Notes)
+                    .Where(n=>(n.GetText()??"").Trim()==text && n.GetAnnotation() is IAnnotation a &&
+                        a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && snapshot.OnPaper(a))
+                    .Distinct().Take(2).ToArray();
+                return hits.Length==1?hits[0]:null;
+            }
+            if(Index(first,Rules.HolePageIndex(order.Length))==null) return RejectTable("首页至孔表页的索引未核实");
             var candidates=first.Skip(1).OfType<IView>().Where(v=>v.GetVisible() && snapshot.ViewOnPaper(v) &&
-                SameTableSource(v,detail) && HasIndex(last,Rules.SourcePageIndex(v.GetName2()))).Take(2).ToArray();
+                SameTableSource(v,detail)).Select(v=>(View:v,Index:Index(last,Rules.SourcePageIndex(v.GetName2()))))
+                .Where(pair=>pair.Index!=null).Take(2).ToArray();
             if(candidates.Length!=1) return RejectTable("孔表页至首页的视图索引或方向未核实");
-            var source=candidates[0];
+            var (source,index)=candidates[0];
             if(plan!=null && (plan.AppendixView!=detail.GetName2() || plan.Name!=source.GetName2() ||
                 !string.Equals(plan.Model,source.GetReferencedModelName(),StringComparison.OrdinalIgnoreCase) ||
                 plan.Configuration!=source.ReferencedConfiguration ||
@@ -50,22 +56,27 @@ internal sealed partial class DrawingDimensioner
             double w=0,h=0;
             sheet.GetSize(ref w,ref h);
             var titleBox=DrawingSheetLayout.ReadTitleBlock(sheet,notes,w,h);
-            var frame=DrawingSheetLayout.Frame(sheet,notes,w,h,header,out var reserved,findings,detail);
+            // 仅用模板及固定资料识别图框。已核实的索引单独按实际文字范围避让。
+            var frame=DrawingSheetLayout.Frame(sheet,notes.Where(n=>!Equals(n,index)).ToArray(),w,h,header,
+                out var reserved,findings,detail);
             var reader=new DrawingDimensioner((IModelDoc2)drawing,math,w,h,titleBox,snapshot,stop);
             if(resizedTables.TryGetValue(detail.GetName2(),out var resized)) reader.resizedTables[detail.GetName2()]=resized;
             var pg=reader.ReadGeometry(detail,true,tableOnly:true);
             if(!reader.CheckTableGeometry(pg,findings,plan?.Points,snapshot) ||
                 !snapshot.VerifiedTableSpecs.TryGetValue(detail,out var specs)) return false;
             var body=DrawingBounds.Projection(detail,reader.viewBorder);
+            var indexBox=SectionLabelBox(index);
             if(!body.Valid || !frame.Contains(body,Rules.HoleTableSizeTolerance) ||
+                !indexBox.Valid || !frame.Contains(indexBox,Rules.HoleTableSizeTolerance) ||
+                body.Intersects(indexBox,Rules.HoleTableSizeTolerance) ||
                 !CheckTableClearance(snapshot,new[]{detail},frame.Inset(Rules.CoordinateGap),
-                    reserved.Append(titleBox).Append(body),findings)) return false;
+                    reserved.Append(titleBox).Append(body).Append(indexBox),findings)) return false;
             var points=plan?.Points;
             if(points==null && !snapshot.LocalHoleTables.TryGetValue(detail,out points)) return false;
             var home=reader.ReadGeometry(source,true,tableOnly:true);
             var original=reader.SelectTablePoints(home,points);
             var projected=reader.SelectTablePoints(pg,points);
-            if(!reader.LinkTableRows(home,original,projected,specs) ||
+            if(!reader.LinkTableRows(home,original,TableRowProof(projected,specs)) ||
                 plan!=null && original.Any(r=>!plan.Rims.Any(axis=>Rules.SameOpening(axis,r.Axis))))
                 return RejectTable("复核孔表页与源投影时，入口圆、坐标、方向或规格不一致");
             snapshot.LocalHoleTables[source]=points;

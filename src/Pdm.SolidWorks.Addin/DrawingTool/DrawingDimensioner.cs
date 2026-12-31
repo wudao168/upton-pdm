@@ -19,6 +19,7 @@ internal sealed partial class DrawingDimensioner
         plannedSource=null;
         plannedSpecs=null;
         plannedDiameters.Clear();
+        FinishHoleTablePlacement();
         machiningViews=chamferViews=Array.Empty<ViewGeometry>();
         layoutGeometry.Clear();
         witnessGeometry.Clear();

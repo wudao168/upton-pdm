@@ -314,7 +314,7 @@ function removeTemplateTask(id: string) {
           <p v-else class="pdm-template-empty">请先增加一个阶段，再添加子任务。</p>
         </div>
       </fieldset>
-    <PanelActions><footer><span>{{ allocationError || (canEditTemplate ? '流程节点由管理员维护；个人模板中的流程必需任务不可删除、改名或解除绑定。' : '复制为个人模板后，可调整并删除非流程任务。') }}</span><button class="pdm-secondary-action" :disabled="saving || !canEditTemplate" @click="selectTemplate(selectedTemplateId)">取消修改</button><button class="pdm-primary-action" :disabled="saving || !canEditTemplate || !!allocationError" @click="saveTemplate">{{ saving ? '保存中…' : '保存模板' }}</button></footer></PanelActions>
+    <PanelActions><footer><span v-if="allocationError || !canEditTemplate">{{ allocationError || '复制为个人模板后，可调整并删除非流程任务。' }}</span><button class="pdm-secondary-action" :disabled="saving || !canEditTemplate" @click="selectTemplate(selectedTemplateId)">取消修改</button><button class="pdm-primary-action" :disabled="saving || !canEditTemplate || !!allocationError" @click="saveTemplate">{{ saving ? '保存中…' : '保存模板' }}</button></footer></PanelActions>
     </template>
   </section>
 </template>

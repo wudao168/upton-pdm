@@ -16,7 +16,10 @@ internal sealed partial class DrawingDimensioner
     private string sheetFormatCopy,sheetFormatPath;
     private Action requireActiveDraft;
     private bool holeSheetAttempted;
-    internal bool HasHoleSheet => faceTables.Values.Any(p=>p.AppendixView!=null);
+    private INote homeIndex;
+    private DrawingBounds homeIndexBounds;
+    internal Action NativeHoleTableStarted { get; set; }
+    internal bool HasHoleSheet => TablePlans.Any(p=>p.AppendixView!=null);
 
     internal void PrepareHoleSheet(string[] sheets,string copy,string path,Action protect)
     {
@@ -33,7 +36,7 @@ internal sealed partial class DrawingDimensioner
     private static string[] SheetSequence(IDrawingDoc drawing) =>
         (drawing.GetSheetNames() as Array)?.OfType<string>().ToArray()??Array.Empty<string>();
 
-    private static bool SheetReadError(Exception e)=> e is DrawingToolException or InvalidComObjectException ||
+    private static bool SheetReadError(Exception e)=> e is DrawingToolException ||
         e is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode);
 
     // 定排比预排多出尺寸、剖视等障碍。只允许撤本次所建表及其孔号，保留后来新增的所有其他标注。
@@ -69,9 +72,17 @@ internal sealed partial class DrawingDimensioner
         !string.IsNullOrEmpty(source.ReferencedConfiguration) && source.ReferencedConfiguration==tableView.ReferencedConfiguration &&
         Rules.SameDrawingOrientation(source.ModelToViewTransform?.ArrayData as double[],tableView.ModelToViewTransform?.ArrayData as double[]);
 
-    private bool LinkTableRows(ViewGeometry home,Anchor[] primary,Anchor[] copy,Dictionary<object,string> specs)
+    private static bool MatchesTableSource(FaceTable plan,IView view) =>
+        !string.IsNullOrWhiteSpace(plan.Model) && string.Equals(plan.Model,view.GetReferencedModelName(),StringComparison.OrdinalIgnoreCase) &&
+        !string.IsNullOrWhiteSpace(plan.Configuration) && plan.Configuration==view.ReferencedConfiguration &&
+        Rules.SameDrawingOrientation(plan.Matrix,view.ModelToViewTransform?.ArrayData as double[]);
+
+    private static (double[] Axis,string Spec)[] TableRowProof(Anchor[] holes,Dictionary<object,string> specs) =>
+        holes?.Select(h=>(h.Axis,h.Entity!=null && specs!=null && specs.TryGetValue(h.Entity,out var spec)?spec:null)).ToArray();
+
+    private bool LinkTableRows(ViewGeometry home,Anchor[] primary,(double[] Axis,string Spec)[] copy)
     {
-        if(copy==null || primary==null || primary.Length==0 || primary.Length!=copy.Length || specs==null ||
+        if(copy==null || primary==null || primary.Length==0 || primary.Length!=copy.Length ||
             home.View.ModelToViewTransform?.ArrayData is not double[] matrix) return false;
         var cuts=VerifiedCounterbores(home);
         var probes=new Dictionary<IFace2,WallProbe>();
@@ -80,10 +91,9 @@ internal sealed partial class DrawingDimensioner
         {
             stop.ThrowIfCancellationRequested();
             var h=primary[i];
-            var other=copy[i];
+            var (axis,text)=copy[i];
             var recess=EntryRecess(cuts,h);
-            if(h.Entity==null || other.Entity==null || !Rules.SameOpening(h.Axis,other.Axis) ||
-                EntryFace(home,h,recess,matrix)==null || !specs.TryGetValue(other.Entity,out var text) ||
+            if(h.Entity==null || !Rules.SameOpening(h.Axis,axis) || EntryFace(home,h,recess,matrix)==null ||
                 string.IsNullOrWhiteSpace(text) || !TableSpec(home,h,recess,text,probes) || mapped.ContainsKey(h.Entity))
                 return false;
             mapped.Add(h.Entity,text);
@@ -114,6 +124,7 @@ internal sealed partial class DrawingDimensioner
         var homeViews=SheetModelViews(drawing).ToArray();
         if(!homeViews.Contains(source)) return RejectTable("首页缺少原投影");
         var homeItems=ExistingTableItems(source);
+        var sourceAxes=chosen.Select(h=>h.Axis).ToArray();
         var priorSpecs=home.TableSpecs;
         ISheet owned=null;
         holeSheetAttempted=true;
@@ -129,6 +140,7 @@ internal sealed partial class DrawingDimensioner
             if(originalSheets.Length>1 && (!drawing.ActivateSheet(originalSheets.Last()) ||
                 (drawing.GetCurrentSheet() as ISheet)?.GetName()!=originalSheets.Last()))
                 throw new DrawingHoleTableFallback("无法核实原模板末页，取消追加");
+            NativeHoleTableStarted?.Invoke();
             if(!drawing.NewSheet3(Rules.HoleTableSheetName,size,(int)swDwgTemplates_e.swDwgTemplateCustom,
                 p[2],p[3],p[4]!=0,sheetFormatCopy,w,h,"") ||
                 !Rules.OutputSheetsMatch(originalSheets,SheetSequence(drawing),true) ||
@@ -154,13 +166,17 @@ internal sealed partial class DrawingDimensioner
             DrawingEngine.ShowTangentEdges(view);
             sheet.CustomPropertyView=view.GetName2();
             document.EditRebuild3();
-            if(!SameTableSource(source,view) || !DrawingSheetLayout.HasLinkedScale(view) ||
+            if(!MatchesTableSource(plan,view) || !DrawingSheetLayout.HasLinkedScale(view) ||
                 !Rules.SameSheetScale(sheet.GetProperties2() as double[],p[2],p[3]))
                 throw new DrawingHoleTableFallback("附页投影与首页的模型、配置、方向或比例不符");
-            var peer=new DrawingDimensioner(document,math,w,h,sheetTitle,stop:stop);
-            var body=DrawingBounds.Projection(view,peer.viewBorder);
+            var peer=new DrawingDimensioner(document,math,w,h,sheetTitle,stop:stop) { requireActiveDraft=requireActiveDraft };
             var area=frame.Inset(2*Rules.CoordinateGap);
-            var blocks=reserved.Append(sheetTitle).Where(b=>b.Valid).ToArray();
+            INote appendixIndex=null;
+            peer.SetTableSpace(Array.Empty<IView>(),frame,reserved,Array.Empty<DrawingDimensionLabel>());
+            if(!peer.PlaceSheetIndex(Rules.SourcePageIndex(plan.Name),ref appendixIndex,out var appendixIndexBounds))
+                throw new DrawingHoleTableFallback("孔表页未能放置对应首页的索引");
+            var blocks=reserved.Append(sheetTitle).Append(appendixIndexBounds).Where(b=>b.Valid).ToArray();
+            var body=DrawingBounds.Projection(view,peer.viewBorder);
             if(!body.Valid || view.Position is not double[] center || center.Length<2 ||
                 !FindSheetSlot(area,blocks,body.Width,body.Height,out var slot))
                 throw new DrawingHoleTableFallback("附页没有可用的孔位视图位置");
@@ -169,22 +185,35 @@ internal sealed partial class DrawingDimensioner
             requireActiveDraft();
             body=DrawingBounds.Projection(view,peer.viewBorder);
             if(!body.Valid || !area.Contains(body,Rules.HoleTableSizeTolerance) ||
-                blocks.Any(b=>b.Intersects(body,0)) || !SameTableSource(source,view))
+                blocks.Any(b=>b.Intersects(body,0)) || !MatchesTableSource(plan,view))
                 throw new DrawingHoleTableFallback("附页孔位视图净空或投影方向未核实");
             var pg=peer.ReadGeometry(view,true,tableOnly:true);
             var holes=peer.SelectTablePoints(pg,plan.Points);
-            if(holes==null || !Rules.CorrespondingOpenings(chosen.Select(h=>h.Axis).ToArray(),holes.Select(h=>h.Axis).ToArray()))
+            if(holes==null || !Rules.CorrespondingOpenings(sourceAxes,holes.Select(h=>h.Axis).ToArray()))
                 throw new DrawingHoleTableFallback("附页逐孔坐标、入口圆或零点与原视图不一致");
-            peer.SetTableSpace(new[]{view},frame,reserved,Array.Empty<DrawingDimensionLabel>());
+            peer.SetTableSpace(new[]{view},frame,reserved.Append(appendixIndexBounds).ToArray(),Array.Empty<DrawingDimensionLabel>());
             var space=peer.InitialTableSpace();
-            if(!space.Valid || !peer.InsertVerifiedTable(pg,holes,plan.Points,space,holeTemplate.Value,findings,onNewHoleSheet:true) ||
-                !LinkTableRows(home,chosen,holes,pg.TableSpecs))
+            if(!space.Valid || !peer.InsertVerifiedTable(pg,holes,plan.Points,space,holeTemplate.Value,findings,onNewHoleSheet:true))
                 throw new DrawingHoleTableFallback("附页孔表仍无法完整排入或逐孔核实，按 D132 处理");
-            if(!peer.PlaceSheetIndex(Rules.SourcePageIndex(plan.Name)))
-                throw new DrawingHoleTableFallback("孔表页未能放置对应首页的索引");
+            var proof=TableRowProof(holes,pg.TableSpecs);
             plan.AppendixDimensions=view.GetDisplayDimensionCount();
             plan.AppendixView=view.GetName2();
             if(peer.resizedTables.TryGetValue(plan.AppendixView,out var print)) resizedTables[plan.AppendixView]=print;
+            ReturnToHomeSheet(drawing);
+            var current=SheetModelViews(drawing).SingleOrDefault(v=>v.GetName2()==plan.Name);
+            if(current==null || !Equals(current,source) || !MatchesTableSource(plan,current))
+                throw new DrawingHoleTableFallback("切回首页后未核实孔表源投影");
+            using(var definitions=new HoleDefinitions())
+            {
+                var currentHome=ReadGeometry(current,true,tableOnly:true);
+                var currentHoles=SelectTablePoints(currentHome,plan.Points);
+                if(!LinkTableRows(currentHome,currentHoles,proof) ||
+                    !new HashSet<object>(chosen.Select(h=>h.Entity)).SetEquals(currentHome.TableSpecs.Keys))
+                    throw new DrawingHoleTableFallback("切回首页后未核实原孔口、关联及规格");
+                home.TableSpecs=currentHome.TableSpecs;
+            }
+            if(!PlaceHomeIndex())
+                throw new DrawingHoleTableFallback("首页孔表索引未能安全落位");
             TraceTable($"D130f {plan.Name} → {plan.AppendixView} · 附页 {originalSheets.Length+1} · 核实 {holes.Length} 孔 · {clock.ElapsedMilliseconds} 毫秒");
             return true;
         }
@@ -194,7 +223,7 @@ internal sealed partial class DrawingDimensioner
             requireActiveDraft();
             try
             {
-                if(WithdrawHoleSheet(drawing,owned,originals,homeViews,source,homeItems))
+                if(RemoveHomeIndex(drawing) && WithdrawHoleSheet(drawing,owned,originals,homeViews,source,homeItems))
                 {
                     home.TableSpecs=priorSpecs;
                     if(plan.AppendixView!=null) resizedTables.Remove(plan.AppendixView);
@@ -211,14 +240,15 @@ internal sealed partial class DrawingDimensioner
             }
             throw new DrawingHoleTableFallback("无法确认仅撤回本次新增的孔表页并保留原投影");
         }
-        finally
-        {
-            requireActiveDraft();
-            document.ClearSelection2(true);
-            if((drawing.GetCurrentSheet() as ISheet)?.GetName()!=originalSheets[0] &&
-                (!drawing.ActivateSheet(originalSheets[0]) || (drawing.GetCurrentSheet() as ISheet)?.GetName()!=originalSheets[0]))
-                throw new DrawingHoleTableFallback("新增孔表页后未能回到首页");
-        }
+    }
+
+    private void ReturnToHomeSheet(IDrawingDoc drawing)
+    {
+        requireActiveDraft();
+        document.ClearSelection2(true);
+        if((drawing.GetCurrentSheet() as ISheet)?.GetName()!=originalSheets[0] &&
+            (!drawing.ActivateSheet(originalSheets[0]) || (drawing.GetCurrentSheet() as ISheet)?.GetName()!=originalSheets[0]))
+            throw new DrawingHoleTableFallback("新增孔表页后未能回到首页");
     }
 
     // 只在刚创建的草稿中回收尚未登记为有效表的尾页。绝不撤销命令、删除同名模板页或连带删除其他图页。
@@ -265,53 +295,121 @@ internal sealed partial class DrawingDimensioner
 
     private static bool FindSheetSlot(DrawingBounds frame,DrawingBounds[] blocks,double width,double height,out DrawingBounds slot)
     {
+        slot=FindSheetSlots(frame,blocks,width,height).FirstOrDefault();
+        return slot.Valid;
+    }
+
+    private static IEnumerable<DrawingBounds> FindSheetSlots(DrawingBounds frame,DrawingBounds[] blocks,double width,
+        double height,bool preferBottom=false)
+    {
         const double eps=Rules.HoleTableSizeTolerance;
         var occupied=blocks.Where(b=>b.Valid).Select(b=>b.Inset(-Rules.CoordinateGap)).ToArray();
-        var lefts=occupied.Select(b=>b.Right).Append(frame.Left).Where(x=>x>=frame.Left-eps && x+width<=frame.Right+eps)
+        var lefts=occupied.Select(b=>b.Right).Append(frame.Left).Append(frame.Right-width)
+            .Where(x=>x>=frame.Left-eps && x+width<=frame.Right+eps)
             .Distinct().OrderBy(x=>x).ToArray();
-        var tops=occupied.Select(b=>b.Bottom).Append(frame.Top).Where(y=>y<=frame.Top+eps && y-height>=frame.Bottom-eps)
-            .Distinct().OrderByDescending(y=>y).ToArray();
+        var tops=occupied.Select(b=>b.Bottom).Append(frame.Top).Append(frame.Bottom+height)
+            .Where(y=>y<=frame.Top+eps && y-height>=frame.Bottom-eps).Distinct();
+        foreach(var y in preferBottom?tops.OrderBy(y=>y):tops.OrderByDescending(y=>y))
         foreach(var x in lefts)
-        foreach(var y in tops)
         {
             var box=new DrawingBounds(x,y-height,x+width,y);
             if(!box.Valid || occupied.Any(b=>b.Intersects(box,eps))) continue;
-            slot=box;
-            return true;
+            yield return box;
         }
-        slot=default;
-        return false;
     }
 
     private bool PlaceHomeIndex()
     {
         requireActiveDraft();
-        return PlaceSheetIndex(Rules.HolePageIndex(originalSheets.Length+1));
+        return PlaceSheetIndex(Rules.HolePageIndex(originalSheets.Length+1),ref homeIndex,out homeIndexBounds);
     }
 
-    // 页码索引是本次新图的原生图页注释，不写入模板。用实际文字范围求空位并回读。
-    private bool PlaceSheetIndex(string text)
+    private static bool SheetOwnsNote(IDrawingDoc drawing,INote note) =>
+        drawing.GetFirstView() is IView sheetView && sheetView.GetNotes() is object[] notes && notes.Contains(note);
+
+    private bool RemoveHomeIndex(IDrawingDoc drawing)
     {
-        stop.ThrowIfCancellationRequested();
-        var drawing=(IDrawingDoc)document;
-        document.ClearSelection2(true);
+        if(homeIndex==null) return true;
+        ReturnToHomeSheet(drawing);
+        if(!SheetOwnsNote(drawing,homeIndex) || homeIndex.GetAnnotation() is not IAnnotation annotation)
+            return RejectTable("首页索引归属未核实，不能撤回");
         try
         {
-            drawing.ActivateView("");
-            if(DrawingSheetLayout.PlaceNativeAnnotation(document,()=>document.InsertNote(text)) is not INote note ||
-                note.GetAnnotation() is not IAnnotation a || note.GetText()!=text) return false;
-            var bounds=SectionLabelBox(note);
-            if(!bounds.Valid) { document.EditRebuild3(); bounds=SectionLabelBox(note); }
-            var blocks=tableObstacles.Concat(placedColumns).ToArray();
-            if(!bounds.Valid || a.GetPosition() is not double[] pos || pos.Length<2 ||
-                !FindSheetSlot(tableFrame,blocks,bounds.Width,bounds.Height,out var slot) ||
-                !a.SetPosition2(pos[0]+slot.Left-bounds.Left,pos[1]+slot.Top-bounds.Top,0)) return false;
-            var actual=SectionLabelBox(note);
-            if(!actual.Valid || !tableFrame.Contains(actual,Rules.HoleTableSizeTolerance) ||
-                blocks.Any(b=>b.Intersects(actual,0))) return false;
-            placedColumns.Add(actual);
+            var selection=(ISelectionMgr)document.SelectionManager;
+            if(!annotation.Select3(false,null) || selection.GetSelectedObjectCount2(-1)!=1)
+                return RejectTable("未能唯一选中新建的首页索引");
+            var selected=selection.GetSelectedObject6(1,-1);
+            if(!Equals(selected,annotation) && !Equals(selected,homeIndex)) return false;
+            if(!document.Extension.DeleteSelection2(0) || SheetOwnsNote(drawing,homeIndex)) return false;
+            homeIndex=null;
+            homeIndexBounds=default;
             return true;
         }
         finally { document.ClearSelection2(true); }
+    }
+
+    // 页码索引是本次新图的原生图页注释，不写入模板。用实际文字范围求空位并回读。
+    private bool PlaceSheetIndex(string text,ref INote note,out DrawingBounds extent)
+    {
+        stop.ThrowIfCancellationRequested();
+        extent=default;
+        var drawing=(IDrawingDoc)document;
+        var canvas=document.ActiveView as IModelView;
+        var resumeGraphics=canvas?.EnableGraphicsUpdate==false;
+        document.ClearSelection2(true);
+        try
+        {
+            if(resumeGraphics) canvas.EnableGraphicsUpdate=true;
+            using var measure=DrawingBatchObservation.Measure("放置孔表图页索引");
+            TraceTable("D130f 核对图页索引「"+text+"」");
+            if(note==null)
+            {
+                if(drawing.IActiveDrawingView!=null)
+                {
+                    drawing.ActivateView("");
+                    if(drawing.IActiveDrawingView!=null) return RejectTable("无法切到图页级注释「"+text+"」");
+                }
+                note=DrawingSheetLayout.PlaceNativeAnnotation(document,()=>document.InsertNote(text)) as INote;
+            }
+            if(note==null || note.GetAnnotation() is not IAnnotation a || note.GetText()!=text || !SheetOwnsNote(drawing,note))
+                return RejectTable("未能核实图页索引文字或归属「"+text+"」");
+            var bounds=SectionLabelBox(note);
+            if(!bounds.Valid) { document.GraphicsRedraw2(); bounds=SectionLabelBox(note); }
+            var blocks=tableObstacles.Concat(placedColumns).ToArray();
+            bool Fits(DrawingBounds box)=>box.Valid && tableFrame.Contains(box,Rules.HoleTableSizeTolerance) &&
+                !blocks.Any(b=>b.Intersects(box,Rules.HoleTableSizeTolerance));
+            if(!bounds.Valid) return RejectTable("图页索引文字范围不可读「"+text+"」");
+            if(Fits(bounds))
+            {
+                extent=bounds;
+                return true;
+            }
+            foreach(var slot in FindSheetSlots(tableFrame,blocks,bounds.Width,bounds.Height,preferBottom:true).Take(4))
+            {
+                stop.ThrowIfCancellationRequested();
+                if(a.GetPosition() is not double[] pos || pos.Length<2)
+                    return RejectTable("图页索引原生锚点不可读「"+text+"」");
+                if(!a.SetPosition2(pos[0]+slot.Left-bounds.Left,pos[1]+slot.Top-bounds.Top,0)) continue;
+                var moved=SectionLabelBox(note);
+                if(!Fits(moved))
+                {
+                    document.GraphicsRedraw2();
+                    moved=SectionLabelBox(note);
+                }
+                if(!moved.Valid) return RejectTable("移动后图页索引范围不可读「"+text+"」");
+                if(Fits(moved))
+                {
+                    extent=moved;
+                    return true;
+                }
+                bounds=moved;
+            }
+            return RejectTable("没有可验证净空的图页索引位置「"+text+"」");
+        }
+        finally
+        {
+            document.ClearSelection2(true);
+            if(resumeGraphics) canvas.EnableGraphicsUpdate=false;
+        }
     }
 }

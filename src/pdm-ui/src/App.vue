@@ -239,6 +239,7 @@ const visibleNavigationKeys = computed(() => {
   return [...(projectNavigationTabs.some(tab => canNavigate(tab.key)) ? ['project-workbench'] : []), ...keys.filter(canNavigate)]
 })
 const requestedPlanTaskId = ref<string>()
+const requestedPlanBaseline = ref<{ projectId: string; planId: string }>()
 const requestedPlanTodo = ref<import('./taskNotifications').PlanTodoItem>()
 async function openPlanTodo(item: import('./taskNotifications').PlanTodoItem) {
   if (await openManagedProject(item.projectId, 'project-plan', 'single')) {
@@ -1329,7 +1330,9 @@ async function openNotification(notification: UserNotification, showMessageFallb
     return
   }
   if ((notification.category === 'project-plan' || notification.category === 'project-plan-approval') && notification.projectId) {
-    await openManagedProject(notification.projectId, 'project-plan')
+    const planId = /^project-plan-baseline:([a-f0-9]{32}):/i.exec(notification.sourceKey)?.[1]
+    requestedPlanBaseline.value = planId ? { projectId: notification.projectId, planId: planId.toLowerCase() } : undefined
+    if (!await openManagedProject(notification.projectId, 'project-plan')) requestedPlanBaseline.value = undefined
     return
   }
   if (notification.category === 'ProjectTodo' && !notification.projectId) {
@@ -2292,7 +2295,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
               :can-edit-application-order-date="workspace.hasPermission('project.application.approve')"
               :can-view-applications="canNavigate('project-applications')"
               @open-application="async id => { requestedApplicationId = id; await handleNavigation('project-applications') }" />
-            <ProjectPlanManager :requested-todo="requestedPlanTodo" @todo-handled="requestedPlanTodo = undefined" @plan-changed="workspace.refreshPlanTodos()" :requested-task-id="requestedPlanTaskId" :single-plan="showSingleProjectPlan" @task-request-handled="requestedPlanTaskId = undefined" v-if="projectTab === 'project-plan'" :project="workspace.project.value" :projects="workspace.projects.value" :company-name="companyName" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-role="workspace.currentRole.value" :developer="workspace.hasRole('developer')" :can-edit="canManageProjectPlan" :can-manage-system-templates="canManageProjectPlanTemplates" @switch-project="projectId => openManagedProject(projectId, 'project-plan')" />
+            <ProjectPlanManager :requested-baseline="requestedPlanBaseline" @baseline-handled="requestedPlanBaseline = undefined" :requested-todo="requestedPlanTodo" @todo-handled="requestedPlanTodo = undefined" @plan-changed="workspace.refreshPlanTodos()" :requested-task-id="requestedPlanTaskId" :single-plan="showSingleProjectPlan" @task-request-handled="requestedPlanTaskId = undefined" v-if="projectTab === 'project-plan'" :project="workspace.project.value" :projects="workspace.projects.value" :company-name="companyName" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-role="workspace.currentRole.value" :developer="workspace.hasRole('developer')" :can-edit="canManageProjectPlan" :can-manage-system-templates="canManageProjectPlanTemplates" @switch-project="projectId => openManagedProject(projectId, 'project-plan')" />
             <QualityManager :show-company-review-entry="canOpenCompanyReview" :company-review-revision="qualityThemeRevision" @open-company-review="openCompanyReview" @open-issue="openQualityIssue" :form-permissions="bonusProjectPermissions ?? []" @locate-archive="openFormArchive" v-if="projectTab === 'validation-plan'" :project-id="workspace.project.value.id" :project-code="workspace.project.value.code" :project-name="workspace.project.value.name" :projects="workspace.projects.value" :token="workspace.getAccessToken()" :current-username="workspace.currentUsername.value" :current-display-name="workspace.currentUser.value" :can-grr="workspace.hasPermission(designToolsPermission) && workspace.project.value.organizationId === workspace.activeCompanyId.value" :can-edit="workspace.project.value.effectiveProjectPermissions?.includes('validation-plan.edit') === true" :can-manage-catalog="workspace.hasPermission('validation-catalog.manage')" :can-decide-approval="workspace.hasPermission('approval.decide') || workspace.hasPermission('validation-plan.edit')" :requested-project-id="requestedValidationPlanProjectId" :requested-quality-acceptance="requestedQualityAcceptance" :requested-section="requestedQualitySection" @request-handled="requestedValidationPlanProjectId = ''" />
             <section v-if="mountedDocumentsProjectId === workspace.project.value.id && !workspace.moduleErrors.value.some(error => error.module === '图档工作区')" v-show="projectTab === 'documents'" class="pdm-document-workspace">
               <ReleaseDrawingWorkspace :key="workspace.project.value.id" :project-id="workspace.project.value.id" :token="workspace.getAccessToken()" :username="workspace.currentUsername.value" :permissions="workspace.project.value.effectiveProjectPermissions ?? []" :requested-id="requestedDocumentReleaseId" :requested-drawing-id="requestedReviewDrawingId" :visible="projectTab === 'documents'" @active="releaseDocumentReviewActive = $event" @inline="releaseDocumentReviewInline = $event" @updated="value => { workspace.releasePackages.value = workspace.releasePackages.value.map(p => p.id === value.id ? value : p); workspace.refreshApprovalInbox() }" v-slot="releaseReview">

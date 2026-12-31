@@ -43,7 +43,7 @@ public sealed class MySqlProjectContentResetStore : IProjectContentResetStore
             ["BOM版本"] = await CountAsync(connection, "SELECT COUNT(*) FROM bom_version WHERE project_id IN @Ids", ids, cancellationToken),
             ["发布包"] = await CountAsync(connection, "SELECT COUNT(*) FROM release_package WHERE project_id IN @Ids", ids, cancellationToken),
             ["图纸审核"] = await CountAsync(connection, "SELECT COUNT(*) FROM drawing_review_package WHERE project_id IN @Ids", ids, cancellationToken),
-            ["项目计划"] = await CountAsync(connection, "SELECT COUNT(*) FROM project_plan WHERE project_id IN @Ids", ids, cancellationToken),
+            ["项目计划"] = await CountAsync(connection, "SELECT (SELECT COUNT(*) FROM project_plan WHERE project_id IN @Ids) + (SELECT COUNT(*) FROM project_auxiliary_plan WHERE project_id IN @Ids AND JSON_EXTRACT(payload_json,'$.isDeleted') = false)", ids, cancellationToken),
             ["验证计划"] = await CountAsync(connection, "SELECT COUNT(*) FROM project_validation_plan WHERE project_id IN @Ids", ids, cancellationToken),
             ["备料及通知"] = await CountAsync(connection, "SELECT COUNT(*) FROM user_notification WHERE project_id IN @Ids", ids, cancellationToken)
         };
@@ -172,7 +172,7 @@ public sealed class MySqlProjectContentResetStore : IProjectContentResetStore
             ["BOM版本"] = await CountAsync(connection, transaction, "SELECT COUNT(*) FROM bom_version WHERE project_id IN @Ids", ids, cancellationToken),
             ["发布包"] = await CountAsync(connection, transaction, "SELECT COUNT(*) FROM release_package WHERE project_id IN @Ids", ids, cancellationToken),
             ["图纸审核"] = await CountAsync(connection, transaction, "SELECT COUNT(*) FROM drawing_review_package WHERE project_id IN @Ids", ids, cancellationToken),
-            ["项目计划"] = await CountAsync(connection, transaction, "SELECT COUNT(*) FROM project_plan WHERE project_id IN @Ids", ids, cancellationToken),
+            ["项目计划"] = await CountAsync(connection, transaction, "SELECT (SELECT COUNT(*) FROM project_plan WHERE project_id IN @Ids) + (SELECT COUNT(*) FROM project_auxiliary_plan WHERE project_id IN @Ids AND JSON_EXTRACT(payload_json,'$.isDeleted') = false)", ids, cancellationToken),
             ["验证计划"] = await CountAsync(connection, transaction, "SELECT COUNT(*) FROM project_validation_plan WHERE project_id IN @Ids", ids, cancellationToken),
             ["备料及通知"] = await CountAsync(connection, transaction, "SELECT COUNT(*) FROM user_notification WHERE project_id IN @Ids", ids, cancellationToken)
         };

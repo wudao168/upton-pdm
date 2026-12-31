@@ -10136,6 +10136,8 @@ test('project plan toolbar filters keep table and gantt rows aligned over LAN HT
   await page.getByRole('button', { name: '计划', exact: true }).click()
   const filters = page.getByLabel('甘特图任务筛选', { exact: true })
   const taskNames = () => page.locator('.pdm-gantt-info-row.is-task .pdm-gantt-name strong')
+  await expect(page.getByRole('button', { name: '展开全部阶段', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '编辑主计划', exact: true }).click()
   await expect(taskNames()).toHaveText(['机械设计', '电气设计', '机械装配', '装配验收'])
   await expect(page.getByRole('button', { name: '批量调整', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '重新生成', exact: true })).toHaveCount(0)
@@ -10165,10 +10167,18 @@ test('project plan toolbar filters keep table and gantt rows aligned over LAN HT
   }
   await page.setViewportSize({ width: 1916, height: 1080 })
   const ticks = (await page.locator('.pdm-gantt-timeline-head').textContent())!
+  const showFilters = async () => {
+    if (!(await filters.isVisible())) {
+      await page.getByRole('button', { name: /^(筛选|已筛选)$/ }).click()
+    }
+  }
   const choose = async (label: string, option: string) => {
+    await showFilters()
     await filters.locator('.el-select').filter({ has: page.getByRole('combobox', { name: label, exact: true }) }).locator('.el-select__wrapper').click()
     await page.getByRole('option', { name: option, exact: true }).click()
-    await filters.locator('small').click()
+    await page.getByRole('combobox', { name: label, exact: true }).press('Escape')
+    await expect(page.getByRole('listbox', { name: label, exact: true })).toBeHidden()
+    await showFilters()
   }
   const checkAlignment = async () => {
     const rows = await page.locator('.pdm-gantt-table').evaluate(element => {
@@ -10200,8 +10210,11 @@ test('project plan toolbar filters keep table and gantt rows aligned over LAN HT
   await page.screenshot({ path: join(tmpdir(), 'pdm-plan-filters-combined.png'), animations: 'disabled' })
   await filters.getByRole('button', { name: '清空筛选', exact: true }).click()
   await expect(taskNames()).toHaveCount(4)
+  const collapseFilters = page.getByRole('button', { name: '收起筛选', exact: true })
+  if (await collapseFilters.isVisible()) await collapseFilters.click()
   await page.getByLabel('展开信息列', { exact: true }).click()
   await page.getByLabel('折叠信息列', { exact: true }).click()
+  await showFilters()
   await expect(page.getByRole('combobox', { name: '筛选责任人', exact: true })).toBeVisible()
   await choose('筛选阶段', '设计')
   await expect(taskNames()).toHaveText(['机械设计', '电气设计'])
@@ -10454,6 +10467,8 @@ test('project plan stages can overlap and moving one stage keeps unrelated stage
   await expect(page.getByText('资源冲突', { exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '收起阶段', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '折叠列', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '展开全部阶段', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '编辑主计划', exact: true }).click()
   await page.getByRole('button', { name: '收起全部阶段', exact: true }).click()
   await expect(page.getByRole('button', { name: '展开全部阶段', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '展开全部阶段', exact: true }).click()
@@ -14810,11 +14825,36 @@ test('production areas share assignment and quality with a separate external del
       counts: { 全部: matched.length, 待交货: 0, 待跟进: 0, 已延期: 0, 今日到期: 0, '3天内到期': 0, 未结异常: 0, 已交货: matched.length },
       suppliers: ['乙厂'], projects: ['P-TEST'], owners: [], templates: {}, channels: [], readyLines: 0, lines: matched.length } })
   })
+  let monthlyReads = 0
+  const longMonthlyReason = '复检后尺寸仍不符合要求，请供应商逐项检查加工工艺并在下一次重新交货时附上完整的尺寸检验记录。'
+  await page.route('**/api/production-tracking/supply/monthly*', route => {
+    const query = new URL(route.request().url()).searchParams
+    const metric = query.get('metric')
+    const dates = { month: query.get('month'), cutoff: '2026-12-31' }
+    const counts = { projects: 1, urgentProjects: 1, batches: 84, deliveredBatches: 84, due: 84, full: 50, problems: 2,
+      judged: 86, originalSample: 50, originalOnTime: 40, latestSample: 50, latestOnTime: 45, overdue: 9, rounds: 2 }
+    const amounts = { delivered: 336, received: 336, pass: 252, firstPass: 251, inspected: 254, firstRework: 3,
+      redelivered: 4, rereceived: 4, reinspected: 4, repass: 3, rejectedAgain: 1 }
+    if (metric) return route.fulfill({ json: { ...dates, details: { page: 1, pageSize: 30, total: 2,
+      rows: rows.slice(0, 2).map((row, index) => ({ ...row, canTrace: !index, values: { ...counts, ...amounts },
+        fullReceipt: '2026-12-31', reworkPromise: '2027-01-02',
+        movement: metric === 'batches' ? undefined : { date: '2026-12-30', result: '复检 · 返工', quantity: 1,
+          roundId: 'first', round: 1, reason: index ? longMonthlyReason : '返工' } })) } } })
+    monthlyReads++
+    const total = { key: '', label: '全部', units: { 件: amounts, 套: { delivered: 1, inspected: 1, firstPass: 1 } },
+      counts, categories: [], collaborators: [] }
+    const projects = [{ ...total, key: 'project', label: 'P-TEST · 拆批验收' }]
+    const suppliers = [{ ...total, key: 'vendor', label: '011 · 乙厂', owner: '测试员',
+      categories: ['机加工', '钣金', '加工中心', '表面处理', '外协装配', '机加工-数控类', '型材'], collaborators: ['张工', '李工'] }]
+    const trend = Array.from({ length: 12 }, (_, i) => ({ ...total, key: '2026-' + String(i + 1).padStart(2, '0'),
+      counts: { deliveredBatches: i * 6 } }))
+    return route.fulfill({ json: { ...dates, summary: { total, projects, suppliers, trend,
+      filters: { projects, suppliers, owners: [], categories: ['机加工'], directoryVisible: true },
+      delays: [{ issueType: '材料延期', party: '供应商', batches: 9 }] } } })
+  })
   await page.route('**/api/production-tracking/supply/summary*', route => {
-    const monthly = new URL(route.request().url()).searchParams.has('month')
     const totals = [{ unit: '件', required: 336, delivered: 336, qualified: 252, received: 336, rework: 1, scrap: 0 }]
     const projectTotals = { project: item.project, name: item.projectName, drawings: 84, ready: 0, held: 0, totals }
-    if (monthly) return route.fulfill({ json: [projectTotals] })
     const overview = {
       today: '2026-12-31', latestPromise: '2027-01-03', owners: ['测试员'],
       counts: { batches: 84, completed: 48, overdue: 9, dueToday: 5, dueThree: 12, dueWeek: 2, unconfirmed: 3, urgentOpen: 6, completeData: 70 },
@@ -14989,8 +15029,72 @@ test('production areas share assignment and quality with a separate external del
   await deliveryTable.getByRole('row').filter({ hasText: '拆批验收' }).getByRole('button', { name: '查看主表' }).click()
   await expect(page.getByLabel('筛选项目', { exact: true })).toHaveValue('P-TEST')
   await button('月度看板').click()
-  await button('质量问题').click()
-  await expect(page.locator('.production-list tbody')).toContainText('252')
+  const monthBoard = page.getByRole('region', { name: '外协月度看板' })
+  const checkMonthlyHeights = async (view: string, tableCount: number) => {
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const heights = await page.locator('.supply-month:visible table:visible').evaluateAll(tables => tables.map(table => ({
+      list: table.getAttribute('aria-label'),
+      header: table.querySelector('thead tr')!.getBoundingClientRect().height,
+      rows: [...new Set(Array.from(table.querySelectorAll('tbody tr'), tr => tr.getBoundingClientRect().height))],
+      clipped: Array.from(table.querySelectorAll('td:has(.supply-month__metric)')).filter(td =>
+        td.scrollWidth > td.clientWidth + 1 || td.scrollHeight > td.clientHeight + 1).length,
+    })))
+    console.log(view, JSON.stringify(heights))
+    expect(heights).toHaveLength(tableCount)
+    for (const table of heights) {
+      expect.soft(table, view + ' · ' + table.list).toMatchObject({ header: 29, rows: [35.5], clipped: 0 })
+    }
+  }
+  await expect(monthBoard.getByRole('table', { name: '按计量单位汇总' })).toContainText('252')
+  expect(await monthBoard.locator('.pdm-chart-row-button').last().evaluate(el => el.clientHeight >= 96 && el.scrollHeight <= el.clientHeight + 2)).toBe(true)
+  await checkMonthlyHeights('月度交付', 2)
+  await page.screenshot({ path: info.outputPath('monthly-delivery.png') })
+  await monthBoard.getByRole('button', { name: 'P-TEST · 拆批验收', exact: true }).click()
+  await expect(page.getByRole('table', { name: '月度原批次' })).toContainText('首检合格 / 判定')
+  await checkMonthlyHeights('交付原批次', 1)
+  await button('返回看板').click()
+  await button('逾期分析').click()
+  await expect(monthBoard).toContainText('材料延期')
+  await checkMonthlyHeights('逾期分析', 1)
+  await page.screenshot({ path: info.outputPath('monthly-overdue.png') })
+  await button('质检分析').click()
+  await monthBoard.getByLabel('只看问题').check()
+  await expect(monthBoard.getByRole('table', { name: '月度原批次' })).toContainText('复检 · 返工')
+  await expect(monthBoard.getByText(longMonthlyReason)).toHaveAttribute('title', longMonthlyReason)
+  await checkMonthlyHeights('质检分析', 3)
+  await page.screenshot({ path: info.outputPath('monthly-quality.png') })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await checkMonthlyHeights('窄屏质检', 3)
+  expect(await monthBoard.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+  await monthBoard.getByRole('table', { name: '月度分组统计' }).scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('monthly-quality-narrow.png') })
+  await page.setViewportSize({ width: 1560, height: 910 })
+  await button('供应商绩效').click()
+  await expect(monthBoard).toContainText('张工')
+  await expect(monthBoard).toContainText('90.0%')
+  await checkMonthlyHeights('供应商绩效', 1)
+  await page.screenshot({ path: info.outputPath('monthly-performance.png') })
+  await monthBoard.getByLabel('最新承诺准时明细').last().click()
+  await expect(page.getByRole('heading', { name: /最新承诺准时明细/ })).toBeVisible()
+  await button('返回看板').click()
+  await monthBoard.getByLabel('最新承诺样本明细').last().click()
+  await expect(page.getByRole('table', { name: '月度原批次' })).toContainText('lot-0')
+  await checkMonthlyHeights('原批次明细', 1)
+  await page.route('**/api/production-tracking/status/releases/pkg/external-trace/lot-0', route =>
+    route.fulfill({ json: { ...rows[0], received: 4, pools: [], conceded: 0, previousEvents: [], canOpenFollowUp: true,
+      reworkEntries: rounds.flatMap(r => r.entries) } }))
+  await button('lot-0').click()
+  await expect(page.getByLabel('外协批次追溯详情')).toContainText('第 2 轮')
+  await expect(button('查看跟单')).toHaveCount(0)
+  await button('返回批次').click()
+  await button('返回看板').click()
+  await expect(monthBoard.getByLabel('绩效排序指标')).toBeVisible()
+  expect(monthlyReads).toBe(1)
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await monthBoard.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+  await checkMonthlyHeights('窄屏', 1)
+  await page.screenshot({ path: info.outputPath('monthly-narrow.png') })
+  await page.setViewportSize({ width: 1560, height: 910 })
   await button('接图分配').click()
   await expect(page.locator('.production-workbench__tree')).toBeVisible()
   expect(releases).toBe(1)
@@ -15036,7 +15140,9 @@ test('production areas share assignment and quality with a separate external del
   await page.screenshot({ path: info.outputPath('narrow.png') })
   await page.evaluate(() => { document.documentElement.dataset.pdmColorScheme = 'dark' })
   await button('月度看板').click()
-  await expect(page.locator('.production-list tbody')).toContainText('252')
+  await expect(monthBoard.getByRole('table', { name: '按计量单位汇总' })).toContainText('252')
+  await checkMonthlyHeights('深色', 2)
+  await monthBoard.getByRole('table', { name: '月度分组统计' }).scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('monthly-dark.png') })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   console.log({ first, filtered, boards, releases })

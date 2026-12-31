@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { readSupplyTrace, type SupplyBatchTrace, type SupplyEvent, type SupplyTraceTarget } from '../productionSupply'
 import { supplyBatchTrace } from '../supplyBatchTrace'
 import { u9UnitName } from '../u9Units'
@@ -8,7 +8,7 @@ import ProductionSupplyEntry from './ProductionSupplyEntry.vue'
 import ProductionSupplyTraceEvents from './ProductionSupplyTraceEvents.vue'
 import '../styles/production-supply-trace.css'
 
-const props = defineProps<{ token: string; active: boolean; target: SupplyTraceTarget }>()
+const props = defineProps<{ token: string; active: boolean; target: SupplyTraceTarget; readOnly?: boolean; roundId?: string; eventId?: string }>()
 const emit = defineEmits<{ back: []; follow: [project: string, target: SupplyTraceTarget] }>()
 const batch = shallowRef<SupplyBatchTrace>()
 const loading = ref(false), error = ref(''), retry = ref(0)
@@ -37,7 +37,20 @@ watch(() => [props.token, props.active, props.target.releaseId, props.target.lot
     loading.value = true
     try {
       const result = await readSupplyTrace(token, { releaseId, lotId }, request.signal)
-      if (!request.signal.aborted) batch.value = result
+      if (request.signal.aborted) return
+      batch.value = result
+      await nextTick()
+      if (props.roundId) jump(props.roundId)
+      if (props.eventId) {
+        const parent = Array.from(root.value?.querySelectorAll<HTMLElement>('[data-round]') ?? [])
+          .find(section => section.dataset.round === props.roundId) ?? root.value
+        const match = Array.from(parent?.querySelectorAll<HTMLElement>('[data-supply-event]') ?? [])
+          .find(element => element.dataset.supplyEvent === props.eventId)
+        if (match) {
+          match.classList.add('supply-trace__selected-event')
+          match.scrollIntoView({ block: 'nearest' })
+        }
+      }
     } catch {
       if (!request.signal.aborted) error.value = '无法读取该批次，请核对项目的外协追溯权限或刷新重试。'
     } finally {
@@ -70,7 +83,7 @@ function jump(id: string) {
         <p>{{ batch.project }} · {{ batch.projectName }} · {{ batch.package }} · {{ batch.supplier }}</p>
         <p :title="batch.lotId">外协批次 {{ batch.lotId.slice(0, 8) }} · {{ batch.stage }}</p>
       </div>
-      <button v-if="batch?.canOpenFollowUp" type="button" class="pdm-secondary-action"
+      <button v-if="batch?.canOpenFollowUp && !readOnly" type="button" class="pdm-secondary-action"
         @click="emit('follow', batch.project, target)">查看跟单</button>
       <button type="button" class="pdm-secondary-action" :disabled="loading" @click="retry++">刷新</button>
     </header>

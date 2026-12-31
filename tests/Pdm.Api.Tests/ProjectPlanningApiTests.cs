@@ -18,6 +18,195 @@ public sealed class ProjectPlanningApiTests : IClassFixture<PdmApiFactory>
     public ProjectPlanningApiTests(PdmApiFactory factory) => this.factory = factory;
 
     [Fact]
+    public async Task AuxiliaryDraftCanMoveBetweenSiblingsButNotToAnotherRootInSameCompany()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        AuthorizeAdmin(client);
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var customer = (await repository.ListCustomersAsync(true, default))[0];
+        async Task<Project> CreateRoot(string name) => await AssignProjectManager(repository,
+            await repository.CreateNumberedProjectAsync(new(company, "P", 0, customer.Id, name,
+                null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default));
+        var root = await CreateRoot("设备项目");
+        var other = await CreateRoot("同公司另一项目");
+        var first = await repository.CreateSubprojectAsync(new(root.Id, "工位一", null, 1), default);
+        var second = await repository.CreateSubprojectAsync(new(root.Id, "工位二", null, 1), default);
+        static string Url(Guid projectId) => $"/api/projects/{projectId}/plan/auxiliary";
+        var input = new { name = "工装", rootProjectId = root.Id, copySchedule = false };
+        var response = await client.PostAsJsonAsync(Url(first.Id), input);
+        response.EnsureSuccessStatusCode();
+        var draft = (await response.Content.ReadFromJsonAsync<ProjectPlan>())!;
+        var detailsUrl = $"{Url(first.Id)}/{draft.Id}/details";
+        var change = new { name = "工装整改", projectId = other.Id, expectedRowVersion = draft.RowVersion };
+        var rejected = await client.PutAsJsonAsync(detailsUrl, change);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Url(other.Id), input)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(Url(other.Id), input with { copySchedule = true })).StatusCode);
+        var otherPlans = await client.GetFromJsonAsync<ProjectPlanPortfolio>($"/api/projects/{other.Id}/plan/portfolio");
+        Assert.Empty(otherPlans!.AuxiliaryPlans);
+        var moved = await client.PutAsJsonAsync(detailsUrl, change with { projectId = second.Id });
+        moved.EnsureSuccessStatusCode();
+        var result = (await moved.Content.ReadFromJsonAsync<ProjectPlan>())!;
+        Assert.Equal(second.Id, result.ProjectId);
+        Assert.Equal(draft.Id, result.Id);
+    }
+
+    [Fact]
+    public async Task AuxiliaryTemplateAndPlanStageEditsPreserveWeightsAndSeparatePlans()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        AuthorizeAdmin(client);
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var customer = (await repository.ListCustomersAsync(true, default))[0];
+        var root = await AssignProjectManager(repository, await repository.CreateNumberedProjectAsync(new(
+            company, "P", 0, customer.Id, "阶段测试", null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default));
+        var url = $"/api/projects/{root.Id}/plan";
+        var templates = await client.GetFromJsonAsync<ProjectPlanTemplate[]>($"/api/project-plan-templates?projectId={root.Id}");
+        var template = templates!.First(t => t.IsActive);
+        var input = new { rootProjectId = root.Id, name = "专项", templateId = template.Id, startDate = new DateOnly(2027,1,7), totalDurationDays = 60, copySchedule = false };
+        static async Task<ProjectPlan> Read(HttpResponseMessage response)
+        {
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return (await response.Content.ReadFromJsonAsync<ProjectPlan>())!;
+        }
+        var main = await Read(await client.PostAsJsonAsync(url + "/generate", input));
+        var createUrl = url + "/auxiliary";
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(createUrl, input with { copySchedule = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync(createUrl, input with { totalDurationDays = 0 })).StatusCode);
+        var aux = await Read(await client.PostAsJsonAsync(createUrl, input));
+        Assert.Equal(template.Id, aux.TemplateId);
+        Assert.Equal(main.Stages, aux.Stages);
+        Assert.Equal(main.StageSchedules, aux.StageSchedules);
+        Assert.Equal(main.Tasks.Select(t => (t.Name, t.PlannedStart, t.PlannedFinish)), aux.Tasks.Select(t => (t.Name, t.PlannedStart, t.PlannedFinish)));
+        Assert.All(aux.Tasks, task =>
+        {
+            Assert.True(task.IsCustom);
+            Assert.Null(task.WorkflowKey);
+            Assert.Null(task.TemplateTaskId);
+            Assert.DoesNotContain(main.Tasks, t => t.Id == task.Id);
+            Assert.All(task.PredecessorTaskIds, id => Assert.Contains(aux.Tasks, t => t.Id == id));
+        });
+        foreach (var original in new[] { aux, main })
+        {
+            var path = original == main ? url : $"{createUrl}/{aux.Id}";
+            var stages = original.Stages.ToArray();
+            stages[0] = stages[0] with { Name = "方案设计" };
+            var addition = new ProjectPlanStageDefinition("extra", "现场联调") { ParticipatesInDelivery = false };
+            var update = new { original.Tasks, changeReason = "调整阶段", expectedRowVersion = original.RowVersion, stages = stages.Append(addition).ToArray() };
+            var tampered = update.stages.ToArray();
+            tampered[0] = tampered[0] with { ProgressRatio = 0.9m };
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(path, update with { stages = tampered })).StatusCode);
+            var saved = await Read(await client.PutAsJsonAsync(path, update));
+            Assert.Equal("方案设计", saved.Stages[0].Name);
+            Assert.Equal(addition, saved.Stages.Last());
+            Assert.Equal(original.StageSchedules, saved.StageSchedules);
+            Assert.Equal(HttpStatusCode.Conflict, (await client.PutAsJsonAsync(path, update)).StatusCode);
+            if (original == aux) Assert.Equal(main.RowVersion, (await client.GetFromJsonAsync<ProjectPlan>(url))!.RowVersion);
+        }
+        var blank = await Read(await client.PostAsJsonAsync(createUrl, new { name = "空白" }));
+        var empty = await Read(await client.PutAsJsonAsync($"{createUrl}/{blank.Id}", new { blank.Tasks, expectedRowVersion = blank.RowVersion,
+            changeReason = "先设阶段", stages = new ProjectPlanStageDefinition[] { new("Tasks", "设计"), new("custom", "联调") } }));
+        Assert.Empty(empty.Tasks);
+        Assert.Equal(2, empty.Stages.Count);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync($"{createUrl}/{blank.Id}/submit-baseline", new { expectedRowVersion = empty.RowVersion })).StatusCode);
+    }
+
+    [Fact]
+    public async Task AuxiliaryPlansKeepIndependentSchedulesNoticesTodosAndVersions()
+    {
+        await using var isolated = new PdmApiFactory();
+        using var client = isolated.CreateClient();
+        var repository = isolated.Services.GetRequiredService<IPdmRepository>();
+        var planning = isolated.Services.GetRequiredService<IProjectPlanningRepository>();
+        await ApiTestAuthorization.GrantRoleAsync(repository, "Administrator", AuthorizationActions.BusinessNotifications);
+        var company = (await repository.FindUserAsync("admin", default))!.CompanyId!.Value;
+        var customer = (await repository.ListCustomersAsync(true, default))[0];
+        var root = await AssignProjectManager(repository, await repository.CreateNumberedProjectAsync(new(
+            company, "P", 0, customer.Id, "副计划验收", null, null, 1, "admin", @"C:\qa-vault", @"C:\qa-release"), default));
+        var child = await repository.CreateSubprojectAsync(new(root.Id, "独立设备", null, 1), default);
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var now = DateTimeOffset.Now;
+        var task = new ProjectPlanTask(Guid.NewGuid(), "客户整改", "Design", "admin", 1, today, today,
+            today, today, today, today, 100, ProjectPlanTaskStatus.Completed, [], 1, false, false, 1);
+        var other = task with { Id = Guid.NewGuid(), Name = "验收", PredecessorTaskIds = [task.Id], PlannedStart = today.AddDays(1), PlannedFinish = today.AddDays(1) };
+        var primary = await planning.SavePlanAsync(new(Guid.NewGuid(), root.Id, Guid.NewGuid(), "主计划", "Design", null, null,
+            today, today.AddDays(1), today.AddDays(1), 1, [task, other], "admin", now, "admin", now, 0)
+            { ApprovalStatus = ProjectPlanApprovalStatus.Approved }, null, null, default);
+        var url = $"/api/projects/{root.Id}/plan";
+        var childUrl = $"/api/projects/{child.Id}/plan";
+        var input = new { name = "现场整改", owner = "admin", notes = "验收", copySchedule = true };
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.PostAsJsonAsync(url + "/auxiliary", input)).StatusCode);
+        AuthorizeAdmin(client);
+        static async Task<ProjectPlan> Read(HttpResponseMessage response)
+        {
+            Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+            return (await response.Content.ReadFromJsonAsync<ProjectPlan>())!;
+        }
+        var a = await Read(await client.PostAsJsonAsync(url + "/auxiliary", input));
+        var b = await Read(await client.PostAsJsonAsync(url + "/auxiliary", input with { name = "客户二次交付" }));
+        var aUrl = $"{url}/auxiliary/{a.Id}";
+        var bUrl = $"{url}/auxiliary/{b.Id}";
+        Assert.NotEqual(a.Id, b.Id);
+        Assert.All(a.Tasks, t => { Assert.Null(t.ActualFinish); Assert.Null(t.BaselineStart); Assert.Equal(0, t.CompletionPercent); });
+        Assert.Equal(a.Tasks[0].Id, Assert.Single(a.Tasks[1].PredecessorTaskIds));
+        Assert.NotEqual(task.Id, a.Tasks[0].Id);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"{childUrl}/auxiliary/{a.Id}")).StatusCode);
+        using var scope = isolated.Services.CreateScope();
+        var service = scope.ServiceProvider.GetRequiredService<ProjectPlanningService>();
+        Assert.Empty(await service.ListMyPlanTodosAsync("admin", company, default));
+        var v1 = await Read(await client.PostAsJsonAsync(aUrl + "/submit-baseline", new { expectedRowVersion = a.RowVersion }));
+        Assert.Equal(1, v1.BaselineVersion);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync(aUrl + "/submit-baseline", new { expectedRowVersion = a.RowVersion })).StatusCode);
+        Assert.False((await client.PutAsJsonAsync(aUrl + "/details", new { name = "不得改归属", projectId = child.Id, expectedRowVersion = v1.RowVersion })).IsSuccessStatusCode);
+        await Read(await client.PostAsJsonAsync(bUrl + "/submit-baseline", new { expectedRowVersion = b.RowVersion }));
+        var todos = await service.ListMyPlanTodosAsync("admin", company, default);
+        Assert.Equal(4, todos.Count);
+        Assert.Equal(2, todos.Select(g => g.Items.Single().AuxiliaryId).Distinct().Count());
+        Assert.Contains(todos, g => g.AuxiliaryName == "现场整改");
+        var notices = (await repository.ListUserNotificationsAsync("admin", 200, default)).Where(n => n.Category == "project-plan").ToArray();
+        Assert.Equal(2, notices.Length);
+        var inbox = scope.ServiceProvider.GetRequiredService<NotificationInboxService>();
+        Assert.Empty(await inbox.ReviewAsync(notices, default));
+        var change = await Read(await client.PostAsJsonAsync(aUrl + "/change-request", new { tasks = Array.Empty<object>(), reason = "交付顺延", expectedRowVersion = v1.RowVersion }));
+        var tasks = change.Tasks.Select(t => t with { PlannedStart = t.PlannedStart.AddDays(14), PlannedFinish = t.PlannedFinish.AddDays(14) }).ToArray();
+        var edited = await Read(await client.PutAsJsonAsync(aUrl, new { tasks, changeReason = "调整", expectedRowVersion = change.RowVersion }));
+        Assert.Equal(4, (await service.ListMyPlanTodosAsync("admin", company, default)).Count);
+        var v2 = await Read(await client.PostAsJsonAsync(aUrl + "/submit-baseline", new { expectedRowVersion = edited.RowVersion }));
+        Assert.Equal(2, v2.BaselineVersion);
+        Assert.Equal(today.AddDays(14), v2.Tasks[0].BaselineStart);
+        Assert.Single(await inbox.ReviewAsync(notices, default));
+        Assert.All(await service.ListMyPlanTodosAsync("admin", company, default), g => Assert.Equal(b.Id, g.Items.Single().AuxiliaryId));
+        var versions = await client.GetFromJsonAsync<ProjectPlanVersion[]>(aUrl + "/versions");
+        Assert.Contains(versions!, v => v.Snapshot.BaselineVersion == 1 && v.Snapshot.Tasks[0].BaselineStart == today);
+        Assert.Contains(versions!, v => v.Snapshot.BaselineVersion == 2);
+        var done = await Read(await client.PutAsJsonAsync($"{aUrl}/tasks/{a.Tasks[0].Id}/progress",
+            new { completionPercent = 100, expectedRowVersion = v2.RowVersion }));
+        Assert.Equal(100, done.Tasks[0].CompletionPercent);
+        var blank = await Read(await client.PostAsJsonAsync(url + "/auxiliary", input with { copySchedule = false }));
+        var blankUrl = $"{url}/auxiliary/{blank.Id}";
+        Assert.Empty(blank.Tasks);
+        Assert.False((await client.PostAsJsonAsync(blankUrl + "/submit-baseline", new { expectedRowVersion = blank.RowVersion })).IsSuccessStatusCode);
+        var moved = await Read(await client.PutAsJsonAsync(blankUrl + "/details",
+            new { name = "子项目整改", projectId = child.Id, expectedRowVersion = blank.RowVersion }));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(blankUrl)).StatusCode);
+        var newTask = task with { Id = Guid.NewGuid(), Stage = moved.Stages[0].Code, IsCustom = true };
+        var movedUrl = $"{childUrl}/auxiliary/{moved.Id}";
+        var updated = await Read(await client.PutAsJsonAsync(movedUrl, new { tasks = new[] { newTask }, changeReason = "新增任务", expectedRowVersion = moved.RowVersion }));
+        var portfolio = (await client.GetFromJsonAsync<ProjectPlanPortfolio>(url + "/portfolio"))!;
+        Assert.Equal(3, portfolio.AuxiliaryPlans.Count);
+        Assert.Equal(100, portfolio.CompletionPercent);
+        Assert.Contains(portfolio.AuxiliaryPlans, item => item.ProjectId == child.Id && item.Plan!.Id == moved.Id);
+        Assert.True((await client.DeleteAsync($"{movedUrl}?expectedRowVersion={updated.RowVersion}")).IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(movedUrl)).StatusCode);
+        Assert.Equal(primary, await planning.FindPlanAsync(root.Id, default));
+        Assert.Null(await planning.FindPlanAsync(child.Id, default));
+    }
+
+    [Fact]
     public async Task ProjectWorkStateSuppressesChildWorkAndRestoresOnlyInheritedStops()
     {
         await using var isolated = new PdmApiFactory();

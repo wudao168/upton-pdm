@@ -5288,6 +5288,8 @@ public sealed partial class PdmAddin : ISwAddin
                         null,
                         registrationDecisions,
                         checkInPlan.Preflights, dialog.KeepEditing, dialog.HandoffTo, dialog.MainDrawingSnapshot);
+                    if (ArchiveSession.Current?.MainDrawingReminder is string reminder)
+                        result.BomWarnings.Add(reminder);
                     foreach (var pendingDrawing in checkInPlan.DeferredDrawings)
                         result.BomWarnings.Add(pendingDrawing.FileName + "：关联工程图待更新，本次未提交该工程图；更新并审核后才能用于本次变更发布。原因：" + pendingDrawing.DrawingUpdatePendingReason);
                     LogOperation(string.Concat(

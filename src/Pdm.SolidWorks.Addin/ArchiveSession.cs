@@ -30,6 +30,7 @@ internal sealed class ArchiveSession : IDisposable
     internal int DisplayStep => Volatile.Read(ref displayStep);
     private string resultTitle;
     private readonly HashSet<string> reportedMissingReferences = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> mainDrawingChanges = new HashSet<string>(StringComparer.Ordinal);
     private string resultMessage;
     private bool resultFailed = true;
     public static ArchiveSession Current => Volatile.Read(ref current);
@@ -181,6 +182,22 @@ internal sealed class ArchiveSession : IDisposable
     }
 
     public void SetStage(string message) => ReportFile(0, 0, null, message);
+    // One reminder per operation, even when preparation or upload checks repeat.
+    internal void RecordMainDrawingChanges(IEnumerable<string> fields)
+    {
+        lock (mainDrawingChanges) mainDrawingChanges.UnionWith(fields);
+    }
+
+    internal string MainDrawingReminder
+    {
+        get
+        {
+            lock (mainDrawingChanges)
+                return mainDrawingChanges.Count == 0 ? null
+                    : "主图确认后，" + string.Join("、", mainDrawingChanges) + "有变化或暂时无法读取。本次确认仍有效。";
+        }
+    }
+
     internal void ReportMissingReference(string path, string fileName)
     {
         lock (reportedMissingReferences) if (!reportedMissingReferences.Add(path ?? fileName)) return;

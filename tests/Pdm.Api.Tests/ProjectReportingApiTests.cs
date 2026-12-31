@@ -310,6 +310,8 @@ public sealed partial class ProjectReportingApiTests
     private readonly InMemoryProjectPlanningRepository inner = new();
     private int readCount;
     private PausedRead? next;
+    public Task<IReadOnlyList<ProjectPlan>> ListAuxiliaryPlansAsync(IReadOnlyCollection<Guid>? ids, CancellationToken ct) => inner.ListAuxiliaryPlansAsync(ids, ct);
+    public Task<ProjectPlan?> FindAuxiliaryPlanAsync(Guid projectId, Guid planId, CancellationToken ct) => inner.FindAuxiliaryPlanAsync(projectId, planId, ct);
     public int ReadCount => Volatile.Read(ref readCount);
 
     public sealed class PausedRead

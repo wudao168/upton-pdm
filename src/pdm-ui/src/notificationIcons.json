@@ -1,0 +1,13 @@
+[
+  {"name":"BOM 发布完成","categories":["ReleaseDepartment"],"path":"M12 22L3 17V7L12 2L21 7V11 M3 7L12 12L21 7 M12 12V22 M7.5 4.5L16.5 9.5 M15 17L17.5 19.5L22 15"},
+  {"name":"发布待审","categories":["ReleaseApprovalPending","ReleaseDrawingResubmitted"],"path":"M8 4H5Q3 4 3 6V20Q3 22 5 22H10 M16 4H18Q20 4 20 6V9 M8 2H15V6H8Z M22 17A5 5 0 1 1 12 17A5 5 0 1 1 22 17 M17 14.5V17L19 18"},
+  {"name":"退回整改","categories":["ReleaseApprovalRejected","DrawingReviewChangesRequested","ReleaseDrawingChangesRequested"],"tone":"warning","path":"M9 4L3 10L9 16 M3 10H15A5 5 0 0 1 15 20H12"},
+  {"name":"图档交接","categories":["EditLockHandoff"],"path":"M5 10V4Q5 2 7 2H14L20 8V20Q20 22 18 22H7L5 21 M14 2V8H20 M13 15H2L5 12 M2 15L5 18"},
+  {"name":"项目待办","categories":["ProjectTodo","project-plan","project-plan-approval"],"path":"M3 3H9V9H3Z M13 6H22 M3 17L5.5 19.5L10 14.5 M13 17H22"},
+  {"name":"未发布物料","categories":["BomUnreleased"],"path":"M3 8L12 12L21 8L12 4Z M3 8L1 5L9 1.5L12 4L15 1.5L23 5L21 8L23 11L15 15L12 12L9 15L1 11Z M4 13V18L12 22L20 18V13 M12 12V22"},
+  {"name":"OPL待回填","categories":["OplResponsePending"],"path":"M10 22H5Q3 22 3 20V4Q3 2 5 2H13L19 8V10 M13 2V8H19 M11 21L12 17L19 10L22 13L15 20Z M7 13V13.1"},
+  {"name":"其他编辑权限提醒","categories":["EditLock*"],"path":"M10 10A6 6 0 1 1 14 14L11 17H8V20H6V22H2V18Z M16 7L17 8"},
+  {"name":"流程抄送","categories":["ApprovalNodeCopy","ExpenseApprovalCopy"],"path":"M7 3H20Q22 3 22 5V14Q22 16 20 16H7Q5 16 5 14V5Q5 3 7 3Z M5 5L13.5 10L22 5 M2 8V18Q2 21 5 21H17"},
+  {"name":"系统告警","categories":["System","PreviewHostAlert"],"tone":"danger","path":"M10.3 4Q12 1 13.7 4L22 18Q23.5 21 20 21H4Q0.5 21 2 18Z M12 9V13 M12 17V17.1"},
+  {"name":"其他业务消息","categories":[],"path":"M6 9A6 6 0 1 1 18 9Q18 14 21 17H3Q6 14 6 9 M10 21Q12 23 14 21"}
+]

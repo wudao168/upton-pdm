@@ -57,6 +57,19 @@ describe('计划待办', () => {
     expect(wrapper.text()).toContain('计划变更')
     wrapper.unmount()
   })
+  it('副计划待办卡片标明计划名称，打开时按副计划 ID 区分同号任务', async () => {
+    const item = { ...one, auxiliaryId: 'extra' }
+    const wrapper = render([{ ...group, auxiliaryName: '现场整改', items: [item] }])
+    const card = wrapper.get('.opl-board-card')
+    expect(card.text()).toContain('现场整改 · 机械设计')
+    await card.trigger('click')
+    expect(wrapper.emitted('openPlanTask')).toEqual([[item]])
+    const plan = { id: 'extra', projectId: one.projectId, approvalStatus: 'Approved',
+      tasks: [{ id: one.taskId, status: 'NotStarted', assignee: 'pm' }] } as unknown as ProjectPlan
+    expect(currentPlanTodo(plan, item, 'pm')?.task.id).toBe(one.taskId)
+    expect(currentPlanTodo({ ...plan, id: 'other' }, item, 'pm')).toBeUndefined()
+    wrapper.unmount()
+  })
   it('区分逾期、今天、临近和普通计划', () => {
     expect([-2, 0, 3, 7].map(daysLeft => planTodoStatus({ ...group, daysLeft }).statusClass))
       .toEqual(['is-alert', 'is-remind is-due-today', 'is-remind', ''])

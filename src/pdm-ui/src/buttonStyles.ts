@@ -31,7 +31,7 @@ export const buttonContentSelector = [
   '.drawing-review-candidate',
   '.authorization-pick', '.authorization-result-options button', '.authorization-scope-trigger',
   '[aria-label^="选择项目号"]', '.pdm-project-switcher__option',
-  '.pdm-tree-row', '.pdm-tree-toggle', '.pdm-bom-cell-edit', '.pdm-gantt-cell-edit', '.pdm-gantt-resize-handle',
+  '.pdm-tree-row', '.pdm-tree-toggle', '.pdm-bom-cell-edit', '.pdm-gantt-cell-edit', '.pdm-gantt-resize-handle', '.pdm-auxiliary-link', '.pdm-stage-rename',
   '.pdm-bom-issue-button', '.pdm-bom-files-link', '.pdm-bom-structure-toggle',
   '.pdm-bom-table tbody > tr > td:nth-child(3) > .pdm-inspect-link',
   '.el-table .caret-wrapper',

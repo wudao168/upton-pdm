@@ -43,13 +43,40 @@ public sealed class ArchiveMainDrawingReviewTests
         after.DrawingNumber = "0012.01";
         after.Model = "0012.02";
         after.Configuration = "机型二";
-        Assert.Equal(new[] { "主图名称", "主图配置", "主图物料名称", "主图图号", "主图型号" },
-            before.Differences(after));
+        Assert.Equal(new[] { "主图名称", "主图物料名称", "主图图号", "主图型号" },
+            before.AdvisoryDifferences(after));
+        Assert.Equal(new[] { "主图配置" }, before.Differences(after));
         Assert.False(before.SameAs(after));
         Assert.False(before.SameAs(Review(file: "B.00.SLDASM")));
         Assert.False(before.SameAs(before.ForProject(Guid.NewGuid(), "测漏机", ["0012"])));
-        Assert.False(before.SameAs(before.ForProject(projectId, "其他项目", ["0012"])));
-        Assert.False(before.SameAs(before.ForProject(projectId, "测漏机", ["0013"])));
+        var renamed = before.ForProject(projectId, "其他项目", ["0013"]);
+        Assert.True(before.SameAs(renamed));
+        Assert.Equal(new[] { "项目名称", "项目序列号" }, before.AdvisoryDifferences(renamed));
+    }
+
+    [Theory]
+    [InlineData("A.SLDPRT")]
+    [InlineData("A.SLDASM")]
+    [InlineData("A.SLDDRW")]
+    public void MissingOrChangedComparisonValuesDoNotCancelConfirmation(string path)
+    {
+        var before = Review(file: path);
+        var after = Review("新的主图名称", path).ForProject(projectId, null, ["0013", "0014"]);
+        after.MaterialName = null;
+        after.DrawingNumber = "其他";
+        after.Model = "";
+        Assert.True(after.HasWarning);
+        Assert.True(before.SameAs(after));
+        Assert.Empty(before.DifferencesForResume(after, documentId));
+        Assert.Equal(new[] { "项目名称", "项目序列号", "主图名称", "主图物料名称", "主图图号", "主图型号" },
+            before.AdvisoryDifferences(after));
+        after.IdentityOnly = true;
+        after.HasComparisonFields = false;
+        Assert.Empty(after.AdvisoryDifferences(before));
+        Assert.True(before.SameAs(after));
+        Assert.Empty(before.DifferencesForResume(after, documentId));
+        Assert.Empty(after.DifferencesForResume(before, documentId));
+        Assert.NotEmpty(before.AdvisoryDifferences(after));
     }
 
     [Fact]
@@ -97,9 +124,18 @@ public sealed class ArchiveMainDrawingReviewTests
         Assert.Empty(current.DifferencesForResume(previous, documentId));
         Assert.NotEmpty(current.DifferencesForResume(previous, Guid.NewGuid()));
         previous.Model = "0012.01";
-        Assert.NotEmpty(current.DifferencesForResume(previous, documentId));
+        Assert.Empty(current.DifferencesForResume(previous, documentId));
+        Assert.Equal(new[] { "主图型号" }, current.AdvisoryDifferences(previous));
         Assert.NotEmpty(current.DifferencesForResume(null, null));
         previous.HasComparisonFields = false;
-        Assert.NotEmpty(current.DifferencesForResume(previous, null));
+        Assert.Empty(current.DifferencesForResume(previous, null));
+        Assert.NotEmpty(current.AdvisoryDifferences(previous));
+        previous.RegisteredDocumentId = documentId;
+        Assert.NotEmpty(current.DifferencesForResume(previous, Guid.NewGuid()));
+        previous.Configuration = "其他";
+        Assert.NotEmpty(current.DifferencesForResume(previous, documentId));
+        previous.Configuration = current.Configuration;
+        previous.DocumentLoaded = false;
+        Assert.NotEmpty(current.DifferencesForResume(previous, documentId));
     }
 }

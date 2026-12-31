@@ -60,7 +60,7 @@ internal sealed partial class DrawingDimensioner
                     plannedDiameters[wall]=hole.Diameter;
                 }
             }
-            catch(Exception ex) when(!commit && (ex is DrawingToolException or InvalidComObjectException ||
+            catch(Exception ex) when(!commit && (ex is DrawingToolException ||
                 ex is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode)))
             {
                 TraceTable("D130e 预读证据不足，保留必要模型标注并在补标前重新核对。"+ex.Message);

@@ -34,6 +34,21 @@ public static class ProjectPlanningEndpointExtensions
             return Results.Ok(await service.ReplaceSystemDefaultTemplateAsync(templateId, request.ExpectedSourceRowVersion, actor, role, cancellationToken));
         });
 
+        api.MapPost("/projects/{projectId:guid}/plan/auxiliary", async (Guid projectId, CreateAuxiliaryPlanCommand request,
+            HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.CreateAuxiliaryAsync(projectId, request, CurrentUser(context.User).Actor, ct)));
+        var auxiliary = api.MapGroup("/projects/{projectId:guid}/plan/auxiliary/{auxiliaryId:guid}");
+        auxiliary.MapPut("/details", async (Guid projectId, Guid auxiliaryId, UpdateAuxiliaryPlanCommand request,
+            HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.UpdateAuxiliaryAsync(projectId, auxiliaryId, request, CurrentUser(context.User).Actor, ct)));
+
+        auxiliary.MapGet("", async (Guid projectId, Guid auxiliaryId, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Json(await service.GetPlanAsync(projectId, actor, role, cancellationToken,
+                LoginSecurityService.ClientType(context) == "solidworks", auxiliaryId));
+        });
+
         api.MapGet("/projects/{projectId:guid}/plan", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -47,8 +62,14 @@ public static class ProjectPlanningEndpointExtensions
             return Results.Ok(await service.GetPortfolioAsync(projectId, actor, role, cancellationToken));
         });
 
-        api.MapGet("/projects/{projectId:guid}/plan/assignees", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
-            Results.Ok(await service.ListAssigneesAsync(projectId, CurrentUser(context.User).Actor, ct)));
+        api.MapGet("/projects/{projectId:guid}/plan/assignees", async (Guid projectId, bool? forCreation, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.ListAssigneesAsync(projectId, CurrentUser(context.User).Actor, ct, forCreation == true)));
+
+        auxiliary.MapGet("/versions", async (Guid projectId, Guid auxiliaryId, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.ListVersionsAsync(projectId, actor, role, cancellationToken, auxiliaryId));
+        });
 
         api.MapGet("/projects/{projectId:guid}/plan/versions", async (Guid projectId, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
@@ -68,11 +89,24 @@ public static class ProjectPlanningEndpointExtensions
             return Results.Ok(await service.SupplementStageScheduleAsync(projectId, request.StartDate, request.TotalDurationDays, request.ExpectedRowVersion, actor, role, cancellationToken));
         });
 
+        auxiliary.MapDelete("", async (Guid projectId, Guid auxiliaryId, long expectedRowVersion, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            await service.DeleteDraftAsync(projectId, expectedRowVersion, actor, role, cancellationToken, false, auxiliaryId);
+            return Results.NoContent();
+        });
+
         api.MapDelete("/projects/{projectId:guid}/plan", async (Guid projectId, long expectedRowVersion, bool? includeIndependentChildren, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             await service.DeleteDraftAsync(projectId, expectedRowVersion, actor, role, cancellationToken, includeIndependentChildren ?? false);
             return Results.NoContent();
+        });
+
+        auxiliary.MapPut("", async (Guid projectId, Guid auxiliaryId, SaveProjectPlanRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.SaveAsync(projectId, request.ToCommand(), actor, role, cancellationToken, auxiliaryId));
         });
 
         api.MapPut("/projects/{projectId:guid}/plan", async (Guid projectId, SaveProjectPlanRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
@@ -86,11 +120,21 @@ public static class ProjectPlanningEndpointExtensions
         api.MapPut("/projects/{projectId:guid}/plan/child-schedules", async (Guid projectId,
             BatchEditChildPlanDatesCommand request, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
             Results.Ok(await service.SaveChildPlanDatesAsync(projectId, request, CurrentUser(context.User).Actor, ct)));
+        auxiliary.MapPut("/holidays", async (Guid projectId, Guid auxiliaryId, SaveProjectPlanHolidaysRequest request, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.SaveHolidaysAsync(projectId, request.Holidays, request.ExpectedRowVersion, actor, role, ct, auxiliaryId));
+        });
+
         api.MapPut("/projects/{projectId:guid}/plan/holidays", async (Guid projectId, SaveProjectPlanHolidaysRequest request, HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
         {
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.SaveHolidaysAsync(projectId, request.Holidays, request.ExpectedRowVersion, actor, role, ct));
         });
+
+        auxiliary.MapPost("/submit-baseline", async (Guid projectId, Guid auxiliaryId, SetProjectPlanBaselineRequest request,
+            HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
+            Results.Ok(await service.SubmitBaselineAsync(projectId, request.ExpectedRowVersion, CurrentUser(context.User).Actor, ct, auxiliaryId)));
 
         api.MapPost("/projects/{projectId:guid}/plan/submit-baseline", async (Guid projectId, SetProjectPlanBaselineRequest request,
             HttpContext context, ProjectPlanningService service, CancellationToken ct) =>
@@ -99,6 +143,12 @@ public static class ProjectPlanningEndpointExtensions
         foreach (var action in new[] { "baseline", "submit", "decision" })
             api.MapPost($"/projects/{{projectId:guid}}/plan/{action}", (HttpContext _) =>
                 Results.Conflict(new { message = "请刷新项目计划，使用「提交基线」使计划生效。" }));
+
+        auxiliary.MapPost("/change-request", async (Guid projectId, Guid auxiliaryId, SubmitProjectPlanChangeCommand request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.SubmitChangeAsync(projectId, request, actor, role, cancellationToken, auxiliaryId));
+        });
 
         api.MapPost("/projects/{projectId:guid}/plan/change-request", async (Guid projectId, SubmitProjectPlanChangeCommand request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
@@ -112,10 +162,22 @@ public static class ProjectPlanningEndpointExtensions
             return Results.Ok(await service.CompleteChangeAsync(projectId, request.ExpectedRowVersion, actor, role, cancellationToken));
         });
 
+        auxiliary.MapPost("/change-abandon", async (Guid projectId, Guid auxiliaryId, CompleteProjectPlanChangeCommand request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.AbandonChangeAsync(projectId, request.ExpectedRowVersion, actor, role, cancellationToken, auxiliaryId));
+        });
+
         api.MapPost("/projects/{projectId:guid}/plan/change-abandon", async (Guid projectId, CompleteProjectPlanChangeCommand request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             return Results.Ok(await service.AbandonChangeAsync(projectId, request.ExpectedRowVersion, actor, role, cancellationToken));
+        });
+
+        auxiliary.MapPut("/tasks/{taskId:guid}/progress", async (Guid projectId, Guid auxiliaryId, Guid taskId, UpdateProjectPlanTaskProgressRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            return Results.Ok(await service.UpdateProgressAsync(projectId, taskId, request.ToCommand(), actor, role, cancellationToken, auxiliaryId));
         });
 
         api.MapPut("/projects/{projectId:guid}/plan/tasks/{taskId:guid}/progress", async (Guid projectId, Guid taskId, UpdateProjectPlanTaskProgressRequest request, HttpContext context, ProjectPlanningService service, CancellationToken cancellationToken) =>

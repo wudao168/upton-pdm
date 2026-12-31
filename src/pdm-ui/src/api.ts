@@ -3078,12 +3078,31 @@ export function replaceSystemDefaultProjectPlanTemplate(templateId: string, expe
   }, token)
 }
 
-export function readProjectPlan(projectId: string, token: string): Promise<import('./types').ProjectPlan | null> {
-  return requestJson(`/api/projects/${projectId}/plan`, {}, token)
+type PlanTarget = string | { projectId: string; auxiliaryId: string }
+function planPath(target: PlanTarget) {
+  return typeof target === 'string' ? '/api/projects/' + target + '/plan'
+    : '/api/projects/' + target.projectId + '/plan/auxiliary/' + target.auxiliaryId
 }
 
-export function readProjectPlanAssignees(projectId: string, token: string, signal: AbortSignal): Promise<Array<{ username: string; displayName: string }>> {
-  return requestJson(`/api/projects/${projectId}/plan/assignees`, { signal }, token)
+export function createAuxiliaryPlan(projectId: string, input: import('./types').AuxiliaryPlanDetails & {
+  rootProjectId: string; copySchedule: boolean; templateId?: string; startDate?: string; totalDurationDays?: number
+}, token: string) {
+  return requestJson<import('./types').ProjectPlan>(planPath(projectId) + '/auxiliary', { method: 'POST', body: JSON.stringify(input) }, token)
+}
+
+export function updateAuxiliaryPlan(plan: import('./types').ProjectPlan, input: import('./types').AuxiliaryPlanDetails & { projectId: string }, token: string) {
+  const path = planPath({ projectId: plan.projectId, auxiliaryId: plan.id })
+  return requestJson<import('./types').ProjectPlan>(path + '/details', {
+    method: 'PUT', body: JSON.stringify({ ...input, expectedRowVersion: plan.rowVersion }),
+  }, token)
+}
+
+export function readProjectPlan(projectId: PlanTarget, token: string): Promise<import('./types').ProjectPlan | null> {
+  return requestJson(`${planPath(projectId)}`, {}, token)
+}
+
+export function readProjectPlanAssignees(projectId: string, token: string, signal: AbortSignal, forCreation = false): Promise<Array<{ username: string; displayName: string }>> {
+  return requestJson(`/api/projects/${projectId}/plan/assignees` + (forCreation ? '?forCreation=true' : ''), { signal }, token)
 }
 
 export function readProjectPlanPortfolio(projectId: string, token: string): Promise<import('./types').ProjectPlanPortfolio> {
@@ -3102,44 +3121,44 @@ export async function readProjectCalendar(token: string, signal?: AbortSignal): 
   return { ...data, projects: data.projects.map(item => ({ ...item, project: mapProject(item.project) })) }
 }
 
-export function listProjectPlanVersions(projectId: string, token: string): Promise<import('./types').ProjectPlanVersion[]> {
-  return requestJson(`/api/projects/${projectId}/plan/versions`, {}, token)
+export function listProjectPlanVersions(projectId: PlanTarget, token: string): Promise<import('./types').ProjectPlanVersion[]> {
+  return requestJson(`${planPath(projectId)}/versions`, {}, token)
 }
 
 export function generateProjectPlan(projectId: string, input: { templateId: string; startDate: string; totalDurationDays: number; replaceExisting: boolean; changeReason?: string; independentStages?: Array<{ stage: string; startDate: string; durationDays: number }>; deferredStages?: string[] }, token: string): Promise<import('./types').ProjectPlan> {
   return requestJson(`/api/projects/${projectId}/plan/generate`, { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
-export function saveProjectPlan(projectId: string, input: { tasks: import('./types').ProjectPlanTask[]; changeReason: string; expectedRowVersion: number; stages?: import('./types').ProjectPlanStageDefinition[]; createMissingFollowers?: boolean }, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan`, { method: 'PUT', body: JSON.stringify(input) }, token)
+export function saveProjectPlan(projectId: PlanTarget, input: { tasks: import('./types').ProjectPlanTask[]; changeReason: string; expectedRowVersion: number; stages?: import('./types').ProjectPlanStageDefinition[]; createMissingFollowers?: boolean }, token: string): Promise<import('./types').ProjectPlan> {
+  return requestJson(`${planPath(projectId)}`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 
-export function saveProjectPlanHolidays(projectId: string, holidays: import('./types').ProjectPlanHoliday[], expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/holidays`, { method: 'PUT', body: JSON.stringify({ holidays, expectedRowVersion }) }, token)
+export function saveProjectPlanHolidays(projectId: PlanTarget, holidays: import('./types').ProjectPlanHoliday[], expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
+  return requestJson(`${planPath(projectId)}/holidays`, { method: 'PUT', body: JSON.stringify({ holidays, expectedRowVersion }) }, token)
 }
 
-export function deleteProjectPlan(projectId: string, expectedRowVersion: number, includeIndependentChildren: boolean, token: string): Promise<void> {
-  return requestJson<void>(`/api/projects/${projectId}/plan?expectedRowVersion=${expectedRowVersion}&includeIndependentChildren=${includeIndependentChildren}`, { method: 'DELETE' }, token)
+export function deleteProjectPlan(projectId: PlanTarget, expectedRowVersion: number, includeIndependentChildren: boolean, token: string): Promise<void> {
+  return requestJson<void>(`${planPath(projectId)}?expectedRowVersion=${expectedRowVersion}&includeIndependentChildren=${includeIndependentChildren}`, { method: 'DELETE' }, token)
 }
 
 export function supplementProjectPlanStageSchedule(projectId: string, input: { startDate: string; totalDurationDays: number; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
   return requestJson(`/api/projects/${projectId}/plan/stage-schedule`, { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
-export function submitProjectPlanBaseline(projectId: string, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/submit-baseline`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
+export function submitProjectPlanBaseline(projectId: PlanTarget, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
+  return requestJson(`${planPath(projectId)}/submit-baseline`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
 }
 
-export function submitProjectPlanChange(projectId: string, input: { tasks: NonNullable<import('./types').ProjectPlan['changeRequest']>['tasks']; reason: string; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/change-request`, { method: 'POST', body: JSON.stringify(input) }, token)
+export function submitProjectPlanChange(projectId: PlanTarget, input: { tasks: NonNullable<import('./types').ProjectPlan['changeRequest']>['tasks']; reason: string; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
+  return requestJson(`${planPath(projectId)}/change-request`, { method: 'POST', body: JSON.stringify(input) }, token)
 }
 
-export function abandonProjectPlanChange(projectId: string, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/change-abandon`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
+export function abandonProjectPlanChange(projectId: PlanTarget, expectedRowVersion: number, token: string): Promise<import('./types').ProjectPlan> {
+  return requestJson(`${planPath(projectId)}/change-abandon`, { method: 'POST', body: JSON.stringify({ expectedRowVersion }) }, token)
 }
 
-export function updateProjectPlanTaskProgress(projectId: string, taskId: string, input: { completionPercent: number; actualStart?: string; actualFinish?: string; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
-  return requestJson(`/api/projects/${projectId}/plan/tasks/${taskId}/progress`, { method: 'PUT', body: JSON.stringify(input) }, token)
+export function updateProjectPlanTaskProgress(projectId: PlanTarget, taskId: string, input: { completionPercent: number; actualStart?: string; actualFinish?: string; expectedRowVersion: number }, token: string): Promise<import('./types').ProjectPlan> {
+  return requestJson(`${planPath(projectId)}/tasks/${taskId}/progress`, { method: 'PUT', body: JSON.stringify(input) }, token)
 }
 
 export function readProjectWorkControl(projectId: string, token: string, signal?: AbortSignal): Promise<import('./types').ProjectWorkControl> {

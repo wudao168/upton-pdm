@@ -268,6 +268,18 @@ public sealed class UnreleasedMaterialsTests
         var url = $"/api/projects/{Id}/unreleased-materials";
         var view = (await client.GetFromJsonAsync<ProjectMaterials>(url))!;
         Assert.Equal(2,view.Rows.Count(r=>r.Kind=="Standard"));
+        // 复制到副计划的同名节点仍会产生个人待办，但不能提前主计划的备料预警。
+        var planning = scope.ServiceProvider.GetRequiredService<IProjectPlanningRepository>();
+        var past = DateOnly.FromDateTime(DateTime.Today).AddDays(-30);
+        var auxiliaryTask = new ProjectPlanTask(Guid.NewGuid(), "标准件BOM", ProjectPlanStage.Assembly, username, 1,
+            past, past, null, null, past, past, 0, ProjectPlanTaskStatus.NotStarted, [], 1, false, false, 1);
+        await planning.SavePlanAsync(new(Guid.NewGuid(), Id, Guid.Empty, "工装整改", ProjectPlanStage.Assembly, null, null,
+            past, past, past, 1, [auxiliaryTask], username, DateTimeOffset.UtcNow, username, DateTimeOffset.UtcNow, 0)
+            { ApprovalStatus = ProjectPlanApprovalStatus.Approved, Auxiliary = new("工装整改", username, null) }, null, null, default);
+        Assert.Contains(await planning.ListPlanTodoSourcesAsync(default), source => source.AuxiliaryId.HasValue);
+        var afterExtra = (await client.GetFromJsonAsync<ProjectMaterials>(url))!;
+        Assert.Equal(view.Rows.Select(row => (row.Key, row.Deadline, row.Level)).OrderBy(r => r.Key),
+            afterExtra.Rows.Select(row => (row.Key, row.Deadline, row.Level)).OrderBy(r => r.Key));
         var expected = new MaterialQuantityTotals(BomKind.NonStandard, 62, 58, 2, 2);
         Assert.Contains(expected, view.Totals);
         var gaps = view.Rows.Where(row => row.Kind == "NonStandard").OrderBy(row => row.Code).ToArray();

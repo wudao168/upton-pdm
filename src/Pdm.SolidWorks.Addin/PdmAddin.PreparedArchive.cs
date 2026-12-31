@@ -47,9 +47,11 @@ public sealed partial class PdmAddin
             var differences = string.Join("、", mainDrawingConfirmation.DifferencesForResume(prepared.MainDrawing, stagedRootId));
             if (differences.Length == 0)
             {
+                var fields = string.Join("、", mainDrawingConfirmation.AdvisoryDifferences(prepared.MainDrawing));
                 choice = TopMostMessageBox.Show(taskPaneControl,
                     "已找到原存档批次，项目 " + (prepared.ProjectCode ?? prepared.ProjectId.ToString()) + "，共 "
                     + prepared.Files.Length + " 份图档。\r\n\r\n"
+                    + (fields.Length == 0 ? "" : "主图对照提醒（" + fields + "）。仍可继续提交原暂存文件。\r\n\r\n")
                     + "是：继续提交上次已确认并上传的文件。之后的本地修改仍保留在本机。\r\n"
                     + "否：结束原批次，按当前图档重新检查。\r\n"
                     + "取消：稍后处理原批次。", "继续上次存档", MessageBoxButtons.YesNoCancel,
@@ -113,7 +115,9 @@ public sealed partial class PdmAddin
         ArchiveBatchJournal.Complete(batch.BatchId);
         archiveRecoveryNeedsReview = false;
         var message = "服务器已确认原批次整批存档，共 " + receipt.Results.Count + " 份图档。请在设计树核对版本。";
-        if (session != null) session.Complete(message);
+        if (session?.MainDrawingReminder is string reminder)
+            session.Complete(message + "\r\n" + reminder, warnings: true);
+        else if (session != null) session.Complete(message);
         else TopMostMessageBox.Show(taskPaneControl, message, "存档完成", MessageBoxButtons.OK, MessageBoxIcon.Information);
         return true;
     }

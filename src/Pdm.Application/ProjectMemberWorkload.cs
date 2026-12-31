@@ -37,11 +37,12 @@ public sealed class ProjectMemberWorkload(IPdmRepository repository, IProjectPla
             || readable[id].Allows(ElectricalReleasePermissions.View)).ToArray();
         var recordIds = Viewable("records");
         var plansTask = planIds.Length == 0 ? Task.FromResult<IReadOnlyList<ProjectPlan>>([]) : planning.ListPlansAsync(planIds, ct);
+        var auxiliaryTask = planning.ListAuxiliaryPlansAsync(planIds, ct);
         var oplTask = oplIds.Count == 0 || !grants.TryGetValue(root.Id, out var rootGrant) || !rootGrant.Allows(PermissionCodes.ProjectContentView)
             ? Task.FromResult<IReadOnlyList<OplIssue>>([]) : opl.ListAsync(root.Id, ct);
         var approvalsTask = repository.ListPendingApprovalTasksByProjectAsync(releaseIds, ct);
         var recordsTask = repository.ListPendingProjectRecordTodosAsync(recordIds, ct);
-        await Task.WhenAll(plansTask, oplTask, approvalsTask, recordsTask);
+        await Task.WhenAll(plansTask, auxiliaryTask, oplTask, approvalsTask, recordsTask);
 
         var names = selected.Resource.Directory.Users.ToDictionary(user => user.Username, user => user.DisplayName, StringComparer.OrdinalIgnoreCase);
         var members = new Dictionary<string, List<ProjectMemberTodo>>(StringComparer.OrdinalIgnoreCase);
@@ -66,13 +67,13 @@ public sealed class ProjectMemberWorkload(IPdmRepository repository, IProjectPla
             }
         }
 
-        var plans = (await plansTask).Where(plan => !plan.IsDeleted).Select(plan => plan.ChangeDraftSource ?? plan)
+        var plans = (await plansTask).Concat(await auxiliaryTask).Where(plan => !plan.IsDeleted).Select(plan => plan.ChangeDraftSource ?? plan)
             .Where(plan => plan.ApprovalStatus == ProjectPlanApprovalStatus.Approved).ToArray();
         var delegated = plans.SelectMany(plan => plan.Tasks)
             .Where(task => task.SourceTaskId.HasValue).Select(task => task.SourceTaskId!.Value).ToHashSet();
         foreach (var plan in plans)
             foreach (var task in plan.Tasks.Where(task => task.Status != ProjectPlanTaskStatus.Completed && !delegated.Contains(task.Id)))
-                Add(plan.ProjectId, task.Id, task.Assignee, "项目计划", task.Name,
+                Add(plan.ProjectId, task.Id, task.Assignee, "项目计划", plan.Auxiliary is null ? task.Name : $"{plan.Auxiliary.Name} · {task.Name}",
                     task.Status == ProjectPlanTaskStatus.InProgress ? "进行中" : "未开始", task.PlannedFinish);
 
         foreach (var issue in await oplTask)

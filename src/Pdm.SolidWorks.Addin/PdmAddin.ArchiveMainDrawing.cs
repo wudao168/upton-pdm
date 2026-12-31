@@ -19,14 +19,26 @@ public sealed partial class PdmAddin
         review.IdentityOnly = identityOnly;
         review.HasComparisonFields = !identityOnly;
         if (project != null) review = review.ForProject(project.Id, project.Name, project.SerialNumbers);
+        IModelDoc2 document;
         try
         {
-            var document = FindLoadedDocument(root.FullPath);
+            document = FindLoadedDocument(root.FullPath);
             if (document == null || !PathsEqual(document.GetPathName(), root.FullPath)) return review;
-            review.DocumentLoaded = true;
             if (root.Kind != CadDocumentKind.Drawing)
                 review.Configuration = document.ConfigurationManager?.ActiveConfiguration?.Name ?? review.Configuration;
-            if (identityOnly) return review;
+            review.DocumentLoaded = true;
+        }
+        catch (Exception error) when (IsPropertyReadError(error))
+        {
+            LogDiagnostic("存档主图身份读取", error);
+            return review;
+        }
+        if (identityOnly) return review;
+
+        // Only the optional display values are read here. A failed card lookup or
+        // native property read cannot invalidate the verified document identity.
+        try
+        {
             var extension = document.Extension;
             if (extension == null) return review;
             var configuration = root.Kind == CadDocumentKind.Drawing ? null : review.Configuration;
@@ -54,19 +66,23 @@ public sealed partial class PdmAddin
                     return ReadArchiveMainField(fields, label, historicalKeys, configurationManager, fileManager,
                         !string.IsNullOrWhiteSpace(configuration), root.Kind == CadDocumentKind.Drawing);
                 }
-                catch (Exception error) when (IsPropertyReadError(error))
+                catch (Exception error) when (IsMainDrawingAdvisoryReadError(error))
                 {
                     LogDiagnostic("存档主图属性读取 · " + label, error);
                     return null;
                 }
             }
         }
-        catch (Exception error) when (IsPropertyReadError(error) || error is System.Xml.XmlException)
+        catch (Exception error) when (IsMainDrawingAdvisoryReadError(error))
         {
             LogDiagnostic("存档主图属性读取", error);
         }
         return review;
     }
+
+    private static bool IsMainDrawingAdvisoryReadError(Exception error) =>
+        IsPropertyReadError(error) || error is System.Xml.XmlException or FormatException or InvalidCastException
+            or System.Runtime.InteropServices.InvalidComObjectException or NotSupportedException or System.Security.SecurityException;
 
     private static string ReadArchiveMainField(IReadOnlyList<NativePropertyCardField> fields, string label,
         string[] historicalKeys, ICustomPropertyManager configuration, ICustomPropertyManager file,
@@ -127,6 +143,7 @@ public sealed partial class PdmAddin
             project, confirmed.IdentityOnly);
         var differences = string.Join("、", confirmed.Differences(actual));
         if (differences.Length != 0) throw MainDrawingChanged(differences);
+        ArchiveSession.Current?.RecordMainDrawingChanges(confirmed.AdvisoryDifferences(actual));
     }
 
     private static InvalidOperationException MainDrawingChanged(string fields)

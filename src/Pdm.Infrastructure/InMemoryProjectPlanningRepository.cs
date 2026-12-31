@@ -34,11 +34,25 @@ public sealed class InMemoryProjectPlanningRepository(InMemoryPdmRepository? not
         }
     }
 
+    public Task<ProjectPlan?> FindAuxiliaryPlanAsync(Guid projectId, Guid planId, CancellationToken ct)
+    {
+        lock (gate)
+            return Task.FromResult(plans.GetValueOrDefault(planId) is { IsDeleted: false, Auxiliary: not null } plan
+                && plan.ProjectId == projectId ? plan : null);
+    }
+
+    public Task<IReadOnlyList<ProjectPlan>> ListAuxiliaryPlansAsync(IReadOnlyCollection<Guid>? projectIds, CancellationToken ct)
+    {
+        lock (gate)
+            return Task.FromResult<IReadOnlyList<ProjectPlan>>(plans.Values.Where(p => p.Auxiliary is not null && !p.IsDeleted
+                && (projectIds is null || projectIds.Contains(p.ProjectId))).ToArray());
+    }
+
     public Task<ProjectPlan?> FindPlanAsync(Guid projectId, CancellationToken cancellationToken, bool includeDeleted = false)
     {
         lock (gate)
         {
-            var plan = plans.Values.FirstOrDefault(item => item.ProjectId == projectId && (includeDeleted || !item.IsDeleted));
+            var plan = plans.Values.FirstOrDefault(item => item.Auxiliary is null && item.ProjectId == projectId && (includeDeleted || !item.IsDeleted));
             return Task.FromResult(plan is null ? null : ProjectPlanBaseline.RestorePendingDraft(plan));
         }
     }
@@ -48,7 +62,7 @@ public sealed class InMemoryProjectPlanningRepository(InMemoryPdmRepository? not
         lock (gate)
         {
             var filter = projectIds?.ToHashSet();
-            return Task.FromResult<IReadOnlyList<ProjectPlan>>(plans.Values.Where(item => !item.IsDeleted && (filter is null || filter.Contains(item.ProjectId)))
+            return Task.FromResult<IReadOnlyList<ProjectPlan>>(plans.Values.Where(item => item.Auxiliary is null && !item.IsDeleted && (filter is null || filter.Contains(item.ProjectId)))
                 .Select(ProjectPlanBaseline.RestorePendingDraft).ToArray());
         }
     }
@@ -58,7 +72,7 @@ public sealed class InMemoryProjectPlanningRepository(InMemoryPdmRepository? not
         lock (gate)
         {
             var ids = projectIds.ToHashSet();
-            var stages = plans.Values.Where(plan => !plan.IsDeleted && ids.Contains(plan.ProjectId) &&
+            var stages = plans.Values.Where(plan => plan.Auxiliary is null && !plan.IsDeleted && ids.Contains(plan.ProjectId) &&
                     !workControls.ContainsKey(plan.ProjectId) && ProjectWorkGate.IsStopped(plan.ManualStage))
                 .ToDictionary(plan => plan.ProjectId, plan => plan.ManualStage!);
             foreach (var id in ids)
@@ -104,7 +118,9 @@ public sealed class InMemoryProjectPlanningRepository(InMemoryPdmRepository? not
     {
         lock (gate)
         {
-            var current = plans.Values.FirstOrDefault(item => item.ProjectId == plan.ProjectId);
+            var current = plan.Auxiliary is null
+                ? plans.Values.FirstOrDefault(item => item.Auxiliary is null && item.ProjectId == plan.ProjectId)
+                : plans.GetValueOrDefault(plan.Id);
             if (current is { IsDeleted: true } && expectedRowVersion is null)
             {
                 // Keep the archived history and monotonically increasing revision when a new draft is created.
@@ -130,7 +146,7 @@ public sealed class InMemoryProjectPlanningRepository(InMemoryPdmRepository? not
     {
         lock (gate)
         {
-            var selected = expectedRowVersions.Select(item => plans.Values.FirstOrDefault(plan => plan.ProjectId == item.Key) is { } plan
+            var selected = expectedRowVersions.Select(item => plans.Values.FirstOrDefault(plan => plan.Auxiliary is null && plan.ProjectId == item.Key) is { } plan
                 ? (Plan: plan, Expected: item.Value)
                 : throw new PdmConflictException("计划已不存在，请刷新后重试。")).ToArray();
             if (selected.Any(item => item.Plan.RowVersion != item.Expected))

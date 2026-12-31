@@ -29,6 +29,12 @@ public static partial class ProductionTrackingEndpoints
             var (actor, role) = User(context);
             return Results.Ok(await service.SupplySummaryAsync(month, actor, role, ct));
         });
+        api.MapGet("/supply/monthly", async ([AsParameters] SupplyMonthQuery query, HttpContext context,
+            ProductionTrackingService service, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await service.SupplyMonthAsync(query, actor, role, ct));
+        });
         api.MapGet("/quality", async (HttpContext context, ProductionTrackingService service, CancellationToken ct) =>
         {
             var (actor, role) = User(context);

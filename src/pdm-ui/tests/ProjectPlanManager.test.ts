@@ -7,7 +7,7 @@ import { userDisplayNameKey } from '../src/userDisplay'
 import { ElMessage } from '../src/statusMessage'
 
 const api = vi.hoisted(() => ({
-  requestJson: vi.fn(), generateProjectPlan: vi.fn(), deleteProjectPlan: vi.fn(), supplementProjectPlanStageSchedule: vi.fn(), submitProjectPlanBaseline: vi.fn(), submitProjectPlanChange: vi.fn(), abandonProjectPlanChange: vi.fn(),
+  createAuxiliaryPlan: vi.fn(), updateAuxiliaryPlan: vi.fn(), requestJson: vi.fn(), generateProjectPlan: vi.fn(), deleteProjectPlan: vi.fn(), supplementProjectPlanStageSchedule: vi.fn(), submitProjectPlanBaseline: vi.fn(), submitProjectPlanChange: vi.fn(), abandonProjectPlanChange: vi.fn(),
   listProjectPlanTemplates: vi.fn(), getProjectPositionMembers: vi.fn().mockResolvedValue({ positions: [], members: {} }), listProjectPlanVersions: vi.fn(), readProjectPlan: vi.fn(), readProjectPlanAssignees: vi.fn().mockResolvedValue([]), readProjectPlanPortfolio: vi.fn(),
   reuseProjectPlan: vi.fn(), saveProjectPlan: vi.fn(), saveProjectPlanHolidays: vi.fn(), saveProjectPlanTemplate: vi.fn(),
   updateProjectPlanTaskProgress: vi.fn(), getProjectExportMetadata: vi.fn(),
@@ -50,7 +50,7 @@ function deleteMenuItem(wrapper: import('@vue/test-utils').VueWrapper) {
     : item?.getAttribute(name) ?? undefined }
 }
 async function clickText(text: string) {
-  if (['删除计划', '复制计划', '计划模板', '导出计划', '假期'].includes(text)) {
+  if (['新建副计划', '删除计划', '复制计划', '计划模板', '导出计划', '假期'].includes(text)) {
     const trigger = [...document.querySelectorAll<HTMLButtonElement>('.pdm-plan-toolbar button')].find(item => item.textContent?.trim() === '更多操作')
     if (trigger?.getAttribute('aria-expanded') !== 'true') trigger?.click()
     await flushPromises()
@@ -213,6 +213,197 @@ describe('项目计划基线和配置', () => {
     expect(wrapper.get('.pdm-plan-empty').text()).toContain('尚未建立项目计划')
     expect(wrapper.get('.pdm-plan-toolbar').text()).toContain('编辑主计划')
     wrapper.unmount()
+  })
+
+  it('单个主项目初次折叠，展开后仍可编辑，创建副计划时可手选项目', async () => {
+    const master = { ...structuredClone(draft), projectId: 'root', id: 'master' }
+    api.readProjectPlan.mockResolvedValue(master)
+    const portfolio = { rootProjectId: root.id, projects: [
+      { projectId: root.id, projectCode: root.code, projectName: root.name, isRoot: true, hasPlan: true, plan: master },
+    ] }
+    api.readProjectPlanPortfolio.mockResolvedValue(portfolio)
+    const wrapper = render(root)
+    await wrapper.setProps({ projects: [root] })
+    await flushPromises()
+    const row = wrapper.get('.pdm-gantt-info-row.is-project')
+    expect(row.text()).toContain(root.code)
+    expect(row.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.is-task').exists()).toBe(false)
+    await row.trigger('click')
+    expect(wrapper.get('.is-task').text()).toContain('方案检查')
+    await wrapper.setProps({ projects: [root, child] })
+    await clickText('新建副计划')
+    const form = document.querySelector('.pdm-auxiliary-form')!
+    expect(form.textContent).toContain('P1 · 主项目')
+    const selector = wrapper.findAllComponents(ElSelect).find(c => c.attributes('aria-label') === '归属项目'
+      || c.props('placeholder') === '搜索项目号或名称')!
+    selector.vm.$emit('update:modelValue', child.id)
+    await flushPromises()
+    const input = form.querySelector<HTMLInputElement>('input[aria-label="副计划名称"]')!
+    input.value = '现场整改'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const saved = { ...master, id: 'aux', projectId: child.id, tasks: [], auxiliary: { name: '现场整改' } }
+    api.createAuxiliaryPlan.mockResolvedValue(saved)
+    api.readProjectPlanPortfolio.mockResolvedValue({ ...portfolio, auxiliaryPlans: [
+      { projectId: child.id, projectCode: child.code, projectName: child.name, plan: saved },
+    ] })
+    await flushPromises()
+    await clickText('创建副计划')
+    expect(api.createAuxiliaryPlan).toHaveBeenCalledWith(child.id,
+      { name: '现场整改', rootProjectId: root.id, copySchedule: false, owner: null, notes: null }, 'test')
+    expect(wrapper.get('.pdm-auxiliary-link').text()).toContain('现场整改')
+    await wrapper.get('.pdm-auxiliary-link').trigger('click')
+    expect(wrapper.find('[aria-label="在方案确认新增自定义任务"]').exists()).toBe(true)
+    expect(wrapper.get('.pdm-plan-toolbar').text()).not.toContain('提交基线')
+    expect(wrapper.get('.pdm-plan-toolbar').text()).not.toContain('重新生成')
+  })
+
+  it('在子项目新建副计划只能选本组有创建权限的项目，模板按目标读取', async () => {
+    const other = { ...child, id: 'other', parentProjectId: 'different', code: 'P1-11', name: '同前缀无关设备' }
+    const matchingRoot = { ...root, effectiveProjectPermissions: ['project.plan.edit'] }
+    const available = { ...template, id: 'personal', name: '个人设备模板' }
+    api.listProjectPlanTemplates.mockResolvedValue([available])
+    const wrapper = render(child)
+    await wrapper.setProps({ projects: [other, matchingRoot, child, target, { ...approvedTarget, effectiveProjectPermissions: [] }] })
+    await flushPromises()
+    await clickText('新建副计划')
+    const selector = wrapper.findAllComponents(ElSelect).find(c => c.props('placeholder') === '搜索项目号或名称')!
+    expect(selector.props('modelValue')).toBe(child.id)
+    const form = document.querySelector('.pdm-auxiliary-form')!
+    const name = form.querySelector<HTMLInputElement>('input[aria-label="副计划名称"]')!
+    name.value = '按模板生成'
+    name.dispatchEvent(new Event('input', { bubbles: true }))
+    for (const invalid of [other.id, approvedTarget.id]) {
+      selector.vm.$emit('update:modelValue', invalid)
+      await flushPromises()
+      form.dispatchEvent(new Event('submit', { bubbles: true }))
+      expect(api.createAuxiliaryPlan).not.toHaveBeenCalled()
+    }
+    selector.vm.$emit('update:modelValue', root.id)
+    await flushPromises()
+    expect(form.textContent).toContain('P1 · 主项目')
+    selector.vm.$emit('update:modelValue', target.id)
+    await flushPromises()
+    form.querySelector<HTMLInputElement>('input[value="template"]')!.click()
+    await flushPromises()
+    expect(api.listProjectPlanTemplates).toHaveBeenLastCalledWith('test', false, target.id)
+    expect(form.textContent).toContain('个人设备模板')
+    api.createAuxiliaryPlan.mockResolvedValue({ ...draft, id: 'added', projectId: target.id, auxiliary: { name: '按模板生成' } })
+    await clickText('创建副计划')
+    expect(api.createAuxiliaryPlan).toHaveBeenCalledWith(target.id, expect.objectContaining({
+      templateId: available.id, rootProjectId: root.id, startDate: expect.stringMatching(/^\d{4}-\d\d-\d\d$/), totalDurationDays: 60, copySchedule: false,
+    }), 'test')
+  })
+
+  it('计划列表直接点同名阶段只修改所在的主计划、独立子计划或副计划，保留展开状态', async () => {
+    const master = { ...structuredClone(draft), id: 'master', projectId: root.id, rowVersion: 13 }
+    const sub = { ...structuredClone(draft), rowVersion: 16 }
+    const extra = { ...structuredClone(sub), id: 'extra', auxiliary: { name: '试装计划' }, rowVersion: 3 }
+    const item = (p: ProjectSummary, plan: ProjectPlan) => ({ projectId: p.id, projectCode: p.code, projectName: p.name, isRoot: plan === master, hasPlan: true, plan })
+    const data = { rootProjectId: root.id, projects: [item(root, master), item(child, sub)],
+      auxiliaryPlans: [item(child, extra)] }
+    api.readProjectPlan.mockResolvedValue(master)
+    api.readProjectPlanPortfolio.mockImplementation(async () => structuredClone(data))
+    const wrapper = render(root)
+    await flushPromises()
+    for (const row of wrapper.findAll('.pdm-gantt-info-row.is-project')) await row.trigger('click')
+    const rows = () => wrapper.findAll('.pdm-gantt-info-row.is-stage')
+    expect(rows().map(row => row.get('strong').text())).toEqual(['方案确认','方案确认','方案确认','交付'])
+    const current = [master, sub, extra]
+    for (const [index, owner] of current.entries()) {
+      const expanded = rows()[index]!.attributes('aria-expanded')
+      await rows()[index]!.get('[aria-label="修改阶段名称 方案确认"]').trigger('click')
+      await flushPromises()
+      expect(rows()[index]!.attributes('aria-expanded')).toBe(expanded)
+      const name = document.querySelector<HTMLInputElement>('.pdm-plan-stage-editor input')!
+      name.value = '阶段' + index
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+      const version = owner.rowVersion
+      api.saveProjectPlan.mockImplementationOnce(async (_target, input) => {
+        Object.assign(owner, { stages: JSON.parse(JSON.stringify(input.stages)), rowVersion: version + 1 })
+        return structuredClone(owner)
+      })
+      await clickText('保存阶段')
+      expect(api.saveProjectPlan).toHaveBeenLastCalledWith(owner.auxiliary
+        ? { projectId: child.id, auxiliaryId: extra.id } : owner.projectId,
+      expect.objectContaining({ expectedRowVersion: version, stages: [
+        { ...stages[0], name: '阶段' + index }, stages[1],
+      ] }), 'test')
+      expect(rows()[index]!.get('strong').text()).toBe('阶段' + index)
+    }
+    expect(rows().map(row => row.get('strong').text())).toEqual(['阶段0', '阶段1', '阶段2', '交付'])
+  })
+
+  it('列表阶段按所属计划检查权限，已生效或无权的阶段只允许展开，权限撤销后不能保存', async () => {
+    const wrapper = render(root)
+    await flushPromises()
+    for (const row of wrapper.findAll('.pdm-gantt-info-row.is-project')) await row.trigger('click')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-stage')).toHaveLength(2)
+    expect(wrapper.findAll('.pdm-stage-rename')).toHaveLength(1)
+    await wrapper.get('.pdm-stage-rename').trigger('click')
+    await flushPromises()
+    await wrapper.setProps({ projects: [root, { ...child, effectiveProjectPermissions: [] }, target, approvedTarget] })
+    expect(wrapper.find('.pdm-stage-rename').exists()).toBe(false)
+    await clickText('保存阶段')
+    expect(api.saveProjectPlan).not.toHaveBeenCalled()
+  })
+
+  it('普通计划能改阶段名，新增阶段独立跟踪，保存后空阶段仍能添加任务', async () => {
+    const initial = { ...structuredClone(draft), stages: [
+      { code: 'custom-review', name: '方案确认', participatesInDelivery: true, durationRatio: 1, progressRatio: 1 },
+    ] }
+    api.readProjectPlan.mockResolvedValue(initial)
+    api.saveProjectPlan.mockImplementationOnce(async (_id, input) => ({ ...initial, ...input, rowVersion: 2 }))
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[aria-label="修改阶段名称 方案确认"]').trigger('click')
+    await flushPromises()
+    await clickText('增加阶段')
+    const fields = [...document.querySelectorAll<HTMLInputElement>('.pdm-plan-stage-editor input')]
+    expect(fields.length).toBe(2)
+    fields.forEach((field, i) => {
+      field.value = i ? '现场联调' : '方案设计'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await clickText('保存阶段')
+    expect(api.saveProjectPlan).toHaveBeenCalledWith(child.id, expect.objectContaining({ stages: [
+      { ...initial.stages[0], name: '方案设计' }, expect.objectContaining({ name: '现场联调', participatesInDelivery: false }),
+    ] }), 'test')
+    expect(wrapper.find('[aria-label="在现场联调新增自定义任务"]').exists()).toBe(true)
+  })
+
+  it('副计划紧跟归属计划，跟随子项目归入主计划，单独编辑和提交不会写到主计划', async () => {
+    const master = { ...structuredClone(draft), projectId: 'root', id: 'master' }
+    const extra = (project: ProjectSummary, id: string) => ({ ...structuredClone(draft), id, projectId: project.id, auxiliary: { name: id } })
+    const a = extra(root, '整改'), b = extra(child, '设备整改'), c = extra(target, '跟随整改')
+    b.tasks[0]!.plannedFinish = '2027-01-22'
+    const item = (p: ProjectSummary, plan: ProjectPlan) => ({ projectId: p.id, projectCode: p.code, projectName: p.name, isRoot: plan === master, hasPlan: true, plan })
+    api.readProjectPlan.mockResolvedValue(master)
+    api.readProjectPlanPortfolio.mockResolvedValue({
+      rootProjectId: root.id, projects: [item(root, master), item(child, draft), item(target, { ...draft, projectId: target.id, id: 'follower', followsParentPlan: true, parentPlanId: master.id })],
+      auxiliaryPlans: [item(child, b), item(root, a), item(target, c)],
+    })
+    const wrapper = render(root)
+    await flushPromises()
+    const rows = wrapper.findAll('.pdm-gantt-info-row.is-project')
+    expect(rows.map(row => row.get('.pdm-gantt-name small').text())).toEqual(['主项目','整改','跟随整改','设备一','设备整改'])
+    expect(rows.every(row => row.attributes('aria-expanded') === 'false')).toBe(true)
+    expect(wrapper.get('.pdm-budget__card-value').text()).toContain('2026-09-15')
+    await rows[1]!.trigger('click')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(1)
+    await wrapper.setProps({ requestedBaseline: { projectId: root.id, planId: a.id } })
+    await flushPromises()
+    expect(wrapper.get('.pdm-plan-auxiliary-info').text()).toContain('整改')
+    await wrapper.setProps({ requestedBaseline: undefined })
+    await clickText('返回计划列表')
+    await wrapper.get('[aria-label="打开副计划 设备整改"]').trigger('click')
+    expect(wrapper.get('.pdm-plan-auxiliary-info').text()).toContain(child.code)
+    api.submitProjectPlanBaseline.mockResolvedValue({ ...b, baselineVersion: 1, approvalStatus: 'Approved' })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    await clickText('提交基线')
+    expect(api.submitProjectPlanBaseline).toHaveBeenCalledWith({ projectId: child.id, auxiliaryId: b.id }, b.rowVersion, 'test')
+    await clickText('返回计划列表')
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-project')).toHaveLength(5)
   })
 
   it('汇总筛选自动展开命中的项目，按项目隔离重复任务ID并在切换项目时清空筛选', async () => {
@@ -625,7 +816,7 @@ describe('项目计划基线和配置', () => {
     expect(name.text()).not.toContain('草稿')
   })
 
-  it('只展开主计划，默认沿用和同步跟随的子项目不重复展示或参与任务筛选，仍可管理', async () => {
+  it('主计划默认折叠，默认沿用和同步跟随的子项目不重复展示或参与任务筛选，仍可管理', async () => {
     const rootPlan = { ...structuredClone(draft), id: 'root-plan', projectId: 'root', approvalStatus: 'Approved' as const, plannedStart: '2026-09-11', plannedFinish: '2026-11-04' }
     api.readProjectPlan.mockResolvedValue(rootPlan)
     api.readProjectPlanPortfolio.mockResolvedValue({ rootProjectId: 'root', currentStage: 'custom-review', completionPercent: 0, laggingProjectCount: 0, riskProjectCount: 0, projects: [
@@ -639,6 +830,8 @@ describe('项目计划基线和配置', () => {
     expect(wrapper.findAll('.pdm-gantt-timeline-row.is-project')).toHaveLength(1)
     await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     const rootRow = wrapper.get('.pdm-gantt-info-row.is-project')
+    expect(rootRow.attributes('aria-expanded')).toBe('false')
+    await rootRow.trigger('click')
     expect(rootRow.attributes('aria-expanded')).toBe('true')
     expect(rootRow.get('.pdm-gantt-followers').text()).toBe('2 个子项目跟随')
     expect(rootRow.find('.pdm-gantt-stage-cell').text()).toBe('方案确认')
@@ -673,7 +866,8 @@ describe('项目计划基线和配置', () => {
     const wrapper = render(root)
     await flushPromises()
     const projectRows = () => wrapper.findAll('.pdm-gantt-info-row.is-project')
-    expect(projectRows().map(row => row.attributes('aria-expanded'))).toEqual(['true', 'false', 'false', 'false'])
+    expect(projectRows().map(row => row.attributes('aria-expanded'))).toEqual(['false', 'false', 'false', 'false'])
+    await projectRows()[0]!.trigger('click')
     expect(wrapper.get('.pdm-plan-filters [role=status]').text()).toBe('4 项任务')
     await projectRows()[3]!.trigger('click')
     expect(wrapper.findAll('.pdm-gantt-info-row.is-task')).toHaveLength(2)
@@ -681,7 +875,7 @@ describe('项目计划基线和配置', () => {
     expect(document.querySelectorAll('.pdm-plan-management-list article')[2]!.textContent).toContain('已生效')
   })
 
-  it('未同步的旧排期仍显示，刷新为同一排期后归入主计划，切换项目后重新展开主计划', async () => {
+  it('未同步的旧排期仍显示，刷新为同一排期后归入主计划，切换项目后主计划保持默认折叠', async () => {
     const master = { ...structuredClone(draft), id: 'master', projectId: root.id, rowVersion: 3 }
     const follower = { ...structuredClone(draft), followsParentPlan: true, parentPlanId: master.id, parentPlanRowVersion: 2 }
     follower.tasks[0]!.plannedFinish = '2026-09-16'
@@ -705,7 +899,7 @@ describe('项目计划基线和配置', () => {
     api.readProjectPlan.mockResolvedValue(master)
     await wrapper.setProps({ project: root })
     await flushPromises()
-    expect(wrapper.get('.pdm-gantt-info-row.is-project').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.pdm-gantt-info-row.is-project').attributes('aria-expanded')).toBe('false')
   })
 
   it('删除主计划默认同时删除跟随计划，可选包含独立的未批准子计划', async () => {
@@ -881,7 +1075,8 @@ describe('项目计划基线和配置', () => {
       const wrapper = render(root)
       await wrapper.setProps({ projects: [root] })
       await flushPromises()
-      await wrapper.get('[aria-label="展开信息列"]').trigger('click')
+      await wrapper.get('.pdm-gantt-info-row.is-project').trigger('click')
+    await wrapper.get('[aria-label="展开信息列"]').trigger('click')
       const button = wrapper.get('[aria-label="完成验收签字"]')
       await button.trigger('click')
       await flushPromises()
@@ -909,6 +1104,7 @@ describe('项目计划基线和配置', () => {
     await flushPromises()
     const gantt = wrapper.find('.pdm-gantt-shell').element
     const initialReads = [api.readProjectPlan, api.readProjectPlanPortfolio, api.listProjectPlanTemplates].map(mock => mock.mock.calls.length)
+    await wrapper.get('.pdm-gantt-info-row.is-project').trigger('click')
     await wrapper.get('[aria-label="展开信息列"]').trigger('click')
     const button = wrapper.find('[aria-label="完成方案检查"]')
     expect(button.text()).toBe('完成')
@@ -1367,7 +1563,8 @@ describe('项目计划基线和配置', () => {
     ] })
     const wrapper = render(root)
     await flushPromises()
-    expect(wrapper.findAll('.pdm-gantt-info-row.is-project').map(row => row.attributes('aria-expanded'))).toEqual(['true', 'false'])
+    expect(wrapper.findAll('.pdm-gantt-info-row.is-project').map(row => row.attributes('aria-expanded'))).toEqual(['false', 'false'])
+    await wrapper.get('.pdm-gantt-info-row.is-project').trigger('click')
     expect(wrapper.find('.pdm-gantt-info-row.is-stage').exists()).toBe(true)
     expect(wrapper.find('.pdm-gantt-info-row.is-task').exists()).toBe(true)
     await wrapper.find('[aria-label="收起全部阶段"]').trigger('click')
@@ -1574,6 +1771,26 @@ describe('项目计划基线和配置', () => {
     await wrapper.setProps({ currentUsername: 'approver' })
     expect([...document.querySelectorAll('button')].some(item => item.textContent === '批准权限')).toBe(false)
     expect(api.saveProjectPlan).not.toHaveBeenCalled()
+  })
+
+  it('历史序号包含变更草稿，不作为基线版本号显示', async () => {
+    const v1 = { ...structuredClone(draft), approvalStatus: 'Approved' as const, baselineVersion: 1,
+      plannedStart: '2026-12-31', plannedFinish: '2026-12-31', forecastFinish: '2026-12-31' }
+    const v2 = { ...structuredClone(v1), baselineVersion: 2, plannedStart: '2026-12-30', plannedFinish: '2026-12-30' }
+    api.readProjectPlan.mockResolvedValue(v2)
+    api.listProjectPlanVersions.mockResolvedValue([
+      { id: 'second', versionNumber: 3, snapshot: v2, changeReason: '提交基线V2', createdBy: 'pm', createdAt: v2.updatedAt },
+      { id: 'draft', versionNumber: 2, snapshot: v1, changeReason: '创建变更草稿', createdBy: 'pm', createdAt: v1.updatedAt },
+      { id: 'first', versionNumber: 1, snapshot: v1, changeReason: '提交基线V1', createdBy: 'pm', createdAt: v1.updatedAt },
+    ])
+    render()
+    await flushPromises()
+    await clickText('版本对比')
+    expect(Array.from(document.querySelectorAll('.pdm-plan-version-list strong'), el => el.textContent))
+      .toEqual(['记录 3 · 提交基线V2', '记录 2 · 创建变更草稿', '记录 1 · 提交基线V1'])
+    const dates = document.querySelectorAll('.pdm-plan-version-list small')
+    expect(dates[0]?.textContent).toContain('计划 2026-12-30 — 2026-12-30 · 预计完成 2026-12-31')
+    expect(dates[2]?.textContent).not.toContain('预计完成')
   })
 
   it('获批后的变更草稿可版本对比并由申请人完成生效', async () => {

@@ -238,7 +238,9 @@ export interface ProjectPlanTask {
 
 export interface ProjectPlanHoliday { date: string; name: string; isOffDay: boolean }
 
+export interface AuxiliaryPlanDetails { name: string; owner?: string | null; notes?: string | null }
 export interface ProjectPlan {
+  auxiliary?: AuxiliaryPlanDetails | null
   workNoticeMessage?: string | null
   closePendingWork?: boolean
   holidayOverrides?: ProjectPlanHoliday[]
@@ -324,6 +326,7 @@ export interface ProjectPlanPortfolioItem {
 }
 
 export interface ProjectPlanPortfolio {
+  auxiliaryPlans?: ProjectPlanPortfolioItem[]
   rootProjectId: string
   currentStage: ProjectPlanStage
   completionPercent: number

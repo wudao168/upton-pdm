@@ -31,6 +31,9 @@ public sealed class BomPublicationReminderApiTests
         Assert.Equal("BOM已正式发布", popup.Title);
         var detail = Assert.Single(inbox.PopupDetails!);
         Assert.Equal("查看发布单", detail.ViewLabel);
+        var project = $"{fixture.Project.Code} · {fixture.Project.Name}";
+        Assert.Contains(new NotificationPopupField("项目", project), detail.Fields);
+        Assert.StartsWith($"{project} · {package.Number}", Assert.Single(inbox.Notifications, row => row.Id == popup.Id).Content);
         Assert.Contains(detail.Fields, field => field.Label == "发布单" && field.Value == package.Number);
         (await recipient.PostAsync($"/api/notifications/{popup.Id}/read", null)).EnsureSuccessStatusCode();
         Assert.Equal(popup.Id, Assert.Single((await fixture.ReadInboxAsync(recipient)).ActivePopupNotifications!).Id);

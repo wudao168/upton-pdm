@@ -1,6 +1,6 @@
 import { isMaterialWatch, taskSection, type TaskGroup } from './taskInbox'
 import type { EditLockSummary, MaterialCodeApplication, MyApprovalTask, PasswordResetTask, ProgramTemplateTask, UserNotification } from './types'
-import type { PlanTodoGroup } from './taskNotifications'
+import { planTodoTaskName, type PlanTodoGroup } from './taskNotifications'
 import type { StockAlertGroup } from './stockAlertNotifications'
 
 export type TaskCenterRow = {
@@ -50,7 +50,7 @@ function bundle(key: string, title: string, rows: TaskCenterRow[]): TaskCenterRo
   const overdue = rows.filter(r => r.planTodo && r.planTodo.daysLeft < 0).length
   return { ...first, key, bundle: rows, title,
     status: overdue ? '逾期 ' + overdue + ' 组' : first.status,
-    content: first.planTodo ? first.planTodo.taskName + ' · ' + first.planTodo.projectCode
+    content: first.planTodo ? planTodoTaskName(first.planTodo) + ' · ' + first.planTodo.projectCode
       : first.notification?.content || first.title }
 }
 

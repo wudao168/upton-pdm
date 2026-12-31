@@ -23,6 +23,17 @@ it('手机预览按钮不应用桌面尺寸装饰', () => {
   expect(target.dataset.pdmButtonSize).toBeUndefined()
 })
 afterEach(() => { dispose?.(); document.body.innerHTML = ''; vi.restoreAllMocks() })
+it('副计划项目号与名称保留分行布局，普通文字操作仍按行内按钮处理', async () => {
+  install()
+  const plan = button(131, 30)
+  plan.className = 'pdm-text-action pdm-auxiliary-link'
+  plan.innerHTML = '<strong>副计划 · P700034-7</strong><small>子项目排期核对</small>'
+  const inline = button(80, 24)
+  inline.className = 'pdm-text-action'
+  await settle()
+  expect(plan.dataset.pdmButtonSize).toBeUndefined()
+  expect(inline.dataset.pdmButtonSize).toBe('inline')
+})
 it('按用途标记普通按钮，旧宽高不再决定字体', () => {
   const target = button(80, 30)
   const others = [button(80, 32), button(60, 30), button(90, 30), button(80, 30, 'tab')]

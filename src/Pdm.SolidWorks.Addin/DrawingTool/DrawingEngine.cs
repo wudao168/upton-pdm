@@ -244,57 +244,72 @@ internal sealed partial class DrawingEngine
             stop,Work);
     }
 
+    private bool nativeHoleTableStarted;
+    private bool basicHoleTableRecovery;
+
     private DrawingToolEvent BuildDraft(DrawingToolInput input,DrawingToolOptions options,string preferred,
         bool allowTable,string breakNotice,string arrayNotice,string manualAnnotationNotice)
     {
+        if(basicHoleTableRecovery)
+            return TryDraft(input,options,preferred,false,breakNotice,arrayNotice,manualAnnotationNotice)
+                ?? throw new DrawingToolException("基础工程图未能通过核对，请查看出图诊断。");
+
         var attempt=Stopwatch.StartNew();
         void ReportAttempt(string cause) => PluginDiagnosticLog.Record("出图回退耗时",
             Path.GetFileName(input.Path)+" · "+cause+" · 本轮 "+attempt.ElapsedMilliseconds+" 毫秒");
-        // 每种回退最多一次。部分断裂的临时稿只能放弃，不在用户文档上撤销或删除视图。
+        string holeTableIssue=null;
         try
         {
             var draft=TryDraft(input,options,preferred,allowTable,breakNotice,arrayNotice,manualAnnotationNotice);
             if(draft!=null) return draft;
             if(!allowTable) throw new DrawingAnnotationFallback("孔表回退稿未能通过核对。");
-            PluginDiagnosticLog.Record("工程图孔表","PG09 孔表未通过空间或关联核对，重做稿按 D132 核对整面及局部孔位。");
-            ReportAttempt("孔表回退重做");
-            allowTable=false;
+            holeTableIssue="当前草稿的孔表或索引未能通过最终核对。";
         }
         catch(DrawingHoleTableFallback reason) when(allowTable)
         {
-            PluginDiagnosticLog.Record("工程图孔表","PG09 "+reason.Message+"，停止当前草稿的后续标注，按 D132 重新生成一次。");
-            ReportAttempt("孔表未能安全清理");
-            documents.Restore();
-            allowTable=false;
+            holeTableIssue=reason.Message;
         }
         catch(DrawingArrayFallback reason) when(arrayNotice==null)
         {
             arrayNotice="LA20 "+reason.Message+"，按实际站位重新定位，请复核。";
             ReportAttempt("阵列回退");
             PluginDiagnosticLog.Record("阵列回退",arrayNotice);
-            documents.Restore();
         }
         catch(DrawingBreakFallback reason) when(breakNotice==null)
         {
             breakNotice="BR20 "+reason.Message+"，已回到完整视图重新排版，请复核。";
             ReportAttempt("断裂回退");
             PluginDiagnosticLog.Record("断裂回退",breakNotice);
-            documents.Restore();
         }
         catch(DrawingAnnotationFallback reason) when(manualAnnotationNotice==null)
         {
             manualAnnotationNotice="自动标注未能安全保留，按原模型和出图方案生成供人工补标的工程图。"+reason.Message;
             ReportAttempt("保留基础工程图");
             PluginDiagnosticLog.Record("工程图标注回退",reason.ToString());
-            documents.Restore();
             options=options.ForManualAnnotation();
             allowTable=false;
         }
         stop.ThrowIfCancellationRequested();
+        // 已动过原生孔表的草稿如无法继续，只重建一份基础图。避免同件紧接着再次建表和导入模型标注。
+        bool recoverBasic=holeTableIssue!=null || nativeHoleTableStarted;
+        if(recoverBasic)
+        {
+            var detail=holeTableIssue??arrayNotice??breakNotice??manualAnnotationNotice;
+            manualAnnotationNotice="孔表处理后未能安全保留完整标注，已生成基础工程图，孔位及尺寸请人工核对。"+detail;
+            PluginDiagnosticLog.Record("工程图孔表","PG09 "+manualAnnotationNotice);
+            ReportAttempt("孔表草稿回退至基础工程图");
+            options=options.ForManualAnnotation();
+            allowTable=false;
+        }
+        using(DrawingBatchObservation.Measure("关闭未通过复核的草稿"))
+            documents.Restore();
         if(documents.CloseFailed) throw new DrawingSessionException("临时工程图未正常释放，请先检查当前窗口。");
+        stop.ThrowIfCancellationRequested();
+        RequireHost?.Invoke(null);
         using var retry=new DrawingNativeDocuments(app) { SourceBatch=documents.SourceBatch };
         return new DrawingEngine(app,retry,stop) { FormatBatch=FormatBatch,MirrorBatch=MirrorBatch,History=History,
-            HistoryScope=HistoryScope,DraftSession=DraftSession,ReportStage=ReportStage,RequireHost=RequireHost }
+            HistoryScope=HistoryScope,DraftSession=DraftSession,ReportStage=ReportStage,RequireHost=RequireHost,
+            basicHoleTableRecovery=recoverBasic }
             .GenerateDraft(input,options,preferred,allowTable,breakNotice,arrayNotice,manualAnnotationNotice);
     }
 
@@ -653,6 +668,7 @@ internal sealed partial class DrawingEngine
                 {
                     if(allowTable)
                     {
+                        dimensioner.NativeHoleTableStarted=()=>nativeHoleTableStarted=true;
                         dimensioner.PrepareHoleTemplate(()=>FormalTableTemplate(options.Template,holes:true),frame,reserved);
                         dimensioner.PrepareHoleSheet(templateSheets,formats.MainFile,formats.Main.Path,()=>ProtectDraft(document));
                     }
@@ -798,10 +814,18 @@ internal sealed partial class DrawingEngine
                 stop.ThrowIfCancellationRequested();
                 dimensioner.ReportPitch(omissions);
                 toleranceOwner=dimensioner;
-                PluginDiagnosticLog.Record("模型标注复核","已重新取得当前投影，开始核对图纸原生引用。");
-                geometric.PrepareInspections(drawing,model,config,omissions,stop);
-                dimensioner.FilterImportedSketches(importedViews,omissions);
-                if(options.AutoDimension) dimensioner.CompletePlannedImport();
+                void VerifyImported(string phase,Action action)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    ProtectDraft(document);
+                    if(!Current() || !Linked())
+                        throw new DrawingSessionException("导入后活动工程图、模型或配置已经变化，已停止本批。");
+                    PluginDiagnosticLog.Record("模型标注复核","开始"+phase);
+                    using(DrawingBatchObservation.Measure(phase)) action();
+                }
+                VerifyImported("承接模型检验标识",()=>geometric.PrepareInspections(drawing,model,config,omissions,stop));
+                VerifyImported("核对导入尺寸及草图引用",()=>dimensioner.FilterImportedSketches(importedViews,omissions));
+                if(options.AutoDimension) VerifyImported("复查导入后的孔表关联",dimensioner.CompletePlannedImport);
                 if(redraw) canvas.EnableGraphicsUpdate=false;
                 if(layoutAfterImport)
                 {
@@ -877,7 +901,8 @@ internal sealed partial class DrawingEngine
                 dimensioner.MarkAmbiguousHoles(visibleViews,layoutLabels,omissions);
                 AddWeldmentList(stock,document,drawing,primaryView,visibleViews,layoutLabels,options.Template,frame,title,reserved,omissions);
                 AddParameterTable(spring?.Certain==true?(DrawingParameterPlan)spring:drive,document,drawing,layoutLabels,options.Template,frame,title,reserved,omissions);
-                sameSheetReady=dimensioner.ArrangeSameSheetTables(layoutLabels,frame,reserved,omissions);
+                using(DrawingBatchObservation.Measure("孔表与图页索引定排"))
+                    sameSheetReady=dimensioner.ArrangeSameSheetTables(layoutLabels,frame,reserved,omissions);
                 if(sameSheetReady && dimensioner.HasFaceTables)
                 {
                     reserved=reserved.Concat(dimensioner.TableFootprints).ToArray();
@@ -931,8 +956,7 @@ internal sealed partial class DrawingEngine
         stop.ThrowIfCancellationRequested();
         if(!sameSheetReady)
         {
-            documents.Restore();
-            return null;
+            throw new DrawingHoleTableFallback("孔表或图页索引的最终净空未核实。");
         }
         if (redraw) document.GraphicsRedraw2();
         dimensionInput?.Dispose();

@@ -256,7 +256,9 @@ public sealed class MaterialWatchService(IPdmRepository repo, IProjectPlanningRe
                 snapshots[i] = Parse<MaterialWatch>(docs[i]);
             }
         }
-        var tasks = (await plans.ListPlanTodoSourcesAsync(ct)).ToLookup(plan => plan.ProjectId);
+        // 备料期限只跟随项目交付计划。副计划可复制同名 BOM、装配节点，不能占用子项目回退到主计划的匹配位置。
+        var tasks = (await plans.ListPlanTodoSourcesAsync(ct)).Where(plan => plan.AuxiliaryId is null)
+            .ToLookup(plan => plan.ProjectId);
         var users = grants[docs[0].Id].Resource.Directory.Users.Where(u => u.IsActive && u.CompanyId == user.CompanyId)
             .GroupBy(u => u.Username, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().DisplayName, StringComparer.OrdinalIgnoreCase);
         var totals = new Dictionary<DateOnly, int>();

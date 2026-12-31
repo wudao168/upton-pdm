@@ -32,7 +32,8 @@ public static class ProductionCenterPermissions
         new(SupplyView, "查看非标外协跟单", "供应链看板", "查看授权项目的非标件外协批次、节点、催办和异常。", Sensitive: true)
         {
             Scope = "project", Action = "view", ProjectAuthorization = "role", Dependencies = [PermissionCodes.ProjectView],
-            Routes = [new("GET", "/api/production-tracking/supply") { ProjectAuthorizedByHandler = true }]
+            Routes = [new("GET", "/api/production-tracking/supply") { ProjectAuthorizedByHandler = true },
+                new("GET", "/api/production-tracking/supply/monthly") { ProjectAuthorizedByHandler = true }]
         },
         new(SupplyFollow, "办理非标外协跟单", "供应链看板", "维护节点、记录催办和处理异常。改期还需制造分配权限。", Sensitive: true)
         {

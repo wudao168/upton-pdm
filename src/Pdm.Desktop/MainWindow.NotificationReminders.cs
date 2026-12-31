@@ -265,6 +265,8 @@ internal sealed class DesktopReminderInbox
 
 internal sealed class DesktopReminderMessage
 {
+    public string Category { get; set; } = "";
+    public string SourceKey { get; set; } = "";
     public string Id { get; set; } = "";
     public string Title { get; set; } = "";
     public string Content { get; set; } = "";
@@ -276,7 +278,8 @@ internal sealed class DesktopReminderMessage
     {
         var left = Popup;
         var right = other.Popup;
-        return Id == other.Id && ReadAt == other.ReadAt && ResolvedAt == other.ResolvedAt
+        return Id == other.Id && Category == other.Category && SourceKey == other.SourceKey
+            && ReadAt == other.ReadAt && ResolvedAt == other.ResolvedAt
             && Title == other.Title && Content == other.Content && left?.Important == right?.Important
             && left?.Title == right?.Title && left?.Emphasis == right?.Emphasis && left?.Requirement == right?.Requirement
             && left?.ViewLabel == right?.ViewLabel && FieldsOf(left).SequenceEqual(FieldsOf(right));

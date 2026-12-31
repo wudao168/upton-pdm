@@ -24,10 +24,28 @@ internal sealed partial class DrawingDimensioner
     }
 
     private readonly Dictionary<IView,FaceTable> faceTables=new();
+    private FaceTable[] savedTablePlans;
+    private IEnumerable<FaceTable> TablePlans => (IEnumerable<FaceTable>)savedTablePlans ?? faceTables.Values;
     private readonly HashSet<IView> faceAttempts=new();
     // 整面表失败时只暂缓这些真实孔口的普通定位。它们仍须标规格、保留原标并逐孔自检。
     private readonly Dictionary<IView,HashSet<object>> manualTableLocations=new();
-    internal bool HasFaceTables => faceTables.Count!=0;
+    internal bool HasFaceTables => savedTablePlans?.Length>0 || faceTables.Count!=0;
+
+    private void FinishHoleTablePlacement()
+    {
+        savedTablePlans=faceTables.Values.ToArray();
+        foreach(var plan in savedTablePlans)
+        {
+            plan.Edges=null;
+            plan.GeneratedNotes=null;
+        }
+        faceTables.Clear();
+        faceAttempts.Clear();
+        manualTableLocations.Clear();
+        homeIndex=null;
+        NativeHoleTableStarted=null;
+        requireActiveDraft=null;
+    }
 
     private bool FaceTableCovers(ViewGeometry view,Anchor hole) =>
         hole.Entity!=null && faceTables.TryGetValue(view.View,out var plan) && plan.Edges.Contains(hole.Entity);
@@ -150,7 +168,7 @@ internal sealed partial class DrawingDimensioner
         if(plannedSource==view)
         {
             try { ReconcilePlannedTable(g,holes); }
-            catch(Exception ex) when(ex is DrawingToolException or InvalidComObjectException ||
+            catch(Exception ex) when(ex is DrawingToolException ||
                 ex is COMException com && !Rules.IsDraftDisconnect(com.ErrorCode))
             {
                 TraceTable("D130e 原生导入后未能完全核对同一孔位的重复标注。"+ex.Message);

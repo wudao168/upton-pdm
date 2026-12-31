@@ -16,7 +16,7 @@ defineEmits<{ jump: [id: string] }>()
 <template>
   <SupplyDetailTable :label="label" :columns="['环节／结果', '发生时间', '本次数量', '经办人', '备注']"
     :empty="!events.length" :min-width="590">
-    <tr v-for="(event, index) in events" :key="event.id || index">
+    <tr v-for="(event, index) in events" :key="event.id || index" :data-supply-event="event.id">
       <td>{{ describe(event) }}
         <button v-if="related?.(event)" type="button" class="pdm-text-action" @click="$emit('jump', related!(event)!.id)">
           查看{{ related!(event)!.title }}

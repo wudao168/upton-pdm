@@ -1,12 +1,14 @@
 import type { MyApprovalTask, ProjectPlan, UserNotification } from './types'
 
 export interface PlanTodoItem {
+  auxiliaryId?: string | null
   projectId: string
   projectCode: string
   taskId: string
 }
 
 export interface PlanTodoGroup {
+  auxiliaryName?: string | null
   rootCode?: string | null
   stage?: string | null
   projectCode: string
@@ -19,7 +21,7 @@ export interface PlanTodoGroup {
 
 export function currentPlanTodo(plan: ProjectPlan | null | undefined, item: PlanTodoItem, username: string) {
   const owner = plan?.changeDraftSource ?? plan
-  if (owner?.projectId !== item.projectId || owner.approvalStatus !== 'Approved'
+  if (owner?.projectId !== item.projectId || (item.auxiliaryId && owner.id !== item.auxiliaryId) || owner.approvalStatus !== 'Approved'
     || ['Paused', 'Cancelled', 'Terminated'].includes(owner.currentStage)) return
   const task = owner.tasks.find(t => t.id === item.taskId && t.status !== 'Completed'
     && t.assignee?.toLowerCase() === username.toLowerCase())
@@ -27,7 +29,7 @@ export function currentPlanTodo(plan: ProjectPlan | null | undefined, item: Plan
 }
 
 export function planTodoKey(group: PlanTodoGroup) {
-  return 'plan-' + group.items[0].projectId + '-' + group.items[0].taskId
+  return 'plan-' + (group.items[0].auxiliaryId || group.items[0].projectId) + '-' + group.items[0].taskId
 }
 
 export function planTodoStatus({ daysLeft }: PlanTodoGroup) {
@@ -36,8 +38,12 @@ export function planTodoStatus({ daysLeft }: PlanTodoGroup) {
   return { status: '还剩 ' + daysLeft + ' 天', statusClass: daysLeft <= 3 ? 'is-remind' : '' }
 }
 
+export function planTodoTaskName(group: PlanTodoGroup) {
+  return [group.auxiliaryName, group.taskName].filter(Boolean).join(' · ')
+}
+
 export function planTodoTitle(group: PlanTodoGroup) {
-  return group.projectCode + ' · ' + group.taskName + (group.items.length > 1 ? '（' + group.items.length + ' 项）' : '')
+  return [group.projectCode, planTodoTaskName(group)].filter(Boolean).join(' · ') + (group.items.length > 1 ? '（' + group.items.length + ' 项）' : '')
 }
 
 export function isPlanDeadlineReminder(item: Pick<UserNotification, 'category'> & { sourceKey?: string }) {

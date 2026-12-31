@@ -20,7 +20,7 @@ namespace Upton.Pdm.Desktop;
 public partial class DesktopNotificationPopup : Window
 {
     private const double CardWidth = 500;
-    private const double CardHeight = 300;
+    private const double CardHeight = 260;
     private const double CardInset = 16;
     private bool closingFromOwner;
     private System.Windows.Point monitorBottomRight;
@@ -30,6 +30,7 @@ public partial class DesktopNotificationPopup : Window
         InitializeComponent();
         Resources["PopupCardHeight"] = CardHeight;
         ApplyTheme(theme);
+        SourceInitialized += (_, _) => EnableGlass();
         SizeChanged += (_, args) => AnchorVertically(args.NewSize.Height);
     }
 
@@ -92,11 +93,14 @@ public partial class DesktopNotificationPopup : Window
         Resources["PopupMuted"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#B3B3B3" : "#666666");
         Resources["PopupBorder"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#484848" : "#D6D6D6");
         Resources["PopupHover"] = highContrast ? SystemColors.ControlBrush : Brush(dark ? "#272727" : "#F1F1F1");
-        Resources["PopupIcon"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#5EE4AB" : "#0F7658");
+        Resources["PopupGlass"] = Resources["PopupSurface"];
+        Resources["PopupTint"] = Brush(dark ? "#B8171717" : "#4DFFFFFF");
+        Resources["PopupIcon"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#CCCCCC" : "#666666");
+        Resources["PopupDanger"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#FF8989" : "#B91C1C");
         Resources["PopupPriorityIcon"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#F5A524" : "#92400E");
         Resources["PopupPrioritySurface"] = highContrast ? SystemColors.WindowBrush : Brush(dark ? "#2D2305" : "#FFF6DF");
         var accent = Brush(ClientActionColors.Green);
-        Resources["PopupAccent"] = highContrast ? SystemColors.WindowTextBrush : accent;
+        Resources["PopupAccent"] = highContrast ? SystemColors.WindowTextBrush : Brush("#A6A6A6");
         Resources["PopupAction"] = highContrast ? SystemColors.HighlightBrush : accent;
         Resources["PopupActionHover"] = highContrast ? SystemColors.HighlightBrush : Brush(ClientActionColors.GreenHover);
         Resources["PopupActionFocus"] = highContrast ? SystemColors.WindowTextBrush : Brush(dark ? "#F4FAF7" : "#174D3D");
@@ -145,6 +149,7 @@ internal sealed class DesktopReminderCard
 {
     public DesktopReminderCard(DesktopReminderMessage message)
     {
+        Icon = NotificationIcon.For(message);
         var detail = message.Popup;
         var title = detail?.Title ?? message.Title;
         Id = message.Id;
@@ -158,6 +163,7 @@ internal sealed class DesktopReminderCard
     }
 
     public string Id { get; }
+    public NotificationIcon Icon { get; }
     public string Title { get; }
     public bool Important { get; }
     public string Emphasis { get; }
