@@ -14709,7 +14709,7 @@ test('production areas share assignment and quality with a separate external del
     accessibleCompanies: [{ id: 'org-ks', code: '7', name: '测试公司' }],
     permissions: ['project.view', 'production.tracking.view', 'production.external.view', 'production.self.view',
       'production.capacity.view', 'production.execution.view', 'production.drawing.view', 'production.supplier.view',
-      'production.supply.view', 'production.supply.follow', 'production.inspect'],
+      'production.supplier.manage', 'production.supply.view', 'production.supply.follow', 'production.inspect'],
   } }))
   const item = { project: 'P-TEST', projectName: '拆批验收', package: 'RP-001', releaseId: 'pkg', drawing: 'M-112',
     materialCode: 'NS-100', name: '连接件', unit: '件', revision: 'A', supplier: '乙厂', ownerName: '测试员',
@@ -15033,6 +15033,63 @@ test('production areas share assignment and quality with a separate external del
   await batchTrace.getByRole('button', { name: '返回批次' }).click()
   await expect(traceSearch).toHaveValue('lot-0')
   expect(traceReads).toBe(1)
+
+  const supplierProfile = { id: 'stable-supplier', code: '011', name: '乙厂', fullName: '测试外协公司',
+    categoryIds: ['machining', 'surface'], isActive: true, owner: 'buyer', ownerName: '主分管同事',
+    collaborators: [{ username: 'engineer', displayName: '测试员' }], ownerChanges: [] }
+  await page.route('**/api/production-suppliers', route => route.fulfill({ json: {
+    companyId: 'org-ks', rowVersion: 1, suppliers: [supplierProfile],
+    categories: [{ id: 'machining', name: '机加工', isActive: true }, { id: 'surface', name: '表面处理', isActive: true }],
+  } }))
+  await page.route('**/api/production-suppliers/owners', route => route.fulfill({ json: [
+    { username: 'buyer', displayName: '主分管同事' }, { username: 'engineer', displayName: '测试员' },
+    { username: 'backup', displayName: '交接同事' },
+  ] }))
+  const recordQueries: string[] = []
+  await page.route('**/api/production-suppliers/records?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    const delivery = params.get('view') === 'delivery'
+    recordQueries.push(params.get('supplierId') || '')
+    const results = (ordinaryPass: number, rework: number) => ({ ordinaryPass, rework, conceded: 0, returned: 0, scrap: 0 })
+    const batch = { ...item, lotId: 'lot-0', delivery: delivery ? {
+      firstDelivered: 4, firstReceived: 4, originalPromise: '2026-12-30', latestPromise: '2026-12-31',
+      fullReceipt: '2026-12-30', pending: false, overdue: false, canOpenFollowUp: true,
+    } : null, quality: delivery ? null : { first: results(2, 2), reinspection: results(2, 1), unknown: results(0, 0),
+      rounds: 2, lastInspection: '2026-12-31T05:00:00Z' } }
+    return route.fulfill({ json: { canRead: true, page: 1, pageSize: 30, total: 1, pending: 0, overdue: 0,
+      originalOnTime: { onTime: 1, sample: 1 }, latestOnTime: { onTime: 1, sample: 1 },
+      firstPass: [{ unit: '件', pass: 2, inspected: 4 }], rows: [batch] } })
+  })
+  await page.setViewportSize({ width: 1560, height: 910 })
+  await button('供应商库').click()
+  const supplierList = page.getByRole('region', { name: '供应商库', exact: true })
+  await supplierList.getByRole('combobox', { name: '按分管人员筛选' }).selectOption('@me')
+  await supplierList.getByRole('button', { name: '编辑', exact: true }).click()
+  const supplierEditor = page.getByRole('dialog', { name: '维护供应商' })
+  const collaborators = supplierEditor.getByRole('combobox', { name: '协同人员' })
+  await expect(supplierEditor).toContainText('测试员')
+  await collaborators.fill('交接')
+  await page.getByRole('listbox', { name: '协同人员' }).getByRole('option', { name: '交接同事', exact: true }).click()
+  await expect(supplierEditor.getByRole('button', { name: '关闭此标签' })).toHaveCount(2)
+  await supplierEditor.getByRole('button', { name: '取消', exact: true }).click()
+  await supplierList.getByRole('button', { name: '查看供应商 011 乙厂' }).click()
+  const profile = page.getByRole('region', { name: '供应商详情', exact: true })
+  await expect(profile).toContainText('机加工、表面处理')
+  await profile.getByRole('button', { name: '分管人员', exact: true }).click()
+  await expect(profile).toContainText('主分管同事')
+  await expect(profile).toContainText('测试员')
+  await profile.getByRole('button', { name: '交付记录', exact: true }).click()
+  await expect(profile.getByRole('table', { name: '供应商交付批次' })).toContainText('4 / 4')
+  await page.screenshot({ path: info.outputPath('supplier-delivery.png') })
+  await profile.getByRole('button', { name: '质检记录', exact: true }).click()
+  await expect(profile.getByRole('table', { name: '供应商质检批次' })).toContainText('2 轮')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(profile.getByRole('button', { name: '查看质检返工 lot-0' })).toBeVisible()
+  expect(await profile.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true)
+  await page.screenshot({ path: info.outputPath('supplier-quality-narrow.png') })
+  await profile.getByRole('button', { name: '查看质检返工 lot-0' }).click()
+  await expect(batchTrace.getByRole('table', { name: '第 2 轮流转流水' })).toContainText('复检合格')
+  expect(recordQueries).toEqual(['stable-supplier', 'stable-supplier'])
   expect(errors).toEqual([])
 })
 

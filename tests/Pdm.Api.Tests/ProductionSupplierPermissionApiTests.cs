@@ -435,6 +435,36 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         var legacyTrace = (await admin.GetFromJsonAsync<SupplyBatchTrace>(TracePath(other.Id)))!;
         Assert.True(Assert.Single(legacyTrace.Events, e => e.Id == legacy).SourceUnclear);
         Assert.False(Assert.Single(legacyTrace.Events, e => e.Id == nextFirst).SourceUnclear);
+
+        const string suppliersPath = "/api/production-suppliers";
+        var directory = (await admin.GetFromJsonAsync<ProductionSupplierCatalog>(suppliersPath))!;
+        var category = Guid.NewGuid();
+        var supplierId = Guid.NewGuid();
+        (await admin.PutAsJsonAsync(suppliersPath + "/categories/" + category,
+            new SaveProductionSupplierCategory("混合验证", true, directory.RowVersion))).EnsureSuccessStatusCode();
+        var profile = new SaveProductionSupplier("QUALITY-01", "改名后供应商", "质检关联验证有限公司",
+            [category], false, directory.RowVersion + 1);
+        (await admin.PutAsJsonAsync(suppliersPath + "/" + supplierId, profile)).EnsureSuccessStatusCode();
+        // 该批和另一批快照供应商名称相同，只有已记录相同 ID 的批次可归入该供应商。
+        var linked = record with { RowVersion = record.RowVersion + 1, State = record.State with
+        {
+            Lots = record.State.Lots.Select(lot => lot.Id == last.Id
+                ? lot with { SupplierId = supplierId } : lot.Id == other.Id ? lot with { Supplier = last.Supplier } : lot).ToArray()
+        } };
+        Assert.True(await store.SaveAsync(linked, record.RowVersion, default));
+        var profilePath = suppliersPath + "/records?supplierId=" + supplierId;
+        var deliveries = (await admin.GetFromJsonAsync<SupplierRecordsPage>(profilePath + "&view=delivery"))!;
+        var delivery = Assert.Single(deliveries.Rows);
+        Assert.Equal(last.Id, delivery.LotId);
+        Assert.Equal(profile.Name, delivery.Supplier);
+        Assert.Equal(1, delivery.Delivery!.FirstReceived);
+        var quality = Assert.Single((await admin.GetFromJsonAsync<SupplierRecordsPage>(profilePath + "&view=quality"))!.Rows);
+        Assert.Equal(last.Id, quality.LotId);
+        Assert.Equal(2, quality.Quality!.Rounds);
+        Assert.Equal(1, quality.Quality.First.Rework);
+        Assert.Equal(1, quality.Quality.Reinspection.OrdinaryPass);
+        Assert.DoesNotContain(quality.LotId.ToString(),
+            await admin.GetStringAsync(suppliersPath + "/records?view=quality"));
     }
 
     private HttpClient Client(string username, UserRole role = UserRole.Engineer)
@@ -471,13 +501,14 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         using var allocator = await Account("仅分配", PermissionCodes.ProductionAssign);
         using var denied = await Account("无供应商权限");
         var categoryId = Guid.NewGuid();
-        var saved = await admin.PutAsJsonAsync($"/api/production-suppliers/categories/{categoryId}", new SaveProductionSupplierCategory("机加", true, 0));
+        var before = (await admin.GetFromJsonAsync<ProductionSupplierCatalog>("/api/production-suppliers"))!;
+        var saved = await admin.PutAsJsonAsync($"/api/production-suppliers/categories/{categoryId}", new SaveProductionSupplierCategory("机加", true, before.RowVersion));
         Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
         var supplierId = Guid.NewGuid();
-        var input = new SaveProductionSupplier("S-PRIVATE", "可选供应商", "完整公司名称", [categoryId], true, 1, Contact: "受限联系人", ContactPhone: "私有联系电话", Remarks: "内部备注");
+        var input = new SaveProductionSupplier("S-PRIVATE", "可选供应商", "完整公司名称", [categoryId], true, before.RowVersion + 1, Contact: "受限联系人", ContactPhone: "私有联系电话", Remarks: "内部备注");
         Assert.Equal(HttpStatusCode.OK, (await admin.PutAsJsonAsync($"/api/production-suppliers/{supplierId}", input)).StatusCode);
         var catalog = (await viewer.GetFromJsonAsync<ProductionSupplierCatalog>("/api/production-suppliers"))!;
-        Assert.Equal("受限联系人", Assert.Single(catalog.Suppliers).Contact);
+        Assert.Equal("受限联系人", Assert.Single(catalog.Suppliers, item => item.Id == supplierId).Contact);
         input = input with { ExpectedRowVersion = catalog.RowVersion };
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync($"/api/production-suppliers/{supplierId}", input)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await viewer.PutAsJsonAsync($"/api/production-suppliers/categories/{categoryId}", new SaveProductionSupplierCategory("不能修改", true, catalog.RowVersion))).StatusCode);
@@ -486,7 +517,7 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         var choicesResponse = await allocator.GetAsync("/api/production-suppliers/choices");
         Assert.Equal(HttpStatusCode.OK, choicesResponse.StatusCode);
         using var choices = JsonDocument.Parse(await choicesResponse.Content.ReadAsStringAsync());
-        var supplier = choices.RootElement.GetProperty("suppliers")[0];
+        var supplier = Assert.Single(choices.RootElement.GetProperty("suppliers").EnumerateArray(), item => item.GetProperty("id").GetGuid() == supplierId);
         Assert.Equal("可选供应商", supplier.GetProperty("name").GetString());
         Assert.False(supplier.TryGetProperty("fullName", out _)); Assert.False(supplier.TryGetProperty("contact", out _)); Assert.False(supplier.TryGetProperty("remarks", out _));
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync("/api/production-suppliers")).StatusCode);
@@ -503,8 +534,26 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         var assigned = await manager.PutAsJsonAsync($"/api/production-suppliers/{supplierId}", assign);
         Assert.Equal(HttpStatusCode.OK, assigned.StatusCode);
         var updated = (await viewer.GetFromJsonAsync<ProductionSupplierCatalog>("/api/production-suppliers"))!;
-        Assert.Equal(person.DisplayName, Assert.Single(updated.Suppliers).OwnerName);
-        Assert.Equal(person.Username, Assert.Single(updated.Suppliers).Owner);
+        Assert.Equal(person.DisplayName, Assert.Single(updated.Suppliers, item => item.Id == supplierId).OwnerName);
+        Assert.Equal(person.Username, Assert.Single(updated.Suppliers, item => item.Id == supplierId).Owner);
+        var teammate = people.First(p => p.Username != person.Username);
+        var activateRecord = assign with { ExpectedRowVersion = updated.RowVersion,
+            CollaboratorAccounts = [teammate.Username, teammate.Username] };
+        var teamResponse = await manager.PutAsJsonAsync($"/api/production-suppliers/{supplierId}", activateRecord);
+        Assert.Equal(HttpStatusCode.OK, teamResponse.StatusCode);
+        var team = (await teamResponse.Content.ReadFromJsonAsync<ProductionSupplierCatalog>())!;
+        var teamSupplier = Assert.Single(team.Suppliers, item => item.Id == supplierId);
+        Assert.Equal(teammate.Username, Assert.Single(teamSupplier.Collaborators).Username);
+        Assert.Equal(2, teamSupplier.OwnerChanges.Count);
+        Assert.Equal(HttpStatusCode.BadRequest, (await manager.PutAsJsonAsync($"/api/production-suppliers/{supplierId}",
+            activateRecord with { ExpectedRowVersion = team.RowVersion, CollaboratorAccounts = [person.Username] })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await manager.PutAsJsonAsync($"/api/production-suppliers/{supplierId}",
+            activateRecord with { ExpectedRowVersion = team.RowVersion, CollaboratorAccounts = ["another-company"] })).StatusCode);
+        var recordsPath = $"/api/production-suppliers/records?supplierId={supplierId}&view=delivery";
+        var empty = (await viewer.GetFromJsonAsync<SupplierRecordsPage>(recordsPath))!;
+        Assert.False(empty.CanRead);
+        Assert.Empty(empty.Rows);
+        Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(recordsPath)).StatusCode);
         var permission = RolePermissionCatalog.Permissions.Single(item => item.Code == PermissionCodes.ProductionSupplierManage);
         Assert.Equal("system", permission.Scope); Assert.Contains(PermissionCodes.ProductionSupplierView, permission.Dependencies);
     }

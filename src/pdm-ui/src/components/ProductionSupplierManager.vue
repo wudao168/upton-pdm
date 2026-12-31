@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import SearchField from './SearchField.vue'
 import CategoryNavigation from './CategoryNavigation.vue'
+import ProductionSupplierProfile from './ProductionSupplierProfile.vue'
+import UserSelect from './UserSelect'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { requestJson, readProductionSuppliers, saveProductionSupplier, saveProductionSupplierCategory } from '../api'
 import { productionRequestId } from '../productionTracking'
 import type { ProductionSupplier, ProductionSupplierCatalog, ProductionSupplierCategory, SaveProductionSupplier } from '../productionSuppliers'
 import { ElMessage } from '../statusMessage'
 
-const props = defineProps<{ token: string; canManage?: boolean }>()
+const props = defineProps<{ token: string; username?: string; canManage?: boolean }>()
 const catalog = ref<ProductionSupplierCatalog>(), pending = ref(false), query = ref(''), categoryFilter = ref(''), includeInactive = ref(false)
+const ownerFilter = ref(''), profile = ref<string>()
 const owners = ref<Array<{ username: string; displayName: string }>>([])
 async function loadOwners() {
   const token = props.token
@@ -22,8 +25,23 @@ const categoryNodes = computed(() => (catalog.value?.categories ?? []).map(categ
 const categoryForm = ref({ id: '', name: '', isActive: true, expectedRowVersion: 0 })
 const categoryManagerOpen = ref(false), categoryFormOpen = ref(false)
 const form = ref<(SaveProductionSupplier & { id: string }) | null>(null)
+const editorBackdrop = ref<HTMLElement>()
+const selected = computed(() => catalog.value?.suppliers.find(supplier => supplier.id === profile.value))
+const assignedPeople = computed(() => [...new Map(catalog.value?.suppliers.flatMap(supplier => [
+  ...(supplier.owner ? [{ username: supplier.owner, displayName: supplier.ownerName || '姓名待补充' }] : []),
+  ...(supplier.collaborators ?? []),
+]).map(person => [person.username, person])).values()].sort((a, b) => a.displayName.localeCompare(b.displayName, 'zh-CN')))
+const collaborationOptions = computed(() => [...new Map([...(form.value?.collaborators ?? []), ...owners.value]
+  .map(person => [person.username, person])).values()].filter(person => person.username !== form.value?.owner))
+function matchesOwner(supplier: ProductionSupplier) {
+  if (!ownerFilter.value) return true
+  if (ownerFilter.value === '@none') return !supplier.owner
+  const account = ownerFilter.value === '@me' ? props.username : ownerFilter.value
+  return !!account && (supplier.owner === account || supplier.collaborators?.some(person => person.username === account))
+}
 const rows = computed(() => catalog.value?.suppliers.filter(item => (includeInactive.value || item.isActive)
   && (!categoryFilter.value || item.categoryIds.includes(categoryFilter.value))
+  && matchesOwner(item)
   && `${item.code} ${item.name} ${item.fullName} ${item.contact}`.toLowerCase().includes(query.value.trim().toLowerCase()))
   .sort((a, b) => a.code.localeCompare(b.code, 'zh-CN')) ?? [])
 const categoryNames = (supplier: ProductionSupplier) => supplier.categoryIds.map(id => catalog.value?.categories.find(item => item.id === id)?.name || '').filter(Boolean).join('、')
@@ -37,7 +55,11 @@ async function load() {
   catch (cause) { if (current === generation) failure(cause) }
   finally { if (current === generation) pending.value = false }
 }
-watch(() => props.token, () => { if (props.token) void load() }, { immediate: true })
+watch(() => props.token, () => {
+  catalog.value = undefined; owners.value = []; profile.value = undefined; form.value = null
+  if (props.token) void load()
+  else generation++
+}, { immediate: true })
 watch(() => props.canManage, allowed => { if (!allowed) { form.value = null; categoryManagerOpen.value = false; categoryFormOpen.value = false } })
 function openCategoryManager() {
   if (!props.canManage) return
@@ -63,13 +85,21 @@ async function saveCategory() {
 function edit(supplier?: ProductionSupplier) {
   if (!props.canManage || !catalog.value) return
   void loadOwners()
-  form.value = supplier ? { ...supplier, owner: supplier.owner || '', categoryIds: [...supplier.categoryIds], expectedRowVersion: catalog.value.rowVersion }
-    : { id: productionRequestId(), owner: '', code: '', name: '', fullName: '', address: '', phone: '', contact: '', contactPhone: '', remarks: '', categoryIds: [], isActive: true, expectedRowVersion: catalog.value.rowVersion }
+  form.value = supplier ? { ...supplier, owner: supplier.owner || '', categoryIds: [...supplier.categoryIds],
+    collaboratorAccounts: (supplier.collaborators ?? []).map(person => person.username), expectedRowVersion: catalog.value.rowVersion }
+    : { id: productionRequestId(), owner: '', code: '', name: '', fullName: '', address: '', phone: '', contact: '', contactPhone: '', remarks: '',
+      categoryIds: [], collaboratorAccounts: [], isActive: true, expectedRowVersion: catalog.value.rowVersion }
 }
+watch(() => form.value?.owner, account => {
+  if (form.value?.collaboratorAccounts) form.value.collaboratorAccounts = form.value.collaboratorAccounts.filter(person => person !== account)
+})
 async function save() {
   if (!props.canManage || !form.value || pending.value) return
   if (!form.value.code.trim() || !form.value.name.trim() || !form.value.fullName.trim() || !form.value.categoryIds.length) {
     ElMessage.warning('请填写供应商编码、简称、全称，并选择至少一个分类。'); return
+  }
+  if (form.value.collaboratorAccounts?.length && !form.value.owner) {
+    ElMessage.warning('请先选择一名主分管人员。'); return
   }
   pending.value = true
   try {
@@ -92,7 +122,7 @@ function close() { if (!pending.value) form.value = null }
 
 <template>
   <section class="production-suppliers" aria-label="供应商库">
-    <div class="production-suppliers__layout">
+    <div v-show="profile === undefined" class="production-suppliers__layout">
       <CategoryNavigation class="production-suppliers__categories" :nodes="categoryNodes" :model-value="categoryFilter" all-label="全部供应商" aria-label="供应商分类筛选" @update:model-value="categoryFilter = $event">
         <template #actions>
           <el-button v-if="props.canManage" type="primary" size="small" :disabled="pending || !catalog" @click="openCategoryManager">分类维护</el-button>
@@ -100,10 +130,46 @@ function close() { if (!pending.value) form.value = null }
         </template>
       </CategoryNavigation>
       <main class="pdm-panel production-suppliers__main">
-        <div class="production-suppliers__filters"><SearchField><input v-model="query" type="search" aria-label="搜索供应商" placeholder="搜索编码、简称、全称或联系人"></SearchField><select v-model="categoryFilter" aria-label="按供应商分类筛选"><option value="">全部分类</option><option v-for="category in catalog?.categories ?? []" :key="category.id" :value="category.id">{{ category.name }}</option></select><label class="production-suppliers__check"><input v-model="includeInactive" type="checkbox">包含停用</label><div class="production-suppliers__actions"><span>共 {{ rows.length }} 家</span><button v-if="props.canManage" type="button" class="pdm-secondary-action" :disabled="pending || !catalog" @click="edit()">新建供应商</button><button type="button" class="pdm-secondary-action" :disabled="pending" @click="load">刷新</button></div></div>
-        <div class="production-suppliers__table"><table class="pdm-fit-columns" data-pdm-min-width="860" aria-label="制造供应商"><thead><tr><th>编码</th><th>简称</th><th>全称</th><th>分类</th><th>分管人员</th><th>联系人</th><th>联系电话</th><th>状态</th><th v-if="props.canManage">操作</th></tr></thead><tbody><tr v-for="supplier in rows" :key="supplier.id"><td>{{ supplier.code }}</td><td :title="supplier.name">{{ supplier.name }}</td><td :title="supplier.fullName">{{ supplier.fullName }}</td><td :title="categoryNames(supplier)">{{ categoryNames(supplier) }}</td><td>{{ supplier.ownerName || '未分管' }}</td><td>{{ supplier.contact || '—' }}</td><td>{{ supplier.contactPhone || supplier.phone || '—' }}</td><td>{{ supplier.isActive ? '启用' : '停用' }}</td><td v-if="props.canManage"><button type="button" :disabled="pending" @click="edit(supplier)">编辑</button><button type="button" :disabled="pending" @click="toggleSupplier(supplier)">{{ supplier.isActive ? '停用' : '启用' }}</button></td></tr></tbody></table><p v-if="!pending && !rows.length">暂无符合条件的供应商。</p></div>
+        <div class="production-suppliers__filters">
+          <SearchField><input v-model="query" type="search" aria-label="搜索供应商" placeholder="编码/名称/联系人"></SearchField>
+          <select v-model="categoryFilter" aria-label="按供应商分类筛选"><option value="">全部分类</option><option v-for="category in catalog?.categories ?? []" :key="category.id" :value="category.id">{{ category.name }}</option></select>
+          <select v-model="ownerFilter" aria-label="按分管人员筛选">
+            <option value="">所有分管</option><option v-if="username" value="@me">我分管的</option><option value="@none">未分管</option>
+            <option v-for="person in assignedPeople" :key="person.username" :value="person.username">{{ person.displayName }}</option>
+          </select>
+          <label class="production-suppliers__check"><input v-model="includeInactive" type="checkbox">包含停用</label>
+          <div class="production-suppliers__actions">
+            <span>共 {{ rows.length }} 家</span>
+            <button v-if="props.canManage" type="button" class="pdm-secondary-action" :disabled="pending || !catalog" @click="edit()">新建供应商</button>
+            <button type="button" class="pdm-secondary-action" :disabled="pending" @click="load">刷新</button>
+            <button type="button" class="pdm-secondary-action" :disabled="pending || !catalog" title="查看缺少有效供应商 ID 的历史记录" @click="profile = ''">关联待核对</button>
+          </div>
+        </div>
+        <div class="production-suppliers__table">
+          <table class="pdm-fit-columns" data-pdm-min-width="860" aria-label="制造供应商">
+            <thead><tr><th>编码</th><th>简称</th><th>全称</th><th>分类</th><th>主分管</th><th>协同人员</th>
+              <th>联系人</th><th>联系电话</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody><tr v-for="supplier in rows" :key="supplier.id">
+              <td>{{ supplier.code }}</td><td>{{ supplier.name }}</td><td>{{ supplier.fullName }}</td>
+              <td :title="categoryNames(supplier)">{{ categoryNames(supplier) }}</td><td>{{ supplier.ownerName || (supplier.owner ? '姓名待补充' : '未分管') }}</td>
+              <td>{{ supplier.collaborators?.map(person => person.displayName).join('、') || '—' }}</td>
+              <td>{{ supplier.contact || '—' }}</td><td>{{ supplier.contactPhone || supplier.phone || '—' }}</td><td>{{ supplier.isActive ? '启用' : '停用' }}</td>
+              <td>
+                <button type="button" :aria-label="`查看供应商 ${supplier.code} ${supplier.name}`" @click="profile = supplier.id">查看</button>
+                <template v-if="props.canManage">
+                  <button type="button" :disabled="pending" @click="edit(supplier)">编辑</button>
+                  <button type="button" :disabled="pending" @click="toggleSupplier(supplier)">{{ supplier.isActive ? '停用' : '启用' }}</button>
+                </template>
+              </td>
+            </tr></tbody>
+          </table>
+          <p v-if="!pending && !rows.length">暂无符合条件的供应商。</p>
+        </div>
       </main>
     </div>
+    <ProductionSupplierProfile v-if="profile !== undefined && (selected || profile === '')" :key="profile"
+      :token="token" :username="username || ''" :supplier="selected" :categories="selected ? categoryNames(selected) : ''"
+      :can-manage="!!canManage" @back="profile = undefined" @edit="edit(selected)" />
     <el-dialog v-if="props.canManage" v-model="categoryManagerOpen" title="供应商分类维护" width="min(860px, calc(100vw - 32px))" :close-on-click-modal="!pending" :close-on-press-escape="!pending" :show-close="!pending">
       <div class="supplier-category-manager">
         <section class="supplier-category-manager__list">
@@ -127,12 +193,16 @@ function close() { if (!pending.value) form.value = null }
       </div>
       <template #footer><el-button :disabled="pending" @click="categoryManagerOpen = false">关闭</el-button></template>
     </el-dialog>
-    <div v-if="form && props.canManage" class="production-suppliers__backdrop" @click.self="close"><section class="pdm-panel production-suppliers__editor" role="dialog" aria-modal="true" aria-label="维护供应商"><header><h2>维护供应商</h2><button type="button" aria-label="关闭供应商表单" :disabled="pending" @click="close">×</button></header><form novalidate @submit.prevent="save"><fieldset :disabled="pending">
-      <label>分管人员<select v-model="form.owner" aria-label="分管人员">
+    <div v-if="form && props.canManage" ref="editorBackdrop" class="production-suppliers__backdrop" @click.self="close"><section class="pdm-panel production-suppliers__editor" role="dialog" aria-modal="true" aria-label="维护供应商"><header><h2>维护供应商</h2><button type="button" aria-label="关闭供应商表单" :disabled="pending" @click="close">×</button></header><form novalidate @submit.prevent="save"><fieldset :disabled="pending">
+      <label>主分管<select v-model="form.owner" aria-label="主分管">
         <option value="">未分管</option>
         <option v-if="form.owner && !owners.some(p => p.username === form?.owner)" :value="form.owner" disabled>{{ form.ownerName || '姓名待补充' }}</option>
         <option v-for="person in owners" :key="person.username" :value="person.username">{{ person.displayName }}</option>
       </select></label>
+      <label>协同人员<UserSelect v-if="form.owner" v-model="form.collaboratorAccounts" aria-label="协同人员"
+        :append-to="editorBackdrop" placeholder="选择协同人员" multiple clearable>
+        <option v-for="person in collaborationOptions" :key="person.username" :value="person.username">{{ person.displayName }}</option>
+      </UserSelect><input v-else aria-label="协同人员" placeholder="请先选择主分管" disabled></label>
       <label>供应商编码<input v-model="form.code" maxlength="50"></label><label>公司简称<input v-model="form.name" maxlength="100"></label><label>公司全称<input v-model="form.fullName" maxlength="200"></label><label>公司地址<input v-model="form.address" maxlength="400"></label><label>公司电话<input v-model="form.phone" maxlength="60"></label><label>联系人<input v-model="form.contact" maxlength="100"></label><label>联系人电话<input v-model="form.contactPhone" maxlength="60"></label><label>备注<input v-model="form.remarks" maxlength="1000"></label>
       <div class="production-suppliers__classification"><span>分类（可多选）</span><label v-for="category in catalog?.categories ?? []" :key="category.id" class="production-suppliers__check"><input v-model="form.categoryIds" type="checkbox" :value="category.id" :disabled="!category.isActive && !form.categoryIds.includes(category.id)">{{ category.name }}{{ category.isActive ? '' : '（停用）' }}</label><p v-if="!catalog?.categories.length">请关闭表单，先维护供应商分类。</p></div><label class="production-suppliers__check"><input v-model="form.isActive" type="checkbox">启用供应商</label>
     </fieldset><footer><button type="button" class="pdm-secondary-action" :disabled="pending" @click="close">取消</button><button type="submit" class="pdm-primary-action" :disabled="pending">保存供应商</button></footer></form></section></div>

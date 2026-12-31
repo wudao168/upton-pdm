@@ -9,7 +9,11 @@ public sealed record ProductionSupplier(Guid Id, string Code, string Name, strin
 {
     public string? Owner { get; init; }
     public string? OwnerName { get; init; }
+    public IReadOnlyList<ProductionScanUserOption> Collaborators { get; init; } = [];
+    public IReadOnlyList<ProductionSupplierOwnerChange> OwnerChanges { get; init; } = [];
 }
+public sealed record ProductionSupplierOwnerChange(string? PreviousOwner, string? Owner,
+    string[] PreviousCollaborators, string[] Collaborators, string ActorName, DateTimeOffset ChangedAt);
 public sealed record ProductionSupplierCatalog(Guid CompanyId,
     IReadOnlyList<ProductionSupplierCategory> Categories, IReadOnlyList<ProductionSupplier> Suppliers,
     long RowVersion = 0);
@@ -19,7 +23,8 @@ public sealed record SaveProductionSupplierCategory(string Name, bool IsActive, 
 public sealed record SaveProductionSupplier(string Code, string Name, string FullName,
     IReadOnlyList<Guid> CategoryIds, bool IsActive, long ExpectedRowVersion,
     string? Address = null, string? Phone = null, string? Contact = null,
-    string? ContactPhone = null, string? Remarks = null, string? Owner = null);
+    string? ContactPhone = null, string? Remarks = null, string? Owner = null,
+    IReadOnlyList<string>? CollaboratorAccounts = null);
 
 public interface IProductionSupplierStore
 {
@@ -37,18 +42,30 @@ public sealed class ProductionSupplierService(IPdmRepository repository, IProduc
         return TenantContext.CompanyId ?? throw new PdmRuleException("请先选择所属公司。");
     }
 
-    public async Task<ProductionSupplierCatalog> ReadAsync(string actor, UserRole role, CancellationToken ct) =>
-        await store.ReadAsync(await RequireCompanyAsync(actor, role, PermissionCodes.ProductionSupplierView, ct), ct);
+    public async Task<ProductionSupplierCatalog> ReadAsync(string actor, UserRole role, CancellationToken ct)
+    {
+        var company = await RequireCompanyAsync(actor, role, PermissionCodes.ProductionSupplierView, ct);
+        var catalog = await store.ReadAsync(company, ct);
+        if (!catalog.Suppliers.Any(item => item.Owner is { Length: > 0 } || item.Collaborators.Count > 0)) return catalog;
+        var people = (await PeopleAsync(company, ct)).ToDictionary(item => item.Username, StringComparer.OrdinalIgnoreCase);
+        return catalog with { Suppliers = catalog.Suppliers.Select(item => item with
+        {
+            OwnerName = item.Owner is { Length: > 0 } owner
+                ? people.GetValueOrDefault(owner)?.DisplayName ?? item.OwnerName ?? "姓名待补充" : null,
+            Collaborators = item.Collaborators.Select(person => people.GetValueOrDefault(person.Username) ?? person).ToArray()
+        }).ToArray() };
+    }
 
     internal Task<ProductionSupplierCatalog> SupplyCatalogAsync(Guid companyId, CancellationToken ct) =>
         store.ReadAsync(companyId, ct);
 
     private async Task<ProductionScanUserOption[]> PeopleAsync(Guid companyId, CancellationToken ct) =>
         (await repository.ListUsersAsync(ct)).Where(user => user.IsActive && (!user.CompanyId.HasValue || user.CompanyId == companyId))
-        .Select(user => new ProductionScanUserOption(user.Username,
-            string.IsNullOrWhiteSpace(user.DisplayName) || user.DisplayName.Equals(user.Username, StringComparison.OrdinalIgnoreCase)
-                ? "姓名待补充" : user.DisplayName))
+        .Select(user => new ProductionScanUserOption(user.Username, PersonName(user)))
         .OrderBy(user => user.DisplayName).ToArray();
+
+    private static string PersonName(UserAccount? user) => string.IsNullOrWhiteSpace(user?.DisplayName)
+        || user.DisplayName.Equals(user.Username, StringComparison.OrdinalIgnoreCase) ? "姓名待补充" : user.DisplayName;
 
     public async Task<ProductionScanUserOption[]> OwnersAsync(string actor, UserRole role, CancellationToken ct) =>
         await PeopleAsync(await RequireCompanyAsync(actor, role, PermissionCodes.ProductionSupplierManage, ct), ct);
@@ -119,14 +136,43 @@ public sealed class ProductionSupplierService(IPdmRepository repository, IProduc
             throw new PdmRuleException("请为供应商选择有效分类；启用供应商只能使用启用的分类。");
         var previous = catalog.Suppliers.FirstOrDefault(s => s.Id == id);
         var owner = (input.Owner ?? previous?.Owner)?.Trim();
-        ProductionScanUserOption? person = null;
-        if (!string.IsNullOrWhiteSpace(owner))
-            person = (await PeopleAsync(catalog.CompanyId, ct)).FirstOrDefault(p => p.Username == owner)
-                ?? throw new PdmRuleException("分管人员已停用或不属于当前公司，请重新选择。");
+        var oldPeople = previous?.Collaborators ?? [];
+        var accounts = (input.CollaboratorAccounts ?? oldPeople.Select(p => p.Username).ToArray())
+            .Select(account => account?.Trim()).Where(account => !string.IsNullOrEmpty(account)).Select(account => account!)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (accounts.Length > 0 && string.IsNullOrWhiteSpace(owner))
+            throw new PdmRuleException("请先选择一名主分管人员，再添加协同人员。");
+        if (accounts.Contains(owner, StringComparer.OrdinalIgnoreCase))
+            throw new PdmRuleException("主分管人员不能同时登记为协同人员。");
+        var directory = owner is { Length: > 0 } || accounts.Length > 0
+            ? (await PeopleAsync(catalog.CompanyId, ct)).ToDictionary(p => p.Username, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, ProductionScanUserOption>(StringComparer.OrdinalIgnoreCase);
+        ProductionScanUserOption Resolve(string account, ProductionScanUserOption? prior)
+        {
+            if (directory.TryGetValue(account, out var current)) return current;
+            return prior ?? throw new PdmRuleException("所选分管或协同人员已停用或不属于当前公司，请重新选择。");
+        }
+        var person = owner is { Length: > 0 } ? Resolve(owner,
+            string.Equals(owner, previous?.Owner, StringComparison.OrdinalIgnoreCase)
+                ? new(owner, previous?.OwnerName ?? "姓名待补充") : null) : null;
+        var collaborators = accounts.Select(account => Resolve(account,
+            oldPeople.FirstOrDefault(item => item.Username.Equals(account, StringComparison.OrdinalIgnoreCase)))).ToArray();
+        var changes = previous?.OwnerChanges ?? [];
+        var now = clock.GetUtcNow();
+        if (!string.Equals(person?.Username, previous?.Owner, StringComparison.OrdinalIgnoreCase) ||
+            !oldPeople.Select(p => p.Username).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(accounts))
+        {
+            var operatorName = PersonName(await repository.FindUserAsync(actor, ct));
+            changes = [..changes, new(previous?.OwnerName, person?.DisplayName, oldPeople.Select(p => p.DisplayName).ToArray(),
+                collaborators.Select(p => p.DisplayName).ToArray(), operatorName, now)];
+        }
         var supplier = new ProductionSupplier(id, code, name, fullName, categories, input.IsActive,
             Text(input.Address, 400, "公司地址"), Text(input.Phone, 60, "公司电话"),
             Text(input.Contact, 100, "联系人"), Text(input.ContactPhone, 60, "联系人电话"),
-            Text(input.Remarks, 1000, "备注"), clock.GetUtcNow()) { Owner = person?.Username, OwnerName = person?.DisplayName };
+            Text(input.Remarks, 1000, "备注"), now)
+        {
+            Owner = person?.Username, OwnerName = person?.DisplayName, Collaborators = collaborators, OwnerChanges = changes
+        };
         var updated = catalog with { Suppliers = catalog.Suppliers.Where(item => item.Id != id).Append(supplier).ToArray() };
         return await SaveAsync(updated, actor, "production.supplier.save", id, $"{code} · {name}", ct);
     }

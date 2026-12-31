@@ -27,6 +27,12 @@ public static class ProductionSupplierEndpoints
             var (actor, role) = User(context);
             return Results.Ok(await service.ChoicesAsync(actor, role, ct));
         });
+        api.MapGet("/records", async ([AsParameters] SupplierRecordsQuery query, HttpContext context,
+            ProductionTrackingService tracking, CancellationToken ct) =>
+        {
+            var (actor, role) = User(context);
+            return Results.Ok(await tracking.ReadSupplierRecordsAsync(query, actor, role, ct));
+        });
         api.MapPut("/categories/{id:guid}", async (Guid id, SaveProductionSupplierCategory input,
             HttpContext context, ProductionSupplierService service, CancellationToken ct) =>
         {

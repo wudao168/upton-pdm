@@ -7,7 +7,7 @@ import { readSupply, supplyFilter, type SupplyBoard, type SupplyRow, type Supply
 import ProductionSupplyDetail from './ProductionSupplyDetail.vue'
 import SearchField from './SearchField.vue'
 
-const props = defineProps<{ token: string; username: string; initialProject?: string; initialBatch?: SupplyTraceTarget;
+const props = defineProps<{ token: string; username: string; initialProject?: string; initialBatch?: SupplyTraceTarget; returnLabel?: string;
   active: boolean; canFollow: boolean; canAssign: boolean }>()
 const emit = defineEmits<{ returnTrace: [] }>()
 
@@ -95,7 +95,7 @@ function back() {
 <template>
   <section v-show="!open" class="supply" aria-label="非标件外协跟单" :aria-busy="loading">
     <div class="supply-controls pdm-toolbar">
-      <button v-if="initialBatch" class="pdm-secondary-action" @click="emit('returnTrace')">返回追溯</button>
+      <button v-if="initialBatch" class="pdm-secondary-action" @click="emit('returnTrace')">{{ returnLabel || '返回追溯' }}</button>
       <SearchField><input v-model="filter.search" type="search" aria-label="搜索项目、图号、物料或发布包" title="搜索项目、图号、物料或发布包" placeholder="项目/图号/物料"></SearchField>
       <select v-model="filter.project" aria-label="筛选项目"><option value="">全部项目</option><option v-for="p in board?.projects" :key="p">{{ p }}</option></select>
       <select v-model="filter.supplier" aria-label="筛选供应商"><option value="">全部供应商</option><option v-for="s in board?.suppliers" :key="s">{{ s }}</option></select>
@@ -153,7 +153,7 @@ function back() {
   </section>
   <ProductionSupplyDetail v-if="open && board && selected.length" :key="selected[0]?.lotId" :items="selected"
     :token="token" :username="username" :board="board" :initial-tab="detail" :bulk-contact="bulkContact"
-    :back-label="initialBatch ? '返回追溯' : undefined"
+    :back-label="initialBatch ? returnLabel || '返回追溯' : undefined"
     :can-follow="canFollow" :can-assign="canAssign" @back="back" @changed="changed = true" />
 </template>
 

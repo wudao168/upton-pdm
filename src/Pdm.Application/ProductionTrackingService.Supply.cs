@@ -72,11 +72,12 @@ public sealed partial class ProductionTrackingService
             ProductionQuantityFlow.IsRemoval(item.Kind)).Sum(item => item.Quantity);
 
     private static IEnumerable<SupplyRow> SupplyRows(ProductionTrackingRecord record, Project project,
-        IReadOnlyDictionary<Guid, ProductionSupplier> directory, DateOnly today, bool canAssign, bool history = false, bool includeTime = false)
+        IReadOnlyDictionary<Guid, ProductionSupplier> directory, DateOnly today, bool canAssign, bool history = false,
+        bool includeTime = false, bool includeClosed = false)
     {
         var state = record.State;
         if (!SupplyRules.NonStandard(state.Scope) || state.ProjectId != project.Id || state.CompanyId != project.OrganizationId
-            || state.ReceivedAt is null || state.FlowStatus is "Offline" or "Cancelled") yield break;
+            || state.ReceivedAt is null || !includeClosed && state.FlowStatus is ("Offline" or "Cancelled")) yield break;
         var edit = project.EffectiveProjectPermissions.Contains(ProductionCenterPermissions.SupplyFollow);
         var promise = edit && canAssign
             && project.EffectiveProjectPermissions.Contains(PermissionCodes.ProjectContentView);

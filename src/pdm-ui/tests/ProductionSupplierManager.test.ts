@@ -33,7 +33,7 @@ describe('供应商分类维护', () => {
 
   it('只读权限可查看台账但没有新增、编辑、停用和分类维护入口，撤销维护权限会关闭表单', async () => {
     const wrapper=createWrapper(false);await flushPromises();expect(wrapper.text()).toContain('综合加工有限公司')
-    expect(wrapper.find('.standard-library__category-actions button').exists()).toBe(false);expect(wrapper.findAll('tbody button')).toHaveLength(0);expect(wrapper.findAll('button').some(button=>button.text()==='新建供应商')).toBe(false)
+    expect(wrapper.find('.standard-library__category-actions button').exists()).toBe(false);expect(wrapper.findAll('tbody button').map(button=>button.text())).toEqual(['查看']);expect(wrapper.findAll('button').some(button=>button.text()==='新建供应商')).toBe(false)
     await wrapper.setProps({canManage:true});await wrapper.findAll('tbody button').find(button=>button.text()==='编辑')!.trigger('click');expect(wrapper.find('[aria-label="维护供应商"]').exists()).toBe(true)
     await wrapper.setProps({canManage:false});expect(wrapper.find('[aria-label="维护供应商"]').exists()).toBe(false);wrapper.unmount()
   })
@@ -102,7 +102,7 @@ describe('供应商分类维护', () => {
     })
     const wrapper = createWrapper()
     await flushPromises()
-    await wrapper.get('tbody button').trigger('click')
+    await wrapper.findAll('tbody button').find(button => button.text() === '编辑')!.trigger('click')
     const classification = wrapper.get('.production-suppliers__classification')
     await classification.get('input[value="surface"]').setValue(true)
     await wrapper.get('.production-suppliers__editor form').trigger('submit')
@@ -114,7 +114,7 @@ describe('供应商分类维护', () => {
       expect(wrapper.findAll('tbody tr')).toHaveLength(1)
       expect(wrapper.get('tbody').text()).toContain('机加工、表面处理')
     }
-    await wrapper.get('tbody button').trigger('click')
+    await wrapper.findAll('tbody button').find(button => button.text() === '编辑')!.trigger('click')
     expect(wrapper.get('.production-suppliers__classification input[value="machining"]').element).toHaveProperty('checked', true)
     expect(wrapper.get('.production-suppliers__classification input[value="surface"]').element).toHaveProperty('checked', true)
     wrapper.unmount()

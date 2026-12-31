@@ -66,20 +66,24 @@ internal static class SupplyDeliveryReport
             if (AlertRank(returnAlert) <= AlertRank(alert))
                 (promise, alert) = (returnPromise, returnAlert);
         }
-        DateOnly? fullReceipt = null;
+        var fullReceipt = FullReceipt(row);
+        var confirmed = row.Returning && promise == row.Rework!.Promise ? row.ReworkConfirmedOn : row.Last;
+        var complete = promise.HasValue && !string.IsNullOrWhiteSpace(row.Owner)
+            && (shortage == 0 ? fullReceipt.HasValue : confirmed.HasValue);
+        return new(row, shortage, promise, alert, fullReceipt, complete);
+    }
+
+    internal static DateOnly? FullReceipt(SupplyRow row)
+    {
+        if (row.Quantity <= 0) return null;
         decimal received = 0;
         foreach (var move in row.Events)
         {
             if (move.Kind != "QualityReceived") continue;
             received += move.Quantity;
-            if (received < row.Quantity) continue;
-            fullReceipt = move.Date;
-            break;
+            if (received >= row.Quantity) return move.Date;
         }
-        var confirmed = row.Returning && promise == row.Rework!.Promise ? row.ReworkConfirmedOn : row.Last;
-        var complete = promise.HasValue && !string.IsNullOrWhiteSpace(row.Owner)
-            && (shortage == 0 ? fullReceipt.HasValue : confirmed.HasValue);
-        return new(row, shortage, promise, alert, fullReceipt, complete);
+        return null;
     }
 
     private static SupplyOnTimeRate OnTime(IEnumerable<Batch> batches, Func<SupplyRow, DateOnly?> promise)

@@ -1313,7 +1313,7 @@ function printLotCard() {
         </div>
       </div>
     </section>
-    <ProductionSupplierManager v-else-if="tab === 'suppliers' && canReadSuppliers" :token="token" :can-manage="canManageSuppliers" />
+    <ProductionSupplierManager v-else-if="tab === 'suppliers' && canReadSuppliers" :token="token" :username="username" :can-manage="canManageSuppliers" />
     <div v-else-if="tab === 'drawings'" class="production-workbench__drawing"><ProductionDrawingCenter :token="token" :username="username" :can-manage="can('production.drawing.manage')" :can-download="canDownloadDrawings" /></div>
     <div v-if="canPrintLotCards && cardUrl && cardLot && state" class="production-workbench__card-backdrop" role="dialog" aria-modal="true" aria-label="生产批次流转卡" @click.self="closeLotCard"><div class="production-workbench__card pdm-panel"><header><h2>生产批次流转卡</h2><button type="button" aria-label="关闭流转卡" @click="closeLotCard">×</button></header><strong>{{ state.packageNumber }} · {{ state.lines.find(line => line.id === cardLot?.lineId)?.name }}</strong><p>{{ state.projectCode }} · {{ routeLabel(cardLot.route) }} · {{ cardLot.quantity }} 件</p><img :src="cardUrl" alt="生产批次二维码"><small>扫描后定位该批次，并确认本次操作与数量。</small><div><button type="button" class="pdm-primary-action" @click="printLotCard">打印流转卡</button><button type="button" class="pdm-secondary-action" @click="closeLotCard">关闭</button></div></div></div>
     <ProductionPackageControlDialog v-if="packageEdit" :token="token" v-bind="packageEdit" @close="closePackageEdit" @updated="packageUpdated" />
