@@ -1,6 +1,32 @@
 /* 操作行、搜索和筛选保留胶囊；普通文字表单使用小圆角矩形。 */
 :root { --pdm-field-height: 28px; }
 .mobile-office, .production-scan-page { --pdm-field-height: 32px; }
+/* 含已选标签时由内容决定高度，人员与普通多选共用。 */
+@layer pdm-button-sizing {
+  :root body :is(.el-select, .el-select__wrapper):has(.el-select__selection .el-tag) {
+    height: auto !important;
+    max-height: none !important;
+  }
+
+  :root body .el-select__wrapper:has(.el-select__selection .el-tag) {
+    padding-block: 2px !important;
+  }
+}
+
+.el-select__selection .el-select__selected-item:has(.el-tag) {
+  max-inline-size: 100%;
+}
+
+.el-select__selection .el-tag {
+  block-size: auto;
+  min-block-size: var(--el-tag-size, 20px);
+}
+
+.el-select__selection .el-tag :is(.el-select__tags-text, .pdm-person-name__text) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 @layer pdm-button-sizing {
   :root body :is(select:not([multiple]), input:not([type="checkbox"], [type="radio"], [type="hidden"], [type="range"], [type="file"], [type="color"], .el-input__inner, .el-select__input, .el-range-input, .el-cascader__search-input), .el-input, .el-input__wrapper, .el-select, .el-select__wrapper, .el-date-editor, .el-cascader, .el-input-number, .el-autocomplete):not(:where(.pdm-search-field, .pdm-search-field *)) {
     box-sizing: border-box !important;

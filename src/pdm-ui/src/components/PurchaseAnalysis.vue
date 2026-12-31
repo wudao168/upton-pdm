@@ -80,7 +80,7 @@ onBeforeUnmount(() => { disposed = true; serial++; detailSerial++; clearTimeout(
     <form class="purchase-analysis__filters" @submit.prevent="load()">
       <label>开始日期<el-date-picker v-model="filter.from" type="date" value-format="YYYY-MM-DD" :clearable="false" aria-label="开始日期" /></label>
       <label>结束日期<el-date-picker v-model="filter.through" type="date" value-format="YYYY-MM-DD" :clearable="false" aria-label="结束日期" /></label>
-      <label v-for="scope in scopes" :key="scope.key">{{ scope.label }}<el-select v-model="filter[scope.key]" multiple filterable clearable collapse-tags collapse-tags-tooltip :aria-label="scope.label" placeholder="全部已授权范围">
+      <label v-for="scope in scopes" :key="scope.key">{{ scope.label }}<el-select v-model="filter[scope.key]" multiple filterable clearable :aria-label="scope.label" placeholder="全部已授权范围">
         <el-option v-for="option in data?.options[scope.key] ?? []" :key="option.value" :value="option.value" :label="option.label" /></el-select></label>
       <label>料号／名称／型号／品牌<el-input v-model="filter.query" clearable placeholder="关键词" title="搜索料号、名称、型号、品牌或采购单号" aria-label="采购关键词" /></label>
       <div class="purchase-analysis__actions">

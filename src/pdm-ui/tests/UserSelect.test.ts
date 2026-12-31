@@ -77,4 +77,21 @@ describe('共用人员选择', () => {
     expect(options().map(node => node.textContent?.trim())).toEqual(['张明', '王一'])
     expect((wrapper.vm as unknown as { chosen: string[] }).chosen).toEqual(['engineer.02'])
   })
+
+  it('兼容旧折叠参数，逐项显示和移除多名已选人员', async () => {
+    const values = ['person-a', 'person-b', 'person-c', 'person-d', 'person-e']
+    const names = ['王一', '张明', '杨莉', '赵强', '陈日华']
+    const chosen = ref([...values])
+    const options = values.map((value, index) => ({ value, label: names[index] }))
+    wrapper = mount(defineComponent({
+      components: { UserSelect },
+      setup: () => ({ chosen, options }),
+      template: '<UserSelect v-model="chosen" multiple collapse-tags><el-option v-for="item in options" :key="item.value" v-bind="item" /></UserSelect>',
+    }), { attachTo: document.body, global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    expect(wrapper.findAll('.el-tag').map(tag => tag.text())).toEqual(names)
+    await wrapper.findAll('.el-tag__close')[2]!.trigger('click')
+    expect(chosen.value).toEqual(values.filter(value => value !== 'person-c'))
+    expect(wrapper.findAll('.el-tag').map(tag => tag.text())).toEqual(names.filter(name => name !== '杨莉'))
+  })
 })

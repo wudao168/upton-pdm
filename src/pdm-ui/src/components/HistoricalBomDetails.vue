@@ -151,7 +151,7 @@ async function submit(undo?: Sheet) {
       <p>历史基线留存 U9 物料明细和原始总量，2D 工程图和 3D 模型均不适用。数量不乘套数。默认只选新增行，已手工维护和来源缺失的行保留。不会写入 U9。</p>
       <p v-if="sheets.some(s => s.rows.some(r => r.historicalRestrictionLabel))" class="pdm-inline-warning">已归档物料和虚拟件可纳入历史基线，禁止采购和正式发布。</p>
       <div class="history-actions">
-        <el-select v-if="!projectId" v-model="picked" multiple filterable collapse-tags clearable :disabled="busy || running"
+        <el-select v-if="!projectId" v-model="picked" multiple filterable clearable :disabled="busy || running"
           placeholder="选择历史项目" aria-label="历史项目" @change="sheets = []">
           <el-option v-for="t in targets" :key="t.projectId" :value="t.projectId" :label="t.code + ' · ' + t.name" />
         </el-select>

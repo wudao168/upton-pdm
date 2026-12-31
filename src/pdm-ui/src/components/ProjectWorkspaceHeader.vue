@@ -386,7 +386,7 @@ function drawingDocumentCount(project: ProjectSummary) {
           <span>找到 {{ filteredRootProjects.length }} 个项目</span>
         </div>
         <div class="pdm-project-browser-filters" aria-label="项目筛选">
-          <ElSelect v-model="projectTypeFilter" class="pdm-project-prefix-filter" aria-label="项目分类筛选" multiple clearable collapse-tags collapse-tags-tooltip placeholder="全部项目分类">
+          <ElSelect v-model="projectTypeFilter" class="pdm-project-prefix-filter" aria-label="项目分类筛选" multiple clearable placeholder="全部项目分类">
             <ElOption v-for="type in projectTypeOptions" :key="type.code" :value="type.code" :label="`${type.name} ${type.code}`" />
           </ElSelect>
           <ProjectProductFilters v-model="productFilter" :projects="rootProjects" />

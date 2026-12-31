@@ -519,7 +519,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
             <tr v-for="{ user, capability, access } in filteredUserRows" :key="user.username">
               <td v-if="canManageUsers" :title="user.username">{{ user.username }}</td>
               <td><PersonName :name="user.displayName || '姓名待补充'" /></td>
-              <td :title="roleNames(user)">{{ roleNames(user) }}</td>
+              <td class="user-role-names" :title="roleNames(user)">{{ roleNames(user) }}</td>
               <td :title="companyName(user.companyId ?? undefined)"><CompanyName :name="companyName(user.companyId ?? undefined)" /></td>
               <td :title="primaryUnitName(user.username)"><DepartmentName :names="unitPathNames(primaryMembership(user.username)?.unitId ?? '')" separator=" / " fallback="未分配" /></td>
               <td :title="otherMemberships(user.username).map(item => unitPath(item.unitId)).join('、')">
@@ -571,7 +571,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
         <p v-if="destinationError" role="alert">{{ destinationError }} <button type="button" class="pdm-secondary-action" @click="destinationAttempt++">重试</button></p>
         <p v-else-if="destinationCompany && !formAccess" role="status">正在读取目标公司的角色范围…</p>
         <p v-if="unavailableFormRoles.length" class="user-permission-note" role="status">请移除当前公司不可分配的角色（{{ unavailableFormRoles.join('、') }}）后再保存。</p>
-        <label>系统角色<el-select v-model="userForm.roles" :disabled="!formAccess" multiple filterable collapse-tags :max-collapse-tags="3" style="width:100%"><el-option v-for="role in assignableRoles" :key="role.role" :label="role.name" :value="role.role" /></el-select><small>可多选；第一个角色作为兼容主角色，实际权限按所有角色合并。</small></label>
+        <label>系统角色<el-select aria-label="系统角色" v-model="userForm.roles" :disabled="!formAccess" multiple filterable style="width:100%"><el-option v-for="role in assignableRoles" :key="role.role" :label="role.name" :value="role.role" /></el-select><small>可多选；第一个角色作为兼容主角色，实际权限按所有角色合并。</small></label>
         <label>主公司<CompanyNameField :name="activeCompanies.find(company => company.id === userForm.companyId)?.name"><select v-model="userForm.companyId" :disabled="!platformAdministrator || homeCompanyOptions.length < 2"><option v-for="company in homeCompanyOptions" :key="company.id" :value="company.id">{{ company.name }}</option></select></CompanyNameField></label>
         <template v-if="platformAdministrator">
           <label class="user-checkbox"><input v-model="userForm.crossCompanyView" type="checkbox" :disabled="!formAccess || lockedScope.length > 0 || !accessibleCompanyOptions.length"> 允许跨公司访问</label>
@@ -602,6 +602,7 @@ async function changeUserStatus(user: PdmUser, action: 'deactivate' | 'delete') 
 .user-company-context { display: grid; grid-template-columns: minmax(0, 390px); margin-bottom: 12px; padding: 12px 16px; }
 .user-company-context select { min-height: 36px; border: 1px solid var(--pdm-border); border-radius: 6px; padding: 0 10px; background: var(--pdm-surface); color: var(--pdm-text); }
 .user-directory { min-height: 0; display: flex; flex: 1 1 auto; flex-direction: column; padding: 16px; overflow: hidden; }
+.user-table-scroll td.user-role-names { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 .user-directory-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }.user-directory-heading h2 { margin: 0 0 4px; font-size: var(--pdm-font-size-heading); }.user-directory-heading p { margin: 0; color: var(--pdm-muted); font-size: 11px; }
 .user-directory-actions { display: flex; align-items: center; gap: 8px; }.user-directory-actions input { width: 280px; min-height: 36px; border: 1px solid var(--pdm-border); border-radius: 6px; padding: 0 11px; background: var(--pdm-surface); color: var(--pdm-text); }
 .user-table-scroll { width: 100%; min-height: 0; flex: 1 1 auto; overflow: auto; }.user-table-scroll table { width: 100%; min-width: 820px; table-layout: fixed; }.user-table-scroll table:not(.pdm-columns-resized) > colgroup > col.user-actions-column { width: 200px !important; }.user-table-scroll td { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

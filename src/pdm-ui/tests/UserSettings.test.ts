@@ -101,6 +101,28 @@ describe('UserSettings', () => {
     wrapper.unmount()
   })
 
+  it('编辑已有用户时完整显示全部已选角色并可逐项移除', async () => {
+    const selected = ['Engineer', 'PlanningManager', 'role-a', 'role-b', 'role-c']
+    const extra = [{ role: 'role-a', name: '标准化工程师' }, { role: 'role-b', name: '售前工程师' }, { role: 'role-c', name: '机械部门项目核对负责人' }]
+    const names = ['工程师', '计划管理', ...extra.map(role => role.name)]
+    vi.mocked(readUserManagementAccess).mockResolvedValue({ ...accessFor('org-1'), assignableRoleCodes: selected })
+    const wrapper = mountForAccess({ ...directory, users: [{ ...directory.users[0]!, companyId: 'org-1', roles: selected }] })
+    try {
+      await wrapper.setProps({ roleDirectory: { ...roles, roles: [...roles.roles, ...extra.map(role => ({ ...roles.roles[0]!, ...role }))] } })
+      await flushPromises()
+      expect(wrapper.get('.user-role-names').text()).toBe(names.join('、'))
+      await wrapper.findAll('.user-directory button').find(button => button.text() === '编辑')!.trigger('click')
+      await flushPromises()
+      const dialog = document.body.querySelector('.el-dialog')!
+      const tags = () => [...dialog.querySelectorAll('.el-select__selection .el-tag')].map(tag => tag.textContent?.trim())
+      expect(tags()).toEqual(names)
+      dialog.querySelector('.el-select__selection .el-tag__close')!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushPromises()
+      expect(tags()).toEqual(names.slice(1))
+      expect(wrapper.props('onSaveUser')).not.toHaveBeenCalled()
+    } finally { wrapper.unmount() }
+  })
+
   it('按服务端逐目标结果展示按钮和可分配角色，并响应用户维护权限撤销', async () => {
     const revoked = { ...directory.users[0], role: 'developer', roles: ['developer'], companyId: 'org-1' }
     const custom = { ...revoked, username: 'custom', displayName: '自定义角色测试', role: 'custom-maintainer', roles: ['custom-maintainer'] }

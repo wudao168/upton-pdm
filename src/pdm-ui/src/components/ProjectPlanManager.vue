@@ -2003,7 +2003,7 @@ onBeforeUnmount(() => window.removeEventListener('pdm-project-work-control-updat
               {{ toolbarPopup === 'filters' ? '收起筛选' : hasTimelineFilters ? '已筛选' : '筛选' }}<ChevronDown :size="13" />
             </button>
             <div class="pdm-plan-filters" :class="{ 'is-revealed': toolbarPopup === 'filters' }" role="group" aria-label="甘特图任务筛选">
-              <el-select v-model="timelineStageFilter" aria-label="筛选阶段" placeholder="全部阶段" multiple filterable clearable collapse-tags collapse-tags-tooltip><el-option v-for="name in timelineStageOptions" :key="name" :label="name" :value="name" /></el-select>
+              <el-select v-model="timelineStageFilter" aria-label="筛选阶段" placeholder="全部阶段" multiple filterable clearable><el-option v-for="name in timelineStageOptions" :key="name" :label="name" :value="name" /></el-select>
               <UserSelect v-model="timelineAssigneeFilter" aria-label="筛选责任人" placeholder="全部责任人" multiple filterable clearable><el-option v-for="person in timelineAssigneeOptions" :key="person.value" :label="person.label" :value="person.value" /></UserSelect>
               <button v-if="hasTimelineFilters" type="button" class="pdm-secondary-action" @click="clearTimelineFilters">清空筛选</button>
               <small role="status"><template v-if="taskSortPreview">正在保存任务顺序…</template><template v-else-if="hasTimelineFilters">匹配 {{ matchingPlanTasks.length }} / {{ planTaskEntries.length }} 项任务</template><template v-else>{{ planTaskEntries.length }} 项任务</template></small>
