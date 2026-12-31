@@ -2,7 +2,7 @@
 import ApprovalFlowInsertion from './ApprovalFlowInsertion.vue'
 import { conditionSummary } from '../approvalConditions'
 import type { ApprovalFlowNode, ApprovalWorkflowTemplate } from '../types'
-const props=defineProps<{nodes:ApprovalFlowNode[];flow:ApprovalWorkflowTemplate;selected:string;disabled:boolean;descriptions:string[];root?:boolean;allowConditions?:boolean;maxSteps?:number;lockRoute?:boolean}>()
+const props=defineProps<{nodes:ApprovalFlowNode[];flow:ApprovalWorkflowTemplate;selected:string;disabled:boolean;descriptions:string[];root?:boolean;allowConditions?:boolean;maxSteps?:number;lockRoute?:boolean;showNotification?:boolean}>()
 const emit=defineEmits<{
  select:[key:string]; insert:[nodes:ApprovalFlowNode[],index:number,kind:'Approval'|'Condition']; drop:[id:string,nodes:ApprovalFlowNode[],index:number]; addBranch:[node:ApprovalFlowNode]; shiftBranch:[node:ApprovalFlowNode,index:number,offset:number]
 }>()
@@ -46,6 +46,12 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
   <div class="insertion" @dragover.prevent @drop.prevent="drop($event,nodes.length)">
    <ApprovalFlowInsertion v-if="!lockRoute" :disabled="disabled" :full="flow.steps.length >= (maxSteps ?? (flow.code === 'expense-approval' ? 21 : 6))" :allow-conditions="allowConditions" label="在此处添加节点" @insert="insert(nodes.length,$event)" />
   </div>
+  <div v-if="root" class="approval-node-row approval-end-row">
+   <span class="endpoint">结束</span>
+   <div v-if="showNotification" class="copy-branch completion-copy-branch">
+    <button type="button" class="copy-node" :aria-pressed="selected === 'notification'" @click="emit('select', 'notification')">完成时抄送</button>
+   </div>
+  </div>
  </div>
 </template>
 <style scoped>
@@ -63,6 +69,13 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
   grid-column: 2;
   width: 100%;
 }
+.approval-node-row > .endpoint {
+  grid-column: 2;
+  justify-self: center;
+}
+.approval-end-row {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+}
 .copy-branch {
   grid-column: 3;
   display: flex;
@@ -75,6 +88,12 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
   flex: 0 0 min(24px, 20%);
   border-block-start: 1px dashed var(--pdm-theme-accent);
 }
+.completion-copy-branch {
+  padding-inline-end: 0;
+}
+.completion-copy-branch::before {
+  flex: 1 1 12px;
+}
 .copy-node {
   min-width: 0;
   max-width: 156px;
@@ -83,6 +102,7 @@ function insert(index:number,kind:'Approval'|'Condition'){emit('insert',props.no
   border: 1px dashed var(--pdm-theme-accent-border);
   background: var(--pdm-theme-accent-soft);
   text-align: start;
+  overflow-wrap: anywhere;
 }
 .copy-heading {
   display: block;

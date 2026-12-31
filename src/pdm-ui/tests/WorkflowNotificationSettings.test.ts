@@ -52,10 +52,36 @@ describe('完成抄送',()=>{
   const w=mount(WorkflowNotificationSettings,{props});await flushPromises();expect(w.get('[role="alert"]').text()).toContain('重新选择角色');await save(w);expect(api.saveWorkflowNotification).not.toHaveBeenCalled();
   await w.get('[aria-label="抄送对象1角色"]').setValue('TechnicalAssistant');await save(w);expect(api.saveWorkflowNotification).toHaveBeenCalled();w.unmount()
  })
- it('opens completion copies outside the flow canvas without changing approval nodes',async()=>{
-  const settings={} as PdmSystemSettings,onSave=vi.fn();const w=mount(ApprovalWorkflowSettings,{props:{settings,pending:false,onSave,roles,token:'token',companyId:'company',directory},global:{plugins:[ElementPlus]}});await flushPromises();
-  expect(w.findAll('.workflow-layout')).toHaveLength(8);expect(w.findAll('.flow-canvas').every(canvas=>!canvas.text().includes('业务完成通知'))).toBe(true);
-  const card=w.findAll('.workflow-card')[0]!;await card.get('.completion-copy-action').trigger('click');expect(card.get('.workflow-notifications').isVisible()).toBe(true);
-  await card.get('.workflow-notifications').findAll('button').find(button=>button.text()==='保存完成抄送')!.trigger('click');await flushPromises();expect(api.saveWorkflowNotification).toHaveBeenCalled();expect(onSave).not.toHaveBeenCalled();expect(settings).toEqual({});w.unmount()
+ it('从各流程的结束分支打开完成抄送，审批保存放在流程图内', async () => {
+  const settings = {} as PdmSystemSettings
+  const onSave = vi.fn()
+  const wrapper = mount(ApprovalWorkflowSettings, {
+   props: { settings, pending: false, onSave, roles, token: 'token', companyId: 'company', directory },
+   global: { plugins: [ElementPlus] },
+  })
+  try {
+   await flushPromises()
+   const cards = wrapper.findAll('.workflow-card')
+   expect(cards).toHaveLength(8)
+   for (const card of cards) {
+    expect(card.get('.workflow-card-title').findAll('button')).toHaveLength(0)
+    expect(card.get('.flow-canvas .flow-canvas-actions button').text()).toBe('保存审批设置')
+    expect(card.get('.flow-canvas .completion-copy-branch').element.previousElementSibling?.textContent).toBe('结束')
+    expect(card.get('.completion-copy-branch button').text()).toBe('完成时抄送')
+   }
+   const standard = cards[0]!
+   const branch = standard.get('.completion-copy-branch button')
+   await branch.trigger('click')
+   expect(branch.attributes('aria-pressed')).toBe('true')
+   expect(standard.get('.workflow-notifications').isVisible()).toBe(true)
+   await standard.get('.workflow-notifications').findAll('button').find(button => button.text() === '保存完成抄送')!.trigger('click')
+   await flushPromises()
+   expect(api.saveWorkflowNotification).toHaveBeenCalledWith('standard-release', expect.objectContaining({ expectedRowVersion: 3 }), 'token')
+   expect(onSave).not.toHaveBeenCalled()
+   expect(settings).toEqual({})
+   await wrapper.setProps({ token: undefined })
+   expect(wrapper.findAll('.completion-copy-branch')).toHaveLength(0)
+   expect(standard.get('.flow-canvas .flow-canvas-actions button').text()).toBe('保存审批设置')
+  } finally { wrapper.unmount() }
  })
 })

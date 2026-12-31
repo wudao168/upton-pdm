@@ -18,7 +18,7 @@ describe('ApprovalWorkflowSettings', () => {
       standard.vm.$emit('insert', standard.props('flow').layout!, 1, 'Condition')
       await flushPromises()
       expect(standard.findAll('.branch-path')).toHaveLength(2)
-      await wrapper.get('[aria-label="标准件BOM审批"] .workflow-card-title .pdm-primary-action').trigger('click')
+      await wrapper.get('[aria-label="标准件BOM审批"] .flow-canvas-actions .pdm-primary-action').trigger('click')
       expect(onSave).not.toHaveBeenCalled()
       expect(wrapper.text()).toContain('请为每个条件分支填写完整的判断规则')
     } finally { wrapper.unmount() }
@@ -55,7 +55,7 @@ describe('ApprovalWorkflowSettings', () => {
       expect(settings.approvalWorkflows).toBeUndefined()
       await wrapper.setProps({ settings: saved })
       await drawing.setValue('15')
-      await wrapper.get('[aria-label="标准件BOM审批"] .workflow-card-title .pdm-primary-action').trigger('click')
+      await wrapper.get('[aria-label="标准件BOM审批"] .flow-canvas-actions .pdm-primary-action').trigger('click')
       await flushPromises()
       expect(onSave.mock.calls[1]![0].approvalWorkflows?.reviewTiming?.drawingSeconds).toBe(12)
       await wrapper.setProps({ pending: true })
@@ -134,7 +134,7 @@ describe('ApprovalWorkflowSettings', () => {
       expect(outside.text()).toContain('所有计划外购买共用此流程')
       await outside.get(reviewer).setValue('采购经理审批')
       expect(standardCard.get(reviewer).element).toHaveProperty('value', '定制审批')
-      await outside.get('.workflow-card-title .pdm-primary-action').trigger('click')
+      await outside.get('.flow-canvas-actions .pdm-primary-action').trigger('click')
       await flushPromises()
       const saved = onSave.mock.calls[0]![0]
       expect(saved.approvalWorkflows?.standard).toEqual(standard)
@@ -144,7 +144,7 @@ describe('ApprovalWorkflowSettings', () => {
       expect(saved.approvalWorkflows?.plannedOutsidePurchase?.steps[1]?.name).toBe('采购经理审批')
       await wrapper.setProps({ settings: saved })
       await standardCard.get(reviewer).setValue('标准件复核')
-      await standardCard.get('.workflow-card-title .pdm-primary-action').trigger('click')
+      await standardCard.get('.flow-canvas-actions .pdm-primary-action').trigger('click')
       await flushPromises()
       expect(onSave.mock.calls[1]![0].approvalWorkflows?.plannedOutsidePurchase).toEqual(saved.approvalWorkflows?.plannedOutsidePurchase)
     } finally { wrapper.unmount() }
@@ -171,14 +171,14 @@ describe('ApprovalWorkflowSettings', () => {
     await checkbox.setValue(true)
     expect(flow.text()).toContain('工程师中任一人审核')
     expect(flow.find('[aria-label="电气发布审批紧急代批角色"]').exists()).toBe(false)
-    await flow.get('.workflow-card-title button').trigger('click')
+    await flow.get('.flow-canvas-actions button').trigger('click')
     await flushPromises()
     const first = onSave.mock.calls[0]![0] as PdmSystemSettings
     expect(first.approvalWorkflows?.electrical.steps[1]?.selfReviewRoleCodes).toEqual(['Engineer'])
     await flow.get('select[aria-label="审批人来源"]').setValue('ParentUnitManager')
     expect(flow.text()).not.toContain('互审岗位')
     expect(flow.find('[aria-label="电气发布审批紧急代批角色"]').exists()).toBe(true)
-    await flow.get('.workflow-card-title button').trigger('click')
+    await flow.get('.flow-canvas-actions button').trigger('click')
     await flushPromises()
     expect(onSave.mock.calls[1]![0].approvalWorkflows.electrical.steps[1].selfReviewRoleCodes).toBeUndefined()
     wrapper.unmount()
@@ -192,7 +192,7 @@ describe('ApprovalWorkflowSettings', () => {
       expect(select.get('option[value="ProjectExecutionUnitManager"]').text()).toBe('项目执行事业部主负责人')
       await select.setValue('ProjectExecutionUnitManager')
     }
-    await expense.get('.workflow-card-title button').trigger('click')
+    await expense.get('.flow-canvas-actions button').trigger('click')
     await flushPromises()
     const saved = onSave.mock.calls[0]![0] as PdmSystemSettings
     const steps = saved.approvalWorkflows!.expense!.steps.slice(1)
@@ -220,7 +220,7 @@ describe('ApprovalWorkflowSettings', () => {
     expect(flow.get('.copy-options').text()).toContain('发布审批抄送会自动附上项目号、子项目号（如有）、发布包号及节点或整包审批结果')
     await flow.get('.copy-options textarea').setValue('技术审核已完成')
     expect(flow.get('.flow-canvas').text()).toContain('技术审核已完成')
-    await flow.get('.workflow-card-title button').trigger('click')
+    await flow.get('.flow-canvas-actions button').trigger('click')
     const saved = onSave.mock.calls[0]![0] as PdmSystemSettings
     expect(saved.approvalWorkflows!.standard!.steps[1]).toMatchObject({
       requireAllApprovers: true, roleCodes: ['Engineer'], conditionRole: null,
