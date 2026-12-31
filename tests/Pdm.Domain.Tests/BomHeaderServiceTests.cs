@@ -1834,11 +1834,14 @@ public sealed class BomHeaderServiceTests
     internal sealed class ApprovalAutomationClient : IU9OpenApiClient, IU9BomQueryClient
     {
         public Dictionary<string, U9BomItemValidity> ItemValidity { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public IU9BomQueryClient? ValidityClient { get; set; }
         public List<string[]> ValidityRequests { get; } = [];
         public Task<IReadOnlyDictionary<string, U9BomItemValidity>> QueryBomItemValidityAsync(
             string baseUrl, string token, string organizationCode, IReadOnlyList<string> itemCodes, CancellationToken ct)
         {
             ValidityRequests.Add(itemCodes.ToArray());
+            if (ValidityClient is not null)
+                return ValidityClient.QueryBomItemValidityAsync(baseUrl, token, organizationCode, itemCodes, ct);
             return Task.FromResult<IReadOnlyDictionary<string, U9BomItemValidity>>(itemCodes.Distinct()
                 .ToDictionary(code => code, code => ItemValidity.GetValueOrDefault(code, new U9BomItemValidity(new(1900, 1, 1), DateOnly.MaxValue))));
         }

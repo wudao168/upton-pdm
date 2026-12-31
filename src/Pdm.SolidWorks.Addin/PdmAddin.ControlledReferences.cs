@@ -292,6 +292,11 @@ public sealed partial class PdmAddin
 
     private static HashSet<string> ValidateControlledLoadedSources(IModelDoc2 opened, string rootPath,
         ControlledOpenManifestDto manifest, ISldWorks app, ISet<string> missingComponents = null, bool allowMissingDrawingModels = true)
+        => ValidateControlledLoadedSourcesCore(opened, rootPath, manifest, app, missingComponents, allowMissingDrawingModels, null);
+
+    private static HashSet<string> ValidateControlledLoadedSourcesCore(IModelDoc2 opened, string rootPath,
+        ControlledOpenManifestDto manifest, ISldWorks app, ISet<string> missingComponents, bool allowMissingDrawingModels,
+        Action<IView, string> observeDrawingView, bool requireWorkingViewPaths = false)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(rootPath));
         var expected = ControlledOpenBoundary.Paths(directory, manifest);
@@ -571,7 +576,8 @@ public sealed partial class PdmAddin
                     if (string.IsNullOrWhiteSpace(path)) path = view.GetReferencedModelName();
                     if (loaded != null) Check(path, "工程图模型", false);
                     else CheckDeferred(path, "工程图模型", false, mayBeMissing: allowMissingDrawingModels,
-                        requireExactPath: !allowMissingDrawingModels);
+                        requireExactPath: requireWorkingViewPaths || !allowMissingDrawingModels);
+                    if (ReferenceEquals(model, opened)) observeDrawingView?.Invoke(view, path);
                     Visit(loaded, view);
                 }
         }

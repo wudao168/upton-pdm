@@ -1688,10 +1688,6 @@ export async function readProcurementFileBlob(projectId: string, materialCode: s
   return response.blob()
 }
 
-export function refreshProjectProcurementTracking(projectId: string, token: string): Promise<{ message: string }> {
-  return requestJson<{ message: string }>(`/api/projects/${projectId}/procurement-tracking/refresh`, { method: 'POST' }, token)
-}
-
 export function getU9ProcurementSyncStatus(token: string): Promise<U9ProcurementSyncStatusResponse> {
   return requestJson<U9ProcurementSyncStatusResponse>('/api/u9-procurement-sync/status', {}, token)
 }

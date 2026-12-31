@@ -15,13 +15,14 @@ internal static partial class Program
  static async Task DrawingCheckoutLatestScenario(string output)
  {
   Directory.CreateDirectory(output);
-  foreach(var scenario in new[]{"loaded-clean","duplicate-close-event","isolated-copy","unloaded-clean","disk-edit","memory-edit","readonly-memory-edit","late-memory-edit","late-disk-edit",
+  foreach(var scenario in new[]{"active-different-version","loaded-clean","duplicate-close-event","isolated-copy","unloaded-clean","disk-edit","memory-edit","readonly-memory-edit","late-memory-edit","late-disk-edit",
    "bad-binding","new-reference","corrupt-download","prepare-failed","reload-modified","wrong-close-event","foreign-model","wrong-second-sheet",
    "archive-loaded-clean","archive-unloaded-clean","archive-disk-edit","archive-memory-edit"})
   using(var fixture=new DiscardPathFixture())
   {
    var forArchive=scenario.StartsWith("archive-",StringComparison.Ordinal);
    var mode=forArchive?scenario.Substring("archive-".Length):scenario;
+   var activeDrawing=mode=="active-different-version";
    void Check(bool value,string message){TreeCheck(value,message);Console.WriteLine("PASS: "+scenario+"："+message);}
    var plugin=fixture.Plugin;var project=(Guid)Get(fixture.Manifest,"ProjectId");var session=(Guid)Field(plugin,"checkoutSessionId");
    var folder=Path.GetDirectoryName(fixture.CurrentPath);var drawing=fixture.AddWorkingPart("DRAWING.SLDDRW");Set(drawing,"Kind",Enum.Parse(Type("CadDocumentKind"),"Drawing"));
@@ -69,7 +70,7 @@ internal static partial class Program
    SetField(plugin,"application",new AssemblyProxy(appType,call=>{
     nativeCalls.Add(call.MethodName+"; closed="+reloading);
     switch(call.MethodName){case "GetDocuments":return new[]{part,totalModel}.Concat(mode=="foreign-model"?new[]{foreignModel}:Array.Empty<object>()).Concat(!reloading&&mode!="unloaded-clean"?new[]{native}:Array.Empty<object>()).ToArray();
-     case "get_ActiveDoc":return native;
+     case "get_ActiveDoc":return activeDrawing?native:part;
      case "add_FileCloseNotify":closing=(Delegate)call.Args[0];return null;case "remove_FileCloseNotify":closing=null;return null;
      case "CloseAndReopen2":
       reloads++;receivedOptions=(int)call.Args[1];if(mode=="reload-modified"){call.Args[2]=null;return 2;}
@@ -83,7 +84,9 @@ internal static partial class Program
      default:throw new Exception("不得切换或关闭模型："+call.MethodName);}
    }).GetTransparentProxy());
    ((IDictionary)Field(plugin,"controlledOpenManifests")).Add(folder+Path.DirectorySeparatorChar,fixture.Manifest);
-   SetField(plugin,"currentTree",drawing);
+   // A clean linked drawing can still refresh from the active model. The currently
+   // edited drawing itself must stay open when the server has a different version.
+   SetField(plugin,"currentTree",activeDrawing?drawing:fixture.Node);
    var handler=new DrawingGetHandler(document,latest,old,requested,mode=="corrupt-download"?new byte[]{1,2}:bytes,session,()=>{
     if(mode=="late-memory-edit")dirty=true;
     if(mode=="late-disk-edit"){File.SetAttributes(path,FileAttributes.Normal);File.AppendAllText(path," new disk edit");}
@@ -102,6 +105,8 @@ internal static partial class Program
     File.WriteAllText(Path.Combine(output,scenario+".txt"),failure?.ToString()??"success");
     File.WriteAllLines(Path.Combine(output,scenario+"-calls.txt"),nativeCalls);
     Check((failure==null)==success,success?"旧版副本成功取得最新版并获取权限":"异常或修改状态安全停止，返回中文说明");
+    if(activeDrawing)Check(handler.Downloads==0&&reloads==0&&failure.Message.Contains("DRAWING.SLDDRW"),
+     "当前工程图版本不一致时提示图档，保留窗口，不下载、不重载");
     if(success)
     {
      Check(WorkingReuseHash(path)==latestHash&&handler.Checkouts==(forArchive?0:1)&&handler.Downloads==1,

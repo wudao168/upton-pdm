@@ -1290,6 +1290,8 @@ internal sealed class SolidWorksReferenceTreeScanner
                             && !FilesHaveSameContent(expected.FullPath, path))
                             throw new InvalidOperationException("工程图“" + drawing.FileName + "”仍引用旧目录中内容不同的模型，已停止整体存档。请更新工程图引用并保存后重试：" + path);
                         reference.DocumentId = metadata.DocumentId;
+                        if (PdmDocumentIdentityStore.IsControlledWorkspacePath(path))
+                            reference.ProvenanceProjectId = metadata.ProjectId;
                         reference.OpenedVersionId = metadata.VersionId;
                         reference.OpenedRevision = reference.CurrentRevision = reference.Revision = metadata.Revision;
                     }

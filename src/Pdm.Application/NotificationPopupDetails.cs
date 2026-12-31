@@ -30,6 +30,8 @@ public sealed record NotificationPopupDetails(Guid NotificationId, string Title,
             ReleaseDrawingReworkNotifications.Category => DrawingRelease(notice, content, returnComment, resubmitted: false),
             "ReleaseApprovalRejected" => Rejected(notice, content, drawingReview: false),
             "DrawingReviewChangesRequested" => Rejected(notice, content, drawingReview: true),
+            _ when NotificationReminderRules.IsReleasePublication(notice) => CreateDetails(notice, "查看发布单", false, null,
+                "请核对本次 BOM 发布内容及后续采购、制造安排。", ReleaseFields(Before(content, " 已发布") ?? content, "发布单")),
             _ => CreateDetails(notice, type switch
             {
                 "project-todo" => "查看待办",

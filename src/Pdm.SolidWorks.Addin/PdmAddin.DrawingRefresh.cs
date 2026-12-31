@@ -62,13 +62,16 @@ public sealed partial class PdmAddin
             + "未切换、保存上层装配体。");
         void RequireUnchanged(string expectedHash)
         {
-            if (requireClosed && FindLoadedDocument(path) != null)
+            var openDrawing = FindLoadedDocument(path);
+            if (openDrawing != null && PathsEqual(currentTree?.FullPath, path))
+                throw Conflict("当前打开的是其他版本，请先保留修改，再从工作区打开最新版");
+            if (requireClosed && openDrawing != null)
                 throw Conflict("核对期间旧工程图已重新打开，请关闭后再获取");
             if (!PdmDocumentIdentityStore.TryReadLocalMetadata(path, out var current)
                 || current.DocumentId != id || current.ProjectId != projectId || current.VersionId != binding.VersionId)
                 throw Conflict("等待期间本地版本关联发生变化，请刷新后重试");
             var hashMatches = string.Equals(ComputeFileHash(path), expectedHash, StringComparison.OrdinalIgnoreCase);
-            var dirty = FindLoadedDocument(path)?.GetSaveFlag() == true;
+            var dirty = openDrawing?.GetSaveFlag() == true;
             var hasDraft = localEdits.TryGetValue(id, out var draft) && !draft.Closed;
             if (hashMatches && !dirty && !hasDraft) return;
             if (hashMatches && dirty && !hasDraft && WorkingReuseCommittedMemoryMatches(path, new ControlledOpenFileDto
@@ -189,7 +192,8 @@ public sealed partial class PdmAddin
                     if (error != 0 || !installed || reopened == null || !PathsEqual(reopened.GetPathName(), path))
                         throw Conflict("工程图最新版重载尚未完成，原副本备份已保留");
                     if (!(reopened is IDrawingDoc)) throw new IOException("SolidWorks返回的文件不是工程图，未获取权限。");
-                    ValidateControlledLoadedSources(reopened, path, manifest, application, missing, allowMissingDrawingModels: true);
+                    ValidateControlledLoadedSourcesCore(reopened, path, manifest, application, missing,
+                        allowMissingDrawingModels: true, observeDrawingView: null, requireWorkingViewPaths: true);
                 }
                 finally { events.FileCloseNotify -= prepare; }
             }

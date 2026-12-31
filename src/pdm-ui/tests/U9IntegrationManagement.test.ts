@@ -233,6 +233,33 @@ describe('U9IntegrationManagement', () => {
     wrapper.unmount()
   })
 
+  it('区分采购跟踪的状态刷新和立即同步', async () => {
+    const wrapper = mountPage()
+    const confirm = vi.spyOn(ElMessageBox, 'confirm')
+      .mockRejectedValueOnce('cancel')
+      .mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    try {
+      await flushPromises()
+      await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '料品同步')!.trigger('click')
+      await flushPromises()
+      const card = wrapper.get('[aria-label="U9C采购跟踪自动全量刷新"]')
+      await card.findAll('button').find(button => button.text() === '刷新状态')!.trigger('click')
+      await flushPromises()
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(2)
+      expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
+      const synchronize = card.findAll('button').find(button => button.text() === '立即同步')!
+      await synchronize.trigger('click')
+      await flushPromises()
+      expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
+      await synchronize.trigger('click')
+      await flushPromises()
+      expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token')
+    } finally {
+      confirm.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
   it('料品同步显示动态分类的定时全量同步状态，不再提供样本导入', async () => {
     const wrapper = mountPage()
     await flushPromises()

@@ -3,11 +3,79 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using SolidWorks.Interop.sldworks;
 
 namespace Upton.Pdm.SolidWorks;
 
 public sealed partial class PdmAddin
 {
+    private static InvalidOperationException DrawingPreviewCheckoutConflict(string fileName) =>
+        new InvalidOperationException("当前工程图是预览或历史副本：" + fileName
+            + "。已保留窗口和修改。请先保留未保存内容，关闭该预览后从工作区打开最新版，再获取编辑权限。");
+
+    // A drawing may be reopened by SOLIDWORKS after the in-memory open manifest
+    // was lost. Use a fresh server manifest as a candidate only. The caller still
+    // checks file baselines, native views and leases before caching this context.
+    private static KeyValuePair<string, ControlledOpenManifestDto> DrawingCheckoutContext(string path,
+        Guid projectId, Guid rootId, ControlledOpenManifestDto latest, IReadOnlyList<BatchOperationItem> selected)
+    {
+        var folder = NormalizeDirectory(Path.GetDirectoryName(path));
+        if (latest?.Files == null || latest.ProjectId != projectId || latest.RootDocumentId != rootId
+            || !IsCurrentProjectWorkingPath(path, latest.ProjectCode)
+            || !PathsEqual(path, ManagedCadPaths.Resolve(folder, latest.RootRelativePath))
+            || !latest.Files.Any(f => f.IsRoot && f.DocumentId == rootId && f.VersionId == latest.RootVersionId)
+            || latest.Files.GroupBy(f => f.DocumentId).Any(group => group.Count() != 1))
+            throw DrawingContextMismatch(Path.GetFileName(path));
+        var context = new KeyValuePair<string, ControlledOpenManifestDto>(folder, latest);
+        foreach (var item in selected)
+            if (FindWorkingManifestFile(context, item.Node.DocumentId, item.Node.FullPath) == null)
+                throw DrawingContextMismatch(item.Node.FileName);
+        foreach (var file in latest.Files.Where(file => file.DocumentId == rootId
+            || selected.Any(item => item.Node.DocumentId == file.DocumentId)))
+        {
+            var local = ControlledReferenceMaterializer.ManifestPath(folder, file);
+            if (!IsPathWithinDirectory(local, folder) || !File.Exists(local)
+                || !WorkingReuseBindingMatches(local, projectId, file))
+                throw DrawingContextMismatch(file.FileName);
+        }
+        return context;
+    }
+
+    private void VerifyDrawingCheckoutViews(IModelDoc2 drawing, string path, ControlledOpenManifestDto scope,
+        IReadOnlyList<BatchOperationItem> selected, ISet<string> missing)
+    {
+        if (!ReferenceEquals(FindLoadedDocument(path), drawing) || !(drawing is IDrawingDoc)
+            || !PathsEqual(drawing.GetPathName(), path))
+            throw DrawingContextMismatch(Path.GetFileName(path));
+        ControlledOpenBoundary.RequireLoadedSources(application, path, scope);
+        var models = selected.Where(item => item.Node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly)
+            .Select(item => item.Node).ToArray();
+        var modelPaths = models.ToLookup(m => m.FullPath, StringComparer.OrdinalIgnoreCase);
+        var verifiedModels = new Dictionary<string, ControlledOpenFileDto>(StringComparer.OrdinalIgnoreCase);
+        var views = new CadTreeNode { Kind = CadDocumentKind.Drawing, FullPath = path,
+            FileName = Path.GetFileName(path), DocumentId = scope.RootDocumentId };
+        ValidateControlledLoadedSourcesCore(drawing, path, scope, application, missing, true, (view, modelPath) =>
+        {
+            if (models.Length == 0 || string.IsNullOrWhiteSpace(modelPath)) return;
+            if (!verifiedModels.TryGetValue(modelPath, out var file))
+            {
+                var matched = modelPaths[modelPath].FirstOrDefault() ?? models.FirstOrDefault(m => PathsEqual(m.FullPath, modelPath));
+                if (matched == null) return;
+                file = scope.Files.FirstOrDefault(f => f.DocumentId == matched.DocumentId);
+                if (file == null || !WorkingReuseBindingMatches(modelPath, scope.ProjectId, file))
+                    throw DrawingContextMismatch(matched.FileName);
+                verifiedModels.Add(modelPath, file);
+            }
+            views.ReferencedModels.Add(new CadTreeNode { Kind = DocumentKindFromPath(modelPath),
+                FileName = file.FileName, FullPath = modelPath, Configuration = view.ReferencedConfiguration,
+                DocumentId = file.DocumentId, OpenedVersionId = file.VersionId, ProvenanceProjectId = scope.ProjectId });
+        }, requireWorkingViewPaths: true);
+        if (models.Length == 0) return;
+        views.DrawingViewsRead = true;
+        var resolve = CreateArchiveEntryResolver(views);
+        foreach (var model in models) resolve(model);
+    }
+
     private async Task<bool> TryAcquireDrawingWorkingCopiesAsync(IReadOnlyList<BatchOperationItem> selected, Guid projectId)
     {
         if (selected.Count == 0 || selected.Any(item => item.Node.Kind != CadDocumentKind.Drawing

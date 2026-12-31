@@ -57,6 +57,7 @@ public sealed class NotificationReminderService(
             return new(visibleNotifications, [], []);
         }
 
+        selected = await FilterBomPublicationPopupsAsync(tenant, selected, null, ct);
         var codes = await ReadHandoffProjectCodesAsync(tenant, selected, ct);
         return new(visibleNotifications, selected.Select(notice => notice.Id).ToArray(),
             NotificationPopupDetails.ForInbox(selected, codes, returnComments));
@@ -104,7 +105,7 @@ public sealed class NotificationReminderService(
                 && (!ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category)
                     || grant.Allows("release.view") && grant.Allows("project.tab.documents.view"));
         }
-        var allowed = visible.Where(CanView).ToArray();
+        var allowed = await FilterBomPublicationPopupsAsync(tenant, visible.Where(CanView).ToArray(), grants, ct);
         var admitted = await popupState.AdmitAsync(tenant, allowed.Where(notice => !openIds.Contains(notice.Id))
             .Select(notice => new OpenNotificationPopup(notice.Id, now, materialIds.Contains(notice.Id) ? notice.ProjectId : null))
             .ToArray(), ct);
@@ -120,6 +121,36 @@ public sealed class NotificationReminderService(
 
     public Task DismissPopupAsync(CurrentTenant tenant, Guid id, CancellationToken ct) =>
         popupState.DismissAsync(tenant, id, clock.GetUtcNow(), ct);
+
+    private async Task<IReadOnlyList<UserNotification>> FilterBomPublicationPopupsAsync(CurrentTenant tenant,
+        IReadOnlyList<UserNotification> notices, IReadOnlyDictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot>? grants, CancellationToken ct)
+    {
+        var publications = notices.Where(NotificationReminderRules.IsReleasePublication).ToArray();
+        if (publications.Length == 0) return notices;
+
+        var allowed = new HashSet<Guid>();
+        if (tenant.HasPermission(AuthorizationActions.BusinessNotifications))
+        {
+            if (grants is null)
+            {
+                var ids = publications.Select(notice => notice.ProjectId!.Value).Distinct().ToArray();
+                var projects = (await repository.FindProjectsAsync(ids, ct)).Where(project => project.OrganizationId == tenant.CompanyId).ToArray();
+                grants = await AuthorizationPolicy.ReadProjectGrantsAsync(repository, projects.Select(project => project.Id).ToArray(), projects, tenant.Username, ct);
+            }
+            foreach (var group in publications.GroupBy(notice => notice.ReleasePackageId!.Value))
+            {
+                var qualified = group.Where(notice => grants.TryGetValue(notice.ProjectId!.Value, out var grant)
+                    && grant.Allows(PermissionCodes.ProjectContentView)
+                    && (grant.Allows("release.view") || grant.Allows(ElectricalReleasePermissions.View))).ToArray();
+                if (qualified.Length == 0) continue;
+                var package = await repository.FindReleasePackageAsync(group.Key, ct);
+                if (package?.State != ReleasePackageState.Published || !NotificationReminderRules.IsBomPublicationScope(package.Scope)) continue;
+                foreach (var notice in qualified)
+                    if (ProjectBomAccess.CanReadRelease(grants[notice.ProjectId!.Value], package)) allowed.Add(notice.Id);
+            }
+        }
+        return notices.Where(notice => !NotificationReminderRules.IsReleasePublication(notice) || allowed.Contains(notice.Id)).ToArray();
+    }
 
     private async Task<Dictionary<Guid, string>> ReadHandoffProjectCodesAsync(CurrentTenant tenant,
         IReadOnlyList<UserNotification> notifications, CancellationToken ct)

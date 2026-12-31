@@ -28,7 +28,9 @@ internal sealed class ProjectBomAccess
             throw new UnauthorizedAccessException("当前账号没有该项目对应类别的 BOM 操作权限，请核对权限中心的授权和项目分工。");
     }
 
-    public bool CanReadRelease(ReleasePackage package) =>
+    public bool CanReadRelease(ReleasePackage package) => CanReadRelease(grant, package);
+
+    internal static bool CanReadRelease(AuthorizationPolicy.ProjectGrantSnapshot grant, ReleasePackage package) =>
         package.Scope != ReleaseScope.ElectricalDrawing && package.ProjectId == grant.Resource.Project.Id && (grant.Allows("release.view")
             || ElectricalReleasePermissions.IsElectrical(package.Scope) && grant.Allows(ElectricalReleasePermissions.View));
 

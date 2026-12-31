@@ -168,19 +168,18 @@ internal sealed partial class BatchOperationDialog
                         ? initialArchivePaths.Contains(SelectionKey(item.Node))
                         : IsArchiveChange(item.Node)))
                         checkedPaths.Add(SelectionKey(item.Node));
-                if (!selectChangedItems && initialArchivePaths != null)
+                // Opening the dialog from a drawing never opts its models into
+                // submission. The user can still select them or request all changes.
+                if (!selectChangedItems && initialArchivePaths != null && root.Kind != CadDocumentKind.Drawing)
                 {
                     var requested = eligible.Where(item => initialArchivePaths.Contains(SelectionKey(item.Node))
                         && CanSelectForCheckIn(item.Node, username)).Select(item => item.Node).ToArray();
-                    var requestedDrawings = requested.Where(node => node.Kind == CadDocumentKind.Drawing).ToArray();
                     var requestedModels = requested.Where(node => node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly).ToArray();
                     foreach (var item in eligible.Where(item => IsArchiveChange(item.Node) && CanSelectNode(item.Node)))
                     {
                         var node = item.Node;
                         if (node.Kind == CadDocumentKind.Drawing
-                            ? requestedModels.Any(model => PdmAddin.DrawingUsesWorkingModel(node, model))
-                            : node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly
-                                && requestedDrawings.Any(drawing => PdmAddin.DrawingUsesWorkingModel(drawing, node)))
+                            && requestedModels.Any(model => PdmAddin.DrawingUsesWorkingModel(node, model)))
                             checkedPaths.Add(SelectionKey(node));
                     }
                 }

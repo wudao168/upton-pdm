@@ -25,12 +25,53 @@ public sealed class U9OpenApiClientTests
         Assert.Equal(51, result.Count);
         Assert.Equal(2, handler.Requests.Count);
         Assert.All(result.Values, item => Assert.Equal(new U9BomItemValidity(new(2020, 1, 1), DateOnly.MaxValue), item));
-        Assert.All(handler.Requests, request =>
+        Assert.All(handler.Requests, (request, index) =>
         {
             Assert.EndsWith("/webapi/CommonEntity/Query", request.Url);
             using var json = JsonDocument.Parse(request.Body);
-            Assert.Equal("7", json.RootElement.GetProperty("Filters")[0].GetProperty("Value").GetString());
+            var filters = json.RootElement.GetProperty("Filters");
+            Assert.Equal(2, filters.GetArrayLength());
+            Assert.Equal("Org.Code", filters[0].GetProperty("Field").GetString());
+            Assert.Equal("7", filters[0].GetProperty("Value").GetString());
+            Assert.Equal("Code", filters[1].GetProperty("Field").GetString());
+            Assert.Equal(index == 0 ? "in" : "eq", filters[1].GetProperty("Operator").GetString());
+            Assert.Equal(string.Join(',', codes.Skip(50 * index).Take(50)), filters[1].GetProperty("Value").GetString());
         });
+    }
+
+    [Fact]
+    public async Task BomValidity_DelimiterInCodeIsNotAList()
+    {
+        string Page(string code) => JsonSerializer.Serialize(new { ResCode = 0, Data = new[] { new {
+            Code = code, Org = new { Code = "7" }, Effective = new { IsEffective = true,
+                EffectiveDate = "2000-01-01 00:00:00", DisableDate = "9999-12-31 00:00:00" } } } });
+        var handler = new SequenceHandler(Page("A,B"), Page("C"));
+        using var http = new HttpClient(handler);
+        var result = await new U9OpenApiClient(http).QueryBomItemValidityAsync(
+            "http://u9.example.test/U9", "token", "7", ["A,B", "C"], default);
+        Assert.Equal(2, result.Count);
+        using var body = JsonDocument.Parse(handler.Requests.First().Body);
+        var filter = body.RootElement.GetProperty("Filters")[1];
+        Assert.Equal("eq", filter.GetProperty("Operator").GetString());
+        Assert.Equal("A,B", filter.GetProperty("Value").GetString());
+    }
+
+    [Theory]
+    [InlineData(null, "7", 1, "缺少料号")]
+    [InlineData("OTHER", "7", 1, "查询范围外")]
+    [InlineData("02011000003", "8", 1, "与组织 7 不符")]
+    [InlineData("02011000003", null, 1, "组织缺失")]
+    [InlineData("02011000003", "7", 2, "重复返回料号 02011000003")]
+    [InlineData("02011000003", "7", 0, "未返回料号 02011000003")]
+    public async Task BomValidity_ExplainsWhyTheBatchIsRejected(string? code, string? org, int count, string reason)
+    {
+        var row = new { Code = code, Org = new { Code = org }, Effective = new { IsEffective = true,
+            EffectiveDate = "2020-01-01", DisableDate = "9999-12-31" } };
+        using var http = new HttpClient(new RecordingHandler(JsonSerializer.Serialize(new {
+            ResCode = 0, TotalCount = count, Data = Enumerable.Repeat(row, count) })));
+        var error = await Assert.ThrowsAsync<PdmRuleException>(() => new U9OpenApiClient(http)
+            .QueryBomItemValidityAsync("http://u9.example.test/U9", "token", "7", ["02011000003"], default));
+        Assert.Contains(reason, error.Message);
     }
 
     [Theory]

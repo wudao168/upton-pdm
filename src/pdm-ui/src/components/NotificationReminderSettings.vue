@@ -10,7 +10,7 @@ const props = defineProps<{ token: string; companyId: string; scope: 'company' |
 const emit = defineEmits<{ changed: [] }>()
 const current = ref<NotificationReminderSettings>()
 const popupTypes = computed(() => current.value?.messageTypes
-  .filter(t => ['drawing-rework', 'edit-handoff', 'system', 'project-todo', 'bom-unreleased'].includes(t.code))
+  .filter(t => ['bom-published', 'drawing-rework', 'edit-handoff', 'system', 'project-todo', 'bom-unreleased'].includes(t.code))
   .map(t => t.code === 'project-todo' ? { ...t, name: '计划变更' } : t) ?? [])
 const loading = ref(false)
 const saving = ref(false)
@@ -113,7 +113,7 @@ onUnmounted(() => { requestId++ })
       </fieldset>
       <fieldset :disabled="saving || usingDefaults || !effectiveRule?.enabled" class="pdm-notification-settings__types">
         <legend>弹窗消息类型</legend>
-        <p>常规待办和审批只在「我的待办」中显示，抄送及办理结果在「系统消息」中查看。</p>
+        <p>常规待办和审批可在「我的待办」中查看。勾选「BOM 发布完成」后，符合接收范围的发布消息也会显示弹窗。</p>
         <label v-for="type in popupTypes" :key="type.code" class="pdm-notification-settings__option">
           <input type="checkbox" :checked="effectiveRule?.messageTypes.includes(type.code)" @change="toggleType(type.code)" />
           {{ type.name }}

@@ -136,8 +136,12 @@ public sealed partial class PdmAddin
     }
 
     private void ApplyPassiveDocumentAccess(CadTreeNode tree, IReadOnlyDictionary<Guid, DocumentDto> documents)
+        => ApplyTreeDocumentAccess(tree, EnumerateCadNodes(tree), documents);
+
+    private void ApplyTreeDocumentAccess(CadTreeNode tree, IEnumerable<CadTreeNode> nodes,
+        IReadOnlyDictionary<Guid, DocumentDto> documents)
     {
-        foreach (var node in EnumerateCadNodes(tree))
+        foreach (var node in nodes)
         {
             // A fresh read is authoritative even when a file disappeared from the
             // permitted scope or an older server omitted its authorization result.

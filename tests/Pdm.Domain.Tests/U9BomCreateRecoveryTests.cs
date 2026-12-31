@@ -10,6 +10,30 @@ public sealed class U9BomCreateRecoveryTests(Xunit.Abstractions.ITestOutputHelpe
 {
     private const string Mother = "02011000003";
     private const ProjectBomHeaderKind Electrical = ProjectBomHeaderKind.Electrical;
+    private sealed class ValidityHandler(bool missing = false) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Calls++;
+            Assert.Equal("/U9/webapi/CommonEntity/Query", request.RequestUri!.AbsolutePath);
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var filters = body.RootElement.GetProperty("Filters");
+            Assert.Equal("Org.Code", filters[0].GetProperty("Field").GetString());
+            Assert.Equal("7", filters[0].GetProperty("Value").GetString());
+            Assert.Equal("Code", filters[1].GetProperty("Field").GetString());
+            Assert.Equal("in", filters[1].GetProperty("Operator").GetString());
+            var codes = filters[1].GetProperty("Value").GetString()!.Split(',');
+            Assert.Equal(35, codes.Distinct().Count());
+            Assert.Contains(Mother, codes);
+            var rows = codes.Reverse().Where(code => !missing || code is not ("01020158086" or "01010005126"))
+                .Select(code => new { Code = code, Org = new { Code = "7" }, Effective = new {
+                    IsEffective = true, EffectiveDate = code == Mother ? "2020-01-01 00:00:00" : "2000-01-01 00:00:00",
+                    DisableDate = "9999-12-31 23:59:59" } });
+            return new(System.Net.HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { ResCode = 0, Data = rows })) };
+        }
+    }
+
     private sealed class Clock : TimeProvider
     {
         public DateTimeOffset Now = DateTimeOffset.Parse("2026-12-31T12:57:11+08:00");
@@ -86,6 +110,9 @@ public sealed class U9BomCreateRecoveryTests(Xunit.Abstractions.ITestOutputHelpe
     {
         var f = new Fixture();
         await f.Seed(historicalRoot: true);
+        var handler = new ValidityHandler();
+        using var http = new HttpClient(handler);
+        f.Client.ValidityClient = new U9OpenApiClient(http);
         var root = JsonSerializer.Serialize(f.Client.RootBom);
         var clock = Stopwatch.StartNew();
         var preview = (await f.Preview()).WritePreview!;
@@ -110,6 +137,8 @@ public sealed class U9BomCreateRecoveryTests(Xunit.Abstractions.ITestOutputHelpe
         Assert.Equal(ProjectBomU9AutomaticState.UpToDate, (await f.Run()).State);
         Assert.Equal(ProjectBomU9SyncState.UpToDate, (await f.Preview()).State);
         Assert.Equal(checks, f.Client.ValidityRequests.Count);
+        Assert.Equal(checks, handler.Calls);
+        Assert.True(checks >= 2);
         Assert.Equal(root, JsonSerializer.Serialize(f.Client.RootBom));
         Assert.Equal(0, f.Client.ItemWriteCount);
         Assert.Equal(1, f.Client.BomWriteCount);
@@ -118,6 +147,25 @@ public sealed class U9BomCreateRecoveryTests(Xunit.Abstractions.ITestOutputHelpe
         Assert.Equal(63m, ledger.Rows.Sum(row => row.UsageQty));
         Assert.Null(ledger.Pending);
         output.WriteLine($"P702248 手动={manual} 34行/63件 日期={f.Client.LastBomEffectiveDate} 预览={elapsed:F2}ms 执行={write:F2}ms 重复核对={clock.Elapsed.TotalMilliseconds:F2}ms 料号写入=0 BOM写入=1 历史主表未变化");
+    }
+
+    [Fact]
+    public async Task P702248_MissingChildValidity_BlocksBothPathsWithoutCreatingAnything()
+    {
+        var f = new Fixture();
+        await f.Seed(historicalRoot: true);
+        using var http = new HttpClient(new ValidityHandler(missing: true));
+        f.Client.ValidityClient = new U9OpenApiClient(http);
+        var root = JsonSerializer.Serialize(f.Client.RootBom);
+        var manual = await Assert.ThrowsAsync<PdmRuleException>(f.Preview);
+        var automatic = await Assert.ThrowsAsync<PdmRuleException>(f.Run);
+        Assert.Equal(manual.Message, automatic.Message);
+        Assert.Contains("01020158086", manual.Message);
+        Assert.Contains("01010005126", manual.Message);
+        Assert.Equal(0, f.Client.ItemWriteCount);
+        Assert.Equal(0, f.Client.BomWriteCount);
+        Assert.Equal(root, JsonSerializer.Serialize(f.Client.RootBom));
+        Assert.Empty(await f.Repo.ReadBomLedgersAsync(f.Id, default));
     }
 
     [Fact]

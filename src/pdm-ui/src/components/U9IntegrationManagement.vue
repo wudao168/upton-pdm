@@ -439,7 +439,7 @@ async function runProcurementSyncNow() {
     await ElMessageBox.confirm(
       '立即从U9C只读获取PLM有效项目范围内的请购、标准采购状态，并在全部成功后切换快照？不会查询价格、税额或财务信息，也不会修改U9C。',
       '确认采购跟踪全量刷新',
-      { confirmButtonText: '刷新', cancelButtonText: '取消' },
+      { confirmButtonText: '立即同步', cancelButtonText: '取消' },
     )
   } catch { return }
   procurementSyncStarting.value = true
@@ -864,7 +864,7 @@ onMounted(() => {
           <SquareLoader v-if="procurementSyncLoading" overlay label="正在加载采购跟踪同步状态" />
           <header class="u9-card-heading">
             <div><h2>U9C采购跟踪自动全量刷新</h2><p>每15分钟只读同步PLM有效项目范围内的请购与标准采购行状态；不读取价格、税额、币种及财务信息，失败时继续使用上一次完整快照。</p></div>
-            <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" :loading="procurementSyncStarting" @click="runProcurementSyncNow">刷新</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新</el-button></div>
+            <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" @click="runProcurementSyncNow">立即同步</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
           </header>
           <el-form label-position="top" class="u9-settings-form">
             <div class="u9-form-grid">

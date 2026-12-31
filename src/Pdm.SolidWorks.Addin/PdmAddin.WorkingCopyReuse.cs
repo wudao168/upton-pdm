@@ -49,12 +49,29 @@ public sealed partial class PdmAddin
     {
         var rootPath = selected.FirstOrDefault(item => item.Node.DocumentId == rootId)?.Node.FullPath ?? currentTree?.FullPath;
         if (string.IsNullOrWhiteSpace(rootPath)) return false;
+        var fromDrawing = DocumentKindFromPath(rootPath) == CadDocumentKind.Drawing
+            && PathsEqual(rootPath, currentTree?.FullPath) && currentTree.DocumentId == rootId;
+        var requestedIds = new HashSet<Guid>(selected.Where(item => item.Node.DocumentId.HasValue).Select(item => item.Node.DocumentId.Value));
+        var editRoot = !fromDrawing || requestedIds.Contains(rootId);
+        if (fromDrawing && (currentTree.IsReadOnlyPreview || IsReadOnlyPreviewPath(rootPath) || IsHistoricalDerivedPath(rootPath)))
+            throw DrawingPreviewCheckoutConflict(Path.GetFileName(rootPath));
         // A part opened from an assembly retains the assembly's manifest. Resolve
         // by its exact physical path before deciding that a new workspace is needed.
         var context = controlledOpenManifests.Where(pair => pair.Value.ProjectId == projectId
             && FindWorkingManifestFile(pair, rootId, rootPath) != null
             && selected.All(item => FindWorkingManifestFile(pair, item.Node.DocumentId, item.Node.FullPath) != null))
             .OrderByDescending(pair => pair.Value.RootDocumentId == rootId).FirstOrDefault();
+        ControlledOpenManifestDto restored = null;
+        if (fromDrawing && (context.Value == null || context.Value.RootDocumentId != rootId))
+        {
+            if (!PdmDocumentIdentityStore.TryReadControlledMetadata(rootPath, out var binding)
+                || binding.DocumentId != rootId || binding.ProjectId != projectId)
+                throw DrawingContextMismatch(Path.GetFileName(rootPath));
+            await apiClient.RefreshDocumentRulesAsync(lifetime.Token);
+            restored = await apiClient.CreateControlledOpenManifestAsync(rootId, null, false, editRoot,
+                lifetime.Token, allowMissingComponents: true, useLatestModelReferences: true);
+            context = DrawingCheckoutContext(rootPath, projectId, rootId, restored, selected);
+        }
         if (context.Value == null || !IsCurrentProjectWorkingPath(rootPath, context.Value.ProjectCode)) return false;
         rootId = context.Value.RootDocumentId;
         rootPath = Path.Combine(context.Key, context.Value.RootRelativePath ?? string.Empty);
@@ -69,20 +86,22 @@ public sealed partial class PdmAddin
             && selected.Any(item => item.Node.DocumentId == entry.DocumentId && PathsEqual(item.Node.FullPath, entry.SourcePath))))
             throw new InvalidOperationException("上次放弃编辑后的本地恢复尚未完成。请先从PLM工作区打开最新版本完成恢复，再获取权限；原文件及草稿记录仍保留。");
 
-        await apiClient.RefreshDocumentRulesAsync(lifetime.Token);
-        var manifestRequest = apiClient.CreateControlledOpenManifestAsync(rootId, null, false, true, lifetime.Token, allowMissingComponents: true,
-            useLatestModelReferences: context.Value.UsesLatestModelReferences);
-        var relationsRequest = apiClient.GetDocumentRelationsAsync(projectId, lifetime.Token);
+        if (restored == null) await apiClient.RefreshDocumentRulesAsync(lifetime.Token);
+        var manifestRequest = restored != null ? Task.FromResult(restored)
+            : apiClient.CreateControlledOpenManifestAsync(rootId, null, false, editRoot, lifetime.Token, allowMissingComponents: true,
+                useLatestModelReferences: context.Value.UsesLatestModelReferences);
+        var relationsRequest = fromDrawing ? Task.FromResult(new List<DocumentModelDrawingRelationDto>())
+            : apiClient.GetDocumentRelationsAsync(projectId, lifetime.Token);
         await Task.WhenAll(manifestRequest, relationsRequest);
         var latest = await manifestRequest;
-        var requestedIds = new HashSet<Guid>(selected.Where(item => item.Node.DocumentId.HasValue).Select(item => item.Node.DocumentId.Value));
         var relations = FilterDrawingRelations(await relationsRequest, context.Key, true, requestedIds);
         var requiredDrawings = new HashSet<Guid>(selected.Where(item => item.Node.Kind == CadDocumentKind.Drawing && item.Node.DocumentId.HasValue)
             .Select(item => item.Node.DocumentId.Value).Concat(relations.Where(relation => requestedIds.Contains(relation.ModelDocumentId)).Select(relation => relation.DrawingDocumentId)));
-        await RefreshClosedConfirmedDrawingsAsync(context.Key, projectId, latest, requiredDrawings, lifetime.Token);
-        var workingManifest = ReconcileRequestedWorkingArchives(context.Key, context.Value, latest, requiredDrawings);
-        workingManifest = await ReconcileStoredWorkingMembershipAsync(context.Key, workingManifest, latest, requiredDrawings);
-        var committedRootSource = requestedIds.Contains(rootId) ? CommittedAssemblySource(context.Key, workingManifest, latest) : null;
+        if (fromDrawing) requiredDrawings.Add(rootId);
+        else await RefreshClosedConfirmedDrawingsAsync(context.Key, projectId, latest, requiredDrawings, lifetime.Token);
+        var workingManifest = fromDrawing ? context.Value : ReconcileRequestedWorkingArchives(context.Key, context.Value, latest, requiredDrawings);
+        if (!fromDrawing) workingManifest = await ReconcileStoredWorkingMembershipAsync(context.Key, workingManifest, latest, requiredDrawings);
+        var committedRootSource = !fromDrawing && requestedIds.Contains(rootId) ? CommittedAssemblySource(context.Key, workingManifest, latest) : null;
         if (committedRootSource != null)
             workingManifest = WithCommittedAssemblyRoot(workingManifest, latest, requiredDrawings);
         var committedRoot = committedRootSource == null ? null : latest.Files.Single(file => file.DocumentId == rootId);
@@ -101,10 +120,12 @@ public sealed partial class PdmAddin
         HashSet<Guid> selectedProofIds = null;
         var scopeVersions = new Dictionary<Guid, DocumentVersionDto>();
         var checkedModelScopes = new Dictionary<Guid, (string Stamp, HashSet<Guid> Files)>();
-        if ((!requestedIds.Contains(rootId) || DocumentKindFromPath(rootPath) == CadDocumentKind.Part)
+        var proofTargets = fromDrawing ? new HashSet<Guid>(requestedIds.Where(id => id != rootId)) : requestedIds;
+        if (fromDrawing || (!requestedIds.Contains(rootId) || DocumentKindFromPath(rootPath) == CadDocumentKind.Part)
             && selected.All(item => item.Node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly))
-            selectedProofIds = await ReadSelectedModelAcquisitionScopeAsync(requestedIds, requiredDrawings, projectId,
+            selectedProofIds = await ReadSelectedModelAcquisitionScopeAsync(proofTargets, requiredDrawings, projectId,
                 workingManifest, latest, scopeVersions, checkedModelScopes);
+        if (fromDrawing && selectedProofIds == null) throw DrawingContextMismatch(Path.GetFileName(rootPath));
         var selectedModelScope = selectedProofIds != null;
         var scopedHashes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ControlledOpenManifestDto AcquisitionScope(ControlledOpenManifestDto manifest)
@@ -180,6 +201,9 @@ public sealed partial class PdmAddin
         bool CannotReuse(string reason)
         {
             LogOperation("Working reuse declined: " + reason);
+            if (fromDrawing)
+                throw new InvalidOperationException(Path.GetFileName(rootPath) + " 无法原位获取编辑权限，" + reason
+                    + "。已保留工作副本和窗口，请先保留修改，再从工作区核对最新版。");
             if (localChanges || hasUnsavedLoadedDocument || rootModel.GetSaveFlag())
                 throw new InvalidOperationException("当前图档有未保存或未提交的修改，且" + reason + "。已保留当前窗口和修改，请核对后再获取权限。");
             return false;
@@ -191,7 +215,7 @@ public sealed partial class PdmAddin
         // content. Disk bindings and the physical working manifest stay unchanged.
         var comparisonScope = WithWorkingFiles(workingScope, workingScope.Files.Select(file =>
             committedChildren.TryGetValue(file.DocumentId, out var committed) ? committed : file).ToArray());
-        if (!await WorkingReuseStoredSourceManifestsMatchAsync(comparisonScope, comparisonLatestScope))
+        if (!await WorkingReuseStoredSourceManifestsMatchAsync(comparisonScope, comparisonLatestScope, editRoot))
             return CannotReuse("工作基准与服务器不一致：" + await WorkingReuseVerifiedDifferencesAsync(comparisonScope, comparisonLatestScope));
         void VerifyCommittedChildren()
         {
@@ -255,7 +279,8 @@ public sealed partial class PdmAddin
         {
             if (scopedHashes.Any(pair => string.IsNullOrWhiteSpace(pair.Value)
                 || !string.Equals(ComputeFileHash(pair.Key), pair.Value, StringComparison.OrdinalIgnoreCase))) return false;
-            ControlledOpenBoundary.RequireLoadedSources(application, rootPath, workingScope);
+            if (fromDrawing) VerifyDrawingCheckoutViews(rootModel, rootPath, workingManifest, selected, missingComponents);
+            else ControlledOpenBoundary.RequireLoadedSources(application, rootPath, workingScope);
             var matched = true;
             foreach (var item in selectedModels)
             {
@@ -359,7 +384,8 @@ public sealed partial class PdmAddin
                 || nativeLoadEpoch != loadEpoch || nativeCommandSequence != commandSequence)
                 throw new InvalidOperationException("结束历史缺件核对时总装或其引用已变化，未获取权限，当前窗口和修改已保留。");
         }
-        var inserted = workingManifest.Files.Where(file => !latestById.ContainsKey(file.DocumentId)).ToArray();
+        var inserted = workingManifest.Files.Where(file => !latestById.ContainsKey(file.DocumentId)
+            && (!fromDrawing || selectedProofIds.Contains(file.DocumentId))).ToArray();
         async Task<ArchiveMemoryCopy> PrepareCommittedRootForCheckoutAsync()
         {
             if (!documents.TryGetValue(rootId, out var currentRoot) || currentRoot.ProjectId != projectId
@@ -418,7 +444,8 @@ public sealed partial class PdmAddin
                 || !string.Equals(document.CheckedOutBy, authenticatedUsername, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("服务器尚未确认所选图档的编辑权限，已保留当前工作副本：" + item.Node.FileName);
             documents[id] = document;
-            var matching = EnumerateCadNodes(currentTree).Where(node => node.DocumentId == id && PathsEqual(node.FullPath, paths[id]))
+            var matching = (fromDrawing ? EnumerateArchiveNodes(currentTree) : EnumerateCadNodes(currentTree))
+                .Where(node => node.DocumentId == id && PathsEqual(node.FullPath, paths[id]))
                 .Concat(new[] { item.Node }).Distinct().ToArray();
             // Record the acquired lease against this verified path before the second
             // request. Even a later validation failure must remain closable/recoverable.
@@ -435,16 +462,16 @@ public sealed partial class PdmAddin
         taskPaneControl?.SetWorkspaceOperationProgress("PLM 已确认权限，正在复核版本并切换工作副本为可写", 0, 0);
         // Checkout serializes changes to each requested document. Recheck after it so
         // a version published during the first manifest request is never unlocked stale.
-        var acquired = await apiClient.CreateControlledOpenManifestAsync(rootId, null, false, true, lifetime.Token, allowMissingComponents: true,
+        var acquired = await apiClient.CreateControlledOpenManifestAsync(rootId, null, false, editRoot, lifetime.Token, allowMissingComponents: true,
             useLatestModelReferences: context.Value.UsesLatestModelReferences);
         if (selectedModelScope)
         {
-            var confirmedScope = await ReadSelectedModelAcquisitionScopeAsync(requestedIds, requiredDrawings, projectId,
+            var confirmedScope = await ReadSelectedModelAcquisitionScopeAsync(proofTargets, requiredDrawings, projectId,
                 workingManifest, acquired, new Dictionary<Guid, DocumentVersionDto>(), checkedModelScopes);
             if (confirmedScope == null || !selectedProofIds.SetEquals(confirmedScope.Concat(inserted.Select(file => file.DocumentId))))
                 throw new InvalidOperationException("获取权限期间所选模型的引用范围发生变化，已保留窗口、文件及权限记录，请核对后重试。");
         }
-        if (!WorkingReuseManifestsMatch(latestScope, AcquisitionScope(acquired)))
+        if (!WorkingReuseManifestsMatchCore(latestScope, AcquisitionScope(acquired), WorkingReuseFileBytesMatch, editRoot))
             throw new InvalidOperationException("获取权限期间服务器版本发生变化：" + WorkingReuseManifestDifferences(latestScope, AcquisitionScope(acquired))
                 + "。已保留当前窗口、文件和已获取权限，请核对后继续。");
         foreach (var added in inserted)
@@ -488,13 +515,18 @@ public sealed partial class PdmAddin
                 workingManifest.VerifiedMissingToolboxReferences[ownerPath] = warnings = new List<ArchiveMissingReferencePolicy.ToolboxReferenceEvidence>();
             warnings.AddRange(proof.RetainedToolbox.Where(reference => !warnings.Contains(reference)));
         }
-        controlledOpenManifests[context.Key] = workingManifest;
+        // A drawing opened from a larger assembly must not displace that assembly's inventory.
+        if (restored == null || !controlledOpenManifests.ContainsKey(context.Key) && restored.Files.All(file =>
+            selectedProofIds.Contains(file.DocumentId) || WorkingReuseBindingMatches(
+                ControlledReferenceMaterializer.ManifestPath(context.Key, file), projectId, file)))
+            controlledOpenManifests[context.Key] = workingManifest;
         foreach (var item in selected.GroupBy(item => item.Node.DocumentId.Value).Select(group => group.First()))
         {
             var id = item.Node.DocumentId.Value;
             await EnsureCheckedOutDocumentEditableAsync(paths[id], id, projectId, documents[id].CheckedOutAt);
         }
-        await AcquireLinkedDrawingPermissionsAsync(projectId, selected.Select(item => item.Node.DocumentId.Value).Distinct(), context.Key, lifetime.Token);
+        if (!fromDrawing)
+            await AcquireLinkedDrawingPermissionsAsync(projectId, selected.Select(item => item.Node.DocumentId.Value).Distinct(), context.Key, lifetime.Token);
         if (completeAcquisition) CompleteRecordedAcquisitions(requestedIds);
         ReportMissingComponentsOnOpen(missingComponents, "已获取权限", rootPath);
         LogOperation("Working reuse completed root=" + rootPath + " selected=" + selected.Select(item => item.Node.DocumentId).Distinct().Count()
@@ -584,13 +616,14 @@ public sealed partial class PdmAddin
         current.DocumentId != rootId && DocumentKindFromPath(current.FileName) == CadDocumentKind.Part
         || WorkingConfigurationMatches(before, current);
 
-    private async Task<bool> WorkingReuseStoredSourceManifestsMatchAsync(ControlledOpenManifestDto previous, ControlledOpenManifestDto current)
+    private async Task<bool> WorkingReuseStoredSourceManifestsMatchAsync(ControlledOpenManifestDto previous, ControlledOpenManifestDto current,
+        bool editRoot)
     {
-        if (WorkingReuseManifestsMatch(previous, current)) return true;
+        if (WorkingReuseManifestsMatchCore(previous, current, WorkingReuseFileBytesMatch, editRoot)) return true;
         // Check-in records the verified source bytes in this local context, while the
         // server may store a distinct upload copy of the exact same version. Never
         // apply this exception to a different identity, version, path or configuration.
-        if (!WorkingReuseManifestsMatchCore(previous, current, (before, after) => true)) return false;
+        if (!WorkingReuseManifestsMatchCore(previous, current, (before, after) => true, editRoot)) return false;
         var byId = previous.Files.ToDictionary(file => file.DocumentId);
         foreach (var file in current.Files.Where(file => !WorkingReuseFileBytesMatch(byId[file.DocumentId], file)))
         {
@@ -615,11 +648,12 @@ public sealed partial class PdmAddin
         && string.Equals(exact.ReferenceSnapshot.FileName, file.FileName, StringComparison.OrdinalIgnoreCase);
 
     private static bool WorkingReuseManifestsMatchCore(ControlledOpenManifestDto previous, ControlledOpenManifestDto current,
-        Func<ControlledOpenFileDto, ControlledOpenFileDto, bool> bytesMatch)
+        Func<ControlledOpenFileDto, ControlledOpenFileDto, bool> bytesMatch, bool editRoot = true)
     {
         // A latest read-only working context can gain permissions in place. Snapshot
         // and historical paths are excluded before this manifest comparison.
-        if (previous?.Files == null || current?.Files == null || !current.ForEdit
+        if (previous?.Files == null || current?.Files == null || current.ForEdit != editRoot
+            || !editRoot && DocumentKindFromPath(current.RootRelativePath) != CadDocumentKind.Drawing
             || previous.ProjectId != current.ProjectId || previous.RootDocumentId != current.RootDocumentId
             || !WorkingReuseRootVersionMatches(previous, current) || !PathsEqual(previous.RootRelativePath, current.RootRelativePath)
             || previous.Files.Count != current.Files.Count || previous.Files.Count == 0

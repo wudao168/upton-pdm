@@ -18,23 +18,109 @@ public sealed partial class PdmAddin
             && !PathsEqual(currentTree.FullPath, activePath))
         {
             // A switch between windows can arrive before the deferred tree refresh.
-            // The native tree helper rebuilds from the active window and remaps any explicit selection.
+            // Rebuild from the active window before remapping any explicit selection.
             currentTree.LocalStructureDeferred = true;
         }
-        var result = EnsureNativeTreeForOperation(selection);
+        // A drawing's saved PLM tree lists models as children. Native SOLIDWORKS
+        // views expose them in ReferencedModels, including on an already loaded tree.
+        if (currentTree?.Kind == CadDocumentKind.Drawing && !currentTree.DrawingViewsRead
+            && selection != null && selection.Nodes.Any(node => node != null && node.Kind != CadDocumentKind.Drawing))
+            currentTree.LocalStructureDeferred = true;
+        EnsureNativeTreeForOperation(null);
         if (!string.IsNullOrWhiteSpace(activePath) && !PathsEqual(currentTree?.FullPath, activePath))
             throw new InvalidOperationException("当前图档的设计树尚未就绪，请刷新后重新提交存档。");
-        return result;
+        return ResolveArchiveEntrySelection(currentTree, selection);
+    }
+
+    internal static CadTreeNodeEventArgs ResolveArchiveEntrySelection(CadTreeNode root, CadTreeNodeEventArgs selection)
+    {
+        if (selection == null) return null;
+        var resolve = CreateArchiveEntryResolver(root);
+        var nodes = selection.Nodes.Select(resolve).ToArray();
+        var primary = nodes.Length > 0 && ReferenceEquals(selection.Node, selection.Nodes[0]) ? nodes[0] : resolve(selection.Node);
+        return new CadTreeNodeEventArgs(primary, nodes, selection.UsesCheckedSelection);
+    }
+
+    private static Func<CadTreeNode, CadTreeNode> CreateArchiveEntryResolver(CadTreeNode root,
+        IReadOnlyDictionary<string, string> locationAliases = null)
+    {
+        if (root == null || root.LocalStructureDeferred || root.IsOutsideNativeFileScope)
+            throw new InvalidOperationException("当前图档的实际结构尚未就绪，请刷新设计树后重新存档。");
+
+        // A companion drawing can point back to its owner. Do not walk from a
+        // view into its model's assembly, other drawings or cached PLM children.
+        var drawing = root.Kind == CadDocumentKind.Drawing;
+        IEnumerable<CadTreeNode> Candidates()
+        {
+            if (!drawing) return EnumerateCadNodes(root).Where(node => !node.IsOutsideNativeFileScope);
+            var models = root.ReferencedModels.Where(node => root.DrawingViewsRead && node != null
+                && !node.LocalStructureDeferred && !node.IsOutsideNativeFileScope && CadDesignTreeDisplay.IsStructureNode(node)
+                && node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly
+                && node.Status is not (CadReferenceStatus.Missing or CadReferenceStatus.Virtual)
+                && !string.IsNullOrWhiteSpace(node.FullPath));
+            return new[] { root }.Concat(models);
+        }
+
+        // Build each index at most once, even when all occurrences were checked.
+        ILookup<string, CadTreeNode> byPath = null;
+        ILookup<Guid?, CadTreeNode> byId = null;
+        CadTreeNode Resolve(CadTreeNode selected)
+        {
+            if (selected == null || ReferenceEquals(selected, root)) return selected;
+            IEnumerable<CadTreeNode> matches;
+            var path = selected.FullPath;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                if (locationAliases != null && locationAliases.TryGetValue(path, out var actual)) path = actual;
+                byPath ??= Candidates().ToLookup(node => node.FullPath, StringComparer.OrdinalIgnoreCase);
+                matches = byPath.Contains(path) ? byPath[path]
+                    : byPath.Where(group => PathsEqual(group.Key, path)).SelectMany(group => group);
+            }
+            else
+            {
+                byId ??= Candidates().Where(node => node.DocumentId.HasValue && !string.IsNullOrWhiteSpace(node.FullPath))
+                    .ToLookup(node => node.DocumentId);
+                matches = byId[selected.DocumentId];
+            }
+
+            CadTreeNode match = null;
+            Guid? identity = selected.DocumentId;
+            Guid? version = selected.OpenedVersionId;
+            Guid? project = selected.ProvenanceProjectId;
+            foreach (var candidate in matches)
+            {
+                if (candidate.Kind != selected.Kind
+                    || !string.IsNullOrWhiteSpace(path) && !PathsEqual(path, candidate.FullPath)
+                    || identity.HasValue && candidate.DocumentId.HasValue && identity != candidate.DocumentId
+                    || drawing && (candidate.OpenedVersionId.HasValue && version.HasValue && candidate.OpenedVersionId != version
+                        || candidate.ProvenanceProjectId.HasValue && project.HasValue && candidate.ProvenanceProjectId != project))
+                    throw new InvalidOperationException("所选图档的身份、路径或版本与当前实际引用不一致，请核对工作副本后重新选择：" + selected.FileName);
+                identity ??= candidate.DocumentId;
+                version ??= candidate.OpenedVersionId;
+                project ??= candidate.ProvenanceProjectId;
+                path = candidate.FullPath;
+                if (drawing && candidate != root && !string.IsNullOrWhiteSpace(selected.Configuration)
+                    && !string.Equals(candidate.Configuration, selected.Configuration, StringComparison.OrdinalIgnoreCase)) continue;
+                if (match == null || candidate.InstancePath == selected.InstancePath) match = candidate;
+            }
+            if (match != null) return match;
+            if (drawing && selected.Kind != CadDocumentKind.Drawing)
+                throw new InvalidOperationException("未能在当前工程图的实际视图中核实所选模型和配置，请核对引用后重新选择：" + selected.FileName);
+            throw new InvalidOperationException("所选图档已不在当前实际结构中，请重新选择：" + selected.FileName);
+        }
+
+        return Resolve;
     }
 
     private async Task<DocumentDto> RefreshArchiveSelectionAccessAsync(CadTreeNode root, Guid projectId, CancellationToken token)
     {
-        if (!EnumerateCadNodes(root).Any(node => node.DocumentId.HasValue)) return null;
+        var nodes = EnumerateArchiveNodes(root).ToArray();
+        if (!nodes.Any(node => node.DocumentId.HasValue)) return null;
         ArchiveSession.Current?.SetStage("正在核对当前项目图档的编辑权限…");
         var documents = await apiClient.GetDocumentsAsync(projectId, token);
         token.ThrowIfCancellationRequested();
         var byId = documents.Where(document => document.ProjectId == projectId).ToDictionary(document => document.Id);
-        ApplyPassiveDocumentAccess(root, byId);
+        ApplyTreeDocumentAccess(root, nodes, byId);
         if (ReferenceEquals(root, currentTree)) taskPaneControl?.SetTree(root);
         return root.DocumentId is Guid id && byId.TryGetValue(id, out var source) ? source : null;
     }

@@ -38,6 +38,11 @@ public sealed partial class PdmAddin
         if (stored.Count == 0)
             return await AcquireLatestAndCheckoutAsync(initial, projectId, registrationDecisions);
         var ids = stored.Select(item => item.Node.DocumentId.Value).Distinct().ToArray();
+        var preview = stored.Select(item => item.Node).FirstOrDefault(item =>
+            item.Kind == CadDocumentKind.Drawing && (item.IsReadOnlyPreview || IsReadOnlyPreviewPath(item.FullPath)
+                || IsHistoricalDerivedPath(item.FullPath)));
+        if (preview != null && FindLoadedDocument(preview.FullPath) != null)
+            throw DrawingPreviewCheckoutConflict(preview.FileName);
         var rootId = ids[0];
         var activeRootId = currentTree?.DocumentId;
         if (activeRootId.HasValue && (ids.Contains(activeRootId.Value)
@@ -49,7 +54,10 @@ public sealed partial class PdmAddin
         bool opened;
         try
         {
-            reused = await TryAcquireDrawingWorkingCopiesAsync(stored, projectId)
+            // From an open drawing, verify its actual sheets even when only the
+            // drawing is selected. Linked drawings from a model keep their own path.
+            var activeDrawing = currentTree?.Kind == CadDocumentKind.Drawing && currentTree.DocumentId == rootId;
+            reused = !activeDrawing && await TryAcquireDrawingWorkingCopiesAsync(stored, projectId)
                 || await TryAcquireReusableWorkingCopyAsync(stored, projectId, rootId);
             opened = reused || await ExecuteControlledOpenAsync(projectId, rootId, ControlledOpenMode.LatestEdit,
                 null, ids[0], ids, false);

@@ -48,18 +48,16 @@ public static class ProcurementEndpointExtensions
             return Results.File(download.Content, preview ? ProjectCenterPermissionMiddleware.PreviewContentType(download.Attachment.OriginalFileName) : Path.GetExtension(download.Attachment.OriginalFileName).Equals(".pdf", StringComparison.OrdinalIgnoreCase) ? "application/pdf" : "application/octet-stream", preview ? null : download.Attachment.OriginalFileName, enableRangeProcessing: true);
         });
 
+        // 旧客户端收到地址后会重查项目备料明细，继续支持该调用顺序。
         api.MapPost("/projects/{projectId:guid}/procurement-tracking/refresh", async (
             Guid projectId,
             HttpContext context,
             U9ProcurementService service,
-            U9ProcurementSyncCoordinator coordinator,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             await service.DemandProjectViewAsync(projectId, actor, role, cancellationToken);
-            if (!coordinator.TryStart(actor, "Manual"))
-                return Results.Conflict(new { Message = "已有U9C采购跟踪刷新正在运行，请稍后再试。" });
-            return Results.Accepted($"/api/projects/{projectId}/procurement-tracking", new { Message = "U9C请购、采购状态只读刷新已在后台启动。" });
+            return Results.Accepted($"/api/projects/{projectId}/procurement-tracking", new { Message = "正在重新读取当前项目备料状态。" });
         });
 
         api.MapGet("/u9-procurement-sync/status", async (

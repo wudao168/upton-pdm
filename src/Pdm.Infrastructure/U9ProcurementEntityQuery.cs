@@ -9,6 +9,7 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class U9OpenApiClient
 {
+    private const int ProcurementShipmentBatchSize = 100;
     private static readonly TimeSpan[] ProcurementPageRetryDelays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(1)];
 
     private sealed record ProcurementEntity(string Entity, string Kind, string Header, string Subproject,
@@ -117,9 +118,14 @@ public sealed partial class U9OpenApiClient
         }
         if (orders.Count > 0)
         {
-            var shipRows = await QueryProcurementEntityPagesAsync(baseUrl, token, "UFIDA.U9.PM.PO.POShipLine",
-                ["ID", "POLine.ID", "DeliveryDate", "PlanArriveDate"],
-                [new { Logic = "or", Filters = orders.Keys.Select(id => new { Field = "POLine.ID", Operator = "eq", Value = id }).ToArray() }], cancellationToken);
+            var shipRows = new List<JsonElement>();
+            foreach (var batch in orders.Keys.Chunk(ProcurementShipmentBatchSize))
+            {
+                var rows = await QueryPurchaseShipmentsAsync(baseUrl, token, batch, cancellationToken);
+                if (rows.Any(row => !batch.Contains(EntityText(row, "POLine.ID"))))
+                    throw new PdmRuleException("U9C采购交期查询返回范围外明细或缺少采购行标识，已保留上次采购快照。");
+                shipRows.AddRange(rows);
+            }
             var ships = shipRows.GroupBy(row => EntityText(row, "POLine.ID")!).ToDictionary(group => group.Key, group => group.ToArray());
             for (var i = 0; i < output.Count; i++)
                 if (output[i].RecordKind == "PO" && ships.TryGetValue(output[i].LineId, out var deliveries))
@@ -130,6 +136,13 @@ public sealed partial class U9OpenApiClient
         }
         return new(0, true, null, output);
     }
+
+    // 长串 OR 会超过 U9C 的 SQL 表达式限制，交期查询统一使用分批 IN。
+    private Task<IReadOnlyList<JsonElement>> QueryPurchaseShipmentsAsync(
+        string baseUrl, string token, string[] orderIds, CancellationToken ct) =>
+        QueryProcurementEntityPagesAsync(baseUrl, token, "UFIDA.U9.PM.PO.POShipLine",
+            ["ID", "POLine.ID", "DeliveryDate", "PlanArriveDate"],
+            [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct);
 
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementScopedEntitiesAsync(string baseUrl, string token,
         string entity, string[] fields, string[] codes, string subproject, string? linkedField, string[] linkedIds, CancellationToken ct)

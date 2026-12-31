@@ -3091,7 +3091,11 @@ public sealed partial class PdmAddin : ISwAddin
         ReconcileNativeCommandBeforeUserOperation();
         if (currentTree?.LocalStructureDeferred == true && !eventArgs.Nodes.Any(node => node?.DocumentId.HasValue == true))
         {
-            try { eventArgs = EnsureNativeTreeForOperation(eventArgs); }
+            try
+            {
+                eventArgs = currentTree.Kind == CadDocumentKind.Drawing
+                    ? EnsureArchiveEntryTree(eventArgs) : EnsureNativeTreeForOperation(eventArgs);
+            }
             catch (Exception error) { ShowError(ArchivePreflightError(error)); return; }
         }
         var requestedNodes = eventArgs.Nodes
@@ -5014,7 +5018,13 @@ public sealed partial class PdmAddin : ISwAddin
         }
 
         ArchiveSession.Current?.SetStage("正在读取当前设计树…");
-        if (initialOperation == BatchOperationKind.CheckIn) EnsureArchiveEntryTree(null);
+        if (initialOperation == BatchOperationKind.CheckIn)
+        {
+            EnsureArchiveEntryTree(null);
+            if (initiallySelectedPaths == null && currentTree?.Kind == CadDocumentKind.Drawing
+                && !string.IsNullOrWhiteSpace(currentTree.FullPath))
+                initiallySelectedPaths = new[] { currentTree.FullPath };
+        }
         else EnsureNativeTreeForOperation(null);
         if (currentTree == null || (initialOperation == BatchOperationKind.CheckIn && currentTree.IsReadOnlyPreview))
         {
@@ -8478,7 +8488,7 @@ public sealed partial class PdmAddin : ISwAddin
             OpenBatchOperationDialog(
                 currentProjectId ?? GetExplicitProjectId(currentTree?.FullPath),
                 BatchOperationKind.CheckIn,
-                eventArgs.UsesCheckedSelection
+                eventArgs.UsesCheckedSelection || node.Kind == CadDocumentKind.Drawing
                     ? requestedNodes.Select(candidate => candidate.FullPath).Where(path => !string.IsNullOrWhiteSpace(path)).ToArray()
                     : null);
             return;

@@ -451,6 +451,15 @@ public sealed partial class PdmAddin
         var locationAliases = ResolveArchiveFileLocations(verified);
         stage("核对本地图档身份");
         RestorePersistedDocumentIdentities(verified);
+        if (verified.Kind == CadDocumentKind.Drawing)
+        {
+            // Recheck only explicitly selected view models. A drawing alone does
+            // not require every view to resolve or add its models to the batch.
+            var resolve = CreateArchiveEntryResolver(verified, locationAliases);
+            foreach (var item in selected.Where(item => item.Node.Kind is CadDocumentKind.Part or CadDocumentKind.Assembly
+                && CadDesignTreeDisplay.IsStructureNode(item.Node)))
+                resolve(item.Node);
+        }
         var previousNodes = EnumerateCadNodes(previous).Where(node => !string.IsNullOrWhiteSpace(node.FullPath))
             .GroupBy(node => node.FullPath, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
@@ -482,10 +491,15 @@ public sealed partial class PdmAddin
             }
         }
         var inspectionItems = BuildBatchOperationItems(verified);
+        // A different copy of a drawing's model can carry the same PLM identity.
+        // Keep path-based selections bound to that copy or its verified alias.
+        bool MatchesSelectedId(BatchOperationItem candidate, BatchOperationItem original) =>
+            (verified.Kind != CadDocumentKind.Drawing || string.IsNullOrWhiteSpace(original.Node.FullPath))
+            && original.Node.DocumentId.HasValue && candidate.Node.DocumentId == original.Node.DocumentId;
         var selectedForInspection = inspectionItems.Where(item => selected.Any(original =>
             PathsEqual(item.Node.FullPath, original.Node.FullPath)
             || locationAliases.TryGetValue(original.Node.FullPath, out var actual) && PathsEqual(item.Node.FullPath, actual)
-            || original.Node.DocumentId.HasValue && item.Node.DocumentId == original.Node.DocumentId)).ToArray();
+            || MatchesSelectedId(item, original))).ToArray();
         ValidateArchiveToolboxReferences(selectedForInspection, token, allowPendingInsertions: true);
         PreserveVerifiedToolboxEvidence(previous, verified, token);
         selectedForInspection = selectedForInspection.Where(item => !item.Node.IsUnverifiedToolboxFallback).ToArray();
@@ -495,7 +509,7 @@ public sealed partial class PdmAddin
         var confirmedSelection = paths.Concat(paths.Where(locationAliases.ContainsKey).Select(path => locationAliases[path])).ToArray();
         stage("轻量核对本次选取图档的引用配置");
         var selectedModelPaths = new HashSet<string>(selectedForInspection.Select(item => item.Node.FullPath), StringComparer.OrdinalIgnoreCase);
-        ValidateSavedModelConfigurations(EnumerateCadNodes(verified).Where(node => selectedModelPaths.Contains(node.FullPath)), token);
+        ValidateSavedModelConfigurations(EnumerateArchiveNodes(verified).Where(node => selectedModelPaths.Contains(node.FullPath)), token);
         ArchiveMissingReferencePolicy.Prepare(verified, inspectedNodes, confirmedSelection);
         var inspectionRoots = ArchiveInspectionRoots(verified, BuildPreparedArchiveItems(verified)
             .Where(item => verified.ConfirmedArchivePaths.Contains(item.Node.FullPath)).ToArray());
@@ -561,7 +575,7 @@ public sealed partial class PdmAddin
             PathsEqual(candidate.Node.FullPath, original.Node.FullPath)
             || locationAliases.TryGetValue(original.Node.FullPath, out var relocated) && PathsEqual(candidate.Node.FullPath, relocated)
             || aliases.TryGetValue(original.Node.FullPath, out var canonical) && PathsEqual(candidate.Node.FullPath, canonical)
-            || original.Node.DocumentId.HasValue && candidate.Node.DocumentId == original.Node.DocumentId;
+            || MatchesSelectedId(candidate, original);
         var refreshed = all.Where(item => selected.Any(original => MatchesSelection(item, original))).ToArray();
         var absent = selected.Where(item => !all.Any(candidate => MatchesSelection(candidate, item))
             && !EnumerateCadNodes(verified).Any(node => node.IsOutsideNativeFileScope && PathsEqual(node.FullPath, item.Node.FullPath))).ToArray();

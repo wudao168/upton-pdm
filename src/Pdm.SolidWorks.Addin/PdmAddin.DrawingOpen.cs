@@ -19,9 +19,27 @@ public sealed partial class PdmAddin
 
     private void EnsureDrawingOpenHasNoConflictingWindows(ControlledOpenManifestDto manifest)
     {
-        if (DrawingOpenCollisions(manifest).Length > 0)
-            throw new InvalidOperationException("工程图与当前已打开模型的版本或目录需要核对，已保留全部窗口和修改，未自动切换总装。"
-                + "请在原工作区打开配套工程图；需要查看其他版本时，请先保存工作，再手动关闭冲突图档后打开。");
+        var conflicts = DrawingOpenCollisions(manifest);
+        if (conflicts.Length == 0) return;
+        var details = conflicts.Select(model =>
+        {
+            var path = model.GetPathName();
+            var name = string.IsNullOrWhiteSpace(path) ? model.GetTitle() : Path.GetFileName(path);
+            var file = manifest.Files.FirstOrDefault(item => string.Equals(item.FileName, name, StringComparison.OrdinalIgnoreCase));
+            string reason;
+            if (IsReadOnlyPreviewPath(path) || IsHistoricalDerivedPath(path)) reason = "预览或历史副本";
+            else if (file == null || !PdmDocumentIdentityStore.TryReadControlledMetadata(path, out var binding))
+                reason = "无法确认工作副本来源";
+            else if (binding.ProjectId != manifest.ProjectId || binding.DocumentId != file.DocumentId)
+                reason = "项目或图档身份不同";
+            else if (binding.VersionId != file.VersionId) reason = "本地版本与请求版本不同";
+            else reason = "无法确认与本次操作共用同一工作区及引用";
+            return name + "（" + reason + (model.GetSaveFlag() ? "，有未保存状态" : "") + "） " + path;
+        }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        LogOperation("工程图打开冲突：" + string.Join("；", details));
+        throw new InvalidOperationException("工程图无法安全复用已打开的图档，已保留窗口和修改。\r\n"
+            + string.Join("\r\n", details.Take(3)) + (details.Length > 3 ? "\r\n其他冲突见插件日志。" : "")
+            + "\r\n请先保留未保存内容，再从原工作区打开最新版工程图。若需切换版本，请先关闭冲突图档。");
     }
 
     private async Task<bool> TryOpenDrawingInLoadedContextAsync(ControlledOpenManifestDto requested, bool acquirePermission)

@@ -13,7 +13,7 @@ const { export: projectExport, write: projectWritable, procurementReturnEdit } =
 import ProcurementReturnDialog from './ProcurementReturnDialog.vue'
 import { ElMessage } from '../statusMessage'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { getProjectExportMetadata, getProjectProcurementTracking, listBom, listMaterialInventory, refreshProjectProcurementTracking } from '../api'
+import { getProjectExportMetadata, getProjectProcurementTracking, listBom, listMaterialInventory } from '../api'
 import type { BomItem, ProjectProcurementTrackingItem, ProjectProcurementTrackingResult, U9InventoryRow } from '../types'
 import { inventoryScopes, isDefaultInventoryWarehouse, sumProcurementInventory } from '../procurementInventory'
 import SquareLoader from './SquareLoader.vue'
@@ -110,8 +110,6 @@ function columnHint(key: ColumnKey) {
 
 const loading = ref(false)
 const exporting = ref(false)
-const refreshStarting = ref(false)
-const refreshCoolingDown = ref(false)
 const result = ref<ProjectProcurementTrackingResult | null>(null)
 const selectedFiles = ref<ProjectProcurementTrackingItem | null>(null)
 const returnRow = ref<ProjectProcurementTrackingItem | null>(null)
@@ -174,6 +172,7 @@ function inventoryHint(row: ProjectProcurementTrackingItem) {
   return `汇总范围：${(selectedInventoryWarehouses.value ?? inventoryScopes).join('、') || '未选择仓库'}；项目仓仅计入项目 ${row.projectCode}（含子项目）。${inventory.value[row.materialCode.trim()]?.hint ?? '暂无库存信息'}`
 }
 let loadVersion = 0
+let inventoryLoadVersion = 0
 let inventoryWorkers = 0
 let inventoryQueue: Array<() => Promise<void>> = []
 let inventoryRequests = new Map<string, Promise<void>>()
@@ -187,7 +186,7 @@ function drainInventoryQueue() {
 }
 
 function loadVisibleInventory(items = pagedItems.value) {
-  const version = loadVersion
+  const version = inventoryLoadVersion
   const token = props.token
   for (const row of items) {
     if (isManufacturing(row)) continue
@@ -203,9 +202,9 @@ function loadVisibleInventory(items = pagedItems.value) {
         let total: number | undefined
         let refreshedAt: string | null | undefined
         for (let page = 1; ; page++) {
-          if (version !== loadVersion) return
+          if (version !== inventoryLoadVersion) return
           const response = await listMaterialInventory({ materialCode: code, positiveStockOnly: false, page, pageSize: 200 }, token)
-          if (version !== loadVersion) return
+          if (version !== inventoryLoadVersion) return
           if (total !== undefined && (response.total !== total || response.lastSuccessfulRefreshAt !== refreshedAt)) throw new Error('库存快照已变化，请重新刷新')
           total = response.total
           refreshedAt = response.lastSuccessfulRefreshAt
@@ -221,7 +220,7 @@ function loadVisibleInventory(items = pagedItems.value) {
           ? { hint: '暂无成功同步的库存快照' }
           : { rows, hint: `U9C库存快照：按所选范围汇总现存量（库存单位，非可用量）；同料号各批次共用此库存，不可重复累加。最近全量刷新：${formatDate(refreshedAt, true)}` }
       } catch (error) {
-        if (version === loadVersion) inventory.value[code] = { hint: error instanceof Error ? `库存查询失败：${error.message}` : '库存查询失败' }
+        if (version === inventoryLoadVersion) inventory.value[code] = { hint: error instanceof Error ? `库存查询失败：${error.message}` : '库存查询失败' }
       } finally {
         completed()
       }
@@ -321,8 +320,6 @@ const visibleKeys = ref<ColumnKey[]>([...defaultColumnKeys])
 const columnOrder = ref<ColumnKey[]>([])
 const columnSettings = useColumnSettings(visibleKeys, columnOrder)
 const { draftVisible, draftOrder } = columnSettings
-let refreshTimer: number | undefined
-let refreshCooldownTimer: number | undefined
 
 const storageKey = computed(() => `upton-plm:procurement-columns:${props.username || 'anonymous'}`)
 const hasManufacturing = computed(() => categoryItems.value.some(isManufacturing))
@@ -398,14 +395,17 @@ function resetColumns() {
   columnSettings.setDraft(defaultColumnKeys)
 }
 
-async function load(showError = true) {
+async function load(refreshProjectOnly = false) {
   const version = ++loadVersion
   returnRow.value = null
   selectedFiles.value = null
-  inventoryRequests = new Map()
-  inventory.value = {}
-  inventorySettingsVisible.value = false
-  result.value = null
+  if (!refreshProjectOnly) {
+    inventoryLoadVersion += 1
+    inventoryRequests = new Map()
+    inventory.value = {}
+    inventorySettingsVisible.value = false
+    result.value = null
+  }
   loading.value = true
   try {
     const [response, currentBom] = await Promise.all([
@@ -434,30 +434,13 @@ async function load(showError = true) {
             : item
         }),
       }
+      if (refreshProjectOnly && projectWritable.value)
+        ElMessage.success(manufacturingOnly.value ? '制造进度已刷新' : '当前项目备料状态已刷新')
     }
   } catch (error) {
-    if (version === loadVersion && showError) ElMessage.error(error instanceof Error ? error.message : '采购跟踪加载失败')
+    if (version === loadVersion) ElMessage.error(error instanceof Error ? error.message : '采购跟踪加载失败')
   } finally {
     if (version === loadVersion) loading.value = false
-  }
-}
-
-async function refreshFromU9() {
-  if (!projectWritable.value) { await load(); return }
-  if (manufacturingOnly.value) { await load(); if(result.value) ElMessage.success('制造进度已刷新'); return }
-  if (refreshStarting.value || refreshCoolingDown.value) return
-  refreshStarting.value = true
-  refreshCoolingDown.value = true
-  refreshCooldownTimer = window.setTimeout(() => { refreshCoolingDown.value = false }, 2000)
-  try {
-    const response = await refreshProjectProcurementTracking(props.projectId, props.token)
-    ElMessage.success(response.message)
-    window.clearTimeout(refreshTimer)
-    refreshTimer = window.setTimeout(() => void load(false), 2500)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '采购跟踪刷新启动失败')
-  } finally {
-    refreshStarting.value = false
   }
 }
 
@@ -700,7 +683,9 @@ async function exportExcel() {
 
 watch(() => [props.projectId, props.token], () => { resetFilters(); page.value = 1; void load() })
 watch(filters, () => { page.value = 1 })
-watch([pagedItems, visibleKeys], () => { if (visibleKeys.value.includes('inventoryQuantity')) void loadVisibleInventory() }, { deep: true })
+watch([pagedItems, visibleKeys, loading], () => {
+  if (!loading.value && visibleKeys.value.includes('inventoryQuantity')) void loadVisibleInventory()
+}, { deep: true })
 watch([pageSize, deliverySort], () => { page.value = 1 })
 watch(pageCount, () => { page.value = Math.min(page.value, pageCount.value) })
 watch(storageKey, restoreColumns)
@@ -709,8 +694,7 @@ watch(inventoryStorageKey, restoreInventoryScopes)
 onMounted(() => { restoreColumns(); restoreInventoryScopes(); void load() })
 onBeforeUnmount(() => {
   loadVersion++
-  window.clearTimeout(refreshTimer)
-  window.clearTimeout(refreshCooldownTimer)
+  inventoryLoadVersion++
 })
 </script>
 
@@ -754,7 +738,7 @@ onBeforeUnmount(() => {
       <el-button @click="resetFilters()">重置筛选</el-button>
       </div>
       <div class="procurement-tracking__actions">
-        <el-button type="primary" :loading="refreshStarting" :disabled="refreshCoolingDown" @click="refreshFromU9">刷新</el-button>
+        <el-button type="primary" :loading="loading" :disabled="loading" @click="load(true)">刷新</el-button>
         <MoreActions>
           <button type="button" class="pdm-secondary-action" @click="columnSettings.openDraft(); settingsVisible = true">列设置</button>
           <button v-if="projectWritable && !manufacturingOnly" type="button" class="pdm-secondary-action" @click="openInventorySettings">库存设置</button>

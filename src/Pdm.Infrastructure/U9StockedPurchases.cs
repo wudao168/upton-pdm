@@ -46,10 +46,8 @@ public sealed partial class U9OpenApiClient
             }
         var expectedDates = new Dictionary<string, DateOnly?>();
         foreach (var batch in orders.Where(item => Quantity(item.Value, "PurQtyTU") > Quantity(item.Value, "TotalRecievedQtyTU"))
-            .Select(item => item.Key).Chunk(100))
-            foreach (var ship in await QueryProcurementEntityPagesAsync(baseUrl, token, "UFIDA.U9.PM.PO.POShipLine",
-                ["ID", "POLine.ID", "PlanArriveDate", "DeliveryDate"],
-                [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', batch) }], cancellationToken))
+            .Select(item => item.Key).Chunk(ProcurementShipmentBatchSize))
+            foreach (var ship in await QueryPurchaseShipmentsAsync(baseUrl, token, batch, cancellationToken))
             {
                 var id = EntityText(ship, "POLine.ID") ?? "";
                 if (!batch.Contains(id)) continue;

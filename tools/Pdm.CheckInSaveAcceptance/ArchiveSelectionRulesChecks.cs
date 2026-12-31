@@ -222,11 +222,19 @@ internal static partial class Program
    Set(nodes[1],"IsModifiedInSolidWorks",false);
    File.AppendAllText((string)Get(drawing,"FullPath"),"|saved annotations");
    await Analyze(dialog,false);
-   Check(Selected(dialog).Length==2&&Selected(dialog).Contains(drawing)&&Selected(dialog).Contains(nodes[1]),
-    "首次从已保存的工程图发起时，即使入口只传工程图也默认勾选已保存的关联零件变更");
+   Check(Selected(dialog).SequenceEqual(new[]{drawing}),
+    "明确只存工程图时，不自动勾选同一用户已保存的关联零件变更");
+   await Analyze(dialog,false);
+   Check(Selected(dialog).SequenceEqual(new[]{drawing}),"重新检查时不扩大工程图的提交范围");
    Set(nodes[1],"CheckedOutBy","another-user");await Analyze(dialog,false);
    Check(Selected(dialog).SequenceEqual(new[]{drawing}),"工程图入口不勾选他人编辑的关联模型");
    Set(nodes[1],"CheckedOutBy","tester");
+  }
+  using(var dialog=Dialog(new[]{(string)Get(drawing,"FullPath"),(string)Get(nodes[1],"FullPath")}))
+  {
+   await Analyze(dialog,false);
+   Check(Selected(dialog).Length==2&&Selected(dialog).Contains(drawing)&&Selected(dialog).Contains(nodes[1]),
+    "工程图和关联零件均明确勾选后可一起存档");
   }
   root=nodes[1];
   using(var dialog=Dialog(new[]{(string)Get(nodes[1],"FullPath")}))

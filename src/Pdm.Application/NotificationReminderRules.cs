@@ -20,15 +20,17 @@ public sealed record NotificationPopupQuery(Guid CompanyId, Guid UserId, DateTim
 public static class NotificationReminderRules
 {
     public const string PopupChannel = "InAppPopup";
+    public const string BomPublication = "bom-published";
     public static readonly string[] StoredPopupCategories =
     [
         "EditLockHandoff", "ReleaseApprovalRejected", "DrawingReviewChangesRequested",
-        "ReleaseDrawingChangesRequested", "System", "PreviewHostAlert", "project-plan"
+        "ReleaseDrawingChangesRequested", "ReleaseDepartment", "System", "PreviewHostAlert", "project-plan"
     ];
 
     public static IReadOnlyList<NotificationReminderType> Types { get; } =
     [
         new("release-approval", "发布待审"),
+        new(BomPublication, "BOM 发布完成"),
         new("drawing-rework", "退回整改"),
         new("edit-handoff", "图档交接"),
         new("project-todo", "项目待办"),
@@ -58,14 +60,24 @@ public static class NotificationReminderRules
 
         var selected = rule.MessageTypes.ToHashSet(StringComparer.Ordinal);
         return notifications
-            .Where(notice => IsPopupCandidate(notice) && selected.Contains(MessageType(notice.Category)))
+            .Where(notice => IsPopupCandidate(notice) && selected.Contains(IsReleasePublication(notice) ? BomPublication : MessageType(notice.Category)))
             .ToArray();
     }
 
     public static bool IsPopupCandidate(UserNotification notice) =>
         notice.ReadAt is null && notice.ResolvedAt is null && !notice.IsSenderReceipt
         && !notice.IsPlanDeadlineReminder && notice.Category != "work-hours"
-        && InboxWork.AllowPopup(notice);
+        && (InboxWork.AllowPopup(notice) || IsReleasePublication(notice));
+
+    public static bool IsReleasePublication(UserNotification notice) =>
+        notice.Category == "ReleaseDepartment" && notice.ProjectId.HasValue && notice.ReleasePackageId is Guid releaseId
+        && (notice.SourceKey == WorkflowNotificationFlows.ReleaseSourceKey(releaseId, "Published")
+            || notice.SourceKey == WorkflowNotificationFlows.ReleaseSourceKey(releaseId, "Changed"));
+
+    public static bool IsBomPublicationScope(ReleaseScope scope) => scope is ReleaseScope.LegacyCombined
+        or ReleaseScope.StandardLongLead or ReleaseScope.StandardFormal or ReleaseScope.StandardSupplement
+        or ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardSupplement
+        or ReleaseScope.ElectricalLongLead or ReleaseScope.ElectricalFormal or ReleaseScope.ElectricalSupplement;
 
     internal static string MessageType(string category) => category switch
     {

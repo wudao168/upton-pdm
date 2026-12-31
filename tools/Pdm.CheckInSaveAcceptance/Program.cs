@@ -33,6 +33,18 @@ internal static partial class Program
   }
   AppDomain.CurrentDomain.AssemblyResolve+=(_,e)=>{var path=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(args[0])),new AssemblyName(e.Name).Name+".dll");return File.Exists(path)?Assembly.LoadFrom(path):null;};
   assembly=Assembly.LoadFrom(Path.GetFullPath(args[0]));
+  if(args.Length>1&&args[1]=="--returned-drawing-acquisition")
+  {
+   try{ReturnedDrawingAcquisitionChecks().GetAwaiter().GetResult();}
+   catch(Exception error){Console.Error.WriteLine(error);Environment.ExitCode=1;}
+   return;
+  }
+  if(args.Length>1&&args[1]=="--archive-drawing-scope")
+  {
+   try{ArchiveDrawingScopeChecks();ArchiveDrawingCheckoutChecks();}
+   catch(Exception error){Console.Error.WriteLine(error);Environment.ExitCode=1;}
+   return;
+  }
   if(args.Length>1&&args[1]=="--related-rename-regression")
   {
    try{RelatedRenameRegressions(RootRenameModes.Concat(ComponentRenameModes));}

@@ -843,7 +843,7 @@ describe('ProcurementTracking', () => {
     wrapper.unmount()
   })
 
-  it('立即刷新只调用只读采购刷新接口', async () => {
+  it('备料刷新只重查当前项目的三类 BOM 和已有采购状态', async () => {
     const wrapper = mount(ProcurementTracking, {
       props: { projectId: 'project-1', token: 'token', username: 'engineer' },
       global: { plugins: [ElementPlus] },
@@ -852,7 +852,36 @@ describe('ProcurementTracking', () => {
     await wrapper.findAll('button').find(button => button.text().trim() === '刷新')!.trigger('click')
     await flushPromises()
 
-    expect(api.refreshProjectProcurementTracking).toHaveBeenCalledWith('project-1', 'token')
+    expect(api.getProjectProcurementTracking.mock.calls).toEqual([['project-1', 'token'], ['project-1', 'token']])
+    expect(api.listBom.mock.calls.slice(3)).toEqual([
+      ['project-1', 'Standard', 'token'],
+      ['project-1', 'NonStandard', 'token'],
+      ['project-1', 'Electrical', 'token'],
+    ])
+    expect(api.refreshProjectProcurementTracking).not.toHaveBeenCalled()
+    expect(api.listMaterialInventory).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('备料刷新沿用已有库存快照并补查新增物料', async () => {
+    const result = await api.getProjectProcurementTracking()
+    api.getProjectProcurementTracking.mockClear()
+    const wrapper = mount(ProcurementTracking, {
+      props: { projectId: 'project-1', token: 'token', username: 'engineer' },
+      global: { plugins: [ElementPlus] },
+    })
+    await flushPromises()
+
+    const newCode = '01020000090'
+    api.getProjectProcurementTracking.mockResolvedValueOnce({
+      ...result,
+      items: [...result.items, { ...result.items[0], sequence: 2, materialCode: newCode }],
+    })
+    await wrapper.findAll('button').find(button => button.text().trim() === '刷新')!.trigger('click')
+    await flushPromises()
+
+    expect(api.listMaterialInventory.mock.calls.map(([query]) => query.materialCode)).toEqual(['01020000089', newCode])
+    wrapper.unmount()
   })
 
   it.each([false, true])('空数据只显示一条提示（已发布BOM：%s）', async hasPublishedBom => {
