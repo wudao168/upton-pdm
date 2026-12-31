@@ -98,12 +98,17 @@ describe('ApprovalWorkflowSettings', () => {
       expect(copy?.recipients).toMatchObject([{ source: 'Submitter' }, { source: 'Role', target: 'Engineer' }])
 
       await wrapper.setProps({ settings: saved })
-      await card.get('.copy-node').trigger('click')
+      const copyBranch = card.get('.approval-node-row .copy-branch')
+      expect(copyBranch.element.parentElement!.querySelector('.node')?.textContent).toContain('标准化主管终审')
+      expect(copyBranch.get('button').attributes('title')).toBe(copy?.message)
+      await copyBranch.get('button').trigger('click')
+      expect(copyBranch.get('button').attributes('aria-pressed')).toBe('true')
       expect(card.get('textarea').element.value).toBe(copy?.message)
       await button('移除抄送').trigger('click')
       await button('保存审批设置').trigger('click')
       await flushPromises()
       expect(onSave.mock.calls[1]![0].approvalWorkflows![key]!.steps[1]?.copyOnApproval).toBeNull()
+      expect(card.find('.copy-branch').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
 
