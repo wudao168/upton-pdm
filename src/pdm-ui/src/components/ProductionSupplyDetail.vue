@@ -15,8 +15,8 @@ import ProductionSupplyEvidence from './ProductionSupplyEvidence.vue'
 import SupplyDetailTable from './SupplyDetailTable.vue'
 
 const props = defineProps<{ token: string; username: string; items: SupplyRow[]; board: SupplyBoard; initialTab: string;
-  bulkContact: boolean; canFollow: boolean; canAssign: boolean; backLabel?: string }>()
-const emit = defineEmits<{ back: []; changed: [] }>()
+  bulkContact: boolean; canFollow: boolean; canAssign: boolean; backLabel?: string; preloaded?: SupplyDetail; focusVisit?: string }>()
+const emit = defineEmits<{ back: []; changed: []; visits: [] }>()
 const tabs = ['物料', '工序节点', '分批交付', '交期留痕', '催办记录', '异常', '变更', '质检', '返工记录', '价格', '附件']
 const activeTab = ref(props.bulkContact ? '催办记录' : props.initialTab)
 const loaded = shallowRef<SupplyDetail>()
@@ -43,6 +43,9 @@ const showGenerate = computed(() => canEdit.value && row.value.pending && !row.v
 const label = useUserDisplayName()
 const time = (value?: string | null) => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—'
 const printable = (value?: string | number | null) => value === null || value === undefined || value === '' ? '—' : value
+const impact = (before?: number | string, after?: number | string) =>
+  after == null ? '—' : before === after ? '未变化' : printable(before) + ' → ' + after
+const priceImpacts = computed(() => new Map(loaded.value?.commercial?.changes.map(c => [c.id, impact(c.previous, c.proposed)])))
 const trace = computed(() => supplyReworkTrace(row.value))
 const unit = computed(() => u9UnitName(row.value.unit))
 const events = computed(() => row.value.events ?? [])
@@ -110,7 +113,10 @@ async function load(reset = true) {
 onMounted(async () => {
   await nextTick()
   focusBack.value?.focus()
-  if (!props.bulkContact) await load()
+  if (props.preloaded) {
+    loaded.value = props.preloaded
+    resetData()
+  } else if (!props.bulkContact) await load()
 })
 onBeforeUnmount(() => detailController.value?.abort())
 
@@ -212,6 +218,7 @@ async function movementSaved() {
         <button ref="focusBack" type="button" class="pdm-secondary-action" :disabled="saving" @click="$emit('back')">{{ backLabel || '返回主表' }}</button>
         <h2>{{ bulkContact ? '批量催办 · ' + items.length + ' 批' : row.supplier }}</h2>
         <p>{{ row.project }} · {{ row.projectName }} · {{ row.package }} · 图号 {{ row.drawing || '—' }} {{ row.revision }} · {{ row.name }} · {{ row.stage }}
+          <span v-if="!bulkContact" :title="row.lotId"> · 原批次 {{ row.lotId.slice(0, 8) }}</span>
           <strong v-if="row.nodeLate" class="supply-detail-danger">卡在 {{ row.node }}（已过计划）</strong>
         </p>
       </div>
@@ -295,13 +302,14 @@ async function movementSaved() {
         <button v-if="canDeliver && row.pending" data-pdm-primary @click="operation = 'delivery'">添加交货</button>
         <button v-if="canDeliver && row.returning" class="pdm-secondary-action" @click="selectTab('返工记录'); operation = 'delivery'">重新交货</button>
       </div>
-      <SupplyDetailTable :columns="['流水','发货日期','到货日期','已发数量','已到数量','合格数量','备注']" :empty="!deliveries.length" :min-width="760">
+      <SupplyDetailTable :columns="['流水','发货日期','到货日期','已发数量','已到数量','普通合格','让步接收','备注']" :empty="!deliveries.length" :min-width="820">
         <tr v-for="(event, index) in deliveries" :key="index"><td>{{ trace.movement(event) }}</td>
           <td>{{ event.kind === 'ExternalDelivered' || event.kind === 'ReworkDelivered' ? event.date : '—' }}</td>
           <td>{{ event.kind === 'QualityReceived' || event.kind === 'ReworkReceived' ? event.date : '—' }}</td>
           <td>{{ event.kind === 'ExternalDelivered' || event.kind === 'ReworkDelivered' ? event.quantity : '—' }}</td>
           <td>{{ event.kind === 'QualityReceived' || event.kind === 'ReworkReceived' ? event.quantity : '—' }}</td>
           <td>{{ event.kind === 'Pass' && !event.disposition ? event.quantity : '—' }}</td>
+          <td>{{ event.disposition === 'ConcessionAccepted' ? event.quantity : '—' }}</td>
           <td>{{ printable(event.reason) }}</td>
         </tr>
       </SupplyDetailTable>
@@ -337,7 +345,9 @@ async function movementSaved() {
         <tr v-for="entry in contacts" :key="entry.requestId"><td>{{ trace.title(entry) || '首交' }}</td><td>{{ printable(entry.confirmedOn) }}</td>
           <td>{{ printable(entry.channel) }}</td><td>{{ printable(entry.counterparty) }}</td><td>{{ entry.text }}</td><td>{{ printable(entry.next) }}</td><td>{{ label(entry.actor) }}</td></tr>
       </SupplyDetailTable>
-      <ProductionSupplyEvidence v-if="loaded && can(permission.evidence)" mode="visits" :details="loaded" :row="row" :token="token"
+      <button v-if="loaded && can(permission.evidence) && !preloaded" type="button" class="pdm-text-action" :disabled="saving || loading"
+        @click="emit('visits')">全部记录与月度统计</button>
+      <ProductionSupplyEvidence v-if="loaded && can(permission.evidence)" mode="visits" :details="loaded" :row="row" :token="token" :focus-visit="focusVisit"
         :editable="canEdit && can(permission.editEvidence)" :saving="saving || loading" :commit="submitDetail" :perform="perform" />
     </template>
 
@@ -377,9 +387,9 @@ async function movementSaved() {
       <SupplyDetailTable :columns="['变更号','说明', ...(can(permission.price) ? ['影响价格'] : []),'影响数量','影响交期','时间']" :empty="!changes.length" :min-width="640">
         <tr v-for="entry in changes" :key="entry.requestId">
           <td>{{ entry.change?.number }}</td><td>{{ entry.text }}</td>
-          <td v-if="can(permission.price)">{{ printable(loaded?.commercial?.changes.find(x => x.id === entry.requestId)?.proposed) }}</td>
-          <td>{{ entry.change?.proposedQuantity != null ? printable(entry.change.previousQuantity) + ' → ' + entry.change.proposedQuantity : '—' }}</td>
-          <td>{{ entry.change?.proposedPromise ? printable(entry.change.previousPromise) + ' → ' + entry.change.proposedPromise : '—' }}</td>
+          <td v-if="can(permission.price)">{{ priceImpacts.get(entry.requestId) ?? '—' }}</td>
+          <td>{{ impact(entry.change?.previousQuantity, entry.change?.proposedQuantity) }}</td>
+          <td>{{ impact(entry.change?.previousPromise, entry.change?.proposedPromise) }}</td>
           <td>{{ time(entry.at) }}</td>
         </tr>
       </SupplyDetailTable>

@@ -391,7 +391,7 @@ internal sealed partial class DrawingDimensioner
         DrawingDimensionLabel[] obstacles)
     {
         if(EndedWithoutOrdinate(g.View,h) || !document.Visible || document.ActiveView is not IModelView canvas) return;
-        var current=Dimensions(g.View).Where(IsOrdinate).ToDictionary(d=>Rules.OrdinateKey(d.GetDimension2(0)?.FullName));
+        var current=Dimensions(g.View).Where(IsOrdinate).ToDictionary(d=>Rules.OrdinateKey(DimensionParameter(d)?.FullName));
         var plans=new List<(int Index,IAnnotation Label,bool High,double Rail,List<double> At,List<Anchor> Added)>();
         foreach(var i in rows)
         {
@@ -445,7 +445,7 @@ internal sealed partial class DrawingDimensioner
                 try { document.ClearSelection2(true); }
                 finally { if(restoreGraphics) canvas.EnableGraphicsUpdate=false; }
             }
-            var after=Dimensions(g.View).Where(IsOrdinate).ToDictionary(d=>Rules.OrdinateKey(d.GetDimension2(0)?.FullName));
+            var after=Dimensions(g.View).Where(IsOrdinate).ToDictionary(d=>Rules.OrdinateKey(DimensionParameter(d)?.FullName));
             var added=after.Keys.Except(current.Keys).ToArray();
             if(added.Length==0 && current.Keys.All(after.ContainsKey))
             {
@@ -486,7 +486,7 @@ internal sealed partial class DrawingDimensioner
     private void AddOuterProfileRail(ViewGeometry g,Anchor origin,Anchor[] missing,bool h,DrawingBounds body,List<int> rows)
     {
         var names=new HashSet<string>(rows.SelectMany(i=>verifiedOrdinateAxes[i].Names));
-        var occupied=Dimensions(g.View).Where(IsOrdinate).Where(d=>names.Contains(Rules.OrdinateKey(d.GetDimension2(0)?.FullName)))
+        var occupied=Dimensions(g.View).Where(IsOrdinate).Where(d=>names.Contains(Rules.OrdinateKey(DimensionParameter(d)?.FullName)))
             .Select(d=>(d.GetAnnotation() as IAnnotation)?.GetPosition() as double[]).Where(p=>p?.Length>=2)
             .Select(p=>p[h?1:0]).ToArray();
         var others=g.Neighbours??=SheetModelViews((IDrawingDoc)document).Where(v=>v.GetName2()!=g.View.GetName2())

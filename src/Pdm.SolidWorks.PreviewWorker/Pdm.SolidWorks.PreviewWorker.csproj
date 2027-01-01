@@ -19,6 +19,8 @@
     <!-- 现有转图代理按固定文件清单验证更新，保留兼容文件，不参与工作进程编译。 -->
     <PackageReference Include="QRCoder" Version="1.6.0" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
     <None Include="$(PkgQRCoder)\lib\net40\QRCoder.dll" Link="QRCoder.dll" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="157.0.8100" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
+    <None Include="$(Pkgbblanchon_PDFium_Win32)\runtimes\win-x64\native\pdfium.dll" Link="pdfium.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <Reference Include="SolidWorks.Interop.sldworks">

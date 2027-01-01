@@ -33,7 +33,7 @@ internal sealed partial class DrawingDimensioner
     }
 
     private static bool SameModelDimension(IDisplayDimension a,IDisplayDimension b)=>
-        a.GetDimension2(0) is Dimension first && Equals(first,b.GetDimension2(0));
+        DimensionParameter(a) is Dimension first && Equals(first,DimensionParameter(b));
 
     private object[] SheetRefs(IDisplayDimension d)
     {
@@ -268,7 +268,7 @@ internal sealed partial class DrawingDimensioner
             if(angles.Any(d=>Math.Abs((audit?.Value(d.D)??ReadValue(d.D))-included)<=SheetAngleTolerance)) continue;
             // 同一折弯已有其他视图或外侧角度时先保留，不能用另一侧的补角覆盖。
             if(!inspect && angles.Length==0 && !dims.Any(d=>d.Kind==swDimensionType_e.swAngularDimension &&
-                (d.Refs.Any(legs.Contains) || b.Feature!=null && d.D.GetDimension2(0) is Dimension owner &&
+                (d.Refs.Any(legs.Contains) || b.Feature!=null && DimensionParameter(d.D) is Dimension owner &&
                 Equals(owner.GetFeatureOwner(),b.Feature))) && included>SheetAngleTolerance)
             {
                 var g=b.View;

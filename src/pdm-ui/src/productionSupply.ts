@@ -33,6 +33,8 @@ export interface SupplyRow {
   deliveredOn?: string; last?: string; next?: string; alert: string; node: string; nodeLate: boolean
   canEdit: boolean; canPromise: boolean; active: boolean; pending: boolean; risk: boolean; issues: number
   returning?: boolean; conceded?: number
+  progress?: { issued?: string; fullReceipt?: string; leadDays?: number; varianceDays?: number; dataStatus: string
+    received: number; changes: number; lastProgress?: string }
   rework?: { count: number; toDeliver: number; toReceive: number; toInspect: number; reason?: string
     promise?: string; next?: string; overdue: boolean; canPromise: boolean }
   events?: SupplyEvent[]; changeReason?: string
@@ -72,13 +74,23 @@ export const readSupplySummary = (token: string, month: string, signal: AbortSig
 export const readQuality = (token: string, signal: AbortSignal) =>
   requestJson<QualityLot[]>('/api/production-tracking/quality', { signal }, token)
 export interface SupplyBoard {
+  supplierOptions?: SupplyOption[]; directoryVisible?: boolean; canReadVisits?: boolean
   today: string; counts: Record<string, number>; total: number; page: number; pageSize: number; rows: SupplyRow[]
   suppliers: string[]; owners: Array<{ username: string; displayName: string }>; projects: string[]
   templates: Record<string, string[]>; channels: string[]; readyLines: number; lines: number
 }
-export const supplyFilter = () => ({ search: '', project: '', supplier: '', owner: '', category: '', metric: '全部' })
-export const readSupply = (token: string, filter: ReturnType<typeof supplyFilter>, page: number, signal: AbortSignal) =>
-  requestJson<SupplyBoard>('/api/production-tracking/supply?' + new URLSearchParams({ ...filter, page: String(page) }), { signal }, token)
+export interface SupplyOption { key: string; label: string }
+export const supplyFilter = () => ({ search: '', project: '', supplierKey: '', owner: '', category: '', metric: '全部',
+  priority: '', completeness: '', sort: '', dueRange: null as string[] | null })
+export function readSupply(token: string, filter: ReturnType<typeof supplyFilter>, page: number, signal: AbortSignal) {
+  const { dueRange, ...fields } = filter
+  const query = new URLSearchParams({ ...fields, page: String(page) })
+  if (dueRange?.[0] && dueRange[1]) {
+    query.set('dueFrom', dueRange[0])
+    query.set('dueTo', dueRange[1])
+  }
+  return requestJson<SupplyBoard>('/api/production-tracking/supply?' + query, { signal }, token)
+}
 
 export function supplyCommands(rows: SupplyRow[], values: Record<string, unknown>) {
   return rows.map(row => ({ ...values, requestId: productionRequestId(), lotId: row.lotId, expectedRowVersion: row.version }))
@@ -113,6 +125,7 @@ export interface SupplyFinanceEntry {
   id: string; reference: string; amount: number; date: string; note?: string; actor: string; recordedAt: string
 }
 export interface SupplyCommercial {
+  priceHistory?: { previous?: number; current?: number; previousHistorical?: number; currentHistorical?: number; actor: string; at: string }[]
   price: SupplyPrice; payments: SupplyFinanceEntry[]; invoices: SupplyFinanceEntry[]
   changes: { id: string; number: string; previous?: number; proposed: number; at: string }[]
   payable?: number | null; paid: number; invoiced: number; paymentStatus: string; invoiceStatus: string
@@ -123,6 +136,25 @@ export interface SupplyEvidence {
 }
 export interface SupplyVisit {
   id: string; date: string; place: string; note: string; actor: string; recordedAt: string
+  purpose?: string; approvalRef?: string; editedBy?: string; editedAt?: string
+}
+export interface SupplyVisitStats extends SupplyOption {
+  visits: number; days: number; projects: number; suppliers: number; photos: number
+}
+export interface SupplyVisitItem extends SupplyTraceTarget {
+  project: string; package: string; drawing: string; name: string; supplier: string; visit: SupplyVisit; photos: number
+}
+export interface SupplyVisitReport {
+  rows: SupplyVisitItem[]; page: number; pageSize: number; totals: SupplyVisitStats
+  projects: SupplyOption[]; suppliers: SupplyOption[]; owners: SupplyOption[]
+  byMonth: SupplyVisitStats[]; byOwner: SupplyVisitStats[]; bySupplier: SupplyVisitStats[]
+}
+export const visitFilter = () => ({ month: '' as string | null, project: '', supplier: '', owner: '', search: '' })
+export function readSupplyVisits(token: string, filter: ReturnType<typeof visitFilter>, page: number, signal: AbortSignal) {
+  const { month, ...fields } = filter
+  const query = new URLSearchParams({ ...fields, page: String(page) })
+  if (month) query.set('month', month + '-01')
+  return requestJson<SupplyVisitReport>('/api/production-tracking/supply/visits?' + query, { signal }, token)
 }
 export interface SupplyDetail {
   batch: SupplyRow; today: string; drawingIssuedOn: string; material?: string; specification?: string; demand?: number
@@ -133,7 +165,7 @@ export interface SupplyDetail {
 
 const detailPath = (row: Pick<SupplyRow, 'releaseId' | 'lotId'>) => '/api/production-tracking/supply/' +
   encodeURIComponent(row.releaseId) + '/lots/' + encodeURIComponent(row.lotId)
-export const readSupplyDetail = (token: string, row: SupplyRow, signal: AbortSignal) =>
+export const readSupplyDetail = (token: string, row: SupplyTraceTarget, signal: AbortSignal) =>
   requestJson<SupplyDetail>(detailPath(row), { signal }, token)
 export const saveSupplyDetail = (token: string, row: SupplyRow, body: Record<string, unknown>) =>
   requestJson<{ saved: boolean }>(detailPath(row), { method: 'POST', body: JSON.stringify(body) }, token)

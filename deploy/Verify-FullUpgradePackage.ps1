@@ -55,6 +55,7 @@ $required = @(
     'Server\app\Pdm.Infrastructure.dll',
     'Server\app\wwwroot\index.html',
     'Server\app\preview-worker\Upton.Pdm.SolidWorks.PreviewWorker.exe',
+    'Server\app\preview-worker\pdfium.dll',
     'Server\app\preview-worker\SolidWorks.Interop.sldworks.dll',
     'Server\app\preview-worker\SolidWorks.Interop.swconst.dll',
     'Server\app\preview-worker\SolidWorks.Interop.swpublished.dll',

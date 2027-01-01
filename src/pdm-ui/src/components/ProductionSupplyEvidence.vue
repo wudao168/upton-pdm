@@ -5,7 +5,7 @@ import { PdmDatePicker } from '../datePickers'
 import { downloadSupplyEvidence, uploadSupplyEvidence, type SupplyDetail, type SupplyEvidence, type SupplyRow, type SupplyVisit } from '../productionSupply'
 import SupplyDetailTable from './SupplyDetailTable.vue'
 
-const props = defineProps<{ mode: 'files' | 'visits'; details: SupplyDetail; row: SupplyRow; token: string; editable: boolean; saving: boolean;
+const props = defineProps<{ mode: 'files' | 'visits'; details: SupplyDetail; row: SupplyRow; token: string; editable: boolean; saving: boolean; focusVisit?: string;
   commit: (action: string, input: Record<string, unknown>) => Promise<boolean>;
   perform: (key: string, task: (id: string) => Promise<unknown>) => Promise<boolean> }>()
 const file = shallowRef<File>()
@@ -13,7 +13,9 @@ const fileInputs = ref<HTMLInputElement>()
 const photoFor = ref('')
 const kind = ref('送货单')
 const editVisit = ref(false)
-const draft = reactive({ id: '', date: '', place: '', note: '' })
+const draft = reactive({ id: '', date: '', place: '', note: '', purpose: '', approvalRef: '' })
+const orderedVisits = computed(() => [...props.details.visits].reverse().sort((a, b) =>
+  Number(b.id === props.focusVisit) - Number(a.id === props.focusVisit)))
 const notice = ref('')
 let fileSequence = 0
 const files = computed(() => props.details.files.filter(file => !file.visitId))
@@ -31,12 +33,14 @@ const photoFiles = computed(() => {
 const time = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 
 function startVisit(visit?: SupplyVisit) {
-  Object.assign(draft, { id: visit?.id ?? '', date: visit?.date ?? props.details.today, place: visit?.place ?? '', note: visit?.note ?? '' })
+  Object.assign(draft, { id: visit?.id ?? '', date: visit?.date ?? props.details.today, place: visit?.place ?? '', note: visit?.note ?? '',
+    purpose: visit?.purpose ?? '', approvalRef: visit?.approvalRef ?? '' })
   editVisit.value = true
 }
 
 async function saveVisit() {
-  if (await props.commit('Visit', { itemId: draft.id || null, visit: { date: draft.date, place: draft.place, note: draft.note } }))
+  const { id, ...visit } = draft
+  if (await props.commit('Visit', { itemId: id || null, visit }))
     editVisit.value = false
 }
 
@@ -86,13 +90,17 @@ async function remove(action: 'RemoveVisit' | 'RemoveFile', id: string) {
       <form v-if="editable && editVisit" class="supply-editor" @submit.prevent="saveVisit">
         <label>现场日期<PdmDatePicker v-model="draft.date" type="date" value-format="YYYY-MM-DD" /></label>
         <label>地点<input v-model="draft.place" maxlength="120" required></label>
+        <label>出差事由<input v-model="draft.purpose" maxlength="500"></label>
+        <label>审批单号<input v-model="draft.approvalRef" maxlength="100"></label>
         <label>进度及说明<input v-model="draft.note" maxlength="500" required></label>
         <button data-pdm-primary :disabled="saving">保存</button>
         <button type="button" class="pdm-secondary-action" @click="editVisit = false">取消</button>
       </form>
-      <SupplyDetailTable :columns="['日期','地点','进度及说明','登记人','照片','操作']" :empty="!details.visits.length" :min-width="780">
-        <tr v-for="visit in [...details.visits].reverse()" :key="visit.id">
-          <td>{{ visit.date }}</td><td>{{ visit.place }}</td><td>{{ visit.note }}</td><td>{{ visit.actor }}</td>
+      <SupplyDetailTable :columns="['日期','地点','出差事由','审批单号','进度及说明','登记人 / 最近修改','照片','操作']" :empty="!details.visits.length" :min-width="940">
+        <tr v-for="visit in orderedVisits" :key="visit.id">
+          <td><strong v-if="visit.id === focusVisit">当前记录 · </strong>{{ visit.date }}</td><td>{{ visit.place }}</td>
+          <td>{{ visit.purpose || '—' }}</td><td>{{ visit.approvalRef || '—' }}</td><td>{{ visit.note }}</td>
+          <td>{{ visit.actor }}<div v-if="visit.editedAt">{{ visit.editedBy }} · {{ new Date(visit.editedAt).toLocaleString('zh-CN') }}</div></td>
           <td><div v-for="photo in photoFiles.get(visit.id)" :key="photo.id">
             <button class="pdm-text-action" @click="fetchFile(photo)">{{ photo.name }}</button>
             <button v-if="editable" class="pdm-text-action pdm-danger-action" :disabled="saving" @click="remove('RemoveFile', photo.id)">移除</button>

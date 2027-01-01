@@ -9,7 +9,7 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 
 internal sealed partial class DrawingDimensioner
 {
-    // 生成、复开和检查现有图纸均从当前文档的快照开始。只有完整证明通过才把表内孔映射到首页。
+    // 生成、复开和检查现有图纸均使用当前页的原生读数。仅把逐孔核实通过的行映射到首页。
     internal void ReviewHoleSheet(IDrawingDoc drawing,DrawingReadback snapshot,List<string> findings)
     {
         if(snapshot.SheetOrder.Length<2 || snapshot.SheetOrder.Last()!=Rules.HoleTableSheetName) return;
@@ -37,12 +37,15 @@ internal sealed partial class DrawingDimensioner
                     .Distinct().Take(2).ToArray();
                 return hits.Length==1?hits[0]:null;
             }
-            if(Index(first,Rules.HolePageIndex(order.Length))==null) return RejectTable("首页至孔表页的索引未核实");
-            var candidates=first.Skip(1).OfType<IView>().Where(v=>v.GetVisible() && snapshot.ViewOnPaper(v) &&
-                SameTableSource(v,detail)).Select(v=>(View:v,Index:Index(last,Rules.SourcePageIndex(v.GetName2()))))
-                .Where(pair=>pair.Index!=null).Take(2).ToArray();
-            if(candidates.Length!=1) return RejectTable("孔表页至首页的视图索引或方向未核实");
+            if(Index(first,Rules.HolePageIndex(order.Length))==null)
+                findings.Add("D130f 首页至孔表页的索引未核实，请核对索引文字和位置。");
+            var candidates=first.Skip(1).OfType<IView>().Where(v=>snapshot.ViewOnPaper(v) && SameTableSource(v,detail) &&
+                (plan==null || plan.Name==v.GetName2())).Select(v=>(View:v,Index:Index(last,Rules.SourcePageIndex(v.GetName2())))).ToArray();
+            var indexed=candidates.Where(pair=>pair.Index!=null).ToArray();
+            if(indexed.Length==1) candidates=indexed;
+            if(candidates.Length!=1) return RejectTable("无法唯一确定孔表对应的首页模型、配置和加工方向");
             var (source,index)=candidates[0];
+            if(index==null) findings.Add("D130f 孔表页至首页的索引未核实，请核对索引文字和位置。");
             if(plan!=null && (plan.AppendixView!=detail.GetName2() || plan.Name!=source.GetName2() ||
                 !string.Equals(plan.Model,source.GetReferencedModelName(),StringComparison.OrdinalIgnoreCase) ||
                 plan.Configuration!=source.ReferencedConfiguration ||
@@ -65,26 +68,43 @@ internal sealed partial class DrawingDimensioner
             if(!reader.CheckTableGeometry(pg,findings,plan?.Points,snapshot) ||
                 !snapshot.VerifiedTableSpecs.TryGetValue(detail,out var specs)) return false;
             var body=DrawingBounds.Projection(detail,reader.viewBorder);
-            var indexBox=SectionLabelBox(index);
+            var indexBox=index==null?default:SectionLabelBox(index);
             if(!body.Valid || !frame.Contains(body,Rules.HoleTableSizeTolerance) ||
-                !indexBox.Valid || !frame.Contains(indexBox,Rules.HoleTableSizeTolerance) ||
-                body.Intersects(indexBox,Rules.HoleTableSizeTolerance) ||
-                !CheckTableClearance(snapshot,new[]{detail},frame.Inset(Rules.CoordinateGap),
-                    reserved.Append(titleBox).Append(body).Append(indexBox),findings)) return false;
-            var points=plan?.Points;
-            if(points==null && !snapshot.LocalHoleTables.TryGetValue(detail,out points)) return false;
+                index!=null && (!indexBox.Valid || !frame.Contains(indexBox,Rules.HoleTableSizeTolerance) ||
+                    body.Intersects(indexBox,Rules.HoleTableSizeTolerance)))
+                findings.Add("D130d 孔表附页的投影或索引净空不足，请核对附页排版。");
+            CheckTableClearance(snapshot,new[]{detail},frame.Inset(Rules.CoordinateGap),
+                reserved.Append(titleBox).Append(body).Append(indexBox),findings);
+            if(!snapshot.LocalHoleTables.TryGetValue(detail,out var points)) return false;
             var home=reader.ReadGeometry(source,true,tableOnly:true);
-            var original=reader.SelectTablePoints(home,points);
-            var projected=reader.SelectTablePoints(pg,points);
-            if(!reader.LinkTableRows(home,original,TableRowProof(projected,specs)) ||
-                plan!=null && original.Any(r=>!plan.Rims.Any(axis=>Rules.SameOpening(axis,r.Axis))))
-                return RejectTable("复核孔表页与源投影时，入口圆、坐标、方向或规格不一致");
+            if(points.Length!=0)
+            {
+                var original=reader.ResolveTablePoints(home,points);
+                var projected=reader.ResolveTablePoints(pg,points);
+                var indices=Enumerable.Range(0,points.Length).Where(i=>original[i].HasValue && projected[i].HasValue &&
+                    (plan==null || plan.Rims.Any(axis=>Rules.SameOpening(axis,original[i].Value.Axis)))).ToArray();
+                if(indices.Length>0)
+                {
+                    var sourceRows=indices.Select(i=>original[i].Value).ToArray();
+                    var detailRows=indices.Select(i=>projected[i].Value).ToArray();
+                    if(!reader.LinkTableRows(home,sourceRows,TableRowProof(detailRows,specs),partial:true))
+                        return RejectTable("首页孔口的模型投影未核实");
+                }
+                var missing=Enumerable.Range(0,points.Length).Where(i=>original[i]?.Entity==null ||
+                    !home.TableSpecs.ContainsKey(original[i].Value.Entity)).ToArray();
+                if(missing.Length!=0)
+                {
+                    findings.Add($"D130f 有 {missing.Length} 行未核实至首页孔口，坐标 "+
+                        string.Join("、",missing.Select(i=>AtHole(points[i].X,points[i].Y)))+"，请核对。");
+                    points=indices.Where(i=>home.TableSpecs.ContainsKey(original[i].Value.Entity)).Select(i=>points[i]).ToArray();
+                }
+            }
             snapshot.LocalHoleTables[source]=points;
             snapshot.VerifiedTableSpecs[source]=home.TableSpecs;
             snapshot.VerifiedTableRims[source]=new HashSet<object>(home.TableSpecs.Keys);
             snapshot.VerifiedCoordinates=detail;
             snapshot.VerifiedHoleSheet=detail;
-            TraceTable($"D130f 已核实第 1 页 {source.GetName2()} ↔ 第 {order.Length} 页 {detail.GetName2()}，共 {points.Length} 孔");
+            TraceTable($"D130f 已核实第 1 页 {source.GetName2()} ↔ 第 {order.Length} 页 {detail.GetName2()}，可承接 {points.Length} 孔的定位与规格");
             return true;
         }
         catch(Exception error) when(SheetReadError(error))

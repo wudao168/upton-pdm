@@ -336,11 +336,11 @@ internal sealed partial class DrawingDimensioner
                     }
                     var scope=ChamferScope(pick.Entity);
                     if(scope.Feature==null || scope.Plane==null) continue;
-                    var count=equal?ChamferPositions(g,g.Lines,g.Scale,leg,scope):1;
+                    var count=equal?ChamferPositions(g,g.Scale,leg,scope):1;
                     var prefix=(audit?.Prefix(d)??d.GetText(TextPrefix)??"").Trim();
                     if(count<1 || prefix!=Rules.ChamferPrefix(count)) continue;
                     var loop=OuterBevel(g,scope);
-                    var matching=g.Lines.Where(l=>Equals(pick.Entity,l.Entity) ||
+                    var matching=ChamferSectionEdges(g,scope.Plane).Where(l=>Equals(pick.Entity,l.Entity) ||
                         (count>1 || loop!=null) && Diagonal(l) && SameChamferFamily(g,scope,l.Entity));
                     foreach(var f in matching.SelectMany(l=>OuterBevel(g,ChamferScope(l.Entity))?.Walls ??
                         new[]{ChamferWall(l.Entity,ChamferScope(l.Entity).Feature)}).Distinct())
@@ -357,7 +357,7 @@ internal sealed partial class DrawingDimensioner
                     var prefix=(audit?.Prefix(d)??d.GetText(TextPrefix)??"").Trim();
                     var plainPrefix=prefix.Length==0 || prefix==Rules.ChamferPrefix(members.Count);
                     if(audit==null && plainPrefix && !ProtectedDesignDimension(d) &&
-                        d.GetDimension2(0)?.Tolerance?.Type==(int)swTolType_e.swTolNONE &&
+                        DimensionParameter(d)?.Tolerance?.Type==(int)swTolType_e.swTolNONE &&
                         new[]{swDimensionTextParts_e.swDimensionTextSuffix,swDimensionTextParts_e.swDimensionTextCalloutAbove,
                             swDimensionTextParts_e.swDimensionTextCalloutBelow}.All(part=>string.IsNullOrWhiteSpace(d.GetText((int)part))))
                     {
@@ -368,6 +368,19 @@ internal sealed partial class DrawingDimensioner
                 }
                 foreach(var member in members)
                     if(!covered.ContainsKey(member.Key)) covered.Add(member.Key,member.Value);
+            }
+            foreach(var g in valid)
+            {
+                var model=scopeByView[g].Model;
+                if(model==null) continue;
+                foreach(var group in AttachedRimChamfers(g.View,audit))
+                foreach(var face in group.Faces)
+                {
+                    var key=Key(g,face);
+                    if(covered.ContainsKey(key)) continue;
+                    var edges=ChamferBoundary((face.GetEdges() as object[]??Array.Empty<object>()).OfType<IEdge>());
+                    covered[key]=(group.Leg,Math.PI/4,edges,new HashSet<string>(edges.Select(e=>AttachedId(model,e)).OfType<string>()));
+                }
             }
             foreach(var g in valid)
             {
@@ -392,7 +405,7 @@ internal sealed partial class DrawingDimensioner
                         (audit?.Annotation(dim)??dim.GetAnnotation() as IAnnotation) is not IAnnotation a || !Usable(dim,a)) continue;
                     if(!angular && !covered.Values.Any(p=>Is45Degrees(p.Angle))) continue;
                     if(dim.ShowParenthesis || dim.IsLinked || (audit?.Callout(dim)??dim.IsHoleCallout())) continue;
-                    var owner=audit==null?dim.GetDimension2(0)?.GetFeatureOwner() as IFeature:audit.DisplayOwner(g.View,dim);
+                    var owner=audit==null?DimensionParameter(dim)?.GetFeatureOwner() as IFeature:audit.DisplayOwner(g.View,dim);
                     if(audit==null && owner?.GetTypeName2()!="Chamfer") owner=DisplayFeature(g.View,dim);
                     var value=audit==null?ReadValue(dim):audit.Value(dim);
                     if(!PlainLinearCandidate(dim)) continue;

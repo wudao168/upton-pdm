@@ -34,11 +34,11 @@ export function systemManagementTabs(can: PermissionCheck): SystemTab[] {
 }
 
 export const productionTabs = {
-  self: ['tracking', 'schedule', 'capacity', 'execution', 'drawings'],
-  external: ['supply', 'overview', 'external', 'suppliers', 'monthly', 'tracking'],
+  self: ['tracking', 'schedule', 'board', 'capacity', 'execution', 'drawings', 'quality'],
+  external: ['tracking', 'supply', 'overview', 'external', 'monthly', 'quality', 'suppliers'],
 }
 export function visibleProductionTabs(area: keyof typeof productionTabs, can: PermissionCheck) {
-  return [...productionTabs[area], 'quality'].filter(key => canViewProductionTab(key, can))
+  return productionTabs[area].filter(key => canViewProductionTab(key, can))
 }
 export function canViewProductionTab(tab: string, can: PermissionCheck) {
   const status = can('production.status.view')
@@ -49,6 +49,7 @@ export function canViewProductionTab(tab: string, can: PermissionCheck) {
     case 'supply': return can('production.supply.view')
     case 'quality': return can('production.inspect')
     case 'external': return status || can('production.external.view')
+    case 'board': return can('production.self.board.view') && can('production.self.view')
     case 'schedule': return status || can('production.self.view')
     case 'capacity': return can('production.capacity.view') || can('production.capacity.manage')
     case 'drawings': return can('production.drawing.view') || can('production.drawing.manage')

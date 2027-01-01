@@ -278,7 +278,7 @@ internal sealed partial class DrawingDimensioner
             {
                 if(dim.GetAnnotation() is not IAnnotation visible || visible.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || visible.IsDangling()) continue;
                 var hole=dim.IsHoleCallout();
-                var parameter=hole?null:dim.GetDimension2(0);
+                var parameter=hole?null:DimensionParameter(dim);
                 CaptureTolerance(view,dim,hole,parameter,findings);
                 ApplyToleranceSize(view,dim,parameter,dimensions,hole,findings);
                 CheckFitIntent(view,dim,hole,visible,findings);

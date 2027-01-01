@@ -77,8 +77,8 @@ internal sealed partial class DrawingDimensioner
             var away=Math.Abs(leg.Start[i]-pivot[i])<=tol?leg.End[i]:leg.Start[i];
             if((away-pivot[i])*(opposite[i]-pivot[i])>=0) return false;
         }
-        var reference=ChamferReference(adjacent,line,g.Scale,g.Bounds.Inset(g.Border));
-        if(reference.Entity==null) return false;
+        var references=ChamferReferences(adjacent,line,g.Scale,g.Bounds.Inset(g.Border));
+        if(references.Length==0) return false;
         importedBevelEdges.Add(edge);
         if(!importedCorners.Add(wall)) return true;
         var key=g.View.GetName2()+" · IG10 等边倒角 "+Millimetres(line.Dx/g.Scale)+
@@ -99,7 +99,7 @@ internal sealed partial class DrawingDimensioner
             break;
         }
         if(audit==null && !found && !controlled)
-            found=MakeChamfer(g,line,reference,line.Dx/g.Scale);
+            found=references.Any(reference=>MakeChamfer(g,line,reference,line.Dx/g.Scale));
         audit?.Coverage.Set(key,found?true:null);
         if(!found) findings.Add(key+" 请核对斜面属性、已有控制尺寸及原生倒角关联。");
         return true;

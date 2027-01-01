@@ -281,6 +281,62 @@ public sealed class PdfReleaseStampTests(Xunit.Abstractions.ITestOutputHelper ou
     }
 
     [Fact]
+    public async Task PrinterCoordinateTransformDoesNotMoveTitleBlockValuesOnEitherPage()
+    {
+        var (service, source, project, package, path) = Fixture(false, 2, titleBlock: true);
+        const string updated = "TEST-6061";
+        var values = new Dictionary<string, string> { ["material"] = updated };
+        package = package with { PdfTitleBlockSnapshot = new(["material"],
+            new Dictionary<Guid, PdfDrawingTitleBlockSnapshot> { [source.DocumentId] = new(source.SourceVersionId, source.Sha256, values, []) }, true) };
+        using (var input = PdfReader.Open(path, PdfDocumentOpenMode.Modify))
+        {
+            foreach (var page in input.Pages)
+            {
+                var flip = FormattableString.Invariant($"1 0 0 -1 0 {page.Height.Point} cm\n");
+                var original = page.Contents.CreateSingleContent().Stream.Value;
+                page.Contents.Elements.Clear();
+                page.Contents.AppendContent().CreateStream(System.Text.Encoding.ASCII.GetBytes(flip + "q\n" + flip)
+                    .Concat(original).Concat("\nQ\n"u8.ToArray()).ToArray());
+            }
+            input.Save(path);
+        }
+        var raw = await File.ReadAllBytesAsync(path);
+        await service.ApplyAsync(package, project, source, path, default);
+        var final = await File.ReadAllBytesAsync(path);
+        lock (PdfReleasePageEditor.Gate)
+        {
+            for (var pageIndex = 0; pageIndex < 2; pageIndex++)
+            {
+                var before = Assert.Single(PdfReleasePageEditor.Texts(raw, pageIndex), item => item.Value.Trim() == "旧值material");
+                var after = Assert.Single(PdfReleasePageEditor.Texts(final, pageIndex), item => item.Value.Trim() == updated);
+                Assert.InRange(after.Bounds.Bottom, before.Bounds.Bottom - 12, before.Bounds.Bottom + 12);
+                Assert.InRange(after.Bounds.Left, before.Bounds.Left - 30, before.Bounds.Left + 30);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PrinterJoinedTitleLabelAndValueAreFilledWithoutLosingTheLabel()
+    {
+        var (service, source, project, package, path) = Fixture(false, 1, titleBlock: true, joinedMaterial: true);
+        const string updated = "TEST-6061";
+        package = package with { PdfTitleBlockSnapshot = new(["material"],
+            new Dictionary<Guid, PdfDrawingTitleBlockSnapshot>
+            { [source.DocumentId] = new(source.SourceVersionId, source.Sha256, new Dictionary<string, string> { ["material"] = updated }, []) }, true) };
+        lock (PdfReleasePageEditor.Gate)
+            Assert.Contains(PdfReleasePageEditor.Texts(File.ReadAllBytes(path)), text =>
+                text.Value.StartsWith("材质", StringComparison.Ordinal) && text.Value.Contains("OLD-6061", StringComparison.Ordinal));
+        await service.ApplyAsync(package, project, source, path, default);
+        lock (PdfReleasePageEditor.Gate)
+        {
+            var result = PdfReleasePageEditor.Texts(File.ReadAllBytes(path));
+            Assert.Contains(result, text => text.Value.Trim() == "材质");
+            Assert.Contains(result, text => text.Value.Trim() == updated);
+            Assert.DoesNotContain(result, text => text.Value.Contains("OLD-6061", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public async Task MissingMappedLabelSkipsOnlyThatFieldAndStillStampsPdf()
     {
         var (service, source, project, package, path) = Fixture(false, 2, titleBlock: true);
@@ -882,7 +938,7 @@ public sealed class PdfReleaseStampTests(Xunit.Abstractions.ITestOutputHelper ou
 
     private (PdfReleaseStampProcessor Service, ReleasePreviewSource Source, Project Project, ReleasePackage Package, string Path)
         Fixture(bool legacy, int pages, bool logo = true, bool cadOnly = false, string? legacyCode = null, string? frozenCode = null, bool legacyNote = true, bool offsetRequirements = false, bool crowdedRequirements = false, bool titleBlock = false, bool alreadyReleased = false, IReadOnlyDictionary<string, string>? drawingLabels = null, bool split = false, string? missingOnLastPage = null, IPdmRepository? repository = null,
-            string? reservedCode = null, bool explicitCode = false, bool openCodeCell = false)
+            string? reservedCode = null, bool explicitCode = false, bool openCodeCell = false, bool joinedMaterial = false)
     {
         Directory.CreateDirectory(root);
         var drawingId = Guid.NewGuid(); var modelId = Guid.NewGuid(); var sourceId = Guid.NewGuid();
@@ -947,6 +1003,15 @@ public sealed class PdfReleaseStampTests(Xunit.Abstractions.ITestOutputHelper ou
                         var bottom = 9 + (6 - fieldIndex % 7) * 14;
                         graphics.DrawRectangle(XPens.Black, left, h - bottom - 14, 77, 14);
                         graphics.DrawRectangle(XPens.Black, left + 77, h - bottom - 14, 95, 14);
+                        if (joinedMaterial && field.Key == "material")
+                        {
+                            var materialFont = new XFont("UPLM-YaHei", 6);
+                            var label = field.Labels[0];
+                            var minimum = 78 + graphics.MeasureString("O", materialFont).Width;
+                            while (graphics.MeasureString(label + "O", materialFont).Width < minimum) label += " ";
+                            graphics.DrawString(label + "OLD-6061", materialFont, XBrushes.Black, left + 3, h - bottom - 6);
+                            continue;
+                        }
                         if (i < pages - 1 || field.Key != missingOnLastPage)
                             graphics.DrawString(drawingLabels?.GetValueOrDefault(field.Key) ?? field.Labels[0], new XFont("UPLM-YaHei", 6), XBrushes.Black, left + 3, h - bottom - 6);
                         graphics.DrawString("旧值" + field.Key, new XFont("UPLM-YaHei", 5.5), XBrushes.Blue, left + 80, h - bottom - 6);

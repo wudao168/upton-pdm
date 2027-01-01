@@ -175,7 +175,7 @@ internal sealed partial class DrawingDimensioner
         var kind=tol.Type;
         var fit=kind==(int)swTolType_e.swTolFIT || kind==(int)swTolType_e.swTolFITWITHTOL ||
             kind==(int)swTolType_e.swTolFITTOLONLY;
-        return d.GetDimension2(0)?.Tolerance is IDimensionTolerance copy &&
+        return DimensionParameter(d)?.Tolerance is IDimensionTolerance copy &&
             copy.Type==kind && Math.Abs(copy.GetMinValue()-tol.GetMinValue())<1e-10 &&
             Math.Abs(copy.GetMaxValue()-tol.GetMaxValue())<1e-10 &&
             (!fit || copy.GetHoleFitValue()==tol.GetHoleFitValue() && copy.GetShaftFitValue()==tol.GetShaftFitValue() &&
@@ -265,7 +265,7 @@ internal sealed partial class DrawingDimensioner
 
         bool Transfer(IDisplayDimension target)
         {
-            var copy=target.GetDimension2(0)?.Tolerance;
+            var copy=DimensionParameter(target)?.Tolerance;
             if(copy?.Type!=(int)swTolType_e.swTolNONE) return false;
             var precision=target.GetPrimaryPrecision2();
             var alternate=target.GetAlternatePrecision2();
@@ -277,7 +277,7 @@ internal sealed partial class DrawingDimensioner
                 CopyTolerance(source,tol,target,copy);
                 if(!copy.SetFont(rule.Same,rule.Scaled,rule.Value) || !FontMatches(copy,rule) ||
                     !SameTolerance(source,tol,target) || !target.ShowDimensionValue || target.GetOverride()) return false;
-                var transferred=ToleranceCode(target,false,target.GetDimension2(0),TolerancePrecision);
+                var transferred=ToleranceCode(target,false,DimensionParameter(target),TolerancePrecision);
                 if(string.IsNullOrEmpty(transferred)) return false;
                 HideDimension(source);
                 accepted=old.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden;

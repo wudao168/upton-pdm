@@ -139,7 +139,7 @@ async function save() {
         </div>
         <section v-show="tab === 'global'" class="production-scan-settings__pane" aria-label="流程控制与标签">
           <h3>暂停、恢复与取消生产</h3>
-          <p>在「权限中心 → 自制生产 → 发布跟踪」配置「暂停、恢复与取消生产」。取消还需「分配非标件自制与外协」权限，环节报废还需「登记生产质量检验」权限。</p>
+          <p>在「权限中心 → 自制生产 → 接图分配」配置「暂停、恢复与取消生产」。取消还需「分配非标件自制与外协」权限，环节报废还需「登记生产质量检验」权限。</p>
           <h3>二维码信息标签</h3>
           <div class="production-scan-settings__label-size">
             <label>标签宽<input v-model.number="catalog.labelWidthMm" aria-label="标签宽度（毫米）" type="number" min="40" max="150" required></label>

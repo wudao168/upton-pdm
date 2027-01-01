@@ -15,10 +15,11 @@ public sealed record SupplyDeliveryOverview(DateOnly Today, SupplyDeliveryCounts
 
 internal static class SupplyDeliveryReport
 {
-    private sealed record Batch(SupplyRow Row, decimal Remaining, DateOnly? Promise, string? Alert,
-        DateOnly? FullReceipt, bool CompleteData)
+    internal sealed record Batch(SupplyRow Row, decimal Remaining, DateOnly? Promise, string? Alert,
+        DateOnly? FullReceipt, string DataStatus)
     {
         public bool Overdue => Alert == "已延期";
+        public bool CompleteData => DataStatus == "完整";
     }
 
     internal static SupplyDeliveryOverview Build(SupplyRow[] active, DateOnly today)
@@ -53,7 +54,7 @@ internal static class SupplyDeliveryReport
             owners, suppliers, months, delays, bottlenecks);
     }
 
-    private static Batch Read(SupplyRow row, DateOnly today)
+    internal static Batch Read(SupplyRow row, DateOnly today)
     {
         var shortage = Math.Max(0, row.Quantity - row.Qualified - row.Conceded);
         var promise = row.Promise;
@@ -68,9 +69,11 @@ internal static class SupplyDeliveryReport
         }
         var fullReceipt = FullReceipt(row);
         var confirmed = row.Returning && promise == row.Rework!.Promise ? row.ReworkConfirmedOn : row.Last;
-        var complete = promise.HasValue && !string.IsNullOrWhiteSpace(row.Owner)
-            && (shortage == 0 ? fullReceipt.HasValue : confirmed.HasValue);
-        return new(row, shortage, promise, alert, fullReceipt, complete);
+        var status = !row.Active ? "暂停或变更中" : !promise.HasValue ? "缺承诺交期"
+            : string.IsNullOrWhiteSpace(row.Owner) ? "缺分管人员"
+            : shortage == 0 && !fullReceipt.HasValue ? "缺首收齐套日期"
+            : shortage > 0 && !confirmed.HasValue ? "缺确认日期" : "完整";
+        return new(row, shortage, promise, alert, fullReceipt, status);
     }
 
     internal static DateOnly? FullReceipt(SupplyRow row) => FullReceiptEvent(row)?.Date;

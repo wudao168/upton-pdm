@@ -42,6 +42,7 @@ public static class FunctionPermissionCatalog
         or AuthorizationActions.ProjectDingTalkBindingManage
         || ProjectFileFormPermissions.RequiresExplicitGrant(code)
         || code is ProductionCenterPermissions.SupplyView or ProductionCenterPermissions.SupplyFollow
+        || code == ProductionCenterPermissions.SelfBoardView
         || ProductionCenterPermissions.SupplyDetailCodes.Contains(code)
         || ProductionCenterPermissions.NewCodes.Contains(code)
         || WorkshopPermissions.Codes.Contains(code)

@@ -115,7 +115,8 @@ public sealed partial class ProductionTrackingService
         var fingerprint = SupplyFingerprint(input);
         if (!CheckSupplyDetailVersion(target, input.RequestId, input.Version, input.Action, actor, fingerprint)) return;
         var account = await repository.FindUserAsync(actor, ct);
-        var name = string.IsNullOrWhiteSpace(account?.DisplayName) ? "姓名待补充" : account.DisplayName;
+        var name = string.IsNullOrWhiteSpace(account?.DisplayName) || account.DisplayName.Equals(actor, StringComparison.OrdinalIgnoreCase)
+            ? "姓名待补充" : account.DisplayName;
         var now = clock.GetUtcNow();
         var today = SupplyRules.Day(now);
         var details = target.Detail;
@@ -123,7 +124,11 @@ public sealed partial class ProductionTrackingService
         switch (input.Action)
         {
             case "Price" when input.Price is not null:
-                details = details with { Price = SupplyDetailRules.Normalize(input.Price) };
+                var price = SupplyDetailRules.Normalize(input.Price);
+                if (price.FinalPrice != details.Price?.FinalPrice || price.HistoricalPrice != details.Price?.HistoricalPrice)
+                    details = details with { PriceHistory = [..details.PriceHistory,
+                        new(details.Price?.FinalPrice, price.FinalPrice, name, now, details.Price?.HistoricalPrice, price.HistoricalPrice)] };
+                details = details with { Price = price };
                 break;
             case "Payment" or "Invoice" when input.Finance is not null:
                 var finance = input.Finance;
@@ -143,11 +148,15 @@ public sealed partial class ProductionTrackingService
                 break;
             case "Visit" when input.Visit is not null:
                 SupplyDetailRules.RequireBusinessDate(input.Visit.Date, today, "现场日期");
+                var original = details.Visits.FirstOrDefault(x => x.Id == input.ItemId);
+                if (input.ItemId.HasValue && original is null)
+                    throw new PdmNotFoundException("该现场记录不存在。");
                 var visit = new SupplyVisit(input.ItemId ?? input.RequestId, input.Visit.Date,
                     SupplyDetailRules.Text(input.Visit.Place, "现场地点", 120),
-                    SupplyDetailRules.Text(input.Visit.Note, "现场进度", 500), name, now);
-                if (input.ItemId.HasValue && !details.Visits.Any(x => x.Id == input.ItemId))
-                    throw new PdmNotFoundException("该现场记录不存在。");
+                    SupplyDetailRules.Text(input.Visit.Note, "现场进度", 500), original?.Actor ?? name, original?.RecordedAt ?? now,
+                    SupplyDetailRules.Text(input.Visit.Purpose, "出差事由", 500, false),
+                    SupplyDetailRules.Text(input.Visit.ApprovalRef, "审批单号", 100, false),
+                    original is null ? null : name, original is null ? null : now);
                 details = details with { Visits = [..details.Visits.Where(x => x.Id != visit.Id), visit] };
                 break;
             case "RemoveVisit" when input.ItemId.HasValue && details.Visits.Any(x => x.Id == input.ItemId):

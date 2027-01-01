@@ -3,6 +3,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace Upton.Pdm.SolidWorks.Drawing;
@@ -24,6 +26,17 @@ internal static partial class DrawingAnnotationRules
     internal static bool CorrespondingOpenings(double[][] first,double[][] second) =>
         first.Length>0 && first.Length==second.Length && first.Select((axis,i)=>SameOpening(axis,second[i])).All(same=>same);
 
+    // 每个实显坐标只可对应一个模型孔口。重复占用时两行都待核，其余行可独立承接。
+    internal static int[] UniqueTableRowIndices((double X,double Y)[] available,(double X,double Y)[] rows)
+    {
+        var indices=MatchTableRows(available,rows);
+        if(indices.Length==rows.Length) return indices;
+        indices=rows.Select(row=>MatchTableRows(available,new[]{row}).DefaultIfEmpty(-1).Single()).ToArray();
+        var repeated=new HashSet<int>(indices.Where(i=>i>=0).GroupBy(i=>i).Where(g=>g.Count()>1).Select(g=>g.Key));
+        for(int i=0;i<indices.Length;i++) if(repeated.Contains(indices[i])) indices[i]=-1;
+        return indices;
+    }
+
     internal static string HolePageIndex(int number)=>$"孔位及规格见第 {number} 页孔表";
     internal static string SourcePageIndex(string view)=>$"对应第 1 页 {view}";
 
@@ -32,6 +45,51 @@ internal static partial class DrawingAnnotationRules
     internal const double HoleTablePadding=.0006;
     internal const double MinimumHoleTableWidth=4*(HoleTableMinimumText+2*HoleTablePadding);
     internal const double HoleTableSizeTolerance=1e-7;
+
+    internal static string HoleTableSpecText(string? text) =>
+        Regex.Replace(NoteText(text).Replace('−','-').Replace('∅','⌀').Replace('Φ','⌀').Replace('φ','⌀'),
+            @"\s+", " ").Trim();
+
+    // 表格行已按实际孔口、模型规格及终止验证。这里只接受能完整解析的单孔螺纹文字。
+    private static readonly Regex TableThreadLabel=new(
+        @"^M\s*(?<major>\d+(?:[.,]\d+)?)(?:\s*[xX×]\s*(?<pitch>\d+(?:[.,]\d+)?))?(?:\s*-\s*(?<grade>\d+[A-Za-z]))?(?:\s*(?:(?<through>通孔?|完全贯穿|贯穿|THRU)|(?:深度?|↧|DEPTH)\s*(?<depth>\d+(?:[.,]\d+)?)))?$",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+    internal static bool IsSingleThreadText(string text)=>!string.IsNullOrWhiteSpace(text) && TableThreadLabel.IsMatch(HoleTableSpecText(text));
+    internal static bool TableThreadCopy(string original,string verifiedRow)
+    {
+        var match=TableThreadLabel.Match(HoleTableSpecText(original));
+        if(!match.Success) return false;
+        var size="M"+match.Groups["major"].Value;
+        if(match.Groups["pitch"].Success) size+="X"+match.Groups["pitch"].Value;
+        var row=HoleTableSpecText(verifiedRow);
+        if(!HasThreadSize(row,size)) return false;
+        var grade=match.Groups["grade"].Value;
+        if(grade.Length!=0 && !Regex.IsMatch(ThreadPortion(row),@"-\s*"+Regex.Escape(grade)+@"(?![a-zA-Z0-9])")) return false;
+        if(match.Groups["through"].Success) return VerifiedThreadLabel(row,size,0,TapExtent.Through,grade);
+        if(!match.Groups["depth"].Success) return true;
+        return double.TryParse(match.Groups["depth"].Value.Replace(',','.'),NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture,out var depth) && VerifiedThreadLabel(row,size,depth*.001,TapExtent.Depth,grade);
+    }
+
+    // 当前孔与模型核完规格后，另核对新表排版前带出的独立上下偏差、配合和螺纹等级。
+    // 页内重排、等价字形、空白和数值末尾零不改变控制量。同一控制项仍须保留方向和大小写。
+    internal static string HoleTableSpecControls(string? text)
+    {
+        var shown=HoleTableSpecText(text);
+        const string number=@"\d+(?:[.,]\d+)?";
+        string Normalize(Match m)
+        {
+            var value=Regex.Replace(m.Value,@"\s","").Replace(',','.');
+            return Regex.Replace(value,number,n=>
+                decimal.TryParse(n.Value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var d)
+                    ? d.ToString("0.############################",CultureInfo.InvariantCulture):n.Value);
+        }
+        // 匹配有符号的偏差以及独立配合代号，排除规格前的数量横线。
+        var values=Regex.Matches(shown,$@"[+±]\s*{number}|(?<![\p{{L}}\p{{N}}])-\s*{number}(?![\d.,]|\s*[⌀A-Za-z])").Cast<Match>()
+            .Concat(Regex.Matches(shown,@"(?i:(?<![A-Z])(?:JS|[A-LN-Z])\s*(?:0[1-9]|1[0-8]|[1-9])(?![A-Z0-9.])|(?<![.\d])\d{1,2}[A-Z](?=\s|$))").Cast<Match>())
+            .Select(Normalize).OrderBy(value=>value,StringComparer.Ordinal);
+        return string.Join("|",values);
+    }
 
     // 带一个表头的物理行转成连续数据行。分割区间为首尾均包含的整表行号。
     internal static int PhysicalHoleRow(int count,bool bottom,int logical) =>

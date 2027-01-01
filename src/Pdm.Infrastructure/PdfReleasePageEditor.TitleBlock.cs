@@ -8,7 +8,8 @@ namespace Upton.Pdm.Infrastructure;
 
 internal static partial class PdfReleasePageEditor
 {
-    private sealed record FillCell(int Page, double PageHeight, string Name, string Value, Box Bounds, Item[] Contents);
+    private sealed record FillCell(int Page, double PageHeight, string Name, string Value, Box Bounds, Item[] Contents,
+        Text? PreservedLabel = null);
 
     private static bool IsMaterialField(string key) =>
         PdfTitleBlockFields.MaterialCopyRequired.Contains(key) || key is "name" or "specification" or "wearPart" or "weight";
@@ -38,7 +39,8 @@ internal static partial class PdfReleasePageEditor
         // 只在原有标题栏搜索范围内拼接分段标签，避免把整张图的尺寸标注两两比较。
         var left = Native.FPDF_GetPageWidthF(page) * .45;
         var top = logo[0].Bounds.Top + 45;
-        var labels = LabelTexts(items.Where(item => item.Type == 1 && item.Bounds.Left >= left && item.Bounds.Top <= top));
+        var titleItems = items.Where(item => item.Type == 1 && item.Bounds.Left >= left && item.Bounds.Top <= top).ToArray();
+        var labels = LabelTexts(titleItems);
         var cells = new List<FillCell>();
         foreach (var (key, value) in values)
         {
@@ -49,19 +51,20 @@ internal static partial class PdfReleasePageEditor
                 fieldLabels = field.Labels;
             var expected = fieldLabels.Select(PdfTitleBlockFields.NormalizeLabel).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var matches = labels.Where(text => expected.Contains(PdfTitleBlockFields.NormalizeLabel(text.Value))).ToArray();
+            var joined = matches.Length == 0 && !readBack ? FindJoinedTitleField(page, index, field.Name, fieldLabels, titleItems, lines) : null;
             if (strictMaterialCopy && (expected.Contains("图号") || expected.Contains("DRAWINGNUMBER")))
                 throw new PdmRuleException($"PDF第{index + 1}页“{field.Name}”不能使用原图号格，请核对图框标签。");
             // 只有默认的物料编码标签缺失时，才尝试用旧版图框预留的无标签空格。自定义映射按指定标签严格匹配。
-            var reservedCodeCell = strictMaterialCopy && key == "materialCode" && matches.Length == 0
+            var reservedCodeCell = strictMaterialCopy && key == "materialCode" && matches.Length == 0 && joined is null
                 && expected.Contains(PdfTitleBlockFields.DefaultLabel(key));
-            if (matches.Length == 0 && !(strictMaterialCopy && (IsMaterialField(key) || requireRevision && key == "revision")))
+            if (matches.Length == 0 && joined is null && !(strictMaterialCopy && (IsMaterialField(key) || requireRevision && key == "revision")))
             {
                 missing?.Add($"第{index + 1}页 {field.Name}（{string.Join("／", fieldLabels)}）");
                 continue;
             }
-            if (!reservedCodeCell && matches.Length != 1) throw new PdmRuleException($"PDF第{index + 1}页未唯一找到“{field.Name}”图框格（标签：{string.Join("／", fieldLabels)}），请核对图框标签及格线后重试。");
-            var cell = reservedCodeCell ? ReservedMaterialCodeCell(index, labels, lines)
-                : LabeledValueCell(index, field.Name, matches[0].Bounds, lines);
+            if (!reservedCodeCell && joined is null && matches.Length != 1) throw new PdmRuleException($"PDF第{index + 1}页未唯一找到“{field.Name}”图框格（标签：{string.Join("／", fieldLabels)}），请核对图框标签及格线后重试。");
+            var cell = joined?.ValueCell ?? (reservedCodeCell ? ReservedMaterialCodeCell(index, labels, lines)
+                : LabeledValueCell(index, field.Name, matches[0].Bounds, lines));
             if (cell.Width < 8 || cell.Height < 8 || cells.Any(c => c.Page == index && c.Bounds.Overlaps(cell)))
                 throw new PdmRuleException($"PDF第{index + 1}页“{field.Name}”填写区域不明确，请检查图框格线。");
             var inner = new Box(cell.Left + 1, cell.Bottom + 1, cell.Right - 1, cell.Top - 1);
@@ -72,6 +75,7 @@ internal static partial class PdfReleasePageEditor
                 throw new PdmRuleException($"PDF第{index + 1}页“设计”左侧的物料编码预留格已有内容，已停止填写，请核对原图。");
             foreach (var item in contents)
             {
+                if (item.Handle == joined?.Item.Handle) continue;
                 if (item.Type != 1 || !Inside(item.Bounds, cell) || protectedLabels.Contains(PdfTitleBlockFields.NormalizeLabel(item.Value))
                     || labels.Any(text => text.Bounds == item.Bounds
                     && protectedLabels.Contains(PdfTitleBlockFields.NormalizeLabel(text.Value))))
@@ -79,7 +83,7 @@ internal static partial class PdfReleasePageEditor
             }
             if (lines.Any(line => Crosses(inner, line)))
                 throw new PdmRuleException($"PDF第{index + 1}页“{field.Name}”区域存在内部格线，无法安全填写。");
-            cells.Add(new(index, height, field.Name, value, cell, contents));
+            cells.Add(new(index, height, field.Name, value, cell, contents, joined?.Label));
         }
         return cells;
     }
@@ -236,8 +240,26 @@ internal static partial class PdfReleasePageEditor
         foreach (var pageCells in cells.GroupBy(cell => cell.Page))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var graphics = XGraphics.FromPdfPage(pdf.Pages[pageCells.Key], XGraphicsPdfPageOptions.Append);
-            foreach (var cell in pageCells) DrawCell(graphics, cell);
+            var page = pdf.Pages[pageCells.Key];
+            // PDFium 重新生成的页面可能保留作用于整个页面的坐标变换。
+            // 结束原图的绘图状态，标题栏回填统一使用页面坐标。
+            var original = page.Contents.CreateSingleContent().Stream.Value;
+            var isolated = new byte[original.Length + 5];
+            isolated[0] = (byte)'q';
+            isolated[1] = (byte)'\n';
+            Buffer.BlockCopy(original, 0, isolated, 2, original.Length);
+            isolated[isolated.Length - 3] = (byte)'\n';
+            isolated[isolated.Length - 2] = (byte)'Q';
+            isolated[isolated.Length - 1] = (byte)'\n';
+            page.Contents.Elements.Clear();
+            page.Contents.AppendContent().CreateStream(isolated);
+            using var graphics = XGraphics.FromPdfPage(page, XGraphicsPdfPageOptions.Append);
+            foreach (var cell in pageCells)
+            {
+                if (cell.PreservedLabel is { } label)
+                    DrawCell(graphics, cell with { Value = label.Value, Bounds = label.Bounds });
+                DrawCell(graphics, cell);
+            }
         }
         pdf.Save(output);
         return missing;

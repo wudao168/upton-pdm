@@ -315,7 +315,6 @@ internal static partial class Program
                 document.ClearSelection2(true);
             }
 
-            IExportPdfData pdf = null;
             var sheets = Array.Empty<DrawingDeliverySheet>();
             if (isDrawing)
             {
@@ -323,21 +322,18 @@ internal static partial class Program
                     !string.Equals(Path.GetFullPath(document.GetPathName()), Path.GetFullPath(job.SourcePath), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("当前工程图与转换任务的源文件不一致，已停止输出。");
                 sheets = DrawingDeliveryNative.ReadSheets(drawing);
-                pdf = application.GetExportFileData((int)swExportDataFileType_e.swExportPdfData) as IExportPdfData;
-                const int allSheets = (int)swExportDataSheetsToExport_e.swExportData_ExportAllSheets;
-                if (pdf == null || !pdf.SetSheets(allSheets, sheets.Select(sheet => sheet.Name).ToArray()) ||
-                    pdf.GetWhichSheets() != allSheets)
-                    throw new InvalidOperationException("未能核实 PDF 的全部图页选择，请检查转图电脑的 SOLIDWORKS。");
-                pdf.ViewPdfAfterSaving = false;
-                pdf.ExportAs3D = false;
+                if (sheets.Length == 0)
+                    throw new InvalidOperationException("未能读取工程图的全部图页和纸幅，请在转图电脑核对源文件。");
+                document.ClearSelection2(true);
             }
+            // SaveAs 的 ExportData 为空时导出全部图页。实际 PDF 仍须与原生图页清单核对。
             var saveErrors = 0;
             var saveWarnings = 0;
             var saved = document.Extension.SaveAs(
                 job.OutputPath,
                 (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
                 (int)swSaveAsOptions_e.swSaveAsOptions_Silent,
-                pdf,
+                null,
                 ref saveErrors,
                 ref saveWarnings);
             if ((saveErrors & (int)swFileSaveError_e.swFileSaveAsNotSupported) != 0)
@@ -355,10 +351,33 @@ internal static partial class Program
                     if (File.Exists(job.OutputPath)) File.Delete(job.OutputPath);
                     saveErrors = 0;
                     saveWarnings = 0;
+                    if (isDrawing) document.ClearSelection2(true);
                     saved = document.Extension.SaveAs(job.OutputPath, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
-                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent, pdf, ref saveErrors, ref saveWarnings);
+                        (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, ref saveErrors, ref saveWarnings);
                 }
                 finally { try { application.Visible = wasVisible; } catch (Exception exception) { Console.Error.WriteLine(exception); } }
+            }
+            if (isDrawing && !saved && saveErrors == (int)swFileSaveError_e.swGenericSaveError && saveWarnings == 0)
+            {
+                // 失败的原生导出可能已中断当前图页的绘制。重新打开冻结文件再运行打印恢复。
+                verifyApplication();
+                application.CloseDoc(document.GetTitle());
+                Marshal.FinalReleaseComObject(document);
+                document = null;
+                var retryOpenError = 0;
+                var retryOpenWarning = 0;
+                document = application.OpenDoc6(job.SourcePath, documentType, openOptions, string.Empty,
+                    ref retryOpenError, ref retryOpenWarning) as IModelDoc2;
+                if (retryOpenError == 0 && document is IDrawingDoc reopened &&
+                    string.Equals(document.GetPathName(), job.SourcePath, StringComparison.OrdinalIgnoreCase) &&
+                    DrawingDeliveryNative.ReadSheets(reopened).Select(sheet => (sheet.Name, sheet.WidthMm, sheet.HeightMm))
+                        .SequenceEqual(sheets.Select(sheet => (sheet.Name, sheet.WidthMm, sheet.HeightMm))) &&
+                    ContainsHoleTable(reopened, sheets) &&
+                    TryCompleteHoleTablePdf(application, document, sheets, job.OutputPath))
+                {
+                    saved = true;
+                    saveErrors = 0;
+                }
             }
             if (!saved || saveErrors != 0 || !File.Exists(job.OutputPath) || new FileInfo(job.OutputPath).Length == 0)
                 throw new InvalidOperationException($"图档{Path.GetFileName(job.SourcePath)}导出失败（错误码{saveErrors}，警告码{saveWarnings}）。"

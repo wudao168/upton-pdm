@@ -111,7 +111,7 @@ internal sealed partial class DrawingDimensioner
         foreach(var (dim,refs) in native)
         {
             var value=ReadValue(dim);
-            var key=DrawingAnnotationRules.OrdinateKey(dim.GetDimension2(0)?.FullName);
+            var key=DrawingAnnotationRules.OrdinateKey(DimensionParameter(dim)?.FullName);
             if(string.IsNullOrWhiteSpace(key) || dim.GetOverride()) return false;
             var candidates=remaining.Where(p=>Math.Abs(Math.Abs(p-origin)-Math.Abs(value)*g.Scale)<=tolerance).ToArray();
             var isZero=Math.Abs(value)<=DrawingAnnotationRules.StationTolerance;
@@ -378,7 +378,7 @@ internal sealed partial class DrawingDimensioner
     private static bool ProtectedDesignDimension(IDisplayDimension value)
     {
         if (value.ShowParenthesis || value.IsLinked || DrawingInspection.Protected(value)) return true;
-        var native=value.GetDimension2(0);
+        var native=DimensionParameter(value);
         if (native==null || native.IsDesignTableDimension()) return true;
         var name=native.Name;
         return DrawingAnnotationRules.PreserveChainControl(name);
@@ -387,7 +387,10 @@ internal sealed partial class DrawingDimensioner
     // R04. 直接解析当前配置的明确指定，绝不以包围框、排列规律或模型原点充当加工零点。
     private bool DenseLocationSide(ViewGeometry g,Anchor[] holes,Anchor? fallback=null)
     {
-        if(!DrawingAnnotationRules.PreferChain(holes.Length) || !(g.Scale>0)) return false;
+        if(!(g.Scale>0)) return false;
+        if(holes.Length>=2 && HoleAnnotationMode=="尺寸链" ||
+            holes.Length>=DrawingAnnotationRules.FaceHoleTableThreshold && HoleAnnotationMode=="自动") return true;
+        if(!DrawingAnnotationRules.PreferChain(holes.Length)) return false;
         foreach(var h in new[]{true,false})
         {
             // 同一站位只占一个读数。按原生分排规则计算单侧负荷，不能累加上下或左右。
@@ -528,6 +531,25 @@ internal sealed partial class DrawingDimensioner
         return wall.Entity is IEdge?new Anchor(wall.Entity,wall.Start[0],wall.Start[1]):null;
     }
 
+    private bool RailFits(ViewGeometry g,bool horizontal,double low,double high,double position)
+    {
+        var area=horizontal?new DrawingBounds(low-Offset,position-Offset,high+Offset,position+Offset):
+            new DrawingBounds(position-Offset,low-Offset,position+Offset,high+Offset);
+        var peers=g.Neighbours??=SheetModelViews((IDrawingDoc)document).Where(v=>!Equals(v,g.View))
+            .Select(DrawingBounds.Read).Where(box=>box.Valid).ToArray();
+        return page.Contains(area,0) && (!title.Valid || !area.Intersects(title,0)) && !peers.Any(box=>box.Intersects(area,0));
+    }
+
+    private double[] AvailableRails(ViewGeometry g,bool horizontal,double low,double high,int side)
+    {
+        var bounds=g.Bounds;
+        var edge=horizontal?(side>0?bounds.Top:bounds.Bottom):(side>0?bounds.Right:bounds.Left);
+        var available=DrawingAnnotationRules.ChainRails(edge,side,Offset).Where(at=>RailFits(g,horizontal,low,high,at)).ToArray();
+        if(available.Length>0) return available;
+        var first=DrawingAnnotationRules.FirstChainRail(edge,side,g.Border);
+        return RailFits(g,horizontal,low,high,first)?new[]{first}:Array.Empty<double>();
+    }
+
     private bool AddOrdinateAxis(ViewGeometry geometry, Anchor datum, Anchor[] holes, bool horizontal,bool crowded=false,
         int perimeter=0,int[] plannedSides=null,Anchor[] stationOptions=null,bool allowOverall=true)
     {
@@ -537,28 +559,13 @@ internal sealed partial class DrawingDimensioner
             .OrderBy(hole => Coordinate(hole, horizontal)).ToArray();
         if (ordered.Length == 0) return true;
         // 总尺寸通常在上、左两侧。坐标组优先放另一侧，检查整排文字区域与其余视图。
-        var otherViews = geometry.Neighbours ??= SheetModelViews((IDrawingDoc)document)
-            .Where(view => view.GetName2() != geometry.View.GetName2()).Select(DrawingBounds.Read).Where(box => box.Valid).ToArray();
         var bounds = geometry.Bounds;
         var low = Math.Min(origin, Coordinate(ordered[0], horizontal));
         var high = Math.Max(origin, Coordinate(ordered[ordered.Length - 1], horizontal));
         var preferred = horizontal ? bounds.Bottom - Offset * 2 : bounds.Right + Offset * 2;
         var alternate = horizontal ? bounds.Top + Offset * 2 : bounds.Left - Offset * 2;
-        bool Fits(double position)
-        {
-            var area = horizontal ? new DrawingBounds(low - Offset, position - Offset, high + Offset, position + Offset)
-                : new DrawingBounds(position - Offset, low - Offset, position + Offset, high + Offset);
-            return page.Contains(area, 0) && (!title.Valid || !area.Intersects(title, 0)) &&
-                !otherViews.Any(box => box.Intersects(area, 0));
-        }
-        double[] Rails(int side)
-        {
-            var edge=horizontal ? (side>0 ? bounds.Top : bounds.Bottom) : (side>0 ? bounds.Right : bounds.Left);
-            var available=DrawingAnnotationRules.ChainRails(edge,side,Offset).Where(Fits).ToArray();
-            if(available.Length!=0) return available;
-            var first=DrawingAnnotationRules.FirstChainRail(edge,side,geometry.Border);
-            return Fits(first)?new[]{first}:Array.Empty<double>();
-        }
+        bool Fits(double position)=>RailFits(geometry,horizontal,low,high,position);
+        double[] Rails(int side)=>AvailableRails(geometry,horizontal,low,high,side);
         if (perimeter!=0)
         {
             var rails=Rails(perimeter);
@@ -803,7 +810,7 @@ internal sealed partial class DrawingDimensioner
             // 坐标组在当前新稿的活动图面提交。先确定图形上下文，再选择实体，避免进入待落位状态。
             if(restoreGraphics) canvas.EnableGraphicsUpdate=true;
             var before = new HashSet<string>(Dimensions(geometry.View).Where(IsOrdinate)
-                .Select(dim => dim.GetDimension2(0)?.FullName));
+                .Select(dim => DimensionParameter(dim)?.FullName));
             if(before.Contains(null)) return false;
             var selection=(ISelectionMgr)document.SelectionManager;
             var data=(SelectData)selection.CreateSelectData();
@@ -856,7 +863,7 @@ internal sealed partial class DrawingDimensioner
                 var created=new List<IDisplayDimension>();
                 foreach(var dim in Dimensions(geometry.View).Where(IsOrdinate))
                 {
-                    var full=dim.GetDimension2(0)?.FullName;
+                    var full=DimensionParameter(dim)?.FullName;
                     if(before.Contains(full)) continue;
                     names.Add(DrawingAnnotationRules.OrdinateKey(full));
                     created.Add(dim);
@@ -924,7 +931,7 @@ internal sealed partial class DrawingDimensioner
                 throw new DrawingToolException("未能撤除不完整的坐标组，草稿未保存。");
             if(added.Length>0)
             {
-                var left=Dimensions(geometry.View).Where(IsOrdinate).Select(d=>d.GetDimension2(0)?.FullName);
+                var left=Dimensions(geometry.View).Where(IsOrdinate).Select(d=>DimensionParameter(d)?.FullName);
                 if(!before.SetEquals(left))
                     throw new DrawingToolException("撤回坐标组时原有尺寸发生变化，草稿未提交。");
             }

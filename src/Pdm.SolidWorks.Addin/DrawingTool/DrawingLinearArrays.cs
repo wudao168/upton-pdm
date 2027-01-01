@@ -84,6 +84,7 @@ internal sealed partial class DrawingDimensioner
 
     // 保存纯数据，不跨重建保留视图、边或尺寸 COM 对象。
     private readonly List<(string View,string Name,string Ends,double Value,string Prefix)> arrayProof=new();
+    private readonly Dictionary<(string View,string Name),IDisplayDimension> draftArrayDimensions=new();
     private bool BindArrayDimension(ViewGeometry g,IDisplayDimension d,object a,object b,double value,string prefix="")
     {
         if(d.GetOverride() || !d.ShowDimensionValue || !(Math.Abs(ReadValue(d)-value)<=Rules.StationTolerance) ||
@@ -98,13 +99,17 @@ internal sealed partial class DrawingDimensioner
             d.SetText(TextPrefix,prefix);
             if(d.GetText(TextPrefix)!=prefix || !d.ShowDimensionValue || d.GetOverride()) return false;
         }
-        arrayProof.Add((g.View.GetName2(),name,key,value,prefix));
+        var view=g.View.GetName2();
+        if(draftArrayDimensions.ContainsKey((view,name))) return false;
+        arrayProof.Add((view,name,key,value,prefix));
+        draftArrayDimensions.Add((view,name),d);
         return true;
     }
 
-    internal void VerifyLinearArrays(DrawingReadback read)
+    internal bool VerifyLinearArrays(DrawingReadback read,List<string> findings,bool repairDraft=false)
     {
-        if(arrayProof.Count==0) return;
+        if(arrayProof.Count==0) return false;
+        var rejected=new List<(string View,string Name)>();
         try
         {
             foreach(var group in arrayProof.GroupBy(x=>x.View))
@@ -123,13 +128,19 @@ internal sealed partial class DrawingDimensioner
                         item.Ends!=ArrayEndKey(model,read.Attached(a)) ||
                         (item.Prefix!="" ? read.Prefix(match[0])!=item.Prefix :
                             Rules.PitchExpression.IsMatch(read.Prefix(match[0])??"")))
-                        throw new DrawingArrayFallback(item.View+" 的阵列尺寸「"+item.Name+"」值、显示或实体关联有变化");
+                    {
+                        rejected.Add((item.View,item.Name));
+                        continue;
+                    }
                     if(item.Prefix.EndsWith("=",StringComparison.Ordinal))
                     {
                         var text=read.FullTexts.TryGetValue(match[0],out var saved)?saved:DisplayText(match[0]);
                         var equation=Rules.PitchExpression.Match(text??"");
                         if(!Rules.MatchesPitch(equation,0,0,item.Value))
-                            throw new DrawingArrayFallback(item.View+" 的阵列间隔数、节距与可见跨度不一致");
+                        {
+                            rejected.Add((item.View,item.Name));
+                            continue;
+                        }
                     }
                     if(item.Prefix!="") read.Coverage.Set(item.View+" · LA19 "+item.Name+" 重复特征数量及实体尺寸",true);
                 }
@@ -139,6 +150,32 @@ internal sealed partial class DrawingDimensioner
         {
             PluginDiagnosticLog.Record("阵列复核",e.ToString());
             throw new DrawingArrayFallback("阵列尺寸未能完整回读");
+        }
+        if(rejected.Count==0) return false;
+        if(!repairDraft)
+            throw new DrawingArrayFallback($"复开后 {rejected.Count} 项阵列尺寸的值、显示或实体关联没有通过复核");
+        WithdrawDraftArrayDimensions(rejected,findings);
+        return true;
+    }
+
+    private void WithdrawDraftArrayDimensions(IEnumerable<(string View,string Name)> rejected,List<string> findings)
+    {
+        foreach(var item in rejected.ToArray())
+        {
+            stop.ThrowIfCancellationRequested();
+            DrawingSheetLayout.VerifyPlacementDocument?.Invoke(document);
+            if(!draftArrayDimensions.TryGetValue(item,out var display) ||
+                display.GetAnnotation() is not IAnnotation note || DrawingInspection.Protected(display))
+                throw new DrawingArrayFallback(item.View+" 的阵列尺寸归属未能确认，无法安全撤回");
+            HideDimension(display);
+            if(note.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
+                throw new DrawingArrayFallback(item.View+" 的阵列尺寸不能单独撤回");
+            generatedLinear.Remove(display);
+            draftArrayDimensions.Remove(item);
+            arrayProof.RemoveAll(proof=>proof.View==item.View && proof.Name==item.Name);
+            var message=$"LA20 {item.View} 的本次阵列标注「{item.Name}」未通过复核，已撤该项，保留同图其余尺寸。请核对对应孔位或跨度。";
+            findings.Add(message);
+            PluginDiagnosticLog.Record("阵列局部修正",message);
         }
     }
 
@@ -287,6 +324,8 @@ internal sealed partial class DrawingDimensioner
         var ty=midY+2*Offset*dx/(span*g.Scale);
         if(!CanPlace(tx,ty) || Math.Abs(x.X-first.X)<=Rules.StationTolerance*g.Scale ||
             Math.Abs(y.Y-first.Y)<=Rules.StationTolerance*g.Scale) return Ordinary();
+        var before=arrayProof.Count;
+        var measured=g.Measured.Count;
         if(!RowAngleShown(g,g.OriginalDimensions,first,last,theta))
         {
             var line=(g.View.GetCenterLines() as object[])?.OfType<ICenterLine>().FirstOrDefault(c=>RowCenter(c,first,last));
@@ -308,7 +347,11 @@ internal sealed partial class DrawingDimensioner
             !TryCreate(g,first.Entity,last.Entity,span,swDimensionType_e.swLinearDimension,
                 ()=>document.AddDimension2(tx,ty,0) as IDisplayDimension,prepare:UseArcCenters,
                 verify:d=>BindArrayDimension(g,d,first.Entity,last.Entity,span,Rules.PitchPrefix(row.Length,step))))
-            throw new DrawingArrayFallback("斜排首孔或真实跨度无法关联");
+        {
+            WithdrawDraftArrayDimensions(arrayProof.Skip(before).Select(item=>(item.View,item.Name)),findings);
+            g.Measured.RemoveRange(measured,g.Measured.Count-measured);
+            return Ordinary();
+        }
         RememberStation(g.View,true,x.X);
         RememberStation(g.View,false,y.Y);
         foreach(var p in holes) foreach(var h in new[]{true,false}) g.Located.Add((h,StationKey(p,h)));

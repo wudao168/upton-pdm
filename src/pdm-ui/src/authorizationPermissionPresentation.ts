@@ -175,6 +175,7 @@ const wording: Record<string, Wording> = {
   'production.supply.view': ['', '查看授权项目的非标外协交期、催办和加工进度。'],
   'production.supply.follow': ['', '办理授权项目的非标外协跟单。调整承诺交期还需制造分配权限。'],
   'production.external.view': ['', '查看已授权项目外协批次和追溯信息。'],
+  'production.self.board.view': ['', '查看授权项目的自制生产看板，产能数据另需产能权限。'],
   'production.self.view': ['', '查看已授权项目内部加工批次和追溯信息。'],
   'production.capacity.view': ['', '查看生产资源和产能分析，维护可用工时另行授权。'],
   'production.execution.view': ['', '查看生产执行进度，登记加工、质检和领料分别授权。'],

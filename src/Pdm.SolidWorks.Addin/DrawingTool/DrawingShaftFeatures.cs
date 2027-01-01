@@ -13,6 +13,82 @@ internal sealed partial class DrawingDimensioner
     private readonly HashSet<IDisplayDimension> localShoulderLengths=new();
     private readonly Dictionary<IView,List<(double[] First,double[] Last)>> mainFlatLengths=new();
     private readonly List<(IView View,IFace2 First,IFace2 Last,double[] Axis)> sizedFlatProfiles=new();
+    // 只保存可跨复开的标识，避免复用旧图上的 COM 引用。
+    private readonly HashSet<(string View,string Model,string Config,string First,string Last,double Width)> flatWidthProofs=new();
+
+    private void VerifyFlatWidths(DrawingReadback saved,List<string> findings) =>
+        ReviewFlatWidths(saved.Views,saved,findings);
+
+    private void ReviewFlatWidths(IEnumerable<IView> views,DrawingReadback snapshot,List<string> findings)
+    {
+        if(flatWidthProofs.Count==0) return;
+        foreach(var item in flatWidthProofs)
+        {
+            var scope=views.Where(v=>v.ReferencedConfiguration==item.Config &&
+                DrawingEngine.SamePath(v.GetReferencedModelName(),item.Model)).ToArray();
+            var target=scope.FirstOrDefault(v=>v.GetName2()==item.View);
+            if(target?.ReferencedDocument is not IModelDoc2 model) continue;
+            try
+            {
+                IFace2 Resolve(string id)
+                {
+                    var entity=model.Extension.GetObjectByPersistReference3(Convert.FromBase64String(id),out var status);
+                    return status==0?entity as IFace2:null;
+                }
+                var first=Resolve(item.First);
+                var last=Resolve(item.Last);
+                if(first==null || last==null) { findings.Add(item.View+" · 两削平面持久引用待核对。"); continue; }
+                bool On(object e,IFace2 face,IView v)
+                {
+                    if(e is not (IEdge or IVertex or IFace2)) return false;
+                    var entity=ModelEntity(v,e);
+                    if(entity is IFace2 f) return SameViewEntity(v,f,face);
+                    return (entity is IVertex vertex && vertex.GetEdges() is object[] edges?
+                        edges.OfType<IEdge>().SelectMany(AdjacentFaces):AdjacentFaces(entity)).Any(f2=>SameViewEntity(v,f2,face));
+                }
+                bool Matches(IDisplayDimension d,IView v)
+                {
+                    if(!LinearChamferType(snapshot?.Kind(d)??(swDimensionType_e)d.Type2) ||
+                        !d.ShowDimensionValue || d.GetOverride() || d.IsHoleCallout() ||
+                        d.GetAnnotation() is not IAnnotation a || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                        a.IsDangling() || snapshot!=null && !snapshot.OnPaper(a) ||
+                        !EquivalentValue(snapshot?.ProjectionSpan(d)??ReadValue(d),item.Width) ||
+                        a.GetAttachedEntities3() is not object[] {Length:2} ends) return false;
+                    var onFirst=On(ends[0],first,v); var b=On(ends[0],last,v);
+                    var c=On(ends[1],first,v); var onLast=On(ends[1],last,v);
+                    if(onFirst && !b && !c && onLast || !onFirst && b && c && !onLast) return true;
+                    // 导入草图的两根界线必须对应模型上两条真实削平边，并在当前视图准确重合。
+                    if(ends.Any(e=>e is not ISketchLine) || v.ModelToViewTransform?.ArrayData is not double[] m) return false;
+                    var g=ReadGeometry(v,false);
+                    bool SameSide(ISketchLine sketch,IFace2 side)
+                    {
+                        var p=ProjectHoleAxis(g,sketch);
+                        if(p.Start==null || p.End==null) return false;
+                        return g.Lines.Any(l=>On(l.Entity,side,v) &&
+                            (ProjectedEdge.SamePoint(p.Start,l.Start) && ProjectedEdge.SamePoint(p.End,l.End) ||
+                             ProjectedEdge.SamePoint(p.Start,l.End) && ProjectedEdge.SamePoint(p.End,l.Start)));
+                    }
+                    return SameSide((ISketchLine)ends[0],first) && SameSide((ISketchLine)ends[1],last) ||
+                        SameSide((ISketchLine)ends[0],last) && SameSide((ISketchLine)ends[1],first);
+                }
+                if(!(snapshot?.Dimensions(target)??Dimensions(target)).Any(d=>Matches(d,target)))
+                { findings.Add(item.View+" · 两削平面间距的读数或两面关联待核对。"); continue; }
+                foreach(var peer in scope.Where(v=>!Equals(v,target)))
+                foreach(var dim in snapshot?.Dimensions(peer)??Dimensions(peer))
+                {
+                    if(!Matches(dim,peer) || !PlainLinearCandidate(dim)) continue;
+                    if(snapshot!=null) findings.Add(peer.GetName2()+" · 两削平面间距与 "+item.View+" 重复。");
+                    else
+                    {
+                        HideRedundantDimension(dim);
+                        PluginDiagnosticLog.Record("两削平面去重",peer.GetName2()+" · "+Millimetres(item.Width));
+                    }
+                }
+            }
+            catch(COMException ex) when(!Rules.IsDraftDisconnect(ex.ErrorCode)) { RecordNativeAnnotation("两削平面去重",target,ex); }
+        }
+    }
+
     // D232～D236 同一零件配置的一次快照。所有长度先投影实体端站，再检查原生关联。
     private void ReviewShaftCuts(ViewGeometry[] scope, double[] axis,
         List<(ViewGeometry G,bool H,double Center,Anchor[] Ends)> profiles,
@@ -86,7 +162,7 @@ internal sealed partial class DrawingDimensioner
             void Prepare(IDisplayDimension display)
             {
                 if(!tangent) return;
-                var native=display.GetDimension2(0);
+                var native=DimensionParameter(display);
                 if(native==null) return;
                 for(int i=1;i<=2 && !EquivalentValue(native.SystemValue,expected);i++)
                     native.SetArcEndCondition(i,(int)swArcEndCondition_e.swArcEndConditionMax);
@@ -375,19 +451,29 @@ internal sealed partial class DrawingDimensioner
             }
         }
         // 只选投影为真距的平行面。单面到对侧母线用真实圆弧的最大切点。
+        var flatSpans=new Dictionary<ViewGeometry,LinearSpan[]>();
+        LinearSpan[] FlatSpans(ViewGeometry g)
+        {
+            if(flatSpans.TryGetValue(g,out var known)) return known;
+            // 导入的普通线性尺寸也按两侧真实实体和界线复核。工程图线性直径不在该集合内。
+            return flatSpans[g]=(spans.TryGetValue(g,out var knownSpans)?knownSpans:ReadLinearSpans(g.View,dimensions[g])).Where(s=>s.Dimension.ShowDimensionValue &&
+                !(audit?.Overridden(s.Dimension)??s.Dimension.GetOverride()) &&
+                s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
+                (audit==null || audit.ViewOnPaper(g.View) && audit.OnPaper(s.Annotation))).ToArray();
+        }
         bool Across(IFace2 plane,IFace2 opposite,IFace2 cylinder,double radius,double[] n,
             double one,double two,bool endFirst,ViewGeometry preferred=null,bool highSide=false)
         {
-            var aEdges=new HashSet<object>(Edges(plane));
-            var bEdges=new HashSet<object>(Edges(opposite??cylinder));
+            var aEdges=new HashSet<object>(Edges(plane)){plane};
+            var bEdges=new HashSet<object>(Edges(opposite??cylinder)){opposite??cylinder};
             bool OnFace(HashSet<object> set,object entity)=>set.Contains(entity) ||
                 entity is IVertex vertex && set.OfType<IEdge>().Any(e=>
                     Equals(e.GetStartVertex(),vertex) || Equals(e.GetEndVertex(),vertex));
-            IEnumerable<LinearSpan> Matching(ViewGeometry g,int i,double a,double b)=>Verified(g).Where(s=>
+            IEnumerable<LinearSpan> Matching(ViewGeometry g,int i,double a,double b)=>(preferred!=null && opposite!=null?FlatSpans(g):Verified(g)).Where(s=>
                 s.Horizontal==(i==0) && s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
                 Rules.MeasuredExtremes(s.Start,s.End,Math.Min(a,b),Math.Max(a,b),g.Scale) &&
                 (audit?.Attached(s.Annotation)??s.Annotation.GetAttachedEntities3() as object[]) is object[] refs &&
-                refs.Any(r=>OnFace(aEdges,r)) && refs.Any(r=>OnFace(bEdges,r) && !OnFace(aEdges,r) ||
+                refs.Length==2 && refs.Any(r=>OnFace(aEdges,r) && (preferred==null || !OnFace(bEdges,r))) && refs.Any(r=>OnFace(bEdges,r) && !OnFace(aEdges,r) ||
                     opposite==null && r is ISilhouetteEdge se && Equals(se.GetFace(),cylinder)));
             bool Keep(ViewGeometry owner)
             {
@@ -509,6 +595,90 @@ internal sealed partial class DrawingDimensioner
         {
             var firstEdges=new HashSet<object>(Edges(first));
             var secondEdges=new HashSet<object>(Edges(second));
+            var rangeA=FlatRange(first);
+            var rangeB=FlatRange(second);
+            if(rangeA.Start==null || rangeB.Start==null) return false;
+            var distanceA=OffsetOn(rangeA.Start,normal);
+            var distanceB=OffsetOn(rangeB.Start,normal);
+            var width=Math.Abs(distanceA-distanceB);
+            bool Belongs(object entity,HashSet<object> edges,IFace2 face)=>Equals(entity,face) || edges.Contains(entity) ||
+                entity is IVertex vertex && vertex.GetEdges() is object[] incident && incident.Any(edges.Contains);
+            bool SamePair(LinearSpan s,ViewGeometry g)
+            {
+                var m=matrices[g];
+                if(m==null || !Rules.TrueShape(FacetComponent(normal,m,s.Horizontal?0:1)) ||
+                    !EquivalentValue(s.Length/g.Scale,width) || SheetRefs(s.Dimension) is not {Length:2} r) return false;
+                return r.Any(e=>Belongs(e,firstEdges,first)) && r.Any(e=>Belongs(e,secondEdges,second));
+            }
+            var controls=scope.SelectMany(g=>FlatSpans(g).Where(s=>SamePair(s,g)).Select(s=>(G:g,Span:s))).ToArray();
+            // 横孔贯穿两铣平面，或已有图明确控制两面间距时，保留这个控制量。
+            // 另一类双削边以同一加工面的弦宽控制，沿用真形宽度规则。
+            var pierced=firstEdges.SelectMany(AdjacentFaces).Where(f=>f.FaceInSurfaceSense() &&
+                f.GetSurface() is ISurface surf && surf.IsCylinder() && surf.CylinderParams is double[] hole &&
+                Rules.TrueShape(hole[3]*normal[0]+hole[4]*normal[1]+hole[5]*normal[2])).ToArray();
+            if(controls.Length>0 || pierced.Length>0 && secondEdges.SelectMany(AdjacentFaces).Any(pierced.Contains))
+            {
+                var shouldersA=firstEdges.SelectMany(AdjacentFaces).Where(f=>IsPerpendicularPlane(f,axis)).Distinct().ToArray();
+                var shouldersB=secondEdges.SelectMany(AdjacentFaces).Where(f=>IsPerpendicularPlane(f,axis)).Distinct().ToArray();
+                // 只认能看清两侧实线和同站外伸台肩的纵向视图。端视图不能通过这项判定。
+                foreach(var g in scope.OrderByDescending(v=>v==layoutSide))
+                {
+                    var m=matrices[g];
+                    if(!Rules.AxialProjection(axis,m,out var h,out _) ||
+                        !Rules.TrueShape(FacetComponent(normal,m,h?1:0))) continue;
+                    bool VisibleSide(HashSet<object> edges,IFace2 face)
+                    {
+                        if(g.Lines.Any(l=>l.Aligned(h) && l.Length>tol*g.Scale && edges.Contains(l.Entity))) return true;
+                        var ends=g.Vertices.Concat(g.OutlineVertices).Where(p=>p.Entity is IVertex &&
+                            Belongs(p.Entity,edges,face)).Select(p=>Coordinate(p,h)).ToArray();
+                        return ends.Length>=2 && ends.Max()-ends.Min()>tol*g.Scale;
+                    }
+                    if(!VisibleSide(firstEdges,first) || !VisibleSide(secondEdges,second)) continue;
+                    double[] ShoulderStations(IFace2[] planes,double side)
+                    {
+                        var result=new List<double>();
+                        foreach(var shoulder in planes)
+                        {
+                            var edges=new HashSet<object>(Edges(shoulder));
+                            var projected=g.Rims.Concat(g.EndArcs).Where(r=>edges.Contains(r.Entity) &&
+                                SameAxis(r.Axis,axis) && r.Diameter/2>Math.Abs(side)+tol);
+                            result.AddRange(projected.Select(r=>Coordinate(r,h)));
+                            var center=Rules.ProjectPoint(axis,m)[h?1:0];
+                            var sign=FacetComponent(normal,m,h?1:0)*Math.Sign(side);
+                            var sideAt=center+sign*Math.Abs(side)*g.Scale;
+                            foreach(var l in g.Lines.Where(l=>edges.Contains(l.Entity) && l.Aligned(!h)))
+                                if(Math.Max(sign*(l.Start[h?1:0]-sideAt),sign*(l.End[h?1:0]-sideAt))>tol*g.Scale)
+                                    result.Add(l.Start[h?0:1]);
+                        }
+                        return result.ToArray();
+                    }
+                    var left=ShoulderStations(shouldersA,distanceA);
+                    var right=ShoulderStations(shouldersB,distanceB);
+                    if(!left.Any(a=>right.Any(b=>Rules.DatumStation(a,b,g.Scale)))) continue;
+                    if(controls.Any(c=>c.G!=g && !PlainLinearCandidate(c.Span.Dimension)))
+                    {
+                        findings.Add(g.View.GetName2()+" · 两铣平面间距已有独立控制，保留原尺寸及公差。");
+                        return true;
+                    }
+                    var ok=Across(first,second,null,0,normal,distanceA,distanceB,false,g,highSide:true);
+                    if(!ok) findings.Add(g.View.GetName2()+" · 未核实显示两侧面和台肩的视图上的两铣平面间距。");
+                    else if(audit==null && g.View.ReferencedDocument is IModelDoc2 model)
+                    {
+                        var idA=AttachedId(model,first);
+                        var idB=AttachedId(model,second);
+                        if(!string.IsNullOrEmpty(idA) && !string.IsNullOrEmpty(idB) && idA!=idB)
+                            flatWidthProofs.Add((g.View.GetName2(),model.GetPathName(),g.View.ReferencedConfiguration,idA,idB,width));
+                        else findings.Add(g.View.GetName2()+" · 两削平面缺少可区分的持久引用，复开需核对。");
+                        PluginDiagnosticLog.Record("两铣平面间距",g.View.GetName2()+" · "+Millimetres(width)+" mm · 两侧面及同站台肩");
+                    }
+                    return ok;
+                }
+                if(controls.Length>0)
+                {
+                    findings.Add("两削平面间距已有尺寸，纵向视图的两侧面与同站台肩未核实，保留原标注。");
+                    return true;
+                }
+            }
             foreach(var (g,h,_,_) in profiles.OrderByDescending(p=>p.G==layoutFront))
             {
                 if(matrices[g] is not double[] m || !Rules.TrueShape(FacetComponent(normal,m,2))) continue;
@@ -556,21 +726,17 @@ internal sealed partial class DrawingDimensioner
         }
         var endFlats=new HashSet<IFace2>();
         var frontProfile=layoutFront??profiles[0].G;
-        var facing=matrices[frontProfile];
-        var flatSide=layoutSide??scope.FirstOrDefault(g=>facing?.Length>=9 && Equals(g.View.GetBaseView(),frontProfile.View) &&
-            matrices[g] is {Length:>=9} m && facing[0]*m[2]+facing[3]*m[5]+facing[6]*m[8]<-.999999);
-        if(flatSide!=null && profiles.Any(p=>p.G==flatSide && !p.H))
         {
             foreach(var group in walls.Keys.GroupBy(f=>f.GetBody()))
             {
-                if(group.Key is not IBody2 body || body.GetFaceCount()>EntityLimit || body.GetFaces() is not object[] bodyFaces ||
-                    !matrices.TryGetValue(flatSide,out var transform) || transform is not double[] m) continue;
+                if(group.Key is not IBody2 body || body.GetFaceCount()>EntityLimit || body.GetFaces() is not object[] bodyFaces) continue;
                 var wall=group.OrderByDescending(f=>walls[f][0].Diameter).First();
                 var radius=walls[wall][0].Diameter/2;
                 var flats=(from face in bodyFaces.OfType<IFace2>()
                            where face.GetSurface() is ISurface surface && surface.IsPlane() &&
                                face.Normal is double[] normal && Math.Abs(Dot(normal,dir))<1e-6 &&
-                               Rules.TrueShape(FacetComponent(normal,m,0))
+                               scope.Any(g=>matrices[g] is double[] m && Rules.AxialProjection(axis,m,out var h,out _) &&
+                                   Rules.TrueShape(FacetComponent(normal,m,h?1:0)))
                            let range=FlatRange(face)
                            where range.Start!=null
                            let n=face.Normal as double[]
@@ -589,10 +755,10 @@ internal sealed partial class DrawingDimensioner
                     if(!mainFlatLengths.TryGetValue(frontProfile.View,out var lengths))
                         mainFlatLengths[frontProfile.View]=lengths=new();
                     if(!lengths.Contains(a.Range)) lengths.Add(a.Range);
-                    if(!MarkPairedFlatWidth(a.Face,b.Face,a.Normal)) continue;
+                    var expressed=MarkPairedFlatWidth(a.Face,b.Face,a.Normal);
                     endFlats.Add(a.Face);
                     endFlats.Add(b.Face);
-                    Check("D234 对称双削边真形宽度",true);
+                    Check("D234 成对削平面的宽度控制",expressed);
                 }
             }
         }
@@ -644,6 +810,7 @@ internal sealed partial class DrawingDimensioner
             }
         }
         var flatFaces=new HashSet<IFace2>();
+        HashSet<IFace2> linkedRimChamfers=null;
         var flatDirections=new List<(IFace2 Face,double[] Normal,double Start)>();
         var keyedDirections=new List<(IFace2 Face,double[] Normal,double Start)>();
         var transitions=new HashSet<IFace2>();
@@ -660,7 +827,9 @@ internal sealed partial class DrawingDimensioner
                 bool covered=relevant.Any(g=>(audit?.Dimensions(g.View)??Dimensions(g.View).ToArray()).Any(d=>
                     (d.Type2==(int)swDimensionType_e.swChamferDimension || d.Type2==(int)swDimensionType_e.swRadialDimension) &&
                     (audit==null || Qualified(g.View,d)) && SheetRefs(d).Any(refs.Contains))) ||
-                    groupedFilletWalls.ContainsKey(other);
+                    groupedFilletWalls.ContainsKey(other) || type=="Chamfer" &&
+                    (linkedRimChamfers??=new HashSet<IFace2>(scope.SelectMany(g=>AttachedRimChamfers(g.View,audit))
+                        .SelectMany(c=>c.Faces))).Contains(other);
                 Check(key+"端部"+(type=="Chamfer"?"倒角":"圆角")+"关联",covered);
             }
         }

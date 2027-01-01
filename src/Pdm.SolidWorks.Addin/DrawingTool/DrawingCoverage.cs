@@ -350,6 +350,7 @@ internal sealed partial class DrawingDimensioner
         var reference=partViews[0].ReferencedDocument as IModelDoc2;
         var config=partViews[0].ReferencedConfiguration;
         var referencePath=reference?.GetPathName();
+        var rimChamfers=new HashSet<IFace2>(partViews.SelectMany(v=>AttachedRimChamfers(v,audit)).SelectMany(g=>g.Faces));
         var groupOwners=new HashSet<(IBody2 Body,IFeature Feature)>();
         var machining=new HashSet<IDisplayDimension>(all.Where(d=>audit.Callout(d) ||
             System.Text.RegularExpressions.Regex.IsMatch(CheckedText(d)??string.Empty,@"(?i)(?<![A-Z])M\s*\d")));
@@ -405,7 +406,7 @@ internal sealed partial class DrawingDimensioner
                 }
                 else if(type=="Chamfer")
                 {
-                    var chamfer=dims.Any(d=>audit.Kind(d)==swDimensionType_e.swChamferDimension &&
+                    var chamfer=rimChamfers.Contains(f) || dims.Any(d=>audit.Kind(d)==swDimensionType_e.swChamferDimension &&
                         ReadChamfer(d,out var size,out var angle,audit) && size>0 &&
                         (!Is45Degrees(angle) || !NeedsChamferStyle(d)));
                     report.Set(name+"DC06 倒角规格",chamfer?true:null);

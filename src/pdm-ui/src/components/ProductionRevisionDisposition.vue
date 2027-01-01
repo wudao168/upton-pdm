@@ -38,7 +38,7 @@ defineExpose({ focus: async () => { await nextTick(); heading.value?.focus(); he
       <fieldset :disabled="pending || remaining <= 0">
         <label>处置方式<select v-model="action" aria-label="处置方式" required><option disabled value="">请选择处置方式</option><option value="ContinueOld">确认继续旧版</option><option value="TransferNew">剩余数量转新版返工</option><option value="CancelRemaining">取消旧版剩余数量</option></select></label>
         <p v-if="action === 'ContinueOld'">保留旧版批次和已有排程，继续按旧版办理；旧版图档已作废时不可使用。</p>
-        <p v-else-if="action === 'TransferNew'">将全部待处置数量转入新版发布包，结束旧批次剩余生产并释放对应排程。须先由供应链接收新版发布包；转入后到“发布跟踪”打开新版包，重新分配批次。</p>
+        <p v-else-if="action === 'TransferNew'">将全部待处置数量转入新版发布包，结束旧批次剩余生产并释放对应排程。须先由供应链接收新版发布包；转入后到“接图分配”打开新版包，重新分配批次。</p>
         <p v-else-if="action === 'CancelRemaining'">仅取消本次填写的数量。全部取消时释放旧批次排程；部分取消时，其余数量保留在旧批次继续办理。</p>
         <label v-if="action === 'CancelRemaining'">本次取消数量<input v-quantity="requiresWholeQuantity(unit)" v-model.number="quantity" type="number" min="0.001" :max="remaining" step="any" required></label>
         <p v-if="action === 'CancelRemaining' && isFractionalCount(quantity, unit)" role="alert">计件物料的取消数量必须填写整数。</p>

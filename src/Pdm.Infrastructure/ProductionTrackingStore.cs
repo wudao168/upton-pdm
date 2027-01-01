@@ -206,7 +206,13 @@ public sealed partial class MySqlProductionTrackingStore(IOptions<PdmDatabaseOpt
             new { projectId }, cancellationToken: ct));
         return rows.Select(item => item.ToRecord()).ToArray();
     }
-    public async Task<IReadOnlyList<ProductionTrackingRecord>> ListSupplyAsync(Guid companyId, Guid[] projects, CancellationToken ct)
+    public Task<IReadOnlyList<ProductionTrackingRecord>> ListSupplyAsync(Guid companyId, Guid[] projects, CancellationToken ct) =>
+        ListRouteAsync(companyId, projects, "External", ct);
+
+    public Task<IReadOnlyList<ProductionTrackingRecord>> ListSelfAsync(Guid companyId, Guid[] projects, CancellationToken ct) =>
+        ListRouteAsync(companyId, projects, "Self", ct);
+
+    private async Task<IReadOnlyList<ProductionTrackingRecord>> ListRouteAsync(Guid companyId, Guid[] projects, string route, CancellationToken ct)
     {
         if (projects.Length == 0) return [];
         await using var db = Connection();
@@ -214,8 +220,8 @@ public sealed partial class MySqlProductionTrackingStore(IOptions<PdmDatabaseOpt
             """
             SELECT payload_json PayloadJson,row_version RowVersion FROM production_tracking_state
             WHERE company_id=@companyId AND project_id IN @projects
-              AND JSON_CONTAINS(JSON_EXTRACT(payload_json,'$.lots[*].route'),JSON_QUOTE('External'))
-            """, new { companyId, projects }, cancellationToken: ct));
+              AND JSON_CONTAINS(JSON_EXTRACT(payload_json,'$.lots[*].route'),JSON_QUOTE(@route))
+            """, new { companyId, projects, route }, cancellationToken: ct));
         return rows.Select(item => item.ToRecord()).ToArray();
     }
 

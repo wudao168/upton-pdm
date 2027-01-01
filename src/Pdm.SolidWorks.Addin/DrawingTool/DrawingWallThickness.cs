@@ -214,7 +214,7 @@ internal sealed partial class DrawingDimensioner
                     }
                     var original=(from g in views
                         from d in g.OriginalDimensions
-                        let dim=audit==null?d.GetDimension2(0):null
+                        let dim=audit==null?DimensionParameter(d):null
                         where EquivalentValue(audit?.Value(d)??dim?.SystemValue??double.NaN,spec.Thickness)
                         let originalOwner=audit==null?dim?.GetFeatureOwner() as IFeature:audit.DisplayOwner(g.View,d)
                         where originalOwner!=null && @group.Any(owner=>ReferenceEquals(originalOwner,owner.Feature) ||

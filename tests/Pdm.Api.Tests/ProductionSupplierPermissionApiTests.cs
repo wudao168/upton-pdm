@@ -48,6 +48,12 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.All(board.Rows, r => Assert.True(r.CanPromise));
         Assert.Equal(2, board.Total);
         Assert.Equal(2, board.Counts["3天内到期"]);
+        Assert.True(board.CanReadVisits);
+        Assert.All(board.Rows, r => Assert.Equal(-2, r.Progress!.VarianceDays));
+        var range = $"{path}?project={project.Code}&sort=due&dueFrom={today.AddDays(2):yyyy-MM-dd}&dueTo={today.AddDays(2):yyyy-MM-dd}";
+        Assert.Equal(2, (await admin.GetFromJsonAsync<SupplyBoard>(range))!.Total);
+        Assert.Equal(0, (await admin.GetFromJsonAsync<SupplyBoard>(range + "&supplierKey=" + Guid.NewGuid()))!.Total);
+        Assert.Equal(HttpStatusCode.BadRequest, (await admin.GetAsync($"{path}?dueFrom={today:yyyy-MM-dd}&dueTo={today.AddDays(-1):yyyy-MM-dd}")).StatusCode);
         var commands = board.Rows.Select(r => new SupplyCommand(Guid.NewGuid(), r.LotId, r.Version, "Contact", "催办验收", "电话", today.AddDays(1))).ToArray();
         var failed = await admin.PostAsJsonAsync(post, new[] { commands[0], commands[1] with { LotId = Guid.NewGuid() } });
         Assert.Equal(HttpStatusCode.Conflict, failed.StatusCode);
@@ -112,6 +118,18 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         { Price = price.Price! with { FinalPrice = 11m } })).StatusCode);
         detail = await ReadDetail(admin);
         Assert.Equal(detail.Batch.Quantity * 11.3m + 1m, detail.Commercial!.Payable);
+        Assert.Equal(10m, Assert.Single(detail.Commercial.PriceHistory).Current);
+        Assert.Equal(15m, detail.Commercial.PriceHistory.Single().CurrentHistorical);
+        var historical = price with { RequestId = Guid.NewGuid(), Version = detail.Batch.Version,
+            Price = price.Price! with { HistoricalPrice = 16m } };
+        (await admin.PostAsJsonAsync(detailPath, historical)).EnsureSuccessStatusCode();
+        detail = await ReadDetail(admin);
+        Assert.Equal(15m, detail.Commercial!.PriceHistory.Last().PreviousHistorical);
+        Assert.Equal(16m, detail.Commercial.PriceHistory.Last().CurrentHistorical);
+        (await admin.PostAsJsonAsync(detailPath, historical with
+            { RequestId = Guid.NewGuid(), Version = detail.Batch.Version })).EnsureSuccessStatusCode();
+        detail = await ReadDetail(admin);
+        Assert.Equal(2, detail.Commercial!.PriceHistory.Length);
         var payment = new SupplyDetailCommand(Guid.NewGuid(), detail.Batch.Version, "Payment",
             Finance: new("预付款", 8m, today, "测试登记"));
         Assert.True((await admin.PostAsJsonAsync(detailPath, payment)).IsSuccessStatusCode);
@@ -138,6 +156,14 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.True((await admin.PostAsJsonAsync(detailPath, visit)).IsSuccessStatusCode);
         detail = await ReadDetail(admin);
         Assert.Equal(visitId, Assert.Single(detail.Visits).Id);
+        var firstVisit = detail.Visits.Single();
+        var edit = new SupplyDetailCommand(Guid.NewGuid(), detail.Batch.Version, "Visit",
+            Visit: new(today, "模拟现场", "复核进度", "现场验收", "模拟审批001"), ItemId: visitId);
+        Assert.True((await admin.PostAsJsonAsync(detailPath, edit)).IsSuccessStatusCode);
+        Assert.True((await admin.PostAsJsonAsync(detailPath, edit)).IsSuccessStatusCode);
+        detail = await ReadDetail(admin);
+        Assert.Equal(firstVisit.RecordedAt, Assert.Single(detail.Visits).RecordedAt);
+        Assert.NotNull(detail.Visits.Single().EditedAt);
         var uploadId = Guid.NewGuid();
         byte[] photo = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1lEAAAAASUVORK5CYII=");
         using var attachment = new MultipartFormDataContent();
@@ -152,6 +178,34 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         detail = await ReadDetail(admin);
         var file = Assert.Single(detail.Files);
         Assert.Equal(visitId, file.VisitId);
+        var visits = $"{path}/visits?project={project.Id}&month={today:yyyy-MM}-01";
+        var report = (await admin.GetFromJsonAsync<SupplyVisitReport>(visits + "&page=999&search=模拟审批001"))!;
+        Assert.Equal(1, report.Page);
+        Assert.Equal(1, Assert.Single(report.ByMonth).Photos);
+        Assert.Equal(1, Assert.Single(report.ByOwner).Days);
+        Assert.Equal(1, Assert.Single(report.BySupplier).Visits);
+        Assert.Equal(1, report.Totals.Projects);
+        Assert.Equal(updated.LotId, Assert.Single(report.Rows).LotId);
+        Assert.Equal("现场验收", report.Rows.Single().Visit.Purpose);
+        Assert.Empty((await admin.GetFromJsonAsync<SupplyVisitReport>(visits + "&owner=other"))!.Rows);
+        Assert.Empty((await admin.GetFromJsonAsync<SupplyVisitReport>(visits + "&supplier=" + Guid.NewGuid()))!.Rows);
+        Assert.DoesNotContain("priceHistory", await admin.GetStringAsync(visits));
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(visits)).StatusCode);
+        var withVisits = scoped with { Grants = [.. scoped.Grants, new(ProductionCenterPermissions.SupplyEvidenceView, ["company"])] };
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.Key == scoped.Key ? withVisits : t).ToArray()
+        }, settings.Revision, default);
+        Assert.True((await follower.GetFromJsonAsync<SupplyBoard>(path))!.CanReadVisits);
+        Assert.Equal(visitId, Assert.Single((await follower.GetFromJsonAsync<SupplyVisitReport>(visits))!.Rows).Visit.Id);
+        Assert.Empty((await follower.GetFromJsonAsync<SupplyVisitReport>(path + "/visits?project=" + second.ProjectId))!.Rows);
+        Assert.Null((await ReadDetail(follower)).Commercial);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(detailPath, edit)).StatusCode);
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = settings.Templates.Select(t => t.Key == scoped.Key ? scoped : t).ToArray()
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(visits)).StatusCode);
         var downloadPath = detailPath + "/attachments/" + file.Id;
         Assert.Equal(photo, await admin.GetByteArrayAsync(downloadPath));
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(downloadPath)).StatusCode);
@@ -161,9 +215,11 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.True((await admin.PostAsJsonAsync(detailPath, removeVisit)).IsSuccessStatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(downloadPath)).StatusCode);
         Assert.Empty((await ReadDetail(admin)).Visits);
+        Assert.Empty((await admin.GetFromJsonAsync<SupplyVisitReport>(visits))!.Rows);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(detailPath, invoice)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(path + "/" + second.Id + "/lots/" + updated.LotId)).StatusCode);
         var limited = (await follower.GetFromJsonAsync<SupplyBoard>(path))!;
+        Assert.False(limited.CanReadVisits);
         Assert.Equal(2, limited.Total);
         var totals = Assert.Single((await follower.GetFromJsonAsync<SupplyProjectSummary[]>(path + "/summary"))!);
         Assert.Equal(project.Code, totals.Project);
@@ -186,6 +242,19 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Empty((await follower.GetFromJsonAsync<SupplyMonthReport>(monthly + "&metric=batches&project=" + second.ProjectId))!.Details!.Rows);
         Assert.Equal(HttpStatusCode.Forbidden, (await denied.GetAsync(path + "/summary")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync("/api/production-tracking/quality")).StatusCode);
+        const string selfPath = "/api/production-tracking/self-board";
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(selfPath)).StatusCode);
+        var boardTemplate = scoped with { Grants = [.. scoped.Grants, new(ProductionCenterPermissions.SelfView, ["company"]),
+            new(ProductionCenterPermissions.SelfBoardView, ["company"])] };
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with {
+            Templates = settings.Templates.Select(t => t.Key == scoped.Key ? boardTemplate : t).ToArray() }, settings.Revision, default);
+        var scopedBoard = (await follower.GetFromJsonAsync<SelfBoardReport>(selfPath))!;
+        Assert.Null(scopedBoard.Capacity);
+        Assert.NotEmpty(scopedBoard.Lots);
+        Assert.All(scopedBoard.Lots, lot => Assert.Equal(project.Id, lot.ProjectId));
+        settings = await repo.SaveAuthorizationSettingsAsync(settings with {
+            Templates = settings.Templates.Select(t => t.Key == scoped.Key ? scoped : t).ToArray() }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await follower.GetAsync(selfPath)).StatusCode);
         Assert.DoesNotContain("丙厂", limited.Suppliers);
         Assert.All(limited.Rows, r => { Assert.Equal(project.Code, r.Project); Assert.False(r.CanEdit); });
         Assert.Equal(HttpStatusCode.Forbidden, (await follower.PostAsJsonAsync(post, commands)).StatusCode);
@@ -204,6 +273,7 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(path)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(tracePath)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(monthly)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await outside.GetAsync(visits)).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await outside.PostAsJsonAsync(post, commands)).StatusCode);
         var row = (await follower.GetFromJsonAsync<SupplyBoard>(path))!.Rows.First();
         Assert.True(row.CanEdit);
@@ -283,6 +353,15 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(3, rows.Length);
         Assert.Equal(10, rows.Sum(r => r.Received));
         Assert.Equal(9, rows.Sum(r => r.Qualified));
+        var self = (await admin.GetFromJsonAsync<SelfBoardReport>(api + "self-board"))!;
+        var batch = Assert.Single(self.Lots, l => l.ReleaseId == package.Id);
+        Assert.Equal(record.State.Lots.Single(l => l.Route == "Self").Id, batch.LotId);
+        Assert.Equal(6, batch.Quantity);
+        Assert.Equal(6, batch.Qualified);
+        Assert.Equal(new DateOnly(2027, 1, 1), batch.Received);
+        Assert.Equal(batch.Received, batch.Passed);
+        Assert.Equal("first", Assert.Single(batch.Decisions).Source);
+        Assert.NotNull(self.Capacity);
         Assert.Equal(1, Assert.Single(rows, r => r.Supplier == "乙厂").ToInspect);
         var summary = await Summary();
         Assert.Equal(1, summary.Drawings);
@@ -402,6 +481,8 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(HttpStatusCode.NotFound, (await admin.GetAsync(TracePath(record.State.Lots.Single(l => l.Route == "Self").Id))).StatusCode);
         var exact = (await admin.GetFromJsonAsync<SupplyBoard>(api + "supply?search=" + last.Id))!;
         Assert.Equal(last.Id, Assert.Single(exact.Rows).LotId);
+        var shortId = (await admin.GetFromJsonAsync<SupplyBoard>(api + "supply?search=" + last.Id.ToString()[..8]))!;
+        Assert.Equal(last.Id, Assert.Single(shortId.Rows).LotId);
 
         // 独立的三件批次。同轮分次退回合用承诺，两轮同时待收后不能推测每件来源。
         var other = record.State.Lots.Single(l => l.Quantity == 3);
@@ -466,6 +547,10 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
                 ? lot with { SupplierId = supplierId } : lot.Id == other.Id ? lot with { Supplier = last.Supplier } : lot).ToArray()
         } };
         Assert.True(await store.SaveAsync(linked, record.RowVersion, default));
+        var byId = (await admin.GetFromJsonAsync<SupplyBoard>(api + "supply?supplierKey=" + supplierId))!;
+        Assert.Equal(last.Id, Assert.Single(byId.Rows).LotId);
+        Assert.Contains(byId.SupplierOptions, x => x.Key == supplierId.ToString() && x.Label.Contains(profile.Name));
+        Assert.Equal(1, byId.Rows.Single().Progress!.Received);
         var profilePath = suppliersPath + "/records?supplierId=" + supplierId;
         var deliveries = (await admin.GetFromJsonAsync<SupplierRecordsPage>(profilePath + "&view=delivery"))!;
         var delivery = Assert.Single(deliveries.Rows);

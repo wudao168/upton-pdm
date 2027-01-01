@@ -52,6 +52,7 @@ public sealed partial class InMemoryPdmRepository
             unified = AuthorizationMigration.EnableProductionPackageControlDefaults(unified);
             unified = AuthorizationMigration.EnableProductionStatusViewDefaults(unified);
             unified = AuthorizationMigration.EnableSupplyFollowDefaults(unified);
+            unified = AuthorizationMigration.EnableSelfBoardDefaults(unified);
             unified = AuthorizationMigration.EnableSupplyDetailDefaults(unified);
             unified = AuthorizationMigration.EnableProductionCenterViewDefaults(unified);
             unified = AuthorizationMigration.EnableWorkshopDefaults(unified);
@@ -125,6 +126,7 @@ public sealed partial class InMemoryPdmRepository
                 ProductionPackageControlDefaultsApplied = authorizationSettings.ProductionPackageControlDefaultsApplied,
                 ProductionStatusViewDefaultsApplied = authorizationSettings.ProductionStatusViewDefaultsApplied,
                 SupplyFollowDefaultsApplied = authorizationSettings.SupplyFollowDefaultsApplied,
+                SelfBoardDefaultsApplied = authorizationSettings.SelfBoardDefaultsApplied,
                 SupplyDetailDefaultsApplied = authorizationSettings.SupplyDetailDefaultsApplied,
                 ProductionCenterViewDefaultsApplied = authorizationSettings.ProductionCenterViewDefaultsApplied,
                 WorkshopDefaultsApplied = authorizationSettings.WorkshopDefaultsApplied,

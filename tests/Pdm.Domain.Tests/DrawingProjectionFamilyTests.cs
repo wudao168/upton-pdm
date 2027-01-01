@@ -146,15 +146,19 @@ public class DrawingProjectionFamilyTests
     }
 
     [Fact]
-    public void TwentyDistinctStationsRequireTheSameVerifiedMachiningFace()
+    public void FaceTableUsesBothStrictThresholdsUnlessExplicitlySelected()
     {
         var front=new object();
         var back=new object();
-        Assert.Empty(Rules.WholeFaceRows(Enumerable.Repeat(front,19).Append(back).ToArray()));
-        var mixed=Enumerable.Repeat(front,19).Append(back).Append(front).ToArray();
-        Assert.Equal(Enumerable.Range(0,19).Append(20),Rules.WholeFaceRows(mixed));
-        Assert.Equal(40,Rules.WholeFaceRows(Enumerable.Repeat(front,20).Concat(Enumerable.Repeat(back,20)).ToArray()).Length);
-        Assert.Empty(Rules.WholeFaceRows(new object[30]));
+        var twenty=Enumerable.Repeat(front,20).ToArray();
+        var twentyOne=twenty.Append(front).ToArray();
+        Assert.Empty(Rules.WholeFaceRows(twenty,"自动",_=>21));
+        Assert.Empty(Rules.WholeFaceRows(twenty.Append(back).ToArray(),"自动",_=>21));
+        Assert.Empty(Rules.WholeFaceRows(twentyOne,"自动",_=>20));
+        Assert.Equal(Enumerable.Range(0,21),Rules.WholeFaceRows(twentyOne,"自动",_=>21));
+        Assert.Empty(Rules.WholeFaceRows(twentyOne,"尺寸链",_=>throw new InvalidOperationException()));
+        Assert.Equal(Enumerable.Range(0,19),Rules.WholeFaceRows(twenty.Take(19).ToArray(),"孔表",_=>throw new InvalidOperationException()));
+        Assert.Empty(Rules.WholeFaceRows(new object[30],"自动",_=>21));
     }
 
     [Fact]
@@ -364,7 +368,7 @@ public class DrawingProjectionFamilyTests
         var x=new[]{24.477,67.876,110.697,155d};
         var p=x.Select((u,i)=>(u/2000,y[i]/2000)).ToArray();
         Assert.True(Rules.TightHoleTable(p,.5));
-        Assert.True(Rules.NeedsHoleTable(p,.5));
+        Assert.True(Rules.HasCrowdedHoleStations(p,.5));
         Assert.False(Rules.TightHoleTable(p.Select(r=>(r.Item1,.020)).ToArray(),.5));
         Assert.False(Rules.TightHoleTable(p.Select(r=>(r.Item1*50,r.Item2*50)).ToArray(),25));
         Assert.False(Rules.FitsTablePrecision(.040407));

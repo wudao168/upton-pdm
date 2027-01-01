@@ -104,6 +104,8 @@ internal sealed class DrawingToolOptions
     // 兼容未包含该项的既有方案。仅控制新图出图资格，不修改模型分类。
     public bool IgnoreDrawingClassification { get; set; }
     public bool AutoDimension { get; set; } = true;
+    public string HoleAnnotationMode { get; set; } = "自动";
+    internal string EffectiveHoleMode => HoleAnnotationMode is "孔表" or "尺寸链" ? HoleAnnotationMode : "自动";
     public bool Isometric { get; set; } = true;
     public bool ImportDimensions { get; set; }
     // 沿用旧方案的标注字段。关闭标注后只记住下次启用的方式，不允许据此导入尺寸。

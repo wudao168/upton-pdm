@@ -113,7 +113,7 @@ internal sealed partial class DrawingDimensioner
                 if(s.ChainAnchor!=null || s.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
                     s.Annotation.IsDangling() || !PlainLinearCandidate(s.Dimension)) continue;
                 var owner=audit!=null ? audit.DisplayOwner(g.View,s.Dimension) :
-                    s.Dimension.GetDimension2(0)?.GetFeatureOwner() as IFeature;
+                    DimensionParameter(s.Dimension)?.GetFeatureOwner() as IFeature;
                 bool ProfileType(string kind)=>kind!=null && (kind.StartsWith("Cut",StringComparison.OrdinalIgnoreCase) ||
                     kind.StartsWith("Boss",StringComparison.OrdinalIgnoreCase) || kind=="Extrusion" || kind=="Slot");
                 if(owner==null || !ProfileType(owner.GetTypeName2()) && !ProfileType(owner.GetTypeName())) continue;

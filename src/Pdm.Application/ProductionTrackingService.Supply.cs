@@ -4,7 +4,11 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed record SupplyQuery(string? Search = null, string? Supplier = null, string? Owner = null,
-    string? Category = null, string? Metric = null, int Page = 1, string? Project = null);
+    string? Category = null, string? Metric = null, int Page = 1, string? Project = null,
+    string? SupplierKey = null, string? Priority = null, string? Completeness = null,
+    DateOnly? DueFrom = null, DateOnly? DueTo = null, string? Sort = null);
+public sealed record SupplyProgress(DateOnly? Issued, DateOnly? FullReceipt, int? LeadDays, int? VarianceDays,
+    string DataStatus, decimal Received, int Changes, string? LastProgress);
 public sealed record SupplyEvent(string Kind, DateOnly Date, decimal Quantity)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -44,6 +48,8 @@ public sealed record SupplyRow(Guid ReleaseId, Guid LotId, long Version, string 
     public DateOnly? DrawingIssuedOn { get; init; }
     [JsonIgnore]
     public DateOnly? ReworkConfirmedOn { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SupplyProgress? Progress { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public decimal Conceded { get; init; }
     public bool Pending => Active && Delivered < Quantity;
@@ -61,7 +67,12 @@ public sealed record SupplyRow(Guid ReleaseId, Guid LotId, long Version, string 
 }
 public sealed record SupplyBoard(DateOnly Today, IReadOnlyDictionary<string, int> Counts, int Total, int Page,
     int PageSize, SupplyRow[] Rows, string[] Suppliers, ProductionScanUserOption[] Owners, string[] Projects,
-    Dictionary<string,string[]> Templates, string[] Channels, int ReadyLines, int Lines);
+    Dictionary<string,string[]> Templates, string[] Channels, int ReadyLines, int Lines)
+{
+    public SupplyMonthOption[] SupplierOptions { get; init; } = [];
+    public bool CanReadVisits { get; init; }
+    public bool DirectoryVisible { get; init; }
+}
 
 public sealed partial class ProductionTrackingService
 {
@@ -116,7 +127,7 @@ public sealed partial class ProductionTrackingService
                 lot.SupplierId, supplier?.Name ?? lot.Supplier ?? "供应商待补充", supplier?.Owner ?? "",
                 supplier?.OwnerName ?? "未分管", summaryOnly ? "" : ProductionFlowRules.Stage(local, lot), line.Priority == "Urgent",
                 quantity, delivered, qualified, line.RequiredOn, lot.PromisedOn, actual,
-                last is null ? null : SupplyRules.Day(last.At), next, alert,
+                last?.ConfirmedOn ?? (last is null ? null : SupplyRules.Day(last.At)), next, alert,
                 node?.Name ?? (log.Nodes.Length == 0 ? "未计划" : "节点完成"), pending && node?.Planned < today,
                 edit && active, promise && pending, active, log.OpenIssues().Length, log, lot.SupplyArchives)
             {
@@ -130,7 +141,7 @@ public sealed partial class ProductionTrackingService
         }
     }
 
-    private async Task<(DateOnly Today, SupplyRow[] Rows)> SupplyDataAsync(string actor, UserRole role, CancellationToken ct,
+    private async Task<(DateOnly Today, SupplyRow[] Rows, Dictionary<Guid, ProductionSupplier> Directory, bool Evidence)> SupplyDataAsync(string actor, UserRole role, CancellationToken ct,
         bool summary = false, bool history = false, bool includeSuppliers = false)
     {
         var company = TenantContext.CompanyId ?? throw new PdmRuleException("请先选择所属公司。");
@@ -147,33 +158,15 @@ public sealed partial class ProductionTrackingService
         // 项目导航仅包含项目权限。制造分配按公司核对一次，跟单和内容查看仍逐项目校验。
         var canAssign = !summary && scoped.Length > 0
             && await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductionAssign, ct);
-        return (today, scoped.SelectMany(r => SupplyRows(r, projects[r.State.ProjectId], directory, today, canAssign, history)).ToArray());
+        return (today, scoped.SelectMany(r => SupplyRows(r, projects[r.State.ProjectId], directory, today, canAssign, history)).ToArray(),
+            directory, projects.Values.Any(CanReadSupplyVisits));
     }
 
     public async Task<SupplyBoard> SupplyAsync(SupplyQuery filter, string actor, UserRole role, CancellationToken ct)
     {
-        var (today, all) = await SupplyDataAsync(actor, role, ct);
-        var search = filter.Search?.Trim();
-        var exactLot = Guid.TryParse(search, out var lotId);
-        var rows = all.Where(r => (string.IsNullOrEmpty(filter.Supplier) || r.Supplier == filter.Supplier)
-                && (string.IsNullOrEmpty(filter.Project) || r.Project == filter.Project)
-                && (string.IsNullOrEmpty(filter.Owner) || (filter.Owner == "@mine" ? actor == r.Owner :
-                    filter.Owner == "@none" ? r.Owner == "" : r.Owner == filter.Owner))
-                && (string.IsNullOrEmpty(filter.Category) || r.Log.Category == filter.Category)
-                && (string.IsNullOrEmpty(search) || exactLot && r.LotId == lotId
-                    || $"{r.Project} {r.ProjectName} {r.Package} {r.MaterialCode} {r.Drawing} {r.Name} {r.Supplier} {r.OwnerName}"
-                        .Contains(search, StringComparison.OrdinalIgnoreCase))).ToArray();
-        string[] metrics = ["全部", "待交货", "待跟进", "已延期", "今日到期", "3天内到期", "7天内到期", "未结异常", "加急", "风险", "待确认", "节点逾期", "已交货", "返工待交货", "返工逾期", "返工待收货", "待复检"];
-        var counts = metrics.ToDictionary(key => key, key => rows.Count(r => r.Matches(key, today)));
-        var matched = rows.Where(r => r.Matches(filter.Metric, today))
-            .OrderByDescending(r => r.Risk).ThenByDescending(r => r.Returning).ThenByDescending(r => r.Pending).ThenBy(r => r.Returning ? r.Rework!.Promise : r.Promise).ThenBy(r => r.LotId).ToArray();
-        var page = Math.Clamp(filter.Page, 1, Math.Max(1, (matched.Length + SupplyPageSize - 1) / SupplyPageSize));
-        return new(today, counts, matched.Length, page, SupplyPageSize,
-            matched.Skip((page - 1) * SupplyPageSize).Take(SupplyPageSize).ToArray(),
-            all.Select(r => r.Supplier).Distinct().Order().ToArray(),
-            all.Where(r => r.Owner.Length > 0).DistinctBy(r => r.Owner).Select(r => new ProductionScanUserOption(r.Owner, r.OwnerName)).ToArray(),
-            all.Select(r => r.Project).Distinct().Order().ToArray(), SupplyRules.Templates, SupplyRules.Channels,
-            rows.Count(r => r.Qualified + r.Conceded >= r.Quantity), rows.Length);
+        var (today, all, directory, evidence) = await SupplyDataAsync(actor, role, ct);
+        var visible = directory.Count > 0 && await repository.HasUserPermissionAsync(actor, role, PermissionCodes.ProductionSupplierView, ct);
+        return SupplyLedger.Build(filter, today, all, directory, visible, actor, SupplyPageSize) with { CanReadVisits = evidence };
     }
 
     public async Task SaveSupplyAsync(Guid id, SupplyCommand[] commands, string actor, UserRole role, CancellationToken ct)

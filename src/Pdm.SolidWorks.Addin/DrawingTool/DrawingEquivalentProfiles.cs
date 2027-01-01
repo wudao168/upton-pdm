@@ -308,14 +308,14 @@ internal sealed partial class DrawingDimensioner
                 if(DrawingInspection.Protected(d) || note.IsDangling() || d.IsHoleCallout() || d.IsLinked || d.GetOverride() || IsOrdinate(d) ||
                     !d.ShowDimensionValue || note.GetPosition() is not double[] pos || pos.Length<2 ||
                     Rules.ReadbackKey(d.GetNameForSelection(),name,out var model)==null || !model ||
-                    d.GetDimension2(0) is not IDimension original || string.IsNullOrWhiteSpace(original.FullName)) return !prepare;
+                    DimensionParameter(d) is not IDimension original || string.IsNullOrWhiteSpace(original.FullName)) return !prepare;
                 var key=original.FullName;
                 var value=ReadValue(d);
                 var text=DisplayText(d);
                 if(string.IsNullOrEmpty(text)) return !prepare;
                 bool Match(IDisplayDimension item)=>item.GetAnnotation() is IAnnotation a &&
                     a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
-                    item.GetDimension2(0)?.FullName==key;
+                    DimensionParameter(item)?.FullName==key;
                 var copy=Dimensions(target).FirstOrDefault(Match);
                 if(copy==null)
                 {

@@ -243,7 +243,7 @@ internal sealed partial class DrawingDimensionLabel
                 try
                 {
                     if(Rules.ReadbackKey(d.GetNameForSelection(),other.View.GetName2(),out var model)==null || model ||
-                        d.GetOverride() || d.DisplayAsChain || d.CenterText || d.GetDimension2(0)?.IsReference()!=true ||
+                        d.GetOverride() || d.DisplayAsChain || d.CenterText || DrawingDimensioner.DimensionParameter(d)?.IsReference()!=true ||
                         ReadArrowSpan(d,axis) is not { } span ||
                         Rules.MirrorOutsideText(axis==0?b.Left:b.Bottom,axis==0?b.Right:b.Top,span.Start,span.End)
                             is not double shift || a.IsDangling() || a.GetAttachedEntities3() is not object[] refs ||
@@ -328,7 +328,7 @@ internal sealed partial class DrawingDimensionLabel
                 if(protect) verifyReturn=()=>RetainsLeader() && SameLeaderCircle(old.Value,ReadLeaderAnchor(d));
                 if(chamfer)
                 {
-                    if(peer==null || attached!=2 || old.Value.Radius!=0 || d.GetOverride() || d.GetDimension2(0)?.IsReference()!=true ||
+                    if(peer==null || attached!=2 || old.Value.Radius!=0 || d.GetOverride() || DrawingDimensioner.DimensionParameter(d)?.IsReference()!=true ||
                         DrawingDimensioner.NativeChamferRoute(d,a,out var arrow)==null ||
                         Rules.ChamferColumnShift(m.Site,peer.Site,step,arrow) is not { } shiftAlongNormal) return false;
                     paired=new[]{shiftAlongNormal};
@@ -447,7 +447,7 @@ internal sealed partial class DrawingDimensionLabel
                 var d=rail.sourceDimension;
                 var a=rail.Annotation;
                 if(Rules.ReadbackKey(d.GetNameForSelection(),main.GetName2(),out var model)==null || model ||
-                    d.GetOverride() || d.DisplayAsChain || d.GetDimension2(0)?.IsReference()!=true ||
+                    d.GetOverride() || d.DisplayAsChain || DrawingDimensioner.DimensionParameter(d)?.IsReference()!=true ||
                     ReadArrowSpan(d,1) is not { } span || Math.Abs(span.Start-body.Bottom)>ContactTolerance ||
                     Math.Abs(span.End-body.Top)>ContactTolerance || a.IsDangling() ||
                     a.GetAttachedEntities3() is not object[] refs || refs.Length!=2 || refs.Any(r=>r==null)) continue;
@@ -600,7 +600,7 @@ internal sealed partial class DrawingDimensionLabel
             {
                 // 仅移动新图中由两条实际边界确定的从动总尺寸。不更改尺寸链、设计引用或引线。
                 if(Rules.ReadbackKey(d.GetNameForSelection(),label.View.GetName2(),out var model)==null || model ||
-                    d.GetOverride() || d.DisplayAsChain || d.GetDimension2(0)?.IsReference()!=true ||
+                    d.GetOverride() || d.DisplayAsChain || DrawingDimensioner.DimensionParameter(d)?.IsReference()!=true ||
                     ReadArrowSpan(d,axis) is not { } span ||
                     Math.Abs(span.Start-(axis==0?body.Left:body.Bottom))>ContactTolerance ||
                     Math.Abs(span.End-(axis==0?body.Right:body.Top))>ContactTolerance ||

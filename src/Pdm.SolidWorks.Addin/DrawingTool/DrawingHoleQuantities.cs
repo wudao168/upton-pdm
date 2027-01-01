@@ -18,7 +18,7 @@ internal sealed partial class DrawingDimensioner
     {
         if(ProtectedDesignDimension(source) || !source.ShowDimensionValue ||
             source.GetAnnotation() is not IAnnotation old || old.GetPosition() is not double[] p || p.Length<2 ||
-            source.GetDimension2(0)?.Tolerance is not IDimensionTolerance tol) return false;
+            DimensionParameter(source)?.Tolerance is not IDimensionTolerance tol) return false;
         var prefix=source.GetText(TextPrefix)??"";
         if(!string.IsNullOrWhiteSpace(prefix) && prefix!="<MOD-DIAM>" ||
             !string.IsNullOrWhiteSpace(source.GetText((int)swDimensionTextParts_e.swDimensionTextCalloutAbove)) ||
@@ -186,7 +186,7 @@ internal sealed partial class DrawingDimensioner
     private static bool PlainDiameter(IDisplayDimension dimension)
     {
         if (ProtectedDesignDimension(dimension) || dimension.GetOverride() || !dimension.ShowDimensionValue || dimension.IsHoleCallout()) return false;
-        var tolerance = dimension.GetDimension2(0)?.Tolerance;
+        var tolerance = DimensionParameter(dimension)?.Tolerance;
         if (tolerance?.Type != (int)swTolType_e.swTolNONE) return false;
         return PlainDiameterText(dimension);
     }
@@ -520,7 +520,7 @@ internal sealed partial class DrawingDimensioner
         if (dimension.Type2 != (int)swDimensionType_e.swDiameterDimension || dimension.IsHoleCallout() ||
             dimension.GetAnnotation() is not IAnnotation a || a.Visible == (int)swAnnotationVisibilityState_e.swAnnotationHidden ||
             a.IsDangling() || ProtectedDesignDimension(dimension) || dimension.GetOverride() ||
-            dimension.GetDimension2(0)?.Tolerance?.Type != (int)swTolType_e.swTolNONE) return false;
+            DimensionParameter(dimension)?.Tolerance?.Type != (int)swTolType_e.swTolNONE) return false;
         // 只移除无修饰的规格。附带螺距、深度、公差或功能说明的原标必须保留。
         var displayed = Regex.Replace(DisplayText(dimension).ToUpperInvariant(),@"\s+","").Replace("X","×");
         if (displayed != size) return false;
@@ -843,7 +843,7 @@ internal sealed partial class DrawingDimensioner
             if(PreferNativeHole(geometry,hole,x,nativeY,expected,out var nativeText,
                 limitedTap:type==swWzdHoleTypes_e.swTapThruCosmeticThread,members:holes,issues:findings))
             {
-                foreach(var d in duplicates) HideDimension(d);
+                // 普通简称在最终重建后按每个实际孔口统一处理，避免按特征误隐同组未覆盖的孔。
                 if(pilot!=null && DrawingAnnotationRules.VerifiedThreadLabel(nativeText,wizard.FastenerSize,wizard.ThreadDepth,extent,grade))
                     HideDimension(pilot);
                 return true;
@@ -880,7 +880,7 @@ internal sealed partial class DrawingDimensioner
     private static IFeature CosmeticTap(IDisplayDimension d)
     {
         if (d.Type2!=(int)swDimensionType_e.swDiameterDimension || d.IsHoleCallout() ||
-            d.GetDimension2(0)?.GetFeatureOwner() is not IFeature owner || owner.GetTypeName2()!="CosmeticThread") return null;
+            DimensionParameter(d)?.GetFeatureOwner() is not IFeature owner || owner.GetTypeName2()!="CosmeticThread") return null;
         return owner.GetOwnerFeature() as IFeature;
     }
 
@@ -1009,13 +1009,54 @@ internal sealed partial class DrawingDimensioner
         {
             if(members?.Length>1) ExtendGroupLeaders(geometry,adopted,rim,members,issues);
             nativeProof.Add((view,rim.Axis,spec,(adopted.GetAnnotation() as IAnnotation)?.GetName()));
-            if(members?.Length>1 && members.Length==spec.Count && members.All(m=>m.Axis?.Length>=7) &&
+            if(members?.Length>0 && members.Length==spec.Count && members.All(m=>m.Axis?.Length>=7) &&
                 !string.IsNullOrWhiteSpace(nativeProof.Last().Annotation) && spec.CreationConflict(rendered).Length==0)
                 nativeMembers[(view,nativeProof.Last().Annotation)]=(geometry.View.GetReferencedModelName(),
                     geometry.View.ReferencedConfiguration,members.Select(m=>m.Axis.ToArray()).ToArray(),spec);
             nativeDefinitions[rim.Axis]=NativeParts(adopted);
         }
         return ok;
+    }
+
+    // 共用孔表的逐孔判据。合注必须仍关联本面真实孔口，且显示数量、规格、终止完整。
+    private void ReviewThreadLeaders(IView view,DrawingReadback saved,List<string> findings,ViewGeometry shape=null)
+    {
+        var groups=(saved?.HoleMembers??nativeMembers).Where(p=>p.Key.View==view.GetName2() &&
+            p.Value.Config==view.ReferencedConfiguration && DrawingEngine.SamePath(p.Value.Model,view.GetReferencedModelName()) &&
+            !string.IsNullOrEmpty(p.Value.Spec.Thread)).ToArray();
+        if(groups.Length==0) return;
+        try
+        {
+            var dims=saved?.Dimensions(view)??Dimensions(view).ToArray();
+            var g=shape??ReadGeometry(view,true);
+            var openings=g.Circles.Where(g.InternalCircle).ToArray();
+            foreach(var p in groups)
+            {
+                var keeper=dims.FirstOrDefault(d=>d.IsHoleCallout() && d.GetAnnotation() is IAnnotation a &&
+                    a.GetName()==p.Key.Name && !a.IsDangling() && a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden);
+                if(keeper?.GetAnnotation() is not IAnnotation mark) continue;
+                var text=DisplayText(keeper);
+                if(p.Value.Spec.CreationConflict(text).Length!=0 || mark.GetAttachedEntities3() is not object[] refs ||
+                    !refs.OfType<IEdge>().Select(e=>(e.GetCurve() as ICurve)?.CircleParams as double[])
+                    .Any(r=>r!=null && p.Value.Axes.Any(axis=>DrawingAnnotationRules.SameOpening(r,axis)))) continue;
+                var holes=openings.Where(h=>p.Value.Axes.Any(axis=>DrawingAnnotationRules.SameOpening(h.Axis,axis))).ToArray();
+                if(holes.Length!=p.Value.Axes.Length || holes.GroupBy(h=>h.Entity).Any(set=>set.Count()!=1)) continue;
+                var specs=holes.ToDictionary(h=>h.Entity,h=>text);
+                foreach(var copy in ThreadCopies(g,holes,openings,dims,specs,mark))
+                {
+                    if(saved!=null) findings.Add(view.GetName2()+" · 完整螺纹孔注旁仍有同孔重复引线。");
+                    else
+                    {
+                        copy.Annotation.Visible=(int)swAnnotationVisibilityState_e.swAnnotationHidden;
+                        if(copy.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
+                            findings.Add(view.GetName2()+" · 同孔螺纹简称未能隐藏。");
+                        else PluginDiagnosticLog.Record("同孔螺纹去重",view.GetName2()+" · "+text);
+                    }
+                }
+            }
+        }
+        catch(COMException ex) when(!DrawingAnnotationRules.IsDraftDisconnect(ex.ErrorCode))
+        { RecordNativeAnnotation("同孔螺纹复核",view,ex); }
     }
 
     private void VerifyNativeHoles(DrawingReadback saved,List<string> findings)

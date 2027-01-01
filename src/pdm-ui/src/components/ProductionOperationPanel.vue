@@ -202,11 +202,11 @@ async function printLabel() {
     <p v-if="lot">当前环节：{{ lotStage(record.state, lot) }}</p>
     <p v-if="line">本发布包{{ productionScope(record.state.scope) === 'NonStandardSupplement' ? '增补需求' : '需求' }}：{{ effectiveDemand(record.state, line) }} {{ u9UnitName(line.unit) }}<template v-if="lot">；当前批次：{{ lot.quantity }}</template>；待分配：{{ unassigned }}</p>
     <p v-if="line && line.releaseDemandLimit != null">原发布数量 {{ line.requiredQuantity }}，变更后上限 {{ line.releaseDemandLimit }}。已执行批次请核对变更处置记录。</p>
-    <p v-if="!flowLock && !lots.length && unassigned > 0">该需求尚未分配生产批次，请在发布跟踪或接图分配中接收发布包并分配自制或外协。</p>
+    <p v-if="!flowLock && !lots.length && unassigned > 0">该需求尚未分配生产批次，请在接图分配中接收发布包并分配自制或外协。</p>
     <div v-if="relatedDemands.length" class="production-operation__related" aria-label="同版本已发布需求">
       <strong>另有同版本已发布需求</strong>
       <p v-for="item in relatedDemands" :key="`${item.releasePackageId}-${item.lineId}`">{{ item.packageNumber }} · {{ productionScanQuantityLabel(item) }} <button type="button" :disabled="pending || Boolean(attempt) || Boolean(demandAttempt)" @click="emit('selectDemand', item)">查看需求</button></p>
-      <p>各发布包分别办理；待分配的增补数量需在发布跟踪或接图分配中接收并分配生产批次。</p>
+      <p>各发布包分别办理；待分配的增补数量需在接图分配中接收并分配生产批次。</p>
     </div>
     <p v-if="flowLock" role="status">发布包{{ flowLock }}，当前仅可查看，不能办理生产操作。</p>
     <template v-else>

@@ -137,6 +137,12 @@ public partial interface IProductionTrackingStore
     Task<bool> SaveScanCatalogAsync(ProductionScanCatalog catalog, long expectedVersion, CancellationToken ct);
     Task<DateTimeOffset> ActivationAtAsync(CancellationToken ct);
     Task<IReadOnlyList<ProductionTrackingRecord>> ListProjectAsync(Guid projectId, CancellationToken ct);
+    async Task<IReadOnlyList<ProductionTrackingRecord>> ListSelfAsync(Guid companyId, Guid[] projects, CancellationToken ct)
+    {
+        var ids = projects.ToHashSet();
+        return (await ListCompanyAsync(companyId, ct)).Where(r => ids.Contains(r.State.ProjectId)
+            && SupplyRules.NonStandard(r.State.Scope) && r.State.Lots.Any(l => l.Route == "Self")).ToArray();
+    }
     async Task<IReadOnlyList<ProductionTrackingRecord>> ListSupplyAsync(Guid companyId, Guid[] projects, CancellationToken ct)
     {
         var ids = projects.ToHashSet();

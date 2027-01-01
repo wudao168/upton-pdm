@@ -28,7 +28,7 @@ watch(() => [props.token, props.active, refresh.value], async (_, __, invalidate
 </script>
 
 <template>
-  <section class="production-list" aria-label="外协项目交付总览" :aria-busy="loading">
+  <section class="production-list" aria-label="外协项目交付" :aria-busy="loading">
     <div class="pdm-toolbar">
       <button v-for="(label, i) in tabs" :key="label" class="pdm-secondary-action" :aria-pressed="secondary === Boolean(i)" @click="secondary = Boolean(i)">{{ label }}</button>
       <SearchField><input v-model="search" type="search" aria-label="搜索外协项目" placeholder="项目号/名称"></SearchField>

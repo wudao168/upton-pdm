@@ -45,7 +45,7 @@ public sealed partial class ProductionTrackingService
 
     public async Task<SupplyProjectSummary[]> SupplySummaryAsync(DateOnly? month, string actor, UserRole role, CancellationToken ct)
     {
-        var (today, rows) = await SupplyDataAsync(actor, role, ct, summary: true, history: month.HasValue,
+        var (today, rows, _, _) = await SupplyDataAsync(actor, role, ct, summary: true, history: month.HasValue,
             includeSuppliers: !month.HasValue);
         return SummarizeSupply(rows, month, today);
     }

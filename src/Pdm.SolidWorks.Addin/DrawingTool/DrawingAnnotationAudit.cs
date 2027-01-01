@@ -73,6 +73,7 @@ internal sealed partial class DrawingDimensioner
                     RegisterBoundary(geometry,DatumViewOrder(view,orthographic)<3,findings);
                     if(!Auxiliary(view)) PrepareMirrorLocations(geometry,findings);
                     CaptureRaisedProfile(geometry);
+                    if(audit.HoleMembers.Keys.Any(k=>k.View==view.GetName2())) ReviewThreadLeaders(view,audit,findings,geometry);
                     if(ReferenceEquals(view,main))
                     {
                         SeedMainCenters(geometry);
@@ -119,6 +120,7 @@ internal sealed partial class DrawingDimensioner
             }
         }
         var standardViews=projected.ToArray();
+        ReviewFilletStations(standardViews,findings);
         ReviewCrossCuts(patterns.ToArray(),findings,views);
         ReviewLinearViews(standardViews,main,findings);
         ReviewLocalChamferSpans(profiles.ToArray(),main,findings);

@@ -16,6 +16,24 @@ internal static partial class DrawingAnnotationRules
 
     internal sealed partial class MainOrientation
     {
+        internal (int Left,int Right,int Bottom,int Top) SideDemand(int face,int right,int up)
+        {
+            if(face==0 || right==0 || up==0) return default;
+            int left=0,east=0,bottom=0,top=0;
+            foreach(var h in holes.Where(h=>h.Face==face))
+            {
+                var x=Value(h.Center,right);
+                var y=Value(h.Center,up);
+                var weight=h.Recess || h.Special?2:1;
+                if(Length(right)/2-Math.Abs(x)<Length(up)/2-Math.Abs(y))
+                {
+                    if(x<0) left+=weight; else east+=weight;
+                }
+                else if(y<0) bottom+=weight; else top+=weight;
+            }
+            return (left,east,bottom,top);
+        }
+
         internal (int Mouths,int Steps,int Faces,bool Cluster) LayoutFeatures()
         {
             var front=Counts(Face);

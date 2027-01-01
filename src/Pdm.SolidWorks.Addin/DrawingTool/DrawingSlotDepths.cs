@@ -24,7 +24,7 @@ internal sealed partial class DrawingDimensioner
             if(refs==null || !refs.Any(selected.Contains)) continue;
             var tokens=new List<string>();
             var call=audit?.Callout(d)??d.IsHoleCallout();
-            var code=ToleranceCode(d,call,call?null:audit==null?d.GetDimension2(0):audit.Parameter(d));
+            var code=ToleranceCode(d,call,call?null:audit==null?DimensionParameter(d):audit.Parameter(d));
             if(code==null) tokens.Add("待核实/"+view.View.GetName2()+"/"+(audit?.SelectionName(d)??d.GetNameForSelection()));
             else if(code.Length>0) tokens.Add(code);
             var text=audit==null?DisplayText(d):CheckedText(d);

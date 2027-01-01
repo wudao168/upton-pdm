@@ -14,6 +14,7 @@ public static class ProductionCenterPermissions
     public const string SupplyReturn = "production.supply.return";
     public const string TrackingView = "production.tracking.view";
     public const string ExternalView = "production.external.view";
+    public const string SelfBoardView = "production.self.board.view";
     public const string SelfView = "production.self.view";
     public const string CapacityView = "production.capacity.view";
     public const string ExecutionView = "production.execution.view";
@@ -50,6 +51,12 @@ public static class ProductionCenterPermissions
         SupplyOperation(SupplyReturn, "办理外协退货", "edit", [PermissionCodes.ProductionInspect]),
         ProjectView(TrackingView, "查看发布跟踪", "发布跟踪"),
         ProjectView(ExternalView, "查看外协追溯", "外协追溯"),
+        new(SelfBoardView, "查看自制生产看板", "生产看板", "只读查看授权项目的自制进度、交付、质量和资源组统计。产能另行授权。", Sensitive: true)
+        {
+            Scope = "project", Action = "view", ProjectAuthorization = "role",
+            Dependencies = [PermissionCodes.ProjectView, SelfView],
+            Routes = [new("GET", "/api/production-tracking/self-board") { ProjectAuthorizedByHandler = true }]
+        },
         ProjectView(SelfView, "查看自制追溯", "自制追溯"),
         new(CapacityView, "查看产能分析", "产能分析", "查看当前公司的可用工时和已排工时。") { Scope = "company", Action = "view" },
         ProjectView(ExecutionView, "查看生产执行", "生产执行"),

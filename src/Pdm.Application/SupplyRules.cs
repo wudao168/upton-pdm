@@ -189,7 +189,7 @@ public static class SupplyRules
     {
         if (last is null || !promise.HasValue || promise <= today) return today;
         int days = (promise.Value.DayNumber - today.DayNumber) switch { <= 3 => 1, <= 7 => 3, _ => urgent ? 2 : 5 };
-        var next = last.Next ?? Day(last.At).AddDays(days);
+        var next = last.Next ?? (last.ConfirmedOn ?? Day(last.At)).AddDays(days);
         return next < promise ? next : promise.Value;
     }
 }

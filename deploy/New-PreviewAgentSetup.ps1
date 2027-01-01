@@ -33,7 +33,7 @@ foreach ($name in @('Upton.Pdm.PreviewAgent.exe','Upton.Pdm.PreviewAgent.exe.con
     Copy-Item -LiteralPath (Join-Path (Join-Path $stage 'agent') $name) -Destination (Join-Path $payload 'agent') -Force
     $files.Add([pscustomobject]@{Path=$name;Sha256=(Get-FileHash -LiteralPath (Join-Path (Join-Path $payload 'agent') $name)).Hash})
 }
-foreach ($name in @('Upton.Pdm.SolidWorks.PreviewWorker.exe','Upton.Pdm.SolidWorks.PreviewWorker.exe.config','QRCoder.dll')) {
+foreach ($name in @('Upton.Pdm.SolidWorks.PreviewWorker.exe','Upton.Pdm.SolidWorks.PreviewWorker.exe.config','QRCoder.dll','pdfium.dll')) {
     Copy-Item -LiteralPath (Join-Path (Join-Path $stage 'worker') $name) -Destination (Join-Path $payload 'preview-worker') -Force
 }
 foreach ($name in @('SolidWorks.Interop.sldworks.dll','SolidWorks.Interop.swconst.dll')) {
@@ -42,7 +42,7 @@ foreach ($name in @('SolidWorks.Interop.sldworks.dll','SolidWorks.Interop.swcons
 foreach ($file in Get-ChildItem (Join-Path $payload 'preview-worker') -File) { $files.Add([pscustomobject]@{Path=('preview-worker\'+$file.Name);Sha256=(Get-FileHash -LiteralPath $file.FullName).Hash}) }
 $agentFiles=@(Get-ChildItem (Join-Path $payload 'agent') -File)
 $workerFiles=@(Get-ChildItem (Join-Path $payload 'preview-worker') -File)
-if ($agentFiles.Count -ne 2 -or $workerFiles.Count -ne 5) { throw '载荷包含预期之外的文件，未生成安装包。' }
+if ($agentFiles.Count -ne 2 -or $workerFiles.Count -ne 6) { throw '载荷包含预期之外的文件，未生成安装包。' }
 foreach ($path in @((Join-Path $payload 'agent\Upton.Pdm.PreviewAgent.exe'),(Join-Path $payload 'preview-worker\Upton.Pdm.SolidWorks.PreviewWorker.exe'))) {
     if ((Get-Item -LiteralPath $path).VersionInfo.FileVersion -ne "$version.0") { throw '代理与转换程序版本不一致。' }
 }

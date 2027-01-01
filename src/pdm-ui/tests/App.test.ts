@@ -2091,9 +2091,9 @@ describe('PLM client workspace', () => {
   })
 
   it.each([
-    { permissions: ['production.status.view'], tabs: ['发布跟踪', '自制追溯'] },
-    { permissions: ['production.supply.view'], tabs: ['交期主表', '项目交付总览', '月度看板'] },
-    { permissions: ['production.external.view'], tabs: ['外协追溯'] },
+    { permissions: ['production.status.view'], tabs: ['接图分配'] },
+    { permissions: ['production.supply.view'], tabs: ['交期主表', '项目交付', '月度看板'] },
+    { permissions: ['production.external.view'], tabs: ['接图分配'] },
     { permissions: ['production.execute'], tabs: ['生产执行'] },
   ])('opens only the authorized manufacturing tabs for $permissions', async ({ permissions, tabs }) => {
     installApiMock([], ['Engineer'], permissions)

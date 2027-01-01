@@ -27,8 +27,11 @@ internal readonly struct DrawingBounds
             ? new DrawingBounds(values[0], values[1], values[2], values[3])
             : default;
 
-    internal static DrawingBounds Projection(IView view,double border)
+    internal static DrawingBounds Projection(IView view,double border) => Projection(view,border,out _);
+
+    internal static DrawingBounds Projection(IView view,double border,out DrawingBounds solid)
     {
+        solid=default;
         var raw=Read(view);
         if (!raw.Valid || !(border>0) || view.IsBroken() || view.Type is (int)swDrawingViewTypes_e.swDrawingSectionView
             or (int)swDrawingViewTypes_e.swDrawingDetailView or (int)swDrawingViewTypes_e.swDrawingAuxiliaryView ||
@@ -36,6 +39,7 @@ internal readonly struct DrawingBounds
         var matrix=view.ModelToViewTransform?.ArrayData as double[];
         if (!DrawingDimensioner.SolidExtent(view,matrix,0,out var x0,out var x1) ||
             !DrawingDimensioner.SolidExtent(view,matrix,1,out var y0,out var y1)) return raw;
+        solid=new DrawingBounds(x0,y0,x1,y1);
         var scale=view.ScaleDecimal;
         var box=raw.Inset(border);
         var trimX=DrawingAnnotationRules.ExcessOutline(box.Left,box.Right,x0,x1,scale);
@@ -554,8 +558,26 @@ internal static partial class DrawingSheetLayout
             return;
         }
 
-        var horizontalGap = Math.Min(demand.ProjectionGap(mainWidth>mainHeight), gap + (primary.Width-neededWidth)*.5);
-        var verticalGap = Math.Min(demand.ProjectionGap(mainHeight>=mainWidth), gap + (primary.Height-neededHeight)*.5);
+        (int Left,int Right,int Bottom,int Top) SideLoad(IView view)
+        {
+            if(plan==null || view.ModelToViewTransform?.ArrayData is not double[] matrix) return default;
+            return plan.SideDemand(DrawingAnnotationRules.ViewAxis(matrix,2),DrawingAnnotationRules.ViewAxis(matrix,0),
+                DrawingAnnotationRules.ViewAxis(matrix,1));
+        }
+        var f=SideLoad(group.Front);
+        var t=SideLoad(group.Top);
+        var s=SideLoad(group.Side);
+        var across=group.SideOnRight?f.Right+s.Left:f.Left+s.Right;
+        var between=group.Above?f.Top+t.Bottom:f.Bottom+t.Top;
+        double Corridor(int count,bool along,double spare)
+        {
+            var desired=demand.ProjectionGap(along);
+            var occupancy=new DrawingAnnotationRules.LayoutDemand(count,0,0,0,crowdedSide:count);
+            var baseGap=new DrawingAnnotationRules.LayoutDemand(0,0,0,0).ProjectionGap(along);
+            return Math.Min(desired+occupancy.ProjectionGap(along)-baseGap,gap+spare*.5);
+        }
+        var horizontalGap=Corridor(across,mainWidth>mainHeight,primary.Width-neededWidth);
+        var verticalGap=Corridor(between,mainHeight>=mainWidth,primary.Height-neededHeight);
         var sideDirection = group.SideOnRight ? 1 : -1;
         var topDirection = group.Above ? 1 : -1;
         var x = primary.X - sideDirection * (side.Width + horizontalGap) / 2;

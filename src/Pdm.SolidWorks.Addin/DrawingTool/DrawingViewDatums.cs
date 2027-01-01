@@ -72,7 +72,7 @@ internal sealed partial class DrawingDimensioner
 
     private void RegisterBoundary(ViewGeometry g,bool primary,List<string> findings)
     {
-        var body=g.Bounds.Inset(g.Border);
+        var body=g.SolidBounds.Valid?g.SolidBounds:g.Bounds.Inset(g.Border);
         if(!body.Valid || !(g.Scale>0)) return;
         projectionBodies[g.View]=body;
         if(!primary) return;
@@ -86,8 +86,8 @@ internal sealed partial class DrawingDimensioner
         {
             bool h=i==0;
             var low=h?body.Left:body.Bottom;
-            if(g.Lines.Any(e=>e.Entity is IEdge && e.Aligned(!h) && DrawingAnnotationRules.DatumEdge(e.Start[i],e.End[i],low,e.Length,g.Scale)))
-                refs.Remember(frame.Matrix,h,low,frame.Name);
+            if(EdgeDatum(g,h,low,asEdge:true) is Anchor edge)
+                refs.Remember(frame.Matrix,h,Coordinate(edge,h),frame.Name);
         }
     }
 
@@ -115,7 +115,7 @@ internal sealed partial class DrawingDimensioner
         frame.Set?.Remember(frame.Matrix,horizontal,station,frame.Name);
     }
 
-    private Anchor? LocationOrigin(ViewGeometry geometry,bool horizontal,Anchor? fallback)
+    private Anchor? LocationOrigin(ViewGeometry geometry,bool horizontal,Anchor? fallback,bool ordinary=false)
     {
         if(DesignOrigin(geometry) is Anchor declared) return declared.Entity==null?null:declared;
         var known=CommonStation(geometry.View,horizontal);
@@ -160,6 +160,8 @@ internal sealed partial class DrawingDimensioner
             if(FullAxisEntity(geometry.View,!horizontal,axis) is object line)
                 return new Anchor(line,horizontal?axis:geometry.Bounds.X,horizontal?geometry.Bounds.Y:axis);
         }
+        if(ordinary && MachiningEdgeOrigin(geometry,horizontal,known) is Anchor machining)
+            return machining;
         if (!known.HasValue)
         {
             // 任意相邻孔或圆弧不能抢占非对称件的下边、左边。保留已核实的回转中心。
@@ -177,15 +179,61 @@ internal sealed partial class DrawingDimensioner
         return match.Entity==null ? EndRim(station) : match;
     }
 
-    private double? ReadLocationOrigin(IView view,DrawingBounds body,LinearSpan span,List<string> findings)
+    private Anchor? MachiningEdgeOrigin(ViewGeometry geometry,bool horizontal,double? projected)
+    {
+        if(!geometry.SolidBounds.Valid || SeparateBodies(geometry.View)) return null;
+        var solid=geometry.SolidBounds;
+        var low=horizontal?solid.Left:solid.Bottom;
+        var high=horizontal?solid.Right:solid.Top;
+        var frame=Frame(geometry.View);
+        if(frame.Set!=null && frame.Set.TryProject(frame.Matrix,horizontal,out var confirmed,out _))
+            return EdgeDatum(geometry,horizontal,confirmed,asEdge:true);
+        // 图框包围盒只用于判断投影所指的哪一端，测量起点取真实极限处的可见直边。
+        var body=geometry.Bounds.Inset(geometry.Border);
+        var outlineLow=horizontal?body.Left:body.Bottom;
+        var outlineHigh=horizontal?body.Right:body.Top;
+        if(projected.HasValue && !DrawingAnnotationRules.DatumStation(projected.Value,low,geometry.Scale) &&
+            !DrawingAnnotationRules.DatumStation(projected.Value,high,geometry.Scale) &&
+            !DrawingAnnotationRules.DatumStation(projected.Value,outlineLow,geometry.Scale) &&
+            !DrawingAnnotationRules.DatumStation(projected.Value,outlineHigh,geometry.Scale)) return null;
+        var upper=projected.HasValue && Math.Abs(projected.Value-high)<Math.Abs(projected.Value-low);
+        return EdgeDatum(geometry,horizontal,upper?high:low,asEdge:true);
+    }
+
+    private static bool KeepsDatumReference(IDisplayDimension dimension,object basis) =>
+        dimension.GetAnnotation() is IAnnotation annotation &&
+        annotation.GetAttachedEntities3() is object[] pair && pair.Length==2 && pair.Contains(basis);
+
+    private enum DatumPairResult { Unrelated, Verified, Unreadable, WrongSpan }
+
+    private DatumPairResult MachiningPair(ViewGeometry g,LinearSpan span,Anchor hole,Anchor basis,bool h)
+    {
+        if(span.Horizontal!=h || !HasHoleReference(span.Dimension,hole,g) || basis.Entity==null ||
+            (audit?.Attached(span.Annotation)??span.Annotation.GetAttachedEntities3()) is not object[] pair ||
+            pair.Length!=2 || !pair.Contains(basis.Entity)) return DatumPairResult.Unrelated;
+        var scale=g.Scale;
+        var zero=Coordinate(basis,h);
+        var station=Coordinate(hole,h);
+        if(!(scale>0) || (audit?.Overridden(span.Dimension)??span.Dimension.GetOverride()) ||
+            !span.Dimension.ShowDimensionValue) return DatumPairResult.Unreadable;
+        var value=audit==null?ReadValue(span.Dimension):audit.ProjectionSpan(span.Dimension);
+        if(!(value>0)) return DatumPairResult.Unreadable;
+        if(Math.Abs(value-Math.Abs(station-zero)/scale)>DrawingAnnotationRules.StationTolerance)
+            return DatumPairResult.WrongSpan;
+        return DrawingAnnotationRules.SameLinearExtent(span.Start,span.End,Math.Min(station,zero),Math.Max(station,zero),
+            DrawingAnnotationRules.StationTolerance*scale)?DatumPairResult.Verified:DatumPairResult.Unreadable;
+    }
+
+    private double? ReadLocationOrigin(IView view,DrawingBounds body,LinearSpan span,List<string> findings,
+        double? machiningDatum=null)
     {
         // 必须有真实孔圆与起始实体两种证据。孔间距、尺寸链中段、外形尺寸和壁厚均不用于推断起点。
         var h=span.Horizontal;
         var low=h ? body.Left : body.Bottom;
         var high=h ? body.Right : body.Top;
         var scale=span.CapturedScale>0 ? span.CapturedScale : (audit?.Scale(view) ?? view.ScaleDecimal);
-        var atLow=DrawingAnnotationRules.DatumStation(span.Start,low,scale);
-        var atHigh=DrawingAnnotationRules.DatumStation(span.End,high,scale);
+        var atLow=DrawingAnnotationRules.DatumStation(span.Start,machiningDatum??low,scale);
+        var atHigh=DrawingAnnotationRules.DatumStation(span.End,machiningDatum??high,scale);
         if (atLow==atHigh || (audit?.Attached(span.Annotation) ?? span.Annotation.GetAttachedEntities3()) is not object[] pair || pair.Length!=2) return null;
         var frame=Frame(view);
         if (frame.Set==null || frame.Matrix==null) return null;
@@ -220,14 +268,14 @@ internal sealed partial class DrawingDimensioner
             return null;
         }
         // 原生孔心证据与默认投影边不同，保留带公差的设计尺寸。普通反向尺寸交由补标核实。
-        if(CommonStation(view,h) is double preferred && !DrawingAnnotationRules.DatumStation(start.Value,preferred,scale) &&
+        if((machiningDatum??CommonStation(view,h)) is double preferred && !DrawingAnnotationRules.DatumStation(start.Value,preferred,scale) &&
             !frame.Set.TryProject(frame.Matrix,h,out _,out _) && PlainLinearCandidate(span.Dimension))
         {
             if(findings!=null) findings.Add(frame.Name+" · D225 孔位与主投影的实体基准不同，请复核视图方向。");
             return null;
         }
         // 普通右边距、上边距不得抢占整张图的公共基准。
-        if (atHigh && PlainLinearCandidate(span.Dimension) && !CommonStation(view,h).HasValue)
+        if (atHigh && PlainLinearCandidate(span.Dimension) && !(machiningDatum??CommonStation(view,h)).HasValue)
         {
             if(findings!=null && !findings.Contains(frame.Name+" · "+DrawingAnnotationRules.LowerDatumFinding))
                 findings.Add(frame.Name+" · "+DrawingAnnotationRules.LowerDatumFinding);
@@ -480,12 +528,14 @@ internal sealed partial class DrawingDimensioner
     private void SeedMainHeight(ViewGeometry front,LinearSpan[] spans)
     {
         if (front==null || front.Scale<=0 || CommonStation(front.View,false).HasValue) return;
-        var body=front.Bounds.Inset(front.Border);
+        var body=front.SolidBounds.Valid?front.SolidBounds:front.Bounds.Inset(front.Border);
+        if(EdgeDatum(front,false,body.Bottom,asEdge:true) is not Anchor baseEdge) return;
+        var zero=baseEdge.Y;
         bool Supported(double y) => front.Lines.Any(e=>e.Aligned(true) && e.Length>EntityTolerance &&
             Close(e.Start[1],y) && Close(e.End[1],y));
-        if (body.Valid && Supported(body.Bottom) && spans.Any(s=>!s.Horizontal &&
-            DrawingAnnotationRules.MainBottomDatum(body.Bottom,body.Top,s.Start,s.End,EntityTolerance) &&
-            !s.Dimension.GetOverride() && Supported(s.End))) RememberStation(front.View,false,body.Bottom);
+        if (body.Valid && spans.Any(s=>!s.Horizontal &&
+            DrawingAnnotationRules.MainBottomDatum(zero,body.Top,s.Start,s.End,EntityTolerance) &&
+            !s.Dimension.GetOverride() && Supported(s.End))) RememberStation(front.View,false,zero);
     }
 
     private void SeedDesignLocations(ViewGeometry[] views)
@@ -495,7 +545,7 @@ internal sealed partial class DrawingDimensioner
         {
             if (geometry.OriginalDimensions.Length==0 || !geometry.Bounds.Valid ||
                 geometry.Circles.Count==0 && geometry!=views[0]) continue;
-            var body=geometry.Bounds.Inset(geometry.Border);
+            var body=geometry.SolidBounds.Valid?geometry.SolidBounds:geometry.Bounds.Inset(geometry.Border);
             var spans=geometry.OriginalLocationSpans??=ReadLinearSpans(geometry.View,geometry.OriginalDimensions);
             if (geometry==views[0]) SeedMainHeight(geometry,spans);
             if (geometry.Circles.Count>0)

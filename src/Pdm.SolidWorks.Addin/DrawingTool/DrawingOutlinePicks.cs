@@ -471,7 +471,7 @@ internal sealed partial class DrawingDimensioner
                     Math.Abs(projected[axis]-opposite)<=tol) endpoint=vertex;
                 void SetTangent(IDisplayDimension d)
                 {
-                    var native=d.GetDimension2(0);
+                    var native=DimensionParameter(d);
                     if(native==null) return;
                     PluginDiagnosticLog.Record("D190 初值","原生 "+Millimetres(native.SystemValue)+" · 端点 "+
                         native.GetArcEndCondition(1)+"/"+native.GetArcEndCondition(2));

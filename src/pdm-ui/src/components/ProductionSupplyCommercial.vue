@@ -99,4 +99,14 @@ async function register(key: 'Payment' | 'Invoice') {
       </form>
     </section>
   </div>
+  <section v-if="commercial.priceHistory?.length">
+    <h3>采购价变动记录</h3>
+    <SupplyDetailTable :columns="['原最终采购价', '新最终采购价', '原历史采购价', '新历史采购价', '登记人', '时间']" :min-width="720">
+      <tr v-for="(record, i) in [...commercial.priceHistory].reverse()" :key="i">
+        <td>{{ record.previous ?? '—' }}</td><td>{{ record.current ?? '—' }}</td>
+        <td>{{ record.previousHistorical ?? '—' }}</td><td>{{ record.currentHistorical ?? '—' }}</td><td>{{ record.actor }}</td>
+        <td>{{ new Date(record.at).toLocaleString('zh-CN', { hour12: false }) }}</td>
+      </tr>
+    </SupplyDetailTable>
+  </section>
 </template>

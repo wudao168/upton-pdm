@@ -28,7 +28,7 @@ $manifest=Join-Path $payload 'upgrade/files.json'
 $list=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
 $expected=@('Upton.Pdm.PreviewAgent.exe','Upton.Pdm.PreviewAgent.exe.config',
     'preview-worker\Upton.Pdm.SolidWorks.PreviewWorker.exe','preview-worker\Upton.Pdm.SolidWorks.PreviewWorker.exe.config',
-    'preview-worker\QRCoder.dll','preview-worker\SolidWorks.Interop.sldworks.dll','preview-worker\SolidWorks.Interop.swconst.dll')
+    'preview-worker\QRCoder.dll','preview-worker\SolidWorks.Interop.sldworks.dll','preview-worker\SolidWorks.Interop.swconst.dll','preview-worker\pdfium.dll')
 if ($list.Version -cne $Version.ToString() -or $list.Files.Count -ne $expected.Count) { throw '清单版本或文件数量错误。' }
 $inputFiles=[ordered]@{'files.json'=$manifest}
 $pins=@{'files.json'=(Get-FileHash -LiteralPath $manifest).Hash}

@@ -51,6 +51,7 @@ public sealed partial class MySqlPdmRepository
             && stored.ProductionPackageControlDefaultsApplied
             && stored.ProductionStatusViewDefaultsApplied
             && stored.SupplyFollowDefaultsApplied
+            && stored.SelfBoardDefaultsApplied
             && stored.SupplyDetailDefaultsApplied
             && stored.ProductionCenterViewDefaultsApplied
             && stored.WorkshopDefaultsApplied
@@ -113,6 +114,7 @@ public sealed partial class MySqlPdmRepository
             upgraded = AuthorizationMigration.EnableProductionPackageControlDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionStatusViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableSupplyFollowDefaults(upgraded);
+            upgraded = AuthorizationMigration.EnableSelfBoardDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableSupplyDetailDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableProductionCenterViewDefaults(upgraded);
             upgraded = AuthorizationMigration.EnableWorkshopDefaults(upgraded);
@@ -207,6 +209,7 @@ public sealed partial class MySqlPdmRepository
             ProductionPackageControlDefaultsApplied = previous.ProductionPackageControlDefaultsApplied || settings.ProductionPackageControlDefaultsApplied,
             ProductionStatusViewDefaultsApplied = previous.ProductionStatusViewDefaultsApplied || settings.ProductionStatusViewDefaultsApplied,
             SupplyFollowDefaultsApplied = previous.SupplyFollowDefaultsApplied || settings.SupplyFollowDefaultsApplied,
+            SelfBoardDefaultsApplied = previous.SelfBoardDefaultsApplied || settings.SelfBoardDefaultsApplied,
             SupplyDetailDefaultsApplied = previous.SupplyDetailDefaultsApplied || settings.SupplyDetailDefaultsApplied,
             ProductionCenterViewDefaultsApplied = previous.ProductionCenterViewDefaultsApplied || settings.ProductionCenterViewDefaultsApplied,
             WorkshopDefaultsApplied = previous.WorkshopDefaultsApplied || settings.WorkshopDefaultsApplied,

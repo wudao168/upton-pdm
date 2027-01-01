@@ -55,11 +55,8 @@ internal sealed class SupplyMonthBuilder(SupplyMonthQuery query, DateOnly month,
             || !string.IsNullOrEmpty(query.Supplier) && id != query.Supplier
             || !string.IsNullOrEmpty(query.Category) && category != query.Category
             || query.Priority == "urgent" && !row.Urgent || query.Priority == "normal" && row.Urgent
-            || !string.IsNullOrEmpty(query.Owner) && !(query.Owner == "@none" ? row.Owner.Length == 0 :
-                string.Equals(query.Owner, row.Owner, StringComparison.OrdinalIgnoreCase) || directoryVisible &&
-                    supplier?.Collaborators.Any(p => p.Username.Equals(query.Owner, StringComparison.OrdinalIgnoreCase)) == true)
-            || !string.IsNullOrEmpty(search) && !$"{row.Project} {row.ProjectName} {row.Package} {row.Drawing} {row.Name} {row.MaterialCode} {row.LotId} {label} {row.Supplier}"
-                .Contains(search, StringComparison.OrdinalIgnoreCase)) return;
+            || !SupplyLedger.MatchesOwner(row, directoryVisible ? supplier : null, query.Owner)
+            || !SupplyLedger.MatchesSearch(row, search, label)) return;
 
         var batch = new Batch(project, id, row, trace, review);
         if (review is not null)

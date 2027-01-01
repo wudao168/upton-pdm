@@ -422,6 +422,13 @@ public static class AuthorizationMigration
             Templates = GrantAdministratorDefaults(settings, ProductionCenterPermissions.SupplyView, ProductionCenterPermissions.SupplyFollow)
         };
 
+    public static AuthorizationSettings EnableSelfBoardDefaults(AuthorizationSettings settings) =>
+        settings.SelfBoardDefaultsApplied ? settings : settings with
+        {
+            SelfBoardDefaultsApplied = true,
+            Templates = GrantAdministratorDefaults(settings, ProductionCenterPermissions.SelfBoardView)
+        };
+
     public static AuthorizationSettings EnableSupplyDetailDefaults(AuthorizationSettings settings) =>
         settings.SupplyDetailDefaultsApplied ? settings : settings with
         {

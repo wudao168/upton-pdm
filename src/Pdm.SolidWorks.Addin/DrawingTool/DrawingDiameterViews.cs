@@ -640,7 +640,7 @@ internal sealed partial class DrawingDimensioner
     private bool CopyProfileDiameter(ViewGeometry g,IDisplayDimension source,IAnnotation original,double[] axis,double size,bool? preferHigh=null)
     {
         if(g==null || !AxialProjection(g.View,axis,out var horizontal,out var center) ||
-            DrawingInspection.Protected(source) || source.GetDimension2(0) is not IDimension model || string.IsNullOrEmpty(model.FullName)) return false;
+            DrawingInspection.Protected(source) || DimensionParameter(source) is not IDimension model || string.IsNullOrEmpty(model.FullName)) return false;
         var name=model.FullName;
         var point=Rules.ProjectPoint(axis,g.View.ModelToViewTransform?.ArrayData as double[]);
         if(point==null) return false;
@@ -649,7 +649,7 @@ internal sealed partial class DrawingDimensioner
         var y=horizontal?center:(high?g.Bounds.Top+pitch.First:g.Bounds.Bottom-pitch.First);
         if(!CanPlace(x,y)) return false;
         bool Same(IDisplayDimension other)=>other.Type2==(int)swDimensionType_e.swDiameterDimension &&
-            other.GetDimension2(0)?.FullName==name;
+            DimensionParameter(other)?.FullName==name;
         if(Dimensions(g.View).Any(Same)) return false;
         document.ClearSelection2(true);
         try

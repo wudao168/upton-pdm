@@ -13,12 +13,64 @@ public sealed class ProductionSupplyTests(ITestOutputHelper output)
     private static ProductionLot External() => new(Guid.NewGuid(), Guid.NewGuid(), "External", 10, "甲厂", null,
         Today.AddDays(3), null, null, 0) { SupplierId = Guid.NewGuid() };
 
+    [Theory]
+    [InlineData(84)]
+    [InlineData(1200)]
+    public void SelfBoardQuantitiesAndReinspectionAreIsolatedByLot(int count)
+    {
+        var line = new ProductionLine(Guid.NewGuid(), "K", [], "D", "支架", "B", "件", 3 * count, "Normal", Today, null, null, null, null);
+        var lots = Enumerable.Range(0, count).Select(i => new ProductionLot(Guid.NewGuid(), line.Id,
+            "Self", 3, null, null, Today, "机加", Today, 8) { Schedule = [new("机加", Today, 8)] }).ToArray();
+        var movements = new List<ProductionMovement>();
+        foreach (var lot in lots)
+        {
+            void Move(string kind, int q) => movements.Add(new(Guid.NewGuid(), Guid.NewGuid(), lot.Id, kind, q, "验收", Now));
+            Move("ProductionReceived", 3); Move("QualityReceived", 2); Move("Pass", 1); Move("Rework", 1);
+            Move("ReworkCompleted", 1); Move("Pass", 1); Move("QualityReceived", 1); Move("Pass", 1);
+        }
+        var state = new ProductionTrackingState(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "P", "项目", "RP",
+            ReleaseScope.NonStandardWithDrawing, Now, [line], [..lots, External()], movements, "验收", Now);
+        for (var i = 0; i < 2; i++)
+        {
+            var watch = Stopwatch.StartNew();
+            var before = JsonSerializer.SerializeToUtf8Bytes(ProductionTrackingRules.SelfProduction(state));
+            var old = watch.Elapsed.TotalMilliseconds;
+            watch.Restart();
+            var rows = ProductionTrackingService.SelfBoardRows(state, "项目", true).ToArray();
+            var projection = watch.Elapsed.TotalMilliseconds;
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(rows);
+            output.WriteLine($"self {count} lots {movements.Count} events pass {i}: old full {old:F2}ms {before.Length}B board {projection:F2}ms total {watch.Elapsed.TotalMilliseconds:F2}ms {bytes.Length}B");
+            Assert.Equal(count, rows.Length);
+            Assert.All(rows, row => {
+                Assert.Equal(3, row.Qualified);
+                Assert.Equal(3, row.Decisions.Count(d => d.Source == "first"));
+                Assert.Equal("Pass", Assert.Single(row.Decisions, d => d.Source == "again").Kind);
+                Assert.Empty(row.Pending);
+            });
+        }
+        var workshop = state with { FlowMode = "DepartmentHandover", FlowNodes = ProductionDepartmentFlow.DefaultNodes,
+            Lots = [lots[0]], Movements = new[] { "ProductionReceived", "MachiningReceived", "PackingStarted" }
+                .Select(kind => movements[0] with { Kind = kind }).ToArray() };
+        var ready = Assert.Single(ProductionTrackingService.SelfBoardRows(workshop, "项目", false));
+        Assert.Equal("inspect", Assert.Single(ready.Pending));
+        var mixed = state with { Lots = [lots[0]], Movements = [..movements.Take(5), movements[6], movements[5], movements[7]] };
+        var unknown = Assert.Single(ProductionTrackingService.SelfBoardRows(mixed, "项目", false));
+        Assert.Equal(2, unknown.Decisions.Count(d => d.Source == "unknown"));
+        Assert.Equal(0, Assert.Single(unknown.Schedule).Hours);
+    }
+
     [Fact]
     public void MigrationOnlyGrantsTwoNewOperationsOnce()
     {
         var settings = new AuthorizationSettings(1, [], [], [], Now);
         var roles = new[] { nameof(UserRole.Administrator), "supply" }.Select(code =>
             new AuthorizationTemplate(code, code, "测试", [new(PermissionCodes.ProjectView, ["company"])]) { RoleCode = code }).ToArray();
+        var self = AuthorizationMigration.EnableSelfBoardDefaults(settings with { Templates = roles });
+        Assert.Equal(2, self.Templates[0].Grants.Count);
+        Assert.Single(self.Templates[1].Grants);
+        var removed = self with { Templates = roles };
+        Assert.Same(removed, AuthorizationMigration.EnableSelfBoardDefaults(removed));
+        Assert.True(FunctionPermissionCatalog.RequiresExplicitGrant(ProductionCenterPermissions.SelfBoardView));
         var upgraded = AuthorizationMigration.EnableSupplyFollowDefaults(settings with { Templates = roles });
         Assert.Equal(3, upgraded.Templates[0].Grants.Count);
         Assert.Single(upgraded.Templates[1].Grants);
@@ -124,6 +176,23 @@ public sealed class ProductionSupplyTests(ITestOutputHelper output)
             Assert.Contains(overview.DelayCategories, item => item.Category == "材料问题" && item.Count == 1);
             Assert.Equal(2, Assert.Single(overview.Suppliers).Overdue);
             Assert.Equal(new SupplyReleaseMonth(new DateOnly(2026, 12, 1), true, true), Assert.Single(overview.ReleaseMonths));
+
+            Task<SupplyBoard> Ledger(SupplyQuery query) => service.SupplyAsync(query, "admin", UserRole.Administrator, default);
+            var accepted = Assert.Single((await Ledger(new(Metric: "已验收"))).Rows);
+            Assert.Equal(received.Id, accepted.LotId);
+            Assert.Equal(10m, accepted.Conceded);
+            Assert.Equal(0m, accepted.Qualified);
+            Assert.Equal(Today, accepted.Progress!.FullReceipt);
+            Assert.Equal(-1, accepted.Progress.VarianceDays);
+            var returning = Assert.Single((await Ledger(new(DueFrom: Today.AddDays(-1), DueTo: Today.AddDays(-1)))).Rows);
+            Assert.Equal(rework.Id, returning.LotId);
+            Assert.Equal(10m, returning.Progress!.Received);
+            Assert.Equal(-6, returning.Progress.VarianceDays);
+            Assert.Equal(rework.Id, Assert.Single((await Ledger(new(Priority: "urgent"))).Rows).LotId);
+            Assert.Equal(missing.Id, Assert.Single((await Ledger(new(Priority: "normal", Completeness: "缺承诺交期"))).Rows).LotId);
+            Assert.Empty((await Ledger(new(Priority: "urgent", Completeness: "缺承诺交期"))).Rows);
+            Assert.Equal(paused.Id, Assert.Single((await Ledger(new(Completeness: "暂停或变更中"))).Rows).LotId);
+            Assert.Equal(overdue.Id, (await Ledger(new(Sort: "variance"))).Rows.First().LotId);
 
             var monthly = Assert.Single(await service.SupplySummaryAsync(Today, "admin", UserRole.Administrator, default));
             Assert.Null(monthly.Overview);

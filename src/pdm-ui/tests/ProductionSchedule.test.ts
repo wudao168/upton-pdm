@@ -57,7 +57,7 @@ afterEach(() => vi.restoreAllMocks())
 async function openSchedule(permissions = ['production.schedule']) {
   const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', ...permissions] } })
   await flushPromises()
-  await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
+  await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '自制批次')!.trigger('click')
   await flushPromises()
   return wrapper
 }
@@ -67,20 +67,27 @@ async function setDateRange(wrapper: VueWrapper, value: [string, string] | null)
 }
 
 describe('发布跟踪快捷筛选与发布包切换', () => {
-  it('三个追溯列表使用相同列宽与表头，生产资料列固定90px', async () => {
+  it('发布和自制沿用统一列宽，外协按原批次显示并保留生产资料入口', async () => {
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     const columns = () => wrapper.findAll('.production-workbench__lines table col').map(col => [col.attributes('data-pdm-fixed-width'), col.attributes('style')])
     const headers = () => wrapper.findAll('.production-workbench__lines table th').map(th => th.text())
     const baseline = columns(), labels = headers()
-    expect(baseline).toHaveLength(13)
-    expect(baseline[12]![0]).toBe('90')
-    for (const tab of ['外协追溯', '自制追溯']) {
-      await wrapper.setProps({ area: tab === '外协追溯' ? 'external' : 'self' }); await flushPromises()
-      await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === tab)!.trigger('click')
+    expect(baseline).toHaveLength(16)
+    expect(labels.slice(7,10)).toEqual(['自制','外协','未分配'])
+    expect(baseline[15]![0]).toBe('90')
+    for (const tab of ['外协批次', '自制批次']) {
+      await wrapper.setProps({ area: tab === '外协批次' ? 'external' : 'self' }); await flushPromises()
+      await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === tab)!.trigger('click')
       await flushPromises()
-      expect(columns()).toEqual(baseline)
-      expect(headers()).toEqual(labels)
+      if (tab === '外协批次') {
+        expect(headers()).toEqual(['等级','图号／版次','物料名称','外协批次','供应商','已验收 / 分配','承诺交期','当前环节','生产资料','操作'])
+        expect(wrapper.get('[aria-label="非标外协批次"]').text()).toContain('查看追溯')
+      } else {
+        expect(columns()).toHaveLength(13)
+        expect(columns().map(col => col[0])).toEqual(baseline.filter((_, i) => i < 7 || i >= 10).map(col => col[0]))
+        expect(headers()).toEqual(labels.filter((_, i) => i < 7 || i >= 10).map(label => label.replace('合格／需求', '合格／批量')))
+      }
     }
     wrapper.unmount()
   })
@@ -202,7 +209,7 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     } finally { wrapper.unmount();vi.useRealTimers() }
   })
 
-  it.each(['发布跟踪', '外协追溯', '自制追溯'])('%s按项目折叠，展开不切换发布包，刷新和搜索保留选择', async tabName => {
+  it.each(['图纸分配', '外协批次', '自制批次'])('%s按项目折叠，展开不切换发布包，刷新和搜索保留选择', async tabName => {
     const base = (await api.listProductionTrackingProjects('token'))[0]!
     records.two.state.projectId = 'other'; records.two.state.projectCode = 'P002'; records.two.state.projectName = '第二项目'
     vi.mocked(api.listProductionTrackingProjects).mockResolvedValue([
@@ -212,8 +219,8 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     const wrapper = mount(ProductionWorkbench, { attachTo: document.body, props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     await wrapper.get('[aria-label="发布包排序"]').setValue('project')
-    await wrapper.setProps({ area: tabName === '外协追溯' ? 'external' : 'self' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === tabName)!.trigger('click')
+    await wrapper.setProps({ area: tabName === '外协批次' ? 'external' : 'self' }); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === tabName)!.trigger('click')
     await flushPromises()
     const headers = () => wrapper.findAll('.production-workbench__project')
     const group = (code: string) => wrapper.get(`[aria-label="${code}的发布包"]`)
@@ -302,12 +309,12 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
     await flushPromises()
     const middle = wrapper.get('[aria-label="发布包物料明细"]')
     expect(middle.get('header').text()).toContain('RP-one')
-    expect(middle.findAll('tbody tr').find(row => row.text().includes('D-001'))!.findAll('td')[8].text()).toBe('0')
+    expect(middle.findAll('tbody tr').find(row => row.text().includes('D-001'))!.findAll('td')[11].text()).toBe('0')
     await wrapper.findAll('.production-workbench__package').find(button => button.text().includes('RP-two'))!.trigger('click'); await flushPromises()
     expect(middle.get('header').text()).toContain('P002')
     expect(middle.findAll('tbody tr')).toHaveLength(3)
     const second = middle.findAll('tbody tr').find(row => row.text().includes('D-001'))!
-    expect(second.findAll('td')[8].text()).toBe('4')
+    expect(second.findAll('td')[11].text()).toBe('4')
     await second.get('[aria-label="预览图纸 D-001"]').trigger('click'); await flushPromises()
     expect(wrapper.findComponent(ProductionLineDrawingDialog).props('state').releasePackageId).toBe('two')
     wrapper.findComponent(ProductionLineDrawingDialog).vm.$emit('close'); await flushPromises()
@@ -333,13 +340,57 @@ describe('发布跟踪快捷筛选与发布包切换', () => {
 })
 
 describe('三栏自制排程', () => {
+  it('接图分配支持扫码定位与预览查看历史正式版，取消权限后不保留查图页面', async () => {
+    const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'viewer',
+      permissions: ['production.tracking.view', 'production.drawing.view', 'production.drawing.download', 'project.content.view'] } })
+    await flushPromises()
+    const lookup = () => wrapper.get('[aria-label="扫描图纸二维码"]')
+    const scan = 'UPLM-DRAWING|D-001|A|12345678111122223333123456789abc'
+    const input = wrapper.get('[aria-label="搜索本包物料"]')
+    await input.setValue(scan)
+    await input.trigger('keydown.enter')
+    await flushPromises()
+    expect(lookup().element).toHaveProperty('value', scan)
+    expect(wrapper.text()).toContain('查看历史正式版')
+    await wrapper.get('.production-workbench__intake button').trigger('click')
+    await flushPromises()
+    await wrapper.get('[aria-label="预览图纸 D-001"]').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.getComponent(ProductionLineDrawingDialog)
+    expect(dialog.props('canLookup')).toBe(true)
+    dialog.vm.$emit('history', 'D-001')
+    await flushPromises()
+    expect(wrapper.get('[aria-label="搜索生产图纸"]').element).toHaveProperty('value', 'D-001')
+    await wrapper.setProps({ permissions: ['production.tracking.view'] })
+    await flushPromises()
+    expect(wrapper.find('[aria-label="扫描图纸二维码"]').exists()).toBe(false)
+    expect(wrapper.findAll('.production-workbench__intake button').map(button => button.text())).toEqual(['图纸分配'])
+    wrapper.unmount()
+  })
+  it('图纸分配汇总同一图号，自制批次按原批显示数量并独立定位', async () => {
+    const state = records.one.state
+    state.lots.push({ ...state.lots[0], id: 'external-c', lineId: 'line-2', quantity: 2 })
+    state.movements.push(...['self-b','external-c'].map(lotId => ({ lotId, id: lotId, requestId: lotId,
+      kind: 'Pass', quantity: 1, actor: '现场', occurredAt: '' })))
+    const wrapper = await openSchedule()
+    const rows = wrapper.findAll('[aria-label="自制批次明细"] tbody tr')
+    expect(rows.find(r => r.text().includes('self-b'))!.findAll('td')[7].text()).toBe('1 / 3')
+    expect(rows.find(r => r.text().includes('self-c'))!.findAll('td')[7].text()).toBe('0 / 4')
+    await wrapper.get('.production-workbench__intake button').trigger('click')
+    await flushPromises()
+    const line = wrapper.findAll('.allocation-table tbody tr').find(row => row.text().includes('D-003'))!
+    expect(line.findAll('td').slice(7,11).map(t => t.text())).toEqual(['7','2','1','2 / 10'])
+    await line.get('[aria-label="查看D-003的外协批次"]').trigger('click')
+    expect(wrapper.get('.production-workbench__lots .selected').text()).toContain('外协')
+    wrapper.unmount()
+  })
   it('独立生产状态权限只读三个页签，撤销后立即清除数据', async () => {
     const legacyRead = vi.spyOn(api, 'readProductionTrackingRelease')
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'viewer', permissions: ['production.status.view'] } })
     try {
       await flushPromises()
-      const tabs = () => wrapper.findAll('.production-workbench__tabs button')
-      expect(tabs().map(button => button.text())).toEqual(['发布跟踪', '自制追溯'])
+      const tabs = () => wrapper.findAll('.production-workbench__intake button')
+      expect(tabs().map(button => button.text())).toEqual(['图纸分配', '自制批次'])
       expect(api.readProductionStatusRelease).toHaveBeenCalledWith('one', 'token', false, false)
       expect(api.readProductionStatusSupplierChoices).toHaveBeenCalledWith('one', 'token', false)
       for (const button of tabs().slice(1)) {
@@ -348,7 +399,7 @@ describe('三栏自制排程', () => {
         expect(wrapper.find('.production-workbench__grid').exists()).toBe(true)
       }
       await wrapper.setProps({ area: 'external' }); await flushPromises()
-      expect(tabs().map(button => button.text())).toEqual(['外协追溯', '接图分配'])
+      expect(tabs().map(button => button.text())).toEqual(['图纸分配', '外协批次'])
       expect(wrapper.find('.production-workbench__grid').exists()).toBe(true)
       await wrapper.setProps({ area: 'self' }); await flushPromises()
       expect(legacyRead).not.toHaveBeenCalled()
@@ -357,7 +408,7 @@ describe('三栏自制排程', () => {
       const listCalls = vi.mocked(api.listProductionTrackingProjects).mock.calls.length
       await wrapper.setProps({ permissions: ['production.execute'] })
       await flushPromises()
-      expect(tabs().map(button => button.text())).toEqual(['生产执行'])
+      expect(wrapper.findAll('.production-workbench__tabs button').map(button => button.text())).toEqual(['生产执行'])
       expect(wrapper.find('.production-workbench__grid').exists()).toBe(false)
       expect(vi.mocked(api.listProductionTrackingProjects).mock.calls).toHaveLength(listCalls)
     } finally { wrapper.unmount() }
@@ -428,7 +479,7 @@ describe('三栏自制排程', () => {
     expect(wrapper.get('.production-workbench__schedule-form fieldset').attributes('disabled')).toBeUndefined()
     wrapper.unmount()
   })
-  it('发布跟踪与外协追溯提供同一处置入口，无权限者收到明确联系指引', async () => {
+  it('发布跟踪和接图分配共用图纸处置入口，外协批次追溯只读，无权限者收到联系指引', async () => {
     records.one.state.lots[0].frozen = true; records.one.state.lots[0].frozenByReleasePackageId = 'new-release'
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'production.schedule'] } }); await flushPromises()
     await wrapper.get('[aria-label="处理图纸变更 D-001"]').trigger('click'); await flushPromises()
@@ -437,7 +488,9 @@ describe('三栏自制排程', () => {
     await wrapper.setProps({ permissions: ['production.status.view', 'production.assign'] })
     expect(wrapper.find('[aria-label="图纸变更处置"] form').exists()).toBe(true)
     await wrapper.setProps({ area: 'external' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '外协批次')!.trigger('click'); await flushPromises()
+    expect(wrapper.find('[aria-label="处理图纸变更 D-001"]').exists()).toBe(false)
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '图纸分配')!.trigger('click'); await flushPromises()
     await wrapper.get('[aria-label="处理图纸变更 D-001"]').trigger('click'); await flushPromises()
     expect(wrapper.find('[aria-label="图纸变更处置"] form').exists()).toBe(true)
     wrapper.unmount()
@@ -451,11 +504,11 @@ describe('三栏自制排程', () => {
     await flushPromises()
     const rows = wrapper.get('[aria-label="发布包物料明细"]').findAll('tbody tr')
     const reduced = rows.find(row => row.text().includes('D-002'))!
-    expect(reduced.findAll('td')[7].text()).toBe('0 / 2')
+    expect(reduced.findAll('td')[10].text()).toBe('0 / 2')
     expect(reduced.text()).toContain('2026-11-06')
     expect(source.lines[1].requiredQuantity).toBe(10)
     const partial = rows.find(row => row.text().includes('D-003'))!
-    expect(partial.findAll('td')[11].text()).toBe('待确认')
+    expect(partial.findAll('td')[14].text()).toBe('待确认')
     await partial.trigger('click')
     const panel = wrapper.findAll('details').find(item => item.text().includes('新增分配自制／外协'))!
     const quantity = panel.get('input[type=number]')
@@ -488,7 +541,7 @@ describe('三栏自制排程', () => {
     await rows().find(row => row.text().includes('D-002'))!.trigger('click')
     expect(wrapper.get('.production-workbench__detail .production-workbench__lots').findAll('button')).toHaveLength(1)
     expect(wrapper.get('.production-workbench__detail').text()).toContain('未分配数量 2')
-    expect(rows().find(row => row.text().includes('D-002'))!.findAll('td')[7].text()).toBe('0 / 10')
+    expect(rows().find(row => row.text().includes('D-002'))!.findAll('td')[10].text()).toBe('0 / 10')
     await middle.get('[aria-label="全选当前筛选物料（跨页）"]').setValue(true)
     await filter('当前环节').setValue('机加'); expect(rows()).toHaveLength(1); expect(middle.get('[aria-label="发布包批量操作"]').text()).toContain('已选 1 项')
     await filter('日期类型').setValue('promised'); await setDateRange(wrapper, ['2026-11-08', '2026-11-08']); expect(rows()).toHaveLength(0)
@@ -520,14 +573,14 @@ describe('三栏自制排程', () => {
     const tracking = () => wrapper.get('[aria-label="发布跟踪筛选"]')
     await tracking().get('[aria-label="筛选供应商类型"]').setValue('self'); expect(wrapper.get('[aria-label="发布包物料明细"]').findAll('tbody tr')).toHaveLength(2)
     await wrapper.setProps({ area: 'external' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '外协批次')!.trigger('click'); await flushPromises()
     const outside = wrapper.get('[aria-label="外协追溯筛选"]')
     expect(outside.get('[aria-label="筛选供应商"]').findAll('option').map(item => item.text())).not.toContain('自制')
     expect(outside.get('[aria-label="筛选供应商类型"]').findAll('option').map(item => item.text())).not.toContain('自制')
     expect(outside.get('[aria-label="筛选当前环节"]').findAll('option').map(item => item.text())).not.toContain('生产已签收／待排产')
     expect(wrapper.get('[aria-label="外协物料明细"]').findAll('tbody tr')).toHaveLength(1)
     await wrapper.setProps({ area: 'self' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '发布跟踪')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '图纸分配')!.trigger('click'); await flushPromises()
     expect(tracking().get('[aria-label="筛选供应商类型"]').element).toHaveProperty('value', 'self'); expect(wrapper.get('[aria-label="发布包物料明细"]').findAll('tbody tr')).toHaveLength(2)
     wrapper.unmount()
   })
@@ -570,10 +623,10 @@ describe('三栏自制排程', () => {
     await middle().get('[aria-label="搜索自制批次"]').setValue('不存在'); expect(rows()).toHaveLength(0); expect(wrapper.get('[aria-label="排程安排"]').find('h3').exists()).toBe(false)
     await middle().get('[aria-label="搜索自制批次"]').setValue('')
     await wrapper.setProps({ area: 'external' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '外协批次')!.trigger('click'); await flushPromises()
     expect(wrapper.get('[aria-label="外协追溯筛选"]').find('[aria-label="筛选资源组"]').exists()).toBe(false); expect(wrapper.get('[aria-label="外协物料明细"]').findAll('tbody tr')).toHaveLength(1)
     await wrapper.setProps({ area: 'self' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click'); await flushPromises(); expect(rows()).toHaveLength(2)
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '自制批次')!.trigger('click'); await flushPromises(); expect(rows()).toHaveLength(2)
     wrapper.unmount()
   })
   it('发布跟踪按勾选下载PDF、STEP及冻结BOM，下载本包不受搜索或勾选影响且包含包内所有正式图纸', async () => {
@@ -654,7 +707,7 @@ describe('三栏自制排程', () => {
     records.one.state.lots.push({ ...records.one.state.lots[0], id: 'external-mixed', lineId: 'line-1' })
     const wrapper = await openSchedule(['project.content.view', 'production.drawing.download'])
     await wrapper.setProps({ area: 'external' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '外协批次')!.trigger('click'); await flushPromises()
     const tools = wrapper.get('[aria-label="外协批量操作"]'), button = (name: string) => tools.findAll('button').find(item => item.text() === name)!
     await wrapper.get('[aria-label="选择物料 D-001 W1"]').setValue(true)
     vi.mocked(api.listProductionDrawings).mockResolvedValue([drawingForLine(0), drawingForLine(1)])
@@ -696,32 +749,37 @@ describe('三栏自制排程', () => {
       suppliers: [{ id: 'a', code: 'A', name: '外协甲', categoryIds: ['cut', 'machine'], isActive: false }, { id: 'b', code: 'B', name: '外协乙', categoryIds: ['machine'], isActive: true }] })
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view', 'production.drawing.download'] } }); await flushPromises()
     await wrapper.setProps({ area: 'external' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '外协批次')!.trigger('click'); await flushPromises()
     const middle = wrapper.get('[aria-label="外协物料明细"]'), filter = (label: string) => wrapper.get(`[aria-label="筛选${label}"]`)
-    await middle.get('tbody tr').trigger('click')
-    await filter('供应商').setValue('a'); expect(middle.get('tbody tr').text()).toContain('0 / 4'); expect(wrapper.get('[aria-label="外协批次信息"]').text()).toContain('外协甲')
-    await filter('当前环节').setValue('已暂停'); expect(middle.findAll('tbody tr')).toHaveLength(0); expect(wrapper.find('[aria-label="外协批次信息"]').exists()).toBe(false)
+    const batches = () => middle.findAll('tbody tr').filter(row => row.find('[aria-label^="追溯批次"]').exists())
+    await filter('供应商').setValue('a'); expect(batches()).toHaveLength(1)
+    expect(middle.get('tbody tr').text()).toContain('0 / 4'); expect(middle.get('tbody tr').text()).toContain('外协甲')
+    await filter('当前环节').setValue('已暂停'); expect(batches()).toHaveLength(0); expect(middle.get('tbody').text()).toContain('暂无记录')
     await filter('当前环节').setValue(''); await filter('供应商类型').setValue('cut'); expect(filter('供应商').findAll('option').map(item => item.text())).toEqual(['全部供应商', '外协甲'])
-    await filter('日期类型').setValue('promised'); await setDateRange(wrapper, ['2026-11-06', '2026-11-30']); expect(middle.findAll('tbody tr')).toHaveLength(0)
-    await setDateRange(wrapper, ['2026-11-01', '2026-11-01']); expect(middle.findAll('tbody tr')).toHaveLength(1)
-    await wrapper.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click'); expect(middle.get('tbody tr').text()).toContain('0 / 10')
+    await filter('日期类型').setValue('promised'); await setDateRange(wrapper, ['2026-11-06', '2026-11-30']); expect(batches()).toHaveLength(0)
+    await setDateRange(wrapper, ['2026-11-01', '2026-11-01']); expect(batches()).toHaveLength(1)
+    await wrapper.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click')
+    expect(batches().map(row => row.findAll('td')[5].text())).toEqual(['0 / 4 个', '0 / 6 个'])
+    await middle.get('[aria-label="全选当前筛选物料（跨页）"]').setValue(true)
+    expect(middle.text()).toContain('已选 1 项')
     expect(wrapper.findComponent(ElDatePicker).props('modelValue')).toBeNull(); expect(filter('供应商').element).toHaveProperty('value', '')
     wrapper.unmount()
   })
   it('外协单个日期区间筛选需求和发布日，包含边界，清除后取消限制，缺少交期不匹配', async () => {
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view', 'production.drawing.download'] } }); await flushPromises()
     await wrapper.setProps({ area: 'external' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '外协追溯')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '外协批次')!.trigger('click'); await flushPromises()
     const middle = wrapper.get('[aria-label="外协物料明细"]'), filter = (label: string) => wrapper.get(`[aria-label="筛选${label}"]`)
     expect(wrapper.get('[aria-label="外协追溯筛选"]').findAll('label')).toHaveLength(6)
     expect(wrapper.findComponent(ElDatePicker).props('valueFormat')).toBe('YYYY-MM-DD')
-    await setDateRange(wrapper, ['2026-11-05', '2026-11-05']); expect(middle.findAll('tbody tr')).toHaveLength(1)
-    await setDateRange(wrapper, ['2026-11-06', '2026-11-06']); expect(middle.findAll('tbody tr')).toHaveLength(0)
-    await setDateRange(wrapper, ['2026-11-01', '2026-11-05']); expect(middle.findAll('tbody tr')).toHaveLength(1)
-    await filter('日期类型').setValue('promised'); expect(middle.findAll('tbody tr')).toHaveLength(0)
-    await setDateRange(wrapper, null); expect(middle.findAll('tbody tr')).toHaveLength(1)
-    await filter('日期类型').setValue('published'); await setDateRange(wrapper, ['2026-10-19', '2026-10-19']); expect(middle.findAll('tbody tr')).toHaveLength(1)
-    await setDateRange(wrapper, ['2026-10-20', '2026-10-19']); expect(wrapper.get('[role="alert"]').text()).toBe('开始日期不能晚于结束日期。'); expect(middle.findAll('tbody tr')).toHaveLength(0)
+    const batches = () => middle.findAll('tbody [aria-label^="追溯批次"]')
+    await setDateRange(wrapper, ['2026-11-05', '2026-11-05']); expect(batches()).toHaveLength(1)
+    await setDateRange(wrapper, ['2026-11-06', '2026-11-06']); expect(batches()).toHaveLength(0)
+    await setDateRange(wrapper, ['2026-11-01', '2026-11-05']); expect(batches()).toHaveLength(1)
+    await filter('日期类型').setValue('promised'); expect(batches()).toHaveLength(0)
+    await setDateRange(wrapper, null); expect(batches()).toHaveLength(1)
+    await filter('日期类型').setValue('published'); await setDateRange(wrapper, ['2026-10-19', '2026-10-19']); expect(batches()).toHaveLength(1)
+    await setDateRange(wrapper, ['2026-10-20', '2026-10-19']); expect(wrapper.get('[role="alert"]').text()).toBe('开始日期不能晚于结束日期。'); expect(batches()).toHaveLength(0)
     wrapper.unmount()
   })
   it('发布跟踪默认隐藏已结束包，已领用只匹配实际领料的发布包', async () => {
@@ -769,12 +827,13 @@ describe('三栏自制排程', () => {
     records.one.state.movements.push(...['self-a', 'outside-mixed'].map((lotId,index) => ({id:'pass-'+lotId,requestId:'pass-'+lotId,lotId,kind:'Pass',quantity:index===0?2:1,actor:'admin',occurredAt:''})))
     const wrapper = mount(ProductionWorkbench,{props:{token:'token',username:'admin',permissions:['production.status.view', 'production.assign','project.content.view', 'production.drawing.download']}});await flushPromises()
     await wrapper.setProps({ area: 'external' }); await flushPromises()
-    const tabs=wrapper.findAll('.production-workbench__tabs button').map(button=>button.text());expect(tabs).toContain('外协追溯');expect(tabs).not.toContain('自制追溯');expect(tabs).not.toContain('供应商库')
-    await wrapper.findAll('.production-workbench__tabs button').find(button=>button.text()==='外协追溯')!.trigger('click');await flushPromises()
+    const tabs=wrapper.findAll('.production-workbench__intake button').map(button=>button.text());expect(tabs).toContain('外协批次');expect(tabs).not.toContain('自制批次');expect(tabs).not.toContain('供应商库')
+    await wrapper.findAll('.production-workbench__intake button').find(button=>button.text()==='外协批次')!.trigger('click');await flushPromises()
     expect(api.listProductionTrackingProjects).toHaveBeenLastCalledWith('token',false,true)
     const middle=wrapper.get('[aria-label="外协物料明细"]');expect(middle.findAll('tbody tr')).toHaveLength(2);expect(middle.text()).not.toContain('轴')
-    const row=middle.findAll('tbody tr')[1];expect(row.findAll('td')[7].text()).toBe('1 / 7');expect(row.findAll('td')[11].text()).toBe('2026-12-01')
-    await row.trigger('click');expect(wrapper.get('[aria-label="外协批次信息"]').text()).toContain('外协甲');expect(wrapper.text()).not.toContain('自制 ·')
+    const row=middle.findAll('tbody tr')[1];expect(row.findAll('td')[5].text()).toBe('1 / 7 个');expect(row.findAll('td')[6].text()).toBe('2026-12-01')
+    expect(row.get('[aria-label="追溯批次 outside-"]').text()).toBe('查看追溯')
+    expect(row.text()).toContain('外协甲');expect(wrapper.text()).not.toContain('自制 ·')
     expect(wrapper.find('[aria-label="外协批量操作"]').exists()).toBe(true);wrapper.unmount()
   })
   it('仅供应商查看权限可进入只读供应商库，不读取项目或暴露维护按钮', async () => {
@@ -793,8 +852,8 @@ describe('三栏自制排程', () => {
       ? new Promise(resolve => { deliver = resolve }) : implementation(token, selfOnly))
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view', 'production.drawing.download'] } })
     await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '发布跟踪')!.trigger('click')
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '自制批次')!.trigger('click')
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '图纸分配')!.trigger('click')
     await flushPromises()
     deliver!(await implementation('token', true))
     await flushPromises()
@@ -824,7 +883,7 @@ describe('三栏自制排程', () => {
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'production.schedule'] } })
     await flushPromises()
     await wrapper.findAll('tbody tr')[0].trigger('click')
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '自制批次')!.trigger('click')
     await flushPromises()
     expect(api.listProductionTrackingProjects).toHaveBeenLastCalledWith('token', true)
     expect(wrapper.findAll('.production-workbench__package')).toHaveLength(1)
@@ -845,7 +904,7 @@ describe('三栏自制排程', () => {
     expect(wrapper.text()).toContain('暂无自制或待分配的发布包')
     expect(wrapper.find('.production-workbench__schedule-form').exists()).toBe(false)
     expect(wrapper.get('[aria-label="排程安排"]').text()).not.toContain('支架')
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '发布跟踪')!.trigger('click')
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '图纸分配')!.trigger('click')
     await flushPromises()
     expect(api.listProductionTrackingProjects).toHaveBeenLastCalledWith('token', false)
     expect(wrapper.findAll('.production-workbench__package')).toHaveLength(2)
@@ -868,11 +927,11 @@ describe('三栏自制排程', () => {
       expect(cell.get('small').text()).toBe('垫片')
       expect(cell.attributes('title')).toContain('物料编码：02041000013')
     }
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '自制批次')!.trigger('click')
     await flushPromises()
     await wrapper.get('[aria-label="搜索自制批次"]').setValue('02041000013')
     expect(wrapper.findAll('tbody tr')).toHaveLength(1)
-    expect(wrapper.get('tbody tr td:nth-child(3)').text()).toBe('7002541.00-02垫片')
+    expect(wrapper.get('tbody tr td:nth-child(3)').text()).toBe('7002541.00-02垫片 · self-a')
     wrapper.unmount()
   })
   it('发布包跟踪默认选择首项，刷新和切包恢复选择，失效选择回到首个可见物料', async () => {
@@ -978,7 +1037,7 @@ describe('三栏自制排程', () => {
     expect(wrapper.findComponent(ProductionLineDrawingDialog).props('action')).toBe('preview')
     wrapper.findComponent(ProductionLineDrawingDialog).vm.$emit('close')
     await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '自制追溯')!.trigger('click')
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '自制批次')!.trigger('click')
     await flushPromises()
     expect(wrapper.get('button[aria-label="预览图纸 D-002"]').attributes('disabled')).toBeUndefined()
     await wrapper.get('button[aria-label="下载图纸 D-002"]').trigger('click')
@@ -1070,7 +1129,7 @@ describe('三栏自制排程', () => {
 })
 
 describe('外协与自制的未完工筛选及项目切换', () => {
-  it.each(['外协追溯', '自制追溯'])('%s默认只显示未交付批次，可查看完工数据并切换项目发布包', async tabName => {
+  it.each(['外协批次', '自制批次'])('%s保留各自的未完工默认值，可切换完工数据及项目发布包', async tabName => {
     const first = records.one.state
     first.lines[0].requiredQuantity = 12
     first.lots[0].supplier = '甲'
@@ -1093,49 +1152,54 @@ describe('外协与自制的未完工筛选及项目切换', () => {
     ])
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'admin', permissions: ['production.status.view', 'project.content.view', 'production.drawing.download', 'production.schedule'] } })
     await flushPromises()
-    await wrapper.setProps({ area: tabName === '外协追溯' ? 'external' : 'self' }); await flushPromises()
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === tabName)!.trigger('click'); await flushPromises()
-    const middle = wrapper.get(tabName === '外协追溯' ? '[aria-label="外协物料明细"]' : '[aria-label="自制批次明细"]')
+    await wrapper.setProps({ area: tabName === '外协批次' ? 'external' : 'self' }); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === tabName)!.trigger('click'); await flushPromises()
+    const middle = wrapper.get(tabName === '外协批次' ? '[aria-label="外协物料明细"]' : '[aria-label="自制批次明细"]')
     const open = middle.get<HTMLInputElement>('.production-workbench__quick-filter input')
     expect(middle.findAll('.production-workbench__quick-filter')).toHaveLength(1)
-    expect(open.element.checked).toBe(true)
+    expect(open.element.checked).toBe(tabName === '自制批次')
+    if (tabName === '外协批次') {
+      expect(middle.findAll('tbody tr')).toHaveLength(2)
+      await open.setValue(true); await flushPromises()
+    }
     expect(middle.findAll('tbody tr')).toHaveLength(1)
-    if (tabName === '外协追溯') expect(middle.findAll('tbody tr')[0].findAll('td')[7].text()).toBe('0 / 2')
+    if (tabName === '外协批次') expect(middle.findAll('tbody tr')[0].findAll('td')[5].text()).toBe('0 / 2 个')
     else expect(middle.findAll('tbody tr')[0].find('[aria-label="选择排程批次 D-003 self-c"]').exists()).toBe(true)
     await open.setValue(false); await flushPromises()
-    if (tabName === '外协追溯') expect(middle.findAll('tbody tr')[0].findAll('td')[7].text()).toBe('0 / 12')
+    if (tabName === '外协批次') expect(middle.findAll('tbody tr').map(r => r.findAll('td')[5].text())).toEqual(['0 / 10 个','0 / 2 个'])
     else expect(middle.findAll('tbody tr')).toHaveLength(3)
     await middle.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click'); await flushPromises()
-    expect(open.element.checked).toBe(true)
+    expect(open.element.checked).toBe(tabName === '自制批次')
+    if (tabName === '外协批次') await open.setValue(true)
     await wrapper.findAll('.production-workbench__package').find(button => button.text().includes('RP-two'))!.trigger('click'); await flushPromises()
     expect(middle.get('header').text()).toContain('RP-two')
     expect(middle.get('header').text()).toContain('P002')
     expect(middle.findAll('tbody tr')).toHaveLength(1)
-    const label = tabName === '外协追溯' ? '筛选供应商' : '筛选资源组'
-    await middle.get(`[aria-label="${label}"]`).setValue(tabName === '外协追溯' ? '乙' : '异地资源组'); await flushPromises()
+    const label = tabName === '外协批次' ? '筛选供应商' : '筛选资源组'
+    await middle.get(`[aria-label="${label}"]`).setValue(tabName === '外协批次' ? '乙' : '异地资源组'); await flushPromises()
     expect(middle.findAll('tbody tr')).toHaveLength(1)
     await middle.findAll('button').find(button => button.text() === '重置筛选')!.trigger('click'); await flushPromises()
     const target = middle.findAll('tbody tr')[0]!
     await target.findAll('button').find(button => button.attributes('aria-label')?.startsWith('预览图纸'))!.trigger('click'); await flushPromises()
     expect(wrapper.findComponent(ProductionLineDrawingDialog).props('state').releasePackageId).toBe('two')
     wrapper.findComponent(ProductionLineDrawingDialog).vm.$emit('close'); await flushPromises()
-    if (tabName === '自制追溯') await target.get('.production-workbench__schedule-select').trigger('click')
+    if (tabName === '自制批次') await target.get('.production-workbench__schedule-select').trigger('click')
     else await target.trigger('click')
     await flushPromises()
     expect(middle.get('header').text()).toContain('RP-two')
-    if (tabName === '自制追溯') expect(wrapper.get('[aria-label="选择排程批次 D-003 self-c"]').attributes('aria-pressed')).toBe('true')
+    if (tabName === '自制批次') expect(wrapper.get('[aria-label="选择排程批次 D-003 self-c"]').attributes('aria-pressed')).toBe('true')
     wrapper.unmount()
   })
   it('三页的未完工勾选状态独立，外协和自制不显示仅未分配', async () => {
     const wrapper = mount(ProductionWorkbench, { props: { token: 'token', username: 'reader', permissions: ['production.status.view', 'project.content.view', 'production.drawing.download'] } }); await flushPromises()
     await wrapper.findAll('.production-workbench__quick-filter input')[1].setValue(false)
-    for (const name of ['外协追溯', '自制追溯']) {
-      await wrapper.setProps({ area: name === '外协追溯' ? 'external' : 'self' }); await flushPromises()
-      await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === name)!.trigger('click'); await flushPromises()
+    for (const name of ['外协批次', '自制批次']) {
+      await wrapper.setProps({ area: name === '外协批次' ? 'external' : 'self' }); await flushPromises()
+      await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === name)!.trigger('click'); await flushPromises()
       expect(wrapper.findAll('.production-workbench__quick-filter')).toHaveLength(1)
-      expect(wrapper.get<HTMLInputElement>('.production-workbench__quick-filter input').element.checked).toBe(true)
+      expect(wrapper.get<HTMLInputElement>('.production-workbench__quick-filter input').element.checked).toBe(name === '自制批次')
     }
-    await wrapper.findAll('.production-workbench__tabs button').find(button => button.text() === '发布跟踪')!.trigger('click'); await flushPromises()
+    await wrapper.findAll('.production-workbench__intake button').find(button => button.text() === '图纸分配')!.trigger('click'); await flushPromises()
     expect((wrapper.findAll('.production-workbench__quick-filter input')[1].element as HTMLInputElement).checked).toBe(false)
     wrapper.unmount()
   })

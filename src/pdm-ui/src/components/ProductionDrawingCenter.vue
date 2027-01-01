@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { PdmDatePicker } from '../datePickers'
 import ConversionDetails from './ConversionDetails.vue'
 import { compareProjectsDescending } from '../projectOrder'
 import DepartmentSelectField from './DepartmentSelectField.vue'
@@ -16,11 +17,12 @@ import { productionDrawingKey } from '../productionDrawingSelection'
 import { useUserDisplayName } from '../userDisplay'
 
 const defaultColumns: ColumnKey[] = ['drawingNumber', 'name', 'specification', 'revision', 'remark', 'material', 'surfaceTreatment', 'heatTreatment', 'quantityReference', 'quantity', 'priorReleasedQuantity', 'netIssueQuantity', 'drawing', 'priority', 'requiredOn']
-const props = defineProps<{ token: string; canManage: boolean; canDownload?: boolean; username?: string }>()
+const props = defineProps<{ token: string; canManage: boolean; canDownload?: boolean; username?: string
+  initial?: { projectId?: string; releaseId?: string; drawing?: string; scan?: string } }>()
 const displayUserName = useUserDisplayName()
 const rows = ref<ProductionDrawingItem[]>([])
-const history = ref(false)
-const query = ref('')
+const history = ref(Boolean(props.initial?.drawing))
+const query = ref(props.initial?.drawing ?? '')
 const page = ref(1)
 const pageSize = ref(50)
 const detailLoading = ref(false)
@@ -31,9 +33,9 @@ const publishedOnFilter = ref('')
 const publisherFilter = ref('')
 const divisionFilter = ref('')
 const managerFilter = ref('')
-const scan = ref('')
-const projectId = ref('')
-const packageId = ref('')
+const scan = ref(props.initial?.scan ?? '')
+const projectId = ref(props.initial?.projectId ?? '')
+const packageId = ref(props.initial?.releaseId ?? '')
 const selectedKey = ref('')
 const checkedIds = ref<string[]>([])
 const loading = ref(false)
@@ -317,7 +319,17 @@ watch([publishedOnFilter, publisherFilter, divisionFilter, managerFilter], () =>
 })
 watch(() => props.username, restoreColumns)
 watch(tablePreferenceVersion, () => { if (!columnSettingsOpen.value) restoreColumns() })
-onMounted(() => { restoreColumns(); void refresh() })
+onMounted(async () => {
+  restoreColumns()
+  if (scan.value) return locateScan()
+  await refresh()
+  if (!props.initial?.drawing || error.value) return
+  const index = drawings.value.findIndex(row => row.drawingNumber === props.initial?.drawing)
+  if (index >= 0) {
+    choose(drawings.value[index])
+    page.value = 1 + Math.floor(index / pageSize.value)
+  }
+})
 </script>
 
 <template>
@@ -343,7 +355,7 @@ onMounted(() => { restoreColumns(); void refresh() })
       <section class="production-drawings__main pdm-panel pdm-project-table-panel">
     <div class="production-drawings__filters">
       <SearchField><input v-model="query" class="production-drawings__query" type="search" placeholder="搜索项目、型号、图号或发布包" aria-label="搜索生产图纸"></SearchField>
-      <input v-model="publishedOnFilter" class="production-drawings__published-on" type="date" aria-label="按发布日期筛选">
+      <PdmDatePicker v-model="publishedOnFilter" class="production-drawings__published-on" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" placeholder="发布日期" aria-label="按发布日期筛选" />
       <UserSelect v-model="publisherFilter" aria-label="按发布人筛选"><option value="">全部发布人</option><option v-for="name in publishers" :key="name" :value="name">{{ displayUserName(name) }}</option></UserSelect>
       <DepartmentSelectField :name="divisionFilter"><select v-model="divisionFilter" aria-label="按事业部筛选"><option value="">全部事业部</option><option v-for="name in divisions" :key="name" :value="name">{{ name }}</option></select></DepartmentSelectField>
       <UserSelect v-model="managerFilter" aria-label="按项目经理筛选"><option value="">全部项目经理</option><option v-for="name in managers" :key="name" :value="name">{{ displayUserName(name) }}</option></UserSelect>
@@ -419,7 +431,7 @@ onMounted(() => { restoreColumns(); void refresh() })
             <form v-if="canManage && selected.isCurrent" class="production-drawings__edit" @submit.prevent="saveDelivery">
               <strong>调整发图信息（不改变图纸版本，留审计记录）</strong>
               <label>紧急程度<select v-model="editPriority"><option value="Normal">普通</option><option value="Priority">优先</option><option value="Urgent">紧急</option></select></label>
-              <label>需求日期<input v-model="editRequiredOn" type="date" required></label>
+              <label>需求日期<PdmDatePicker v-model="editRequiredOn" type="date" format="YYYY-MM-DD" value-format="YYYY-MM-DD" :clearable="false" aria-label="需求日期" /></label>
               <button type="submit" class="pdm-secondary-action" :disabled="saving">保存</button>
             </form>
           </aside>

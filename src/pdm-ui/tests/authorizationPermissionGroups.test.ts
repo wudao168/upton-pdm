@@ -18,12 +18,12 @@ describe('permission groups in role management', () => {
     for (const [code, module, label] of [
       ['production.supply.view', '供应链看板', '交期主表'],
       ['production.supply.follow', '供应链看板', '交期主表'],
-      ['production.external.view', '外协追溯', '外协追溯'],
+      ['production.external.view', '外协追溯', '接图分配 → 外协批次'],
       ['production.supplier.view', '供应商库', '供应商库'],
     ] as const) {
       expect(permissionNavigationLocation({ code, module })).toMatchObject({ entryKey: 'production-external', path: '外协管理 → ' + label })
     }
-    expect(permissionNavigationLocation({ code: 'production.assign', module: '生产跟踪' }).path).toBe('自制生产 → 发布跟踪')
+    expect(permissionNavigationLocation({ code: 'production.assign', module: '生产跟踪' }).path).toBe('自制生产 → 接图分配')
   })
 
   it('两项报表权限归入统计下的独立项目报表入口', () => {
@@ -100,7 +100,7 @@ describe('permission groups in role management', () => {
       'production.tracking.view', 'production.status.view', 'production.assign', 'production.self.view', 'production.schedule',
     ])
     expect(groups.map(group => group.label)).toEqual([
-      '自制生产 → 发布跟踪', '自制生产 → 发布跟踪 · 生产状态与流程', '自制生产 → 发布跟踪 · 自制与外协分配', '自制生产 → 自制追溯', '自制生产 → 自制追溯 · 自制排产',
+      '自制生产 → 接图分配', '自制生产 → 接图分配 · 生产状态与流程', '自制生产 → 接图分配 · 自制与外协分配', '自制生产 → 接图分配 → 自制批次', '自制生产 → 接图分配 → 自制批次 · 自制排产',
     ])
   })
 })

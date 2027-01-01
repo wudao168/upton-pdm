@@ -20,7 +20,8 @@ internal static partial class Program
     internal static readonly string[] Payload = {
         "Upton.Pdm.PreviewAgent.exe", "Upton.Pdm.PreviewAgent.exe.config",
         "preview-worker/Upton.Pdm.SolidWorks.PreviewWorker.exe", "preview-worker/Upton.Pdm.SolidWorks.PreviewWorker.exe.config",
-        "preview-worker/QRCoder.dll", "preview-worker/SolidWorks.Interop.sldworks.dll", "preview-worker/SolidWorks.Interop.swconst.dll"
+        "preview-worker/QRCoder.dll", "preview-worker/SolidWorks.Interop.sldworks.dll", "preview-worker/SolidWorks.Interop.swconst.dll",
+        "preview-worker/pdfium.dll"
     };
 
     internal static void ExtractUpdate(string archive, string stage, string version)

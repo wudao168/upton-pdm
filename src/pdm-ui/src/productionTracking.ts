@@ -334,7 +334,7 @@ export function lineTotal(state: ProductionReleaseState, lineId: string, kind: s
     .reduce((total, lot) => total + (kind === 'Pass' ? qualifiedQuantity(state, lot) : movementTotal(state, lot.id, kind)), 0)
 }
 
-function qualifiedQuantity(state: ProductionReleaseState, lot: ProductionLot) {
+export function qualifiedQuantity(state: ProductionReleaseState, lot: ProductionLot) {
   const removed = activeProductionMovements(state, lot.id).filter(item => item.sourceKind === 'Pass'
     && ['Scrap', 'StageScrap', 'TaskCancelled', 'Cancelled', 'Transferred'].includes(item.kind)).reduce((total, item) => total + item.quantity, 0)
   return Math.max(0, Math.min(lot.quantity - movementTotal(state, lot.id, 'Cancelled') - movementTotal(state, lot.id, 'Transferred') - movementTotal(state, lot.id, 'TaskCancelled'),
@@ -346,11 +346,13 @@ export function unassignedQuantity(state: ProductionReleaseState, line: Producti
   if (line.sourceUnassignedQuantity != null) return line.sourceUnassignedQuantity
   return Math.max(0, effectiveDemand(state, line) - assignedQuantity(state, line))
 }
+export function assignedLotQuantity(state: ProductionReleaseState, lot: ProductionLot) {
+  if (state.flowStatus === 'Cancelled') return movementTotal(state, lot.id, 'Issue')
+  return Math.max(0, lot.quantity - movementTotal(state, lot.id, 'Scrap') - movementTotal(state, lot.id, 'TaskCancelled')
+    - movementTotal(state, lot.id, 'Transferred') - movementTotal(state, lot.id, 'Cancelled'))
+}
 function assignedQuantity(state: ProductionReleaseState, line: ProductionLine) {
-  if (state.flowStatus === 'Cancelled') return lineTotal(state, line.id, 'Issue')
-  return state.lots.filter(lot => lot.lineId === line.id).reduce((sum, lot) => sum + Math.max(0,
-    lot.quantity - movementTotal(state, lot.id, 'Scrap') - movementTotal(state, lot.id, 'TaskCancelled')
-      - movementTotal(state, lot.id, 'Transferred') - movementTotal(state, lot.id, 'Cancelled')), 0)
+  return state.lots.filter(lot => lot.lineId === line.id).reduce((sum, lot) => sum + assignedLotQuantity(state, lot), 0)
 }
 export function isProductionLineOpen(state: ProductionReleaseState, line: ProductionLine) {
   const remaining = effectiveDemand(state, line)

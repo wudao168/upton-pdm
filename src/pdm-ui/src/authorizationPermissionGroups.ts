@@ -103,7 +103,7 @@ const businessGroups: readonly [label: string, codes: readonly string[]][] = [
 const pageAccessCodes = new Set([
   'reporting.project.view', 'project.view', 'project.quality.view', 'project.summary.view',
   'workshop.view',
-  'production.tracking.view', 'production.supply.view', 'production.external.view', 'production.self.view',
+  'production.tracking.view', 'production.supply.view', 'production.external.view', 'production.self.view', 'production.self.board.view',
   'production.capacity.view', 'production.execution.view', 'production.drawing.view', 'production.supplier.view',
   'spare-parts.view', 'standard-library.view', 'stock.view', 'program-template.view',
   'material.view', 'purchase-analysis.view', 'quality.review.view', 'audit.view', 'system.client-logs.view',

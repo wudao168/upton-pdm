@@ -33,7 +33,7 @@ describe('生产扫码设置', () => {
     expect(wrapper.findAll('.production-scan-settings__node')).toHaveLength(7)
     expect(wrapper.text()).toContain('待配置办理人')
     await wrapper.findAll('button').find(button => button.text() === '流程控制与标签')!.trigger('click')
-    expect(wrapper.get('[aria-label="流程控制与标签"]').text()).toContain('权限中心 → 自制生产 → 发布跟踪')
+    expect(wrapper.get('[aria-label="流程控制与标签"]').text()).toContain('权限中心 → 自制生产 → 接图分配')
     expect(select(wrapper, '流程管理授权角色')).toBeUndefined()
     await wrapper.get('form').trigger('submit'); await flushPromises()
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ flowMode: 'DepartmentHandover', labelWidthMm: 60, labelHeightMm: 40 }), 'token')

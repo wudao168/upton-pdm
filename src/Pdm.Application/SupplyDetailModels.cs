@@ -13,7 +13,10 @@ public sealed record SupplyFinanceEntry(Guid Id, string Reference, decimal Amoun
     string Actor, DateTimeOffset RecordedAt);
 public sealed record SupplyEvidence(Guid Id, string Name, string Kind, long Length, string Actor,
     DateTimeOffset RecordedAt, Guid? VisitId = null);
-public sealed record SupplyVisit(Guid Id, DateOnly Date, string Place, string Note, string Actor, DateTimeOffset RecordedAt);
+public sealed record SupplyVisit(Guid Id, DateOnly Date, string Place, string Note, string Actor, DateTimeOffset RecordedAt,
+    string? Purpose = null, string? ApprovalRef = null, string? EditedBy = null, DateTimeOffset? EditedAt = null);
+public sealed record SupplyPriceRevision(decimal? Previous, decimal? Current, string Actor, DateTimeOffset At,
+    decimal? PreviousHistorical, decimal? CurrentHistorical);
 public sealed record SupplyPriceChange(Guid Id, string Number, decimal? Previous, decimal Proposed, DateTimeOffset At);
 public sealed record SupplyDetailData
 {
@@ -23,17 +26,21 @@ public sealed record SupplyDetailData
     public SupplyEvidence[] Files { get; init; } = [];
     public SupplyVisit[] Visits { get; init; } = [];
     public SupplyPriceChange[] PriceChanges { get; init; } = [];
+    public SupplyPriceRevision[] PriceHistory { get; init; } = [];
     public SupplyDetailReceipt[] Receipts { get; init; } = [];
 }
 public sealed record SupplyDetailReceipt(Guid RequestId, string Action, string Actor, DateTimeOffset At, string? Fingerprint = null);
 public sealed record SupplyFinanceInput(string Reference, decimal Amount, DateOnly Date, string? Note);
-public sealed record SupplyVisitInput(DateOnly Date, string Place, string Note);
+public sealed record SupplyVisitInput(DateOnly Date, string Place, string Note, string? Purpose = null, string? ApprovalRef = null);
 public sealed record SupplyDetailCommand(Guid RequestId, long Version, string Action, SupplyPrice? Price = null,
     SupplyFinanceInput? Finance = null, SupplyVisitInput? Visit = null, Guid? ItemId = null,
     SupplyCommand? Change = null, decimal? ProposedPrice = null);
 public sealed record SupplyCommercial(SupplyPrice Price, SupplyFinanceEntry[] Payments, SupplyFinanceEntry[] Invoices,
     SupplyPriceChange[] Changes, decimal? Payable, decimal Paid, decimal Invoiced, string PaymentStatus,
-    string InvoiceStatus, decimal? Savings, decimal? UnpricedAmount);
+    string InvoiceStatus, decimal? Savings, decimal? UnpricedAmount)
+{
+    public SupplyPriceRevision[] PriceHistory { get; init; } = [];
+}
 public sealed record SupplyDetailView(SupplyRow Batch, DateOnly Today, DateOnly DrawingIssuedOn, string? Material,
     string? Specification, decimal? Demand, string[] Permissions, SupplyCommercial? Commercial,
     SupplyEvidence[] Files, SupplyVisit[] Visits, string[] AttachmentKinds, string[] IssueTypes, string[] Parties, string[] ImpactStages,
@@ -100,7 +107,8 @@ public static class SupplyDetailRules
         return new(price, details.Payments, details.Invoices, details.PriceChanges, payable, paid, invoiced,
             Status(paid, "付款"), Status(invoiced, "开票"),
             price.HistoricalPrice.HasValue && price.FinalPrice.HasValue ? Money((price.HistoricalPrice.Value - price.FinalPrice.Value) * quantity) : null,
-            price.DeferredPricing && !price.FinalPrice.HasValue ? Money((price.Target ?? price.HistoricalPrice ?? 0) * quantity) : 0);
+            price.DeferredPricing && !price.FinalPrice.HasValue ? Money((price.Target ?? price.HistoricalPrice ?? 0) * quantity) : 0)
+            { PriceHistory = details.PriceHistory };
         string Status(decimal total, string action) => total == 0 ? $"未{action}" : payable is null ? $"已登记{action}，应付待确认"
             : total < payable ? $"部分{action}" : total == payable ? $"已全额{action}" : $"{action}金额超出应付";
     }

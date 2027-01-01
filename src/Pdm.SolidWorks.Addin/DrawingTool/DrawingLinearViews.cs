@@ -18,7 +18,7 @@ internal sealed partial class DrawingDimensioner
     {
         if(saved!=null) return saved.IsDrivingModelParameter(dim);
         if(note.IsDangling()) return false;
-        var native=dim.GetDimension2(0);
+        var native=DimensionParameter(dim);
         return native!=null && !native.IsReference() && native.GetFeatureOwner() is IFeature owner &&
             !string.IsNullOrEmpty(owner.Name) && !string.IsNullOrEmpty(native.FullName);
     }
@@ -582,7 +582,7 @@ internal sealed partial class DrawingDimensioner
     private bool CopyShoulder(ViewGeometry g,IView sourceView,LinearSpan span,bool horizontal,double lo,double hi,int side)
     {
         var source=span.Dimension;
-        if(source.GetDimension2(0) is not IDimension model || string.IsNullOrEmpty(model.FullName) ||
+        if(DimensionParameter(source) is not IDimension model || string.IsNullOrEmpty(model.FullName) ||
             !EquivalentValue(ReadValue(source),(hi-lo)/g.Scale)) return false;
         var name=model.FullName;
         var box=g.Bounds.Inset(g.Border);
@@ -590,7 +590,7 @@ internal sealed partial class DrawingDimensioner
         var x=horizontal?(lo+hi)/2:rail+side*pitch.First;
         var y=horizontal?rail+side*pitch.First:(lo+hi)/2;
         if(!CanPlace(x,y)) return false;
-        bool Same(IDisplayDimension other)=>other.GetDimension2(0)?.FullName==name;
+        bool Same(IDisplayDimension other)=>DimensionParameter(other)?.FullName==name;
         if(Dimensions(g.View).Any(Same)) return false;
         document.ClearSelection2(true);
         try
@@ -608,7 +608,7 @@ internal sealed partial class DrawingDimensioner
                     !EquivalentValue(ReadValue(copy),(hi-lo)/g.Scale) || DisplayText(copy)!=DisplayText(source)) return false;
                 var endpoints=ReadLinearSpans(g.View,new[]{copy}).Any(s=>s.Horizontal==horizontal &&
                     Rules.SameLinearExtent(s.Start,s.End,lo,hi,Rules.StationTolerance*g.Scale));
-                if(!Rules.VerifiedShoulderReference(name,copy.GetDimension2(0)?.FullName,a.IsDangling(),
+                if(!Rules.VerifiedShoulderReference(name,DimensionParameter(copy)?.FullName,a.IsDangling(),
                     DisplayFeature(g.View,copy)!=null,endpoints)) return false;
                 var copyKey=copy.GetNameForSelection();
                 var oldKey=source.GetNameForSelection();
@@ -633,6 +633,7 @@ internal sealed partial class DrawingDimensioner
 
     internal void VerifyLinearTransfers(DrawingReadback saved,List<string> findings)
     {
+        VerifyFlatWidths(saved,findings);
         if(movedShoulders.Count==0) return;
         var keys=new HashSet<string>(movedShoulders.SelectMany(m=>new[]{m.Target,m.Source}));
         var viewNames=new HashSet<string>(movedShoulders.SelectMany(m=>new[]{m.TargetView,m.SourceView}));

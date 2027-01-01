@@ -118,7 +118,7 @@ internal sealed partial class DrawingDimensioner
                 .Where(p=>!holes.Any(h=>SameCenter(h,p) && (view.InternalCircle(h) ||
                     CounterboreCircle(view,h) || Profile(view,h)!=null))))
             .OrderByDescending(h=>h.Y).ThenBy(h=>h.X).ToArray();
-        var bounds=view.Bounds.Inset(view.Border);
+        var bounds=view.SolidBounds.Valid?view.SolidBounds:view.Bounds.Inset(view.Border);
         var tolerance=Rules.StationTolerance*view.Scale;
         if(actual.Length==0 && slots.Length==0) return;
         var frame=Frame(view.View).Set;
@@ -135,11 +135,15 @@ internal sealed partial class DrawingDimensioner
         }
         else if(frame!=null) tableExits.TryGetValue(frame,out exits);
         var spans=ReadLinearSpans(view.View,dimensions);
+        var ordinaryFace=!table && view.CheckedTableHoles.Length==0 &&
+            !dimensions.Any(IsOrdinate) && actual.Length<=Rules.ChainSideThreshold;
         if(view.CheckedTableHoles.Length!=0)
         {
             var zero=TableZero(view);
             var duplicates=RedundantTableDimensions(view,view.CheckedTableHoles,holes,spans,dimensions,zero.X,zero.Y)
-                .Distinct().Count();
+                .Select(d=>d.GetAnnotation() as IAnnotation)
+                .Concat(TableThreadCopies(view,view.CheckedTableHoles,holes,dimensions).Select(item=>item.Annotation))
+                .Where(a=>a!=null).Distinct().Count();
             if(duplicates!=0) findings.Add(label+" · D131 有 "+duplicates+" 项普通孔标注与已核实孔表重复，请复核。");
         }
         // D132 仅核对不同孔心的同侧界线，共线孔及节圆不参与。
@@ -164,7 +168,7 @@ internal sealed partial class DrawingDimensioner
                 var origin=CommonStation(view.View,h) ?? (h?bounds.Left:bounds.Bottom);
                 var coords=ordinary.Select(p=>Coordinate(p,h)).ToArray();
                 if(!table && Rules.CloseHoleRun(coords,view.Scale))
-                    findings.Add(label+" · D129 "+(h?"X":"Y")+" 方向有多个难辨孔位，请核对坐标表或独立定位。");
+                    findings.Add(label+" · D129 "+(h?"X":"Y")+" 方向存在近邻站位，请核对分排净空及独立定位。");
                 var near=Rules.NearStationSides(ordinary.Select(p=>(Coordinate(p,h),Coordinate(p,!h))).ToArray(),
                     h?bounds.Y:bounds.X,view.Scale);
                 if(!near.Any(i=>i!=0)) continue;
@@ -211,6 +215,7 @@ internal sealed partial class DrawingDimensioner
         var indexed=view.Indexed;
         var confirmed=new[]{new List<double>(),new List<double>()};
         var center=FindMainCircle(view);
+        var originForReport=new double[2];
         var railSize=EffectiveRailSize(view,dimensions);
         var points=new List<Anchor>(actual);
         foreach(var slot in slots)
@@ -222,15 +227,31 @@ internal sealed partial class DrawingDimensioner
         {
             var h=i==0;
             var known=confirmed[i];
+            var reference=ordinaryFace?LocationOrigin(view,h,center??CornerDatum(view),ordinary:true):null;
+            double? machiningDatum=reference is Anchor basis?Coordinate(basis,h):null;
             if(!table)
             foreach(var s in spans.Where(s=>s.Horizontal==h && !audit.Overridden(s.Dimension) &&
                 !Rules.PitchExpression.IsMatch(CheckedText(s.Dimension))))
             {
-                if(ReadLocationOrigin(view.View,bounds,s,null) is double station &&
+                bool wrongSpan=false;
+                if(reference is Anchor machining)
+                foreach(var hole in actual.Where(p=>HasHoleReference(s.Dimension,p,view)))
+                {
+                    var result=MachiningPair(view,s,hole,machining,h);
+                    if(result==DatumPairResult.Verified) known.Add(Coordinate(hole,h));
+                    if(result==DatumPairResult.WrongSpan)
+                    {
+                        wrongSpan=true;
+                        findings.Add(label+" · "+(h?"X":"Y")+" 孔位尺寸的实显跨度与所关联的加工基准、孔心间距不符，请核对。");
+                    }
+                }
+                if(wrongSpan) continue;
+                if(ReadLocationOrigin(view.View,bounds,s,null,machiningDatum) is double station &&
                     actual.Any(p=>Math.Abs(Coordinate(p,h)-station)<=tolerance && HasHoleReference(s.Dimension,p,view)))
                     known.Add(station);
             }
-            var origin=CommonStation(view.View,h) ?? (h?bounds.Left:bounds.Bottom);
+            var origin=machiningDatum ?? CommonStation(view.View,h) ?? (h?bounds.Left:bounds.Bottom);
+            originForReport[i]=origin;
             if(ProjectedHolePairs(view,ordinary,h,out var axisCenter,out var paired))
             {
                 var axisShown=HasFullAxis(view.View,!h,axisCenter);
@@ -268,7 +289,7 @@ internal sealed partial class DrawingDimensioner
             if(points.Any(p=>Math.Abs(Coordinate(p,h)-middle)<=tolerance) && HasFullAxis(view.View,!h,middle))
                 known.Add(middle);
             known.AddRange(DetailLocations(view,actual,h,origin));
-            if(center.HasValue && !CommonStation(view.View,h).HasValue)
+            if(center.HasValue && !machiningDatum.HasValue && !CommonStation(view.View,h).HasValue)
             {
                 var axis=Coordinate(center.Value,h);
                 known.AddRange(ConfirmedStations(view,points,h,axis,dimensions,spans));
@@ -376,8 +397,9 @@ internal sealed partial class DrawingDimensioner
         for(int n=0;n<actual.Length;n++)
         {
             var p=actual[n];
-            var station=label+" · DC03 孔 "+(n+1)+"（距左 "+Millimetres((p.X-bounds.Left)/view.Scale)+
-                "，距底 "+Millimetres((p.Y-bounds.Bottom)/view.Scale)+"）";
+            var position="（相对基准 X "+Millimetres((p.X-originForReport[0])/view.Scale)+
+                "，Y "+Millimetres((p.Y-originForReport[1])/view.Scale)+"）";
+            var station=label+" · DC03 孔 "+(n+1)+position;
             if(view.InCheckedTable(p))
             {
                 audit.Coverage.Set(station+" 孔表 X、Y 定位",true);
@@ -411,8 +433,14 @@ internal sealed partial class DrawingDimensioner
             var owner=view.Owner(profile?.Wall??view.OpeningFor(p).Wall);
             var tap=owner!=null && view.WizardKind(owner)?.StartsWith("swTap",StringComparison.Ordinal)==true;
             var reason=Rules.MissingHole(CounterboreCircle(view,p) || profile?.Reverse!=null || view.ShoulderRims.Any(s=>SameCenter(s.Pilot,p))?"沉孔":tap?"螺纹孔":"孔",n+1,x,y);
-            if(reason.Length>0) missingItems.Add(reason+"（距左 "+Millimetres((p.X-bounds.Left)/view.Scale)+
-                "，距底 "+Millimetres((p.Y-bounds.Bottom)/view.Scale)+"）");
+            if(reason.Length>0)
+            {
+                bool Present(bool h)=>spans.Any(s=>s.Horizontal==h && HasHoleReference(s.Dimension,p,view));
+                if(!x && Present(true)) findings.Add(station+" · X 定位已有标注，实体基准或跨度待复核。");
+                if(!y && Present(false)) findings.Add(station+" · Y 定位已有标注，实体基准或跨度待复核。");
+                var missing=Rules.MissingHole(tap?"螺纹孔":"孔",n+1,x || Present(true),y || Present(false));
+                if(missing.Length>0) missingItems.Add(missing+position);
+            }
         }
         for(int n=0;n<slots.Length;n++)
         {

@@ -215,7 +215,7 @@ internal sealed partial class DrawingDimensioner
             var text=audit==null?DisplayText(d):CheckedText(d);
             var special=Rules.IndependentHoleRequirement(text) || Rules.ToleranceInk(text) ||
                 Rules.PreserveChainControl(audit?.SelectionName(d)??d.GetNameForSelection());
-            var code=ToleranceCode(d,call,call?null:audit==null?d.GetDimension2(0):audit.Parameter(d));
+            var code=ToleranceCode(d,call,call?null:audit==null?DimensionParameter(d):audit.Parameter(d));
             if((audit?.Overridden(d)??d.GetOverride())) code=null;
             if(code=="" && !special) continue;
             IEnumerable<IEdge> recipients=refs.OfType<IEdge>();

@@ -48,7 +48,7 @@ internal sealed partial class DrawingDimensioner
 
     private static void FurthestEnds(IDisplayDimension d)
     {
-        var native=d.GetDimension2(0);
+        var native=DimensionParameter(d);
         if(native==null) return;
         for(int i=1;i<=2;i++)
             if(native.GetArcEndCondition(i)>(int)swArcEndCondition_e.swArcEndConditionNone)
@@ -78,6 +78,6 @@ internal sealed partial class DrawingDimensioner
         return AddLinear(g,link.Left,link.Right,(link.High-link.Low)/g.Scale,h,pitch.First,
                 midpoint:(link.Low+link.High)/2,prepare:FurthestEnds,
                     verify:d=>Both(d,link.Left,link.Right) && Enumerable.Range(1,2).All(i=>
-                    d.GetDimension2(0).GetArcEndCondition(i)==(int)swArcEndCondition_e.swArcEndConditionMax));
+                    DimensionParameter(d)?.GetArcEndCondition(i)==(int)swArcEndCondition_e.swArcEndConditionMax));
     }
 }

@@ -719,7 +719,7 @@ internal sealed partial class DrawingDimensioner
             if(SharedPilotWall(hole,out var back)!=null)
             {
                 if(located.Contains(DrawingAnnotationRules.NoteText(PairedText(hole,back))) ||
-                    located.Any(t=>t.Contains("反面") && DrawingAnnotationRules.RecessSymbol(t)))
+                    located.Any(t=>DrawingAnnotationRules.ReverseEntryText(t) && DrawingAnnotationRules.RecessSymbol(t)))
                     findings.Add(sheet+" · "+geometry.View.GetName2()+" · H61 双向沉孔不得用正反叠列合注，请改为过轴剖视。");
                 var matched=views.Any(v=>audit.TrySection(v,out var cut) && SectionExpressesCounterbore(geometry,cut,v,hole));
                 if(matched && geometry.View.ReferencedDocument is IModelDoc2 model)
@@ -1629,33 +1629,53 @@ internal sealed partial class DrawingDimensioner
     }
 
     private bool InsertVerifiedHoleNote(ViewGeometry geometry, Anchor mouth, string text, double x, double y,
-        bool exactAttachment=false)
+        bool exactAttachment=false,bool chamfer=false)
     {
         if(string.IsNullOrWhiteSpace(text)) return false;
         document.ClearSelection2(true);
         try
         {
-            if (!geometry.View.SelectEntity(mouth.Entity, false) || DrawingSheetLayout.PlaceNativeAnnotation(document,
+            if(chamfer && document is IDrawingDoc sheet && !DrawingSheetLayout.ActivateForPlacement(sheet,geometry.View)) return false;
+            var target=mouth.Entity;
+            if(!geometry.View.SelectEntity(target,false))
+            {
+                if(!chamfer || geometry.View.GetCorrespondingEntity(target) is not IEntity projected ||
+                    !geometry.View.SelectEntity(projected,false)) return false;
+                target=projected;
+            }
+            if (DrawingSheetLayout.PlaceNativeAnnotation(document,
                 ()=>document.InsertNote(DrawingAnnotationRules.NativeNote(text))) is not INote note) return false;
             var annotation = note.GetAnnotation() as IAnnotation;
+            if(chamfer && annotation!=null && (annotation.GetLeaderCount()!=1 ||
+                annotation.GetAttachedEntities3() is not object[] {Length:1} actual || !SameViewEntity(geometry.View,actual[0],target)))
+            {
+                try
+                {
+                    annotation.SetLeader3((int)swLeaderStyle_e.swBENT,(int)swLeaderStyle_e.swAttachLeaderNearest,false,false,false,false);
+                    annotation.SetAttachedEntities(new object[]{target});
+                }
+                catch(COMException ex) when(!DrawingAnnotationRules.IsDraftDisconnect(ex.ErrorCode))
+                { RecordNativeAnnotation("倒角圆边关联",geometry.View,ex); }
+            }
             if (annotation != null && annotation.SetPosition2(x, y, 0) &&
                 annotation.GetAttachedEntityCount3() > 0 && !annotation.IsDangling() &&
+                (!chamfer || annotation.GetLeaderCount()==1 && annotation.GetAttachedEntityCount3()==1) &&
                 (!exactAttachment && !DrawingAnnotationRules.RecessSymbol(text) ||
                     DrawingAnnotationRules.NoteText(note.GetText())==DrawingAnnotationRules.NoteText(text) &&
-                    annotation.GetAttachedEntities3() is object[] refs && (refs.Contains(mouth.Entity) ||
+                    annotation.GetAttachedEntities3() is object[] refs && (refs.Contains(mouth.Entity) || chamfer && refs.Any(e=>SameViewEntity(geometry.View,e,target)) ||
                         !exactAttachment && DetailRefersTo(annotation,mouth.Axis))))
             {
-                verifiedHoleNotes.Add(DrawingAnnotationRules.NoteText(note.GetText()));
+                if(!chamfer) verifiedHoleNotes.Add(DrawingAnnotationRules.NoteText(note.GetText()));
                 return true;
             }
             document.ClearSelection2(true);
             if (annotation == null || !annotation.Select3(false, null) || !document.Extension.DeleteSelection2(0))
-                throw new DrawingToolException("未能撤除未关联的孔标注，草稿未保存。");
+                throw new DrawingToolException(chamfer?"未能撤除未关联的倒角引线。":"未能撤除未关联的孔标注，草稿未保存。");
             return false;
         }
         catch (COMException error)
         {
-            RecordNativeAnnotation("沉孔", geometry.View, error);
+            RecordNativeAnnotation(chamfer?"倒角圆边":"沉孔", geometry.View, error);
             return false;
         }
         finally { document.ClearSelection2(true); }
@@ -1678,7 +1698,7 @@ internal sealed partial class DrawingDimensioner
     private static string Millimetres(double metres) => (metres * 1000).ToString("0.###", CultureInfo.InvariantCulture);
 
     private static bool SameCounterbore(Counterbore first, Counterbore second) =>
-        SameAxis(first.Mouth.Axis, second.Mouth.Axis) && EquivalentValue(AxisDistance(first.Mouth.Axis, second.Mouth.Axis), 0) &&
+        SameOpeningDirection(first,second) && SameAxis(first.Mouth.Axis, second.Mouth.Axis) && EquivalentValue(AxisDistance(first.Mouth.Axis, second.Mouth.Axis), 0) &&
         EquivalentValue(first.Mouth.Diameter, second.Mouth.Diameter) && EquivalentValue(first.Bore.Diameter, second.Bore.Diameter)
         && EquivalentValue(first.Depth, second.Depth);
 

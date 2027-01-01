@@ -323,7 +323,7 @@ internal sealed partial class DrawingDimensioner
                 !(audit?.Overridden(d)??d.GetOverride()) && ((audit?.Callout(d)??d.IsHoleCallout()) ||
                 d.ShowDimensionValue && (swDimensionType_e)d.Type2==swDimensionType_e.swDiameterDimension &&
                 EquivalentValue(audit?.Value(d)??ReadValue(d),a.Diameter)) && RefersToHole(d,ends)).Distinct().ToArray();
-            if(!has && audit==null && existing.All(d=>PlainDiameter(d) && d.GetDimension2(0)?.IsReference()==true))
+            if(!has && audit==null && existing.All(d=>PlainDiameter(d) && DimensionParameter(d)?.IsReference()==true))
             {
                 var v=x.At<y.At?x:y;
                 has=AddLinear(g,v.Low,v.High,a.Diameter,!h,diameterLayer++*Offset,midpoint:center,
@@ -407,7 +407,7 @@ internal sealed partial class DrawingDimensioner
                 if(audit!=null && (audit.Parameter(d,requireModel:false) is not IDimension parameter ||
                     !parameter.IsReference() || parameter.Tolerance?.Type!=(int)swTolType_e.swTolNONE)) continue;
                 if(!Rules.DerivedSleeveWall(skin.Diameter,a.Diameter,Math.Abs(span.End-span.Start)/g.Scale,controlled)) continue;
-                if(audit==null && d.GetDimension2(0)?.IsReference()==true) HideDimension(d);
+                if(audit==null && DimensionParameter(d)?.IsReference()==true) HideDimension(d);
                 else if(audit!=null) findings.Add(key+" · D243 内外径已确定，请核对壁厚是否独立控制。");
             }
         }

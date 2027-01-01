@@ -134,6 +134,17 @@ internal static partial class DrawingAnnotationRules
             if(CandidateAxes.Length==0) return;
             // 一条可直标的台阶站或独立孔位各占一个位置，沉孔和槽按加工信息补充比较。
             // 轴类优先保留纵向，安装面和工作朝向需要留在投影平面内。
+            var plate=SingleBody && AssemblyFront==0 && Shaft==0 && SpringAxis==0 && TransmissionAxis==0 && !PinProfile && !LongStock;
+            var direct=Enumerable.Range(1,3).SelectMany(axis=>new[]{axis,-axis}).ToDictionary(face=>face,face=>
+            {
+                var count=Counts(face);
+                return count.Count+count.Features+count.Recesses;
+            });
+            int StandardWork(int face)
+            {
+                var others=Enumerable.Range(1,3).Where(axis=>axis!=Math.Abs(face));
+                return plate?direct[face]+others.Sum(axis=>Math.Max(direct[axis],direct[-axis])):0;
+            }
             var chosen=CandidateAxes.SelectMany(axis=>new[]{axis,-axis}).Select(face=>
             {
                 var axis=Math.Abs(face);
@@ -146,6 +157,7 @@ internal static partial class DrawingAnnotationRules
             .ThenByDescending(c=>c.axis!=SpringAxis)
             .ThenByDescending(c=>c.axis!=TransmissionAxis)
             .ThenByDescending(c=>c.axis!=Math.Abs(Shaft))
+            .ThenByDescending(c=>StandardWork(c.face))
               .ThenByDescending(c=>c.features.Count+c.shoulders+c.features.Features+bendSections[c.axis]+
                 (profileFaces.Contains(c.face)?1:0))
             .ThenByDescending(c=>profileFaces.Contains(c.face))
@@ -187,13 +199,14 @@ internal static partial class DrawingAnnotationRules
                 return new {i,a,b,Work=WorkUp==b,Mount=MountNormal==-b,Foot=Base(b),
                     Shape=rotary ? Math.Abs(upright?b:a)==Math.Abs(Shaft) : w+StationTolerance>=h,
                     Feature=rotary ? (PinProfile ? PinHead==b : LargeEnd==(upright?b:-a)) : Support(-b)-Support(b)>StepContrast,
+                    Direct=plate?direct[-a]+direct[b]:0,
                     Reverse=(PreferOpposite(-a)?1:0)+(PreferOpposite(b)?1:0),
                     Symmetry=Math.Abs(a)==Math.Abs(x)?symmetricX:symmetricY,
                     Datums=Math.Round(Support(-b)+Support(-a),3),tight,scale};
             }).OrderByDescending(c=>c.Work).ThenByDescending(c=>c.Mount)
             .ThenByDescending(c=>Math.Abs(c.a)==SpringAxis).ThenByDescending(c=>!rotary && LongStock && Length(c.a)>Length(c.b)).ThenByDescending(c=>c.Foot)
                 .ThenByDescending(c=>c.Shape).ThenByDescending(c=>Face==PairFace && c.b==PairUp)
-                .ThenByDescending(c=>PinProfile && c.Feature).ThenBy(c=>c.Reverse).ThenByDescending(c=>c.Feature).ThenByDescending(c=>c.Symmetry)
+                .ThenByDescending(c=>PinProfile && c.Feature).ThenByDescending(c=>c.Direct).ThenBy(c=>c.Reverse).ThenByDescending(c=>c.Feature).ThenByDescending(c=>c.Symmetry)
                 .ThenByDescending(c=>c.Datums).ThenBy(c=>c.tight).ThenByDescending(c=>c.scale).ThenBy(c=>c.i).First();
             Right=best.a;
             Up=best.b;

@@ -368,7 +368,7 @@ internal sealed partial class DrawingDimensioner
                 (audit?.Callout(d)??d.IsHoleCallout()) || (audit?.Overridden(d)??d.GetOverride()) || IsThreadOrPitch(d) ||
                 (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is not IAnnotation a ||
                 a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || (audit?.Dangling(a)??a.IsDangling())) continue;
-            var native=audit==null ? d.GetDimension2(0) : null;
+            var native=audit==null ? DimensionParameter(d) : null;
             if(native==null && audit==null) continue;
             var size=audit==null ? native.SystemValue : audit.Value(d);
             if(!(size>0) && audit!=null && audit.Attached(a) is object[] references &&

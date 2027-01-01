@@ -186,9 +186,9 @@ public sealed class DrawingAnnotationRulesTests
     {
         var small=new[]{(.010,.010),(.011,.010),(.012,.010)};
         Assert.True(DrawingAnnotationRules.OverfullStations(small.Select(h=>h.Item1).ToArray()));
-        Assert.True(DrawingAnnotationRules.NeedsHoleTable(small));
-        Assert.True(DrawingAnnotationRules.NeedsHoleTable(small.Concat(small.Select(h=>(h.Item1+.04,h.Item2))).ToArray()));
-        Assert.False(DrawingAnnotationRules.NeedsHoleTable(small.Select(h=>(h.Item1*5,h.Item2)).ToArray()));
+        Assert.True(DrawingAnnotationRules.HasCrowdedHoleStations(small));
+        Assert.True(DrawingAnnotationRules.HasCrowdedHoleStations(small.Concat(small.Select(h=>(h.Item1+.04,h.Item2))).ToArray()));
+        Assert.False(DrawingAnnotationRules.HasCrowdedHoleStations(small.Select(h=>(h.Item1*5,h.Item2)).ToArray()));
         Assert.True(DrawingAnnotationRules.FitsTablePrecision(.02733));
         Assert.False(DrawingAnnotationRules.FitsTablePrecision(.027331));
     }
@@ -1170,7 +1170,7 @@ public sealed class DrawingAnnotationRulesTests
         Assert.False(DrawingAnnotationRules.CompleteHolePairs(pairs,new[]{pairs[0],pairs[0]}));
         Assert.False(DrawingAnnotationRules.CompleteHolePairs(pairs,new[]{pairs[1]}));
         Assert.False(DrawingAnnotationRules.CompleteHolePairs(pairs,new[]{(.004,.014),(.010,.008)}));
-        Assert.True(DrawingAnnotationRules.NeedsHoleTable(dense.Select(v=>(v,.02)).ToArray()));
+        Assert.True(DrawingAnnotationRules.HasCrowdedHoleStations(dense.Select(v=>(v,.02)).ToArray()));
         Assert.Equal((1,4),Assert.Single(DrawingAnnotationRules.EqualRuns(new[]{.001,.010,.020,.030,.040,.067})));
         Assert.Empty(DrawingAnnotationRules.EqualRuns(new[]{.001,.010,.023,.040}));
     }
@@ -1505,8 +1505,8 @@ public sealed class DrawingAnnotationRulesTests
         Assert.False(DrawingAnnotationRules.CoversRows(71,new[]{(0,24),(26,48),(49,71)}));
         Assert.False(DrawingAnnotationRules.CoversRows(71,new[]{(0,24),(25,48)}));
         Assert.Equal(0d,DrawingAnnotationRules.CoordinateLayout(71,.04,.04,.5,.525).Den);
-        Assert.False(DrawingAnnotationRules.NeedsHoleTable(Enumerable.Range(0,40).Select(i=>(i*.009,.01)).ToArray()));
-        Assert.False(DrawingAnnotationRules.NeedsHoleTable(Enumerable.Range(0,40).Select(i=>((i%5)*.009,(i/5)*.009)).ToArray()));
+        Assert.False(DrawingAnnotationRules.HasCrowdedHoleStations(Enumerable.Range(0,40).Select(i=>(i*.009,.01)).ToArray()));
+        Assert.False(DrawingAnnotationRules.HasCrowdedHoleStations(Enumerable.Range(0,40).Select(i=>((i%5)*.009,(i/5)*.009)).ToArray()));
         Assert.False(DrawingAnnotationRules.CompleteHolePairs(new[]{(.001,.015)},new[]{(double.NaN,.015)}));
     }
 

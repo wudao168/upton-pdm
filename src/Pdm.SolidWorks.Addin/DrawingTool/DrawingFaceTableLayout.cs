@@ -15,14 +15,6 @@ internal sealed partial class DrawingDimensioner
     internal IEnumerable<DrawingBounds> TableFootprints => homeIndexBounds.Valid?placedColumns.Append(homeIndexBounds):placedColumns;
     internal DrawingBounds[] TableClearance => TableFootprints.Select(b=>b.Inset(-Rules.CoordinateGap)).ToArray();
     private DrawingBounds[] fixedTableObstacles;
-    // 只有确认空间不足才允许转孔表附页。关联、精度、数据不一致均不触发。
-    private bool insufficientTableSpace;
-    private bool NoTableSpace(string detail)
-    {
-        insufficientTableSpace=true;
-        return RejectTable(detail);
-    }
-
     // 固定图页表格已经由 Frame 预留。投影附带的表格在视图移位后按实际锚点重新取范围。
     private IEnumerable<DrawingBounds> OtherTableFootprints(IView[] views)
     {
@@ -76,19 +68,61 @@ internal sealed partial class DrawingDimensioner
     private bool FitsOptimisticColumns(double width,double[] heights) =>
         PlanColumns(width,heights,blocks:fixedTableObstacles??tableObstacles).Length!=0;
 
-    private bool HomeCapacityShort(int count)
+    // 用模型规格和同一图纸的字体试排，按公司标准孔表列组占位预留。此时没有原生孔表。
+    private (bool Home,DrawingBounds Anchor) PlanHoleTablePage((double X,double Y)[] points,string[] specs)
     {
-        if(!CanUseHoleSheet(true) || count<1) return false;
-        var heights=new double[count+2];
-        for(int i=1;i<heights.Length;i++) heights[i]=heights[i-1]+Rules.CoordinateMinHeight;
-        return !FitsOptimisticColumns(Rules.MinimumHoleTableWidth,heights);
+        if(!tableFrame.Valid || points.Length==0 || specs.Length!=points.Length) return (false,default);
+        var font=document.Extension.GetUserPreferenceTextFormat(
+            (int)swUserPreferenceTextFormat_e.swDetailingDimensionTextFormat,
+            (int)swUserPreferenceOption_e.swDetailingHoleDimension) as ITextFormat;
+        var heights=new double[points.Length+2];
+        var columns=new[]{"孔号","X 位置","Y 位置","规格"};
+        var widths=new double[columns.Length];
+        const double line=Rules.HoleTableMinimumText*1.35,padding=2*Rules.HoleTablePadding;
+        heights[1]=Math.Max(Rules.CoordinateMinHeight,line+padding);
+        double width=Rules.CompanyColumnPitch;
+        try
+        {
+            using var measure=font!=null && Rules.Positive(font.CharHeight)?new TableFontMeasure():null;
+            var ratio=measure==null?0:Rules.HoleTableMinimumText/font.CharHeight;
+            void Measure(int index,string value)
+            {
+                if(measure!=null) widths[index]=Math.Max(widths[index],measure.Line(value,font)*ratio+padding);
+            }
+            for(int c=0;c<columns.Length;c++) Measure(c,columns[c]);
+            var digits="F"+Rules.RequiredTableDigits(points);
+            for(int i=0;i<points.Length;i++)
+            {
+                stop.ThrowIfCancellationRequested();
+                var cell=specs[i].Split('\n');
+                heights[i+2]=heights[i+1]+Math.Max(Rules.CoordinateMinHeight,line*cell.Length+padding);
+                Measure(0,(i+1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                Measure(1,(points[i].X*1000).ToString(digits,System.Globalization.CultureInfo.InvariantCulture));
+                Measure(2,(points[i].Y*1000).ToString(digits,System.Globalization.CultureInfo.InvariantCulture));
+                foreach(var text in cell) Measure(3,text);
+            }
+            width=Math.Max(width,widths.Sum());
+        }
+        catch(Exception ex) when(ex is ArgumentException or System.Runtime.InteropServices.ExternalException
+            and not System.Runtime.InteropServices.COMException)
+        {
+            for(int i=0;i<specs.Length;i++)
+                heights[i+2]=heights[i+1]+Math.Max(Rules.CoordinateMinHeight,line*specs[i].Split('\n').Length+padding);
+            TraceTable("D130c 模型规格字形度量不可用，按标准列组和规格行高预留。");
+        }
+        var layout=PlanColumns(width,heights);
+        if(layout.Length==0 && fixedTableObstacles!=null) layout=PlanColumns(width,heights,blocks:fixedTableObstacles);
+        TraceTable($"D130c 建表前首页净空 · 候选 {points.Length} · 预留 {width*1000:F2}×{heights.Last()*1000:F2} 毫米 · 分栏 {layout.Length}");
+        if(layout.Length==0) return (false,default);
+        var first=layout[0];
+        return (true,new DrawingBounds(first.Left,first.Top-first.Height,first.Left+first.Width,first.Top));
     }
 
     // 已取得整表实显文字时，用最低允许字高、多行规格及原生锁定值再做一次内存试排。
     // 不以历史表宽、固定孔数或屏幕占位决定加页，也不改写任何行列。
     private bool PrintedCapacityShort(ITableAnnotation table,TablePrint print)
     {
-        if(!CanUseHoleSheet(true) || !Rules.Positive(print.Smallest)) return false;
+        if(!Rules.Positive(print.Smallest)) return false;
         var layout=new HoleRows(new[]{table});
         double Lower(double current,double requested,bool locked) =>
             locked?current:Math.Min(current,requested);
@@ -146,7 +180,6 @@ internal sealed partial class DrawingDimensioner
     // 先读完整逻辑表并在内存中确定所有分割点。已有分栏放得下时只定位，不合并重拆。
     private bool PlaceColumns(IHoleTable native,IView view)
     {
-        insufficientTableSpace=false;
         var clock=System.Diagnostics.Stopwatch.StartNew();
         var name=view.GetName2();
         var pieces=Pieces(native);
@@ -221,7 +254,7 @@ internal sealed partial class DrawingDimensioner
             }
             if(nativeSizeOnly || pass==1 && font.CharHeight<=Rules.HoleTableMinimumText+Rules.HoleTableSizeTolerance) break;
         }
-        if(plan.Length==0) return NoTableSpace(nativeSizeOnly?"按原生行列实测尺寸，同页无完整分栏方案":"按实显内容收紧行列和字高后，同页无完整分栏方案");
+        if(plan.Length==0) return RejectTable(nativeSizeOnly?"按原生行列实测尺寸，同页无完整分栏方案":"按实显内容收紧行列和字高后，同页无完整分栏方案");
         if(!cuts.SequenceEqual(plan.Select(c=>c.Last)) && !Merge()) return RejectTable("原生孔表无法重新分配行段");
         if(pieces.Length==1)
         {
