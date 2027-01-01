@@ -76,6 +76,19 @@ function syncStatus(categoryCodes: string[] = ['01']) {
 describe('U9IntegrationManagement', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    api.requestJson.mockImplementation(async (path: string) => {
+      const calendar = { mode: 'Interval', every: 60, weekday: 0, monthDay: 1, at: '00:00:00' }
+      if (path === '/api/u9-sync-policy/materials')
+        return { schedule: { ...calendar, mode: 'Daily', every: 1, at: '02:00:00' }, progressSeconds: 5 }
+      if (path === '/api/u9-sync-policy/inventory')
+        return { schedule: calendar, progressSeconds: 5 }
+      if (path === '/api/u9-sync-policy/procurement')
+        return {
+          schedule: { ...calendar, every: 15 }, ordinarySchedule: calendar,
+          ordinaryDocumentSchedule: calendar, historicalDocumentSchedule: calendar, progressSeconds: 5,
+        }
+      if (path.startsWith('/api/u9-sync-policy/') && path.endsWith('/attempts')) return []
+    })
     api.getU9MaterialIntegration.mockResolvedValue({ ...settings })
     api.getU9MaterialFullSyncStatus.mockResolvedValue({
       settings: { autoSyncEnabled: true, scheduleTime: '02:00', syncIntervalHours: 24, referencePageSize: 1000, detailBatchSize: 50 },
@@ -321,15 +334,19 @@ describe('U9IntegrationManagement', () => {
       .mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
     try {
       await flushPromises()
-      await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '料品同步')!.trigger('click')
+      await wrapper.setProps({ active: true })
+      await wrapper.get('#tab-material-sync').trigger('click')
+      await wrapper.get('#tab-procurement').trigger('click')
       await flushPromises()
       const card = wrapper.get('[aria-label="U9C 项目采购与出入库同步"]')
       expect(card.text()).toContain('用于备料、项目预算和风险统计')
       expect(card.text()).toContain('采购分析和库存另行同步')
-      expect(card.text()).toContain('上轮结束后间隔 15 分钟')
+      expect(card.text()).toContain('按项目和单据分级')
+      expect(card.text()).toContain('每 15 分钟')
+      const statusReads = api.getU9ProcurementSyncStatus.mock.calls.length
       await card.findAll('button').find(button => button.text() === '刷新状态')!.trigger('click')
       await flushPromises()
-      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(2)
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(statusReads + 1)
       expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
       const synchronize = card.findAll('button').find(button => button.text() === '立即同步')!
       await synchronize.trigger('click')
@@ -337,8 +354,8 @@ describe('U9IntegrationManagement', () => {
       expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
       await synchronize.trigger('click')
       await flushPromises()
-      expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token')
-      expect(confirm.mock.calls[0][0]).toContain('采购行未税金额用于项目预算')
+      expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token', '', '')
+      expect(confirm.mock.calls[0][0]).toContain('同步成功后更新相关快照')
     } finally {
       confirm.mockRestore()
       wrapper.unmount()
@@ -352,7 +369,7 @@ describe('U9IntegrationManagement', () => {
     await flushPromises()
 
     const panel = wrapper.get('[aria-label="U9C料品自动全量同步"]')
-    expect(panel.text()).toContain('每日 02:00')
+    expect(wrapper.get('#pane-materials .sync-time > summary').text()).toContain('每 1 天 02:00')
     expect(panel.text()).toContain('0302 设备')
     expect(panel.text()).toContain('本轮对账（新建＋刷新）118')
     expect(panel.text()).toContain('最大流水')
@@ -362,6 +379,8 @@ describe('U9IntegrationManagement', () => {
     expect(api.getU9MaterialFullSyncStatus).toHaveBeenCalledWith('token')
     expect(api.previewU9MaterialSample).not.toHaveBeenCalled()
     expect(api.importU9MaterialSample).not.toHaveBeenCalled()
+    await wrapper.get('#tab-inventory').trigger('click')
+    await flushPromises()
     const inventoryPanel = wrapper.get('[aria-label="U9C库存自动全量刷新"]')
     expect(inventoryPanel.text()).toContain('每 60 分钟')
     expect(inventoryPanel.text()).toContain('库存快照明细120')
