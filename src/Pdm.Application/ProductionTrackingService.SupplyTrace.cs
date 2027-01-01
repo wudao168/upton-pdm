@@ -32,6 +32,25 @@ public sealed partial class ProductionTrackingService
         {
             State = state with { Lines = [line], Lots = [lot], Movements = state.Movements.Where(item => item.LotId == lotId).ToArray() }
         }, package).State;
+        // 分配及旧流水有时只保存了账号。限定在本次已获授权的原批次，缺失姓名一次批量补齐。
+        static bool Known(string? name, string? account) =>
+            !string.IsNullOrWhiteSpace(name) && name.Trim() != "姓名待补充"
+            && !name.Trim().Equals(account?.Trim(), StringComparison.OrdinalIgnoreCase);
+        var missing = scoped.Movements.Where(m => !Known(m.ActorName, m.Actor) && !string.IsNullOrWhiteSpace(m.Actor))
+            .Select(m => m.Actor).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (missing.Length > 0)
+        {
+            var names = await repository.ApprovalDisplayNamesAsync(missing, ct);
+            scoped = scoped with
+            {
+                Movements = scoped.Movements.Select(m =>
+                {
+                    if (Known(m.ActorName, m.Actor)) return m;
+                    var name = string.IsNullOrWhiteSpace(m.Actor) ? null : names.GetValueOrDefault(m.Actor);
+                    return m with { ActorName = Known(name, m.Actor) ? name!.Trim() : "姓名待补充" };
+                }).ToArray()
+            };
+        }
         var history = new SupplyHistory(includeTime: true, includeAudit: true);
         ExternalRework.Read(scoped, lot, history.Add);
         var conceded = ExternalInspectionDisposition.Conceded(scoped, lot);

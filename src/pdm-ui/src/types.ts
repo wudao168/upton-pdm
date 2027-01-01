@@ -2876,13 +2876,24 @@ export interface ProcurementManufacturing {
   requiredOn?: string | null; forecastOn?: string | null; responsible?: string | null; suppliers?: string | null; latestNote?: string | null
   qualifiedAt?: string | null; issuedAt?: string | null; batches: ProcurementManufacturingBatch[]
 }
+export interface ProcurementExternalProgress {
+  holds?: { stage: string; quantity: number }[]
+  pendingDelivery: number; pendingReceipt: number; pendingInspection: number; pendingResubmit: number
+  pendingReentry: number; pendingReinspection: number; scrapped: number
+  node?: string | null; nodeLate: boolean; issues?: number | null; lastContact?: string | null; nextContact?: string | null
+  reworkPromise?: string | null
+  rounds: { number: number; rework: number; returned: number; delivered: number; received: number; inspected: number
+    promise?: string | null; lastContact?: string | null; nextContact?: string | null }[]
+}
 export interface ProcurementManufacturingBatch {
+  external?: ProcurementExternalProgress | null
   id: string; route: string; quantity: number; status: string; supplier?: string | null; assignee?: string | null
   promisedOn?: string | null; deliveredQuantity: number; submittedQuantity: number; qualifiedQuantity: number; issuedQuantity: number; concededQuantity?: number
   history: import('./productionTracking').ProductionMovement[]
 }
 
 export interface ProjectProcurementTrackingResult {
+  manufacturingVersion?: string | null
   canConfirmReturns?: boolean
   projectId: string
   projectCode: string

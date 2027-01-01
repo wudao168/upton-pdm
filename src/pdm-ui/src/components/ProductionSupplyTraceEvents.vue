@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { productionEventTime } from '../productionTracking'
+import { productionEventTime, productionMovementNote } from '../productionTracking'
 import type { SupplyEvent } from '../productionSupply'
+import { useUserDisplayName } from '../userDisplay'
 import PersonName from './PersonName.vue'
 import SupplyDetailTable from './SupplyDetailTable.vue'
 
+const displayUserName = useUserDisplayName()
 defineProps<{
   label: string
   events: SupplyEvent[]
@@ -25,7 +27,7 @@ defineEmits<{ jump: [id: string] }>()
       <td>{{ event.occurredAt ? productionEventTime(event.occurredAt) : event.date }}</td>
       <td>{{ event.quantity }}</td>
       <td><PersonName :name="event.operator || '姓名待补充'" /></td>
-      <td>{{ event.reason || '—' }}</td>
+      <td>{{ productionMovementNote(event.reason, event.kind, displayUserName) || '—' }}</td>
     </tr>
   </SupplyDetailTable>
 </template>

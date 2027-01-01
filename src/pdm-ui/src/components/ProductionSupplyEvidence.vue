@@ -70,7 +70,9 @@ async function upload() {
 async function fetchFile(file: SupplyEvidence) {
   notice.value = ''
   try { await downloadSupplyEvidence(props.token, props.row, file) }
-  catch { notice.value = '无法下载附件，请核对授权和网络后刷新。' }
+  catch (cause) {
+    if (!(cause instanceof DOMException && cause.name === 'AbortError')) notice.value = '无法下载附件，请核对授权和网络后刷新。'
+  }
 }
 async function remove(action: 'RemoveVisit' | 'RemoveFile', id: string) {
   try {

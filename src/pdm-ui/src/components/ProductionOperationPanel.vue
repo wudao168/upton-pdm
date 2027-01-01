@@ -6,14 +6,14 @@ const displayUserName = usePersonDisplayName()
 import { vQuantity } from '../quantityInput'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { PdmApiError, cancelUnassignedProductionDemand, readProductionActions, readProductionTrackingRelease, recordProductionMovement } from '../api'
-import { packageFlowLabel, effectiveDemand, lotStage, unassignedQuantity, productionMovementLabels, productionPosts, productionEventTime, productionRequestId, productionScanQuantityLabel, type ProductionReleaseRecord, type ProductionScanContext, type ProductionScanResult } from '../productionTracking'
+import { productionMovementNote, packageFlowLabel, effectiveDemand, lotStage, unassignedQuantity, productionMovementLabels, productionPosts, productionEventTime, productionRequestId, productionScanQuantityLabel, type ProductionReleaseRecord, type ProductionScanContext, type ProductionScanResult } from '../productionTracking'
 import { isFractionalCount, requiresWholeQuantity, u9UnitName } from '../u9Units'
 import { userErrorMessage } from '../userErrorMessage'
 import { openProductionLabel } from '../productionLabel'
 import NameplateContentPanel from './NameplateContentPanel.vue'
 const props = defineProps<{ token: string; username: string; record: ProductionReleaseRecord; lineId: string; preferredLotId?: string; compact?: boolean; allowedKinds?: string[]; reinspection?: boolean;
   openInspection?: (action: ProductionScanContext['actions'][number], quantity: number) => void }>()
-const emit = defineEmits<{ updated: [record: ProductionReleaseRecord]; selectDemand: [demand: ProductionScanResult] }>()
+const emit = defineEmits<{ updated: [record: ProductionReleaseRecord, refresh?: { reason?: string }]; selectDemand: [demand: ProductionScanResult] }>()
 const context = ref<ProductionScanContext>({ actions: [], hint: '' }), lotId = ref(''), selection = ref<string>(), workstationId = ref('')
 const quantity = ref(1), recipient = ref(''), note = ref(''), loading = ref(false), pending = ref(false), error = ref(''), notice = ref('')
 const retryConflict = ref(false)
@@ -112,7 +112,7 @@ async function refresh() {
     const value = await readProductionTrackingRelease(props.record.state.releasePackageId, props.token)
     if (attempt.value && value.state.movements.some(item => item.requestId === attempt.value!.requestId && item.actor === props.username)) { storeAttempt(); notice.value = '已核实上次操作保存成功。' }
     if (demandAttempt.value && value.state.demandCancellations?.some(item => item.requestId === demandAttempt.value!.requestId && item.actor === props.username)) { storeDemandAttempt(); notice.value = '已核实上次需求取消保存成功。' }
-    emit('updated', value)
+    emit('updated', value, {})
     if (!props.allowedKinds || props.record.rowVersion === value.rowVersion) await load()
   } catch (cause) { error.value = userErrorMessage(cause instanceof Error ? cause.message : '') }
 }
@@ -142,7 +142,19 @@ async function save() {
     if (!props.allowedKinds || props.record.rowVersion === value.rowVersion) await load()
   } catch (cause) {
     const message = userErrorMessage(cause instanceof Error ? cause.message : '')
-    if (cause instanceof PdmApiError && cause.status >= 400 && cause.status < 500) { storeAttempt(); await load() }
+    if (cause instanceof PdmApiError && cause.status >= 400 && cause.status < 500) {
+      storeAttempt()
+      if (props.allowedKinds && (cause.status === 400 || cause.status === 409)) {
+        // 另一窗口可能先办完了部分数量。同步批次与可办理量，不能将刷新误报为本次保存成功。
+        const previous = props.record
+        const latest = await readProductionTrackingRelease(previous.state.releasePackageId, props.token).catch(() => undefined)
+        if (props.record !== previous) return
+        if (latest && latest.rowVersion !== previous.rowVersion) {
+          emit('updated', latest, { reason: message })
+          return
+        } else await load()
+      } else await load()
+    }
     error.value = message
   }
   finally { pending.value = false }
@@ -245,7 +257,7 @@ async function printLabel() {
     </details>
     </template>
     <details v-if="demandHistory.length"><summary>未分配需求取消记录（{{ demandHistory.length }}）</summary><p v-for="item in demandHistory" :key="item.requestId">取消 {{ item.quantity }} · <PersonName :name="displayUserName(item.actor)" /> · {{ item.reason }} · {{ productionEventTime(item.occurredAt) }}</p></details>
-    <details v-if="lot" class="production-operation__history"><summary>完整操作记录（{{ history.length }}）</summary><ol><li v-for="item in history" :key="item.id"><strong>{{ item.operationName || productionMovementLabels[item.kind] || '流程办理' }} · {{ item.quantity }}</strong><p><PersonName :name="item.actorName || displayUserName(item.actor)" />（<PersonName :name="displayUserName(item.actor)" />） · {{ productionEventTime(item.occurredAt) }}</p><p v-if="item.workstationName">{{ productionPosts[item.post || ''] }} · {{ item.workstationName }}{{ item.resourceGroup ? ` · ${item.resourceGroup}` : '' }}</p><p v-if="item.fromStage || item.toStage">{{ item.fromStage }} → {{ item.toStage }}</p><p v-if="item.recipient">实际领用人：{{ item.recipient }}</p><p v-if="item.note">{{ item.note }}</p><small>记录编号：{{ item.id }}</small></li></ol><p v-if="!history.length">暂无操作记录</p></details>
+    <details v-if="lot" class="production-operation__history"><summary>完整操作记录（{{ history.length }}）</summary><ol><li v-for="item in history" :key="item.id"><strong>{{ item.operationName || productionMovementLabels[item.kind] || '流程办理' }} · {{ item.quantity }}</strong><p><PersonName :name="item.actorName || displayUserName(item.actor)" /> · {{ productionEventTime(item.occurredAt) }}</p><p v-if="item.workstationName">{{ productionPosts[item.post || ''] }} · {{ item.workstationName }}{{ item.resourceGroup ? ` · ${item.resourceGroup}` : '' }}</p><p v-if="item.fromStage || item.toStage">{{ item.fromStage }} → {{ item.toStage }}</p><p v-if="item.recipient">实际领用人：{{ item.recipient }}</p><p v-if="item.note">{{ productionMovementNote(item.note, item.kind, displayUserName) }}</p><small>记录编号：{{ item.id }}</small></li></ol><p v-if="!history.length">暂无操作记录</p></details>
   </section>
 </template>
 <style scoped>

@@ -58,6 +58,13 @@ public sealed partial class InMemoryProductionTrackingStore(DateTimeOffset? acti
     }
 
     public Task<DateTimeOffset> ActivationAtAsync(CancellationToken ct) => Task.FromResult(activation);
+    public Task<string> ManufacturingStampAsync(Guid projectId, Guid companyId, DateOnly day, CancellationToken ct)
+    {
+        lock (gate) return Task.FromResult(ManufacturingRevision.Stamp(records.Values
+            .Where(r => r.State.ProjectId == projectId && r.State.CompanyId == companyId)
+            .Select(r => new ManufacturingRevision(r.State.ReleasePackageId, r.RowVersion)), day));
+    }
+
     public Task<IReadOnlyList<ProductionTrackingRecord>> ListProjectAsync(Guid projectId, CancellationToken ct)
     {
         lock (gate) return Task.FromResult<IReadOnlyList<ProductionTrackingRecord>>(
@@ -198,6 +205,15 @@ public sealed partial class MySqlProductionTrackingStore(IOptions<PdmDatabaseOpt
             "SELECT activated_at FROM production_tracking_activation WHERE id=1", cancellationToken: ct));
         return new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc));
     }
+    public async Task<string> ManufacturingStampAsync(Guid projectId, Guid companyId, DateOnly day, CancellationToken ct)
+    {
+        await using var db = Connection();
+        var rows = await db.QueryAsync<(Guid ReleaseId, long Version)>(new CommandDefinition(
+            "SELECT release_package_id, row_version FROM production_tracking_state WHERE project_id=@projectId AND company_id=@companyId",
+            new { projectId, companyId }, cancellationToken: ct));
+        return ManufacturingRevision.Stamp(rows.Select(x => new ManufacturingRevision(x.ReleaseId, x.Version)), day);
+    }
+
     public async Task<IReadOnlyList<ProductionTrackingRecord>> ListProjectAsync(Guid projectId, CancellationToken ct)
     {
         await using var db = Connection();

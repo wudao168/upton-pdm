@@ -10,6 +10,7 @@ vi.mock('../src/procurementWorkbook', () => ({ downloadProcurementWorkbook: vi.f
 const api = vi.hoisted(() => ({
   getProjectExportMetadata: vi.fn(),
   getProjectProcurementTracking: vi.fn(),
+  getManufacturingVersion: vi.fn(),
   listBom: vi.fn(),
   refreshProjectProcurementTracking: vi.fn(),
   listMaterialInventory: vi.fn(),
@@ -64,6 +65,85 @@ describe('ProcurementTracking', () => {
     expect(base.items[0].purchaseRequisitionStatus).toBe('已核准')
     wrapper.unmount()
   })
+  it('同一用户续期时只凭发布包和行号恢复新授权数据，切换用户时关闭制造明细', async () => {
+    const base = await api.getProjectProcurementTracking()
+    const snapshot = (supplier: string) => ({
+      ...base, manufacturingVersion: supplier,
+      items: [{ ...base.items[0], bomKind: '非标件', manufacturing: {
+        releasePackageId: 'release', lineId: 'line', status: '外协待交货', assignedQuantity: 10, qualifiedQuantity: 0,
+        batches: [{id:'lot', route:'External', quantity:10, status:'外协待交货', supplier, qualifiedQuantity:0, history:[]}]
+      }}]
+    })
+    api.getProjectProcurementTracking.mockResolvedValue(snapshot('原批次供应商'))
+    const wrapper = mount(ProcurementTracking, { props: {projectId:'project-1',username:'engineer',token:'first'},
+      global:{plugins:[ElementPlus],stubs:{teleport:true}} })
+    await flushPromises()
+    await wrapper.get('[aria-label="查看接头制造明细"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.procurement-manufacturing-batch').text()).toContain('原批次供应商')
+    let resolve!: (data: ReturnType<typeof snapshot>) => void
+    api.getProjectProcurementTracking.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    await wrapper.setProps({token:'renewal'})
+    expect(wrapper.find('.procurement-manufacturing-batch').exists()).toBe(false)
+    resolve(snapshot('同步后的供应商'))
+    await flushPromises()
+    expect(wrapper.get('.procurement-manufacturing-batch').text()).toContain('同步后的供应商')
+    await wrapper.setProps({username:'other',token:'other'})
+    await flushPromises()
+    expect(wrapper.find('.procurement-manufacturing-batch').exists()).toBe(false)
+    wrapper.unmount()
+  })
+  it('备料版本未变时只查版本，网络中断后保留上次数据并自动恢复，权限失效后清空',async()=>{
+    const base=await api.getProjectProcurementTracking()
+    api.getProjectProcurementTracking.mockClear().mockResolvedValue({...base, manufacturingVersion:'old'})
+    api.getManufacturingVersion.mockReset().mockResolvedValue({manufacturingVersion:'old'})
+    const wrapper=mount(ProcurementTracking,{props:{projectId:'project-1',token:'token',username:'engineer'},global:{plugins:[ElementPlus]}})
+    const check=async()=>{window.dispatchEvent(new Event('online'));await flushPromises()}
+    try {
+      await flushPromises()
+      await check()
+      expect(api.getManufacturingVersion).toHaveBeenCalledWith('project-1','token',expect.any(AbortSignal))
+      expect(api.getProjectProcurementTracking).toHaveBeenCalledTimes(1)
+      api.getManufacturingVersion.mockRejectedValueOnce(new Error('network'))
+      await check()
+      expect(wrapper.text()).toContain('制造进度暂未同步')
+      expect(wrapper.text()).toContain('接头')
+      api.getManufacturingVersion.mockResolvedValue({manufacturingVersion:'new'})
+      api.getProjectProcurementTracking.mockResolvedValue({...base, manufacturingVersion:'new',items:[{...base.items[0],materialName:'更新后的物料'}]})
+      await check()
+      expect(wrapper.text()).toContain('更新后的物料')
+      expect(wrapper.text()).not.toContain('制造进度暂未同步')
+      expect(api.listBom).toHaveBeenCalledTimes(3)
+      api.getManufacturingVersion.mockRejectedValueOnce({status:403})
+      await check()
+      expect(wrapper.text()).toContain('项目或查看权限已变化')
+      expect(wrapper.text()).not.toContain('更新后的物料')
+    } finally { wrapper.unmount() }
+  })
+
+  it('跨项目切换时丢弃迟到的制造结果，重叠的刷新信号只触发一次请求',async()=>{
+    const base=await api.getProjectProcurementTracking()
+    api.getProjectProcurementTracking.mockClear().mockResolvedValue({...base, manufacturingVersion:'old'})
+    api.getManufacturingVersion.mockReset().mockResolvedValue({manufacturingVersion:'new'})
+    const wrapper=mount(ProcurementTracking,{props:{projectId:'project-1',token:'token',username:'engineer'},global:{plugins:[ElementPlus]}})
+    try {
+      await flushPromises()
+      let release!:(result:unknown)=>void
+      api.getProjectProcurementTracking.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}))
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('focus'))
+      await flushPromises()
+      expect(api.getManufacturingVersion).toHaveBeenCalledTimes(1)
+      api.getProjectProcurementTracking.mockResolvedValue({...base, projectId:'next', manufacturingVersion:'updated', items:[{...base.items[0],materialName:'新项目配件'}]})
+      await wrapper.setProps({projectId:'next'})
+      await flushPromises()
+      release({...base, manufacturingVersion:'new'})
+      await flushPromises()
+      expect(wrapper.text()).toContain('新项目配件')
+      expect(wrapper.text()).not.toContain('接头')
+    } finally { wrapper.unmount() }
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     api.getProjectExportMetadata.mockResolvedValue({title:'清单',company:'公司',scope:'当前项目',versionLabel:'版本',version:'V1',exportedAt:'2026-10-14T09:00:00+08:00',exportedBy:'工程师',fields:[]})

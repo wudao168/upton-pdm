@@ -1,4 +1,4 @@
-import { isManufacturing } from './procurementManufacturing'
+import { isManufacturing, isManufacturingReady, outstandingDates } from './procurementManufacturing'
 import type { ProcurementReturnInput, ProjectProcurementTrackingItem } from './types'
 
 type PurchaseBalance = Pick<ProjectProcurementTrackingItem, 'purchaseGap' | 'purchaseExcess' | 'returnReviewRequired'>
@@ -118,7 +118,7 @@ export function summarizeProcurementTracking(items: ProjectProcurementTrackingIt
     followUp.set(row, entry)
     stats.total++
     entry.readiness = 'ready-incomplete'
-    if (available >= demand) {
+    if (manufacturing ? isManufacturingReady(row) : available >= demand) {
       stats.complete++
       entry.readiness = 'ready-complete'
       continue
@@ -126,7 +126,7 @@ export function summarizeProcurementTracking(items: ProjectProcurementTrackingIt
 
     const online = !production?.flowStatus || production.flowStatus === 'Active'
     const outstanding = !online ? [] : production?.batches?.filter(batch => batch.qualifiedQuantity < batch.quantity) ?? []
-    const batchDays = outstanding.map(batch => deliveryDay(batch.promisedOn))
+    const batchDays = outstanding.flatMap(outstandingDates).map(deliveryDay)
     const forecast = deliveryDay(manufacturing ? online ? production?.forecastOn : null : row.latestDeliveryDate)
     const dueDays = (manufacturing ? [forecast, ...batchDays]
       : [Number.isFinite(forecast) ? forecast : deliveryDay(row.purchaseDeliveryDate)]).filter(Number.isFinite)

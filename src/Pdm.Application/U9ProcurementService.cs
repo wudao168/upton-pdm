@@ -15,6 +15,23 @@ public sealed class U9ProcurementService(
     BomFileService? bomFiles = null,
     U9ProcurementSyncTuning? tuning = null)
 {
+    public async Task<string?> ReadManufacturingVersionAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
+    {
+        var project = await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
+        if (!await repository.HasProjectReadAccessAsync(projectId, actor, role, ct)
+            || project.OrganizationId is not Guid company || TenantContext.CompanyId != company)
+            throw new UnauthorizedAccessException("当前用户没有该项目的备料查看权限。");
+        if (production is null) return null;
+        var follow = await CanReadFollowupAsync(projectId, actor, ct);
+        return (follow ? "1" : "0") + await production.ManufacturingStampAsync(projectId, company, SupplyRules.Day(timeProvider.GetUtcNow()), ct);
+    }
+
+    private async Task<bool> CanReadFollowupAsync(Guid projectId, string actor, CancellationToken ct)
+    {
+        var grant = await AuthorizationPolicy.ReadProjectGrantAsync(repository, projectId, actor, ct);
+        return grant?.Allows(ProductionCenterPermissions.SupplyView) == true;
+    }
+
     public Task<ProjectProcurementTrackingResult> ListProjectAsync(
         Guid projectId, string actor, UserRole role, CancellationToken cancellationToken) =>
         ReadProjectAsync(projectId, actor, role, cancellationToken, true);
@@ -77,22 +94,27 @@ public sealed class U9ProcurementService(
         }
 
         var manufacturing = new List<ProjectProcurementTrackingItem>();
+        var manufacturingDay = SupplyRules.Day(timeProvider.GetUtcNow());
         var records = production is not null && releases.Any(p => p.State == ReleasePackageState.Published
             && p.Scope is ReleaseScope.NonStandardWithDrawing or ReleaseScope.NonStandardLongLead or ReleaseScope.NonStandardSupplement)
             ? await production.ProcurementAsync(projectId, actor, role, cancellationToken) : [];
+        var trackProgress = production is not null && project.OrganizationId.HasValue && TenantContext.CompanyId == project.OrganizationId;
+        var follow = trackProgress && await CanReadFollowupAsync(projectId, actor, cancellationToken);
         var covered = new HashSet<Guid>();
         var coveredItems = new HashSet<Guid>();
         foreach (var record in records)
         {
             var package = releases.FirstOrDefault(p => p.Id == record.State.ReleasePackageId);
             if (package is null) continue;
-            var frozen = ProductionDrawingQuantities.FrozenItems(package);
-            foreach (var line in record.State.Lines)
+            var frozen = ProductionDrawingQuantities.FrozenItems(package).ToDictionary(i => i.Id);
+            foreach (var part in ManufacturingProcurementTracking.SplitByLine(record.State))
             {
+                var line = part.Lines[0];
                 covered.UnionWith(line.SourceTrackingIds);
                 coveredItems.UnionWith(line.SourceBomItemIds);
-                var item = frozen.FirstOrDefault(i => line.SourceBomItemIds.Contains(i.Id));
-                manufacturing.Add(ManufacturingProcurementTracking.Row(root, project, package, line, record.State, item, assemblyStartDate, commissioningStartDate));
+                var item = line.SourceBomItemIds.Select(id => frozen.GetValueOrDefault(id)).OfType<BomItem>()
+                    .MinBy(i => i.Sequence);
+                manufacturing.Add(ManufacturingProcurementTracking.Row(root, project, package, line, part, item, assemblyStartDate, commissioningStartDate, manufacturingDay, follow));
             }
         }
         foreach (var line in published.Where(line => !line.IsPurchase && !covered.Contains(line.Item.ReleaseTrackingId) && !coveredItems.Contains(line.Item.Id)))
@@ -125,6 +147,9 @@ public sealed class U9ProcurementService(
                 ? latestRun.LastError ?? Interrupted : null,
             published.Count > 0 || manufacturing.Count > 0)
         {
+            ManufacturingVersion = trackProgress && project.OrganizationId is Guid organization
+                ? (follow ? "1" : "0") + ManufacturingRevision.Stamp(records.Where(r => r.State.CompanyId == organization)
+                    .Select(r => new ManufacturingRevision(r.State.ReleasePackageId, r.RowVersion)), manufacturingDay) : null,
             ManufacturingReadAt = manufacturing.Count > 0 ? timeProvider.GetUtcNow() : null,
             ProcurementSyncStatus = latestRun?.Status.ToString(),
             SnapshotPredatesRelease = snapshotAt < lastPublication,

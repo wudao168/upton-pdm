@@ -65,14 +65,33 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         board = await Board();
         Assert.All(board.Rows, r => { Assert.Single(r.Log.Entries); Assert.Equal(today.AddDays(1), r.Next); });
         var first = board.Rows[0];
+        var progressPath = $"/api/projects/{project.Id}/procurement-tracking";
+        async Task<string> Revision()
+        {
+            using var response = await admin.GetAsync(progressPath + "?manufacturingVersionOnly=true");
+            response.EnsureSuccessStatusCode();
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("manufacturingVersion").GetString()!;
+        }
+        var baseline = await Revision();
+        Assert.Equal(baseline, await Revision());
         var issue = new SupplyCommand(Guid.NewGuid(), first.LotId, first.Version, "Issue", "待补料", Party: "供应商");
         Assert.True((await admin.PostAsJsonAsync(post, new[] { issue })).IsSuccessStatusCode);
         board = await Board();
         Assert.Equal(1, board.Counts["未结异常"]);
+        var changed = await Revision();
+        Assert.NotEqual(baseline, changed);
+        var snapshot = (await admin.GetFromJsonAsync<ProjectProcurementTrackingResult>(progressPath))!;
+        Assert.Equal(changed, snapshot.ManufacturingVersion);
+        var batches = Assert.Single(snapshot.Items, i => i.Manufacturing is not null).Manufacturing!.Batches;
+        Assert.Equal(1, Assert.Single(batches, b => b.Id == first.LotId).External!.Issues);
+        Assert.Null(Assert.Single(batches, b => b.Route == "Self").External);
+        Assert.DoesNotContain("待补料", JsonSerializer.Serialize(snapshot));
         Assert.True((await admin.PostAsJsonAsync(post, new[] { new SupplyCommand(Guid.NewGuid(), first.LotId, board.Rows[0].Version,
             "Resolve", "到料", IssueId: issue.RequestId) })).IsSuccessStatusCode);
         board = await Board();
         Assert.Equal(0, board.Counts["未结异常"]);
+        Assert.NotEqual(changed, await Revision());
         Assert.True((await admin.PostAsJsonAsync(post, new[] { new SupplyCommand(Guid.NewGuid(), first.LotId, board.Rows[0].Version,
             "Promise", "生产调整", Date: today.AddDays(5)) })).IsSuccessStatusCode);
         var updated = (await Board()).Rows.Single(r => r.LotId == first.LotId);
@@ -448,6 +467,18 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Add(last, "Pass", 1);
         moves[^1] = moves[^1] with { SourceKind = "ReworkReceived" };
         await Persist();
+        var procurement = (await admin.GetFromJsonAsync<ProjectProcurementTrackingResult>(
+            $"/api/projects/{project.Id}/procurement-tracking"))!;
+        var resultLine = Assert.Single(procurement.Items, i => i.Manufacturing is not null).Manufacturing!;
+        var resultBatch = Assert.Single(resultLine.Batches, b => b.Id == last.Id);
+        var ext = resultBatch.External!;
+        Assert.Equal(1, resultBatch.QualifiedQuantity);
+        Assert.Equal(0, resultBatch.IssuedQuantity);
+        Assert.Equal(0, ext.PendingInspection + ext.PendingReentry + ext.PendingReinspection + ext.PendingResubmit);
+        Assert.Equal(2, ext.Rounds.Length);
+        Assert.All(ext.Rounds, round => { Assert.Equal(1, round.Delivered); Assert.Equal(1, round.Received); Assert.Equal(1, round.Inspected); });
+        Assert.Equal(later.Date, ext.Rounds[1].Promise);
+        Assert.All(resultLine.Batches.Where(b => b.Route == "Self"), b => Assert.Null(b.External));
         var finished = await SupplierRow();
         Assert.False(finished.Returning);
         Assert.Equal(1, finished.Delivered);
@@ -473,6 +504,10 @@ public sealed class ProductionSupplierPermissionApiTests(PdmApiFactory factory) 
         Assert.Equal(record.RowVersion, (await store.FindAsync(package.Id, default))!.RowVersion);
         Assert.Equal(1, detail.Quantity);
         Assert.Equal(1, detail.Received);
+        var operatorName = (await repo.FindUserAsync("admin", default))!.DisplayName;
+        Assert.False(string.IsNullOrWhiteSpace(operatorName) || operatorName == "admin");
+        Assert.Equal(operatorName, Assert.Single(detail.Events, e => e.Kind == "ExternalDelivered").Operator);
+        Assert.Null(record.State.Movements.Single(m => m.LotId == last.Id && m.Kind == "ExternalDelivered").ActorName);
         Assert.Equal(1, detail.Qualified);
         Assert.Equal(2, detail.Events.Count(e => e.Kind == "ReworkDelivered"));
         Assert.Equal(firstCycle, Assert.Single(detail.Events, e => e.Id == secondCycle).PreviousReworkId);

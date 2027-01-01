@@ -22,6 +22,11 @@ public static class ProcurementEndpointExtensions
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
+            if (context.Request.Query["manufacturingVersionOnly"] == "true")
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.Ok(new { ManufacturingVersion = await service.ReadManufacturingVersionAsync(projectId, actor, role, cancellationToken) });
+            }
             return Results.Ok(await service.ListProjectAsync(projectId, actor, role, cancellationToken));
         });
 

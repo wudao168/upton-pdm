@@ -223,5 +223,17 @@ public sealed class ProductionTrackingSettingsTests : IDisposable
         TenantContext.Set(new(Guid.NewGuid(), company, company, "admin", "Administrator", false, new HashSet<string>()));
         await CheckReminders(Open(), reopened, company, history, () => Open().ListProjectsAsync(default));
         await CheckCapacity(reopened, company);
+
+        var release = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        var day = SupplyRules.Day(at);
+        var initial = await store.CreateAsync(new(release, project, company, "Q", "版本复验", "RP",
+            ReleaseScope.NonStandardWithDrawing, at, [], [], []), default);
+        var stamp = await reopened.ManufacturingStampAsync(project, company, day, default);
+        Assert.Equal(ManufacturingRevision.Stamp([new(release, initial.RowVersion)], day), stamp);
+        Assert.Equal(ManufacturingRevision.Stamp([], day), await reopened.ManufacturingStampAsync(project, Guid.NewGuid(), day, default));
+        Assert.NotEqual(stamp, await reopened.ManufacturingStampAsync(project, company, day.AddDays(1), default));
+        Assert.True(await store.SaveAsync(initial with { RowVersion = initial.RowVersion + 1 }, initial.RowVersion, default));
+        Assert.NotEqual(stamp, await reopened.ManufacturingStampAsync(project, company, day, default));
     }
 }

@@ -151,6 +151,16 @@ export interface ProductionBatchControlInput {
   expectedRowVersion: number
 }
 export const productionPosts: Record<string, string> = { Reception: '生产签收', Machining: '机加', Packing: '包装', QualityReceiving: '质检收料', Inspection: '质量检验', Issue: '领用', SupplyChain: '供应链流转', MachiningReception: '机加主管接图', Trace: '资源组追溯（非必经）', Control: '流程管理' }
+// 旧分配记录把路线编码写进了备注。其他环节的人工原文保持不变。
+export function productionMovementNote(note?: string | null, kind = 'Assigned', displayName?: (account: string) => string) {
+  if (kind === 'Assigned') return note === 'External' ? '外协分配' : note === 'Self' ? '自制分配' : note
+  if (!note || kind !== 'AllocationChanged') return note
+  // 仅处理由 AllocationNote 写入的固定字段。供应商、日期和手填原因均保留原文。
+  const name = (value: string) => value === '—' ? value : displayName?.(value) || '姓名待补充'
+  return note.replace(/^(\S+ [\d.,]+ → \S+ [\d.,]+；供应商：[^；]*；负责人：)([^；]*?) → ([^；]*)(?=；承诺日期：)/,
+    (_, prefix, before, after) => `${prefix}${name(before)} → ${name(after)}`)
+}
+
 export const productionMovementLabels: Record<string, string> = { MachiningReceived: '机加主管接图', Trace: '资源组扫码追溯', Pause: '暂停流程', Resume: '恢复流程', ProductionReceived: '生产签收', Start: '机加开工', MachiningCompleted: '机加完工', PackingStarted: '包装接收', Packed: '包装完成／交检', QualityReceived: '质检收料', Pass: '检验合格', ConcessionAccepted: '让步接收', SupplierReturned: '供应商退货', Rework: '检验返工', Scrap: '检验报废', ReworkCompleted: '返工完成', ReworkDelivered: '重新交货', ReworkReceived: '重新收货', ReworkPromiseChanged: '调整返工交期', Issue: '确认领用', OutsideSent: '中间委外送出', OutsideReturned: '中间委外返回', ExternalDelivered: '外协交货', Assigned: '分配批次', Scheduled: '确认排程', AllocationChanged: '修改分配', PromiseChanged: '调整承诺日期', Cancelled: '取消业务需求', TaskCancelled: '取消加工任务', StageScrap: '环节报废', Transferred: '转新版' }
 export function selfProductionState(state: ProductionReleaseState, matches: (lot: ProductionLot) => boolean = () => true): ProductionReleaseState | undefined {
   return routeProductionState(state, 'Self', matches)

@@ -204,15 +204,17 @@ async function registerChange() {
     draft.number = draft.changeNote = draft.proposedQuantity = draft.proposedPrice = draft.proposedPromise = ''
   }
 }
-async function movementSaved() {
+async function movementUpdated(refresh?: { reason?: string }) {
   emit('changed')
-  success.value = '操作已保存。'
+  message.value = refresh?.reason ?? ''
+  success.value = refresh ? '' : '操作已保存。'
   await load(false)
 }
 </script>
 
 <template>
-  <section class="supply-detail" aria-label="外协跟单工作台" :aria-busy="loading || saving">
+  <section class="supply-detail" aria-label="外协跟单工作台" :aria-busy="loading || saving"
+    @input.capture="success = ''" @submit.capture="success = ''" @click.capture="success = ''">
     <header class="supply-detail-header">
       <div>
         <button ref="focusBack" type="button" class="pdm-secondary-action" :disabled="saving" @click="$emit('back')">{{ backLabel || '返回主表' }}</button>
@@ -468,7 +470,7 @@ async function movementSaved() {
     <ProductionLotAction v-if="loaded && operationKinds.length && (activeTab === '质检' ? can('production.inspect') :
       canAssign && (activeTab === '分批交付' ? row.pending : row.returning))"
       :key="activeTab + operation" :token="token" :username="username" :release-id="row.releaseId" :lot-id="row.lotId"
-      :kinds="operationKinds" :reinspection="operation === 'recheck'" @updated="movementSaved" />
+      :kinds="operationKinds" :reinspection="operation === 'recheck'" @updated="movementUpdated" />
   </section>
 </template>
 

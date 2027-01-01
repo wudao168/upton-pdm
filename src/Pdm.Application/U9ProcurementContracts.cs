@@ -244,12 +244,22 @@ public sealed record ProjectProcurementTrackingItem(
     public ManufacturingTracking? Manufacturing { get; init; }
 }
 
+public sealed record ManufacturingRound(int Number, decimal Rework, decimal Returned, decimal Delivered, decimal Received,
+    decimal Inspected, DateOnly? Promise, DateOnly? LastContact, DateOnly? NextContact);
+public sealed record ManufacturingHold(string Stage, decimal Quantity);
+public sealed record ExternalMaterialProgress(decimal PendingDelivery, decimal PendingReceipt, decimal PendingInspection,
+    decimal PendingResubmit, decimal PendingReentry, decimal PendingReinspection, decimal Scrapped, string? Node, bool NodeLate,
+    int? Issues, DateOnly? LastContact, DateOnly? NextContact, DateOnly? ReworkPromise, ManufacturingRound[] Rounds)
+{
+    public ManufacturingHold[] Holds { get; init; } = [];
+}
 public sealed record ManufacturingBatch(Guid Id, string Route, decimal Quantity, string Status,
     string? Supplier, string? Assignee, DateOnly? PromisedOn, decimal DeliveredQuantity,
     decimal SubmittedQuantity, decimal QualifiedQuantity, decimal IssuedQuantity,
     IReadOnlyList<ProductionMovement> History)
 {
     public decimal ConcededQuantity { get; init; }
+    public ExternalMaterialProgress? External { get; init; }
 }
 
 public sealed record ManufacturingTracking(Guid ReleasePackageId, Guid LineId, string Revision,
@@ -271,6 +281,7 @@ public sealed record ProjectProcurementTrackingResult(
     string? LastRefreshError,
     bool HasPublishedBom)
 {
+    public string? ManufacturingVersion { get; init; }
     public DateTimeOffset? ManufacturingReadAt { get; init; }
     public string? ProcurementSyncStatus { get; init; }
     public bool SnapshotPredatesRelease { get; init; }

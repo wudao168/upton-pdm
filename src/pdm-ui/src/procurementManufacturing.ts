@@ -1,10 +1,20 @@
-import { packageFlowLabel } from './productionTracking'
+import { packageFlowLabel, productionMovementNote } from './productionTracking'
 import type { ProjectProcurementTrackingItem } from './types'
 
 // 计划外采购也可归到非标件。只有旧版本缺少来源标志时才按分类兼容。
 export const isManufacturing = (row: ProjectProcurementTrackingItem) =>
   !!row.manufacturing || (row.isPurchase == null ? /非标件|NonStandard/.test(row.bomKind) : !row.isPurchase)
-export function manufacturingValue(row: ProjectProcurementTrackingItem, key: string): unknown {
+export function isManufacturingReady(row: ProjectProcurementTrackingItem) {
+  const demand = row.quantity ?? 0
+  return demand > 0 && !row.isDemandCanceled && row.manufacturing?.status !== '变更待处理'
+    && (row.manufacturing?.qualifiedQuantity ?? 0) >= demand
+}
+export function outstandingDates(batch: import('./types').ProcurementManufacturingBatch) {
+  const current = batch.external
+  if (!current || current.node == null || !current.pendingResubmit) return [batch.promisedOn]
+  return current.pendingDelivery ? [batch.promisedOn, current.reworkPromise] : [current.reworkPromise]
+}
+export function manufacturingValue(row: ProjectProcurementTrackingItem, key: string, displayName?: (account: string) => string): unknown {
   const m = row.manufacturing
   const flow = packageFlowLabel(m?.flowStatus)
   if (flow && (key === 'purchaseRequisitionStatus' || key === 'purchaseOrderStatus')) return flow
@@ -25,7 +35,17 @@ export function manufacturingValue(row: ProjectProcurementTrackingItem, key: str
     case 'buyerName': return m?.responsible
     case 'purchaseQuantity': return m?.assignedQuantity ?? 0
     case 'arrivedQuantity': return m?.submittedQuantity ?? 0
-    case 'purchaseRemark': return m?.latestNote
+    case 'purchaseRemark': {
+      const note = m?.latestNote
+      if (!note || (note !== 'External' && note !== 'Self' && !note.includes('；负责人：'))) return note
+      let latest: import('./productionTracking').ProductionMovement | undefined
+      for (const batch of m?.batches ?? []) {
+        for (const move of batch.history ?? []) {
+          if (move.note === note && (!latest || move.occurredAt > latest.occurredAt)) latest = move
+        }
+      }
+      return productionMovementNote(note, latest?.kind, displayName)
+    }
     case 'purchaseDeliveryDate': case 'latestDeliveryDate': return m?.forecastOn
     case 'requestedQuantity': case 'approvedQuantity': return row.quantity
     case 'inventoryQuantity': return Math.max(0, (m?.qualifiedQuantity ?? 0) - (m?.issuedQuantity ?? 0))
@@ -39,9 +59,9 @@ export function manufacturingValue(row: ProjectProcurementTrackingItem, key: str
 
 export function manufacturingStats(items: ProjectProcurementTrackingItem[], today: string) {
   const rows = items.filter(r => isManufacturing(r) && (r.quantity ?? 0) > 0)
-  const complete = (r: ProjectProcurementTrackingItem) => (r.manufacturing?.qualifiedQuantity ?? 0) >= (r.quantity ?? 0)
+  const complete = isManufacturingReady
   const open = rows.filter(r => !complete(r))
-  const pendingDates = (r: ProjectProcurementTrackingItem) => packageFlowLabel(r.manufacturing?.flowStatus) ? [] : r.manufacturing?.batches.filter(b=>b.quantity>b.qualifiedQuantity&&b.promisedOn).map(b=>b.promisedOn!) ?? []
+  const pendingDates = (r: ProjectProcurementTrackingItem) => packageFlowLabel(r.manufacturing?.flowStatus) ? [] : r.manufacturing?.batches.filter(b=>b.quantity>b.qualifiedQuantity).flatMap(outstandingDates) ?? []
   const late = (r: ProjectProcurementTrackingItem, target?: string | null) => !!target && [r.manufacturing?.forecastOn,...pendingDates(r)].some(date=>!!date&&date.slice(0,10)>target.slice(0,10))
   const critical = rows.filter(r => r.impactStage === 'Assembly' || r.impactStage === 'Commissioning')
   return {

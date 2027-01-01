@@ -1670,8 +1670,12 @@ export function startU9InventoryFullSync(token: string): Promise<{ message: stri
   return requestJson<{ message: string }>('/api/u9-inventory-sync/run', { method: 'POST' }, token)
 }
 
-export function getProjectProcurementTracking(projectId: string, token: string): Promise<ProjectProcurementTrackingResult> {
-  return requestJson<ProjectProcurementTrackingResult>(`/api/projects/${projectId}/procurement-tracking`, {}, token)
+export function getProjectProcurementTracking(projectId: string, token: string, signal?: AbortSignal): Promise<ProjectProcurementTrackingResult> {
+  return requestJson<ProjectProcurementTrackingResult>(`/api/projects/${projectId}/procurement-tracking`, signal ? { signal } : {}, token)
+}
+
+export function getManufacturingVersion(projectId: string, token: string, signal: AbortSignal) {
+  return requestJson<{ manufacturingVersion?: string }>(`/api/projects/${projectId}/procurement-tracking?manufacturingVersionOnly=true`, { signal, cache: 'no-store' }, token)
 }
 
 export function saveProcurementReturn(projectId: string, input: import('./types').ProcurementReturnInput, token: string) {
@@ -3473,10 +3477,11 @@ export function readProjectSpreadsheetPreview(projectId: string, fileId: string,
     30_000, 'Excel 预览加载超时，请稍后重试。')
 }
 export async function downloadExteriorSupplyFile(releaseId: string, lotId: string, fileId: string, name: string, token: string) {
+  const target = await chooseDownloadFile(name)
   const path = '/api/production-tracking/supply/' + encodeURIComponent(releaseId) + '/lots/' + encodeURIComponent(lotId)
   const response = await fetch(apiBase + path + '/attachments/' + encodeURIComponent(fileId), { headers: authenticatedHeaders(token), cache: 'no-store' })
   if (!response.ok) throw new PdmApiError('无法读取外协附件，请核对项目授权后刷新。', response.status)
-  await downloadGeneratedFile(await response.blob(), name)
+  await saveDownload(await response.blob(), name, target)
 }
 
 export async function downloadProjectFile(projectId: string, file: ProjectFile, token: string, versionId?: string, preview = false, signal?: AbortSignal): Promise<void> {

@@ -13,6 +13,11 @@ const selectedRow = computed(() => {
   const batch = selected.value
   return batch && rows.value.find(row => row.releaseId === batch.releaseId && row.lotId === batch.lotId)
 })
+const actionWarning = ref('')
+function actionUpdated(reload?: { reason?: string }) {
+  actionWarning.value = reload?.reason ?? ''
+  refresh.value++
+}
 const source = ref(''), search = ref(''), stage = ref('待办理'), refresh = ref(0)
 const loading = ref(false), error = ref(''), open = ref(false), receiving = ref(false), returned = ref(false)
 const visible = computed(() => rows.value.filter(r => (!source.value || r.route === source.value)
@@ -20,6 +25,7 @@ const visible = computed(() => rows.value.filter(r => (!source.value || r.route 
   && (stage.value === '全部' || (['待办理', '待收货'].includes(stage.value) && r.toReceive > 0)
     || (['待办理', '待检验'].includes(stage.value) && r.toInspect > 0)
     || (stage.value === '返工待收货' && r.toReceiveAgain) || (stage.value === '待复检' && r.toReinspect))))
+watch(open, () => { actionWarning.value = '' })
 watch(() => [props.active, props.token, props.username], () => { open.value = false; selected.value = undefined })
 watch(() => [props.active, props.token, props.username, refresh.value], async (_, __, invalidate) => {
   const request = new AbortController()
@@ -74,6 +80,7 @@ function handle(row: QualityLot, receipt: boolean, again = false) {
     </div>
     <el-drawer v-model="open" append-to-body destroy-on-close :close-on-click-modal="false" size="min(540px, 100vw)" :title="returned ? (receiving ? '重新收货' : '复检') : (receiving ? '质量收货' : '质量检验')">
       <template v-if="selected">
+        <p v-if="actionWarning" role="alert">{{ actionWarning }}</p>
         <p>{{ selected.project }} · {{ selected.package }} · {{ selected.drawing }} {{ selected.revision }} · {{ selected.name }}</p>
         <p>{{ selected.route === 'Self' ? '自制' : '外协' }} · {{ selected.lotId }}</p>
         <p v-if="returned && selectedRow">外协返工 · {{ selectedRow.reworkReason || '未记录原因' }} · 本批{{ receiving ? '待重新收货' : '待复检' }} {{ (receiving ? selectedRow.toReceiveAgain : selectedRow.toReinspect) ?? 0 }}</p>
@@ -81,7 +88,7 @@ function handle(row: QualityLot, receipt: boolean, again = false) {
         <p v-else-if="returned && error" role="alert">{{ error }}</p>
         <p v-else-if="returned" role="status">质量队列中已无该批次，请关闭窗口后查看。</p>
         <ProductionLotAction :reinspection="returned && !receiving" :token="token" :username="username" :release-id="selected.releaseId" :lot-id="selected.lotId"
-          :kinds="receiving ? [returned ? 'ReworkReceived' : 'QualityReceived'] : ['Pass', 'Rework', 'Scrap', 'ConcessionAccepted', 'SupplierReturned']" @updated="refresh++" />
+          :kinds="receiving ? [returned ? 'ReworkReceived' : 'QualityReceived'] : ['Pass', 'Rework', 'Scrap', 'ConcessionAccepted', 'SupplierReturned']" @updated="actionUpdated" />
       </template>
     </el-drawer>
   </section>

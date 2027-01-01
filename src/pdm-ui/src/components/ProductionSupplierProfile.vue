@@ -109,8 +109,7 @@ function openFollow(project: string, target: SupplyTraceTarget) { follow.value =
     </template>
     <template v-else-if="mode">
       <form class="pdm-toolbar supplier-profile__filters" @submit.prevent="applySearch">
-        <SearchField><input v-model="search" type="search" aria-label="搜索供应商批次" placeholder="项目/图号/批次"></SearchField>
-        <button type="submit" class="pdm-secondary-action" :disabled="loading">搜索</button>
+        <SearchField @search="applySearch"><input v-model="search" type="search" aria-label="搜索供应商批次" placeholder="项目/图号/批次"></SearchField>
         <button type="button" class="pdm-secondary-action" :disabled="loading" @click="revision++">刷新</button>
       </form>
       <p v-if="loading" role="status">正在读取供应商批次…</p>

@@ -131,8 +131,21 @@ public sealed record IncludeExistingProductionRelease(DateTimeOffset VerifiedAt,
     IReadOnlyList<string> VerifiedMaterialKeys, IReadOnlyList<ProductionOpeningLot> Lots,
     string VerificationNote);
 
+public sealed record ManufacturingRevision(Guid ReleaseId, long Version)
+{
+    public static string Stamp(IEnumerable<ManufacturingRevision> items, DateOnly day)
+    {
+        var text = day.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture) + "|" +
+            string.Join('|', items.OrderBy(x => x.ReleaseId).Select(x => $"{x.ReleaseId:N}/{x.Version}"));
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+}
+
 public partial interface IProductionTrackingStore
 {
+    async Task<string> ManufacturingStampAsync(Guid projectId, Guid companyId, DateOnly day, CancellationToken ct) =>
+        ManufacturingRevision.Stamp((await ListProjectAsync(projectId, ct)).Where(r => r.State.CompanyId == companyId)
+            .Select(r => new ManufacturingRevision(r.State.ReleasePackageId, r.RowVersion)), day);
     Task<ProductionScanCatalog> ScanCatalogAsync(Guid companyId, CancellationToken ct);
     Task<bool> SaveScanCatalogAsync(ProductionScanCatalog catalog, long expectedVersion, CancellationToken ct);
     Task<DateTimeOffset> ActivationAtAsync(CancellationToken ct);
@@ -546,6 +559,9 @@ public sealed partial class ProductionTrackingService(IPdmRepository repository,
         }
         throw new UnauthorizedAccessException("当前账号无权查看该项目的生产状态，请核对权限中心的授权范围。");
     }
+
+    internal Task<string> ManufacturingStampAsync(Guid projectId, Guid companyId, DateOnly day, CancellationToken ct) =>
+        store.ManufacturingStampAsync(projectId, companyId, day, ct);
 
     internal async Task<IReadOnlyList<ProductionTrackingRecord>> ProcurementAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
