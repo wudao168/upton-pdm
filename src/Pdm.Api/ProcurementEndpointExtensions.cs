@@ -68,6 +68,9 @@ public static class ProcurementEndpointExtensions
         api.MapGet("/u9-procurement-sync/status", async (
             HttpContext context,
             U9ProcurementService service,
+            IU9ProcurementRepository store,
+            IU9SyncPolicyStore policies,
+            TimeProvider clock,
             Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
             U9ProcurementSyncCoordinator coordinator,
             CancellationToken cancellationToken) =>
@@ -75,11 +78,38 @@ public static class ProcurementEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             var settings = await service.GetSettingsAsync(actor, role, cancellationToken);
             var latestRun = await service.GetLatestRunAsync(cancellationToken);
+            var recentRuns = await service.GetRecentRunsAsync(cancellationToken);
+            var policy = await policies.ReadAsync("procurement", null, cancellationToken) ?? U9SyncPolicyDefaults.Procurement(settings);
+            var now = clock.GetUtcNow();
             return Results.Ok(new
             {
                 Settings = MapSettings(settings),
                 LastSuccessAt = await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Procurement, cancellationToken),
-                LatestRun = latestRun is null ? null : MapRun(latestRun, coordinator.Progress(latestRun.Id))
+                LatestRun = latestRun is null ? null : MapRun(latestRun, coordinator.Progress(latestRun.Id)),
+                RecentRuns = recentRuns.Select(run => MapRun(run, null)),
+                NextActiveAt = settings.AutoSyncEnabled ? policy.Schedule.Next(
+                    LastAttempt(await store.ListRunsAsync("ScheduledActive", 1, cancellationToken)), now) : null,
+                NextOrdinaryAt = settings.AutoSyncEnabled ? policy.OrdinarySchedule.Next(
+                    LastAttempt(await store.ListRunsAsync("ScheduledOrdinary", 1, cancellationToken)), now) : null
+            });
+        });
+
+        api.MapGet("/u9-procurement-sync/scope", async (HttpContext context, U9ProcurementService service,
+            IU9SyncPolicyStore policies, IPdmRepository repository, TimeProvider clock, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            var settings = await service.GetSettingsAsync(actor, role, ct);
+            var policy = await policies.ReadAsync("procurement", null, ct) ?? U9SyncPolicyDefaults.Procurement(settings);
+            var headers = await repository.ListProjectHeadersAsync(ct);
+            var now = clock.GetUtcNow();
+            var active = ProcurementSyncScope.Select(headers, now, policy, "ScheduledActive", null).Length;
+            var ordinary = ProcurementSyncScope.Select(headers, now, policy, "ScheduledOrdinary", null).Length;
+            var all = ProcurementSyncScope.Select(headers, now, policy, "Full", null).Length;
+            var dateEligible = ProcurementSyncScope.Select(headers, now, policy with { AutomaticStartProjectCode = null }, "Manual", null).Length;
+            return Results.Ok(new
+            {
+                Active = active, Ordinary = ordinary, Historical = all - dateEligible,
+                ExcludedByStartProject = dateEligible - active - ordinary, StartProjectCode = policy.AutomaticStartProjectCode
             });
         });
 
@@ -99,15 +129,36 @@ public static class ProcurementEndpointExtensions
             HttpContext context,
             U9ProcurementService service,
             U9ProcurementSyncCoordinator coordinator,
+            IPdmRepository repository,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             _ = await service.GetSettingsAsync(actor, role, cancellationToken);
-            if (!coordinator.TryStart(actor, "Manual"))
+            var projectCode = context.Request.Query["projectCode"].ToString().Trim();
+            var full = context.Request.Query["mode"] == "full";
+            if (projectCode.Length > 0)
+            {
+                var headers = await repository.ListProjectHeadersAsync(cancellationToken);
+                var projects = headers.Where(item =>
+                    item.IsActive && string.Equals(item.Code, projectCode, StringComparison.OrdinalIgnoreCase)).ToArray();
+                if (projects.Length != 1 || projects[0].OrganizationId != TenantContext.CompanyId ||
+                    !await repository.HasProjectReadAccessAsync(projects[0].Id, actor, role, cancellationToken))
+                    throw new PdmNotFoundException("未找到当前公司中可查看的启用项目。");
+                var selected = projects[0];
+                var family = selected.RootProjectId ?? selected.ParentProjectId ?? selected.Id;
+                foreach (var related in headers.Where(item => item.IsActive && item.Id != selected.Id &&
+                    item.OrganizationId == selected.OrganizationId && (item.RootProjectId ?? item.ParentProjectId ?? item.Id) == family))
+                    if (!await repository.HasProjectReadAccessAsync(related.Id, actor, role, cancellationToken))
+                        throw new UnauthorizedAccessException("当前账号无法查看该项目组的全部启用项目，请由具备项目组权限的人员补查。");
+            }
+            if (!coordinator.TryStart(actor, projectCode.Length > 0 ? "Project" : full ? "Full" : "Manual", projectCode))
                 return Results.Conflict(new { Message = "项目采购与出入库同步正在运行，请稍后刷新状态。" });
             return Results.Accepted("/api/u9-procurement-sync/status", new { Message = "U9C 项目采购与出入库同步已在后台启动。" });
         });
     }
+
+    private static DateTimeOffset? LastAttempt(IReadOnlyList<U9ProcurementSyncRun> runs) =>
+        runs.FirstOrDefault() is { } run ? run.CompletedAt ?? run.StartedAt : null;
 
     private static object MapSettings(U9ProcurementSyncSettings settings) => new
     {

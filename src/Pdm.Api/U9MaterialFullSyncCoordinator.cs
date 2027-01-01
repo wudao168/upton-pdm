@@ -13,12 +13,12 @@ public sealed class U9MaterialFullSyncCoordinator(
     private readonly object gate = new();
     private Task? activeRun;
 
-    public bool TryStart(string actor, string triggerKind, U9MaterialFullSyncSettings? settings = null)
+    public bool TryStart(string actor, string triggerKind, U9MaterialFullSyncSettings? settings = null, U9SyncDue? due = null)
     {
         lock (gate)
         {
             if (activeRun is { IsCompleted: false }) return false;
-            activeRun = RunAsync(actor, triggerKind, settings);
+            activeRun = RunAsync(actor, triggerKind, settings, due);
             return true;
         }
     }
@@ -42,24 +42,37 @@ public sealed class U9MaterialFullSyncCoordinator(
         await runs.WithRunAsync(U9ScheduledSyncKind.Materials, async ct =>
         {
             await using var scope = scopeFactory.CreateAsyncScope();
-            result = await scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>()
-                .SynchronizeCodesAsync(codes, actor, ct);
+            var policy = await scope.ServiceProvider.GetRequiredService<IU9SyncPolicyStore>().ReadAsync("materials", null, ct) ?? new();
+            await scope.ServiceProvider.GetRequiredService<U9SyncExecution>().RunAsync(new("materials", Lane: "按料号"),
+                policy, null, async token =>
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    deadline.CancelAfter(TimeSpan.FromMinutes(policy.TimeoutMinutes));
+                    using var requestTimeout = new U9SyncRequestTimeout(policy);
+                    result = await scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>()
+                        .SynchronizeCodesAsync(codes, actor, deadline.Token);
+                    return true;
+                }, ct);
         }, cancellationToken);
         return result;
     }
 
-    private async Task RunAsync(string actor, string triggerKind, U9MaterialFullSyncSettings? settings)
+    private async Task RunAsync(string actor, string triggerKind, U9MaterialFullSyncSettings? settings, U9SyncDue? due)
     {
         try
         {
             await runs.WithRunAsync(U9ScheduledSyncKind.Materials, async ct =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
+                var policy = await scope.ServiceProvider.GetRequiredService<IU9SyncPolicyStore>()
+                    .ReadAsync("materials", null, ct) ?? new();
                 var synchronization = scope.ServiceProvider.GetRequiredService<U9MaterialFullSyncService>();
-                var run = await synchronization.SynchronizeAsync(actor, triggerKind, ct, settings);
-                logger.LogInformation(
-                    "U9C material full synchronization completed: {Status}; categories {Completed}/{Total}; created {Created}; refreshed {Refreshed}; skipped {Skipped}.",
-                    run.Status, run.CompletedCategoryCount, run.CategoryCount, run.CreatedCount, run.RefreshedCount, run.SkippedCount);
+                await scope.ServiceProvider.GetRequiredService<U9SyncExecution>().RunAsync(new("materials"), policy, due,
+                    async token =>
+                    {
+                        var run = await synchronization.SynchronizeAsync(actor, triggerKind, token, settings);
+                        return run.Status == U9MaterialFullSyncStatus.Succeeded && run.SkippedCount == 0;
+                    }, ct);
             }, applicationLifetime.ApplicationStopping);
         }
         catch (OperationCanceledException) when (applicationLifetime.ApplicationStopping.IsCancellationRequested)

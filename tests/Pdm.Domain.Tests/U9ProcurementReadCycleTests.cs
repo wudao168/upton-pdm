@@ -92,21 +92,22 @@ public sealed partial class U9ProcurementServiceTests
             var tuning = new U9ProcurementSyncTuning { FullCheckHours = 1, PageSize = 4 };
             var client = new U9OpenApiClient(http, procurementTuning: tuning);
             var store = new MySqlU9ProcurementRepository(options);
-            async Task<U9ProcurementProgress> Run()
+            async Task<U9ProcurementProgress> Run(int? documentDays = null, IU9SyncPolicyStore? policies = null)
             {
                 clock.Advance(1);
                 var service = new U9ProcurementService(new MySqlU9ProcurementRepository(options), materials,
-                    (IPdmRepository)fixture.Projects, new InMemoryProjectPlanningRepository(), fixture, client, client, clock, tuning: tuning);
+                    (IPdmRepository)fixture.Projects, new InMemoryProjectPlanningRepository(), fixture, client, client, clock,
+                    tuning: tuning, policies: policies);
                 var timings = new U9ProcurementTimings();
-                var run = await service.SynchronizeAsync("fixture", "Scheduled", default, timings);
+                var run = await service.SynchronizeAsync("fixture", "Scheduled", default, timings, documentDays: documentDays);
                 return timings.Progress(run.Id)!;
             }
             fixture.Projects.Enabled = false;
-            await Assert.ThrowsAsync<PdmRuleException>(Run);
+            await Assert.ThrowsAsync<PdmRuleException>(() => Run());
             Assert.Null((await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             fixture.Projects.Enabled = true;
             handler.FailAfterPr = true;
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(Run);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run());
             Assert.Null((await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             handler.FailAfterPr = false;
             var resume = await Run();
@@ -117,12 +118,12 @@ public sealed partial class U9ProcurementServiceTests
             Assert.Equal(5, (await store.ListForProjectAsync("P1", null, default)).Count);
             var baseline = (await store.GetSettingsAsync(default)).CurrentSnapshotRunId;
             handler.EmptyIndex = true;
-            await Assert.ThrowsAsync<PdmRuleException>(Run);
+            await Assert.ThrowsAsync<PdmRuleException>(() => Run());
             Assert.Equal(baseline, (await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             handler.EmptyIndex = false;
             handler.Changed = true;
             handler.OmitDetail = true;
-            await Assert.ThrowsAsync<PdmRuleException>(Run);
+            await Assert.ThrowsAsync<PdmRuleException>(() => Run());
             Assert.Equal(baseline, (await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             Assert.Equal(5, (await store.ListForProjectAsync("P1", null, default)).Count);
             handler.OmitDetail = false;
@@ -154,10 +155,10 @@ public sealed partial class U9ProcurementServiceTests
             Assert.True(repaired.FallbackPages > 0);
             baseline = (await store.GetSettingsAsync(default)).CurrentSnapshotRunId;
             handler.BeforeFinish = () => fixture.Projects.Enabled = false;
-            await Assert.ThrowsAsync<PdmRuleException>(Run);
+            await Assert.ThrowsAsync<PdmRuleException>(() => Run());
             Assert.Equal(baseline, (await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             handler.BeforeFinish = null;
-            var noProjects = await Assert.ThrowsAsync<PdmRuleException>(Run);
+            var noProjects = await Assert.ThrowsAsync<PdmRuleException>(() => Run());
             Assert.Contains("未读取到启用的项目号", noProjects.Message);
             Assert.Equal(baseline, (await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             fixture.Projects.Enabled = true;
@@ -166,6 +167,34 @@ public sealed partial class U9ProcurementServiceTests
             Assert.False(scopeChange.Resuming);
             Assert.Equal("全量核对", scopeChange.Mode);
             Assert.Empty(await store.ListForProjectAsync("P1", null, default));
+
+            fixture.Projects.Project = fixture.Projects.Project with { Code = "P1" };
+            handler.WindowDate = DateOnly.FromDateTime(clock.GetUtcNow().ToOffset(U9SyncSchedule.BeijingOffset).DateTime);
+            var schedulerPolicies = new U9SyncPolicyStore(Options.Create(new PdmDatabaseOptions { Provider = "InMemory" }));
+            handler.Changed = false;
+            await Run(30, schedulerPolicies);
+            handler.Changed = true;
+            using var trace = new U9SyncTrace(new());
+            await Run(30, schedulerPolicies);
+            Assert.True(handler.DateReads > 0);
+            var revised = await store.ListForProjectAsync("P1", null, default);
+            Assert.Equal(12, revised.Single(row => row.RecordKind == "PR" && row.LineId == "1").RequestedQuantity);
+            var oldCancelled = revised.Single(row => row.RecordKind == "PR" && row.LineId == "2");
+            Assert.True(oldCancelled.IsCanceled);
+            Assert.True(oldCancelled.BusinessDate < clock.GetUtcNow().AddDays(-30));
+            var backfill = revised.Single(row => row.RecordKind == "PR" && row.LineId == "6");
+            Assert.True(backfill.BusinessDate < clock.GetUtcNow().AddDays(-30));
+            Assert.True(backfill.SourceCreatedAt > clock.GetUtcNow().AddDays(-3));
+            Assert.Equal(-2, revised.Single(row => row.RecordKind == "RCV").MovementQuantity);
+            handler.RejectWindow = true;
+            await Run(30, schedulerPolicies);
+            revised = await store.ListForProjectAsync("P1", null, default);
+            Assert.Equal(13, revised.Single(row => row.RecordKind == "PR" && row.LineId == "1").RequestedQuantity);
+            clock.Advance(61);
+            await Run(30, schedulerPolicies);
+            var complete = await store.ListForProjectAsync("P1", null, default);
+            Assert.Equal(revised.Select(Normalize).OrderBy(row => row.RecordKind).ThenBy(row => row.LineId),
+                complete.Select(Normalize).OrderBy(row => row.RecordKind).ThenBy(row => row.LineId));
         }
         finally
         {
@@ -175,7 +204,9 @@ public sealed partial class U9ProcurementServiceTests
 
     private sealed class RevisionHandler : HttpMessageHandler
     {
-        public bool Changed, OmitDetail, EmptyIndex, MissingVersion, FailAfterPr;
+        public bool Changed, OmitDetail, EmptyIndex, MissingVersion, FailAfterPr, RejectWindow;
+        public DateOnly? WindowDate;
+        public int DateReads;
         public Action? BeforeFinish;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -186,16 +217,38 @@ public sealed partial class U9ProcurementServiceTests
             if (entity == "POLine" && FailAfterPr) throw new OperationCanceledException();
             if (entity == "TransferFormSL") BeforeFinish?.Invoke();
             var filters = body["Filters"]!.AsArray();
+            if (WindowDate is { } receiptDate && entity == "RcvLine" &&
+                filters.Any(filter => filter!["Field"]!.ToString() == "Project.Code" && filter["Value"]!.ToString() == "P1"))
+            {
+                var receipt = JsonNode.Parse("""
+                    {"ID":"IN1","DocLineNo":"1","Receivement":{"DocNo":"R1","Org":{"Code":"7"},"RcvDocType":{"Code":"RCV01"}},
+                     "Status":"已入库","ItemInfo":{"ItemCode":"NEW"},"Project":{"Code":"P1"},"RcvQtyTU":2}
+                    """)!;
+                receipt["Receivement"]!["BusinessDate"] = receiptDate.AddDays(-90).ToString("yyyy-MM-dd");
+                receipt["ConfirmDate"] = receiptDate.AddDays(-90).ToString("yyyy-MM-dd");
+                receipt["SysVersion"] = Changed ? 2 : 1;
+                receipt["ModifiedOn"] = receiptDate.ToString("yyyy-MM-dd");
+                receipt["RcvQtyTU"] = Changed ? -2 : 2;
+                return Response(JsonSerializer.Serialize(new { ResCode = 0, TotalCount = 1, Data = new[] { receipt } }));
+            }
             if (entity != "PRLine" || filters[0]!["Field"]!.ToString() != "Project.Code" ||
                 filters[0]!["Value"]!.ToString() != "P1") return Response(Empty);
             var selected = filters.SingleOrDefault(f => f!["Field"]!.ToString() == "ID");
-            int[] ids = Changed ? [1, 2, 4, 6] : [1, 2, 3, 4, 5];
+            int[] ids = Changed ? WindowDate.HasValue ? [1, 2, 3, 4, 5, 6] : [1, 2, 4, 6] : [1, 2, 3, 4, 5];
             if (selected is not null)
             {
                 if (OmitDetail) return Response(Empty);
                 ids = selected["Value"]!.ToString().Split(',').Select(int.Parse).ToArray();
             }
             var columns = body["ReturnFields"]!.AsArray().Select(x => x!.ToString()).ToHashSet();
+            var dateFilter = filters.SingleOrDefault(f => f!["Field"]!.ToString() == "PR.BusinessDate");
+            if (dateFilter is not null)
+            {
+                DateReads++;
+                if (RejectWindow) return Response("""{"ResCode":500,"ResMsg":"日期条件不可用"}""");
+                var dates = dateFilter["Value"]!.ToString().Split(',').ToHashSet();
+                ids = ids.Where(id => dates.Contains(DateFor(id).ToString("yyyy-MM-dd") + " 00:00:00")).ToArray();
+            }
             if (EmptyIndex && !columns.Contains("ReqQtyReqUOM")) return Response(Empty);
             var page = body["PageIndex"]!.GetValue<int>();
             var data = new JsonArray();
@@ -203,14 +256,21 @@ public sealed partial class U9ProcurementServiceTests
             {
                 var row = JsonNode.Parse(Requisition)!["Data"]![0]!.DeepClone();
                 row["ID"] = id.ToString();
-                if (!MissingVersion) row["SysVersion"] = Changed && id == 1 ? 2 : 1;
+                if (!MissingVersion) row["SysVersion"] = Changed && id == 1 ? RejectWindow ? 3 : 2 : 1;
                 row["ModifiedOn"] = "2026-12-31T00:00:00";
-                if (Changed && id == 1) row["ReqQtyReqUOM"] = "12";
+                if (WindowDate is { } now)
+                {
+                    row["PR"]!["BusinessDate"] = DateFor(id).ToString("yyyy-MM-dd");
+                    row["CreatedOn"] = (id == 6 ? now : DateFor(id)).ToString("yyyy-MM-dd");
+                }
+                if (Changed && id == 1) row["ReqQtyReqUOM"] = RejectWindow ? "13" : "12";
                 if (Changed && id == 2) row["PR"]!["Cancel"] = new JsonObject { ["Canceled"] = true };
                 if (!columns.Contains("ReqQtyReqUOM")) row.AsObject().Remove("ReqQtyReqUOM");
                 data.Add(row);
             }
             return Response(JsonSerializer.Serialize(new { ResCode = 0, TotalCount = ids.Length, Data = data }));
+
+            DateOnly DateFor(int id) => id is 1 or 3 or 4 ? WindowDate!.Value : WindowDate!.Value.AddDays(-90);
         }
     }
 }

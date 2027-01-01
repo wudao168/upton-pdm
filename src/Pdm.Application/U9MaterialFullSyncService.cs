@@ -22,7 +22,8 @@ public sealed class U9MaterialFullSyncService(
     IU9SecretProtector secretProtector,
     IU9OpenApiClient client,
     TimeProvider timeProvider,
-    U9MaterialSyncTuning? tuning = null)
+    U9MaterialSyncTuning? tuning = null,
+    IU9SyncPolicyStore? policies = null)
 {
     private readonly U9MaterialSyncTuning options = tuning ?? new();
     private const int FallbackReferencePageSize = 200;
@@ -194,14 +195,20 @@ public sealed class U9MaterialFullSyncService(
         string actor, string triggerKind, CancellationToken cancellationToken, U9MaterialFullSyncSettings? settings = null)
     {
         // 先读分类再取设置，避免首次维护分类时混用未冻结的旧设置和修改后的开放创建标记。
-        var allCategories = await ListAllCategoriesAsync(cancellationToken);
-        settings ??= await materials.GetU9MaterialFullSyncSettingsAsync(cancellationToken);
+        MaterialCategory[] allCategories;
+        using (U9SyncTrace.Stage("读取配置"))
+        {
+            allCategories = await ListAllCategoriesAsync(cancellationToken);
+            settings ??= await materials.GetU9MaterialFullSyncSettingsAsync(cancellationToken);
+        }
         settings = ResolveScope(settings, allCategories);
         RequireScope(settings);
         var selected = settings.CategoryCodes!.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var categories = allCategories.Where(category => selected.Contains(category.Code)).ToArray();
         var previous = await GetLatestRunAsync(cancellationToken);
-        var idleLimit = TimeSpan.FromMinutes(Math.Clamp(options.IdleMinutes, 1, 1440));
+        var timing = policies is null ? null : await policies.ReadAsync("materials", null, cancellationToken);
+        using var requestTimeout = new U9SyncRequestTimeout(timing);
+        var idleLimit = TimeSpan.FromMinutes(Math.Clamp(timing?.TimeoutMinutes ?? options.IdleMinutes, 1, 1440));
         using var idle = new CancellationTokenSource(idleLimit, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
         cancellationToken = linked.Token;
@@ -223,7 +230,7 @@ public sealed class U9MaterialFullSyncService(
             cancellationToken.ThrowIfCancellationRequested();
             idle.CancelAfter(idleLimit);
             if (category == progress.CategoryCode && stage == progress.Stage
-                && now - lastSaved < TimeSpan.FromSeconds(Math.Clamp(options.ProgressSeconds, 1, 30))) return;
+                && now - lastSaved < TimeSpan.FromSeconds(timing?.ProgressSeconds ?? Math.Clamp(options.ProgressSeconds, 1, 30))) return;
             await materials.SaveU9MaterialFullSyncRunAsync(run, cancellationToken);
             lastSaved = now;
         }
@@ -235,8 +242,8 @@ public sealed class U9MaterialFullSyncService(
             var prior = previous?.Progress?.Scope == scope ? previous.Progress : null;
             var unfinished = previous != null && (previous.Status != U9MaterialFullSyncStatus.Succeeded || previous.SkippedCount > 0);
             var full = triggerKind != "Scheduled" || unfinished && prior?.IsFull == true || prior?.LastFullAt is not { } lastFull
-                || startedAt - lastFull >= TimeSpan.FromHours(Math.Clamp(options.FullIntervalHours, 1, 8760));
-            var resume = unfinished && prior != null && prior.IsFull == full;
+                || startedAt - lastFull >= TimeSpan.FromHours(timing?.FullCheckHours ?? Math.Clamp(options.FullIntervalHours, 1, 8760));
+            var resume = (timing?.Resume ?? true) && unfinished && prior != null && prior.IsFull == full;
             var progress = new U9MaterialSyncProgress(scope, resume ? prior!.CycleId : Guid.NewGuid(),
                 full, resume, prior?.LastFullAt, null, "准备对账", 0, null, 0, startedAt);
             if (unfinished && previous != null)
@@ -277,6 +284,8 @@ public sealed class U9MaterialFullSyncService(
 
             await Report(null, "核对库存规划", 0, null, 0, null);
             var stockPlanToken = await AuthenticateAsync(configuration, clientSecret, cancellationToken);
+            using (U9SyncTrace.Stage("核对库存规划"))
+            {
             var priorStockPlans = await materials.ListStockedMaterialPlansAsync(configuration.EnterpriseCode, configuration.OrganizationCode, cancellationToken);
             var stockPlans = await client.QueryStockPlansAsync(configuration.BaseUrl, stockPlanToken,
                 configuration.EnterpriseCode, configuration.OrganizationCode, timeProvider.GetUtcNow(), cancellationToken);
@@ -294,6 +303,7 @@ public sealed class U9MaterialFullSyncService(
                     await Report(null, "核对库存规划", run.Progress!.Processed + missingCodes.Length, null, 0, null);
                 }
             }
+            }
             // Finalization may still roll back. Retain the previous full-run timestamp in the failure path.
             var final = Aggregate(run, results, completed: true);
             var complete = final.Status == U9MaterialFullSyncStatus.Succeeded && final.SkippedCount == 0;
@@ -304,7 +314,10 @@ public sealed class U9MaterialFullSyncService(
                 Processed = final.DiscoveredCount, Reused = results.Sum(r => r.ReusedCount)
             }};
             // Persist verified absences only alongside the successful final run, never during an incomplete cycle.
-            run = await materials.SaveU9MaterialFullSyncRunAsync(final, cancellationToken, complete ? verifiedMissing : null);
+            using (U9SyncTrace.Stage("提交对账结果"))
+                run = await materials.SaveU9MaterialFullSyncRunAsync(final, cancellationToken, complete ? verifiedMissing : null);
+            U9SyncTrace.Count("提交对账结果", final.DiscoveredCount);
+            if (complete) U9SyncTrace.MarkCommitted();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -396,9 +409,15 @@ public sealed class U9MaterialFullSyncService(
         for (var pageIndex = 0; ; pageIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Task<U9MaterialCodePage> ReadPageAsync() => client.QueryCategoryMaterialCodesAsync(
-                configuration.BaseUrl, token, configuration.OrganizationCode, category.Code,
-                pageIndex, referencePageSize, cancellationToken);
+            async Task<U9MaterialCodePage> ReadPageAsync()
+            {
+                using var trace = U9SyncTrace.Stage("读取料号清单");
+                U9SyncTrace.Count("读取料号清单", requests: 1);
+                var result = await client.QueryCategoryMaterialCodesAsync(configuration.BaseUrl, token, configuration.OrganizationCode,
+                    category.Code, pageIndex, referencePageSize, cancellationToken);
+                U9SyncTrace.Count("读取料号清单", result.Codes.Count);
+                return result;
+            }
             U9MaterialCodePage page;
             try
             {
@@ -491,8 +510,10 @@ public sealed class U9MaterialFullSyncService(
                         plan.SafetyStockQuantity.Value, plan.ReorderQuantity, plan.IsEffective.Value,
                         plan.UnitCode, plan.UnitName, timeProvider.GetUtcNow()));
             }
+            using var trace = U9SyncTrace.Stage("提交料品批次");
             var saved = await materials.ApplyU9BatchAsync(new(category.Code, progress.Scope, progress.CycleId,
                 runId, entries, plans), cancellationToken);
+            U9SyncTrace.Count("提交料品批次", entries.Count);
             created += saved.Created;
             refreshed += saved.Updated;
             conflicts += saved.Conflicts;
@@ -502,8 +523,11 @@ public sealed class U9MaterialFullSyncService(
         foreach (var wave in pending.Chunk(settings.DetailBatchSize).Chunk(Math.Clamp(options.DetailConcurrency, 1, 4)))
         {
             var readToken = token;
-            var replies = await Task.WhenAll(wave.Select(codes =>
-                QueryDetailsAsync(configuration, readToken, clientSecret, category.Code, codes, cancellationToken)));
+            (IReadOnlyList<U9ItemReference> Items, string Token)[] replies;
+            using (U9SyncTrace.Stage("读取料品明细"))
+                replies = await Task.WhenAll(wave.Select(codes =>
+                    QueryDetailsAsync(configuration, readToken, clientSecret, category.Code, codes, cancellationToken)));
+            U9SyncTrace.Count("读取料品明细", replies.Sum(reply => reply.Items.Count), wave.Length);
             for (var i = 0; i < wave.Length; i++)
             {
                 if (replies[i].Token != readToken) token = replies[i].Token;

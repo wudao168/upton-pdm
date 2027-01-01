@@ -621,6 +621,7 @@ public static class MaterialEndpointExtensions
             U9MaterialFullSyncService service,
             Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
             U9MaterialSyncTuning options,
+            IU9SyncPolicyStore policies,
             TimeProvider timeProvider,
             CancellationToken cancellationToken) =>
         {
@@ -628,6 +629,12 @@ public static class MaterialEndpointExtensions
             if (!await repository.HasUserPermissionAsync(actor, role, PermissionCodes.StorageSettingsManage, cancellationToken))
                 throw new UnauthorizedAccessException("当前角色无权查看U9C料品自动同步状态。");
             var (settings, categoryOptions, latestRun) = await service.GetStatusAsync(cancellationToken);
+            var policy = await policies.ReadAsync("materials", null, cancellationToken);
+            var now = timeProvider.GetUtcNow();
+            var next = settings.AutoSyncEnabled && settings.CategoryCodes is not { Count: 0 } &&
+                latestRun?.Status != U9MaterialFullSyncStatus.Running
+                ? policy is null ? settings.NextRunAt(latestRun, now) : policy.Schedule.Next(latestRun?.StartedAt, now)
+                : null;
             var categories = categoryOptions.Where(category => category.Selected)
                 .Select(category => new { category.Code, category.Name })
                 .ToArray();
@@ -635,17 +642,17 @@ public static class MaterialEndpointExtensions
             {
                 ScheduleTime = settings.ScheduleTime.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture),
                 MaterialU9SyncHostedService.CheckIntervalMinutes,
-                U9MaterialFullSyncSettings.RetryIntervalMinutes,
+                RetryIntervalMinutes = policy?.RetryMinutes ?? U9MaterialFullSyncSettings.RetryIntervalMinutes,
                 Settings = MapMaterialFullSyncSettings(settings),
-                NextRunAt = settings.NextRunAt(latestRun, timeProvider.GetUtcNow()),
+                NextRunAt = next,
                 Categories = categories,
                 CategoryOptions = categoryOptions,
                 LastSuccessAt = latestRun is { Status: U9MaterialFullSyncStatus.Succeeded, CompletedAt: not null }
                     ? latestRun.CompletedAt
                     : await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Materials, cancellationToken),
                 CanExportDifferences = await repository.HasUserPermissionAsync(actor, role, PermissionCodes.MaterialView, cancellationToken),
-                FullIntervalHours = Math.Clamp(options.FullIntervalHours, 1, 8760),
-                IdleMinutes = Math.Clamp(options.IdleMinutes, 1, 1440),
+                FullIntervalHours = policy?.FullCheckHours ?? Math.Clamp(options.FullIntervalHours, 1, 8760),
+                IdleMinutes = policy?.TimeoutMinutes ?? Math.Clamp(options.IdleMinutes, 1, 1440),
                 LatestRun = PublicRun(latestRun)
             });
         });

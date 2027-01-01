@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Upton.Pdm.Application;
@@ -18,13 +19,16 @@ public sealed partial class U9OpenApiClient
         public int Batch => batch;
         public int Batches => batches;
         public bool CanFilterIds => stage?.EndsWith(".Missing", StringComparison.Ordinal) != true;
+        public string? BusinessDate { get; } = fields.FirstOrDefault(f => f.EndsWith(".BusinessDate", StringComparison.Ordinal));
         public bool Versioned => session.Versioned && fields.Length > 1 && !session.Unsupported.ContainsKey(entity);
         public string[] Details { get; } = [.. fields, "SysVersion", "ModifiedOn"];
         // 关联表字段可能独立修改而不更新单据行版本，逐次读取实际值，包括表头状态、项目、规格和单位。
         public string[] Index { get; } = ["ID", "SysVersion", "ModifiedOn",
             .. fields.Where(f => f.Contains('.') || f == "Status")];
         public string Key { get; } = session.Cycle is null ? "" : Convert.ToHexString(SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(new { session.Cycle.ScopeKey, entity, fields, filters, session.PageSize })));
+            session.Cycle.Slot == 1
+                ? JsonSerializer.SerializeToUtf8Bytes(new { session.Cycle.ScopeKey, entity, fields, filters, session.PageSize })
+                : JsonSerializer.SerializeToUtf8Bytes(new { session.Cycle.ScopeKey, session.Cycle.Slot, entity, fields, filters, session.PageSize })));
     }
 
     private static bool HasVersion(JsonElement row) =>
@@ -100,11 +104,12 @@ public sealed partial class U9OpenApiClient
                 }
                 else
                 {
-                    foreach (var ids in changed.Keys.Chunk(Math.Clamp((procurementTuning ?? new()).ScopeBatchSize, 1, 500)))
+                    foreach (var batch in ProcurementChanges(changed, cycle, query))
                     {
+                        var ids = batch.Ids;
                         var pending = ids.ToHashSet(StringComparer.Ordinal);
-                        var details = await FetchPageAsync(baseUrl, session, query, query.Details,
-                            [.. query.Filters, ProcurementFilter("ID", ids)], 1, "补读变更", timing, ct, true);
+                        object[] filters = [.. query.Filters, ProcurementFilter("ID", ids)];
+                        var details = await ReadProcurementChangesAsync(baseUrl, session, query, batch, filters, changed, timing, ct);
                         foreach (var row in details)
                         {
                             var id = EntityText(row, "ID")!;
@@ -147,6 +152,85 @@ public sealed partial class U9OpenApiClient
         if (query.Fields.Length > 1)
             session.Timings?.VerifiedPage(reused, rows.Length - reused, fallback);
         return rows;
+    }
+
+    private sealed record ProcurementChangeBatch(string[] Ids, string? DateValues);
+
+    private IEnumerable<ProcurementChangeBatch> ProcurementChanges(Dictionary<string, JsonElement> changes,
+        ProcurementReadCycle? cycle, ProcurementPageQuery query)
+    {
+        var batchSize = Math.Clamp((procurementTuning ?? new()).ScopeBatchSize, 1, 500);
+        if (query.BusinessDate is not { } dateField || cycle?.DocumentFrom is not { } from || cycle.DocumentThrough is not { } through)
+        {
+            foreach (var ids in changes.Keys.Chunk(batchSize)) yield return new(ids, null);
+            yield break;
+        }
+        // U9C CommonEntity 的日期筛选只使用已经在测试账套核对过的 IN。零点以外的日期和历史修正按 ID 读取。
+        var dated = new SortedDictionary<int, List<(string Id, DateOnly Day)>>();
+        var daysPerRequest = U9SyncTrace.ActivePolicy?.DatesPerRequest ?? 31;
+        var open = new List<string>();
+        var other = new List<string>();
+        foreach (var entry in changes)
+        {
+            var date = EntityDate(entry.Value, dateField);
+            if (date is null || date.Value.TimeOfDay != TimeSpan.Zero)
+            {
+                other.Add(entry.Key);
+                continue;
+            }
+            var day = DateOnly.FromDateTime(date.Value.Date);
+            if (day < from || day > through)
+            {
+                var kind = query.Entity.EndsWith(".PRLine", StringComparison.Ordinal) ? "PR" :
+                    query.Entity.EndsWith(".POLine", StringComparison.Ordinal) ? "PO" : "";
+                if (cycle.PrioritizeOpenDocuments && kind.Length > 0 &&
+                    ProcurementStatus(kind, EntityText(entry.Value, "Status")) is >= 0 and <= 2 &&
+                    !Canceled(entry.Value, kind == "PR" ? "PR" : "PurchaseOrder"))
+                    open.Add(entry.Key);
+                else other.Add(entry.Key);
+                continue;
+            }
+            var window = (day.DayNumber - from.DayNumber) / daysPerRequest;
+            if (!dated.TryGetValue(window, out var bucket)) dated.Add(window, bucket = []);
+            bucket.Add((entry.Key, day));
+        }
+        foreach (var ids in open.Chunk(batchSize)) yield return new(ids, null);
+        foreach (var bucket in dated.Values)
+            foreach (var group in bucket.Chunk(batchSize))
+                yield return new(group.Select(x => x.Id).ToArray(),
+                    string.Join(',', group.Select(x => x.Day).Distinct().Order()
+                        .Select(day => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00")));
+        foreach (var ids in other.Chunk(batchSize)) yield return new(ids, null);
+    }
+
+    private async Task<JsonElement[]> ReadProcurementChangesAsync(string baseUrl, ProcurementReadSession session,
+        ProcurementPageQuery query, ProcurementChangeBatch batch, object[] filters, Dictionary<string, JsonElement> index,
+        U9ProcurementTimings.Measurement? timing, CancellationToken ct)
+    {
+        if (batch.DateValues is { } dates && query.BusinessDate is { } field &&
+            !session.UnsupportedDates.ContainsKey(query.Entity))
+        {
+            using var stage = U9SyncTrace.Stage("按单据日期补读");
+            try
+            {
+                var result = await FetchPageAsync(baseUrl, session, query, query.Details,
+                    [.. filters, new { Field = field, Operator = "in", Value = dates }], 1, "按单据日期补读", timing, ct, true);
+                U9SyncTrace.Count("按单据日期补读", result.Length, 1);
+                if (result.Length == batch.Ids.Length && result.Select(row => EntityText(row, "ID")!).ToHashSet()
+                    .SetEquals(batch.Ids) && result.All(row => MatchesIndex(row, index[EntityText(row, "ID")!], query.Index)))
+                    return result;
+            }
+            catch (PdmRuleException) when (!ct.IsCancellationRequested)
+            {
+                // 日期条件不兼容或返回范围变更时，使用同批 ID 重读。原始清单的版本和完整性校验仍然生效。
+            }
+            session.UnsupportedDates.TryAdd(query.Entity, true);
+        }
+        using var correction = U9SyncTrace.Stage("按行号核对变更及历史修正");
+        var details = await FetchPageAsync(baseUrl, session, query, query.Details,
+            filters, 1, "补读变更", timing, ct, true);
+        U9SyncTrace.Count("按行号核对变更及历史修正", details.Length, 1);
+        return details;
     }
 
     private sealed class UnsupportedVersionFieldsException : Exception;

@@ -9,34 +9,37 @@ public sealed class U9InventorySyncCoordinator(
     IHostApplicationLifetime applicationLifetime,
     U9ScheduledSyncRuns runs)
 {
-    private static readonly TimeSpan MaximumRunDuration = TimeSpan.FromMinutes(15);
     private readonly object gate = new();
     private Task? activeRun;
 
-    public bool TryStart(string actor, string triggerKind)
+    public bool TryStart(string actor, string triggerKind, U9SyncDue? due = null)
     {
         lock (gate)
         {
             if (activeRun is { IsCompleted: false }) return false;
-            activeRun = RunAsync(actor, triggerKind);
+            activeRun = RunAsync(actor, triggerKind, due);
             return true;
         }
     }
 
-    private async Task RunAsync(string actor, string triggerKind)
+    private async Task RunAsync(string actor, string triggerKind, U9SyncDue? due)
     {
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(applicationLifetime.ApplicationStopping);
-            timeout.CancelAfter(MaximumRunDuration);
             await runs.WithRunAsync(U9ScheduledSyncKind.Inventory, async ct =>
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
+                var policy = await scope.ServiceProvider.GetRequiredService<IU9SyncPolicyStore>().ReadAsync("inventory", null, ct) ?? new();
+                using var requestTimeout = new U9SyncRequestTimeout(policy);
                 var service = scope.ServiceProvider.GetRequiredService<U9InventoryService>();
-                var run = await service.SynchronizeAsync(actor, triggerKind, ct);
-                logger.LogInformation(
-                    "U9C inventory synchronization completed: {Status}; source rows {SourceRows}; stored rows {StoredRows}; materials {Materials}.",
-                    run.Status, run.SourceRowCount, run.StoredRowCount, run.MaterialCount);
+                await scope.ServiceProvider.GetRequiredService<U9SyncExecution>().RunAsync(new("inventory"), policy, due, async token =>
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    deadline.CancelAfter(TimeSpan.FromMinutes(policy.TimeoutMinutes));
+                    var run = await service.SynchronizeAsync(actor, triggerKind, deadline.Token);
+                    return run.Status == U9InventorySyncStatus.Succeeded;
+                }, ct);
             }, timeout.Token);
         }
         catch (OperationCanceledException) when (applicationLifetime.ApplicationStopping.IsCancellationRequested)
@@ -45,7 +48,7 @@ public sealed class U9InventorySyncCoordinator(
         }
         catch (OperationCanceledException)
         {
-            logger.LogWarning("U9C inventory synchronization exceeded the fifteen-minute timeout and was stopped.");
+            logger.LogWarning("U9C 库存同步超过配置的超时限制，已停止本轮任务。");
         }
         catch (Exception exception)
         {

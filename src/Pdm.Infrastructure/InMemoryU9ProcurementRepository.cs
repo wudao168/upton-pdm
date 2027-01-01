@@ -7,6 +7,7 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
     private readonly object gate = new();
     private U9ProcurementSyncSettings settings = new(true, 15, "/webapi/QueryCommon/QueryInfoBySql", null, null, null);
     private U9ProcurementSyncRun? latestRun;
+    private readonly List<U9ProcurementSyncRun> history = [];
     private DateTimeOffset? snapshotAt;
     private readonly List<U9ProcurementSnapshotRow> rows = [];
     private readonly Dictionary<(Guid Project, string Org, string Material, string PoLine), ProcurementReturnReview> latestReviews = [];
@@ -56,13 +57,34 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
         lock (gate) return Task.FromResult(latestRun is null ? null : latestRun with { SnapshotAt = snapshotAt });
     }
 
+    public Task<IReadOnlyList<U9ProcurementSyncRun>> ListRunsAsync(string? trigger, int limit, CancellationToken ct)
+    {
+        lock (gate) return Task.FromResult<IReadOnlyList<U9ProcurementSyncRun>>(
+            history.Where(run => trigger is null || run.TriggerKind == trigger)
+                .OrderByDescending(run => run.StartedAt).Take(limit).ToArray());
+    }
+
+    public Task<DateTimeOffset?> LastDocumentCheckAsync(string trigger, int band, CancellationToken ct)
+    {
+        lock (gate) return Task.FromResult(history.Where(run => run.TriggerKind == trigger &&
+            run.Status == U9InventorySyncStatus.Succeeded && run.DocumentBand >= band)
+            .Select(run => (DateTimeOffset?)run.StartedAt).Max());
+    }
+
+    private void RecordRun(U9ProcurementSyncRun run)
+    {
+        history.RemoveAll(previous => previous.Id == run.Id);
+        history.Add(run);
+        latestRun = run;
+    }
+
     public Task<U9ProcurementSyncRun> SaveRunAsync(U9ProcurementSyncRun run, CancellationToken cancellationToken)
     {
         lock (gate)
         {
             if (latestRun?.Id == run.Id && latestRun.Status == U9InventorySyncStatus.Succeeded
                 && run.Status == U9InventorySyncStatus.Failed) return Task.FromResult(latestRun);
-            latestRun = run;
+            RecordRun(run);
             return Task.FromResult(run);
         }
     }
@@ -89,15 +111,40 @@ public sealed class InMemoryU9ProcurementRepository : IU9ProcurementRepository
                 MovementDate = row.MovementDate,
                 MovementQuantity = row.MovementQuantity,
                 MovementUnit = row.MovementUnit
-            }).ToArray();
+            }).ToList();
+            if (completion?.RefreshScope is { } scope)
+                RetainPreviousProjects(next, snapshotRunId, scope);
             cancellationToken.ThrowIfCancellationRequested();
             rows.Clear();
             rows.AddRange(next);
             snapshotAt = refreshedAt;
             settings = settings with { CurrentSnapshotRunId = snapshotRunId };
-            if (completion is not null) latestRun = completion;
+            if (completion is not null) RecordRun(completion);
         }
         return Task.CompletedTask;
+    }
+
+    private void RetainPreviousProjects(List<U9ProcurementSnapshotRow> next, Guid runId, ProcurementSyncScope scope)
+    {
+        var codes = scope.Codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool Direct(U9ProcurementSnapshotRow row) => codes.Contains(row.ProjectCode ?? "") || codes.Contains(row.Subproject ?? "");
+        string Identity(string value) => value.Trim().ToUpperInvariant();
+        (string Org, string Kind, string Id) Key(U9ProcurementSnapshotRow row) =>
+            (Identity(row.OrganizationCode), row.RecordKind is "DIRECT" ? "ISSUE" : row.RecordKind, Identity(row.LineId));
+        bool Old(U9ProcurementSnapshotRow row) => scope.From.HasValue &&
+            (row.BusinessDate ?? row.MovementDate ?? row.SourceCreatedAt) is { } date &&
+            DateOnly.FromDateTime(date.ToOffset(U9SyncSchedule.BeijingOffset).DateTime) < scope.From.Value;
+        bool Frozen(U9ProcurementSnapshotRow row) => Old(row) && !(scope.TrackOpen &&
+            ProcurementSyncScope.Open(row.RecordKind, row.LineStatus, row.IsCanceled, row.PurchaseQuantity, row.ArrivedQuantity));
+        var frozenKeys = rows.Where(Frozen).Select(Key).ToHashSet();
+        next.RemoveAll(row => Old(row) && frozenKeys.Contains(Key(row)));
+        var incoming = next.Select(Key).ToHashSet();
+        var requisitions = rows.Where(row => row.RecordKind == "PR" && Direct(row)).Select(Key).ToHashSet();
+        next.AddRange(rows.Where(row => !incoming.Contains(Key(row)) &&
+            (!string.Equals(row.OrganizationCode, scope.Organization, StringComparison.OrdinalIgnoreCase) || Frozen(row) ||
+             (!Direct(row) && !(row.RecordKind == "PO" &&
+                 requisitions.Contains((Identity(row.OrganizationCode), "PR", Identity(row.SourcePrLineId ?? "")))))))
+            .Select(row => row with { SnapshotRunId = runId }));
     }
 
     public Task<IReadOnlyList<U9ProcurementSnapshotRow>> ListForProjectAsync(string rootProjectCode, string? subprojectCode, CancellationToken cancellationToken)

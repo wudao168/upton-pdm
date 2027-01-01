@@ -21,11 +21,13 @@ public sealed partial class U9OpenApiClient
         var result = new Dictionary<string, PurchaseAnalysisLine>();
         // The installed CommonEntity contract supports IN but not range predicates. Refresh bounded date windows
         // atomically so historical corrections and cancellations cannot survive an unreliable incremental cursor.
-        for (var start = from; start <= through; start = start.AddDays(31)) {
-            var end = start.AddDays(30) < through ? start.AddDays(30) : through;
+        var daysPerRequest = U9SyncTrace.ActivePolicy?.DatesPerRequest ?? 31;
+        for (var start = from; start <= through; start = start.AddDays(daysPerRequest)) {
+            var last = start.AddDays(daysPerRequest - 1);
+            var end = last < through ? last : through;
             var dates = string.Join(',', Enumerable.Range(0, end.DayNumber - start.DayNumber + 1).Select(i => start.AddDays(i).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00"));
             var rows = await QueryProcurementEntityPagesAsync(authentication.BaseUrl, session, "UFIDA.U9.PM.PO.POLine", fields,
-                [new { Field = "PurchaseOrder.Org.Code", Operator = "eq", Value = organization }, new { Field = "PurchaseOrder.BusinessDate", Operator = "in", Value = dates }], ct);
+                [new { Field = "PurchaseOrder.Org.Code", Operator = "eq", Value = organization }, new { Field = "PurchaseOrder.BusinessDate", Operator = "in", Value = dates }], ct, "读取采购明细");
             foreach (var row in rows) {
                 string Text(string field) => EntityText(row, field)?.Trim() ?? "";
                 string Label(string field, string empty) => Text(field) is { Length: > 0 } value ? value : empty;

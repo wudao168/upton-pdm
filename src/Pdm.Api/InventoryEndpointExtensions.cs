@@ -53,14 +53,20 @@ public static class InventoryEndpointExtensions
             HttpContext context,
             U9InventoryService service,
             Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
+            IU9SyncPolicyStore policies,
+            TimeProvider clock,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var settings = await service.GetSettingsAsync(actor, role, cancellationToken);
             var latestRun = await service.GetLatestRunAsync(cancellationToken);
+            var policy = await policies.ReadAsync("inventory", null, cancellationToken);
+            var schedule = policy?.Schedule ?? new(Every: settings.SyncIntervalMinutes);
             return Results.Ok(new
             {
                 Settings = MapSettings(settings),
+                NextRunAt = settings.AutoSyncEnabled && latestRun?.Status != U9InventorySyncStatus.Running
+                    ? schedule.Next(latestRun?.CompletedAt ?? latestRun?.StartedAt, clock.GetUtcNow()) : null,
                 LastSuccessAt = await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Inventory, cancellationToken),
                 LatestRun = latestRun is null ? null : MapRun(latestRun)
             });

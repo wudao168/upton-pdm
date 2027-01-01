@@ -2752,6 +2752,7 @@ export interface U9InventorySyncRun {
 
 export interface U9InventorySyncStatusResponse {
   settings: U9InventorySyncSettings
+  nextRunAt?: string | null
   lastSuccessAt?: string | null
   latestRun?: U9InventorySyncRun | null
 }
@@ -2950,6 +2951,9 @@ export interface U9ProcurementSyncRun {
 }
 
 export interface U9ProcurementSyncStatusResponse {
+  recentRuns?: U9ProcurementSyncRun[]
+  nextActiveAt?: string | null
+  nextOrdinaryAt?: string | null
   settings: U9ProcurementSyncSettings
   lastSuccessAt?: string | null
   latestRun?: U9ProcurementSyncRun | null

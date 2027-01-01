@@ -155,8 +155,14 @@ public sealed class U9ProcurementTimings
         private readonly Stage stage;
         private readonly string? scope;
         private readonly Stage? parent;
-        internal Measurement(U9ProcurementTimings owner, string name, Stage stage, string? scope, Stage? parent) =>
+        private readonly IDisposable? common;
+        private readonly string? commonName;
+        internal Measurement(U9ProcurementTimings owner, string name, Stage stage, string? scope, Stage? parent)
+        {
             (this.owner, this.name, this.stage, this.scope, this.parent) = (owner, name, stage, scope, parent);
+            commonName = Phase(name.Split('.', 2)[0]);
+            if (Phase(name) is { } label) common = U9SyncTrace.Stage(label);
+        }
 
         public void BeginPage(int page, int batch = 1, int batches = 1, string action = "读取明细")
         {
@@ -178,6 +184,7 @@ public sealed class U9ProcurementTimings
         // 同一路查询按页串行，每个阶段只由所属分支累加。
         public void Request(int page, long elapsedMs, long bytes)
         {
+            if (commonName is not null) U9SyncTrace.Count(commonName, requests: 1, bytes: bytes);
             stage.Requests++;
             stage.HttpMs += elapsedMs;
             stage.Bytes += bytes;
@@ -192,6 +199,7 @@ public sealed class U9ProcurementTimings
         public void Renew() { lock (owner.stages) stage.Renewals++; }
         public void Page(int count)
         {
+            if (commonName is not null) U9SyncTrace.Count(commonName, rows: count);
             lock (owner.stages)
             {
                 stage.Pages++;
@@ -207,6 +215,7 @@ public sealed class U9ProcurementTimings
         }
         public void Dispose()
         {
+            common?.Dispose();
             lock (owner.stages)
             {
                 stage.Ms += (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds;

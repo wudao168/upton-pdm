@@ -19,6 +19,10 @@ public sealed record ProcurementCachedPage(byte[] Payload, byte[] Checksum);
 public sealed record ProcurementReadCycle(IProcurementReadStore Store, Guid RunId, Guid CycleId, string ScopeKey,
     Guid? Baseline, bool Full, bool Resuming, int FullCheckHours)
 {
+    public int Slot { get; init; } = 1;
+    public DateOnly? DocumentFrom { get; init; }
+    public DateOnly? DocumentThrough { get; init; }
+    public bool PrioritizeOpenDocuments { get; init; } = true;
     public static string Scope(U9MaterialIntegrationConfiguration source, string path, IReadOnlyList<string> codes,
         U9ProcurementSyncTuning tuning) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new

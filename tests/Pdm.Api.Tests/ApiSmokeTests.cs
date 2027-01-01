@@ -31,6 +31,44 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
     }
 
     [Fact]
+    public async Task U9SyncTimePoliciesPersistAndRequireSettingsPermission()
+    {
+        const string path = "/api/u9-sync-policy/procurement";
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("viewer", "ProductionViewer"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(path + "/attempts")).StatusCode);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("admin", "Administrator"));
+        var initial = await client.GetFromJsonAsync<U9SyncTimingPolicy>(path);
+        Assert.NotNull(initial);
+        Assert.Equal(360, initial.ActiveProjectDays);
+        Assert.Equal(720, initial.OrdinaryProjectDays);
+        var saved = initial with { ActiveProjectDays = 365, RequestTimeoutSeconds = 75,
+            AutomaticStartProjectCode = "P702245", Schedule = new("Daily", 1, At: new(6, 5)) };
+        var response = await client.PutAsJsonAsync(path, saved);
+        response.EnsureSuccessStatusCode();
+        Assert.Equal(saved, await client.GetFromJsonAsync<U9SyncTimingPolicy>(path));
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await client.PutAsJsonAsync(path, saved with { OrdinaryProjectDays = 364 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await client.PutAsJsonAsync(path, saved with { AutomaticStartProjectCode = "P702245-1" })).StatusCode);
+        Assert.Equal(saved, await client.GetFromJsonAsync<U9SyncTimingPolicy>(path));
+        var preview = await client.GetFromJsonAsync<JsonElement>("/api/u9-procurement-sync/scope");
+        Assert.Equal("P702245", preview.GetProperty("startProjectCode").GetString());
+        Assert.True(preview.GetProperty("excludedByStartProject").GetInt32() >= 0);
+        var store = factory.Services.GetRequiredService<IU9SyncAttemptStore>();
+        var attempt = new U9SyncAttempt(Guid.NewGuid(), new("procurement", Lane: "ScheduledActive"),
+            DateTimeOffset.UtcNow, null, "Running", true, 1, DateTimeOffset.UtcNow, null, []);
+        await store.StartAsync(attempt, default);
+        await store.CompleteAsync(attempt with { Status = "Succeeded", FinishedAt = DateTimeOffset.UtcNow,
+            Stages = [new("请购", 46, 10, 2, 890)] }, default);
+        var record = Assert.Single((await client.GetFromJsonAsync<U9SyncAttempt[]>(path + "/attempts"))!);
+        Assert.Equal(10, Assert.Single(record.Stages).Rows);
+        var collection = await client.GetFromJsonAsync<U9SyncTimingPolicy>("/api/u9-sync-policy/purchase-analysis");
+        Assert.NotNull(collection);
+        Assert.Equal(new U9SyncSchedule("Weekly", 1, At: new(3, 0)), collection.Schedule);
+    }
+
+    [Fact]
     public async Task NewReleaseCannotUseLegacyImplicitScopeOrEmptySelection()
     {
         var repository = factory.Services.GetRequiredService<IPdmRepository>();

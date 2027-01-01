@@ -22,7 +22,7 @@ public sealed record PurchaseCostRows(PurchaseCostSettings Settings, PurchaseCos
 
 public sealed class PurchaseCostService(IPurchaseCostStore settingsStore, ISparePartStore spareParts,
     IStandardLibraryRepository library, IMaterialRepository materials, IPdmRepository repository,
-    IU9OpenApiClient u9, IU9SecretProtector secrets, TimeProvider clock)
+    IU9OpenApiClient u9, IU9SecretProtector secrets, TimeProvider clock, IU9SyncPolicyStore? policies = null)
 {
     private static readonly StringComparer Codes = StringComparer.OrdinalIgnoreCase;
 
@@ -38,7 +38,10 @@ public sealed class PurchaseCostService(IPurchaseCostStore settingsStore, ISpare
         var settings = await SettingsAsync(company, ct);
         var run = await settingsStore.ReadRunAsync(company, ct);
         if (run is not null && !run.SameSource(settings) && run.Status != "Queued") run = null;
-        return new(settings, run, settings.AutoSyncEnabled ? settings.NextRunAt(run?.StartedAt, clock.GetUtcNow()) : null);
+        var timing = policies is null ? null : await policies.ReadAsync("purchase-cost", company, ct);
+        var now = clock.GetUtcNow();
+        return new(settings, run, !settings.AutoSyncEnabled ? null : timing is null
+            ? settings.NextRunAt(run?.StartedAt, now) : timing.Schedule.Next(run?.StartedAt, now));
     }
 
     public async Task<PurchaseCostSettingsView> SaveAsync(Guid company, PurchaseCostSettings input, string actor, CancellationToken ct)
@@ -61,9 +64,11 @@ public sealed class PurchaseCostService(IPurchaseCostStore settingsStore, ISpare
         return new(settings, run, prices.ToDictionary(item => item.MaterialCode, Codes), mapping);
     }
 
-    public async Task SynchronizeAsync(Guid company, PurchaseCostSettings settings, DateTimeOffset startedAt, CancellationToken ct)
+    public async Task SynchronizeAsync(Guid company, PurchaseCostSettings settings, DateTimeOffset startedAt, CancellationToken ct,
+        U9SyncTimingPolicy? scheduledTiming = null)
     {
-        var config = await materials.GetIntegrationConfigurationAsync(ct);
+        U9MaterialIntegrationConfiguration config;
+        using (U9SyncTrace.Stage("读取配置")) config = await materials.GetIntegrationConfigurationAsync(ct);
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ClientSecretCiphertext))
             throw new PdmRuleException("请先在系统接口中配置 U9C 地址及凭据。");
         var memberships = await library.ListMembershipsAsync(ct);
@@ -71,10 +76,17 @@ public sealed class PurchaseCostService(IPurchaseCostStore settingsStore, ISpare
         var codes = standardItems.Where(item => !item.IsArchived && item.U9SyncConfirmed && item.ApprovalStatus == MaterialApprovalStatus.Approved)
             .Select(item => item.MaterialCode).Concat(await spareParts.MaterialCodesAsync(company, ct))
             .Where(code => !string.IsNullOrWhiteSpace(code) && !code.Contains(',')).Distinct(Codes).Order(Codes).ToArray();
+        if (scheduledTiming is not null && codes.Length > 0)
+        {
+            var previous = await spareParts.PricesAsync(company, settings.U9OrganizationCode, settings.Currency, codes, ct);
+            codes = SelectDueCodes(codes, previous, startedAt, scheduledTiming);
+        }
         await settingsStore.ProgressAsync(company, startedAt, codes.Length, 0, 0, ct);
         if (codes.Length == 0)
         {
-            await settingsStore.PublishAsync(company, settings, [], startedAt, clock.GetUtcNow(), ct);
+            using (U9SyncTrace.Stage("提交未税成本"))
+                await settingsStore.PublishAsync(company, settings, [], startedAt, clock.GetUtcNow(), ct);
+            U9SyncTrace.MarkCommitted();
             return;
         }
 
@@ -82,10 +94,27 @@ public sealed class PurchaseCostService(IPurchaseCostStore settingsStore, ISpare
             config.UserCode, config.ClientId, secrets.Unprotect(config.ClientSecretCiphertext));
         var prices = await u9.QueryPurchaseCostsAsync(auth, settings.Currency, codes, settings.BatchSize, startedAt,
             (processed, matched, token) => settingsStore.ProgressAsync(company, startedAt, codes.Length, processed, matched, token), ct);
-        if (prices.Count != codes.Length || !codes.ToHashSet(Codes).SetEquals(prices.Select(price => price.MaterialCode)))
-            throw new PdmRuleException("U9C 返回的采购价范围不完整，本次保留上一次成功结果。");
-        if (!settings.SameSource(await SettingsAsync(company, ct)))
-            throw new PdmRuleException("同步期间采购组织或本位币已修改，请按新配置重新同步。");
-        await settingsStore.PublishAsync(company, settings, prices, startedAt, clock.GetUtcNow(), ct);
+        using (U9SyncTrace.Stage("核对范围"))
+        {
+            if (prices.Count != codes.Length || !codes.ToHashSet(Codes).SetEquals(prices.Select(price => price.MaterialCode)))
+                throw new PdmRuleException("U9C 返回的采购价范围不完整，本次保留上一次成功结果。");
+            if (!settings.SameSource(await SettingsAsync(company, ct)))
+                throw new PdmRuleException("同步期间采购组织或本位币已修改，请按新配置重新同步。");
+            U9SyncTrace.Count("核对范围", prices.Count);
+        }
+        using (U9SyncTrace.Stage("提交未税成本"))
+            await settingsStore.PublishAsync(company, settings, prices, startedAt, clock.GetUtcNow(), ct);
+        U9SyncTrace.Count("提交未税成本", prices.Count);
+        U9SyncTrace.MarkCommitted();
+    }
+
+    internal static string[] SelectDueCodes(string[] codes, IReadOnlyList<SparePurchasePrice> prices,
+        DateTimeOffset now, U9SyncTimingPolicy timing)
+    {
+        if (prices.Count == 0 || prices.Min(price => price.SynchronizedAt) <= now.AddHours(-timing.FullCheckHours))
+            return codes;
+        var cutoff = now.AddDays(-timing.RecentPurchaseDays);
+        var recent = prices.ToDictionary(price => price.MaterialCode, Codes);
+        return codes.Where(code => !recent.TryGetValue(code, out var price) || price.PurchasedAt >= cutoff).ToArray();
     }
 }

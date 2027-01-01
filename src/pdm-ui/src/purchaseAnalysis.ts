@@ -22,6 +22,7 @@ export interface PurchaseCollectionStatus {
 }
 export interface PurchaseCollectionActivity {
   status: PurchaseCollectionStatus
+  nextRunAt?: string | null
   running: boolean
   canSynchronize: boolean
 }

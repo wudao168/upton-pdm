@@ -76,9 +76,9 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
     public async Task<PurchaseAnalysisSettings> SaveSettingsAsync(PurchaseAnalysisSettings input, string actor, CancellationToken ct)
     {
         if (input.Organizations is null || input.Organizations.Length is < 1 or > 20 || input.HistoryMonths is < 1 or > 120
-            || input.IntervalMinutes is < 15 or > 1440 || input.IntervalMinutes % 15 != 0
+            || input.IntervalMinutes is < 15 or > 10080 || input.IntervalMinutes % 15 != 0
             || input.Organizations.Any(s => string.IsNullOrWhiteSpace(s) || s.Length > 100 || s.Any(c => char.IsControl(c) || c == ',')))
-            throw new PdmRuleException("请填写1至20个U9C组织编码；历史范围为1至120个月，同步间隔为15至1440分钟且按15分钟递增。");
+            throw new PdmRuleException("请填写 1 至 20 个 U9C 组织编码，历史范围为 1 至 120 个月，并核对同步周期。");
         var settings = input with { Organizations = input.Organizations.Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
         await store.SaveSettingsAsync(Company(), settings, ct);
         await AuditAsync(actor, "purchase-analysis.settings", Company(), "更新采购采集设置中的组织和历史范围。", ct);
@@ -87,10 +87,15 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
 
     public async Task<PurchaseAnalysisStatus> SynchronizeAsync(Guid company, CancellationToken ct)
     {
-        var settings = await store.SettingsAsync(company, ct);
-        if (settings.Organizations.Length == 0) throw new PdmRuleException(MissingOrganizationSettingsMessage);
-        var config = await materials.GetIntegrationConfigurationAsync(ct);
-        if (string.IsNullOrWhiteSpace(config.ClientSecretCiphertext)) throw new PdmRuleException(MissingConnectionSettingsMessage);
+        PurchaseAnalysisSettings settings;
+        U9MaterialIntegrationConfiguration config;
+        using (U9SyncTrace.Stage("读取配置"))
+        {
+            settings = await store.SettingsAsync(company, ct);
+            if (settings.Organizations.Length == 0) throw new PdmRuleException(MissingOrganizationSettingsMessage);
+            config = await materials.GetIntegrationConfigurationAsync(ct);
+            if (string.IsNullOrWhiteSpace(config.ClientSecretCiphertext)) throw new PdmRuleException(MissingConnectionSettingsMessage);
+        }
         var start = clock.GetUtcNow(); var through = DateOnly.FromDateTime(start.ToOffset(TimeSpan.FromHours(8)).Date);
         var from = through.AddMonths(-settings.HistoryMonths).AddDays(1);
         var rows = new List<PurchaseAnalysisLine>();
@@ -101,12 +106,19 @@ public sealed class PurchaseAnalysisService(IPurchaseAnalysisStore store, IPdmRe
                 config.UserCode, config.ClientId, clientSecret);
             rows.AddRange(await u9.QueryPurchaseAnalysisAsync(authentication, from, through, ct));
         }
-        if (rows.Any(r => !settings.Organizations.Contains(r.Organization) || r.Date < from || r.Date > through)
-            || rows.Select(r => (r.Organization, r.Id)).Distinct().Count() != rows.Count)
-            throw new PdmRuleException("采购源数据存在重复或范围不一致，已保留上次完整快照。");
+        using (U9SyncTrace.Stage("核对范围"))
+        {
+            if (rows.Any(r => !settings.Organizations.Contains(r.Organization) || r.Date < from || r.Date > through)
+                || rows.Select(r => (r.Organization, r.Id)).Distinct().Count() != rows.Count)
+                throw new PdmRuleException("采购源数据存在重复或范围不一致，已保留上次完整快照。");
+            U9SyncTrace.Count("核对范围", rows.Count);
+        }
         var status = new PurchaseAnalysisStatus(start, clock.GetUtcNow(), from, through, SourceCount: rows.Count,
             CollectedOrganizations: settings.Organizations);
-        await store.ReplaceAsync(company, settings.Revision, new(status, rows), ct);
+        using (U9SyncTrace.Stage("提交快照"))
+            await store.ReplaceAsync(company, settings.Revision, new(status, rows), ct);
+        U9SyncTrace.Count("提交快照", rows.Count);
+        U9SyncTrace.MarkCommitted();
         return status;
     }
     private Task AuditAsync(string actor, string action, Guid company, string text, CancellationToken ct) =>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import U9SyncTimingSettings from './U9SyncTimingSettings.vue'
 import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
 import { ElMessageBox } from 'element-plus'
@@ -45,7 +46,12 @@ type U9Tab = 'base' | 'interfaces' | 'customers' | 'material-sync' | 'purchase-c
 
 const purchaseSettingsTitle = '采购采集设置'
 const procurementSyncTitle = 'U9C 项目采购与出入库同步'
-const procurementScope = '全部启用项目的请购、标准采购和出入库明细'
+const procurementScope = '同步范围内项目的请购、标准采购和出入库明细'
+const procurementProjectCode = ref('')
+const procurementPollSeconds = ref(5)
+const materialSyncPollSeconds = ref(5)
+type ProcurementScopePreview = { active: number; ordinary: number; historical: number; excludedByStartProject?: number; startProjectCode?: string }
+const procurementScopePreview = ref<ProcurementScopePreview>()
 const writeEnabledNote = '开启后，审批通过的料品及 BOM 可自动同步至 U9C，手动同步仍需预览并确认。关闭后仅允许查询。'
 const slots = useSlots()
 const independentTab = () => slots['stocked-materials'] ? 'stocked-materials' : 'purchase-cost'
@@ -72,7 +78,6 @@ const codeSyncCodes = computed(() => {
   const codes = codeSyncInput.value.split(/[\n\r\t,，、;；]+/).map(code => code.trim()).filter(Boolean)
   return [...new Map(codes.map(code => [code.toUpperCase(), code])).values()]
 })
-const fullSyncIntervals = [1, 2, 3, 4, 6, 8, 12, 24]
 const canManageFullSync = computed(() => props.canManageBase && props.canViewU9 !== false)
 const fullSyncBusy = computed(() => fullSyncLoading.value || fullSyncSaving.value || fullSyncStarting.value || codeSyncPending.value)
 const fullSyncSettingsKey = (settings?: U9MaterialFullSyncSettings) =>
@@ -222,7 +227,7 @@ watch([syncVisible, syncTab, () => props.token, () => props.companyId],
       } catch {
         if (!request.signal.aborted) progressDelayed.value = true
       } finally {
-        if (!request.signal.aborted) timer = window.setTimeout(refreshProgress, syncRun.value?.status === 'Running' ? 5000 : 15000)
+        if (!request.signal.aborted) timer = window.setTimeout(refreshProgress, syncRun.value?.status === 'Running' ? materialSyncPollSeconds.value * 1000 : 15000)
       }
     }
     timer = window.setTimeout(refreshProgress, 1500)
@@ -470,16 +475,16 @@ watch([procurementVisible, () => props.companyId, () => props.token],
       try {
         if (procurementSyncLoading.value) return
         if (!previous) return await loadProcurementSyncStatus()
-        const { latestRun, lastSuccessAt } = await getU9ProcurementSyncStatus(props.token)
+        const { latestRun, lastSuccessAt, recentRuns, nextActiveAt, nextOrdinaryAt } = await getU9ProcurementSyncStatus(props.token)
         if (!disposed && previous === procurementSyncStatus.value && !procurementSyncLoading.value) {
-          Object.assign(previous, { latestRun, lastSuccessAt })
+          Object.assign(previous, { latestRun, lastSuccessAt, recentRuns, nextActiveAt, nextOrdinaryAt })
           procurementDelayed.value = false
         }
       } catch {
         if (!disposed && previous === procurementSyncStatus.value) procurementDelayed.value = true
       } finally {
         checking = false
-        if (!disposed && !document.hidden) timer = window.setTimeout(poll, procurementRunning.value ? 5000 : 30000)
+        if (!disposed && !document.hidden) timer = window.setTimeout(poll, procurementRunning.value ? procurementPollSeconds.value * 1000 : 30000)
       }
     }
     document.addEventListener('visibilitychange', poll)
@@ -508,12 +513,15 @@ async function saveProcurementSyncSettings() {
   }
 }
 
-async function runProcurementSyncNow() {
+async function runProcurementSyncNow(mode = '') {
   if (!props.canManageBase || procurementSyncStarting.value || procurementRunning.value) return
   const context = procurementContext
+  const code = mode === 'project' ? procurementProjectCode.value.trim() : ''
+  if (mode === 'project' && !code) return
+  const scope = mode === 'full' ? '全部启用项目的完整历史' : code ? `${code} 所属主子项目的完整历史` : procurementScope
   try {
     await ElMessageBox.confirm(
-      `立即从 U9C 只读同步${procurementScope}？采购行未税金额用于项目预算。整轮成功后更新数据，失败时保留上次结果。`,
+      `立即从 U9C 只读同步${scope}？同步成功后更新相关快照。`,
       procurementSyncTitle,
       { confirmButtonText: '立即同步', cancelButtonText: '取消' },
     )
@@ -521,7 +529,7 @@ async function runProcurementSyncNow() {
   if (context !== procurementContext || procurementRunning.value || procurementSyncStarting.value) return
   procurementSyncStarting.value = true
   try {
-    const response = await startU9ProcurementFullSync(props.token)
+    const response = await startU9ProcurementFullSync(props.token, mode, code)
     if (context !== procurementContext) return
     ElMessage.success(response.message)
     window.clearTimeout(procurementStartTimer)
@@ -530,6 +538,16 @@ async function runProcurementSyncNow() {
     if (context === procurementContext) ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '项目采购与出入库同步启动失败'))
   } finally {
     if (context === procurementContext) procurementSyncStarting.value = false
+  }
+}
+
+async function previewProcurementScope() {
+  const context = procurementContext
+  try {
+    const preview = await requestJson<ProcurementScopePreview>('/api/u9-procurement-sync/scope', {}, props.token)
+    if (context === procurementContext) procurementScopePreview.value = preview
+  } catch (error) {
+    if (context === procurementContext) ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '读取同步范围失败。'))
   }
 }
 
@@ -680,9 +698,7 @@ const fullSyncPlan = computed(() => {
   if (!settings) return '—'
   if (!settings.autoSyncEnabled) return '自动对账已关闭'
   if (settings.categoryCodes?.length === 0) return '未选择同步分类'
-  return settings.syncIntervalHours === 24
-    ? `每日 ${settings.scheduleTime}`
-    : `以 ${settings.scheduleTime} 为基准，每 ${settings.syncIntervalHours} 小时`
+  return '按同步时间策略'
 })
 const inventorySyncStatusText = computed(() => {
   const status = inventorySyncStatus.value?.latestRun?.status
@@ -811,6 +827,7 @@ onMounted(() => {
       <el-tab-pane v-if="canManageFullSync" label="料品同步" name="material-sync" class="sync-pane">
         <el-tabs v-model="syncTab" class="sync-tabs" aria-label="同步分类">
           <el-tab-pane name="materials" label="料品对账">
+        <U9SyncTimingSettings v-if="syncTab === 'materials'" :token="token" job="materials" @saved="materialSyncPollSeconds = $event.progressSeconds" />
         <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="U9C料品自动全量同步">
           <SquareLoader v-if="fullSyncLoading" overlay label="正在加载自动同步状态" />
           <header class="u9-card-heading">
@@ -867,14 +884,6 @@ onMounted(() => {
           <el-form v-if="fullSyncForm" label-position="top" class="u9-settings-form" :disabled="fullSyncBusy" @submit.prevent="saveFullSyncSettings">
             <div class="u9-form-grid u9-full-sync-form">
               <el-form-item label="自动对账"><el-switch v-model="fullSyncForm.autoSyncEnabled" aria-label="自动对账" /></el-form-item>
-              <el-form-item label="执行时间（北京时间）">
-                <el-input v-model="fullSyncForm.scheduleTime" aria-label="执行时间" type="time" required />
-              </el-form-item>
-              <el-form-item label="同步间隔（小时）">
-                <el-select v-model="fullSyncForm.syncIntervalHours" aria-label="同步间隔（小时）">
-                  <el-option v-for="hours in fullSyncIntervals" :key="hours" :label="`${hours} 小时`" :value="hours" />
-                </el-select>
-              </el-form-item>
               <el-form-item label="料号每页上限"><el-input-number v-model="fullSyncForm.referencePageSize" aria-label="料号每页上限" :min="100" :max="1000" :precision="0" /></el-form-item>
               <el-form-item label="明细每批上限"><el-input-number v-model="fullSyncForm.detailBatchSize" aria-label="明细每批上限" :min="1" :max="50" :precision="0" /></el-form-item>
             </div>
@@ -932,20 +941,21 @@ onMounted(() => {
           <el-form label-position="top" class="u9-settings-form">
             <div class="u9-form-grid">
               <el-form-item label="自动同步"><el-switch v-model="inventorySyncForm.autoSyncEnabled" active-text="启用" inactive-text="关闭" /></el-form-item>
-              <el-form-item label="同步间隔（分钟）"><el-input-number v-model="inventorySyncForm.syncIntervalMinutes" :min="15" :max="1440" :step="15" controls-position="right" /></el-form-item>
             </div>
             <div class="u9-actions"><el-button type="primary" :loading="inventorySyncSaving" @click="saveInventorySyncSettings">保存库存同步设置</el-button></div>
           </el-form>
           <dl class="full-sync-summary inventory-sync-summary">
-            <div><dt>执行计划</dt><dd>{{ inventorySyncForm.autoSyncEnabled ? `每 ${inventorySyncForm.syncIntervalMinutes} 分钟` : '已关闭' }}</dd></div>
+            <div><dt>执行计划</dt><dd>{{ inventorySyncForm.autoSyncEnabled ? '按同步时间策略' : '已关闭' }}</dd></div>
             <div><dt>最近开始</dt><dd>{{ formatSyncTime(inventorySyncStatus?.latestRun?.startedAt) }}</dd></div>
             <div><dt>最近完成</dt><dd>{{ formatSyncTime(inventorySyncStatus?.latestRun?.completedAt) }}</dd></div>
             <div><dt>最近成功</dt><dd>{{ formatSyncTime(inventorySyncStatus?.lastSuccessAt) }}</dd></div>
             <div><dt>U9C源明细</dt><dd>{{ inventorySyncStatus?.latestRun?.sourceRowCount ?? 0 }}</dd></div>
             <div><dt>库存快照明细</dt><dd>{{ inventorySyncStatus?.latestRun?.storedRowCount ?? 0 }}</dd></div>
             <div><dt>覆盖料号</dt><dd>{{ inventorySyncStatus?.latestRun?.materialCount ?? 0 }}</dd></div>
+            <div><dt>下次预计同步</dt><dd>{{ formatSyncTime(inventorySyncStatus?.nextRunAt) }}</dd></div>
           </dl>
           <el-alert v-if="inventorySyncStatus?.latestRun?.lastError" :title="syncFailure(inventorySyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
+          <U9SyncTimingSettings v-if="syncTab === 'inventory'" :token="token" job="inventory" />
         </section>
           </el-tab-pane>
           <el-tab-pane name="procurement" label="项目采购与出入库">
@@ -953,18 +963,31 @@ onMounted(() => {
           <SquareLoader v-if="procurementSyncLoading" overlay label="正在读取项目采购与出入库同步状态" />
           <header class="u9-card-heading">
             <div><h2>{{ procurementSyncTitle }}</h2><p>只读同步{{ procurementScope }}，用于备料、项目预算和风险统计。包含历史单据，不按 BOM 物料逐条查询。采购分析和库存另行同步。</p></div>
-            <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" :disabled="procurementRunning" @click="runProcurementSyncNow">立即同步</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
+            <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" :disabled="procurementRunning" @click="runProcurementSyncNow()">立即同步</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
           </header>
+          <div class="u9-actions">
+            <el-input v-model="procurementProjectCode" aria-label="指定同步的项目号" placeholder="项目号" style="width: 140px" />
+            <el-button :disabled="procurementRunning || procurementSyncStarting || !procurementProjectCode.trim()" @click="runProcurementSyncNow('project')">指定项目同步</el-button>
+            <el-button :disabled="procurementRunning || procurementSyncStarting" @click="runProcurementSyncNow('full')">全量核对</el-button>
+            <el-button @click="previewProcurementScope">查看范围</el-button>
+            <small v-if="procurementScopePreview">
+              活跃 {{ procurementScopePreview.active }} · 普通 {{ procurementScopePreview.ordinary }} · 超期 {{ procurementScopePreview.historical }}
+              <template v-if="procurementScopePreview.startProjectCode">
+                · 起始 {{ procurementScopePreview.startProjectCode }} · 另排除 {{ procurementScopePreview.excludedByStartProject ?? 0 }}
+              </template>
+            </small>
+          </div>
           <U9ProcurementProgress v-if="procurementRun" :run="procurementRun" :active="procurementVisible" :delayed="procurementDelayed" />
           <el-form label-position="top" class="u9-settings-form">
             <div class="u9-form-grid">
               <el-form-item label="自动同步"><el-switch v-model="procurementSyncForm.autoSyncEnabled" active-text="启用" inactive-text="关闭" /></el-form-item>
-              <el-form-item label="同步间隔（分钟）"><el-input-number v-model="procurementSyncForm.syncIntervalMinutes" :min="15" :max="1440" :step="15" controls-position="right" /></el-form-item>
             </div>
             <div class="u9-actions"><el-button type="primary" :disabled="!procurementSyncStatus" :loading="procurementSyncSaving" @click="saveProcurementSyncSettings">保存设置</el-button></div>
           </el-form>
           <dl class="full-sync-summary inventory-sync-summary">
-            <div><dt>执行计划</dt><dd>{{ !procurementSyncStatus ? '—' : procurementSyncStatus.settings.autoSyncEnabled ? `上轮结束后间隔 ${procurementSyncStatus.settings.syncIntervalMinutes} 分钟` : '已关闭' }}</dd></div>
+            <div><dt>执行计划</dt><dd>{{ !procurementSyncStatus ? '—' : procurementSyncStatus.settings.autoSyncEnabled ? '按项目和单据分级' : '已关闭' }}</dd></div>
+            <div><dt>活跃项目预计执行</dt><dd>{{ formatSyncTime(procurementSyncStatus?.nextActiveAt) }}</dd></div>
+            <div><dt>普通项目预计执行</dt><dd>{{ formatSyncTime(procurementSyncStatus?.nextOrdinaryAt) }}</dd></div>
             <div><dt>最近开始</dt><dd>{{ formatSyncTime(procurementSyncStatus?.latestRun?.startedAt) }}</dd></div>
             <div><dt>最近完成</dt><dd>{{ formatSyncTime(procurementSyncStatus?.latestRun?.completedAt) }}</dd></div>
             <div><dt>最近成功</dt><dd>{{ formatSyncTime(procurementSyncStatus?.lastSuccessAt) }}</dd></div>
@@ -973,6 +996,7 @@ onMounted(() => {
             <div><dt>项目范围</dt><dd>{{ completedProcurement?.projectCount ?? procurementRun?.progress?.projectCount ?? '—' }}</dd></div>
           </dl>
           <el-alert v-if="procurementSyncStatus?.latestRun?.lastError" :title="syncFailure(procurementSyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
+          <U9SyncTimingSettings v-if="procurementVisible" :token="token" job="procurement" @saved="procurementPollSeconds = $event.progressSeconds; procurementScopePreview = undefined" />
         </section>
           </el-tab-pane>
           <el-tab-pane name="bom" label="BOM查询与维护">
@@ -991,11 +1015,11 @@ onMounted(() => {
             <div class="u9-form-grid">
               <el-form-item label="U9C组织编码（多个用顿号或逗号分隔）"><el-input v-model="purchaseOrganizations" aria-label="采集组织编码" /></el-form-item>
               <el-form-item label="历史范围（月）"><el-input-number v-model="purchaseSettings.historyMonths" aria-label="历史范围（月）" :min="1" :max="120" :precision="0" /></el-form-item>
-              <el-form-item label="同步间隔（分钟）"><el-input-number v-model="purchaseSettings.intervalMinutes" aria-label="同步间隔（分钟）" :min="15" :max="1440" :step="15" :precision="0" /></el-form-item>
               <el-form-item label="自动同步"><el-switch v-model="purchaseSettings.autoSync" aria-label="自动同步" /></el-form-item>
             </div>
             <el-button type="primary" native-type="submit" :loading="purchaseSettingsSaving" :disabled="!purchaseOrganizations.trim() || !purchaseSettings.historyMonths || !purchaseSettings.intervalMinutes">保存采集设置</el-button>
           </el-form>
+          <U9SyncTimingSettings v-if="activeTab === 'purchase-collection'" :token="token" :company-id="companyId" job="purchase-analysis" />
           <PurchaseCollectionActivity v-if="active !== false && activeTab === 'purchase-collection'" :key="companyId"
             :token="token" :configured="!!purchaseSettings?.organizations.length" :settings-busy="purchaseSettingsLoading || purchaseSettingsSaving" />
         </section>

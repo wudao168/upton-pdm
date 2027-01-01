@@ -9,7 +9,8 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePolicy? policy = null,
-    U9ProcurementSyncTuning? procurementTuning = null, ILogger<U9OpenApiClient>? logger = null)
+    U9ProcurementSyncTuning? procurementTuning = null, ILogger<U9OpenApiClient>? logger = null,
+    TimeSpan? defaultRequestTimeout = null)
     : IU9OpenApiClient, IU9InventoryClient, IU9ProcurementClient, IU9BomQueryClient
 {
     public async Task<U9AuthenticationResult> AuthenticateAsync(
@@ -700,7 +701,7 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
     {
         try
         {
-            return await httpClient.SendAsync(request, cancellationToken);
+            return await SendWithDeadlineAsync(request, cancellationToken);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -712,6 +713,12 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
             if (classifyFailure) throw new U9RequestException($"{operation}无法连接到已配置的U9C地址。", (int?)error.StatusCode);
             throw new PdmRuleException($"{operation}无法连接到已配置的U9C地址。");
         }
+    }
+
+    private async Task<HttpResponseMessage> SendWithDeadlineAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        using var deadline = U9SyncRequestTimeout.Start(ct, defaultRequestTimeout);
+        return await httpClient.SendAsync(request, deadline?.Token ?? ct);
     }
 
     private static IReadOnlyList<U9BusinessRowResult> ReadRows(JsonElement root)

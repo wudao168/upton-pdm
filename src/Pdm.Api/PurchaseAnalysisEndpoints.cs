@@ -18,14 +18,18 @@ public static class PurchaseAnalysisEndpoints
             Results.Ok(await service.SaveSettingsAsync(input, Actor(context), ct)))
             .WithMetadata(interfaceManagement);
         api.MapGet("/status", async (HttpContext context, IPurchaseAnalysisStore store, IPdmRepository repository,
-            PurchaseAnalysisSyncCoordinator sync, CancellationToken ct) =>
+            IU9SyncPolicyStore policies, PurchaseAnalysisSyncCoordinator sync, TimeProvider clock, CancellationToken ct) =>
         {
             var company = Company();
             var running = sync.Running(company);
             var status = await store.ReadStatusAsync(company, ct);
             var (actor, role) = PdmEndpointExtensions.CurrentUser(context.User);
             var canSynchronize = await repository.HasUserPermissionAsync(actor, role, PurchaseAnalysisPermissions.Synchronize, ct);
-            return Results.Ok(new { status, running = running || sync.Running(company), canSynchronize });
+            var settings = await store.SettingsAsync(company, ct);
+            var policy = await policies.ReadAsync("purchase-analysis", company, ct) ?? U9SyncPolicyDefaults.PurchaseAnalysis;
+            var nextRunAt = settings.AutoSync && settings.Organizations.Length > 0
+                ? policy.Schedule.Next(status.LastAttempt, clock.GetUtcNow()) : null;
+            return Results.Ok(new { status, nextRunAt, running = running || sync.Running(company), canSynchronize });
         }).WithMetadata(interfaceManagement).AddEndpointFilter<DatabaseReadFilter>();
         api.MapPost("/synchronize", async (HttpContext context, PurchaseAnalysisService service, PurchaseAnalysisSyncCoordinator sync, CancellationToken ct) => {
             var settings = await service.SettingsAsync(ct);

@@ -225,14 +225,18 @@ builder.Services.AddScoped<IReleasePackagePublisher, AtomicReleasePackagePublish
 builder.Services.AddSingleton<ICrmCredentialProtector, DataProtectionCrmCredentialProtector>();
 builder.Services.AddSingleton<IU9SecretProtector, DataProtectionU9SecretProtector>();
 builder.Services.AddHttpClient<ICrmCustomerClient, CrmCustomerClient>(client => client.Timeout = TimeSpan.FromSeconds(20));
-builder.Services.AddHttpClient<IU9OpenApiClient, U9OpenApiClient>(client => client.Timeout = TimeSpan.FromSeconds(60))
-    .RemoveAllLoggers();
-builder.Services.AddHttpClient<IU9InventoryClient, U9OpenApiClient>(client => client.Timeout = TimeSpan.FromMinutes(2))
-    .RemoveAllLoggers();
-builder.Services.AddHttpClient<IU9ProcurementClient, U9OpenApiClient>(client => client.Timeout = TimeSpan.FromMinutes(5))
-    .RemoveAllLoggers();
-builder.Services.AddHttpClient<IU9BomQueryClient, U9OpenApiClient>(client => client.Timeout = TimeSpan.FromSeconds(20))
-    .RemoveAllLoggers();
+RegisterU9Client<IU9OpenApiClient>(60);
+RegisterU9Client<IU9InventoryClient>(120);
+RegisterU9Client<IU9ProcurementClient>(300);
+RegisterU9Client<IU9BomQueryClient>(20);
+void RegisterU9Client<T>(int defaultTimeoutSeconds) where T : class
+{
+    builder.Services.AddHttpClient(typeof(T).Name, client => client.Timeout = Timeout.InfiniteTimeSpan)
+        .RemoveAllLoggers().AddTypedClient<T>((client, services) =>
+            (T)(object)new U9OpenApiClient(client, services.GetService<U9RuntimePolicy>(),
+                services.GetService<U9ProcurementSyncTuning>(), services.GetService<ILogger<U9OpenApiClient>>(),
+                TimeSpan.FromSeconds(defaultTimeoutSeconds)));
+}
 builder.Services.AddScoped<PdmWorkflowService>();
 builder.Services.AddScoped<ReleaseReviewService>();
 builder.Services.AddScoped<ISparePartStore>(provider => (ISparePartStore)provider.GetRequiredService<IPdmRepository>());
@@ -366,6 +370,11 @@ builder.Services.AddScoped<U9InventoryService>();
 builder.Services.AddSingleton<U9InventorySyncCoordinator>();
 builder.Services.AddSingleton(builder.Configuration.GetSection("U9ProcurementSync").Get<U9ProcurementSyncTuning>() ?? new());
 builder.Services.AddScoped<U9ProcurementService>();
+builder.Services.AddSingleton<IU9SyncPolicyStore, U9SyncPolicyStore>();
+builder.Services.AddSingleton<U9SyncDispatch>();
+builder.Services.AddSingleton<IU9SyncAttemptStore, U9SyncAttemptStore>();
+builder.Services.AddSingleton<U9SyncExecution>();
+builder.Services.AddSingleton(builder.Configuration.GetSection("U9SyncWorker").Get<U9SyncWorkerTiming>() ?? new());
 builder.Services.AddScoped<ReleasePreviewService>();
 builder.Services.AddScoped<ProductionDrawingService>();
 builder.Services.AddScoped<WearPartDrawingExport>();
@@ -642,6 +651,7 @@ app.MapPdmAi();
 app.MapQualityReviewEndpoints();
 app.MapPdmInventoryEndpoints();
 app.MapPdmProcurementEndpoints();
+app.MapU9SyncPolicies();
 app.MapStandardLibraryEndpoints();
 app.MapStockedMaterialEndpoints();
 app.MapStandardStructureEndpoints();

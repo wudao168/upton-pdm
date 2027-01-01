@@ -65,6 +65,8 @@ public sealed class U9ProcurementSyncTuning
     public int SnapshotBatchSize { get; init; } = 100;
     public int FullCheckHours { get; init; } = 168;
     public bool UseVersionIndex { get; init; } = true;
+    public bool Resume { get; init; } = true;
+    public int ReadSlot { get; init; } = 1;
 }
 
 public interface IU9ProcurementClient
@@ -105,6 +107,9 @@ public sealed record U9ProcurementSyncRun(
     [System.Text.Json.Serialization.JsonIgnore]
     public ProcurementReadCycle? ReadCycle { get; init; }
     public U9ProcurementProgress? SavedProgress { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ProcurementSyncScope? RefreshScope { get; init; }
+    public int DocumentBand { get; init; }
 }
 
 public sealed record U9ProcurementSnapshotRow(
@@ -165,6 +170,10 @@ public interface IU9ProcurementRepository
     Task<U9ProcurementSyncSettings> GetSettingsAsync(CancellationToken cancellationToken);
     Task<U9ProcurementSyncSettings> SaveSettingsAsync(U9ProcurementSyncSettings settings, CancellationToken cancellationToken);
     Task<U9ProcurementSyncRun?> GetLatestRunAsync(CancellationToken cancellationToken);
+    Task<IReadOnlyList<U9ProcurementSyncRun>> ListRunsAsync(string? trigger, int limit, CancellationToken ct) =>
+        Task.FromResult<IReadOnlyList<U9ProcurementSyncRun>>([]);
+    Task<DateTimeOffset?> LastDocumentCheckAsync(string trigger, int band, CancellationToken ct) =>
+        Task.FromResult<DateTimeOffset?>(null);
     Task<U9ProcurementSyncRun> SaveRunAsync(U9ProcurementSyncRun run, CancellationToken cancellationToken);
     Task ReplaceSnapshotAsync(Guid snapshotRunId, IReadOnlyList<U9ProcurementSourceRow> rows, DateTimeOffset refreshedAt,
         CancellationToken cancellationToken, U9ProcurementSyncRun? completion = null);

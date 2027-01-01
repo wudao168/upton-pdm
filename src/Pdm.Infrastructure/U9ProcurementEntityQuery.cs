@@ -272,6 +272,7 @@ public sealed partial class U9OpenApiClient
         public ProcurementReadCycle? Cycle { get; } = cycle;
         public bool Versioned { get; } = useVersionIndex && cycle is not null;
         public System.Collections.Concurrent.ConcurrentDictionary<string, bool> Unsupported { get; } = new();
+        public System.Collections.Concurrent.ConcurrentDictionary<string, bool> UnsupportedDates { get; } = new();
         public U9ProcurementTimings? Timings { get; } = timings;
         public string? Entity => failure?.Entity;
         public int Page => failure?.Page ?? 0;
@@ -311,6 +312,7 @@ public sealed partial class U9OpenApiClient
         var result = new List<JsonElement>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
         using var timing = stage is null ? null : session.Timings?.Measure(stage);
+        using var shared = session.Timings is null && stage is not null ? U9SyncTrace.Stage(stage) : null;
         var query = new ProcurementPageQuery(entity, fields, filters, stage, batch, batches, session);
         var page = 1;
         try
@@ -318,6 +320,7 @@ public sealed partial class U9OpenApiClient
             for (; ; page++)
             {
                 var rows = await ReadVerifiedPageAsync(baseUrl, session, query, page, timing, cancellationToken);
+                if (session.Timings is null && stage is not null) U9SyncTrace.Count(stage, rows.Length, 1);
                 foreach (var row in rows)
                 {
                     var id = EntityText(row, "ID");
@@ -350,12 +353,13 @@ public sealed partial class U9OpenApiClient
                 Content = new StringContent(payload, Encoding.UTF8, "application/json")
             };
             request.Headers.TryAddWithoutValidation("token", Required(token, "U9C Token"));
-            var canRetry = attempt < ProcurementPageRetryDelays.Length;
+            var policy = U9SyncTrace.ActivePolicy;
+            var canRetry = attempt < (policy?.RequestRetries ?? ProcurementPageRetryDelays.Length);
             var started = Stopwatch.GetTimestamp();
             long bytes = 0;
             try
             {
-                var response = await httpClient.SendAsync(request, cancellationToken);
+                var response = await SendWithDeadlineAsync(request, cancellationToken);
                 bytes = response.Content.Headers.ContentLength ?? 0;
                 if (!canRetry || response.Headers.RetryAfter is not null
                     || response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.BadGateway
@@ -368,11 +372,16 @@ public sealed partial class U9OpenApiClient
             {
                 // HttpClient 已缓冲响应，尚未消费或追加本页的任何行。
             }
+            catch (OperationCanceledException) when (canRetry && !cancellationToken.IsCancellationRequested)
+            {
+                // A configured request timeout can be retried for this read. Cancellation of the whole run still propagates.
+            }
             finally
             {
                 timing?.Request(page, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, bytes);
             }
-            var delay = ProcurementPageRetryDelays[attempt];
+            var delay = policy is null ? ProcurementPageRetryDelays[attempt]
+                : TimeSpan.FromMilliseconds(Math.Min(30000, policy.RequestRetryMilliseconds * Math.Pow(4, attempt)));
             timing?.Retry((long)delay.TotalMilliseconds);
             await Task.Delay(delay, cancellationToken);
         }

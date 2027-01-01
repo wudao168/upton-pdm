@@ -8,16 +8,16 @@ public sealed class U9InventorySyncHostedService(
     U9InventorySyncCoordinator coordinator,
     U9ScheduledSyncRuns runs,
     ILogger<U9InventorySyncHostedService> logger,
-    TimeProvider timeProvider) : BackgroundService
+    TimeProvider timeProvider, U9SyncWorkerTiming? timing = null) : BackgroundService
 {
-    private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(1);
     private const string SystemActor = "system:u9-inventory-sync";
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await Task.Delay(TimeSpan.FromSeconds(20), stoppingToken);
+        var worker = timing ?? new();
+        await Task.Delay(worker.StartupDelay, stoppingToken);
         var recovered = false;
-        using var timer = new PeriodicTimer(CheckInterval);
+        using var timer = new PeriodicTimer(worker.Poll, timeProvider);
         do
         {
             try
@@ -47,9 +47,17 @@ public sealed class U9InventorySyncHostedService(
         var latest = await repository.GetLatestRunAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
         var lastAttempt = latest?.CompletedAt ?? latest?.StartedAt;
-        if (latest?.Status == U9InventorySyncStatus.Running && lastAttempt.HasValue && now - lastAttempt.Value < TimeSpan.FromMinutes(15)) return;
-        if (lastAttempt.HasValue && now - lastAttempt.Value < TimeSpan.FromMinutes(settings.SyncIntervalMinutes)) return;
-        if (!coordinator.TryStart(SystemActor, "Scheduled"))
+        var policy = await scope.ServiceProvider.GetRequiredService<IU9SyncPolicyStore>().ReadAsync("inventory", null, cancellationToken);
+        if (latest?.Status == U9InventorySyncStatus.Running)
+        {
+            await runs.WithRunAsync(U9ScheduledSyncKind.Inventory, null, cancellationToken);
+            return;
+        }
+        policy ??= new() { Schedule = new(Every: settings.SyncIntervalMinutes) };
+        var due = await scope.ServiceProvider.GetRequiredService<U9SyncExecution>().NextAsync(new("inventory"), policy,
+            lastAttempt, last => policy.Schedule.Next(last, now), cancellationToken);
+        if (due is null || due.At > now) return;
+        if (!coordinator.TryStart(SystemActor, "Scheduled", due))
             logger.LogInformation("Scheduled U9C inventory synchronization was skipped because another run is active.");
     }
 }

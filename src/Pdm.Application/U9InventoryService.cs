@@ -109,17 +109,31 @@ public sealed class U9InventoryService(
         var run = new U9InventorySyncRun(
             Guid.NewGuid(), Required(triggerKind, "触发方式"), U9InventorySyncStatus.Running,
             0, 0, 0, null, startedAt, null);
-        await inventory.SaveRunAsync(run, cancellationToken);
+        using (U9SyncTrace.Stage("登记任务"))
+            await inventory.SaveRunAsync(run, cancellationToken);
         try
         {
-            var configuration = await RequireConfigurationAsync(cancellationToken);
-            var settings = await inventory.GetSettingsAsync(cancellationToken);
+            U9MaterialIntegrationConfiguration configuration;
+            U9InventorySyncSettings settings;
+            using (U9SyncTrace.Stage("读取配置"))
+            {
+                configuration = await RequireConfigurationAsync(cancellationToken);
+                settings = await inventory.GetSettingsAsync(cancellationToken);
+            }
             var activeCodes = await inventory.ListActiveMaterialCodesAsync(cancellationToken);
-            var result = await QueryAsync(configuration, settings.QueryPath, null, cancellationToken);
-            EnsureSuccessful(result);
-            var scopedRows = result.Rows
-                .Where(row => activeCodes.Contains(row.MaterialCode) && row.StockQuantity != 0m)
-                .ToArray();
+            U9InventoryQueryResult result;
+            using (U9SyncTrace.Stage("读取库存"))
+            {
+                result = await QueryAsync(configuration, settings.QueryPath, null, cancellationToken);
+                U9SyncTrace.Count("读取库存", result.Rows.Count);
+            }
+            U9InventorySourceRow[] scopedRows;
+            using (U9SyncTrace.Stage("核对范围"))
+            {
+                EnsureSuccessful(result);
+                scopedRows = result.Rows.Where(row => activeCodes.Contains(row.MaterialCode) && row.StockQuantity != 0m).ToArray();
+                U9SyncTrace.Count("核对范围", scopedRows.Length);
+            }
             var completedAt = timeProvider.GetUtcNow();
             run = run with
             {
@@ -129,7 +143,10 @@ public sealed class U9InventoryService(
                 MaterialCount = scopedRows.Select(row => row.MaterialCode).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
                 CompletedAt = completedAt
             };
-            await inventory.ReplaceSnapshotAsync(run.Id, scopedRows, completedAt, cancellationToken, run);
+            using (U9SyncTrace.Stage("提交快照"))
+                await inventory.ReplaceSnapshotAsync(run.Id, scopedRows, completedAt, cancellationToken, run);
+            U9SyncTrace.Count("提交快照", scopedRows.Length);
+            U9SyncTrace.MarkCommitted();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

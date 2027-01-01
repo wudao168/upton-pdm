@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import U9SyncTimingSettings from './U9SyncTimingSettings.vue'
 import { computed, ref, watch } from 'vue'
 import { requestJson } from '../api'
 import { formatMaterialReferencePrice } from '../materialPrice'
@@ -129,8 +130,6 @@ watch([() => props.token, () => props.active], ([token, active], [previousToken]
         <el-form-item label="U9C 采购组织"><el-input v-model.trim="form.u9OrganizationCode" :maxlength="50" aria-label="U9C 采购组织" /></el-form-item>
         <el-form-item label="U9C 本位币"><el-input v-model.trim="form.currency" :maxlength="3" aria-label="U9C 本位币" /></el-form-item>
         <el-form-item label="自动同步"><el-switch v-model="form.autoSyncEnabled" aria-label="自动同步" /></el-form-item>
-        <el-form-item label="计划基准时间（北京时间）"><el-time-picker v-model="form.startTime" :clearable="false" format="HH:mm" value-format="HH:mm:ss" aria-label="计划基准时间" /></el-form-item>
-        <el-form-item label="同步间隔（分钟）"><el-input-number v-model="form.intervalMinutes" :min="15" :max="10080" :precision="0" aria-label="同步间隔" /></el-form-item>
         <el-form-item label="每批料号数">
           <el-input-number v-model="form.batchSize" :min="1" :max="75" :precision="0" aria-label="每批料号数" />
           <small class="purchase-cost-settings__field-hint">每次向 U9C 查询的料号上限，超过后自动分批查完。</small>
@@ -139,6 +138,7 @@ watch([() => props.token, () => props.active], ([token, active], [previousToken]
       <p class="purchase-cost-settings__hint">原始未税单价为 100 时，当前倍率显示 {{ formatMaterialReferencePrice(100 * form.displayMultiplier) }} {{ form.currency }}。备件自动售价采用原定价规则。</p>
       <el-button type="primary" native-type="submit" :loading="saving" :disabled="!dirty || pending">保存设置</el-button>
     </el-form>
+    <U9SyncTimingSettings v-if="active && value" :token="token" job="purchase-cost" />
   </section>
 </template>
 

@@ -13,8 +13,12 @@ public sealed class U9ProcurementService(
     TimeProvider timeProvider,
     ProductionTrackingService? production = null,
     BomFileService? bomFiles = null,
-    U9ProcurementSyncTuning? tuning = null)
+    U9ProcurementSyncTuning? tuning = null,
+    IU9SyncPolicyStore? policies = null)
 {
+    public Task<IReadOnlyList<U9ProcurementSyncRun>> GetRecentRunsAsync(CancellationToken ct) =>
+        procurement.ListRunsAsync(null, 12, ct);
+
     public async Task<string?> ReadManufacturingVersionAsync(Guid projectId, string actor, UserRole role, CancellationToken ct)
     {
         var project = await repository.FindProjectAsync(projectId, ct) ?? throw new PdmNotFoundException("项目不存在。");
@@ -275,7 +279,10 @@ public sealed class U9ProcurementService(
         string actor,
         string triggerKind,
         CancellationToken cancellationToken,
-        U9ProcurementTimings? timings = null)
+        U9ProcurementTimings? timings = null,
+        string? projectCode = null,
+        int? documentDays = null,
+        int documentBand = 0)
     {
         timings ??= new U9ProcurementTimings();
         using var total = timings?.Measure("Total");
@@ -294,21 +301,32 @@ public sealed class U9ProcurementService(
                 configuration = await RequireConfigurationAsync(cancellationToken);
                 settings = await procurement.GetSettingsAsync(cancellationToken);
             }
-            // 同步只需要项目号及启用状态，避免在服务启动后触发全公司图档和引用统计。
-            async Task<string[]> CodesAsync() =>
-                (await repository.ListProjectHeadersAsync(cancellationToken))
-                    .Where(project => project.IsActive && !string.IsNullOrWhiteSpace(project.Code))
-                    .Select(project => project.Code.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Order(StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
+            var policy = policies is null ? null : await policies.ReadAsync("procurement", null, cancellationToken);
+            using var requestTimeout = new U9SyncRequestTimeout(policy);
+            var partitioned = policies is not null;
+            async Task<string[]> CodesAsync()
+            {
+                var projects = await repository.ListProjectHeadersAsync(cancellationToken);
+                return ProcurementSyncScope.Select(projects, startedAt, policy ?? new(),
+                    partitioned ? triggerKind : "Full", projectCode);
+            }
             string[] projectCodes;
             using (timings?.Measure("Projects"))
                 projectCodes = await CodesAsync();
             timings?.SetProjects(projectCodes.Length);
             if (projectCodes.Length == 0)
                 throw new PdmRuleException(NoProjects);
-            var options = tuning ?? new U9ProcurementSyncTuning();
+            var sourceOptions = tuning ?? new U9ProcurementSyncTuning();
+            var options = new U9ProcurementSyncTuning
+            {
+                IdleMinutes = policy?.TimeoutMinutes ?? sourceOptions.IdleMinutes,
+                FullCheckHours = policy?.FullCheckHours ?? sourceOptions.FullCheckHours,
+                Resume = policy?.Resume ?? sourceOptions.Resume,
+                ReadSlot = triggerKind switch { "ScheduledActive" => 2, "ScheduledOrdinary" => 3, _ => 1 },
+                UseVersionIndex = sourceOptions.UseVersionIndex, PageSize = sourceOptions.PageSize,
+                ScopeBatchSize = sourceOptions.ScopeBatchSize, ShipmentBatchSize = sourceOptions.ShipmentBatchSize,
+                SnapshotBatchSize = sourceOptions.SnapshotBatchSize, MaxConcurrentQueries = sourceOptions.MaxConcurrentQueries
+            };
             ProcurementReadCycle? cycle = null;
             if (procurement is IProcurementReadStore store &&
                 ProcurementQueryPath(settings.QueryPath).TrimEnd('/').Equals("/webapi/CommonEntity/Query", StringComparison.OrdinalIgnoreCase))
@@ -316,6 +334,12 @@ public sealed class U9ProcurementService(
                 using var prepare = timings?.Measure("Resume");
                 var scope = ProcurementReadCycle.Scope(configuration, settings.QueryPath, projectCodes, options);
                 cycle = await store.BeginReadAsync(run.Id, scope, settings.CurrentSnapshotRunId, startedAt, options, cancellationToken);
+                if (documentDays.HasValue)
+                {
+                    var today = DateOnly.FromDateTime(startedAt.ToOffset(U9SyncSchedule.BeijingOffset).DateTime);
+                    cycle = cycle with { DocumentFrom = today.AddDays(1 - documentDays.Value), DocumentThrough = today,
+                        PrioritizeOpenDocuments = policy?.TrackOpenDocuments ?? true };
+                }
                 timings?.SetCycle(cycle);
             }
             // 大项目和多批来源行可能持续超过一个调度周期。每页校验完成才重置空闲计时。
@@ -344,13 +368,17 @@ public sealed class U9ProcurementService(
                 SourceRowCount = result.Rows.Count,
                 StoredRowCount = result.Rows.Count,
                 ProjectCount = projectCodes.Length,
+                DocumentBand = documentBand,
                 CompletedAt = refreshedAt,
                 SnapshotAt = refreshedAt,
                 ReadCycle = cycle,
-                SavedProgress = timings?.Progress(run.Id)
+                SavedProgress = timings?.Progress(run.Id),
+                // 日期只限制近期明细请求。旧行仍按全范围清单核对，补录、撤销和冲销也必须提交。
+                RefreshScope = partitioned ? new(projectCodes, configuration.OrganizationCode, null, (policy ?? new()).TrackOpenDocuments) : null
             };
             using (timings?.Measure("Snapshot"))
                 await procurement.ReplaceSnapshotAsync(run.Id, result.Rows, refreshedAt, cancellationToken, run);
+            U9SyncTrace.MarkCommitted();
             if (timings is not null) timings.Committed = true;
         }
         catch (Exception exception)

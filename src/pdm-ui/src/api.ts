@@ -1700,8 +1700,9 @@ export function updateU9ProcurementSyncSettings(settings: Pick<U9ProcurementSync
   return requestJson<U9ProcurementSyncSettings>('/api/u9-procurement-sync/settings', { method: 'PUT', body: JSON.stringify(settings) }, token)
 }
 
-export function startU9ProcurementFullSync(token: string): Promise<{ message: string }> {
-  return requestJson<{ message: string }>('/api/u9-procurement-sync/run', { method: 'POST' }, token)
+export function startU9ProcurementFullSync(token: string, mode = '', projectCode = ''): Promise<{ message: string }> {
+  const query = new URLSearchParams({ mode, projectCode })
+  return requestJson<{ message: string }>(`/api/u9-procurement-sync/run?${query}`, { method: 'POST' }, token)
 }
 
 export function startU9MaterialFullSync(token: string): Promise<{ message: string }> {

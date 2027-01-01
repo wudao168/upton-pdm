@@ -35,7 +35,7 @@ public sealed partial class U9OpenApiClient
         {
             var candidates = await QueryProcurementEntityPagesAsync(baseUrl, session, "UFIDA.U9.PM.PO.POLine", fields,
                 [new { Field = "PurchaseOrder.Org.Code", Operator = "eq", Value = organizationCode },
-                 new { Field = "ItemInfo.ItemCode", Operator = "in", Value = string.Join(',', batch) }], ct);
+                 new { Field = "ItemInfo.ItemCode", Operator = "in", Value = string.Join(',', batch) }], ct, "读取未税采购价");
             var codes = batch.ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (currency is not null && candidates.Any(row =>
                     EntityText(row, "PurchaseOrder.Org.Code") != organizationCode || !codes.Contains(EntityText(row, "ItemInfo.ItemCode") ?? "")))

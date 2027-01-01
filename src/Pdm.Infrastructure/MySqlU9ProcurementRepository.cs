@@ -109,6 +109,28 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
         return row is null ? null : MapRun(row);
     }
 
+    public async Task<IReadOnlyList<U9ProcurementSyncRun>> ListRunsAsync(string? trigger, int limit, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var result = await connection.QueryAsync<RunRow>(new CommandDefinition("""
+            SELECT run.*, NULL AS snapshot_at FROM u9_procurement_sync_run run
+            WHERE (@trigger IS NULL OR trigger_kind=@trigger)
+            ORDER BY started_at DESC LIMIT @limit
+            """, new { trigger, limit = Math.Clamp(limit, 1, 100) }, cancellationToken: ct));
+        return result.Select(MapRun).ToArray();
+    }
+
+    public async Task<DateTimeOffset?> LastDocumentCheckAsync(string trigger, int band, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var result = await connection.QueryFirstOrDefaultAsync<DateTime?>(new CommandDefinition("""
+            SELECT started_at FROM u9_procurement_sync_run
+            WHERE trigger_kind=@trigger AND status='Succeeded' AND document_band>=@band
+            ORDER BY started_at DESC LIMIT 1
+            """, new { trigger, band }, cancellationToken: ct));
+        return Utc(result);
+    }
+
     public async Task<U9ProcurementSyncRun> SaveRunAsync(U9ProcurementSyncRun run, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);
@@ -230,6 +252,8 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
             }
             foreach (var batch in values.Chunk(snapshotBatchSize))
                 await InsertSnapshotBatchAsync(connection, transaction, snapshotRunId, refreshedAt, batch, cancellationToken);
+            if (completion?.RefreshScope is { } scope)
+                await RetainPreviousProjectsAsync(connection, transaction, snapshotRunId, scope, cancellationToken);
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE u9_procurement_sync_setting SET current_snapshot_run_id=@SnapshotRunId WHERE id=1",
                 new { SnapshotRunId = snapshotRunId }, transaction, cancellationToken: cancellationToken));
@@ -241,10 +265,11 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
                 var completed = await connection.ExecuteAsync(new CommandDefinition("""
                     UPDATE u9_procurement_sync_run
                     SET status='Succeeded',source_row_count=@SourceRowCount,stored_row_count=@StoredRowCount,
-                        project_count=@ProjectCount,last_error=NULL,completed_at=@CompletedAt,progress_json=@Progress
+                        project_count=@ProjectCount,last_error=NULL,completed_at=@CompletedAt,progress_json=@Progress,
+                        document_band=@DocumentBand
                     WHERE id=@Id AND status='Running'
                     """, new { completion.Id, completion.SourceRowCount, StoredRowCount = values.Length, completion.ProjectCount,
-                        completion.CompletedAt, Progress = ProgressJson(completion) }, transaction, cancellationToken: cancellationToken));
+                        completion.CompletedAt, completion.DocumentBand, Progress = ProgressJson(completion) }, transaction, cancellationToken: cancellationToken));
                 if (completed != 1) throw new PdmRuleException("采购同步批次已变更，请刷新后核对同步状态。");
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -255,6 +280,53 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
             await transaction.RollbackAsync(CancellationToken.None);
             throw;
         }
+    }
+
+    private static async Task RetainPreviousProjectsAsync(MySqlConnection connection, MySqlTransaction transaction,
+        Guid runId, ProcurementSyncScope scope, CancellationToken ct)
+    {
+        var args = new
+        {
+            runId, scope.Organization, scope.Codes, scope.TrackOpen,
+            From = scope.From?.ToDateTime(TimeOnly.MinValue).AddHours(-8)
+        };
+        const string sameLine = """
+            incoming.organization_code=old.organization_code AND incoming.line_id=old.line_id
+            AND (incoming.record_kind=old.record_kind OR
+                (incoming.record_kind IN ('ISSUE','DIRECT') AND old.record_kind IN ('ISSUE','DIRECT')))
+            """;
+        const string oldFrozen = """
+            @From IS NOT NULL AND COALESCE(old.business_date,old.movement_date,old.source_created_at)<@From
+            AND NOT (@TrackOpen AND NOT old.is_canceled AND
+                ((old.record_kind='PR' AND old.line_status BETWEEN 0 AND 2) OR
+                 (old.record_kind='PO' AND (old.line_status IN (0,1) OR
+                     (old.line_status=2 AND old.purchase_quantity>old.arrived_quantity)))))
+            """;
+        if (scope.From.HasValue)
+            await connection.ExecuteAsync(new CommandDefinition($"""
+                DELETE incoming FROM u9_procurement_snapshot incoming
+                JOIN u9_procurement_sync_setting setting ON setting.id=1
+                JOIN u9_procurement_snapshot old ON old.snapshot_run_id=setting.current_snapshot_run_id AND ({sameLine})
+                WHERE incoming.snapshot_run_id=@runId AND ({oldFrozen})
+                    AND COALESCE(incoming.business_date,incoming.movement_date,incoming.source_created_at)<@From
+                """, args, transaction, cancellationToken: ct));
+
+        var columns = string.Join(',', SnapshotFields.Select(field => field.Column));
+        var previous = string.Join(',', SnapshotFields.Select(field => "old." + field.Column));
+        await connection.ExecuteAsync(new CommandDefinition($"""
+            INSERT INTO u9_procurement_snapshot(snapshot_run_id,refreshed_at,{columns})
+            SELECT @runId,old.refreshed_at,{previous}
+            FROM u9_procurement_sync_setting setting
+            JOIN u9_procurement_snapshot old ON old.snapshot_run_id=setting.current_snapshot_run_id
+            LEFT JOIN u9_procurement_snapshot incoming ON incoming.snapshot_run_id=@runId AND ({sameLine})
+            WHERE setting.id=1 AND incoming.line_id IS NULL AND
+                (old.organization_code<>@Organization OR ({oldFrozen}) OR
+                  (COALESCE(old.project_code,'') NOT IN @Codes AND COALESCE(old.subproject,'') NOT IN @Codes
+                   AND NOT (old.record_kind='PO' AND EXISTS (
+                    SELECT 1 FROM u9_procurement_snapshot pr WHERE pr.snapshot_run_id=old.snapshot_run_id
+                      AND pr.record_kind='PR' AND pr.organization_code=old.organization_code AND pr.line_id=old.source_pr_line_id
+                      AND (pr.project_code IN @Codes OR pr.subproject IN @Codes)))))
+            """, args, transaction, cancellationToken: ct));
     }
 
     public async Task<IReadOnlyList<U9ProcurementSnapshotRow>> ListForProjectAsync(
@@ -314,7 +386,7 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
     private static U9ProcurementSyncRun MapRun(RunRow row) => new(
         row.Id, row.TriggerKind, Enum.Parse<U9InventorySyncStatus>(row.Status), row.SourceRowCount,
         row.StoredRowCount, row.ProjectCount, row.LastError, Utc(row.StartedAt), Utc(row.CompletedAt))
-        { SnapshotAt = Utc(row.SnapshotAt), SavedProgress = ReadProgress(row.ProgressJson) };
+        { SnapshotAt = Utc(row.SnapshotAt), SavedProgress = ReadProgress(row.ProgressJson), DocumentBand = row.DocumentBand };
     private static U9ProcurementSnapshotRow MapSnapshot(SnapshotRow row) => new(
         row.SnapshotRunId, row.OrganizationCode, row.RecordKind, row.LineId, row.SourcePrLineId,
         row.DocumentNumber, row.LineNumber, row.LineStatus, row.IsCanceled, Utc(row.BusinessDate),
@@ -370,6 +442,7 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
         public DateTime? CompletedAt { get; init; }
         public DateTime? SnapshotAt { get; init; }
         public string? ProgressJson { get; init; }
+        public int DocumentBand { get; init; }
     }
 
     private sealed class SnapshotRow

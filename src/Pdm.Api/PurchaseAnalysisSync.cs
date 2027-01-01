@@ -1,48 +1,56 @@
 using System.Collections.Concurrent;
 using Upton.Pdm.Application;
+using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Api;
 
 public sealed class PurchaseAnalysisSyncCoordinator(IServiceScopeFactory scopes, ILogger<PurchaseAnalysisSyncCoordinator> logger,
-    IHostApplicationLifetime lifetime, TimeProvider clock)
+    IHostApplicationLifetime lifetime, TimeProvider clock, U9ScheduledSyncRuns runs)
 {
     private readonly ConcurrentDictionary<Guid, byte> active = new();
     public bool Running(Guid company) => active.ContainsKey(company);
-    public bool TryStart(Guid company, string actor)
+    public bool TryStart(Guid company, string actor, U9SyncDue? due = null)
     {
         if (!active.TryAdd(company, 0)) return false;
         _ = Task.Run(async () => {
             TenantContext.Clear();
             try
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
-                timeout.CancelAfter(TimeSpan.FromHours(2));
                 await using var scope = scopes.CreateAsyncScope();
-                var status = await scope.ServiceProvider.GetRequiredService<PurchaseAnalysisService>().SynchronizeAsync(company, timeout.Token);
-                try
-                {
-                    await scope.ServiceProvider.GetRequiredService<IPdmRepository>().AppendAuditAsync(new(
-                        Guid.NewGuid(), status.LastSuccess ?? clock.GetUtcNow(), actor, "purchase-analysis.synchronize",
-                        "PurchaseAnalysis", company.ToString(),
-                        $"只读采集{status.SourceCount}行采购记录，范围{status.From:yyyy-MM-dd}至{status.Through:yyyy-MM-dd}。"),
-                        timeout.Token);
-                }
-                catch (Exception auditError)
-                {
-                    logger.LogError(auditError, "Could not audit successful purchase synchronization for {Company}", company);
-                }
+                var policy = await scope.ServiceProvider.GetRequiredService<IU9SyncPolicyStore>()
+                    .ReadAsync("purchase-analysis", company, lifetime.ApplicationStopping) ?? U9SyncPolicyDefaults.PurchaseAnalysis;
+                using var requestTimeout = new U9SyncRequestTimeout(policy);
+                await runs.WithRunAsync(U9ScheduledSyncKind.PurchaseAnalysis, locked =>
+                    scope.ServiceProvider.GetRequiredService<U9SyncExecution>().RunAsync(new("purchase-analysis", company), policy,
+                        due, async token =>
+                        {
+                            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            timeout.CancelAfter(TimeSpan.FromMinutes(policy.TimeoutMinutes));
+                            try
+                            {
+                                var status = await scope.ServiceProvider.GetRequiredService<PurchaseAnalysisService>()
+                                    .SynchronizeAsync(company, timeout.Token);
+                                using var audit = U9SyncTrace.Stage("记录审计");
+                                await scope.ServiceProvider.GetRequiredService<IPdmRepository>().AppendAuditAsync(new(
+                                    Guid.NewGuid(), status.LastSuccess ?? clock.GetUtcNow(), actor, "purchase-analysis.synchronize",
+                                    "PurchaseAnalysis", company.ToString(), $"只读采集{status.SourceCount}行采购记录。"), timeout.Token);
+                                return true;
+                            }
+                            catch (Exception failure)
+                            {
+                                if (!token.IsCancellationRequested && !U9SyncTrace.HasCommitted)
+                                {
+                                    using var statusTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(policy.StatusWriteSeconds));
+                                    await scope.ServiceProvider.GetRequiredService<IPurchaseAnalysisStore>().FailureAsync(company, clock.GetUtcNow(),
+                                        $"采购采集未完成。{FailureReason(failure)} 已保留上次完整快照。", statusTimeout.Token);
+                                }
+                                throw;
+                            }
+                        }, locked), lifetime.ApplicationStopping, company);
             }
             catch (Exception ex)
             {
                 logger.LogError(ex, "Purchase analysis synchronization failed for {Company}", company);
-                try
-                {
-                    await using var scope = scopes.CreateAsyncScope();
-                    using var statusTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                    await scope.ServiceProvider.GetRequiredService<IPurchaseAnalysisStore>().FailureAsync(company, clock.GetUtcNow(),
-                        $"采购采集未完成。{FailureReason(ex)} 已保留上次完整快照。", statusTimeout.Token);
-                }
-                catch (Exception statusError) { logger.LogError(statusError, "Could not save purchase synchronization status"); }
             }
             finally { active.TryRemove(company, out _); }
         });
@@ -71,20 +79,27 @@ public sealed class PurchaseAnalysisSyncCoordinator(IServiceScopeFactory scopes,
 }
 
 public sealed class PurchaseAnalysisSyncHostedService(IServiceScopeFactory scopes, PurchaseAnalysisSyncCoordinator sync,
-    ILogger<PurchaseAnalysisSyncHostedService> logger, TimeProvider clock) : BackgroundService
+    ILogger<PurchaseAnalysisSyncHostedService> logger, TimeProvider clock, U9SyncWorkerTiming? timing = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+        var worker = timing ?? new();
+        await Task.Delay(worker.StartupDelay, ct);
+        using var timer = new PeriodicTimer(worker.Poll, clock);
         while (await timer.WaitForNextTickAsync(ct)) {
             try {
                 await using var scope = scopes.CreateAsyncScope(); var store = scope.ServiceProvider.GetRequiredService<IPurchaseAnalysisStore>();
+                var policies = scope.ServiceProvider.GetRequiredService<IU9SyncPolicyStore>();
                 foreach (var company in await store.CompaniesAsync(ct)) {
                     var settings = await store.SettingsAsync(company, ct);
                     if (!settings.AutoSync || settings.Organizations.Length == 0 || sync.Running(company)) continue;
                     var status = await store.ReadStatusAsync(company, ct);
-                    if (status.LastAttempt is { } last && clock.GetUtcNow() - last < TimeSpan.FromMinutes(settings.IntervalMinutes)) continue;
-                    sync.TryStart(company, "system:purchase-analysis");
+                    var policy = await policies.ReadAsync("purchase-analysis", company, ct) ?? U9SyncPolicyDefaults.PurchaseAnalysis;
+                    var now = clock.GetUtcNow();
+                    var due = await scope.ServiceProvider.GetRequiredService<U9SyncExecution>().NextAsync(new("purchase-analysis", company),
+                        policy, status.LastAttempt, last => policy.Schedule.Next(last, now), ct);
+                    if (due is null || due.At > now) continue;
+                    sync.TryStart(company, "system:purchase-analysis", due);
                 }
             } catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex) { logger.LogError(ex, "Purchase analysis schedule check failed"); }

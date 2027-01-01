@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace Upton.Pdm.Application;
 
 public sealed record PurchaseAnalysisSettings(long Revision, string[] Organizations, int HistoryMonths = 24,
-    int IntervalMinutes = 1440, bool AutoSync = true);
+    int IntervalMinutes = 10080, bool AutoSync = true);
 public sealed record PurchaseAnalysisLine(string Id, string Organization, string OrderId, string OrderNumber, int LineNumber,
     DateOnly Date, string TypeCode, string TypeName, string MaterialCode, string MaterialName, string Specification,
     string Brand, string CategoryCode, string CategoryName, string SupplierCode, string SupplierName,

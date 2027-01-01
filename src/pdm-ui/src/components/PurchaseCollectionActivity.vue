@@ -92,6 +92,7 @@ async function start() {
     </div>
     <dl class="purchase-collection-activity__summary" aria-live="polite">
       <div><dt>最近采集时间</dt><dd>{{ formatTime(lastCompleted) }}</dd></div>
+      <div><dt>下次预计采集</dt><dd>{{ formatTime(activity?.nextRunAt) }}</dd></div>
       <div><dt>最近结果</dt><dd>{{ result }}</dd></div>
       <div v-if="status?.error && status.lastSuccess"><dt>最近成功时间</dt><dd>{{ formatTime(status.lastSuccess) }}</dd></div>
       <div><dt>有效采购快照</dt><dd>{{ status?.lastSuccess ? `${status.sourceCount.toLocaleString('zh-CN')} 条 · ${snapshotRange}` : '—' }}</dd></div>
