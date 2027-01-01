@@ -11,6 +11,9 @@ public sealed class U9ProcurementSyncCoordinator(
 {
     private readonly object gate = new();
     private Task? activeRun;
+    private volatile U9ProcurementTimings? latest;
+
+    public U9ProcurementProgress? Progress(Guid runId) => latest?.Progress(runId);
 
     public bool TryStart(string actor, string triggerKind)
     {
@@ -31,6 +34,7 @@ public sealed class U9ProcurementSyncCoordinator(
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var service = scope.ServiceProvider.GetRequiredService<U9ProcurementService>();
                 var timings = new U9ProcurementTimings();
+                latest = timings;
                 U9ProcurementSyncRun run;
                 try
                 {

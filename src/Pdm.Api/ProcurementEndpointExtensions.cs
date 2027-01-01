@@ -64,6 +64,7 @@ public static class ProcurementEndpointExtensions
             HttpContext context,
             U9ProcurementService service,
             Upton.Pdm.Infrastructure.U9ScheduledSyncRuns runs,
+            U9ProcurementSyncCoordinator coordinator,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
@@ -73,7 +74,7 @@ public static class ProcurementEndpointExtensions
             {
                 Settings = MapSettings(settings),
                 LastSuccessAt = await runs.LastSuccessAsync(Upton.Pdm.Infrastructure.U9ScheduledSyncKind.Procurement, cancellationToken),
-                LatestRun = latestRun is null ? null : MapRun(latestRun)
+                LatestRun = latestRun is null ? null : MapRun(latestRun, coordinator.Progress(latestRun.Id))
             });
         });
 
@@ -112,8 +113,9 @@ public static class ProcurementEndpointExtensions
         settings.UpdatedAt
     };
 
-    private static object MapRun(U9ProcurementSyncRun run) => new
+    private static object MapRun(U9ProcurementSyncRun run, U9ProcurementProgress? progress) => new
     {
+        Progress = progress,
         run.Id,
         run.TriggerKind,
         Status = run.Status.ToString(),

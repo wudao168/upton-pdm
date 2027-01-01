@@ -71,6 +71,7 @@ public sealed partial class U9OpenApiClient
             using var mapping = session.Timings?.Measure("Map");
             foreach (var row in rows)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (EntityText(row, h + ".Org.Code") != organization) continue;
                 var kind = spec.Kind;
                 var canceled = Canceled(row, h);
@@ -98,24 +99,31 @@ public sealed partial class U9OpenApiClient
                     if (string.IsNullOrEmpty(EntityText(row, "Project.Code")) && string.IsNullOrEmpty(EntityText(row, spec.Subproject))) kind = "DIRECT";
                 }
                 if (spec.Kind == "ISSUE" && !projectSet.Contains(projectCode ?? "") && !projectSet.Contains(subproject ?? "")) continue;
-                var mapped = new Dictionary<string, object?> {
-                    ["OrganizationCode"] = EntityText(row, h + ".Org.Code"), ["RecordKind"] = kind, ["LineId"] = EntityText(row, "ID"),
-                    ["SourcePrLineId"] = kind == "PR" ? EntityText(row, "ID") : kind == "PO" ? EntityText(row, "SrcDocInfo.SrcDocLine.EntityID") : null,
-                    ["DocumentNumber"] = EntityText(row, h + ".DocNo"), ["LineNumber"] = EntityText(row, "DocLineNo"), ["LineStatus"] = status, ["IsCanceled"] = canceled,
-                    ["BusinessDate"] = EntityText(row, h + ".BusinessDate"), ["SourceCreatedAt"] = EntityText(row, kind is "ISSUE" or "MISC" ? h + ".CreatedOn" : "CreatedOn"),
-                    ["MaterialCode"] = EntityText(row, spec.Item), ["ItemName"] = EntityText(row, spec.Item.Replace("Code", "Name")),
-                    ["Specification"] = EntityText(row, "ItemInfo.ItemID.SPECS"), ["Brand"] = EntityText(row, "ItemInfo.ItemID.DescFlexField.PubDescSeg3"),
-                    ["ProjectCode"] = projectCode, ["ProjectName"] = projectName, ["Subproject"] = subproject,
-                    ["RequestedQuantity"] = kind == "PR" ? EntityText(row, spec.Quantity) : "0", ["ApprovedQuantity"] = kind == "PR" ? EntityText(row, "ApprovedQtyReqUOM") : "0",
-                    ["OrderNetAmount"] = kind == "PO" ? EntityText(row, "NetMnyAC") : null,
-                    ["PurchaseQuantity"] = kind == "PO" ? EntityText(row, spec.Quantity) : "0", ["ArrivedQuantity"] = kind == "PO" ? EntityText(row, "TotalRecievedQtyTU") : "0",
-                    ["BuyerName"] = EntityText(row, "PurchaseOrder.PurOper.Name"), ["PurchaseRemark"] = EntityText(row, "PurchaseOrder.PurAdviceMemo"),
-                    ["DeliveryDate"] = kind == "PR" ? EntityText(row, "DeliveryDate") : null,
-                    ["MovementDate"] = spec.Date is null ? null : EntityText(row, spec.Date), ["MovementQuantity"] = spec.Date is null ? null : EntityText(row, spec.Quantity),
-                    ["MovementUnit"] = spec.Unit is null ? null : EntityText(row, spec.Unit)
-                };
-                using var parsed = JsonDocument.Parse(JsonSerializer.Serialize(new { Data = new[] { mapped } }));
-                var source = ReadProcurementRows(parsed.RootElement, organization).Single();
+                // 直接按公共解析规则生成单据行，避免为每行往返一次字典、JSON 和明细集合。
+                string? Field(string path) => ProcurementText(EntityText(row, path));
+                decimal? Quantity(string path) => ParseDecimalValue(EntityText(row, path));
+                var lineId = Field("ID") ?? "";
+                var source = ValidateProcurementMovement(new U9ProcurementSourceRow(
+                    organization, kind, lineId,
+                    kind == "PR" ? lineId : kind == "PO" ? Field("SrcDocInfo.SrcDocLine.EntityID") : null,
+                    Field(h + ".DocNo") ?? "", int.TryParse(Field("DocLineNo"), out var number) ? number : 0,
+                    status, canceled, ParseDateTimeValue(Field(h + ".BusinessDate")),
+                    Field(spec.Item) ?? "", Field(spec.Item.Replace("Code", "Name")) ?? "",
+                    Field("ItemInfo.ItemID.SPECS"), Field("ItemInfo.ItemID.DescFlexField.PubDescSeg3"),
+                    ProcurementText(projectCode), ProcurementText(projectName), ProcurementText(subproject),
+                    kind == "PR" ? Quantity(spec.Quantity) ?? 0m : 0m, kind == "PR" ? Quantity("ApprovedQtyReqUOM") ?? 0m : 0m,
+                    kind == "PO" ? Quantity(spec.Quantity) ?? 0m : 0m, kind == "PO" ? Quantity("TotalRecievedQtyTU") ?? 0m : 0m,
+                    Field("PurchaseOrder.PurAdviceMemo"), kind == "PR" ? ParseDateTimeValue(Field("DeliveryDate")) : null, null)
+                {
+                    OrderNetAmount = kind == "PO" ? Quantity("NetMnyAC") : null,
+                    SourceCreatedAt = ParseDateTimeValue(Field(kind is "ISSUE" or "MISC" ? h + ".CreatedOn" : "CreatedOn")),
+                    BuyerName = Field("PurchaseOrder.PurOper.Name"),
+                    MovementDate = spec.Date is null ? null : EntityDate(row, spec.Date),
+                    MovementQuantity = spec.Date is null ? null : Quantity(spec.Quantity),
+                    MovementUnit = spec.Unit is null ? null : Field(spec.Unit)
+                });
+                if (!HasProcurementIdentity(source))
+                    throw new PdmRuleException("U9C 采购明细缺少行标识、单号或料号，已保留上次快照。");
                 if (spec.Date is not null && source.MovementQuantity == 0) continue;
                 if (kind == "TRANSFER" && source.MovementQuantity <= 0) continue;
                 if (kind == "RCV" && !projectSet.Contains(projectCode?.Trim() ?? "") && !projectSet.Contains(subproject?.Trim() ?? ""))
@@ -297,6 +305,7 @@ public sealed partial class U9OpenApiClient
         {
             for (; ; page++)
             {
+                timing?.BeginPage(page);
                 var payload = JsonSerializer.Serialize(new { EntityFullName = entity, ReturnFields = fields,
                     PageIndex = page, PageSize = pageSize, Filters = filters });
                 // 每页最多续期一次。续期只重发当前请求，之前已校验的行继续保留。
@@ -393,11 +402,11 @@ public sealed partial class U9OpenApiClient
             if (!TryGet(row, part, out row)) return null;
         return row.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? null : row.ToString();
     }
-    private static DateTimeOffset? EntityDate(JsonElement row, string path)
-    {
-        using var json = JsonDocument.Parse(JsonSerializer.Serialize(new { MovementDate = EntityText(row, path) }));
-        return ReadWarehouseDate(json.RootElement);
-    }
+    private static string? ProcurementText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static DateTimeOffset? EntityDate(JsonElement row, string path) =>
+        ParseWarehouseDate(ProcurementText(EntityText(row, path)));
+
     private static int ProcurementStatus(string kind, string? value)
     {
         if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)) return number;

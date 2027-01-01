@@ -317,6 +317,8 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         request.Headers.TryAddWithoutValidation("token", Required(token, "U9C Token"));
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
+        using var query = timings?.Measure("Query");
+        query?.BeginPage(1);
         using var response = await SendAsync(request, "U9C采购跟踪查询", cancellationToken);
         var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
         if (!response.IsSuccessStatusCode)
@@ -326,6 +328,7 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         var responseCode = ReadInt(root, "ResCode") ?? throw new PdmRuleException("U9C采购跟踪查询响应缺少ResCode。");
         var success = ReadBool(root, "Success") ?? responseCode == 0;
         var rows = success ? ReadProcurementRows(root, organizationCode) : [];
+        if (success) query?.Page(rows.Count);
         return new U9ProcurementQueryResult(responseCode, success, ReadMessage(root), rows);
     }
 
@@ -814,27 +817,36 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
                 MovementUnit = ReadString(row, "MovementUnit"),
                 SourcePoLineId = ReadString(row, "SourcePoLineId")
             })
-            .Where(row => row.RecordKind is U9ProcurementRecordKinds.PurchaseRequisition or U9ProcurementRecordKinds.PurchaseOrder
-                    or U9ProcurementRecordKinds.Receipt or U9ProcurementRecordKinds.MaterialIssue or U9ProcurementRecordKinds.MiscShipment or U9ProcurementRecordKinds.TransferReceipt or U9ProcurementRecordKinds.DirectStockIssue
-                && !string.IsNullOrWhiteSpace(row.LineId)
-                && !string.IsNullOrWhiteSpace(row.DocumentNumber)
-                && !string.IsNullOrWhiteSpace(row.MaterialCode))
-            .Select(row => row.RecordKind is U9ProcurementRecordKinds.Receipt or U9ProcurementRecordKinds.MaterialIssue or U9ProcurementRecordKinds.MiscShipment or U9ProcurementRecordKinds.TransferReceipt or U9ProcurementRecordKinds.DirectStockIssue
-                && (!row.MovementDate.HasValue || !row.MovementQuantity.HasValue)
-                    ? throw new PdmRuleException($"U9C出入库明细不完整：{row.DocumentNumber}，行{row.LineNumber}；保留上一份快照。")
-                    : row)
+            .Where(HasProcurementIdentity)
+            .Select(ValidateProcurementMovement)
             .ToArray();
     }
 
-    private static DateTimeOffset? ReadWarehouseDate(JsonElement row)
+    private static bool HasProcurementIdentity(U9ProcurementSourceRow row) =>
+        row.RecordKind is U9ProcurementRecordKinds.PurchaseRequisition or U9ProcurementRecordKinds.PurchaseOrder
+            or U9ProcurementRecordKinds.Receipt or U9ProcurementRecordKinds.MaterialIssue or U9ProcurementRecordKinds.MiscShipment
+            or U9ProcurementRecordKinds.TransferReceipt or U9ProcurementRecordKinds.DirectStockIssue
+        && !string.IsNullOrWhiteSpace(row.LineId)
+        && !string.IsNullOrWhiteSpace(row.DocumentNumber)
+        && !string.IsNullOrWhiteSpace(row.MaterialCode);
+
+    private static U9ProcurementSourceRow ValidateProcurementMovement(U9ProcurementSourceRow row) =>
+        row.RecordKind is U9ProcurementRecordKinds.Receipt or U9ProcurementRecordKinds.MaterialIssue or U9ProcurementRecordKinds.MiscShipment
+            or U9ProcurementRecordKinds.TransferReceipt or U9ProcurementRecordKinds.DirectStockIssue
+        && (!row.MovementDate.HasValue || !row.MovementQuantity.HasValue)
+            ? throw new PdmRuleException($"U9C出入库明细不完整：{row.DocumentNumber}，行{row.LineNumber}；保留上一份快照。")
+            : row;
+
+    private static DateTimeOffset? ReadWarehouseDate(JsonElement row) => ParseWarehouseDate(ReadString(row, "MovementDate"));
+
+    private static DateTimeOffset? ParseWarehouseDate(string? text)
     {
-        var text = ReadString(row, "MovementDate");
         if (string.IsNullOrWhiteSpace(text)) return null;
         // U9 returns China-local confirmation times without an offset.
         if (DateTime.TryParseExact(text, ["yyyy-MM-dd", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", "yyyy-MM-dd HH:mm:ss"],
             System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var local))
             return new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), TimeSpan.FromHours(8));
-        return ReadDateTimeOffset(row, "MovementDate");
+        return ParseDateTimeValue(text);
     }
 
     private static IReadOnlyList<JsonElement> ReadNestedDataRows(JsonElement root, bool materialReference, out int? totalCount)
@@ -1107,15 +1119,20 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         {
             if (!TryGet(element, name, out var value)) continue;
             if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number)) return number;
-            if (decimal.TryParse(value.ToString(), System.Globalization.NumberStyles.Number,
-                    System.Globalization.CultureInfo.InvariantCulture, out number)) return number;
+            if (ParseDecimalValue(value.ToString()) is { } parsed) return parsed;
         }
         return null;
     }
 
-    private static DateTimeOffset? ReadDateTimeOffset(JsonElement element, params string[] names)
+    private static decimal? ParseDecimalValue(string? value) =>
+        decimal.TryParse(value, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var number)
+            ? number : null;
+
+    private static DateTimeOffset? ReadDateTimeOffset(JsonElement element, params string[] names) =>
+        ParseDateTimeValue(ReadString(element, names));
+
+    private static DateTimeOffset? ParseDateTimeValue(string? value)
     {
-        var value = ReadString(element, names);
         return DateTimeOffset.TryParse(value, System.Globalization.CultureInfo.InvariantCulture,
             System.Globalization.DateTimeStyles.AssumeLocal, out var parsed) ? parsed : null;
     }

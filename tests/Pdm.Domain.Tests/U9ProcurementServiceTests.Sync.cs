@@ -11,6 +11,38 @@ namespace Upton.Pdm.Tests;
 public sealed partial class U9ProcurementServiceTests
 {
     [Fact]
+    public async Task ProcurementProgressIdentifiesTheLiveBranchAndNeverReturnsAnotherBatch()
+    {
+        var timings = new U9ProcurementTimings();
+        Assert.Null(timings.Progress(Guid.Empty));
+        U9ProcurementProgress? first = null;
+        using var fixture = await SyncFixture.CreateAsync((n, _) =>
+        {
+            if (n == 1) first = timings.Progress(timings.RunId);
+            return Response(n == 3 ? Requisition : Empty);
+        });
+        var run = await fixture.RunAsync(timings: timings);
+        Assert.NotNull(first);
+        Assert.Equal(1, first.ProjectCount);
+        Assert.Equal("领料申请", first.Stage);
+        Assert.Equal(0, first.Pages);
+        var page = Assert.Single(first.Pending);
+        Assert.Equal("项目号", page.Scope);
+        Assert.Equal(1, page.Page);
+        Assert.Null(timings.Progress(Guid.NewGuid()));
+        var final = Assert.IsType<U9ProcurementProgress>(timings.Progress(run.Id));
+        Assert.True(final.Pages >= 14);
+        Assert.Equal(1, final.Rows);
+        Assert.Equal(final.Pages, final.Stages.Sum(s => s.Pages));
+        Assert.Equal(final.Rows, final.Stages.Sum(s => s.Rows));
+        Assert.Empty(final.Pending);
+        Assert.Contains(final.Stages, s => s.Name == "采购入库");
+        Assert.Contains(final.Stages, s => s.Name == "提交快照");
+        Assert.DoesNotContain("P1", JsonSerializer.Serialize(final));
+        Assert.Single(first.Pending);
+    }
+
+    [Fact]
     public async Task ProcurementRetryOnlyReissuesInterruptedPageAndReadsHeadersOnce()
     {
         var page = JsonSerializer.Serialize(new { ResCode = 0, Data = Enumerable.Range(1, new U9ProcurementSyncTuning().PageSize).Select(id => new { ID = id }) });
@@ -28,6 +60,7 @@ public sealed partial class U9ProcurementServiceTests
         using var summary = JsonDocument.Parse(timings.Summary());
         var stage = summary.RootElement.GetProperty("Apply.Project");
         Assert.Equal(2, stage.GetProperty("Pages").GetInt32());
+        Assert.Equal(1, timings.Progress(run.Id)!.Retries);
         Assert.Equal(3, stage.GetProperty("Requests").GetInt32());
         Assert.Equal(1, stage.GetProperty("Retries").GetInt32());
         Assert.Equal(250, stage.GetProperty("BackoffMs").GetInt32());

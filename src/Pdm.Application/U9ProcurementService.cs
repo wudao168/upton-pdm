@@ -276,6 +276,7 @@ public sealed class U9ProcurementService(
                     .Select(project => project.Code.Trim())
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
+            timings?.SetProjects(projectCodes.Length);
             if (projectCodes.Length == 0 && settings.CurrentSnapshotRunId.HasValue)
                 throw new PdmRuleException(NoProjects);
             // 大项目和多批来源行可能持续超过一个调度周期。每页校验完成才重置空闲计时。

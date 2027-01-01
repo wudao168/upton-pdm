@@ -120,7 +120,8 @@ describe('U9IntegrationManagement', () => {
     await flushPromises()
 
     expect(wrapper.find('.u9-integration-page > .pdm-pagebar').exists()).toBe(false)
-    const tabs = wrapper.findAll('[role="tab"]')
+    const tabs = wrapper.findAll('.u9-interface-tabs > .el-tabs__header [role="tab"]')
+    expect(wrapper.findAll('.sync-tabs [role="tab"]').map(tab => tab.text())).toEqual(['料品对账', '库存同步', '项目采购与出入库', 'BOM查询与维护'])
     expect(tabs.map(tab => tab.text())).toEqual(['基础设置', '接口设置', '客户查询', '料品同步', '采购采集'])
     expect(tabs.find(tab => tab.text().includes('基础设置'))?.attributes('aria-selected')).toBe('true')
     expect(wrapper.get('input[name="u9BaseUrl"]').element).toHaveProperty('value', settings.baseUrl)
@@ -256,6 +257,55 @@ describe('U9IntegrationManagement', () => {
     } finally {
       confirm.mockRestore()
       wrapper.unmount()
+    }
+  })
+
+  it('定时任务启动后轮询进度，断线时保留页数，切换分类或撤权不再轮询', async () => {
+    vi.useFakeTimers()
+    const visible = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const wrapper = mountPage()
+    try {
+      await flushPromises()
+      await wrapper.setProps({ active: true })
+      await wrapper.get('#tab-material-sync').trigger('click')
+      await wrapper.get('#tab-procurement').trigger('click')
+      await flushPromises()
+      const card = wrapper.get('[aria-label="U9C 项目采购与出入库同步"]')
+      const run = { status: 'Running', startedAt: new Date().toISOString() }
+      const settings = { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '' }
+      api.getU9ProcurementSyncStatus.mockResolvedValueOnce({ settings, latestRun: run })
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(30000)
+      await flushPromises()
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(3)
+      expect(card.text()).toContain('暂未取得本轮分阶段数据')
+      api.getU9ProcurementSyncStatus.mockResolvedValueOnce({ settings, latestRun: {
+        ...run, progress: { stage: '采购入库', projectCount: 239, pages: 27, rows: 50000, elapsedMs: 78100, idleMs: 62100,
+          stages: [{ name: '采购入库', elapsedMs: 64000 }], pending: [{ scope: '制番号', page: 5, elapsedMs: 62100 }] },
+      } })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(card.text()).toContain('已校验 27 页')
+      expect(card.text()).toContain('50,000 行')
+      expect(card.text()).toContain('制番号 · 第 5 页')
+      expect(card.text()).toContain('正在等待 U9C 返回')
+      api.getU9ProcurementSyncStatus.mockRejectedValueOnce(new Error('private exception'))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(card.text()).toContain('暂时无法刷新状态')
+      expect(card.text()).not.toContain('private exception')
+      expect(card.text()).toContain('已校验 27 页')
+      await wrapper.get('#tab-bom').trigger('click')
+      const calls = api.getU9ProcurementSyncStatus.mock.calls.length
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(calls)
+      await wrapper.setProps({ canManageBase: false })
+      await vi.advanceTimersByTimeAsync(31000)
+      expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(calls)
+      expect(wrapper.find('#tab-procurement').exists()).toBe(false)
+      expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      visible.mockRestore()
+      vi.useRealTimers()
     }
   })
 

@@ -23,6 +23,7 @@ import CustomerManagement from './CustomerManagement.vue'
 import PurchaseCollectionActivity from './PurchaseCollectionActivity.vue'
 import SquareLoader from './SquareLoader.vue'
 import U9BomQuery from './U9BomQuery.vue'
+import U9ProcurementProgress from './U9ProcurementProgress.vue'
 import U9MaterialSyncScope from './U9MaterialSyncScope.vue'
 
 const props = defineProps<{
@@ -100,6 +101,10 @@ const inventorySyncForm = reactive({
   syncIntervalMinutes: 60,
   queryPath: '/webapi/Invtrans/QueryQohAndAvailable',
 })
+const syncTab = ref<'materials' | 'inventory' | 'procurement' | 'bom'>('materials')
+const syncVisible = computed(() => props.active !== false && canManageFullSync.value && activeTab.value === 'material-sync')
+const procurementVisible = computed(() => syncVisible.value && syncTab.value === 'procurement')
+const procurementDelayed = ref(false)
 const procurementSyncLoading = ref(false)
 const procurementSyncSaving = ref(false)
 const procurementSyncStarting = ref(false)
@@ -197,9 +202,9 @@ async function exportDifferences() {
 onBeforeUnmount(() => exportRequest?.abort())
 
 const progressDelayed = ref(false)
-watch([activeTab, () => props.active, canManageFullSync, () => props.token, () => props.companyId],
-  ([tab, active, allowed], _, cleanup) => {
-    if (active === false || tab !== 'material-sync' || !allowed) return
+watch([syncVisible, syncTab, () => props.token, () => props.companyId],
+  ([visible, tab], _, cleanup) => {
+    if (!visible || tab !== 'materials') return
     let timer: number
     const request = new AbortController()
     cleanup(() => { request.abort(); window.clearTimeout(timer) })
@@ -414,6 +419,7 @@ let procurementContext = 0
 let procurementStartTimer: number | undefined
 function resetProcurementContext() {
   procurementContext++
+  procurementDelayed.value = false
   window.clearTimeout(procurementStartTimer)
   procurementSyncStatus.value = null
   procurementSyncLoading.value = procurementSyncSaving.value = procurementSyncStarting.value = false
@@ -434,8 +440,12 @@ async function loadProcurementSyncStatus() {
       Object.assign(procurementSyncForm, status.settings)
     }
     procurementSyncStatus.value = status
+    procurementDelayed.value = false
   } catch {
-    if (context === procurementContext) ElMessage.error('项目采购与出入库同步状态加载失败，请刷新状态重试。')
+    if (context === procurementContext) {
+      procurementDelayed.value = true
+      ElMessage.error('项目采购与出入库同步状态加载失败，请刷新状态重试。')
+    }
   } finally {
     if (context === procurementContext) procurementSyncLoading.value = false
   }
@@ -445,28 +455,40 @@ watch([() => props.companyId, () => props.token, () => props.canManageBase], () 
   void loadProcurementSyncStatus()
 })
 
-// 仅在查看运行中的任务时轻量轮询，不发起同步，也不回填表单。
-watch([activeTab, () => props.active, procurementRunning, () => props.canManageBase, () => props.companyId, () => props.token],
-  ([tab, active, running, allowed], _, cleanup) => {
-    if (tab !== 'material-sync' || active === false || !running || !allowed) return
+// 只读当前页的运行状态。空闲时也检查定时启动，切换页签或账号后丢弃旧响应。
+watch([procurementVisible, () => props.companyId, () => props.token],
+  ([visible], _, cleanup) => {
+    if (!visible) return
     let disposed = false
+    let checking = false
     let timer: number
     const poll = async () => {
+      if (document.hidden || disposed || checking) return
+      window.clearTimeout(timer)
+      checking = true
       const previous = procurementSyncStatus.value
       try {
-        if (!previous || document.hidden || procurementSyncLoading.value) return
+        if (procurementSyncLoading.value) return
+        if (!previous) return await loadProcurementSyncStatus()
         const { latestRun, lastSuccessAt } = await getU9ProcurementSyncStatus(props.token)
         if (!disposed && previous === procurementSyncStatus.value && !procurementSyncLoading.value) {
           Object.assign(previous, { latestRun, lastSuccessAt })
+          procurementDelayed.value = false
         }
       } catch {
-        // 短暂断线时保留上次状态，下一轮继续检查。
+        if (!disposed && previous === procurementSyncStatus.value) procurementDelayed.value = true
       } finally {
-        if (!disposed) timer = window.setTimeout(poll, 10000)
+        checking = false
+        if (!disposed && !document.hidden) timer = window.setTimeout(poll, procurementRunning.value ? 5000 : 30000)
       }
     }
-    timer = window.setTimeout(poll, 10000)
-    cleanup(() => { disposed = true; window.clearTimeout(timer) })
+    document.addEventListener('visibilitychange', poll)
+    void poll()
+    cleanup(() => {
+      disposed = true
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', poll)
+    })
   })
 
 async function saveProcurementSyncSettings() {
@@ -680,7 +702,8 @@ const procurementSyncStatusText = computed(() => {
   if (run.status === 'Failed') return '同步失败'
   if (run.status === 'Interrupted') return '同步已中断'
   if (run.status !== 'Succeeded') return '状态待确认'
-  const seconds = run.completedAt ? Math.round((Date.parse(run.completedAt) - Date.parse(run.startedAt)) / 1000) : 0
+  const seconds = run.progress ? Math.round(run.progress.elapsedMs / 1000)
+    : run.completedAt ? Math.round((Date.parse(run.completedAt) - Date.parse(run.startedAt)) / 1000) : 0
   if (!(seconds > 0)) return '同步成功'
   return '同步成功 · ' + (seconds >= 60 ? Math.floor(seconds / 60) + ' 分 ' : '') + seconds % 60 + ' 秒'
 })
@@ -785,7 +808,9 @@ onMounted(() => {
         />
       </el-tab-pane>
 
-      <el-tab-pane v-if="canManageFullSync" label="料品同步" name="material-sync">
+      <el-tab-pane v-if="canManageFullSync" label="料品同步" name="material-sync" class="sync-pane">
+        <el-tabs v-model="syncTab" class="sync-tabs" aria-label="同步分类">
+          <el-tab-pane name="materials" label="料品对账">
         <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="U9C料品自动全量同步">
           <SquareLoader v-if="fullSyncLoading" overlay label="正在加载自动同步状态" />
           <header class="u9-card-heading">
@@ -896,11 +921,13 @@ onMounted(() => {
             <el-table-column prop="error" label="说明" min-width="220" show-overflow-tooltip><template #default="{ row }">{{ syncFailure(row.error) }}</template></el-table-column>
           </el-table>
         </section>
-        <section class="pdm-panel u9-settings-card u9-inventory-sync-card pdm-loading-host" aria-label="U9C库存自动全量刷新">
+          </el-tab-pane>
+          <el-tab-pane name="inventory" label="库存同步">
+        <section class="pdm-panel u9-settings-card pdm-loading-host" aria-label="U9C库存自动全量刷新">
           <SquareLoader v-if="inventorySyncLoading" overlay label="正在加载库存同步状态" />
           <header class="u9-card-heading">
             <div><h2>U9C库存自动全量刷新</h2><p>按设置周期只读刷新“料品库存”快照；只有整批成功才切换新快照，失败时继续使用上一次完整数据。</p></div>
-            <div class="u9-actions"><el-tag :type="inventorySyncTagType">{{ inventorySyncStatusText }}</el-tag><el-button type="primary" :loading="inventorySyncStarting" @click="runInventorySyncNow">刷新</el-button><el-button :loading="inventorySyncLoading" @click="loadInventorySyncStatus">刷新</el-button></div>
+            <div class="u9-actions"><el-tag :type="inventorySyncTagType">{{ inventorySyncStatusText }}</el-tag><el-button type="primary" :loading="inventorySyncStarting" :disabled="inventorySyncStatus?.latestRun?.status === 'Running'" @click="runInventorySyncNow">立即同步</el-button><el-button :loading="inventorySyncLoading" @click="loadInventorySyncStatus">刷新状态</el-button></div>
           </header>
           <el-form label-position="top" class="u9-settings-form">
             <div class="u9-form-grid">
@@ -920,12 +947,15 @@ onMounted(() => {
           </dl>
           <el-alert v-if="inventorySyncStatus?.latestRun?.lastError" :title="syncFailure(inventorySyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
         </section>
-        <section class="pdm-panel u9-settings-card u9-inventory-sync-card pdm-loading-host" :aria-label="procurementSyncTitle">
+          </el-tab-pane>
+          <el-tab-pane name="procurement" label="项目采购与出入库">
+        <section class="pdm-panel u9-settings-card pdm-loading-host" :aria-label="procurementSyncTitle">
           <SquareLoader v-if="procurementSyncLoading" overlay label="正在读取项目采购与出入库同步状态" />
           <header class="u9-card-heading">
-            <div><h2>{{ procurementSyncTitle }}</h2><p>只读同步{{ procurementScope }}，用于备料、项目预算和风险统计。采购分析和库存另行同步。</p></div>
+            <div><h2>{{ procurementSyncTitle }}</h2><p>只读同步{{ procurementScope }}，用于备料、项目预算和风险统计。包含历史单据，不按 BOM 物料逐条查询。采购分析和库存另行同步。</p></div>
             <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" :disabled="procurementRunning" @click="runProcurementSyncNow">立即同步</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
           </header>
+          <U9ProcurementProgress v-if="procurementRun" :run="procurementRun" :active="procurementVisible" :delayed="procurementDelayed" />
           <el-form label-position="top" class="u9-settings-form">
             <div class="u9-form-grid">
               <el-form-item label="自动同步"><el-switch v-model="procurementSyncForm.autoSyncEnabled" active-text="启用" inactive-text="关闭" /></el-form-item>
@@ -940,11 +970,15 @@ onMounted(() => {
             <div><dt>最近成功</dt><dd>{{ formatSyncTime(procurementSyncStatus?.lastSuccessAt) }}</dd></div>
             <div><dt>U9C源明细</dt><dd>{{ completedProcurement?.sourceRowCount ?? '—' }}</dd></div>
             <div><dt>快照明细</dt><dd>{{ completedProcurement?.storedRowCount ?? '—' }}</dd></div>
-            <div><dt>项目范围</dt><dd>{{ completedProcurement?.projectCount ?? '—' }}</dd></div>
+            <div><dt>项目范围</dt><dd>{{ completedProcurement?.projectCount ?? procurementRun?.progress?.projectCount ?? '—' }}</dd></div>
           </dl>
           <el-alert v-if="procurementSyncStatus?.latestRun?.lastError" :title="syncFailure(procurementSyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
         </section>
-        <U9BomQuery class="u9-inventory-sync-card" :token="token" :organization-code="integration.organizationCode" :write-enabled="integration.writeEnabled" />
+          </el-tab-pane>
+          <el-tab-pane name="bom" label="BOM查询与维护">
+            <U9BomQuery :token="token" :organization-code="integration.organizationCode" :write-enabled="integration.writeEnabled" />
+          </el-tab-pane>
+        </el-tabs>
       </el-tab-pane>
       <el-tab-pane v-if="canManageBase" label="采购采集" name="purchase-collection" lazy>
         <section class="pdm-panel u9-settings-card pdm-loading-host" :aria-label="purchaseSettingsTitle">
@@ -981,7 +1015,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.u9-integration-page{min-width:0;min-height:0}.u9-interface-tabs{min-height:0;flex:1 1 auto;display:flex;flex-direction:column;overflow:hidden;margin-top:4px}.u9-interface-tabs :deep(.el-tabs__content){min-height:0;flex:1 1 auto;overflow:hidden}.u9-interface-tabs :deep(.el-tab-pane){min-height:0;height:100%;overflow:auto}.u9-settings-card{padding:24px}.u9-inventory-sync-card{margin-top:18px}.u9-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:20px}.u9-card-heading h2{margin:0 0 6px;font-size:var(--pdm-font-size-heading)}.u9-card-heading p{margin:0;color:var(--pdm-muted);line-height:1.4}.u9-settings-form{margin-top:18px}.u9-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.u9-interface-group{margin:0 0 16px;padding:16px 18px 4px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.u9-interface-group h3{margin:0 0 14px;font-size:var(--pdm-font-size-heading);color:var(--pdm-text)}.u9-actions{display:flex;align-items:center;gap:10px;margin-top:4px}.sync-live{display:grid;gap:6px;padding:8px 0;font-size:var(--pdm-font-size-body)}
+.u9-integration-page{min-width:0;min-height:0}.u9-interface-tabs{min-height:0;flex:1 1 auto;display:flex;flex-direction:column;overflow:hidden;margin-top:4px}.u9-interface-tabs :deep(.el-tabs__content){min-height:0;flex:1 1 auto;overflow:hidden}.u9-interface-tabs :deep(.el-tab-pane){min-height:0;height:100%;overflow:auto}.u9-settings-card{padding:24px}.u9-card-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:20px}.u9-card-heading h2{margin:0 0 6px;font-size:var(--pdm-font-size-heading)}.u9-card-heading p{margin:0;color:var(--pdm-muted);line-height:1.4}.u9-settings-form{margin-top:18px}.u9-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px}.u9-interface-group{margin:0 0 16px;padding:16px 18px 4px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.u9-interface-group h3{margin:0 0 14px;font-size:var(--pdm-font-size-heading);color:var(--pdm-text)}.u9-actions{display:flex;align-items:center;gap:10px;margin-top:4px}.sync-live{display:grid;gap:6px;padding:8px 0;font-size:var(--pdm-font-size-body)}
 .sync-live-line{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center}
 .sync-live progress{width:100%;height:10px;accent-color:var(--el-color-primary)}
 .full-sync-summary{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:20px 0}.full-sync-summary div{padding:14px 16px;border:1px solid var(--pdm-border-soft);border-radius:8px;background:var(--pdm-table-header)}.full-sync-summary dt{margin-bottom:6px;color:var(--pdm-muted);font-size:12px}.full-sync-summary dd{margin:0;color:var(--pdm-text);font-weight:600}.full-sync-categories{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 16px}.full-sync-categories strong{margin-right:4px}.full-sync-table{width:100%}.u9-write-note{margin:6px 0 18px;color:var(--pdm-orange);font-size:12px}@media(max-width:900px){.u9-form-grid,.sync-live{display:grid;gap:6px;padding:8px 0;font-size:var(--pdm-font-size-body)}
@@ -996,4 +1030,15 @@ onMounted(() => {
 .u9-actions{flex-wrap:wrap}
 .u9-card-heading{flex-wrap:wrap}
 .u9-scope-warning{color:var(--pdm-orange)}
+.sync-pane .sync-tabs { display:flex; flex-direction:column; height:100%; min-height:0 }
+.sync-tabs :deep(.el-tabs__header) { flex:none; margin-bottom:6px }
+.sync-tabs .u9-actions { gap:6px }
+.sync-tabs .u9-actions :deep(.el-button + .el-button) { margin-left:0 }
+@media(max-width:720px) {
+  .sync-tabs .u9-settings-card { padding:12px }
+  .sync-tabs .u9-card-heading { gap:8px; margin-bottom:12px }
+  .sync-tabs .u9-form-grid { grid-template-columns:repeat(auto-fit,minmax(145px,1fr)) }
+  .sync-tabs .full-sync-summary { gap:6px; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)) }
+  .sync-tabs .full-sync-summary div { padding:10px }
+}
 </style>

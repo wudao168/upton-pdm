@@ -2904,7 +2904,21 @@ export interface U9ProcurementSyncSettings {
   updatedAt?: string | null
 }
 
+export interface U9ProcurementProgress {
+  projectCount?: number | null
+  pages: number
+  rows: number
+  retries: number
+  renewals: number
+  elapsedMs: number
+  idleMs: number
+  stage: string
+  stages: { name: string; elapsedMs: number; pages: number; rows: number }[]
+  pending: { scope: string; page: number; elapsedMs: number }[]
+}
+
 export interface U9ProcurementSyncRun {
+  progress?: U9ProcurementProgress | null
   id: string
   triggerKind: string
   status: 'Running' | 'Succeeded' | 'Failed' | 'Interrupted'

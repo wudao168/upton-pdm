@@ -17157,6 +17157,12 @@ test('project procurement sync explains shared data and polls running results wi
     return route.fulfill({ json: {
       settings: { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '' },
       latestRun: { status: running ? 'Running' : 'Succeeded', startedAt: '2026-12-31T22:45:21.027+08:00',
+        progress: { projectCount: 239, pages: running ? 10 : 26, rows: running ? 4436 : 7680, retries: 0, renewals: 0,
+          elapsedMs: running ? 106000 : 414000, idleMs: running ? 63200 : 0, stage: running ? '采购入库' : '记录审计',
+          stages: [{ name: '确定项目范围', elapsedMs: 12 }, { name: '领料申请', elapsedMs: 6200, pages: 3, rows: 1049 },
+            { name: '请购', elapsedMs: 12100, pages: 3, rows: 1901 }, { name: '标准采购', elapsedMs: 11400, pages: 3, rows: 1485 }, { name: '采购入库', elapsedMs: running ? 63200 : 332000, pages: running ? 1 : 2, rows: running ? 1 : 767 },
+            ...running ? [] : [{ name: '材料出库', elapsedMs: 17000 }, { name: '提交快照', elapsedMs: 1400 }]],
+          pending: running ? [{ scope: '项目号', page: 2, elapsedMs: 63200 }] : [] },
         completedAt, projectCount: running ? 0 : 239, sourceRowCount: running ? 0 : 3700, storedRowCount: running ? 0 : 3700 },
       lastSuccessAt: completedAt ?? '2026-12-31T22:29:39+08:00',
     } })
@@ -17174,18 +17180,39 @@ test('project procurement sync explains shared data and polls running results wi
   await system.click()
   await page.getByRole('button', { name: '系统接口', exact: true }).click()
   await page.getByRole('tab', { name: '料品同步', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'U9C料品自动全量同步' })).toBeVisible()
+  await page.getByRole('tab', { name: '库存同步' }).click()
+  await expect(page.getByRole('region', { name: 'U9C库存自动全量刷新' })).toBeVisible()
+  await page.getByRole('tab', { name: 'BOM查询与维护' }).click()
+  await expect(page.getByRole('region', { name: 'U9C BOM查询与维护' })).toBeVisible()
+  await page.getByRole('tab', { name: /项目采购与出入库/ }).click()
   const card = page.getByRole('region', { name: 'U9C 项目采购与出入库同步' })
   await expect(card).toContainText('用于备料、项目预算和风险统计')
   await expect(card).toContainText('上轮结束后间隔 15 分钟')
   const run = card.getByRole('button', { name: '立即同步' })
   await expect(run).toBeDisabled()
-  await expect(card.locator('dd').last()).toHaveText('—')
+  await expect(card.locator('dd').last()).toHaveText('239')
+  await expect(card).toContainText('已校验 10 页')
+  await expect(card).toContainText('第 2 页')
+  await expect(card).toContainText('3 页 · 1,901 行')
+  await expect(card).toContainText('正在等待 U9C 返回')
+  await expect(page.getByRole('region', { name: 'U9C库存自动全量刷新' })).toBeHidden()
   await card.screenshot({ path: testInfo.outputPath('running.png') })
+  await page.screenshot({ path: testInfo.outputPath('desktop.png') })
+  await page.setViewportSize({ width: 682, height: 982 })
+  await expect.poll(() => card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: testInfo.outputPath('narrow-running.png') })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: testInfo.outputPath('phone-running.png') })
+  await page.setViewportSize({ width: 1786, height: 980 })
   const minutes = card.getByRole('spinbutton')
   await minutes.fill('30')
   await minutes.blur()
   running = false
   await expect(card).toContainText('同步成功 · 6 分 54 秒', { timeout: 18_000 })
+  await expect(card).toContainText('耗时最长 · 采购入库')
+  await expect(card).not.toContainText('正在等待 U9C 返回')
   await expect(card.locator('dd').last()).toHaveText('239')
   await expect(card.getByText('3700', { exact: true })).toHaveCount(2)
   await expect(minutes).toHaveValue('30')
