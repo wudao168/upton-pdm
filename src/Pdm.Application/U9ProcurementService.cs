@@ -249,30 +249,43 @@ public sealed class U9ProcurementService(
     public async Task<U9ProcurementSyncRun> SynchronizeAsync(
         string actor,
         string triggerKind,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        U9ProcurementTimings? timings = null)
     {
+        using var total = timings?.Measure("Total");
         var startedAt = timeProvider.GetUtcNow();
         var run = new U9ProcurementSyncRun(Guid.NewGuid(), Required(triggerKind, "触发方式"),
             U9InventorySyncStatus.Running, 0, 0, 0, null, startedAt, null);
-        await procurement.SaveRunAsync(run, cancellationToken);
+        if (timings is not null) timings.RunId = run.Id;
+        using (timings?.Measure("Start"))
+            await procurement.SaveRunAsync(run, cancellationToken);
         try
         {
-            var configuration = await RequireConfigurationAsync(cancellationToken);
-            var settings = await procurement.GetSettingsAsync(cancellationToken);
+            U9MaterialIntegrationConfiguration configuration;
+            U9ProcurementSyncSettings settings;
+            using (timings?.Measure("Settings"))
+            {
+                configuration = await RequireConfigurationAsync(cancellationToken);
+                settings = await procurement.GetSettingsAsync(cancellationToken);
+            }
             // 同步只需要项目号及启用状态，避免在服务启动后触发全公司图档和引用统计。
-            var projectCodes = (await repository.ListProjectHeadersAsync(cancellationToken))
-                .Where(project => project.IsActive && !string.IsNullOrWhiteSpace(project.Code))
-                .Select(project => project.Code.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            string[] projectCodes;
+            using (timings?.Measure("Projects"))
+                projectCodes = (await repository.ListProjectHeadersAsync(cancellationToken))
+                    .Where(project => project.IsActive && !string.IsNullOrWhiteSpace(project.Code))
+                    .Select(project => project.Code.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
             if (projectCodes.Length == 0 && settings.CurrentSnapshotRunId.HasValue)
                 throw new PdmRuleException(NoProjects);
             // 大项目和多批来源行可能持续超过一个调度周期。每页校验完成才重置空闲计时。
             var idleLimit = TimeSpan.FromMinutes(Math.Clamp((tuning ?? new()).IdleMinutes, 1, 1440));
             using var idle = new CancellationTokenSource(idleLimit, timeProvider);
             using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
-            var result = await QueryAsync(configuration, settings.QueryPath, projectCodes, read.Token,
-                () => idle.CancelAfter(idleLimit));
+            U9ProcurementQueryResult result;
+            using (timings?.Measure("Read"))
+                result = await QueryAsync(configuration, settings.QueryPath, projectCodes, read.Token,
+                    () => idle.CancelAfter(idleLimit), timings);
             read.Token.ThrowIfCancellationRequested();
             EnsureSuccessful(result);
             var refreshedAt = timeProvider.GetUtcNow();
@@ -285,10 +298,13 @@ public sealed class U9ProcurementService(
                 CompletedAt = refreshedAt,
                 SnapshotAt = refreshedAt
             };
-            await procurement.ReplaceSnapshotAsync(run.Id, result.Rows, refreshedAt, cancellationToken, run);
+            using (timings?.Measure("Snapshot"))
+                await procurement.ReplaceSnapshotAsync(run.Id, result.Rows, refreshedAt, cancellationToken, run);
+            if (timings is not null) timings.Committed = true;
         }
         catch (Exception exception)
         {
+            using var failure = timings?.Measure("Failure");
             await procurement.SaveRunAsync(run with
             {
                 Status = exception is OperationCanceledException ? U9InventorySyncStatus.Interrupted : U9InventorySyncStatus.Failed,
@@ -303,6 +319,7 @@ public sealed class U9ProcurementService(
             throw;
         }
         // 快照和成功状态已经提交。后续审计异常只报诊断，不能将该批次改为失败。
+        using var audit = timings?.Measure("Audit");
         await repository.AppendAuditAsync(new AuditEntry(
             Guid.NewGuid(), run.CompletedAt!.Value, actor, "u9.procurement.full-sync", nameof(U9ProcurementSyncRun), run.Id.ToString(),
             $"U9C 项目采购与出入库全量只读同步：源明细{run.SourceRowCount}，项目范围{run.ProjectCount}；完整成功后切换快照，未执行U9C写入。"), CancellationToken.None);
@@ -435,7 +452,7 @@ public sealed class U9ProcurementService(
         string queryPath,
         IReadOnlyCollection<string> projectCodes,
         CancellationToken cancellationToken,
-        Action? pageRead = null)
+        Action? pageRead, U9ProcurementTimings? timings)
     {
         var secret = secretProtector.Unprotect(configuration.ClientSecretCiphertext);
         async Task<string> Authenticate(CancellationToken ct) => (await authenticationClient.AuthenticateAsync(new(
@@ -445,9 +462,12 @@ public sealed class U9ProcurementService(
             configuration.UserCode,
             configuration.ClientId,
             secret), ct)).Token;
+        string token;
+        using (timings?.Measure("Auth"))
+            token = await Authenticate(cancellationToken);
         return await procurementClient.QueryProcurementAsync(
-            configuration.BaseUrl, ProcurementQueryPath(queryPath), await Authenticate(cancellationToken),
-            configuration.OrganizationCode, projectCodes, cancellationToken, Authenticate, pageRead);
+            configuration.BaseUrl, ProcurementQueryPath(queryPath), token,
+            configuration.OrganizationCode, projectCodes, cancellationToken, Authenticate, pageRead, timings);
     }
 
     private static string ProcurementQueryPath(string path) =>

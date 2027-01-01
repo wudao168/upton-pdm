@@ -21,7 +21,18 @@ public sealed partial class U9ProcurementServiceTests
             5 => Response(Requisition),
             _ => Response(Empty)
         });
-        var run = await fixture.RunAsync();
+        var timings = new U9ProcurementTimings();
+        var run = await fixture.RunAsync(timings: timings);
+        Assert.True(timings.Committed);
+        Assert.Equal(run.Id, timings.RunId);
+        using var summary = JsonDocument.Parse(timings.Summary());
+        var stage = summary.RootElement.GetProperty("Apply.Project");
+        Assert.Equal(2, stage.GetProperty("Pages").GetInt32());
+        Assert.Equal(3, stage.GetProperty("Requests").GetInt32());
+        Assert.Equal(1, stage.GetProperty("Retries").GetInt32());
+        Assert.Equal(250, stage.GetProperty("BackoffMs").GetInt32());
+        Assert.True(summary.RootElement.TryGetProperty("Snapshot", out _));
+        Assert.True(summary.RootElement.TryGetProperty("Audit", out _));
         Assert.Equal(U9InventorySyncStatus.Succeeded, run.Status);
         Assert.Equal(run.Id, (await fixture.Store.GetSettingsAsync(default)).CurrentSnapshotRunId);
         Assert.Equal(run, await fixture.Service.GetLatestRunAsync(default));
@@ -51,7 +62,12 @@ public sealed partial class U9ProcurementServiceTests
             3 => Response(Requisition),
             _ => new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) }
         });
-        await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync());
+        var timings = new U9ProcurementTimings();
+        await Assert.ThrowsAsync<PdmRuleException>(() => fixture.RunAsync(timings: timings));
+        Assert.False(timings.Committed);
+        Assert.Contains("\"Failure\"", timings.Summary());
+        Assert.DoesNotContain("sensitive", timings.Summary());
+        Assert.DoesNotContain("\"Snapshot\"", timings.Summary());
         Assert.Equal(1, fixture.Handler.LoginCount);
         Assert.Equal(3 + attempts, fixture.Handler.Pages.Count);
         Assert.Single(fixture.Handler.Pages.Skip(3).Distinct());
@@ -245,7 +261,8 @@ public sealed partial class U9ProcurementServiceTests
             Handler = handler;
             Projects = reader;
             http = new HttpClient(handler);
-            var client = new U9OpenApiClient(http);
+            // 本组按请求序号模拟分页和重试。并发用例按实体匹配响应。
+            var client = new U9OpenApiClient(http, procurementTuning: new() { MaxConcurrentQueries = 1 });
             Service = new(Store, materials, (IPdmRepository)reader, new InMemoryProjectPlanningRepository(),
                 this, client, client, clock);
         }
@@ -263,8 +280,8 @@ public sealed partial class U9ProcurementServiceTests
             return fixture;
         }
 
-        public Task<U9ProcurementSyncRun> RunAsync(CancellationToken token = default) =>
-            Service.SynchronizeAsync("fixture", "Scheduled", token);
+        public Task<U9ProcurementSyncRun> RunAsync(CancellationToken token = default, U9ProcurementTimings? timings = null) =>
+            Service.SynchronizeAsync("fixture", "Scheduled", token, timings);
 
         public async Task AssertUnchangedAsync(U9InventorySyncStatus expected = U9InventorySyncStatus.Failed)
         {

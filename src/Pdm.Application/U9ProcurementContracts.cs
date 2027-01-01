@@ -59,6 +59,10 @@ public sealed class U9ProcurementSyncTuning
     public int IdleMinutes { get; init; } = 15;
     public int PageSize { get; init; } = 1000;
     public int ScopeBatchSize { get; init; } = 500;
+    // 单个实体内最多同时读项目号与制番号。设为 1 时按原先顺序读取。
+    public int MaxConcurrentQueries { get; init; } = 2;
+    public int ShipmentBatchSize { get; init; } = 500;
+    public int SnapshotBatchSize { get; init; } = 100;
 }
 
 public interface IU9ProcurementClient
@@ -71,7 +75,8 @@ public interface IU9ProcurementClient
         IReadOnlyCollection<string> projectCodes,
         CancellationToken cancellationToken,
         Func<CancellationToken, Task<string>>? renew = null,
-        Action? pageRead = null);
+        Action? pageRead = null,
+        U9ProcurementTimings? timings = null);
 }
 
 public sealed record U9ProcurementSyncSettings(

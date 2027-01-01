@@ -30,7 +30,17 @@ public sealed class U9ProcurementSyncCoordinator(
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var service = scope.ServiceProvider.GetRequiredService<U9ProcurementService>();
-                var run = await service.SynchronizeAsync(actor, triggerKind, ct);
+                var timings = new U9ProcurementTimings();
+                U9ProcurementSyncRun run;
+                try
+                {
+                    run = await service.SynchronizeAsync(actor, triggerKind, ct, timings);
+                }
+                finally
+                {
+                    logger.LogInformation("U9C采购同步计时 批次={RunId} 触发={Trigger} 已提交={Committed} 阶段={Timing}",
+                        timings.RunId, triggerKind, timings.Committed, timings.Summary());
+                }
                 logger.LogInformation(
                     "U9C procurement synchronization completed: {Status}; source rows {SourceRows}; stored rows {StoredRows}; projects {Projects}.",
                     run.Status, run.SourceRowCount, run.StoredRowCount, run.ProjectCount);

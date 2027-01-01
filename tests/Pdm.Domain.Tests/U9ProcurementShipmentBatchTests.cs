@@ -11,13 +11,15 @@ public sealed class U9ProcurementShipmentBatchTests
     private const int OrderCount = 1201;
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ShipmentDatesUseBoundedFiltersAndRequireEveryBatch(bool failLastBatch)
+    [InlineData(false, 100, 13)]
+    [InlineData(true, 100, 13)]
+    [InlineData(false, 500, 3)]
+    [InlineData(true, 999, 3)]
+    public async Task ShipmentDatesUseBoundedFiltersAndRequireEveryBatch(bool failLastBatch, int batchSize, int batches)
     {
         using var handler = new ShipmentHandler(failLastBatch);
         using var http = new HttpClient(handler);
-        var client = new U9OpenApiClient(http);
+        var client = new U9OpenApiClient(http, procurementTuning: new() { ShipmentBatchSize = batchSize });
         Task<U9ProcurementQueryResult> RunAsync() =>
             client.QueryProcurementAsync("http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1"], default);
 
@@ -37,8 +39,8 @@ public sealed class U9ProcurementShipmentBatchTests
             });
         }
 
-        Assert.Equal(13, handler.ShipmentBatches.Count);
-        Assert.All(handler.ShipmentBatches, batch => Assert.InRange(batch.Length, 1, 100));
+        Assert.Equal(batches, handler.ShipmentBatches.Count);
+        Assert.All(handler.ShipmentBatches, batch => Assert.InRange(batch.Length, 1, Math.Min(500, batchSize)));
         Assert.Equal(OrderCount, handler.ShipmentBatches.SelectMany(batch => batch).Distinct().Count());
     }
 

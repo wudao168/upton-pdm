@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Text;
@@ -38,7 +39,7 @@ public sealed partial class U9OpenApiClient
         var orders = new Dictionary<string, U9ProcurementSourceRow>();
         var applyFields = new[] { "ID", "IssueApplyDoc.ID", "IssueApplyDoc.Org.Code", "ItemInfo.ID", "Project.Code", "Project.ShortName", "IssueOrgSeibanNo" };
         var applications = (await QueryProcurementScopedEntitiesAsync(baseUrl, session,
-            "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], [], cancellationToken))
+            "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], [], "Apply", cancellationToken))
             .Where(row => EntityText(row, "IssueApplyDoc.Org.Code") == organization)
             .ToDictionary(row => EntityText(row, "ID")!);
         foreach (var spec in ProcurementEntities)
@@ -66,7 +67,8 @@ public sealed partial class U9OpenApiClient
                 ? [ProcurementFilter(h + ".Org.Code", organization), ProcurementFilter(h + ".RcvDocType.Code", PurchaseReceiptType)]
                 : [];
             var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, session, spec.Entity, fields.Distinct().ToArray(),
-                codes, spec.Subproject, linkedField, linkedIds, fixedFilters, cancellationToken);
+                codes, spec.Subproject, linkedField, linkedIds, fixedFilters, spec.Kind, cancellationToken);
+            using var mapping = session.Timings?.Measure("Map");
             foreach (var row in rows)
             {
                 if (EntityText(row, h + ".Org.Code") != organization) continue;
@@ -129,13 +131,15 @@ public sealed partial class U9OpenApiClient
         if (orders.Count > 0)
         {
             var shipRows = new List<JsonElement>();
-            foreach (var batch in orders.Keys.Chunk(ProcurementShipmentBatchSize))
+            foreach (var batch in orders.Keys.Chunk(Math.Clamp((procurementTuning ?? new()).ShipmentBatchSize, 1, 500)))
             {
                 var rows = await QueryPurchaseShipmentsAsync(baseUrl, session, batch, cancellationToken);
-                if (rows.Any(row => !batch.Contains(EntityText(row, "POLine.ID"))))
+                var expected = batch.ToHashSet(StringComparer.Ordinal);
+                if (rows.Any(row => !expected.Contains(EntityText(row, "POLine.ID") ?? "")))
                     throw new PdmRuleException("U9C采购交期查询返回范围外明细或缺少采购行标识，已保留上次采购快照。");
                 shipRows.AddRange(rows);
             }
+            using var mapping = session.Timings?.Measure("Map");
             var ships = shipRows.GroupBy(row => EntityText(row, "POLine.ID")!).ToDictionary(group => group.Key, group => group.ToArray());
             for (var i = 0; i < output.Count; i++)
                 if (output[i].RecordKind == "PO" && ships.TryGetValue(output[i].LineId, out var deliveries))
@@ -147,35 +151,59 @@ public sealed partial class U9OpenApiClient
         return new(0, true, null, output);
     }
 
+    // 每个实体的项目号和制番号独立分页。其他实体、来源补查、交期与快照仍按依赖顺序执行。
+    private async Task<(T Project, T Seiban)> ReadScopeAsync<T>(
+        Func<CancellationToken, Task<T>> byProject, Func<CancellationToken, Task<T>> bySeiban, CancellationToken ct)
+    {
+        if ((procurementTuning ?? new()).MaxConcurrentQueries < 2)
+            return (await byProject(ct), await bySeiban(ct));
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var project = byProject(stop.Token);
+        if (project.IsCompleted) return (await project, await bySeiban(ct));
+        var seiban = bySeiban(stop.Token);
+        var completed = await Task.WhenAny(project, seiban);
+        if (!completed.IsCompletedSuccessfully) await stop.CancelAsync();
+        // 失败时等待两个分支退出，不把部分结果交给快照事务。
+        await Task.WhenAll(project, seiban);
+        return (await project, await seiban);
+    }
+
     // 长串 OR 会超过 U9C 的 SQL 表达式限制，交期查询统一使用分批 IN。
     private Task<IReadOnlyList<JsonElement>> QueryPurchaseShipmentsAsync(
         string baseUrl, ProcurementReadSession session, string[] orderIds, CancellationToken ct) =>
         QueryProcurementEntityPagesAsync(baseUrl, session, "UFIDA.U9.PM.PO.POShipLine",
             ["ID", "POLine.ID", "DeliveryDate", "PlanArriveDate"],
-            [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct);
+            [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct, "Ship");
 
     private static object ProcurementFilter(string field, params string[] values) =>
         new { Field = field, Operator = values.Length == 1 ? "eq" : "in", Value = string.Join(',', values) };
 
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementScopedEntitiesAsync(string baseUrl, ProcurementReadSession session,
         string entity, string[] fields, string[] codes, string subproject, string? linkedField, string[] linkedIds,
-        object[] fixedFilters, CancellationToken ct)
+        object[] fixedFilters, string kind, CancellationToken ct)
     {
+        using var phase = session.Timings?.Measure(kind);
         // 分字段查询，避免 U9C 在项目关联、制番号和来源行之间做跨表 OR。
         // 含逗号的历史编号只能单独等值匹配。每个条件独立分页，跨条件按行 ID 取并集。
         var limit = Math.Clamp((procurementTuning ?? new()).ScopeBatchSize, 1, 500);
         IEnumerable<string[]> Batches(IEnumerable<string> values) =>
             values.Where(value => !value.Contains(',')).Chunk(limit)
                 .Concat(values.Where(value => value.Contains(',')).Select(value => new[] { value }));
-        Task<IReadOnlyList<JsonElement>> Read(string field, string[] values, string[] select) =>
-            QueryProcurementEntityPagesAsync(baseUrl, session, entity, select, [.. fixedFilters, ProcurementFilter(field, values)], ct);
+        Task<IReadOnlyList<JsonElement>> Read(string field, string[] values, string[] select, CancellationToken token) =>
+            QueryProcurementEntityPagesAsync(baseUrl, session, entity, select, [.. fixedFilters, ProcurementFilter(field, values)], token,
+                kind + (field == "Project.Code" ? ".Project" : field == subproject ? ".Seiban" : ".Source"));
 
         var rows = new Dictionary<string, JsonElement>();
         foreach (var batch in Batches(codes))
         {
-            foreach (var row in await Read("Project.Code", batch, fields))
+            var (projectRows, seibanRows) = await ReadScopeAsync(
+                token => Read("Project.Code", batch, fields, token),
+                token => Read(subproject, batch, fields, token), ct);
+            // 不依赖返回先后，仍按项目号在前、制番号在后的顺序合并同一行。
+            foreach (var row in projectRows)
                 rows[EntityText(row, "ID")!] = row;
-            foreach (var row in await Read(subproject, batch, fields))
+            foreach (var row in seibanRows)
                 rows[EntityText(row, "ID")!] = row;
         }
 
@@ -184,7 +212,7 @@ public sealed partial class U9OpenApiClient
             // 请购转单和领料申请可能关联未填写项目号的行。先只取标识，已读明细无需再传。
             foreach (var batch in Batches(linkedIds))
             {
-                var links = await Read(linkedField, batch, ["ID"]);
+                var links = await Read(linkedField, batch, ["ID"], ct);
                 var missing = links.Select(link => EntityText(link, "ID")!).Where(id => !rows.ContainsKey(id)).ToArray();
                 if (missing.Length == 0) continue;
                 var sources = batch.ToHashSet(StringComparer.Ordinal);
@@ -194,7 +222,7 @@ public sealed partial class U9OpenApiClient
                     // 补查时同时约束原来源和明细行号。归属仍由上层按实际返回的项目和来源证据判定。
                     var pending = ids.ToHashSet(StringComparer.Ordinal);
                     var details = await QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields,
-                        [.. fixedFilters, ProcurementFilter("ID", ids), ProcurementFilter(linkedField, batch)], ct);
+                        [.. fixedFilters, ProcurementFilter("ID", ids), ProcurementFilter(linkedField, batch)], ct, kind + ".Missing");
                     foreach (var row in details)
                     {
                         var id = EntityText(row, "ID")!;
@@ -210,16 +238,46 @@ public sealed partial class U9OpenApiClient
         }
         return rows.Values.ToArray();
     }
+
     private sealed class ProcurementReadSession(string token, Func<CancellationToken, Task<string>>? renew = null,
-        Action? pageRead = null, int pageSize = 200)
+        Action? pageRead = null, int pageSize = 200, U9ProcurementTimings? timings = null)
     {
-        public string Token { get; set; } = token;
+        public sealed class Lease(string value) { public string Token { get; } = value; }
+        private Lease current = new(token);
+        private readonly SemaphoreSlim renewal = new(1, 1);
+        private int pagesRead;
+        private sealed record FailedPage(string Entity, int Page);
+        private FailedPage? failure;
+        public Lease Current => Volatile.Read(ref current);
         public Func<CancellationToken, Task<string>>? Renew { get; } = renew;
-        public Action? PageRead { get; } = pageRead;
         public int PageSize { get; } = pageSize;
-        public string? Entity { get; set; }
-        public int Page { get; set; }
-        public int PagesRead { get; set; }
+        public U9ProcurementTimings? Timings { get; } = timings;
+        public string? Entity => failure?.Entity;
+        public int Page => failure?.Page ?? 0;
+        public int PagesRead => pagesRead;
+
+        public void CompletePage()
+        {
+            Interlocked.Increment(ref pagesRead);
+            pageRead?.Invoke();
+        }
+
+        public void RecordFailure(string entity, int page) =>
+            Interlocked.CompareExchange(ref failure, new FailedPage(entity, page), null);
+
+        // 两个请求可能同时收到过期提示。只对同一代令牌续期一次，另一请求复用新令牌重发本页。
+        public async Task RenewOnceAsync(Lease expired, U9ProcurementTimings.Measurement? timing, CancellationToken ct)
+        {
+            await renewal.WaitAsync(ct);
+            try
+            {
+                if (current != expired) return;
+                timing?.Renew();
+                using var measure = Timings?.Measure("Renew");
+                Volatile.Write(ref current, new Lease(await Renew!(ct)));
+            }
+            finally { renewal.Release(); }
+        }
     }
 
     private Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, string token,
@@ -227,60 +285,70 @@ public sealed partial class U9OpenApiClient
         QueryProcurementEntityPagesAsync(baseUrl, new ProcurementReadSession(token), entity, fields, filters, cancellationToken);
 
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, ProcurementReadSession session,
-        string entity, string[] fields, object[] filters, CancellationToken cancellationToken)
+        string entity, string[] fields, object[] filters, CancellationToken cancellationToken, string? stage = null)
     {
         var pageSize = session.PageSize;
         const int expiredTokenCode = 402;
         var result = new List<JsonElement>();
         var ids = new HashSet<string>();
-        for (var page = 1; ; page++)
+        using var timing = stage is null ? null : session.Timings?.Measure(stage);
+        var page = 1;
+        try
         {
-            session.Entity = entity;
-            session.Page = page;
-            var payload = JsonSerializer.Serialize(new { EntityFullName = entity, ReturnFields = fields,
-                PageIndex = page, PageSize = pageSize, Filters = filters });
-            // 每页最多续期一次。续期只重发当前请求，之前已校验的行继续保留。
-            var renew = session.Renew;
-            while (true)
+            for (; ; page++)
             {
-                using var response = await ReadCommonEntityPageAsync(baseUrl, session.Token, payload, cancellationToken);
-                if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
-                using var document = ParseJson(await response.Content.ReadAsStringAsync(cancellationToken), "U9C采购实体查询响应不是有效JSON。");
-                var root = document.RootElement;
-                var code = ReadInt(root, "ResCode");
-                if (code == expiredTokenCode && renew is not null)
+                var payload = JsonSerializer.Serialize(new { EntityFullName = entity, ReturnFields = fields,
+                    PageIndex = page, PageSize = pageSize, Filters = filters });
+                // 每页最多续期一次。续期只重发当前请求，之前已校验的行继续保留。
+                var renew = session.Renew;
+                while (true)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    session.Token = await renew(cancellationToken);
-                    renew = null;
-                    continue;
-                }
+                    var current = session.Current;
+                    using var response = await ReadCommonEntityPageAsync(baseUrl, current.Token, payload, cancellationToken, timing, page);
+                    if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
+                    using var document = ParseJson(await response.Content.ReadAsStringAsync(cancellationToken), "U9C采购实体查询响应不是有效JSON。");
+                    var root = document.RootElement;
+                    var code = ReadInt(root, "ResCode");
+                    if (code == expiredTokenCode && renew is not null)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        await session.RenewOnceAsync(current, timing, cancellationToken);
+                        renew = null;
+                        continue;
+                    }
 
-                if (code == expiredTokenCode && session.Renew is not null)
-                    throw new PdmRuleException($"U9C令牌续期后仍然过期（{entity}，第{page}页，ResCode={code}），本次未更新采购快照。");
-                if (code != 0 || ReadBool(root, "Success") == false)
-                    throw new PdmRuleException($"U9C采购实体查询失败（{entity}, ResCode={code}）：{ReadMessage(root)}。");
-                if (!TryGet(root, "Data", out var data) || data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
-                    || data.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(data.GetString()))
-                    throw new PdmRuleException("U9C采购实体查询未返回明细集合，无法确认是否为空。");
-                var rows = ReadDataRows(root);
-                foreach (var row in rows)
-                {
-                    var id = EntityText(row, "ID");
-                    if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{entity}；保留上一份快照。");
-                    result.Add(row.Clone());
+                    if (code == expiredTokenCode && session.Renew is not null)
+                        throw new PdmRuleException($"U9C令牌续期后仍然过期（{entity}，第{page}页，ResCode={code}），本次未更新采购快照。");
+                    if (code != 0 || ReadBool(root, "Success") == false)
+                        throw new PdmRuleException($"U9C采购实体查询失败（{entity}, ResCode={code}）：{ReadMessage(root)}。");
+                    if (!TryGet(root, "Data", out var data) || data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+                        || data.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(data.GetString()))
+                        throw new PdmRuleException("U9C采购实体查询未返回明细集合，无法确认是否为空。");
+                    var rows = ReadDataRows(root);
+                    foreach (var row in rows)
+                    {
+                        var id = EntityText(row, "ID");
+                        if (string.IsNullOrWhiteSpace(id) || !ids.Add(id)) throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{entity}；保留上一份快照。");
+                        result.Add(row.Clone());
+                    }
+                    timing?.Page(rows.Count);
+                    session.CompletePage();
+                    if (rows.Count < pageSize) return result;
+                    break;
                 }
-                session.PagesRead++;
-                session.PageRead?.Invoke();
-                if (rows.Count < pageSize) return result;
-                break;
             }
+        }
+        catch
+        {
+            session.RecordFailure(entity, page);
+            throw;
         }
     }
 
     // 这里只处理固定实体读取的网络重试。令牌续期由上层根据 U9C 业务返回码发起。
     private async Task<HttpResponseMessage> ReadCommonEntityPageAsync(
-        string baseUrl, string token, string payload, CancellationToken cancellationToken)
+        string baseUrl, string token, string payload, CancellationToken cancellationToken,
+        U9ProcurementTimings.Measurement? timing = null, int page = 0)
     {
         var endpoint = BuildEndpoint(baseUrl, "/webapi/CommonEntity/Query");
         for (var attempt = 0; ; attempt++)
@@ -292,9 +360,12 @@ public sealed partial class U9OpenApiClient
             };
             request.Headers.TryAddWithoutValidation("token", Required(token, "U9C Token"));
             var canRetry = attempt < ProcurementPageRetryDelays.Length;
+            var started = Stopwatch.GetTimestamp();
+            long bytes = 0;
             try
             {
                 var response = await httpClient.SendAsync(request, cancellationToken);
+                bytes = response.Content.Headers.ContentLength ?? 0;
                 if (!canRetry || response.Headers.RetryAfter is not null
                     || response.StatusCode is not (HttpStatusCode.RequestTimeout or HttpStatusCode.BadGateway
                         or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout))
@@ -306,7 +377,13 @@ public sealed partial class U9OpenApiClient
             {
                 // HttpClient 已缓冲响应，尚未消费或追加本页的任何行。
             }
-            await Task.Delay(ProcurementPageRetryDelays[attempt], cancellationToken);
+            finally
+            {
+                timing?.Request(page, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, bytes);
+            }
+            var delay = ProcurementPageRetryDelays[attempt];
+            timing?.Retry((long)delay.TotalMilliseconds);
+            await Task.Delay(delay, cancellationToken);
         }
     }
 

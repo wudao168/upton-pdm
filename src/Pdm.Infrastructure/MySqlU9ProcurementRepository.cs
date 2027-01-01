@@ -9,8 +9,11 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
 {
     private readonly string connectionString;
 
-    public MySqlU9ProcurementRepository(IOptions<PdmDatabaseOptions> options)
+    private readonly int snapshotBatchSize;
+
+    public MySqlU9ProcurementRepository(IOptions<PdmDatabaseOptions> options, U9ProcurementSyncTuning? tuning = null)
     {
+        snapshotBatchSize = Math.Clamp((tuning ?? new()).SnapshotBatchSize, 1, 200);
         connectionString = options.Value.ConnectionString;
         if (string.IsNullOrWhiteSpace(connectionString)) throw new InvalidOperationException("PLM MySQL连接字符串未配置。 ");
         DefaultTypeMap.MatchNamesWithUnderscores = true;
@@ -140,6 +143,66 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         return run;
     }
 
+    // 列名与取值成对维护。只有固定列名和参数占位符进入 SQL，所有业务数据按原类型绑定。
+    private static readonly (string Column, Func<U9ProcurementSourceRow, object?> Value)[] SnapshotFields =
+    [
+        ("organization_code", row => row.OrganizationCode.Trim()),
+        ("record_kind", row => row.RecordKind.Trim()),
+        ("line_id", row => row.LineId.Trim()),
+        ("source_pr_line_id", row => Clean(row.SourcePrLineId)),
+        ("source_po_line_id", row => Clean(row.SourcePoLineId)),
+        ("document_number", row => row.DocumentNumber.Trim()),
+        ("line_number", row => row.LineNumber),
+        ("line_status", row => row.LineStatus),
+        ("is_canceled", row => row.IsCanceled),
+        ("business_date", row => row.BusinessDate),
+        ("source_created_at", row => row.SourceCreatedAt),
+        ("buyer_name", row => Clean(row.BuyerName)),
+        ("movement_date", row => row.MovementDate),
+        ("movement_quantity", row => row.MovementQuantity),
+        ("movement_unit", row => Clean(row.MovementUnit)),
+        ("material_code", row => row.MaterialCode.Trim()),
+        ("item_name", row => row.ItemName.Trim()),
+        ("specification", row => Clean(row.Specification)),
+        ("brand", row => Clean(row.Brand)),
+        ("project_code", row => Clean(row.ProjectCode)),
+        ("project_name", row => Clean(row.ProjectName)),
+        ("subproject", row => Clean(row.Subproject)),
+        ("requested_quantity", row => row.RequestedQuantity),
+        ("approved_quantity", row => row.ApprovedQuantity),
+        ("purchase_quantity", row => row.PurchaseQuantity),
+        ("arrived_quantity", row => row.ArrivedQuantity),
+        ("purchase_remark", row => Clean(row.PurchaseRemark)),
+        ("delivery_date", row => row.DeliveryDate),
+        ("latest_delivery_date", row => row.LatestDeliveryDate),
+        ("order_net_amount", row => row.OrderNetAmount)
+    ];
+
+    private static async Task InsertSnapshotBatchAsync(MySqlConnection connection, MySqlTransaction transaction, Guid runId,
+        DateTimeOffset refreshedAt, U9ProcurementSourceRow[] rows, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.Parameters.AddWithValue("@run", runId);
+        command.Parameters.AddWithValue("@refreshed", refreshedAt);
+        var groups = new string[rows.Length];
+        var parameters = new string[SnapshotFields.Length];
+        for (var i = 0; i < rows.Length; i++)
+        {
+            for (var j = 0; j < SnapshotFields.Length; j++)
+            {
+                var name = $"@v{i}_{j}";
+                command.Parameters.AddWithValue(name, SnapshotFields[j].Value(rows[i]) ?? DBNull.Value);
+                parameters[j] = name;
+            }
+            groups[i] = $"(@run,@refreshed,{string.Join(',', parameters)})";
+        }
+        command.CommandText = $"INSERT INTO u9_procurement_snapshot(snapshot_run_id,refreshed_at,{string.Join(',', SnapshotFields.Select(f => f.Column))}) VALUES {string.Join(',', groups)}";
+        if (await command.ExecuteNonQueryAsync(ct) != rows.Length)
+            throw new PdmRuleException("采购同步明细写入不完整，已保留上次采购快照。");
+    }
+
     public async Task ReplaceSnapshotAsync(
         Guid snapshotRunId,
         IReadOnlyList<U9ProcurementSourceRow> rows,
@@ -158,58 +221,9 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
                     && !string.IsNullOrWhiteSpace(row.MaterialCode)
                     && !string.IsNullOrWhiteSpace(row.DocumentNumber))
                 .GroupBy(row => (row.OrganizationCode.Trim().ToUpperInvariant(), row.RecordKind, row.LineId.Trim().ToUpperInvariant()))
-                .Select(group => group.Last())
-                .Select(row => new
-                {
-                    SnapshotRunId = snapshotRunId,
-                    OrganizationCode = row.OrganizationCode.Trim(),
-                    RecordKind = row.RecordKind.Trim(),
-                    LineId = row.LineId.Trim(),
-                    SourcePrLineId = Clean(row.SourcePrLineId),
-                    SourcePoLineId = Clean(row.SourcePoLineId),
-                    DocumentNumber = row.DocumentNumber.Trim(),
-                    row.LineNumber,
-                    row.LineStatus,
-                    row.IsCanceled,
-                    row.BusinessDate,
-                    row.SourceCreatedAt,
-                    BuyerName = Clean(row.BuyerName),
-                    row.MovementDate,
-                    row.MovementQuantity,
-                    MovementUnit = Clean(row.MovementUnit),
-                    MaterialCode = row.MaterialCode.Trim(),
-                    ItemName = row.ItemName.Trim(),
-                    Specification = Clean(row.Specification),
-                    Brand = Clean(row.Brand),
-                    ProjectCode = Clean(row.ProjectCode),
-                    ProjectName = Clean(row.ProjectName),
-                    Subproject = Clean(row.Subproject),
-                    row.RequestedQuantity,
-                    row.ApprovedQuantity,
-                    row.PurchaseQuantity,
-                    row.ArrivedQuantity,
-                    PurchaseRemark = Clean(row.PurchaseRemark),
-                    row.DeliveryDate,
-                    row.LatestDeliveryDate,
-                    row.OrderNetAmount,
-                    RefreshedAt = refreshedAt
-                }).ToArray();
-            if (values.Length > 0)
-            {
-                await connection.ExecuteAsync(new CommandDefinition("""
-                    INSERT INTO u9_procurement_snapshot(
-                        snapshot_run_id,organization_code,record_kind,line_id,source_pr_line_id,document_number,
-                        line_number,line_status,is_canceled,business_date,material_code,item_name,specification,brand,
-                        project_code,project_name,subproject,requested_quantity,approved_quantity,purchase_quantity,
-                        arrived_quantity,purchase_remark,delivery_date,latest_delivery_date,refreshed_at,source_created_at,buyer_name,
-                        movement_date,movement_quantity,movement_unit,source_po_line_id,order_net_amount)
-                    VALUES(@SnapshotRunId,@OrganizationCode,@RecordKind,@LineId,@SourcePrLineId,@DocumentNumber,
-                        @LineNumber,@LineStatus,@IsCanceled,@BusinessDate,@MaterialCode,@ItemName,@Specification,@Brand,
-                        @ProjectCode,@ProjectName,@Subproject,@RequestedQuantity,@ApprovedQuantity,@PurchaseQuantity,
-                        @ArrivedQuantity,@PurchaseRemark,@DeliveryDate,@LatestDeliveryDate,@RefreshedAt,@SourceCreatedAt,@BuyerName,
-                        @MovementDate,@MovementQuantity,@MovementUnit,@SourcePoLineId,@OrderNetAmount)
-                    """, values, transaction, cancellationToken: cancellationToken));
-            }
+                .Select(group => group.Last()).ToArray();
+            foreach (var batch in values.Chunk(snapshotBatchSize))
+                await InsertSnapshotBatchAsync(connection, transaction, snapshotRunId, refreshedAt, batch, cancellationToken);
             await connection.ExecuteAsync(new CommandDefinition(
                 "UPDATE u9_procurement_sync_setting SET current_snapshot_run_id=@SnapshotRunId WHERE id=1",
                 new { SnapshotRunId = snapshotRunId }, transaction, cancellationToken: cancellationToken));
