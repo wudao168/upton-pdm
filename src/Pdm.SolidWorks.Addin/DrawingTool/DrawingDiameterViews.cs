@@ -257,38 +257,10 @@ internal sealed partial class DrawingDimensioner
     private void ReviewCreatedRims(ViewGeometry[] views,List<string> findings)
     {
         var known=new List<(Anchor Rim,IDisplayDimension D,IView View)>();
-        // 同一视图、同一真实孔口、同一完整原生说明才可去掉多余副本。
-        // 同轴的另一端、不同公差及孔组的多引线均不参与。
-        var callouts=new Dictionary<(IView View,IEdge Edge,string Text),IDisplayDimension>();
         foreach(var g in views)
         foreach(var d in (AuditDimensions(g.View)??Dimensions(g.View).ToArray()))
         {
-            if(audit?.Callout(d)??d.IsHoleCallout())
-            {
-                if(g.Circles.Count==0 || d.IsLinked || !d.ShowDimensionValue || (audit?.Overridden(d)??d.GetOverride()) ||
-                    ReferenceOnly(d,audit) || (audit?.Annotation(d)??d.GetAnnotation() as IAnnotation) is not IAnnotation a ||
-                    a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || (audit?.Dangling(a)??a.IsDangling()) ||
-                    (audit?.Attached(a)??a.GetAttachedEntities3() as object[]) is not {Length:1} calloutRefs ||
-                    calloutRefs[0] is not IEdge edge) continue;
-                var hole=g.Circles.FirstOrDefault(c=>Equals(c.Entity,edge));
-                if(hole.Entity==null || !g.InternalCircle(hole)) continue;
-                var text=audit==null?DisplayText(d):CheckedText(d);
-                if(string.IsNullOrWhiteSpace(text) || !Rules.HoleCountMatches(text,1) ||
-                    !Rules.MentionsDiameter(text,hole.Diameter)) continue;
-                var key=(g.View,edge,text);
-                if(!callouts.TryGetValue(key,out var original)) { callouts[key]=d; continue; }
-                if(Equals(original,d)) continue;
-                if(audit==null && !DrawingInspection.Protected(d) && !DrawingInspection.Protected(original) &&
-                    Rules.ReadbackKey(d.GetNameForSelection(),g.View.GetName2(),out var model)!=null && !model &&
-                    original.GetAnnotation() is IAnnotation retained && !retained.IsDangling() &&
-                    retained.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden && DisplayText(original)==text)
-                {
-                    HideDimension(d);
-                    if(a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
-                }
-                findings.Add(g.View.GetName2()+" · H72 同一孔口存在重复标注，请核对完整孔规格和加工要求。");
-                continue;
-            }
+            if(audit?.Callout(d)??d.IsHoleCallout()) continue;
             if(d.GetOverride() || !d.ShowDimensionValue ||
                 ((audit?.Kind(d)??g.SheetKind(d))!=swDimensionType_e.swDiameterDimension &&
                     !Rules.DiameterPrefix(audit?.Prefix(d)??d.GetText(TextPrefix))) || IsThreadOrPitch(d) ||

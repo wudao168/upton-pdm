@@ -141,6 +141,7 @@ internal sealed partial class DrawingDimensioner
         }
         if(!mandatoryOnly) foreach(var g in patterns) ReviewCenterMarks(g,findings);
         ReviewMainDiameters(projected.ToArray(),main,findings);
+        ReviewDuplicateHoleDiameters(patterns.ToArray(),findings);
         ReviewDiameterViews(projected.ToArray(),findings);
         VerifySlotTotals(sheet,findings);
         ReviewSlotDepths(patterns.ToArray(),findings,views);

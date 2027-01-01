@@ -165,13 +165,16 @@ internal sealed partial class DrawingDimensioner
             var groups=SheetModelViews((IDrawingDoc)document).Where(v=>!Auxiliary(v) && v.ReferencedDocument is IPartDoc &&
                 !v.IsFlatPatternView() && !DrawingSheetLayout.Isometric(v) && !v.IsBroken() && !v.IsCropped() &&
                 v.GetDetail()==null && v.GetSection()==null).GroupBy(v=>(v.ReferencedDocument,v.ReferencedConfiguration));
+            var measuredViews=new List<ViewGeometry>();
             foreach(var part in groups)
             {
                 var shapes=part.Select(v=>ReadGeometry(v,true)).ToArray();
+                measuredViews.AddRange(shapes);
                 foreach(var shape in shapes) RegisterBoundary(shape,true,findings);
                 SeedDesignLocations(shapes);
                 ReviewComplexProfiles(shapes,findings);
                 ReviewFilletQuantity(shapes,findings);
+                ApplyChamfers(shapes,shapes.Concat(auxiliary.Where(g=>DrawingDerivedViews.SameSource(g.View,shapes[0].View))).ToArray(),findings);
                 ReviewChamferLegs(shapes,findings);
                 FinishHoleViews(shapes,null,null,findings);
                 ReviewLocalChamferSpans(shapes,shapes.FirstOrDefault()?.View,findings);
@@ -179,6 +182,7 @@ internal sealed partial class DrawingDimensioner
             SeedDesignLocations(auxiliary);
             findings.Add("未能识别完整投影组，已按现有清晰视图处理，请核对跨视图尺寸。");
             FinishHoleViews(auxiliary,null,null,findings);
+            ReviewDuplicateHoleDiameters(measuredViews.Concat(auxiliary).ToArray(),findings);
             return;
         }
         var front = ReadGeometry(views.Front, includeCircles: true);
@@ -251,6 +255,7 @@ internal sealed partial class DrawingDimensioner
             }
         }
         if(sleeveMain!=null) chamferViews=new[]{sleeveMain}.Concat(chamferViews).ToArray();
+        chamferViews=chamferViews.Concat(auxiliary.Where(g=>DrawingDerivedViews.SameSource(g.View,front.View))).Distinct().ToArray();
         ApplyChamfers(geometryViews, chamferViews, findings);
         stop.ThrowIfCancellationRequested();
         ReportStage?.Invoke("正在核对尺寸、基准和孔位");
@@ -296,6 +301,7 @@ internal sealed partial class DrawingDimensioner
         // 辅助孔口先用于识别真实加工面，待主投影确定定位基准后再标注。
         var ordered=geometryViews.Concat(auxiliary).OrderBy(g=>DatumViewOrder(g.View,views)).ToArray();
         FinishHoleViews(ordered, end?.Value, end?.Value ?? front, findings);
+        ReviewDuplicateHoleDiameters(ordered,findings);
         if(axialViews.Count>0 || geometryViews.Any(v=>v.Circles.Count>0))
         {
             try

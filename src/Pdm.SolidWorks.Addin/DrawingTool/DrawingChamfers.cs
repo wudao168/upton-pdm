@@ -99,16 +99,11 @@ internal sealed partial class DrawingDimensioner
             line=new ProjectedEdge(cone.Face,cone.Start,cone.End);
             normal=cone.Normal;
         }
-        var tip=ChamferAnchor(line);
         var body=g.Bounds.Inset(g.Border);
-        if(!ChamferRouteClear(path,body,line.Start,line.End) ||
-            outlines.Any(o=>!Equals(o.View,g.View) && !ChamferRouteClear(path,o.Body)) ||
-            DrawingDimensionLabel.Read(g.View,d,a) is DrawingDimensionLabel label &&
-            (body.Intersects(label.Bounds,0) ||
-             !DrawingAnnotationRules.BevelTextSide(tip.X,tip.Y,normal.X,normal.Y,label.Bounds.X,label.Bounds.Y)))
-            findings.Add(sheet+" · "+g.View.GetName2()+" · C09 请将倒角文字移至斜边外法向一侧，避免引线穿过轮廓。");
-        if(!DrawingAnnotationRules.ExternalChamferPath(normal.X,normal.Y,path))
-            findings.Add(sheet+" · "+g.View.GetName2()+" · C08 未确认倒角引线朝向实体外侧，请核对方向与避让空间。");
+        var others=outlines.Where(o=>!Equals(o.View,g.View)).Select(o=>o.Body).Concat(TableClearance).ToArray();
+        var failure=ChamferClearanceFailure(path,line,normal,body,others,
+            DrawingDimensionLabel.Read(g.View,d,a));
+        if(failure!=null) findings.Add(sheet+" · "+g.View.GetName2()+" · C08/C09 "+failure);
         if(DrawingAnnotationRules.CenteredChamferRoute(path,line.Start,line.End,g.Scale)) return;
         var reason=DrawingAnnotationRules.ChamferMidpointOffset(path,line.Start,line.End) is double offset
             ? "倒角箭尖偏离斜边中点 "+(offset*1000).ToString("0.###")+" mm"
@@ -210,7 +205,7 @@ internal sealed partial class DrawingDimensioner
                        let references=ChamferReferences(g.Lines,edge,g.Scale,g.Bounds.Inset(g.Border))
                        where references.Length!=0
                        select (G:g,Edge:edge,References:references,Scope:scope,Wall:wall,Size:edge.Dx/g.Scale);
-        var planar=candidates.ToArray();
+        var planar=candidates.GroupBy(c=>(c.G,c.Edge.Entity)).Select(c=>c.First()).ToArray();
         foreach(var group in planar.GroupBy(c=>(Plane:GroupPlane(c.G,c.Scope),Family:ChamferGroup(c.G,c.Scope),Size:Millimetres(c.Size))))
         {
             stop.ThrowIfCancellationRequested();
@@ -224,17 +219,18 @@ internal sealed partial class DrawingDimensioner
             });
             var ranked=available.Select(c=>(Item:c,Leader:ChamferLeader(c.G,c.Edge,strict:strict),
                     Count:counts[c.G]))
-                .Where(c=>c.Leader.Valid).GroupBy(c=>c.Item.Wall)
-                .SelectMany(wall=>wall.OrderByDescending(c=>c.Count).ThenBy(c=>c.Leader.Score).Take(2))
+                .Where(c=>c.Leader.Valid)
                 .OrderByDescending(c=>c.Count).ThenBy(c=>c.Leader.Score)
                 .ThenByDescending(c=>c.Item.G==views[0]).ToArray();
-            foreach(var trial in ranked)
+            // 原生引线可能与预排不同。先在同组的不同可见斜边和视图尝试，再换备用参照边。
+            foreach(var attempt in ranked.SelectMany(trial=>trial.Item.References.Select((edge,index)=>(trial,edge,index)))
+                .OrderBy(next=>next.index))
             {
+                stop.ThrowIfCancellationRequested();
+                var trial=attempt.trial;
                 var c=trial.Item;
                 if(finishedWalls.Contains(c.Wall)) continue;
-                // 换参照边时保留同一个真实斜边。两个实体都须通过原生选择、测量和落点核对。
-                if(!c.References.Any(reference=>MakeChamfer(c.G,c.Edge,reference,c.Size,findings,
-                    trial.Leader,externalGroup:strict))) continue;
+                if(!MakeChamfer(c.G,c.Edge,attempt.edge,c.Size,findings,trial.Leader,externalGroup:strict)) continue;
                 completed[c.Scope.Feature]=c.Size;
                 finishedWalls.Add(c.Wall);
                 if(retainedChamfers.Contains((c.G.View,group.Key.Plane,group.Key.Family,group.Key.Size)))
@@ -246,7 +242,8 @@ internal sealed partial class DrawingDimensioner
             }
             if(available.Any(c=>!finishedWalls.Contains(c.Wall)))
                 findings.Add(available[0].G.View.GetName2()+" · C39 倒角「"+available[0].Scope.Feature+
-                    "」部分角点或同面数量未核实，保留原有加工要求。");
+                    "」"+(ranked.Length==0?"同组可见斜边均无可核实的向外排版位置":"候选斜边重试后，部分角点或同面数量仍未核实")+
+                    "，保留原有加工要求。");
         }
 
         foreach(var c in planar.Where(c=>finishedWalls.Contains(c.Wall))) completed[c.Scope.Feature]=c.Size;
@@ -1752,6 +1749,23 @@ internal sealed partial class DrawingDimensioner
         .Where(other=>other.View!=geometry.View).Select(other=>other.Bounds.Inset(other.Border))
         .Concat(TableClearance).ToArray();
 
+    private string ChamferClearanceFailure(double[] route,ProjectedEdge edge,(double X,double Y) normal,
+        DrawingBounds body,DrawingBounds[] others,DrawingDimensionLabel label)
+    {
+        if(route==null || route.Length<6 || route.Length%3!=0) return "未读到完整的原生倒角引线路径。";
+        if(!Rules.ExternalChamferPath(normal.X,normal.Y,route)) return "倒角引线未朝实际斜边外侧。";
+        if(!ChamferRouteClear(route,body,edge.Start,edge.End)) return "倒角引线穿过本视图轮廓。";
+        if(others.Any(other=>!ChamferRouteClear(route,other))) return "倒角引线穿过相邻视图或孔表。";
+        if(label==null || !label.Bounds.Valid) return "未读到实际倒角文字范围。";
+        var at=ChamferAnchor(edge);
+        if(!Rules.BevelTextSide(at.X,at.Y,normal.X,normal.Y,label.Bounds.X,label.Bounds.Y))
+            return "倒角文字落在斜边外法向的反侧。";
+        if(!page.Contains(label.Bounds,0)) return "倒角文字越出图页安全区。";
+        if(title.Intersects(label.Bounds,0)) return "倒角文字压到标题栏。";
+        if(body.Intersects(label.Bounds,0)) return "倒角文字压到本视图轮廓。";
+        return others.Any(other=>other.Intersects(label.Bounds,0))?"倒角文字压到相邻视图或孔表。":null;
+    }
+
     private bool MakeChamfer(ViewGeometry geometry, ProjectedEdge edge, ProjectedEdge reference, double expected,
         List<string> findings = null, (bool Valid,double X,double Y,double Score) leader = default,bool selected=false,
         double expectedAngle=Math.PI/4,Action<IDisplayDimension> accepted=null,bool externalGroup=false)
@@ -1765,7 +1779,10 @@ internal sealed partial class DrawingDimensioner
         var confirmed=false;
         bool Reject(string reason)
         {
-            PluginDiagnosticLog.Record("C30 原生创建",view.GetName2()+" · "+reason);
+            var at=ChamferAnchor(edge);
+            var feature=ChamferScope(edge.Entity).Feature;
+            PluginDiagnosticLog.Record("C30 原生创建",view.GetName2()+" · "+(feature??"倒角")+
+                " · 斜边中点 "+Millimetres(at.X)+", "+Millimetres(at.Y)+" mm · "+reason);
             return false;
         }
         void RemoveRejected()
@@ -1813,19 +1830,12 @@ internal sealed partial class DrawingDimensioner
                 {
                     var route=NativeChamferRoute(dimension,annotation);
                     var normal=BevelNormal(view,edge.Entity,edge.Start,edge.End,geometry.Bounds);
-                    var otherBodies=ChamferObstructions(geometry);
-                    var body=geometry.Bounds.Inset(geometry.Border);
-                    var at=ChamferAnchor(edge);
-                    if(!Rules.ExternalChamferPath(normal.X,normal.Y,route) ||
-                        !ChamferRouteClear(route,body,edge.Start,edge.End) ||
-                        otherBodies.Any(other=>!ChamferRouteClear(route,other)) ||
-                        ReadChamferObstacle(geometry,dimension,annotation) is not DrawingDimensionLabel label ||
-                        !Rules.BevelTextSide(at.X,at.Y,normal.X,normal.Y,label.Bounds.X,label.Bounds.Y) ||
-                        !page.Contains(label.Bounds,0) || title.Intersects(label.Bounds,0) ||
-                        body.Intersects(label.Bounds,0) || otherBodies.Any(other=>other.Intersects(label.Bounds,0)))
+                    var failure=ChamferClearanceFailure(route,edge,normal,geometry.Bounds.Inset(geometry.Border),
+                        ChamferObstructions(geometry),ReadChamferObstacle(geometry,dimension,annotation));
+                    if(failure!=null)
                     {
                         RemoveRejected();
-                        return Reject("同组倒角引线方向或实际净空未通过核对");
+                        return Reject(failure);
                     }
                 }
                 if (findings != null && Is45Degrees(angle)) ApplyChamferQuantity(geometry,edge,dimension,value,findings);
