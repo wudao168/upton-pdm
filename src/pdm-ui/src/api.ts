@@ -1674,6 +1674,12 @@ export function getProjectProcurementTracking(projectId: string, token: string, 
   return requestJson<ProjectProcurementTrackingResult>(`/api/projects/${projectId}/procurement-tracking`, signal ? { signal } : {}, token)
 }
 
+export function readLiveProcurementList(projectId: string, token: string, materialCodes: string[], signal: AbortSignal) {
+  return requestJson<ProjectProcurementTrackingResult>(`/api/projects/${projectId}/procurement-tracking/sync`, {
+    method: 'POST', body: JSON.stringify({ materialCodes }), signal,
+  }, token)
+}
+
 export function getManufacturingVersion(projectId: string, token: string, signal: AbortSignal) {
   return requestJson<{ manufacturingVersion?: string }>(`/api/projects/${projectId}/procurement-tracking?manufacturingVersionOnly=true`, { signal, cache: 'no-store' }, token)
 }

@@ -54,7 +54,8 @@ public sealed class ProjectCenterPermissionMiddleware(RequestDelegate next)
             Require(ProjectCenterPermissions.Tab(tab), "当前账号无权查看此项目页签，请联系管理员核对权限中心配置。");
 
         // 查看标记与版本校验仅记录查阅状态，不修改业务内容。
-        var readPost = HttpMethods.IsPost(context.Request.Method) && (Regex.IsMatch(resource, @"^opl/[0-9a-f-]{36}/view$") || path == "/api/documents/version-verifications"
+        var readPost = HttpMethods.IsPost(context.Request.Method) && (resource.TrimEnd('/') == "procurement-tracking/sync"
+            || Regex.IsMatch(resource, @"^opl/[0-9a-f-]{36}/view$") || path == "/api/documents/version-verifications"
             || Regex.IsMatch(path, @"^/api/release-packages/[0-9a-f-]{36}/drawing-review/[0-9a-f-]{36}/preview$"));
         var archive = resource == "release-preview-items/archive";
         var preview = context.Request.Query["preview"] == "true";

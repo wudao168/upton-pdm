@@ -8,6 +8,7 @@ public sealed record UpdateU9ProcurementSettingsRequest(
     bool AutoSyncEnabled,
     int SyncIntervalMinutes,
     string QueryPath);
+public sealed record ReadLiveProcurementListRequest(string[]? MaterialCodes);
 
 public static class ProcurementEndpointExtensions
 {
@@ -63,6 +64,28 @@ public static class ProcurementEndpointExtensions
             var (actor, role) = CurrentUser(context.User);
             await service.DemandProjectViewAsync(projectId, actor, role, cancellationToken);
             return Results.Accepted($"/api/projects/{projectId}/procurement-tracking", new { Message = "正在重新读取当前项目备料状态。" });
+        });
+
+        api.MapPost("/projects/{projectId:guid}/procurement-tracking/sync", async (
+            Guid projectId, ReadLiveProcurementListRequest request, HttpContext context,
+            U9ProcurementService service, CancellationToken ct) =>
+        {
+            var (actor, role) = CurrentUser(context.User);
+            try
+            {
+                context.Response.Headers.CacheControl = "no-store";
+                return Results.Ok(await service.ReadLiveListAsync(projectId, request.MaterialCodes, actor, role, ct));
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status504GatewayTimeout,
+                    title: "U9C 清单查询超时，已保留当前数据，请稍后重试。");
+            }
+            catch (HttpRequestException)
+            {
+                return Results.Problem(statusCode: StatusCodes.Status502BadGateway,
+                    title: "U9C 暂时无法连接，已保留当前数据，请稍后重试。");
+            }
         });
 
         api.MapGet("/u9-procurement-sync/status", async (

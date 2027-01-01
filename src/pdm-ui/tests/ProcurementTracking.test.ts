@@ -12,7 +12,7 @@ const api = vi.hoisted(() => ({
   getProjectProcurementTracking: vi.fn(),
   getManufacturingVersion: vi.fn(),
   listBom: vi.fn(),
-  refreshProjectProcurementTracking: vi.fn(),
+  readLiveProcurementList: vi.fn(),
   listMaterialInventory: vi.fn(),
   readProcurementFiles: vi.fn(),
   readProcurementFileBlob: vi.fn(),
@@ -168,7 +168,7 @@ describe('ProcurementTracking', () => {
           deliveryDate: '2026-01-25T00:00:00Z', latestDeliveryDate: '2026-01-28T00:00:00Z', matchKind: '源请购行' }],
       }],
     })
-    api.refreshProjectProcurementTracking.mockResolvedValue({ message: '只读刷新已启动' })
+    api.readLiveProcurementList.mockReset()
   })
 
   it('列设置可添加图纸附件，采购只读已发布文件并保留个人设置', async () => {
@@ -245,11 +245,12 @@ describe('ProcurementTracking', () => {
     expect(headers.some(label=>/[／/]/.test(label))).toBe(false)
     expect(values[headers.indexOf('到货数')]).toBe(8);expect(values[headers.indexOf('入库数')]).toBe(5)
     expect(values[headers.indexOf('库存')]).toBe(3);expect(values[headers.indexOf('出库数')]).toBe(2)
-    await wrapper.findAll('button').find(b=>b.text()==='刷新')!.trigger('click');await flushPromises()
-    expect(api.refreshProjectProcurementTracking).not.toHaveBeenCalled();expect(api.listMaterialInventory).not.toHaveBeenCalled()
-    const nonStandard={...base.items[0],bomKind:'非标件',quantity:10,manufacturing,purchaseQuantity:999,arrivedQuantity:999,warehouseMovements:[]}
+    await wrapper.get('.procurement-tracking__actions > button').trigger('click');await flushPromises()
+    expect(api.readLiveProcurementList).not.toHaveBeenCalled();expect(api.listMaterialInventory).not.toHaveBeenCalled()
+    const nonStandard={...base.items[0],bomKind:'非标件',quantity:10,manufacturing:{ ...manufacturing, issuedQuantity: 3 },purchaseQuantity:999,arrivedQuantity:999,warehouseMovements:[]}
     api.getProjectProcurementTracking.mockResolvedValue({...base,items:[base.items[0],nonStandard]})
-    await wrapper.findAll('button').find(b=>b.text()==='刷新')!.trigger('click');await flushPromises()
+    await wrapper.get('.procurement-tracking__actions > button').trigger('click');await flushPromises()
+    expect(wrapper.findAll('.el-table__body tbody tr')).toHaveLength(1)
     expect(wrapper.findAll('.el-table__header-wrapper th').map(h=>h.text())).toEqual(expect.arrayContaining(originalHeaders))
     await wrapper.get('select[aria-label="筛选物料分类"]').setValue('非标件');await flushPromises()
     expect(wrapper.findAll('.el-table__header-wrapper th').map(h=>h.text())).toEqual(headersBefore)
@@ -491,7 +492,7 @@ describe('ProcurementTracking', () => {
     expect(wrapper.get('[aria-label="筛选请购状态"]').text()).toContain('全部请购状态')
     expect(wrapper.get('[aria-label="筛选采购状态"]').text()).toContain('全部采购状态')
     expect(wrapper.get('[aria-label="筛选采购员"]').text()).toContain('全部采购员')
-    expect(api.refreshProjectProcurementTracking).not.toHaveBeenCalled()
+    expect(api.readLiveProcurementList).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -658,7 +659,7 @@ describe('ProcurementTracking', () => {
     wrapper.unmount()
   }, 10_000)
 
-  it('默认每页50条，翻页不重编序号，切换条数或项目回首页且刷新后限制页码', async () => {
+  it('默认每页50条，翻页不重编序号，切换条数或项目回首页且筛选后限制页码', async () => {
     const result = await api.getProjectProcurementTracking()
     const first = result.items[0]
     const items = Array.from({ length: 121 }, (_, i) => ({ ...first, sequence: i + 1, materialCode: `M-${i + 1}` }))
@@ -688,9 +689,8 @@ describe('ProcurementTracking', () => {
     await flushPromises()
     expect(wrapper.get('[aria-label="备料明细分页"]').text()).toContain('1 / 2')
     await wrapper.get('[aria-label="备料明细下一页"]').trigger('click')
-    api.getProjectProcurementTracking.mockResolvedValue({ ...result, items: items.slice(0, 8) })
-    await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
-    await vi.waitFor(() => expect(rows()).toHaveLength(8), { timeout: 4000 })
+    await wrapper.get('[aria-label="搜索料号、名称、型号"]').setValue(items[0].materialCode)
+    await vi.waitFor(() => expect(rows().length).toBeLessThan(100), { timeout: 4000 })
     expect(wrapper.get('[aria-label="备料明细分页"]').text()).toContain('1 / 1')
     wrapper.unmount()
   }, 20000)
@@ -717,7 +717,7 @@ describe('ProcurementTracking', () => {
     expect(wrapper.text()).toContain('2026/1/12')
     expect(wrapper.text()).toContain('孟丹')
     expect(wrapper.get('.procurement-tracking__heading').element.firstElementChild?.classList.contains('procurement-tracking__filters')).toBe(true)
-    expect(wrapper.findAll('.procurement-tracking__actions > button').map(button => button.text())).toEqual(['刷新'])
+    expect(wrapper.findAll('.procurement-tracking__actions > button').map(button => button.text())).toEqual(['同步'])
     const moreActions = wrapper.get('.procurement-tracking__actions .pdm-more-actions')
     expect(moreActions.get('summary').text()).toBe('更多操作')
     expect(moreActions.findAll('button').map(button => button.text())).toEqual(['列设置', '库存设置', '导出 Excel'])
@@ -956,7 +956,8 @@ describe('ProcurementTracking', () => {
     const success = vi.spyOn(ElMessage, 'success')
     const wrapper = mount(ProcurementTracking, { props: { projectId: 'project-1', token: 'token', username: 'engineer' }, global: { plugins: [ElementPlus] } })
     await flushPromises()
-    await wrapper.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+    api.readLiveProcurementList.mockRejectedValueOnce(new Error('U9C 清单查询超时，已保留当前数据。'))
+    await wrapper.get('.procurement-tracking__actions > button').trigger('click')
     await flushPromises()
     expect(wrapper.get('.el-alert').text()).toContain(hint)
     expect(wrapper.get('.el-alert').text()).toContain('出入库')
@@ -965,27 +966,37 @@ describe('ProcurementTracking', () => {
     wrapper.unmount()
   })
 
-  it('备料刷新只重查当前项目的三类 BOM 和已有采购状态', async () => {
+  it('实时同步只传当前项目筛选后的料号，包含其他分页并保留未选物料', async () => {
+    const base = await api.getProjectProcurementTracking()
+    api.getProjectProcurementTracking.mockClear()
+    const selected = Array.from({ length: 51 }, (_, index) => ({
+      ...base.items[0], materialCode: `A-${index}`, materialName: '筛选物料', sequence: index + 1,
+    }))
+    const outside = { ...base.items[0], materialCode: 'B-0', materialName: '清单外原名称', sequence: 52 }
+    api.getProjectProcurementTracking.mockResolvedValue({ ...base, items: [...selected, outside] })
+    api.readLiveProcurementList.mockResolvedValueOnce({
+      ...base, items: [...selected.map(row => ({ ...row, materialName: '筛选物料新名称' })), { ...outside, materialName: '清单外错误值' }],
+    })
     const wrapper = mount(ProcurementTracking, {
       props: { projectId: 'project-1', token: 'token', username: 'engineer' },
       global: { plugins: [ElementPlus] },
     })
     await flushPromises()
-    await wrapper.findAll('button').find(button => button.text().trim() === '刷新')!.trigger('click')
+    const search = wrapper.get('[aria-label="搜索料号、名称、型号"]')
+    await search.setValue('筛选物料')
+    await wrapper.get('.procurement-tracking__actions > button').trigger('click')
     await flushPromises()
-
-    expect(api.getProjectProcurementTracking.mock.calls).toEqual([['project-1', 'token'], ['project-1', 'token']])
-    expect(api.listBom.mock.calls.slice(3)).toEqual([
-      ['project-1', 'Standard', 'token'],
-      ['project-1', 'NonStandard', 'token'],
-      ['project-1', 'Electrical', 'token'],
-    ])
-    expect(api.refreshProjectProcurementTracking).not.toHaveBeenCalled()
-    expect(api.listMaterialInventory).toHaveBeenCalledTimes(1)
+    expect(api.readLiveProcurementList).toHaveBeenCalledWith('project-1', 'token', selected.map(row => row.materialCode), expect.any(AbortSignal))
+    expect(api.getProjectProcurementTracking.mock.calls).toEqual([['project-1', 'token']])
+    expect(api.listBom.mock.calls).toHaveLength(3)
+    await wrapper.get('[aria-label="备料明细下一页"]').trigger('click')
+    expect(wrapper.get('.el-table__body-wrapper').text()).toContain('筛选物料新名称')
+    await search.setValue('清单外')
+    expect(wrapper.get('.el-table__body-wrapper').text()).toContain('清单外原名称')
     wrapper.unmount()
   })
 
-  it('备料刷新沿用已有库存快照并补查新增物料', async () => {
+  it('备料实时同步沿用已有库存查询结果，空清单禁止发请求', async () => {
     const result = await api.getProjectProcurementTracking()
     api.getProjectProcurementTracking.mockClear()
     const wrapper = mount(ProcurementTracking, {
@@ -994,15 +1005,15 @@ describe('ProcurementTracking', () => {
     })
     await flushPromises()
 
-    const newCode = '01020000090'
-    api.getProjectProcurementTracking.mockResolvedValueOnce({
-      ...result,
-      items: [...result.items, { ...result.items[0], sequence: 2, materialCode: newCode }],
-    })
-    await wrapper.findAll('button').find(button => button.text().trim() === '刷新')!.trigger('click')
+    api.readLiveProcurementList.mockResolvedValueOnce(result)
+    const sync = wrapper.get('.procurement-tracking__actions > button')
+    await sync.trigger('click')
     await flushPromises()
-
-    expect(api.listMaterialInventory.mock.calls.map(([query]) => query.materialCode)).toEqual(['01020000089', newCode])
+    expect(api.listMaterialInventory.mock.calls.map(([query]) => query.materialCode)).toEqual(['01020000089'])
+    await wrapper.get('[aria-label="搜索料号、名称、型号"]').setValue('无匹配物料')
+    expect(sync.attributes('disabled')).toBeDefined()
+    await sync.trigger('click')
+    expect(api.readLiveProcurementList).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

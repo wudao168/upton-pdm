@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
@@ -96,15 +97,34 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         Func<CancellationToken, Task<string>>? renew = null,
         Action? pageRead = null,
         U9ProcurementTimings? timings = null,
-        ProcurementReadCycle? cycle = null)
+        ProcurementReadCycle? cycle = null,
+        ProcurementListScope? listScope = null)
     {
         if (path.TrimEnd('/').Equals("/webapi/CommonEntity/Query", StringComparison.OrdinalIgnoreCase))
         {
+            var elapsed = Stopwatch.GetTimestamp();
             var session = new ProcurementReadSession(token, renew, pageRead, Math.Clamp((procurementTuning ?? new()).PageSize, 1, 1000), timings,
                 cycle, procurementTuning?.UseVersionIndex ?? true);
             try
             {
-                return await QueryProcurementEntitiesAsync(baseUrl, session, organizationCode, projectCodes, cancellationToken);
+                if (listScope is null)
+                    return await QueryProcurementEntitiesAsync(baseUrl, session, organizationCode, projectCodes, cancellationToken);
+
+                var materialCodes = listScope.MaterialCodes.Where(code => !string.IsNullOrWhiteSpace(code))
+                    .Select(code => code.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                var limit = Math.Clamp((procurementTuning ?? new()).ScopeBatchSize, 1, 500);
+                var batches = materialCodes.Where(code => !code.Contains(',')).Chunk(limit)
+                    .Concat(materialCodes.Where(code => code.Contains(',')).Select(code => new[] { code }));
+                var selectedRows = new List<U9ProcurementSourceRow>();
+                foreach (var batch in batches)
+                {
+                    var result = await QueryProcurementEntitiesAsync(baseUrl, session, organizationCode,
+                        [listScope.QueryCode], cancellationToken, listScope with { MaterialCodes = batch });
+                    selectedRows.AddRange(result.Rows);
+                }
+                logger?.LogInformation("U9C 清单同步 料号数={Materials} 明细行数={Rows} 读取页数={Pages} 耗时毫秒={Elapsed} 阶段={Stages}",
+                    materialCodes.Length, selectedRows.Count, session.PagesRead, (long)Stopwatch.GetElapsedTime(elapsed).TotalMilliseconds, timings?.Summary());
+                return new(0, true, null, selectedRows);
             }
             catch (Exception error)
             {
@@ -114,6 +134,7 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
                 throw;
             }
         }
+        if (listScope is not null) throw new PdmRuleException("当前 U9C 接口无法按清单料号查询，请联系管理员核对采购接口设置。");
         var normalizedCodes = projectCodes
             .Where(code => !string.IsNullOrWhiteSpace(code))
             .Select(code => code.Trim())

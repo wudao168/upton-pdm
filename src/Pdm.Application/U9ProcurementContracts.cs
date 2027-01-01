@@ -54,6 +54,19 @@ public sealed record U9ProcurementQueryResult(
     string? ResponseMessage,
     IReadOnlyList<U9ProcurementSourceRow> Rows);
 
+public sealed record ProcurementListScope(string RootCode, string? ChildCode, IReadOnlyCollection<string> MaterialCodes)
+{
+    public string QueryCode => ChildCode ?? RootCode;
+
+    public bool ContainsProject(string? project, string? subproject, bool movement = false)
+    {
+        static bool Same(string? left, string? right) => string.Equals(left?.Trim(), right?.Trim(), StringComparison.OrdinalIgnoreCase);
+        if (ChildCode is null) return Same(project, RootCode) && string.IsNullOrWhiteSpace(subproject);
+        return Same(project, ChildCode) || (Same(project, RootCode) || movement && string.IsNullOrWhiteSpace(project))
+            && Same(subproject, ChildCode);
+    }
+}
+
 public sealed class U9ProcurementSyncTuning
 {
     public int IdleMinutes { get; init; } = 15;
@@ -81,7 +94,8 @@ public interface IU9ProcurementClient
         Func<CancellationToken, Task<string>>? renew = null,
         Action? pageRead = null,
         U9ProcurementTimings? timings = null,
-        ProcurementReadCycle? cycle = null);
+        ProcurementReadCycle? cycle = null,
+        ProcurementListScope? listScope = null);
 }
 
 public sealed record U9ProcurementSyncSettings(

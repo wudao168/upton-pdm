@@ -40,17 +40,28 @@ public sealed class U9ProcurementService(
         Guid projectId, string actor, UserRole role, CancellationToken cancellationToken) =>
         ReadProjectAsync(projectId, actor, role, cancellationToken, true);
 
+    public Task<ProjectProcurementTrackingResult> ReadLiveListAsync(Guid projectId, string[]? materialCodes,
+        string actor, UserRole role, CancellationToken ct)
+    {
+        var selected = (materialCodes ?? []).Select(Clean).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (selected.Count == 0) throw new PdmRuleException("当前清单没有可同步的采购物料。");
+        return ReadProjectAsync(projectId, actor, role, ct, liveMaterialCodes: selected);
+    }
+
     internal async Task<ProjectProcurementTrackingResult> ReadProjectAsync(
         Guid projectId,
         string actor,
         UserRole role,
         CancellationToken cancellationToken,
-        bool checkReviewAccess = false)
+        bool checkReviewAccess = false,
+        IReadOnlySet<string>? liveMaterialCodes = null)
     {
         var project = await repository.FindProjectAsync(projectId, cancellationToken)
             ?? throw new PdmNotFoundException("项目不存在。");
         if (!await repository.HasProjectReadAccessAsync(projectId, actor, role, cancellationToken))
             throw new UnauthorizedAccessException("当前用户没有项目查看权限。");
+        if (liveMaterialCodes is not null && (project.OrganizationId is not Guid company || TenantContext.CompanyId != company))
+            throw new UnauthorizedAccessException("当前用户没有该项目的备料查看权限。");
 
         var root = project.ParentProjectId is null
             ? project
@@ -60,13 +71,14 @@ public sealed class U9ProcurementService(
         var releases = await repository.ListReleasePackagesAsync(projectId, cancellationToken);
         var published = await ListPublishedBomAsync(projectId, releases, cancellationToken);
         var hasPurchased = published.Any(line => line.IsPurchase);
-        var sourceRows = hasPurchased ? await procurement.ListForProjectAsync(root.Code, subprojectCode, cancellationToken) : [];
+        var sourceRows = hasPurchased && liveMaterialCodes is null
+            ? await procurement.ListForProjectAsync(root.Code, subprojectCode, cancellationToken) : [];
         var reviews = hasPurchased ? await procurement.ListReturnReviewsAsync(projectId, cancellationToken) : [];
         // 装配、调试起始日期取自项目计划对应阶段的主任务计划开始日期。
         var plan = await plans.FindPlanAsync(projectId, cancellationToken);
         var assemblyStartDate = StageStartDate(plan, ProjectPlanStage.Assembly);
         var commissioningStartDate = StageStartDate(plan, ProjectPlanStage.Commissioning);
-        var latestRun = hasPurchased ? await GetLatestRunAsync(cancellationToken) : null;
+        var latestRun = hasPurchased && liveMaterialCodes is null ? await GetLatestRunAsync(cancellationToken) : null;
 
         var output = new List<ProjectProcurementTrackingItem>(published.Count);
         foreach (var line in published.Where(line => line.IsPurchase).OrderBy(item => item.BomKind).ThenBy(item => item.Item.Sequence).ThenBy(item => item.Item.Id))
@@ -95,6 +107,32 @@ public sealed class U9ProcurementService(
                 AssemblyStartDate = assemblyStartDate,
                 CommissioningStartDate = commissioningStartDate
             });
+        }
+
+        if (liveMaterialCodes is not null)
+        {
+            var allowed = output.Where(row => liveMaterialCodes.Contains(row.MaterialCode)).ToArray();
+            if (allowed.Select(row => row.MaterialCode).Distinct(StringComparer.OrdinalIgnoreCase).Count() != liveMaterialCodes.Count)
+                throw new PdmConflictException("清单中有物料已不属于当前项目的备料范围，请重新打开清单后再同步。");
+            var configuration = await RequireConfigurationAsync(cancellationToken);
+            var settings = await procurement.GetSettingsAsync(cancellationToken);
+            var policy = policies is null ? null : await policies.ReadAsync("procurement", null, cancellationToken);
+            using var requestTimeout = new U9SyncRequestTimeout(policy);
+            var idleLimit = TimeSpan.FromMinutes(Math.Clamp(policy?.TimeoutMinutes ?? (tuning ?? new()).IdleMinutes, 1, 1440));
+            using var idle = new CancellationTokenSource(idleLimit, timeProvider);
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, idle.Token);
+            var scope = new ProcurementListScope(root.Code, subprojectCode, liveMaterialCodes);
+            var timings = new U9ProcurementTimings();
+            var upstream = await QueryAsync(configuration, settings.QueryPath, [scope.QueryCode], read.Token,
+                () => idle.CancelAfter(idleLimit), timings, null, scope);
+            read.Token.ThrowIfCancellationRequested();
+            EnsureSuccessful(upstream);
+            if (!await repository.HasProjectReadAccessAsync(projectId, actor, role, cancellationToken))
+                throw new UnauthorizedAccessException("当前用户没有该项目的备料查看权限。");
+            var readAt = timeProvider.GetUtcNow();
+            var liveRows = upstream.Rows.Select(row => ToLiveSnapshot(row, readAt)).ToArray();
+            var items = ProcurementTrackingAggregation.Group(allowed, liveRows, reviews);
+            return new(projectId, root.Code, subprojectCode, items, readAt, null, published.Count > 0);
         }
 
         var manufacturing = new List<ProjectProcurementTrackingItem>();
@@ -534,7 +572,7 @@ public sealed class U9ProcurementService(
         string queryPath,
         IReadOnlyCollection<string> projectCodes,
         CancellationToken cancellationToken,
-        Action? pageRead, U9ProcurementTimings? timings, ProcurementReadCycle? cycle)
+        Action? pageRead, U9ProcurementTimings? timings, ProcurementReadCycle? cycle, ProcurementListScope? listScope = null)
     {
         var secret = secretProtector.Unprotect(configuration.ClientSecretCiphertext);
         async Task<string> Authenticate(CancellationToken ct) => (await authenticationClient.AuthenticateAsync(new(
@@ -549,8 +587,19 @@ public sealed class U9ProcurementService(
             token = await Authenticate(cancellationToken);
         return await procurementClient.QueryProcurementAsync(
             configuration.BaseUrl, ProcurementQueryPath(queryPath), token,
-            configuration.OrganizationCode, projectCodes, cancellationToken, Authenticate, pageRead, timings, cycle);
+            configuration.OrganizationCode, projectCodes, cancellationToken, Authenticate, pageRead, timings, cycle, listScope);
     }
+
+    private static U9ProcurementSnapshotRow ToLiveSnapshot(U9ProcurementSourceRow row, DateTimeOffset readAt) =>
+        new(Guid.Empty, row.OrganizationCode, row.RecordKind, row.LineId, row.SourcePrLineId, row.DocumentNumber,
+            row.LineNumber, row.LineStatus, row.IsCanceled, row.BusinessDate, row.MaterialCode, row.ItemName, row.Specification,
+            row.Brand, row.ProjectCode, row.ProjectName, row.Subproject, row.RequestedQuantity, row.ApprovedQuantity,
+            row.PurchaseQuantity, row.ArrivedQuantity, row.PurchaseRemark, row.DeliveryDate, row.LatestDeliveryDate, readAt)
+        {
+            OrderNetAmount = row.OrderNetAmount, SourcePoLineId = row.SourcePoLineId, SourceCreatedAt = row.SourceCreatedAt,
+            BuyerName = row.BuyerName, MovementDate = row.MovementDate, MovementQuantity = row.MovementQuantity,
+            MovementUnit = row.MovementUnit
+        };
 
     private static string ProcurementQueryPath(string path) =>
         path.TrimEnd('/').Equals("/webapi/QueryCommon/QueryInfoBySql", StringComparison.OrdinalIgnoreCase)

@@ -13,7 +13,7 @@ const { export: projectExport, write: projectWritable, procurementReturnEdit } =
 import ProcurementReturnDialog from './ProcurementReturnDialog.vue'
 import { ElMessage } from '../statusMessage'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { getProjectExportMetadata, getManufacturingVersion, getProjectProcurementTracking, listBom, listMaterialInventory } from '../api'
+import { getProjectExportMetadata, getManufacturingVersion, getProjectProcurementTracking, listBom, listMaterialInventory, readLiveProcurementList } from '../api'
 import type { BomItem, ProjectProcurementTrackingItem, ProjectProcurementTrackingResult, U9InventoryRow } from '../types'
 import { inventoryScopes, isDefaultInventoryWarehouse, sumProcurementInventory } from '../procurementInventory'
 import SquareLoader from './SquareLoader.vue'
@@ -427,12 +427,39 @@ const procurementNotice = computed(() => {
 // 仅在当前备料页核对版本。没有变化时不重读三类 BOM、库存和采购快照。
 const pollInterval = 2500
 const syncNotice = ref('')
+const lastListSync = ref<{ time: string; count: number }>()
+const liveRows = new Map<string, ProjectProcurementTrackingItem[]>()
 let syncing: AbortController | undefined
 let syncTimer: number | undefined
 let bomStages = new Map<string, import('../types').BomItem['impactStage']>()
-function applyProgress(response: ProjectProcurementTrackingResult) {
+function syncKey(row: ProjectProcurementTrackingItem) {
+  if (row.manufacturing) return `manufacturing:${row.manufacturing.releasePackageId}:${row.manufacturing.lineId}`
+  return `${isManufacturing(row) ? 'manufacturing' : 'purchase'}:${row.materialCode.trim().toUpperCase()}`
+}
+function rowsBySyncKey(rows: ProjectProcurementTrackingItem[]) {
+  const grouped = new Map<string, ProjectProcurementTrackingItem[]>()
+  for (const row of rows) {
+    const key = syncKey(row)
+    const group = grouped.get(key)
+    if (group) group.push(row)
+    else grouped.set(key, [row])
+  }
+  return grouped
+}
+function replaceListRows(rows: ProjectProcurementTrackingItem[], updates: Map<string, ProjectProcurementTrackingItem[]>) {
+  const visited = new Set<string>()
+  return rows.flatMap(row => {
+    const key = syncKey(row)
+    if (!updates.has(key)) return [row]
+    if (visited.has(key)) return []
+    visited.add(key)
+    return updates.get(key) ?? []
+  }).map((row, index) => row.sequence === index + 1 ? row : { ...row, sequence: index + 1 })
+}
+function applyProgress(response: ProjectProcurementTrackingResult, preserveLive = true) {
   if (response.manufacturingVersion && response.projectId !== props.projectId) throw new Error('备料数据与当前项目不符，请重新打开项目。')
-  const items = response.items.map(item => {
+  const incoming = preserveLive && liveRows.size ? replaceListRows(response.items, liveRows) : response.items
+  const items = incoming.map(item => {
     const key = `${item.bomKind}|${item.materialCode.trim().toLocaleLowerCase()}`
     return bomStages.has(key) ? { ...item, impactStage: bomStages.get(key) } : item
   })
@@ -468,6 +495,8 @@ async function checkProgress() {
     if (version !== loadVersion) return
     if ([401,403,404].includes((error as {status?:number})?.status ?? 0)) {
       result.value = null
+      lastListSync.value = undefined
+      liveRows.clear()
       closeManufacturing()
       selectedFiles.value = null
       returnRow.value = null
@@ -480,24 +509,71 @@ async function checkProgress() {
 }
 function onReturn() { if (!document.hidden) void checkProgress() }
 
-async function load(refreshProjectOnly = false, sameSessionOwner = false) {
+async function syncCurrentList() {
+  const current = result.value
+  if (loading.value || !current || !filteredItems.value.length) return
+  const selected = new Map(filteredItems.value.map(row => [syncKey(row), row]))
+  const purchaseCodes = [...selected.values()].filter(row => !isManufacturing(row)).map(row => row.materialCode.trim()).filter(Boolean)
+  const hasLocal = [...selected.values()].some(isManufacturing)
+  const version = loadVersion
   syncing?.abort()
+  const controller = new AbortController()
+  syncing = controller
+  loading.value = true
+  returnRow.value = null
+  try {
+    const [remote, local] = await Promise.all([
+      purchaseCodes.length ? readLiveProcurementList(props.projectId, props.token, purchaseCodes, controller.signal) : null,
+      hasLocal ? getProjectProcurementTracking(props.projectId, props.token, controller.signal) : null,
+    ])
+    if (version !== loadVersion || controller.signal.aborted) return
+    if ([remote, local].some(response => response?.projectId && response.projectId !== props.projectId)) {
+      throw new Error('备料数据与当前项目不符，请重新打开项目。')
+    }
+    const updates = rowsBySyncKey([...(remote?.items ?? []), ...(local?.items ?? []).filter(isManufacturing)])
+    for (const key of updates.keys()) if (!selected.has(key)) updates.delete(key)
+    for (const code of purchaseCodes) {
+      if (!updates.has(`purchase:${code.toUpperCase()}`)) throw new Error('U9C 清单查询结果不完整，已保留当前数据。')
+    }
+    const merged = replaceListRows(current.items, updates)
+    applyProgress({ ...current, items: merged }, false)
+    for (const [key, items] of updates) if (key.startsWith('purchase:')) liveRows.set(key, items)
+    if (remote?.lastSuccessfulRefreshAt) lastListSync.value = { time: remote.lastSuccessfulRefreshAt, count: purchaseCodes.length }
+    ElMessage.success(remote ? `已同步当前清单 ${purchaseCodes.length} 种采购物料` : '已更新当前清单的制造进度')
+  } catch (error) {
+    controller.abort()
+    if (version !== loadVersion) return
+    if ([401, 403, 404].includes((error as {status?:number})?.status ?? 0)) {
+      result.value = null
+      lastListSync.value = undefined
+      liveRows.clear()
+      closeManufacturing()
+      selectedFiles.value = null
+      returnRow.value = null
+    }
+    ElMessage.error(error instanceof Error ? error.message : '清单同步失败，请稍后重试。')
+  } finally {
+    if (syncing === controller) syncing = undefined
+    if (version === loadVersion) loading.value = false
+  }
+}
+
+async function load(sameSessionOwner = false) {
+  syncing?.abort()
+  lastListSync.value = undefined
+  liveRows.clear()
   syncNotice.value = ''
   // 同一人员开新窗口时会续期。先清除旧数据，仅凭发布包和行号在新授权结果里重新定位。
-  if (!refreshProjectOnly) {
-    if (sameSessionOwner && manufacturingDetailOpen.value) manufacturingDetail.value = null
-    else closeManufacturing()
-  }
+  if (sameSessionOwner && manufacturingDetailOpen.value) manufacturingDetail.value = null
+  else closeManufacturing()
   const version = ++loadVersion
   returnRow.value = null
   selectedFiles.value = null
-  if (!refreshProjectOnly) {
-    inventoryLoadVersion += 1
-    inventoryRequests = new Map()
-    inventory.value = {}
-    inventorySettingsVisible.value = false
-    result.value = null
-  }
+  inventoryLoadVersion += 1
+  inventoryRequests = new Map()
+  inventory.value = {}
+  inventorySettingsVisible.value = false
+  result.value = null
   loading.value = true
   try {
     const [response, currentBom] = await Promise.all([
@@ -519,15 +595,10 @@ async function load(refreshProjectOnly = false, sameSessionOwner = false) {
     if (version === loadVersion) {
       bomStages = currentImpactByMaterialCode
       applyProgress(response)
-      if (refreshProjectOnly) {
-        if (procurementNotice.value) ElMessage.warning('采购及出入库数据待核实')
-        else if (currentBom.some(request => request.status === 'rejected')) ElMessage.warning('部分 BOM 信息未能读取，请核对权限后重试。')
-        else ElMessage.success(manufacturingOnly.value ? '制造进度已刷新' : '已重新读取当前项目和已有采购快照')
-      }
     }
   } catch (error) {
     if (version === loadVersion) {
-      if (!refreshProjectOnly) closeManufacturing()
+      closeManufacturing()
       ElMessage.error(error instanceof Error ? error.message : '采购跟踪加载失败')
     }
   } finally {
@@ -777,7 +848,7 @@ async function exportExcel() {
 watch([() => props.projectId, () => props.username, () => props.token], ([id, user, token], [previousId, previousUser]) => {
   const renewed = !!token && !!user && id === previousId && user === previousUser
   if (!renewed) { resetFilters(); page.value = 1 }
-  void load(false, renewed)
+  void load(renewed)
 })
 watch(filters, () => { page.value = 1 })
 watch([pagedItems, visibleKeys, loading], () => {
@@ -846,7 +917,8 @@ onBeforeUnmount(() => {
       <el-button @click="resetFilters()">重置筛选</el-button>
       </div>
       <div class="procurement-tracking__actions">
-        <el-button type="primary" :loading="loading" :disabled="loading" @click="load(true)">刷新</el-button>
+        <el-button type="primary" :loading="loading" :disabled="loading || !filteredItems.length"
+          title="实时查询当前筛选结果中的采购物料，包含其他页" @click="syncCurrentList">同步</el-button>
         <MoreActions>
           <button type="button" class="pdm-secondary-action" @click="columnSettings.openDraft(); settingsVisible = true">列设置</button>
           <button v-if="projectWritable && !manufacturingOnly" type="button" class="pdm-secondary-action" @click="openInventorySettings">库存设置</button>
@@ -944,6 +1016,7 @@ onBeforeUnmount(() => {
 
     <div class="procurement-tracking__pagination" aria-label="备料明细分页">
       <span class="procurement-tracking__updated" :title="hasManufacturing ? `制造数据读取：${formatDate(result?.manufacturingReadAt, true)}` : ''">{{ manufacturingOnly ? '制造读取' : '采购及出入库快照' }}：{{ formatDate(manufacturingOnly ? result?.manufacturingReadAt : result?.lastSuccessfulRefreshAt, true) }}</span>
+      <span v-if="lastListSync">实时查询 {{ lastListSync.count }} 种物料 · {{ formatDate(lastListSync.time, true) }}</span>
       <span>共 {{ filteredItems.length }} 条<span v-if="result && filteredItems.length !== result.items.length">（全部 {{ result.items.length }} 条）</span></span>
       <template v-if="result?.items.length">
         <select v-model.number="pageSize" aria-label="备料明细每页条数"><option :value="30">30条/页</option><option :value="50">50条/页</option><option :value="100">100条/页</option><option :value="200">200条/页</option></select>
@@ -954,7 +1027,7 @@ onBeforeUnmount(() => {
     </div>
 
     <ProcurementReturnDialog v-if="returnRow" :row="returnRow" :project-id="projectId" :token="token"
-      :can-edit="procurementReturnEdit && !!result?.canConfirmReturns" @close="returnRow = null" @saved="returnSaved" />
+      :can-edit="procurementReturnEdit && !!result?.canConfirmReturns && !liveRows.has(syncKey(returnRow))" @close="returnRow = null" @saved="returnSaved" />
     <el-dialog class="procurement-tracking-dialog" v-model="inventorySettingsVisible" title="库存汇总设置" width="520px" append-to-body>
       <p class="procurement-tracking__settings-note">打开时从最新库存快照更新全部仓库清单，可逐仓勾选。默认选择项目仓、呆滞仓、常备仓、退料仓、应急仓。项目仓仅统计当前项目号（含子项目），其他仓库汇总该仓现存量；库存快照不表示实时可用量。</p>
       <p v-if="inventoryWarehousesLoading">正在更新仓库清单…</p>

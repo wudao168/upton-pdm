@@ -27,7 +27,8 @@ public sealed partial class U9OpenApiClient
     ];
 
     private async Task<U9ProcurementQueryResult> QueryProcurementEntitiesAsync(string baseUrl, ProcurementReadSession session,
-        string organization, IReadOnlyCollection<string> projectCodes, CancellationToken cancellationToken)
+        string organization, IReadOnlyCollection<string> projectCodes, CancellationToken cancellationToken,
+        ProcurementListScope? listScope = null)
     {
         var codes = projectCodes.Where(code => !string.IsNullOrWhiteSpace(code)).Select(code => code.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -35,12 +36,15 @@ public sealed partial class U9OpenApiClient
         var projectSet = codes.ToHashSet(StringComparer.OrdinalIgnoreCase);
         organization = Required(organization, "组织编码");
         var output = new List<U9ProcurementSourceRow>();
-        var prIds = new List<string>();
+        var prIds = new HashSet<string>(StringComparer.Ordinal);
         var orders = new Dictionary<string, U9ProcurementSourceRow>();
+        var selected = listScope?.MaterialCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        object[] MaterialFilters(string field) => listScope is null ? [] : [ProcurementFilter(field, listScope.MaterialCodes.ToArray())];
         var applyFields = new[] { "ID", "IssueApplyDoc.ID", "IssueApplyDoc.Org.Code", "ItemInfo.ID", "Project.Code", "Project.ShortName", "IssueOrgSeibanNo" };
         var applications = (await QueryProcurementScopedEntitiesAsync(baseUrl, session,
-            "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], [], "Apply", cancellationToken))
+            "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine", applyFields, codes, "IssueOrgSeibanNo", null, [], MaterialFilters("ItemInfo.Code"), "Apply", cancellationToken))
             .Where(row => EntityText(row, "IssueApplyDoc.Org.Code") == organization)
+            .Where(row => listScope is null || listScope.ContainsProject(EntityText(row, "Project.Code"), EntityText(row, "IssueOrgSeibanNo"), movement: true))
             .ToDictionary(row => EntityText(row, "ID")!);
         foreach (var spec in ProcurementEntities)
         {
@@ -66,6 +70,7 @@ public sealed partial class U9OpenApiClient
             object[] fixedFilters = spec.Kind == "RCV"
                 ? [ProcurementFilter(h + ".Org.Code", organization), ProcurementFilter(h + ".RcvDocType.Code", PurchaseReceiptType)]
                 : [];
+            if (listScope is not null) fixedFilters = [.. fixedFilters, .. MaterialFilters(spec.Item)];
             var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, session, spec.Entity, fields.Distinct().ToArray(),
                 codes, spec.Subproject, linkedField, linkedIds, fixedFilters, spec.Kind, cancellationToken);
             using var mapping = session.Timings?.Measure("Map");
@@ -124,6 +129,13 @@ public sealed partial class U9OpenApiClient
                 });
                 if (!HasProcurementIdentity(source))
                     throw new PdmRuleException("U9C 采购明细缺少行标识、单号或料号，已保留上次快照。");
+                if (listScope is not null)
+                {
+                    if (!selected!.Contains(source.MaterialCode))
+                        throw new PdmRuleException("U9C 返回了清单范围外的料号，本次未更新。");
+                    if (!listScope.ContainsProject(source.ProjectCode, source.Subproject, spec.Date is not null)
+                        && !(kind == "PO" && prIds.Contains(source.SourcePrLineId ?? ""))) continue;
+                }
                 if (spec.Date is not null && source.MovementQuantity == 0) continue;
                 if (kind == "TRANSFER" && source.MovementQuantity <= 0) continue;
                 if (kind == "RCV" && !projectSet.Contains(projectCode?.Trim() ?? "") && !projectSet.Contains(subproject?.Trim() ?? ""))

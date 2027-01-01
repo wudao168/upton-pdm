@@ -813,6 +813,45 @@ public sealed class U9OpenApiClientTests
     }
 
     [Fact]
+    public async Task QueryProcurement_LiveListFiltersEveryEntityByMaterialAndKeepsLinkedOrders()
+    {
+        const string empty = """{"ResCode":0,"Data":[]}""";
+        var handler = new SequenceHandler(empty, empty,
+            """
+            {"ResCode":0,"Data":[
+                {"ID":"1","Status":"已核准","PR":{"DocNo":"PR1","Org":{"Code":"7"}},"Project":{"Code":"P1"},"ItemInfo":{"ItemCode":"M1"}},
+                {"ID":"2","Status":"已核准","PR":{"DocNo":"PR2","Org":{"Code":"7"}},"Project":{"Code":"P1"},"SeiBanCode":"P1-2","ItemInfo":{"ItemCode":"M1"}}
+            ]}
+            """, empty, empty, empty,
+            """{"ResCode":0,"Data":[{"ID":"3"}]}""",
+            """
+            {"ResCode":0,"Data":[{"ID":"3","Status":"已核准","PurchaseOrder":{"DocNo":"PO3","Org":{"Code":"7"},"DocumentType":{"ShortName":"PO01"}},"ItemInfo":{"ItemCode":"M1"},"SrcDocInfo":{"SrcDocLine":{"EntityID":"1"}}}]}
+            """,
+            """
+            {"ResCode":0,"Data":[{"ID":"4","Receivement":{"DocNo":"RCV4","Org":{"Code":"7"},"RcvDocType":{"Code":"RCV01"}},"Status":"已入库","Project":{"Code":"P1"},"ItemInfo":{"ItemCode":"M1"},"RcvQtyTU":-2,"ConfirmDate":"2026-12-30","SrcPO":{"SrcDocLine":{"EntityID":"3","EntityType":"UFIDA.U9.PM.PO.POLine"}}}]}
+            """, empty, empty, empty, empty, empty, empty, empty, empty);
+        var client = new U9OpenApiClient(new HttpClient(handler), procurementTuning: new() { MaxConcurrentQueries = 1 });
+
+        var result = await client.QueryProcurementAsync("http://u9.example.test/U9", "/webapi/CommonEntity/Query", "token", "7", ["P1"], default,
+            listScope: new("P1", null, ["M1"]));
+
+        Assert.Equal(new[] { "1", "3", "4" }, result.Rows.Select(row => row.LineId));
+        Assert.Equal("3", result.Rows[2].SourcePoLineId);
+        Assert.Equal(-2, result.Rows[2].MovementQuantity);
+        foreach (var request in handler.Requests.Take(16))
+        {
+            using var document = JsonDocument.Parse(request.Body);
+            Assert.Contains(document.RootElement.GetProperty("Filters").EnumerateArray(), filter =>
+                filter.GetProperty("Field").GetString() is "ItemInfo.Code" or "ItemInfo.ItemCode"
+                && filter.GetProperty("Value").GetString() == "M1");
+        }
+        using var linked = JsonDocument.Parse(handler.Requests[6].Body);
+        Assert.Contains(linked.RootElement.GetProperty("Filters").EnumerateArray(), filter =>
+            filter.GetProperty("Field").GetString() == "SrcDocInfo.SrcDocLine.EntityID"
+            && filter.GetProperty("Value").GetString() == "1");
+    }
+
+    [Fact]
     public async Task QueryProcurement_BatchesUseProjectOrSubprojectAndVerifyWarehouseSources()
     {
         const string empty = """{"ResCode":0,"Data":[]}""";
