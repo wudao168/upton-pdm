@@ -16,6 +16,7 @@ internal sealed partial class DrawingDimensioner
     private Dictionary<object,string> plannedSpecs;
     private (double[] Axis,string Spec)[] plannedRows;
     private readonly Dictionary<object,double> plannedDiameters=new();
+    private string plannedBaseView;
 
     // 先完成整组投影视图的方案读取。复杂衍生视图在其加工方向确定后走同一建表入口。
     internal void PlanAutomaticDimensions(IView[] views,IView stableFront,bool allowTable,List<string> findings)
@@ -33,6 +34,17 @@ internal sealed partial class DrawingDimensioner
                 bool primary=stableFront!=null && view==stableFront && allowTable && holeTemplate!=null &&
                     view.GetDatumOriginCount()==0 && view.GetDisplayDimensionCount()==0;
                 var g=ReadGeometry(view,true,tableOnly:!primary);
+                if(view==stableFront && g.Lines.Count>0 && g.Lines.Count<=150)
+                {
+                    var body=StraightProfileBounds(g);
+                    if(body.Valid && FindRaisedEdge(g,body,true,true) is { Shoulder:true } &&
+                        BaseThicknessEdges(g) is { } baseEdges)
+                    {
+                        plannedBaseView=view.GetName2();
+                        PluginDiagnosticLog.Record("工程图标注方案",plannedBaseView+" · 主视底座厚度 "+
+                            Millimetres((baseEdges.Shoulder.Start[1]-baseEdges.Bottom.Start[1])/g.Scale));
+                    }
+                }
                 var axis=FindMainCircle(g);
                 var interior=InteriorCircles(g,axis);
                 if(!(g.Scale>0) || view.ModelToViewTransform?.ArrayData is not double[] matrix) continue;
@@ -74,6 +86,7 @@ internal sealed partial class DrawingDimensioner
                 layoutGeometry.Remove(view);
                 designatedOrigins.Remove(view);
                 frames.Remove(view);
+                raisedProfiles.Remove(view);
             }
         }
         buildPrimaryTable?.Invoke();

@@ -418,7 +418,8 @@ internal static partial class DrawingSheetLayout
 
     internal static void Apply(IModelDoc2 document, ISheet sheet, DrawingOrthographicViews group, IView iso,
         DrawingBounds area, DrawingBounds title, double width, double height, bool firstAngle, bool fitScale, List<string> findings,
-        DrawingAnnotationRules.MainOrientation plan, DrawingBounds frame,Func<IView,int> visibleDimensions=null)
+        DrawingAnnotationRules.MainOrientation plan, DrawingBounds frame,Func<IView,int> visibleDimensions=null,
+        DrawingBounds[] reserved=null)
     {
         if (group == null || !area.Valid)
         {
@@ -607,6 +608,42 @@ internal static partial class DrawingSheetLayout
                     verticalGap=DrawingAnnotationRules.RetainProjectionGap(y,low,high,mainHeight,top.Height,
                         gap,verticalGap,topDirection);
                 }
+            }
+        }
+        if(reserved!=null && primary.Valid)
+        {
+            // 在移位前为每一侧的尺寸和引线留纸面空间，三视图作为一个对齐的投影组平移。
+            DrawingBounds Envelope(DrawingBounds body,double cx,double cy,(int Left,int Right,int Bottom,int Top) load)
+            {
+                double Rail(int count)=>DimensionSpace+Math.Max(0,
+                    new DrawingAnnotationRules.LayoutDemand(count,0,0,0,crowdedSide:count).ProjectionGap(false)-
+                    new DrawingAnnotationRules.LayoutDemand(0,0,0,0).ProjectionGap(false));
+                return new DrawingBounds(cx-body.Width/2-Rail(load.Left),cy-body.Height/2-Rail(load.Bottom),
+                    cx+body.Width/2+Rail(load.Right),cy+body.Height/2+Rail(load.Top));
+            }
+            var envelopes=new[]{Envelope(front,x,y,f),
+                Envelope(top,x,y+topDirection*((mainHeight+top.Height)/2+verticalGap),t),
+                Envelope(side,x+sideDirection*((mainWidth+side.Width)/2+horizontalGap),y,s)};
+            var groupBox=envelopes.Aggregate((a,b)=>a.Union(b));
+            var obstacles=reserved.Concat(new[]{title}).Where(b=>b.Valid).ToArray();
+            double dx=primary.X-groupBox.X,dy=primary.Y-groupBox.Y;
+            var xs=new HashSet<double>{0,dx,primary.Left-groupBox.Left,primary.Right-groupBox.Right};
+            var ys=new HashSet<double>{0,dy,primary.Bottom-groupBox.Bottom,primary.Top-groupBox.Top};
+            foreach(var obstacle in obstacles)
+            foreach(var box in envelopes)
+            {
+                xs.Add(obstacle.Left-box.Right-margin); xs.Add(obstacle.Right-box.Left+margin);
+                ys.Add(obstacle.Bottom-box.Top-margin); ys.Add(obstacle.Top-box.Bottom+margin);
+            }
+            var shifts=from a in xs where groupBox.Left+a>=primary.Left && groupBox.Right+a<=primary.Right
+                       from b in ys where groupBox.Bottom+b>=primary.Bottom && groupBox.Top+b<=primary.Top
+                       orderby (a-dx)*(a-dx)+(b-dy)*(b-dy)
+                       select (X:a,Y:b);
+            foreach(var shift in shifts)
+            {
+                if(envelopes.Any(box=>obstacles.Any(o=>o.Intersects(box.Offset(shift.X,shift.Y),0)))) continue;
+                x+=shift.X; y+=shift.Y;
+                break;
             }
         }
         MoveCenter(group.Front, front, x, y);

@@ -118,7 +118,7 @@ public sealed partial class PdmAddin
         }
     }
 
-    private void OpenDrawingFromTool(string path, bool readOnlyPreview)
+    private void OpenDrawingFromTool(string path, bool readOnlyPreview,bool showCommitted)
     {
         if (readOnlyPreview && DrawingEngine.SamePath(application?.IActiveDoc2?.GetPathName(), path)) return;
         if (PdmDocumentIdentityStore.TryReadControlledMetadata(path, out var metadata))
@@ -131,7 +131,7 @@ public sealed partial class PdmAddin
         }
         if (readOnlyPreview)
             throw new DrawingToolException("无法核实预览工程图的版本，请从工作区打开。");
-        QueueOpenDocument(path, CadDocumentKind.Drawing, string.Empty);
+        QueueOpenDocument(path, CadDocumentKind.Drawing, string.Empty,openImmediately:showCommitted);
     }
 
     private async Task AuthorizeDrawingOutputAsync(string path, CancellationToken stop)

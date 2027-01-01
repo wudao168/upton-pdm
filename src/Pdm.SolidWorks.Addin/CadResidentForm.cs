@@ -67,10 +67,13 @@ internal abstract class CadResidentForm : Form
         if ((GetWindowLongPtr(Handle, -20).ToInt64() & 8) != 0)
             SetWindowPos(Handle, new IntPtr(-2), 0, 0, 0, 0, keepBoundsAndFocus);
         var cadIsForeground = CadOwnsForeground(foreground);
+        // 图纸真实复开时，前台可能短暂落在同一实例的文档窗。只在本实例内维持显示层级。
+        if (ShowWithoutActivation && !cadIsForeground && !IsNativeQuestion(foreground))
+            cadIsForeground = DialogWindowSizing.IsSameWindowProcess(foreground,cadOwner);
         var restore = hiddenWithOwner || (ProtectVisibility && !IsWindowVisible(Handle));
         hiddenWithOwner = false;
         // 被动进度窗不随批量切换文档抢前台。外部应用使用期间不扫描和重排整个桌面。
-        if (ShowWithoutActivation && !cadIsForeground && !restore) return;
+        if (ShowWithoutActivation && !cadIsForeground) return;
         if (restore || (cadIsForeground && IsWindowVisible(Handle)))
         {
             SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0,

@@ -116,7 +116,8 @@ internal sealed partial class DrawingDimensioner
                         if(!angles.Any(DefinesAngle)) continue;
                         var t=((arc.End[0]-arc.Start[0])*ey-(arc.End[1]-arc.Start[1])*ex)/det;
                         var corner=new[]{arc.Start[0]+t*dx,arc.Start[1]+t*dy};
-                        ReviewFilletChain(views,spans,g,arc,blend[0],corner,matrix,findings);
+                        ReviewFilletChain(views,spans,g,arc,blend[0],corner,matrix,
+                            l.Aligned(true) || l.Aligned(false) || r.Aligned(true) || r.Aligned(false),findings);
                     }
                 }
             }
@@ -125,7 +126,7 @@ internal sealed partial class DrawingDimensioner
     }
 
     private void ReviewFilletChain(IReadOnlyList<ViewGeometry> views,Dictionary<ViewGeometry,LinearSpan[]> spans,
-        ViewGeometry shape,ProjectedArc arc,IFace2 blend,double[] corner,double[] matrix,List<string> findings)
+        ViewGeometry shape,ProjectedArc arc,IFace2 blend,double[] corner,double[] matrix,bool axialTangent,List<string> findings)
     {
         var scope=views.Where(g=>Equals(g.View.ReferencedDocument,shape.View.ReferencedDocument) &&
             g.View.ReferencedConfiguration==shape.View.ReferencedConfiguration).ToArray();
@@ -161,8 +162,15 @@ internal sealed partial class DrawingDimensioner
                         return faces.Any(f=>SameViewEntity(p.G.View,f,blend));
                     }
                     if(!ends.Any(TangentEntity)) continue;
-                    var others=links.Where(q=>q.Span!=p.Span && q.Span.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden);
-                    if(Rules.ProfilePath(first?p.B:p.A,corner[i],shape.Scale,others.Select(q=>(q.A,q.B))))
+                    var others=links.Where(q=>q.Span.Dimension!=p.Span.Dimension &&
+                        q.Span.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
+                        .Select(q=>(q.A,q.B)).ToArray();
+                    var origin=first?p.B:p.A;
+                    var opposite=tangent==arc.Start[i]?arc.End[i]:arc.Start[i];
+                    // 有正交切边时，实测夹角及同弧半径也能从另一已定位切点确定本切点。
+                    if(Rules.ProfilePath(origin,corner[i],shape.Scale,others) ||
+                        axialTangent && !Rules.DatumStation(opposite,tangent,shape.Scale) &&
+                        Rules.ProfilePath(origin,opposite,shape.Scale,others))
                     { RecordDependent(p.G,p.Span,"圆角切点位置",findings); break; }
                 }
             }

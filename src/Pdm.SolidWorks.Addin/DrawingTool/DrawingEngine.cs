@@ -609,7 +609,8 @@ internal sealed partial class DrawingEngine
         void PlaceViews()
         {
             var area = DrawingSheetLayout.WorkingArea(width, height, title);
-            DrawingSheetLayout.Apply(document, sheet, orthographic, isometric, area, title, width, height, firstAngle, fitScale, omissions,orientation,frame);
+            DrawingSheetLayout.Apply(document, sheet, orthographic, isometric, area, title, width, height, firstAngle, fitScale, omissions,orientation,frame,
+                reserved:freshProjection && options.AutoDimension ? reserved : null);
         }
         // 用成品特征和图框先确定投影及初始比例。后续定排可按实显范围微调，不重新生成标注。
         if(options.AutoLayout) PlaceViews();
@@ -845,6 +846,7 @@ internal sealed partial class DrawingEngine
                 DrawingSheetLayout.RefreshPlacement(document);
                 if(freshProjection)
                     DrawingSheetLayout.SeparateProjections(document,orthographic,visibleViews,title,width,height,firstAngle);
+                dimensioner.FinishFeatureDuplicates(visibleViews,omissions);
                 ReportStage?.Invoke("正在排布文字、尺寸和引线");
                 ProtectDraft(document);
                 var layoutLabels=dimensioner.Arrange(visibleViews);
@@ -926,7 +928,6 @@ internal sealed partial class DrawingEngine
                     CurrentViews(drawing).ToArray(),DrawingSheetLayout.ViewBorder(width,height),frame,title,dimensioner.LayoutPitch);
             dimensioner?.FinishChamferTips(drawing,finalLeaderLabels,omissions);
             dimensioner?.OmitSplitEqualChamfers(omissions);
-            if(options.AutoDimension && !assembly) dimensioner?.FinishFeatureDuplicates(CurrentViews(drawing).ToArray(),omissions);
             dimensioner?.FinishRadiusLeaders(CurrentViews(drawing),omissions);
         }
         catch(Exception error) when(options.AnnotationsEnabled && AnnotationOperationFailure(error)

@@ -2886,7 +2886,7 @@ public sealed partial class PdmAddin : ISwAddin
         string configuration,
         bool openPropertyWriteback = false,
         Guid? propertyWritebackProjectId = null,
-        ControlledOpenManifestDto historicalManifest = null)
+        ControlledOpenManifestDto historicalManifest = null,bool openImmediately=false)
     {
         var documentType = ToSolidWorksDocumentType(kind);
         if (documentType == (int)swDocumentTypes_e.swDocNONE)
@@ -2900,7 +2900,7 @@ public sealed partial class PdmAddin : ISwAddin
         if (!uiContext.IsCurrentThread)
         {
             uiContext.Post(_ => QueueOpenDocument(fullPath, kind, configuration, openPropertyWriteback,
-                propertyWritebackProjectId, historicalManifest), null);
+                propertyWritebackProjectId, historicalManifest,openImmediately), null);
             return;
         }
 
@@ -2926,13 +2926,15 @@ public sealed partial class PdmAddin : ISwAddin
         try
         {
             LogOperation(string.Concat("Open queued path=", fullPath));
-            uiContext.Post(_ => OpenDocumentOnSolidWorksThread(
+            void Open() => OpenDocumentOnSolidWorksThread(
                 fullPath,
                 documentType,
                 configuration ?? string.Empty,
                 openPropertyWriteback,
                 propertyWritebackProjectId,
-                historicalManifest), null);
+                historicalManifest);
+            if(openImmediately) Open();
+            else uiContext.Post(_=>Open(),null);
         }
         catch (Exception exception)
         {

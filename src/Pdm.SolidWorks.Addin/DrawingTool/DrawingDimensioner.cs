@@ -255,6 +255,12 @@ internal sealed partial class DrawingDimensioner
         stop.ThrowIfCancellationRequested();
         ReportStage?.Invoke("正在核对尺寸、基准和孔位");
         foreach (var geometry in geometryViews) RepairFeatureDimensions(geometry, findings);
+        try { PreferMainBaseThickness(geometryViews,front,findings); }
+        catch(System.Runtime.InteropServices.COMException ex) when(!DrawingAnnotationRules.IsDraftDisconnect(ex.ErrorCode))
+        {
+            RecordNativeAnnotation("主视底座厚度",front.View,ex);
+            findings.Add(front.View.GetName2()+" · 底面与台肩面的厚度关联待核实。");
+        }
         ReviewFilletQuantity(geometryViews,findings);
         ReviewLinearViews(geometryViews,front.View,findings);
         PluginDiagnosticLog.Record("工程图标注阶段", "开始核对基准、中心线和同径孔。");
@@ -313,7 +319,6 @@ internal sealed partial class DrawingDimensioner
             findings.Add("D189 请核对同一实体圆边的重复直径。");
         }
         BodyDimensions(solids,geometryViews,null,"",findings);
-        PreferMainBaseThickness(geometryViews,front,findings);
         try
         {
             ReviewFlatSteps(front,top.Value,findings);
@@ -633,6 +638,8 @@ internal sealed partial class DrawingDimensioner
         Action<IDisplayDimension> prepare = null)
     {
         var type = horizontal ? swDimensionType_e.swHorLinearDimension : swDimensionType_e.swVertLinearDimension;
+        if(verify==null && accepted==null && prepare==null && CoveredShoulderDistance(geometry,first,second,expected,horizontal))
+            return true;
         if (verify==null && (fromDatum || SeparateBodies(geometry.View) ? geometry.HasDatumDimension(expected, type, first, second) : geometry.HasDimension(expected, type))) return true;
         var box = geometry.Bounds;
         var x = horizontal ? midpoint ?? box.X : offset < 0 ? box.Right - offset : box.Left - offset;

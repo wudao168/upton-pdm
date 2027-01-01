@@ -499,15 +499,82 @@ internal sealed partial class DrawingDimensioner
             At(refs[1],span.Start) && At(refs[0],span.End));
     }
 
+    // 只取同一实体的底面及凸台外侧实肩。倒角端点、槽底或视图外框不能代替这两个加工面。
+    private (ProjectedEdge Bottom,ProjectedEdge Shoulder)? BaseThicknessEdges(ViewGeometry g)
+    {
+        if(!raisedProfiles.TryGetValue(g.View,out var p) || SeparateBodies(g.View)) return null;
+        var box=StraightProfileBounds(g);
+        var matrix=Frame(g.View).Matrix;
+        if(!box.Valid || matrix==null) return null;
+        var tol=Rules.StationTolerance*g.Scale;
+        bool OnFace(ProjectedEdge edge,double y)=>edge.Entity is IEdge && edge.Aligned(true) &&
+            Math.Abs(edge.Start[1]-y)<=tol && Math.Abs(edge.End[1]-y)<=tol &&
+            AdjacentFaces(edge.Entity).Any(f=>ChamferReferenceStation(f,matrix,1,tol) is double at && Math.Abs(at-y)<=tol);
+        var bottoms=g.Lines.Where(e=>OnFace(e,box.Bottom)).OrderByDescending(e=>e.Length).ToArray();
+        foreach(var shoulder in g.Lines.Where(e=>OnFace(e,p.Shoulder) &&
+            (Math.Max(e.Start[0],e.End[0])<=p.Left+tol || Math.Min(e.Start[0],e.End[0])>=p.Right-tol))
+            .OrderByDescending(e=>e.Length))
+        foreach(var bottom in bottoms)
+        {
+            var overlap=Math.Min(Math.Max(bottom.Start[0],bottom.End[0]),Math.Max(shoulder.Start[0],shoulder.End[0]))-
+                Math.Max(Math.Min(bottom.Start[0],bottom.End[0]),Math.Min(shoulder.Start[0],shoulder.End[0]));
+            if(overlap>tol) return (bottom,shoulder);
+        }
+        return null;
+    }
+
     private void PreferMainBaseThickness(ViewGeometry[] views,ViewGeometry front,List<string> findings)
     {
-        if(!raisedProfiles.TryGetValue(front.View,out var profile) || SeparateBodies(front.View)) return;
+        if(!raisedProfiles.TryGetValue(front.View,out var profile) || BaseThicknessEdges(front) is not { } edges)
+        {
+            if(front.View.GetName2()==plannedBaseView) findings.Add(plannedBaseView+" · 预排的底面与台肩面在当前投影待核实。");
+            return;
+        }
         var body=StraightProfileBounds(front);
         var matrix=Frame(front.View).Matrix;
         var tol=Rules.StationTolerance*front.Scale;
-        var main=ReadLinearSpans(front.View).FirstOrDefault(s=>!s.Horizontal &&
-            Rules.SameLinearExtent(s.Start,s.End,body.Bottom,profile.Shoulder,tol) && ProjectionProfileSpan(front,s));
-        if(main==null) return;
+        IFace2[] Planes(double station,bool shoulder)=>front.Lines.Where(e=>e.Aligned(true) &&
+            Math.Abs(e.Start[1]-station)<=tol && Math.Abs(e.End[1]-station)<=tol &&
+            (!shoulder || Math.Max(e.Start[0],e.End[0])<=profile.Left+tol || Math.Min(e.Start[0],e.End[0])>=profile.Right-tol))
+            .SelectMany(e=>AdjacentFaces(e.Entity)).Where(f=>ChamferReferenceStation(f,matrix,1,tol) is double at &&
+                Math.Abs(at-station)<=tol).Distinct().ToArray();
+        var bottomFaces=Planes(body.Bottom,false);
+        var shoulderFaces=Planes(profile.Shoulder,true);
+        bool SameFaces(IView view,LinearSpan span)
+        {
+            if(!RaisedWidthEvidence(span.Annotation) ||
+                (audit?.Attached(span.Annotation)??span.Annotation.GetAttachedEntities3() as object[]) is not {Length:2} refs) return false;
+            bool On(object reference,IFace2[] faces)
+            {
+                var entity=ModelEntity(view,reference);
+                var attached=entity is IFace2 face ? new[]{face} :
+                    entity is IVertex vertex && vertex.GetEdges() is object[] incident ?
+                        incident.SelectMany(AdjacentFaces) : AdjacentFaces(entity);
+                return attached.Any(f=>faces.Any(candidate=>SameViewEntity(view,f,candidate)));
+            }
+            return On(refs[0],bottomFaces) && On(refs[1],shoulderFaces) ||
+                On(refs[1],bottomFaces) && On(refs[0],shoulderFaces);
+        }
+        bool Bound(LinearSpan s)=>!s.Horizontal && s.Dimension.ShowDimensionValue && !s.Dimension.GetOverride() &&
+            Rules.SameLinearExtent(s.Start,s.End,body.Bottom,profile.Shoulder,tol) &&
+            EquivalentValue(s.CapturedSpan,(profile.Shoulder-body.Bottom)/front.Scale) && SameFaces(front.View,s);
+        RequireProfileSpan(front,false,body.Bottom,profile.Shoulder,preferDirect:true);
+        var main=ReadLinearSpans(front.View).FirstOrDefault(Bound);
+        if(main==null && audit==null)
+        {
+            AddLinear(front,edges.Bottom.Entity,edges.Shoulder.Entity,(profile.Shoulder-body.Bottom)/front.Scale,
+                false,pitch.First,fromDatum:true,midpoint:(profile.Shoulder+body.Bottom)/2,
+                verify:d=>(main=ReadLinearSpans(front.View,new[]{d}).FirstOrDefault(Bound))!=null);
+        }
+        if(main==null)
+        {
+            findings.Add(front.View.GetName2()+" · D103 主视底座上下加工面之间的厚度待补标。");
+            return;
+        }
+        var viewName=front.View.GetName2();
+        var dimName=main.Dimension.GetNameForSelection();
+        if(audit==null && !retainedSpans.Any(r=>r.View==viewName && r.Dimension==dimName))
+            retainedSpans.Add((viewName,dimName,main.CapturedSpan));
         foreach(var source in views.Where(g=>g.View!=front.View && !Auxiliary(g.View) &&
             Equals(g.View.ReferencedDocument,front.View.ReferencedDocument) &&
             g.View.ReferencedConfiguration==front.View.ReferencedConfiguration))
@@ -516,7 +583,7 @@ internal sealed partial class DrawingDimensioner
             if(!PlainLinearCandidate(span.Dimension) || ModelControl(source.View,span.Dimension) ||
                 !Rules.ProjectLinearStations(Frame(source.View).Matrix,matrix,span.Horizontal?0:1,span.Start,span.End,
                     out var axis,out var lo,out var hi) || axis!=1 ||
-                !Rules.SameLinearExtent(lo,hi,main.Start,main.End,tol) || !ProjectionProfileSpan(source,span)) continue;
+                !Rules.SameLinearExtent(lo,hi,main.Start,main.End,tol) || !SameFaces(source.View,span)) continue;
             var issue=source.View.GetName2()+" · D103 基座厚度 "+Millimetres((hi-lo)/front.Scale)+" 已在主视图完整标注。";
             if(audit!=null) findings.Add(issue);
             else

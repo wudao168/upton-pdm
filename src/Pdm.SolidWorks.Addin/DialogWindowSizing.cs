@@ -23,6 +23,13 @@ internal static class DialogWindowSizing
     internal static bool IsForeground(IntPtr ownerHandle) =>
         ownerHandle != IntPtr.Zero && GetForegroundWindow() == ownerHandle;
 
+    internal static bool IsSameWindowProcess(IntPtr window,IntPtr owner)
+    {
+        if(window==IntPtr.Zero || owner==IntPtr.Zero) return false;
+        return GetWindowThreadProcessId(window,out var first)!=0 &&
+            GetWindowThreadProcessId(owner,out var second)!=0 && first==second;
+    }
+
     internal sealed class NativeWindowOwner : IWin32Window
     {
         internal NativeWindowOwner(IntPtr handle) => Handle = handle;
@@ -57,6 +64,8 @@ internal static class DialogWindowSizing
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
 
     public static void CenterOnOwnerScreen(Form dialog)
     {

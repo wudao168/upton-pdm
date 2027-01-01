@@ -20,13 +20,13 @@ internal sealed partial class DrawingToolRunner
     private readonly Func<Func<DrawingToolEvent>, DrawingToolEvent> runNative;
     private readonly Func<string, bool> isReadOnlyPreview;
     private readonly Func<string, CancellationToken, Task> authorizeOutput;
-    private readonly Action<string, bool> openDrawing;
+    private readonly Action<string, bool, bool> openDrawing;
     private readonly TaskPaneSynchronizationContext taskPaneContext;
     private readonly IntPtr owner;
 
     internal DrawingToolRunner(ISldWorks application, Func<Func<DrawingToolEvent>, DrawingToolEvent> runNative,
         Func<string, bool> isReadOnlyPreview, Func<string, CancellationToken, Task> authorizeOutput,
-        TaskPaneSynchronizationContext taskPaneContext, IntPtr owner, Action<string, bool> openDrawing)
+        TaskPaneSynchronizationContext taskPaneContext, IntPtr owner, Action<string, bool, bool> openDrawing)
     {
         this.application = application;
         this.runNative = runNative;
@@ -70,7 +70,7 @@ internal sealed partial class DrawingToolRunner
         var preview = isReadOnlyPreview(path);
         if (!DrawingToolProtocol.IsDrawing(path) || !File.Exists(path) || preview && !fromSelection)
             throw new DrawingToolException("无法打开工程图，请核对文件是否已移动或删除。");
-        openDrawing(path, preview);
+        openDrawing(path, preview, false);
     });
 
     private string GetCurrentOutputDocument()
@@ -183,6 +183,7 @@ internal sealed partial class DrawingToolRunner
         }
         CadOperationProgressSession window = null;
         var generationActive=false;
+        string committed=null;
 
         try
         {
@@ -226,7 +227,9 @@ internal sealed partial class DrawingToolRunner
             if (guard != null)
                 PluginDiagnosticLog.Record("C36 当前实例出图", "宿主 " + application.GetProcessID() + " · " + request.Files.Length + " 件 · " +
                     (options.IgnoreDrawingClassification ? "不限制出图分类" : "按默认分类限制出图"));
-            await ProcessFilesAsync(request, options, outputDirectory, progress, window, batch, guard, outputDocument, journal, stop);
+            committed=await ProcessFilesAsync(request, options, outputDirectory, progress, window, batch, guard, outputDocument, journal, stop);
+            if(committed!=null && !DialogWindowSizing.IsForeground(owner) &&
+                !DialogWindowSizing.IsForeground(window.DisplayHandle)) committed=null;
         }
         finally
         {
@@ -240,6 +243,24 @@ internal sealed partial class DrawingToolRunner
             }
         }
 
+        if(committed!=null)
+        {
+            try
+            {
+                if(!ForegroundSource()) return;
+                await authorizeOutput(committed,stop);
+                if(ForegroundSource() && !isReadOnlyPreview(committed) && File.Exists(committed))
+                    openDrawing(committed,false,true);
+            }
+            catch(Exception ex)
+            {
+                PluginDiagnosticLog.Record("显示已提交工程图",ex.ToString());
+                progress.Report(new DrawingToolEvent {Kind="status",Message="工程图已提交，可从结果列表打开。"});
+            }
+        }
+        bool ForegroundSource()=>!stop.IsCancellationRequested && DialogWindowSizing.IsForeground(owner) &&
+            BatchScope?.Invoke()==outputScope && DrawingEngine.SamePath(application.IActiveDoc2?.GetPathName(),outputDocument);
+
         void RequireGenerationContext()
         {
             if(BatchScope?.Invoke()!=journal.Scope || !DrawingEngine.SamePath(GetCurrentOutputDocument(),journal.Document))
@@ -247,12 +268,13 @@ internal sealed partial class DrawingToolRunner
         }
     }
 
-    private async Task ProcessFilesAsync(DrawingToolRequest request, DrawingToolOptions options, string outputDirectory,
+    private async Task<string> ProcessFilesAsync(DrawingToolRequest request, DrawingToolOptions options, string outputDirectory,
         IProgress<DrawingToolEvent> progress, CadOperationProgressSession window, Stopwatch batch,
         DrawingBatchInput guard, string outputDocument, DrawingBatchJournal journal, CancellationToken stop)
     {
         var count = request.Files.Length;
         var completed = 0;
+        string committed=null;
         using var observation = guard == null ? null : new DrawingBatchObservation(
             DialogWindowSizing.ResolveNativeOwner(owner), window.DisplayHandle);
         DrawingSheetFormats referenceFormats=null;
@@ -379,7 +401,7 @@ internal sealed partial class DrawingToolRunner
                     : reason;
                 progress.Report(new DrawingToolEvent { Kind = "error", Total = count, Completed = completed,
                     Path = input.Path, Message = detail });
-                return;
+                return null;
             }
             catch (Exception error)
             {
@@ -395,6 +417,8 @@ internal sealed partial class DrawingToolRunner
                 " · 本阶段 "+(item.ElapsedMilliseconds-changed)+" 毫秒 · 总计 "+item.ElapsedMilliseconds+" 毫秒");
             if (sourceBatch != null) RecordDrawingResources("单件结束",completed+1,count);
             journal?.Record(input,result);
+            if(count==1 && journal?.Rows.Length==1 && result.Status=="success")
+                committed=result.Output;
             result.Path = input.Path;
             result.Completed = ++completed;
             result.Total = count;
@@ -411,6 +435,7 @@ internal sealed partial class DrawingToolRunner
         progress.Report(new DrawingToolEvent { Kind = "done", Status = completed == count ? "complete" : "stopped",
             Completed = completed, Total = count, ElapsedMilliseconds = batch.ElapsedMilliseconds,
             Message = "当前 SOLIDWORKS 会话处理耗时 " + batch.ElapsedMilliseconds + " 毫秒。" });
+        return committed;
     }
 
     // 不拦截系统输入，不把锁扩展到进度窗。SOLIDWORKS 在切换图档时可能自行恢复输入。

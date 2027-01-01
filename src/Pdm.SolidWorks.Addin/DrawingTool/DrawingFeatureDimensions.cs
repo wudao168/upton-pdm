@@ -1057,6 +1057,12 @@ internal sealed partial class DrawingDimensioner
     {
         if(!RaisedWidthEvidence(note)) return false;
         var refs=audit?.Attached(note)??note.GetAttachedEntities3() as object[];
+        return ShoulderReferences(g,refs,horizontal,level,low,high,tolerance);
+    }
+
+    private bool ShoulderReferences(ViewGeometry g,object[] refs,bool horizontal,double level,
+        double low,double high,double tolerance)
+    {
         var axis=horizontal?0:1;
         bool At(object entity,double station)
         {
@@ -1076,6 +1082,26 @@ internal sealed partial class DrawingDimensioner
         }
         return refs?.Length==2 && (At(refs[0],low) && At(refs[1],high) ||
             At(refs[1],low) && At(refs[0],high));
+    }
+
+    private bool CoveredShoulderDistance(ViewGeometry g,object first,object second,double expected,bool horizontal)
+    {
+        if(!raisedWidths.TryGetValue(g.View,out var widths) || !widths.Any(w=>w.Shoulder && w.Horizontal==horizontal)) return false;
+        var body=StraightProfileBounds(g);
+        var low=horizontal?body.Left:body.Bottom;
+        var high=horizontal?body.Right:body.Top;
+        var tol=DrawingAnnotationRules.StationTolerance*g.Scale;
+        foreach(var p in widths.Where(w=>w.Shoulder && w.Horizontal==horizontal &&
+            Math.Abs((w.Low-low)-(high-w.End))<=tol && Math.Abs(expected*g.Scale-(w.Low-low))<=tol))
+        {
+            var refs=new[]{first,second};
+            if(!ShoulderReferences(g,refs,horizontal,p.Level,low,p.Low,tol) &&
+                !ShoulderReferences(g,refs,horizontal,p.Level,p.End,high,tol)) continue;
+            bool Full(double a,double b)=>MatchingLinearDimensions(g,horizontal,a,b,tol)
+                .Any(d=>d.ShowDimensionValue && !d.GetOverride() && RaisedWidthEvidence(d.GetAnnotation() as IAnnotation));
+            if(HasFullAxis(g.View,!horizontal,(low+high)/2) && Full(low,high) && Full(p.Low,p.End)) return true;
+        }
+        return false;
     }
 
     private bool IsRepresentedShoulder(ViewGeometry g,bool horizontal,ProjectedEdge floor,ProjectedEdge[] walls,
