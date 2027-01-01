@@ -94,11 +94,13 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         CancellationToken cancellationToken,
         Func<CancellationToken, Task<string>>? renew = null,
         Action? pageRead = null,
-        U9ProcurementTimings? timings = null)
+        U9ProcurementTimings? timings = null,
+        ProcurementReadCycle? cycle = null)
     {
         if (path.TrimEnd('/').Equals("/webapi/CommonEntity/Query", StringComparison.OrdinalIgnoreCase))
         {
-            var session = new ProcurementReadSession(token, renew, pageRead, Math.Clamp((procurementTuning ?? new()).PageSize, 1, 1000), timings);
+            var session = new ProcurementReadSession(token, renew, pageRead, Math.Clamp((procurementTuning ?? new()).PageSize, 1, 1000), timings,
+                cycle, procurementTuning?.UseVersionIndex ?? true);
             try
             {
                 return await QueryProcurementEntitiesAsync(baseUrl, session, organizationCode, projectCodes, cancellationToken);

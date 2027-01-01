@@ -281,12 +281,17 @@ describe('U9IntegrationManagement', () => {
       expect(card.text()).toContain('暂未取得本轮分阶段数据')
       api.getU9ProcurementSyncStatus.mockResolvedValueOnce({ settings, latestRun: {
         ...run, progress: { stage: '采购入库', projectCount: 239, pages: 27, rows: 50000, elapsedMs: 78100, idleMs: 62100,
-          stages: [{ name: '采购入库', elapsedMs: 64000 }], pending: [{ scope: '制番号', page: 5, elapsedMs: 62100 }] },
+          mode: '增量核对', resuming: true, fullCheckHours: 168, reusedRows: 21000, loadedRows: 300, fallbackPages: 1,
+          stages: [{ name: '采购入库', elapsedMs: 64000 }], pending: [{ scope: '制番号', page: 5, batch: 2, batches: 6, action: '核对版本', elapsedMs: 62100 }] },
       } })
       await vi.advanceTimersByTimeAsync(5000)
       expect(card.text()).toContain('已校验 27 页')
       expect(card.text()).toContain('50,000 行')
       expect(card.text()).toContain('制番号 · 第 5 页')
+      expect(card.text()).toContain('第 2 / 6 批 · 核对版本')
+      expect(card.text()).toContain('断点续传 · 增量核对')
+      expect(card.text()).toContain('已复用 21,000 行')
+      expect(card.text()).toContain('整页重读 1 页')
       expect(card.text()).toContain('正在等待 U9C 返回')
       api.getU9ProcurementSyncStatus.mockRejectedValueOnce(new Error('private exception'))
       await vi.advanceTimersByTimeAsync(5000)

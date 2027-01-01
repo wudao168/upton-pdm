@@ -36,16 +36,23 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
   <section v-if="live || progress || delayed" class="procurement-progress" aria-label="项目采购同步进度">
     <div class="progress-head">
       <strong role="status">{{ live ? (progress?.stage ?? '等待服务返回进度') : run.status === 'Succeeded' ? '本轮已完成' : progress ? '停止于' + progress.stage : '状态待刷新' }}</strong>
+      <span v-if="progress?.mode">{{ progress.resuming ? '断点续传 · ' : '' }}{{ progress.mode }}</span>
       <span v-if="live">已运行 {{ duration((progress?.elapsedMs ?? fallback) + tick) }}</span>
       <span v-else-if="longest?.name">耗时最长 · {{ longest.name }} {{ duration(longest.elapsedMs) }}</span>
       <span v-if="progress?.projectCount != null">项目编号 {{ progress.projectCount.toLocaleString('zh-CN') }} 个</span>
       <span v-if="progress && progress.pages">已校验 {{ progress.pages }} 页 · 原始记录 {{ progress.rows.toLocaleString('zh-CN') }} 行</span>
+      <span v-if="progress?.reusedRows">已复用 {{ progress.reusedRows.toLocaleString('zh-CN') }} 行</span>
+      <span v-if="progress?.loadedRows">已读明细 {{ progress.loadedRows.toLocaleString('zh-CN') }} 行</span>
+      <span v-if="progress?.fallbackPages">整页重读 {{ progress.fallbackPages }} 页</span>
       <span v-if="progress?.retries">重试 {{ progress.retries }} 次</span>
       <span v-if="progress?.renewals">重新认证 {{ progress.renewals }} 次</span>
     </div>
+    <p v-if="!live && progress?.failedPage" class="attention">
+      {{ progress.failedPage.scope }} · 第 {{ progress.failedPage.batch }} / {{ progress.failedPage.batches }} 批 · 第 {{ progress.failedPage.page }} 页 · {{ progress.failedPage.action }}
+    </p>
     <div v-if="live && progress?.pending.length" class="page-reads">
       <span v-for="page in progress.pending" :key="page.scope">
-        {{ page.scope }} · 第 {{ page.page }} 页 · 已用 {{ duration(page.elapsedMs + tick) }}
+        {{ page.scope }} · 第 {{ page.page }} 页<template v-if="page.batches"> · 第 {{ page.batch }} / {{ page.batches }} 批</template><template v-if="page.action"> · {{ page.action }}</template> · 已用 {{ duration(page.elapsedMs + tick) }}
       </span>
     </div>
     <p v-if="delayed" class="attention">暂时无法刷新状态，当前显示上次读取结果。请检查网络或点击「刷新状态」。</p>
@@ -58,7 +65,8 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
         <small v-if="stage.pages">{{ stage.pages }} 页 · {{ stage.rows.toLocaleString('zh-CN') }} 行</small>
       </div>
     </div>
-    <p v-if="progress && progress.pages">原始记录包含多路匹配和关联补查，去重、核对后才计入快照。各阶段用时包含该阶段的并行查询。</p>
+    <p v-if="progress?.fullCheckHours">首次全量读取，以后逐页核对行号和版本，每 {{ progress.fullCheckHours }} 小时全量复核一次。中断后可续传，整轮核对通过才更新快照。</p>
+    <p v-if="progress && progress.pages">原始记录包含版本核对、多路匹配和关联补查，去重后才计入快照。各阶段用时包含该阶段的并行查询。</p>
   </section>
 </template>
 

@@ -115,7 +115,7 @@ public static class ProcurementEndpointExtensions
 
     private static object MapRun(U9ProcurementSyncRun run, U9ProcurementProgress? progress) => new
     {
-        Progress = progress,
+        Progress = progress ?? run.SavedProgress,
         run.Id,
         run.TriggerKind,
         Status = run.Status.ToString(),

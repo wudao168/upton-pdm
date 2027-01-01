@@ -2905,6 +2905,14 @@ export interface U9ProcurementSyncSettings {
 }
 
 export interface U9ProcurementProgress {
+  mode?: string
+  resuming?: boolean
+  fullCheckHours?: number | null
+  reusedRows?: number
+  loadedRows?: number
+  reusedPages?: number
+  fallbackPages?: number
+  failedPage?: { scope: string; page: number; elapsedMs: number; batch: number; batches: number; action: string } | null
   projectCount?: number | null
   pages: number
   rows: number
@@ -2914,7 +2922,7 @@ export interface U9ProcurementProgress {
   idleMs: number
   stage: string
   stages: { name: string; elapsedMs: number; pages: number; rows: number }[]
-  pending: { scope: string; page: number; elapsedMs: number }[]
+  pending: { scope: string; page: number; elapsedMs: number; batch?: number; batches?: number; action?: string }[]
 }
 
 export interface U9ProcurementSyncRun {

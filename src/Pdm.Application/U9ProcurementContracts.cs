@@ -63,6 +63,8 @@ public sealed class U9ProcurementSyncTuning
     public int MaxConcurrentQueries { get; init; } = 2;
     public int ShipmentBatchSize { get; init; } = 500;
     public int SnapshotBatchSize { get; init; } = 100;
+    public int FullCheckHours { get; init; } = 168;
+    public bool UseVersionIndex { get; init; } = true;
 }
 
 public interface IU9ProcurementClient
@@ -76,7 +78,8 @@ public interface IU9ProcurementClient
         CancellationToken cancellationToken,
         Func<CancellationToken, Task<string>>? renew = null,
         Action? pageRead = null,
-        U9ProcurementTimings? timings = null);
+        U9ProcurementTimings? timings = null,
+        ProcurementReadCycle? cycle = null);
 }
 
 public sealed record U9ProcurementSyncSettings(
@@ -99,6 +102,9 @@ public sealed record U9ProcurementSyncRun(
     DateTimeOffset? CompletedAt)
 {
     public DateTimeOffset? SnapshotAt { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ProcurementReadCycle? ReadCycle { get; init; }
+    public U9ProcurementProgress? SavedProgress { get; init; }
 }
 
 public sealed record U9ProcurementSnapshotRow(

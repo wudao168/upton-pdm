@@ -5,7 +5,7 @@ using Upton.Pdm.Application;
 
 namespace Upton.Pdm.Infrastructure;
 
-public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
+public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementRepository, IProcurementReadStore
 {
     private readonly string connectionString;
 
@@ -116,9 +116,9 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         {
             // 提交回执丢失时，不能将已经成功切换的批次覆盖为失败。
             await connection.ExecuteAsync(new CommandDefinition("""
-                UPDATE u9_procurement_sync_run SET status=@Status,last_error=@LastError,completed_at=@CompletedAt
+                UPDATE u9_procurement_sync_run SET status=@Status,last_error=@LastError,completed_at=@CompletedAt,progress_json=@Progress
                 WHERE id=@Id AND status='Running'
-                """, new { run.Id, Status = run.Status.ToString(), run.LastError, run.CompletedAt }, cancellationToken: cancellationToken));
+                """, new { run.Id, Status = run.Status.ToString(), run.LastError, run.CompletedAt, Progress = ProgressJson(run) }, cancellationToken: cancellationToken));
             return run;
         }
         await connection.ExecuteAsync(new CommandDefinition("""
@@ -222,6 +222,12 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
                     && !string.IsNullOrWhiteSpace(row.DocumentNumber))
                 .GroupBy(row => (row.OrganizationCode.Trim().ToUpperInvariant(), row.RecordKind, row.LineId.Trim().ToUpperInvariant()))
                 .Select(group => group.Last()).ToArray();
+            if (completion?.ReadCycle is { } cycle)
+            {
+                if (cycle.RunId != snapshotRunId || values.Length != rows.Count || completion.StoredRowCount != values.Length)
+                    throw new PdmRuleException("采购同步明细核对不一致，已保留上次采购快照。");
+                await CompleteReadAsync(connection, transaction, cycle, refreshedAt, cancellationToken);
+            }
             foreach (var batch in values.Chunk(snapshotBatchSize))
                 await InsertSnapshotBatchAsync(connection, transaction, snapshotRunId, refreshedAt, batch, cancellationToken);
             await connection.ExecuteAsync(new CommandDefinition(
@@ -235,9 +241,10 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
                 var completed = await connection.ExecuteAsync(new CommandDefinition("""
                     UPDATE u9_procurement_sync_run
                     SET status='Succeeded',source_row_count=@SourceRowCount,stored_row_count=@StoredRowCount,
-                        project_count=@ProjectCount,last_error=NULL,completed_at=@CompletedAt
+                        project_count=@ProjectCount,last_error=NULL,completed_at=@CompletedAt,progress_json=@Progress
                     WHERE id=@Id AND status='Running'
-                    """, completion with { StoredRowCount = values.Length }, transaction, cancellationToken: cancellationToken));
+                    """, new { completion.Id, completion.SourceRowCount, StoredRowCount = values.Length, completion.ProjectCount,
+                        completion.CompletedAt, Progress = ProgressJson(completion) }, transaction, cancellationToken: cancellationToken));
                 if (completed != 1) throw new PdmRuleException("采购同步批次已变更，请刷新后核对同步状态。");
             }
             cancellationToken.ThrowIfCancellationRequested();
@@ -307,7 +314,7 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
     private static U9ProcurementSyncRun MapRun(RunRow row) => new(
         row.Id, row.TriggerKind, Enum.Parse<U9InventorySyncStatus>(row.Status), row.SourceRowCount,
         row.StoredRowCount, row.ProjectCount, row.LastError, Utc(row.StartedAt), Utc(row.CompletedAt))
-        { SnapshotAt = Utc(row.SnapshotAt) };
+        { SnapshotAt = Utc(row.SnapshotAt), SavedProgress = ReadProgress(row.ProgressJson) };
     private static U9ProcurementSnapshotRow MapSnapshot(SnapshotRow row) => new(
         row.SnapshotRunId, row.OrganizationCode, row.RecordKind, row.LineId, row.SourcePrLineId,
         row.DocumentNumber, row.LineNumber, row.LineStatus, row.IsCanceled, Utc(row.BusinessDate),
@@ -362,6 +369,7 @@ public sealed class MySqlU9ProcurementRepository : IU9ProcurementRepository
         public DateTime StartedAt { get; init; }
         public DateTime? CompletedAt { get; init; }
         public DateTime? SnapshotAt { get; init; }
+        public string? ProgressJson { get; init; }
     }
 
     private sealed class SnapshotRow

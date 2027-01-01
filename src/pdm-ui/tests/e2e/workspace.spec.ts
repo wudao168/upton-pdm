@@ -17162,7 +17162,8 @@ test('project procurement sync explains shared data and polls running results wi
           stages: [{ name: '确定项目范围', elapsedMs: 12 }, { name: '领料申请', elapsedMs: 6200, pages: 3, rows: 1049 },
             { name: '请购', elapsedMs: 12100, pages: 3, rows: 1901 }, { name: '标准采购', elapsedMs: 11400, pages: 3, rows: 1485 }, { name: '采购入库', elapsedMs: running ? 63200 : 332000, pages: running ? 1 : 2, rows: running ? 1 : 767 },
             ...running ? [] : [{ name: '材料出库', elapsedMs: 17000 }, { name: '提交快照', elapsedMs: 1400 }]],
-          pending: running ? [{ scope: '项目号', page: 2, elapsedMs: 63200 }] : [] },
+          mode: '增量核对', resuming: true, fullCheckHours: 168, reusedRows: 3102, loadedRows: 41,
+          pending: running ? [{ scope: '项目号', page: 2, batch: 3, batches: 6, action: '核对版本', elapsedMs: 63200 }] : [] },
         completedAt, projectCount: running ? 0 : 239, sourceRowCount: running ? 0 : 3700, storedRowCount: running ? 0 : 3700 },
       lastSuccessAt: completedAt ?? '2026-12-31T22:29:39+08:00',
     } })
@@ -17193,6 +17194,9 @@ test('project procurement sync explains shared data and polls running results wi
   await expect(run).toBeDisabled()
   await expect(card.locator('dd').last()).toHaveText('239')
   await expect(card).toContainText('已校验 10 页')
+  await expect(card).toContainText('断点续传 · 增量核对')
+  await expect(card).toContainText('已复用 3,102 行')
+  await expect(card).toContainText('第 3 / 6 批 · 核对版本')
   await expect(card).toContainText('第 2 页')
   await expect(card).toContainText('3 页 · 1,901 行')
   await expect(card).toContainText('正在等待 U9C 返回')

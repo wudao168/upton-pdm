@@ -7,9 +7,20 @@ namespace Upton.Pdm.Application;
 public sealed record U9ProcurementProgress(
     int? ProjectCount, int Pages, long Rows, int Retries, int Renewals, long ElapsedMs,
     long IdleMs, string Stage, IReadOnlyList<U9ProcurementStageProgress> Stages,
-    IReadOnlyList<U9ProcurementPageProgress> Pending);
+    IReadOnlyList<U9ProcurementPageProgress> Pending)
+{
+    public string Mode { get; init; } = "全量核对";
+    public bool Resuming { get; init; }
+    public int? FullCheckHours { get; init; }
+    public long ReusedRows { get; init; }
+    public long LoadedRows { get; init; }
+    public int ReusedPages { get; init; }
+    public int FallbackPages { get; init; }
+    public U9ProcurementPageProgress? FailedPage { get; init; }
+}
 public sealed record U9ProcurementStageProgress(string Name, long ElapsedMs, int Pages, long Rows);
-public sealed record U9ProcurementPageProgress(string Scope, int Page, long ElapsedMs);
+public sealed record U9ProcurementPageProgress(string Scope, int Page, long ElapsedMs, int Batch = 1, int Batches = 1,
+    string Action = "读取明细");
 
 // 每轮单独创建。只接收固定阶段名、计数和耗时，不记录接口地址、凭据、项目号或业务字段。
 public sealed class U9ProcurementTimings
@@ -18,7 +29,12 @@ public sealed class U9ProcurementTimings
     private readonly Dictionary<string, Stage> stages = new();
 
     private readonly Dictionary<string, Stage> phases = new();
-    private readonly Dictionary<string, (int Page, long Start)> pending = new();
+    private readonly Dictionary<string, (int Page, long Start, int Batch, int Batches, string Action)> pending = new();
+    private bool incremental, resuming;
+    private int? fullCheckHours;
+    private long reusedRows, loadedRows;
+    private int reusedPages, fallbackPages;
+    private U9ProcurementPageProgress? failedPage;
     private readonly long started = Stopwatch.GetTimestamp();
     private long lastAdvance = Stopwatch.GetTimestamp();
     private long finished;
@@ -28,6 +44,26 @@ public sealed class U9ProcurementTimings
 
     public Guid RunId { get { lock (stages) return id; } internal set { lock (stages) id = value; } }
     internal void SetProjects(int count) { lock (stages) projects = count; }
+    internal void SetCycle(ProcurementReadCycle cycle)
+    {
+        lock (stages)
+        {
+            incremental = !cycle.Full;
+            resuming = cycle.Resuming;
+            fullCheckHours = cycle.FullCheckHours;
+        }
+    }
+
+    public void VerifiedPage(int reused, int loaded, bool fallback)
+    {
+        lock (stages)
+        {
+            reusedRows += reused;
+            loadedRows += loaded;
+            if (reused > 0 && loaded == 0) reusedPages++;
+            if (fallback) fallbackPages++;
+        }
+    }
 
     // 与结束时的诊断计时共用数据。只在状态请求时创建快照，不按页写库或保留业务明细。
     public U9ProcurementProgress? Progress(Guid runId)
@@ -42,13 +78,20 @@ public sealed class U9ProcurementTimings
                 Elapsed(started), Elapsed(lastAdvance), current,
                 phases.Select(p => new U9ProcurementStageProgress(p.Key,
                     p.Value.Ms + (p.Value.Since == 0 ? 0 : Elapsed(p.Value.Since)), p.Value.PhasePages, p.Value.PhaseRows)).ToArray(),
-                pending.Select(p => new U9ProcurementPageProgress(p.Key, p.Value.Page, Elapsed(p.Value.Start))).ToArray());
+                pending.Select(p => new U9ProcurementPageProgress(p.Key, p.Value.Page, Elapsed(p.Value.Start),
+                    p.Value.Batch, p.Value.Batches, p.Value.Action)).ToArray())
+            {
+                Mode = incremental ? "增量核对" : "全量核对", Resuming = resuming, FullCheckHours = fullCheckHours,
+                ReusedRows = reusedRows, LoadedRows = loadedRows, ReusedPages = reusedPages, FallbackPages = fallbackPages,
+                FailedPage = failedPage
+            };
         }
     }
 
     private static string? Phase(string name) => name switch
     {
         "Start" => "登记任务", "Settings" => "读取配置", "Projects" => "确定项目范围",
+        "Resume" => "核对断点", "Verify" => "复核范围",
         "Query" => "综合查询", "Auth" => "连接 U9C", "Apply" => "领料申请",
         "PR" => "请购", "PO" => "标准采购", "RCV" => "采购入库", "ISSUE" => "材料出库",
         "MISC" => "杂发出库", "TRANSFER" => "转换入库", "Ship" => "采购交期",
@@ -115,10 +158,21 @@ public sealed class U9ProcurementTimings
         internal Measurement(U9ProcurementTimings owner, string name, Stage stage, string? scope, Stage? parent) =>
             (this.owner, this.name, this.stage, this.scope, this.parent) = (owner, name, stage, scope, parent);
 
-        public void BeginPage(int page)
+        public void BeginPage(int page, int batch = 1, int batches = 1, string action = "读取明细")
         {
             if (scope is null) return;
-            lock (owner.stages) owner.pending[scope] = (page, Stopwatch.GetTimestamp());
+            lock (owner.stages) owner.pending[scope] = (page, Stopwatch.GetTimestamp(), batch, batches, action);
+        }
+
+        public void FailedPage(int page, int batch, int batches)
+        {
+            if (scope is null) return;
+            lock (owner.stages)
+            {
+                owner.failedPage ??= owner.pending.TryGetValue(scope, out var read)
+                    ? new(scope, read.Page, (long)Stopwatch.GetElapsedTime(read.Start).TotalMilliseconds, batch, batches, read.Action)
+                    : new(scope, page, 0, batch, batches, "核对明细");
+            }
         }
 
         // 同一路查询按页串行，每个阶段只由所属分支累加。
