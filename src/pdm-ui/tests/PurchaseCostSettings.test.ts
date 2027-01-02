@@ -9,7 +9,10 @@ vi.mock('../src/api', () => api)
 it('浏览器接受 1.2，界面显示 1.20 并可保存', async () => {
   const settings = { rowVersion: 1, displayMultiplier: 1.19, u9OrganizationCode: 'QA', currency: 'CNY',
     autoSyncEnabled: false, intervalMinutes: 1439, batchSize: 75, startTime: '02:00:00' }
-  api.requestJson.mockResolvedValueOnce({ settings }).mockResolvedValueOnce({ settings: { ...settings, rowVersion: 2, displayMultiplier: 1.2 } })
+  api.requestJson.mockImplementation(async (path, request) => {
+    if (path === '/api/u9-sync-policy/purchase-cost') return { schedule: { mode: 'Manual', every: 1, at: '02:00:00', weekday: 0, monthDay: 1 } }
+    return { settings: request.method === 'PUT' ? { ...settings, rowVersion: 2, displayMultiplier: 1.2 } : settings }
+  })
   const wrapper = mount(PurchaseCostSettings, { attachTo: document.body, props: { active: true, token: 'test' }, global: { plugins: [ElementPlus] } })
   try {
     await flushPromises()
@@ -24,8 +27,9 @@ it('浏览器接受 1.2，界面显示 1.20 并可保存', async () => {
     expect(form.element.checkValidity()).toBe(true)
     form.element.requestSubmit()
     await flushPromises()
-    expect(api.requestJson.mock.calls[1][1].method).toBe('PUT')
-    expect(JSON.parse(api.requestJson.mock.calls[1][1].body).displayMultiplier).toBe(1.2)
+    const save = api.requestJson.mock.calls.find(([path, request]) => path === '/api/purchase-cost/settings' && request.method === 'PUT')
+    expect(save).toBeDefined()
+    expect(JSON.parse(save![1].body).displayMultiplier).toBe(1.2)
   } finally {
     wrapper.unmount()
   }

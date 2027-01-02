@@ -67,6 +67,14 @@ public sealed record PurchaseCostRun(string Status, string Actor, DateTimeOffset
 }
 public sealed record PurchaseCostSettingsView(PurchaseCostSettings Settings, PurchaseCostRun? Run, DateTimeOffset? NextRunAt);
 
+public sealed record SparePurchaseCostRequest(Guid Id, Guid Company, string Actor, string Organization, string Currency,
+    string[] MaterialCodes, DateTimeOffset RequestedAt, string Status = "Queued", int Matched = 0, string? Error = null)
+{
+    public SparePurchaseCostStatus Summary() => new(Id, Status, Matched, Error);
+}
+
+public sealed record SparePurchaseCostStatus(Guid? RequestId, string Status, int Matched, string? Error = null);
+
 public interface IPurchaseCostStore
 {
     Task<PurchaseCostSettings?> ReadSettingsAsync(Guid company, CancellationToken ct);
@@ -78,4 +86,12 @@ public interface IPurchaseCostStore
     Task ProgressAsync(Guid company, DateTimeOffset started, int total, int processed, int matched, CancellationToken ct);
     Task PublishAsync(Guid company, PurchaseCostSettings settings, IReadOnlyList<SparePurchasePrice> prices, DateTimeOffset started, DateTimeOffset completed, CancellationToken ct);
     Task FailAsync(Guid company, DateTimeOffset started, DateTimeOffset completed, string error, CancellationToken ct);
+    Task EnqueueSpareAsync(SparePurchaseCostRequest request, CancellationToken ct);
+    Task<SparePurchaseCostStatus?> ReadSpareAsync(Guid company, Guid id, string actor, CancellationToken ct);
+    Task<bool> HasPendingSparesAsync(Guid company, CancellationToken ct);
+    Task<IReadOnlyList<SparePurchaseCostRequest>> ListPendingSparesAsync(Guid company, CancellationToken ct);
+    Task StartSparesAsync(Guid company, Guid[] requests, CancellationToken ct);
+    Task CompleteSparesAsync(Guid company, string organization, string currency, IReadOnlyList<SparePurchasePrice> prices,
+        IReadOnlyDictionary<Guid, int> matched, DateTimeOffset completed, CancellationToken ct);
+    Task FailSparesAsync(Guid company, Guid[] requests, string error, DateTimeOffset completed, CancellationToken ct);
 }

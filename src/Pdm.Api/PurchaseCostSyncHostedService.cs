@@ -59,36 +59,79 @@ public sealed class PurchaseCostSyncHostedService(IServiceScopeFactory scopes, U
         if (last?.Status is not ("Running" or "Queued"))
         {
             due = await NextAsync(last, settings, timing, clock.GetUtcNow(), execution, job, ct);
-            if (due is null || due.At > clock.GetUtcNow()) return;
+            if ((due is null || due.At > clock.GetUtcNow()) && !await store.HasPendingSparesAsync(company, ct)) return;
         }
         await runs.WithRunAsync(U9ScheduledSyncKind.PurchaseCosts, async locked =>
         {
-            last = await store.ReadRunAsync(company, locked);
-            settings = await service.SettingsAsync(company, locked);
-            var automatic = last?.Status != "Queued";
-            if (automatic && (due is null || !settings.AutoSyncEnabled)) return;
-            await execution.RunAsync(job, policy, automatic ? due : null, async token =>
+            await RunCostsAsync(due, locked);
+            await RunSparesAsync(locked);
+            // Requests queued during the first read can reuse its committed prices in either direction.
+            await RunCostsAsync(null, locked);
+            await RunSparesAsync(locked);
+        }, ct);
+
+        async Task RunCostsAsync(U9SyncDue? scheduled, CancellationToken token)
+        {
+            var current = await store.ReadRunAsync(company, token);
+            var automatic = current?.Status != "Queued";
+            if (automatic && (scheduled is null || scheduled.At > clock.GetUtcNow())) return;
+            var currentSettings = await service.SettingsAsync(company, token);
+            if (automatic && !currentSettings.AutoSyncEnabled) return;
+            await execution.RunAsync(job, policy, automatic ? scheduled : null, async executionToken =>
             {
                 var started = clock.GetUtcNow();
-                var actor = last?.Status == "Queued" ? last.Actor : ScheduledActor;
-                await store.StartAsync(company, settings, actor, started, token);
+                var actor = current?.Status == "Queued" ? current.Actor : ScheduledActor;
+                await store.StartAsync(company, currentSettings, actor, started, executionToken);
                 try
                 {
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(executionToken);
                     using var requestTimeout = new U9SyncRequestTimeout(policy);
                     timeout.CancelAfter(TimeSpan.FromMinutes(policy.TimeoutMinutes));
-                    await service.SynchronizeAsync(company, settings.Normalize(), started, timeout.Token, automatic ? policy : null);
+                    await service.SynchronizeAsync(company, currentSettings.Normalize(), started, timeout.Token, automatic ? policy : null);
                     return true;
                 }
-                catch (Exception error) when (!token.IsCancellationRequested)
+                catch (Exception error) when (!executionToken.IsCancellationRequested)
                 {
                     var cause = error is OperationCanceledException ? "本轮采购价同步超时，保留上一次成功结果。"
                         : "本轮未能取得完整采购价，请核对 U9C 接口、采购组织及本位币。已保留上一次成功结果。";
-                    await store.FailAsync(company, started, clock.GetUtcNow(), cause, token);
+                    await store.FailAsync(company, started, clock.GetUtcNow(), cause, executionToken);
                     throw;
                 }
-            }, locked);
-        }, ct);
+            }, token);
+        }
+
+        async Task RunSparesAsync(CancellationToken locked)
+        {
+            var pending = await store.ListPendingSparesAsync(company, locked);
+            foreach (var group in pending.GroupBy(request => (request.Organization, request.Currency)))
+            {
+                var requests = group.ToArray();
+                var ids = requests.Select(request => request.Id).ToArray();
+                await execution.RunAsync(job with { Lane = "spare-parts" }, policy, null, async token =>
+                {
+                    await store.StartSparesAsync(company, ids, token);
+                    try
+                    {
+                        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        using var requestTimeout = new U9SyncRequestTimeout(policy);
+                        timeout.CancelAfter(TimeSpan.FromMinutes(policy.TimeoutMinutes));
+                        await service.SynchronizeSparesAsync(company, requests, timeout.Token);
+                        return true;
+                    }
+                    catch (Exception error) when (!token.IsCancellationRequested)
+                    {
+                        var cause = error switch
+                        {
+                            PdmRuleException rule => rule.Message,
+                            OperationCanceledException => "备件采购价同步超时，已保留上一次结果。",
+                            _ => "未能同步备件采购价。请核对 U9C 接口、采购组织及本位币后重试。"
+                        };
+                        await store.FailSparesAsync(company, ids, cause, clock.GetUtcNow(), token);
+                        throw;
+                    }
+                }, locked);
+            }
+        }
     }
 
     private static Task<U9SyncDue?> NextAsync(PurchaseCostRun? run, PurchaseCostSettings settings, U9SyncTimingPolicy? timing,

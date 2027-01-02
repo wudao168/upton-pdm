@@ -48,6 +48,7 @@ public sealed partial class MySqlPdmRepository : IPurchaseCostStore
         var ids = await connection.QueryAsync<Guid>(new CommandDefinition("""
             SELECT company_id FROM purchase_cost_sync_setting WHERE auto_sync_enabled=1
             UNION SELECT company_id FROM purchase_cost_sync_run WHERE status IN ('Queued','Running')
+            UNION SELECT company_id FROM spare_purchase_cost_request WHERE status IN ('Queued','Running')
             """, cancellationToken: ct));
         return ids.ToArray();
     }
@@ -144,7 +145,8 @@ public sealed partial class InMemoryPdmRepository : IPurchaseCostStore
     public Task<IReadOnlyList<Guid>> ListCandidatesAsync(CancellationToken ct)
     {
         lock (gate) return Task.FromResult<IReadOnlyList<Guid>>(purchaseCostSettings.Where(pair => pair.Value.AutoSyncEnabled).Select(pair => pair.Key)
-            .Union(purchaseCostRuns.Where(pair => pair.Value.Status is "Queued" or "Running").Select(pair => pair.Key)).ToArray());
+            .Union(purchaseCostRuns.Where(pair => pair.Value.Status is "Queued" or "Running").Select(pair => pair.Key))
+            .Union(spareCostRequests.Values.Where(request => request.Status is "Queued" or "Running").Select(request => request.Company)).ToArray());
     }
 
     public Task QueueAsync(Guid company, string actor, CancellationToken ct)

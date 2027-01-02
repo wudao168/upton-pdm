@@ -56,15 +56,26 @@ public static class SparePartEndpoints
             await service.SavePriceAsync(id, input, actor, role, ct);
             return Results.NoContent();
         });
-        api.MapPost("/synchronize", async (HttpContext context, SparePartService service, ILogger<SparePartService> logger, CancellationToken ct) =>
+        api.MapPost("/synchronize", async (bool? background, HttpContext context, SparePartService service,
+            PurchaseCostSyncHostedService worker, CancellationToken ct) =>
         {
             var (actor, role) = User(context);
-            try { return Results.Ok(new { matched = await service.SynchronizeAsync(actor, role, ct) }); }
-            catch (Exception ex) when (ex is not OperationCanceledException and not UnauthorizedAccessException)
+            var status = await service.QueuePurchaseCostsAsync(actor, role, ct);
+            if (status.RequestId is not { } id) return Results.Ok(status);
+            worker.Wake();
+            if (background == true) return Results.Accepted($"/api/spare-parts/synchronize/{id}", status);
+            do
             {
-                logger.LogError(ex, "Spare part purchase synchronization failed");
-                throw new PdmRuleException("未能同步采购价。请核对公司U9C组织、采购接口及返回数据，再重新同步。");
-            }
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                status = await service.ReadPurchaseCostsAsync(id, actor, ct);
+            } while (status.Status is "Queued" or "Running");
+            if (status.Status == "Failed") throw new PdmRuleException(status.Error ?? "未能同步备件采购价，请重试。");
+            return Results.Ok(new { status.Matched });
+        });
+        api.MapGet("/synchronize/{id:guid}", async (Guid id, HttpContext context, SparePartService service, CancellationToken ct) =>
+        {
+            var (actor, _) = User(context);
+            return Results.Ok(await service.ReadPurchaseCostsAsync(id, actor, ct));
         });
         api.MapGet("/{id:guid}/drawings/{index:int}/preview", (Guid id, int index, HttpContext context, SparePartService service,
             IPdmRepository repository, IFileStorage storage, PdmWorkflowService workflow, CancellationToken ct) =>

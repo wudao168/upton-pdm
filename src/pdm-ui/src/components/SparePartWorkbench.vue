@@ -30,6 +30,7 @@ interface Page {
 }
 interface Band { from: number; to: number | null; multiplier: number }
 interface Pricing { rowVersion: number; costMultiplier: number; bands: Band[]; u9OrganizationCode: string; currency: string }
+interface PurchaseSync { requestId?: string; status: 'Queued' | 'Running' | 'Succeeded' | 'Failed'; matched: number; error?: string }
 
 const pageData = ref<Page>()
 const projectQuery = ref('')
@@ -41,6 +42,8 @@ const selectedIds = ref<string[]>([])
 const page = ref(1)
 const loading = ref(false)
 const busy = ref(false)
+const purchaseSync = ref<PurchaseSync['status']>()
+let purchaseSyncController: AbortController | undefined
 const message = ref('')
 const error = ref('')
 const panel = ref<'pricing' | 'categories' | 'manual' | 'detail'>()
@@ -294,12 +297,35 @@ function saveManualPrice(reset = false) {
     await load()
   })
 }
-function synchronize() {
-  void run(async () => {
-    const result = await write<{ matched: number }>('synchronize', 'POST')
+async function synchronize() {
+  if (busy.value || purchaseSyncController) return
+  const token = props.token
+  const controller = new AbortController()
+  purchaseSyncController = controller
+  const { signal } = controller
+  error.value = message.value = ''
+  purchaseSync.value = 'Queued'
+  const path = '/api/spare-parts/synchronize'
+  try {
+    let result = await requestJson<PurchaseSync>(path + '?background=true', { method: 'POST', signal }, token)
+    while (!signal.aborted && result.requestId && (result.status === 'Queued' || result.status === 'Running')) {
+      purchaseSync.value = result.status
+      await new Promise<void>(resolve => window.setTimeout(resolve, 2000))
+      if (signal.aborted) return
+      result = await requestJson<PurchaseSync>(path + '/' + result.requestId, { signal }, token)
+    }
+    if (signal.aborted) return
+    if (result.status === 'Failed') throw new Error(result.error || '未能同步备件采购价，请重试。')
     message.value = '采购价同步完成，取得 ' + result.matched + ' 个料号的采购单价。'
     await load()
-  })
+  } catch (ex) {
+    if (!signal.aborted) error.value = failure(ex)
+  } finally {
+    if (purchaseSyncController === controller) {
+      purchaseSyncController = undefined
+      purchaseSync.value = undefined
+    }
+  }
 }
 function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob)
@@ -333,8 +359,13 @@ function openDrawing(row: Row, drawing: Drawing, index: number, download = false
   })
 }
 
-watch(() => props.token, () => { closePanel(); selectedIds.value = []; if (props.token) void load() }, { immediate: true })
-onBeforeUnmount(() => { sequence++; clearPreview() })
+function stopTrackingPurchaseSync() {
+  purchaseSyncController?.abort()
+  purchaseSyncController = undefined
+  purchaseSync.value = undefined
+}
+watch(() => props.token, () => { stopTrackingPurchaseSync(); closePanel(); selectedIds.value = []; if (props.token) void load() }, { immediate: true })
+onBeforeUnmount(() => { sequence++; stopTrackingPurchaseSync(); clearPreview() })
 </script>
 
 <template>
@@ -374,7 +405,7 @@ onBeforeUnmount(() => { sequence++; clearPreview() })
           <div class="pdm-toolbar__group spare-parts__actions spare-parts__list-actions">
             <button type="button" class="pdm-secondary-action" :disabled="loading" @click="load">刷新</button>
             <button v-if="pageData?.canMaintain" type="button" class="pdm-primary-action" @click="openManual">新增</button>
-            <button v-if="pageData?.canPrice" type="button" class="pdm-secondary-action" :disabled="busy" @click="synchronize">同步采购价</button>
+            <button v-if="pageData?.canPrice" type="button" class="pdm-secondary-action" :disabled="busy || !!purchaseSync" @click="synchronize">{{ purchaseSync === 'Queued' ? '等待同步' : purchaseSync === 'Running' ? '同步中' : '同步采购价' }}</button>
             <button v-if="pageData?.canPrice" type="button" class="pdm-secondary-action" :disabled="busy" @click="openPricing">定价设置</button>
             <button v-if="pageData?.canManageCategories" type="button" class="pdm-secondary-action" :disabled="busy" @click="openCategories">分类设置</button>
           </div>

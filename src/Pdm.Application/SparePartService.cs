@@ -4,7 +4,7 @@ using Upton.Pdm.Domain;
 namespace Upton.Pdm.Application;
 
 public sealed class SparePartService(ISparePartStore store, IPdmRepository repository, IMaterialRepository materials,
-    BomFileService bomFiles, IU9OpenApiClient u9, IU9SecretProtector secrets, TimeProvider clock, PurchaseCostService? purchaseCosts = null)
+    BomFileService bomFiles, TimeProvider clock, PurchaseCostService purchaseCosts, IPurchaseCostStore costQueue)
 {
     private static readonly StringComparer Codes = StringComparer.OrdinalIgnoreCase;
     private static readonly BomKind[] SupportedKinds = [BomKind.Standard, BomKind.NonStandard, BomKind.Electrical];
@@ -61,7 +61,7 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         var categoryNames = categorySettings.Categories.ToDictionary(item => item.Id, item => item.Name);
         var pricing = canViewPrice || canCost ? await store.PricingAsync(company, ct) : null;
         var codes = MaterialCodes(filtered);
-        var display = canCost && purchaseCosts is not null
+        var display = canCost
             ? await purchaseCosts.ReadRowsAsync(company, codes, ct, pricing) : null;
         var sameSource = display is not null && display.Settings.SameSource(PurchaseCostSettings.FromPricing(pricing!));
         var purchase = sameSource ? display!.Prices : pricing is not null && (canViewPrice || display is null)
@@ -286,38 +286,27 @@ public sealed class SparePartService(ISparePartStore store, IPdmRepository repos
         await AuditAsync(actor, "spare-parts.pricing", company, $"定价设置：{JsonSerializer.Serialize(before)} → {JsonSerializer.Serialize(settings)}。", ct);
     }
 
-    public async Task<int> SynchronizeAsync(string actor, UserRole role, CancellationToken ct)
+    public async Task<SparePurchaseCostStatus> QueuePurchaseCostsAsync(string actor, UserRole role, CancellationToken ct)
     {
         var company = Company();
         var pricing = await store.PricingAsync(company, ct);
         var projects = await ProjectsAsync(company, actor, role, ct);
         var parts = await store.ListAsync(company, projects.Select(project => project.Id).ToHashSet(), ct);
         var codes = MaterialCodes(parts);
-        if (codes.Length == 0) return 0;
+        if (codes.Length == 0) return new(null, "Succeeded", 0);
         if (pricing.U9OrganizationCode.Length == 0) throw new PdmRuleException("请先在定价设置中填写当前公司的U9C组织编码。");
         var config = await materials.GetIntegrationConfigurationAsync(ct);
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || string.IsNullOrWhiteSpace(config.ClientSecretCiphertext))
             throw new PdmRuleException("请先在系统设置中完整配置U9C接口。");
-        var started = clock.GetUtcNow();
-        var request = new U9AuthenticationRequest(config.BaseUrl, config.EnterpriseCode, pricing.U9OrganizationCode, config.UserCode,
-            config.ClientId, secrets.Unprotect(config.ClientSecretCiphertext));
-        var syncSettings = purchaseCosts is null ? null : await purchaseCosts.SettingsAsync(company, ct, pricing);
-        IReadOnlyList<SparePurchasePrice> prices;
-        if (syncSettings is null)
-        {
-            var auth = await u9.AuthenticateAsync(request, ct);
-            prices = await u9.QuerySparePurchasePricesAsync(config.BaseUrl, auth.Token, pricing.U9OrganizationCode, codes, started, ct);
-        }
-        else
-        {
-            prices = await u9.QueryPurchaseCostsAsync(request, pricing.Currency, codes, syncSettings.BatchSize, started,
-                (_, _, _) => Task.CompletedTask, ct);
-        }
-        await store.SavePricesAsync(company, pricing.U9OrganizationCode, pricing.Currency, prices, ct);
-        var count = prices.Count(price => price.UnitPrice.HasValue);
-        await AuditAsync(actor, "spare-parts.synchronize", company, $"同步{codes.Length}个料号，其中{count}个取得采购单价。", ct);
-        return count;
+        var request = new SparePurchaseCostRequest(Guid.NewGuid(), company, actor, pricing.U9OrganizationCode, pricing.Currency,
+            codes, clock.GetUtcNow());
+        await AuditAsync(actor, "spare-parts.synchronize", request.Id, $"提交 {codes.Length} 个料号的采购价同步。", ct);
+        await costQueue.EnqueueSpareAsync(request, ct);
+        return request.Summary();
     }
+
+    public async Task<SparePurchaseCostStatus> ReadPurchaseCostsAsync(Guid id, string actor, CancellationToken ct) =>
+        await costQueue.ReadSpareAsync(Company(), id, actor, ct) ?? throw new PdmNotFoundException("未找到本次采购价同步任务。");
 
     public async Task<MaterialAttachmentDownload> OpenAttachmentAsync(SparePart part, SpareDrawing drawing, string actor, CancellationToken ct) =>
         await bomFiles.OpenReferenceAsync(part.ProjectId, drawing.BomFile ?? throw new PdmNotFoundException("备件附件不存在。"), actor, ct);

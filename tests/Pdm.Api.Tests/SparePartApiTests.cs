@@ -109,6 +109,9 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
         const string costSettingsPath = "/api/purchase-cost/settings";
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(costSettingsPath)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/api/purchase-cost/synchronize", null)).StatusCode);
+        const string spareSyncPath = prefix + "/synchronize";
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(spareSyncPath + "?background=true", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(spareSyncPath + "/" + Guid.NewGuid())).StatusCode);
         var standardMaterials = await client.GetFromJsonAsync<JsonElement>("/api/standard-library/materials");
         Assert.False(standardMaterials.GetProperty("canViewPurchaseCost").GetBoolean());
 
@@ -201,8 +204,33 @@ public sealed class SparePartApiTests(ITestOutputHelper output)
 
         var selection = "ids=" + row.Part.Id;
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync(prefix + "/export?quotation=true")).StatusCode);
-        await store.AddAsync(otherCompany, [row.Part with { Id = Guid.NewGuid(), ProjectId = other.Id }], default);
+        await store.AddAsync(otherCompany, [row.Part with { Id = Guid.NewGuid(), ProjectId = other.Id, MaterialCode = "FOREIGN-QA" }], default);
         var foreign = Assert.Single(await store.ListAsync(otherCompany, [other.Id], default));
+        var materials = factory.Services.GetRequiredService<IMaterialRepository>();
+        var integration = await materials.GetIntegrationConfigurationAsync(default);
+        await materials.SaveIntegrationConfigurationAsync(integration with { BaseUrl = "http://fixture.invalid", ClientSecretCiphertext = "protected:test" }, default);
+        using var queued = await client.PostAsync(spareSyncPath + "?background=true", null);
+        Assert.Equal(HttpStatusCode.Accepted, queued.StatusCode);
+        var requestId = (await queued.Content.ReadFromJsonAsync<SparePurchaseCostStatus>())!.RequestId!.Value;
+        var requestStore = (IPurchaseCostStore)repository;
+        var spareRequest = Assert.Single(await requestStore.ListPendingSparesAsync(company, default));
+        Assert.Equal(page.Items.Select(item => item.Part.MaterialCode).Distinct().Order(), spareRequest.MaterialCodes.Order());
+        Assert.DoesNotContain(foreign.MaterialCode, spareRequest.MaterialCodes);
+        var ownPath = spareSyncPath + "/" + requestId;
+        Assert.Equal("Queued", (await client.GetFromJsonAsync<SparePurchaseCostStatus>(ownPath))!.Status);
+        var another = spareRequest with { Id = Guid.NewGuid(), Actor = "admin" };
+        await requestStore.EnqueueSpareAsync(another, default);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(spareSyncPath + "/" + another.Id)).StatusCode);
+        var anotherCompany = spareRequest with { Id = Guid.NewGuid(), Company = otherCompany };
+        await requestStore.EnqueueSpareAsync(anotherCompany, default);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(spareSyncPath + "/" + anotherCompany.Id)).StatusCode);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with
+        {
+            Templates = [template with { Grants = Grants(allowed.Where(code => code != SparePartPermissions.Pricing)) }]
+        }, settings.Revision, default);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(ownPath)).StatusCode);
+        settings = await repository.SaveAuthorizationSettingsAsync(settings with { Templates = [template with { Grants = Grants(allowed) }] },
+            settings.Revision, default);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(prefix + "/export?quotation=true&" + selection + "&ids=" + foreign.Id)).StatusCode);
         using (var zip = new ZipArchive(new MemoryStream(await client.GetByteArrayAsync(prefix + "/export?quotation=true&" + selection))))
         {

@@ -23,7 +23,8 @@ public static class SparePartPermissions
         yield return Define(Cost, "查看备件折算成本", "view", true, [View]);
         yield return Define(Pricing, "管理备件定价与采购价同步", "edit", true, [PriceView, Cost],
             new("GET", "/api/spare-parts/pricing"), new("PUT", "/api/spare-parts/pricing"),
-            new("PUT", "/api/spare-parts/{id}/price"), new("POST", "/api/spare-parts/synchronize"));
+            new("PUT", "/api/spare-parts/{id}/price"), new("POST", "/api/spare-parts/synchronize"),
+            new("GET", "/api/spare-parts/synchronize/{id}"));
         yield return Define(Drawing, "预览备件图纸", "view", true, [View, "document.view"],
             new FunctionRoute("GET", "/api/spare-parts/{id}/drawings/{index}/preview"));
         yield return Define(Download, "下载备件图纸", "download", true, [Drawing, ProjectCenterPermissions.Download],

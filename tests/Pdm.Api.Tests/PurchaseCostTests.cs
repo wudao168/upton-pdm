@@ -33,6 +33,65 @@ public sealed class PurchaseCostTests
     }
 
     [Fact]
+    public async Task SpareAndSystemRunsReuseOnlyCommittedPricesForTheSameSource()
+    {
+        await using var factory = new PdmApiFactory();
+        using var client = factory.CreateClient();
+        using var scope = factory.Services.CreateScope();
+        var provider = scope.ServiceProvider;
+        var repository = provider.GetRequiredService<IPdmRepository>();
+        var materials = provider.GetRequiredService<IMaterialRepository>();
+        var store = provider.GetRequiredService<IPurchaseCostStore>();
+        var spares = (ISparePartStore)store;
+        var protector = provider.GetRequiredService<IU9SecretProtector>();
+        var config = await materials.GetIntegrationConfigurationAsync(default);
+        await materials.SaveIntegrationConfigurationAsync(config with { BaseUrl = "http://fixture.invalid",
+            ClientSecretCiphertext = protector.Protect("test") }, default);
+        var company = Guid.NewGuid();
+        var project = Guid.NewGuid();
+        string[] codes = ["A", "B", "C", "D"];
+        await spares.AddAsync(company, codes.Select(code => new SparePart(Guid.NewGuid(), project, code, code, code, null, null, "件", 1,
+            "Spare", false, null, null, null, null, null, null, [])).ToArray(), default);
+        await spares.SavePricingAsync(company, new(0, 1, [new(0, null, 1)], "QA", "CNY"), default);
+        var settings = await store.SaveSettingsAsync(company, new(0, 1, "QA", "CNY", BatchSize: 2), default);
+        var from = DateTimeOffset.UtcNow;
+
+        var baselineSource = new PurchaseSource();
+        using var baselineHttp = new HttpClient(baselineSource);
+        var baseline = await new U9OpenApiClient(baselineHttp).QueryPurchaseCostsAsync(
+            new("http://fixture.invalid", config.EnterpriseCode, "QA", config.UserCode, config.ClientId, "test"),
+            "CNY", codes, 2, from, (_, _, _) => Task.CompletedTask, default);
+
+        var combinedSource = new PurchaseSource();
+        using var combinedHttp = new HttpClient(combinedSource);
+        var clock = provider.GetRequiredService<TimeProvider>();
+        var service = new PurchaseCostService(store, spares, provider.GetRequiredService<IStandardLibraryRepository>(), materials,
+            repository, new U9OpenApiClient(combinedHttp), protector, clock);
+        var first = new SparePurchaseCostRequest(Guid.NewGuid(), company, "first", "QA", "CNY", codes, from);
+        var second = first with { Id = Guid.NewGuid(), Actor = "second", MaterialCodes = ["B", "C"] };
+        foreach (var request in new[] { first, second }) await store.EnqueueSpareAsync(request, default);
+        Assert.Null(await store.ReadSpareAsync(Guid.NewGuid(), first.Id, first.Actor, default));
+        Assert.Null(await store.ReadSpareAsync(company, first.Id, second.Actor, default));
+        var pending = await store.ListPendingSparesAsync(company, default);
+        var ids = pending.Select(row => row.Id).ToArray();
+        await store.StartSparesAsync(company, ids, default);
+        await service.SynchronizeSparesAsync(company, pending, default);
+        Assert.Equal(2, (await store.ReadSpareAsync(company, first.Id, first.Actor, default))!.Matched);
+        Assert.Equal(1, (await store.ReadSpareAsync(company, second.Id, second.Actor, default))!.Matched);
+
+        var saved = (await spares.PricesAsync(company, "QA", "CNY", codes, default)).OrderBy(price => price.MaterialCode).ToArray();
+        Assert.Equal(baseline, saved.Select(price => price with { SynchronizedAt = from }).ToArray());
+        await store.QueueAsync(company, "system-test", default);
+        await store.StartAsync(company, settings, "system-test", from, default);
+        await service.SynchronizeAsync(company, settings, from, default);
+        Assert.Equal(3, combinedSource.Queries);
+        Assert.Equal(2, combinedSource.Logins);
+        Assert.Equal(2, (await store.ReadRunAsync(company, default))!.Matched);
+        Assert.False(await store.HasPendingSparesAsync(company, default));
+        Assert.Equal(saved, (await spares.PricesAsync(company, "QA", "CNY", codes, default)).OrderBy(price => price.MaterialCode).ToArray());
+    }
+
+    [Fact]
     public async Task FailedAndSupersededRunsLeaveLastSuccessfulPricingAvailable()
     {
         await using var factory = new PdmApiFactory();
