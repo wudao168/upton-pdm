@@ -15,6 +15,7 @@ public sealed partial class MySqlU9ProcurementRepository
         public bool Completed { get; init; }
         public bool FullRead { get; init; }
         public DateTime? LastFullAt { get; init; }
+        public DateTime? CycleStartedAt { get; init; }
     }
 
     public async Task<ProcurementReadCycle> BeginReadAsync(Guid runId, string scopeKey, Guid? baseline,
@@ -27,13 +28,17 @@ public sealed partial class MySqlU9ProcurementRepository
         if (current != baseline) throw new PdmRuleException("采购快照已更新，请刷新同步状态。");
         var slot = tuning.ReadSlot;
         var previous = await connection.QuerySingleOrDefaultAsync<ReadState>(new CommandDefinition(
-            "SELECT * FROM u9_procurement_read_cycle WHERE id=@slot FOR UPDATE", new { slot }, tx, cancellationToken: ct));
+            """
+            SELECT c.*,r.started_at AS CycleStartedAt FROM u9_procurement_read_cycle c
+            LEFT JOIN u9_procurement_sync_run r ON r.id=c.cycle_id WHERE c.id=@slot FOR UPDATE
+            """, new { slot }, tx, cancellationToken: ct));
         var same = previous?.ScopeKey == scopeKey;
         var lastFull = same ? previous!.LastFullAt : null;
         var hours = Math.Clamp(tuning.FullCheckHours, 1, 24 * 365);
         var full = !tuning.UseVersionIndex || !baseline.HasValue || !lastFull.HasValue ||
             now.UtcDateTime < lastFull || now.UtcDateTime - lastFull >= TimeSpan.FromHours(hours);
-        var resume = tuning.Resume && same && !previous!.Completed && previous.FullRead == full;
+        var resume = tuning.Resume && same && !previous!.Completed && previous.FullRead == full && previous.BaselineId == baseline
+            && previous.CycleStartedAt is { } start && now.UtcDateTime >= start && now.UtcDateTime - start < TimeSpan.FromHours(hours);
         var cycleId = resume ? previous!.CycleId : runId;
         await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO u9_procurement_read_cycle(id,scope_key,cycle_id,attempt_id,baseline_id,full_read,completed,last_full_at)
@@ -45,7 +50,11 @@ public sealed partial class MySqlU9ProcurementRepository
             await connection.ExecuteAsync(new CommandDefinition("DELETE FROM u9_procurement_read_page WHERE read_slot=@slot",
                 new { slot }, tx, cancellationToken: ct));
         await tx.CommitAsync(ct);
-        return new(this, runId, cycleId, scopeKey, baseline, full, resume, hours) { Slot = slot };
+        return new(this, runId, cycleId, scopeKey, baseline, full, resume, hours)
+        {
+            Slot = slot, CheckpointsEnabled = tuning.Resume, DeferUnavailableBatches = true,
+            StartedAt = resume ? new DateTimeOffset(DateTime.SpecifyKind(previous!.CycleStartedAt!.Value, DateTimeKind.Utc)) : now
+        };
     }
 
     public async Task<ProcurementCachedPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct)
@@ -56,6 +65,34 @@ public sealed partial class MySqlU9ProcurementRepository
             SELECT payload AS Payload, checksum AS Checksum FROM u9_procurement_read_page
             WHERE read_slot=@Slot AND query_key=@queryKey AND page_number=@page AND (@incremental OR cycle_id=@CycleId)
             """, new { queryKey, page, incremental = !cycle.Full, cycle.CycleId, cycle.Slot }, cancellationToken: ct));
+    }
+
+    public async Task<ProcurementCachedPage?> FindCheckpointPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        return await connection.QuerySingleOrDefaultAsync<ProcurementCachedPage>(new CommandDefinition("""
+            SELECT payload AS Payload, checksum AS Checksum FROM u9_procurement_read_page
+            WHERE read_slot=@Slot AND query_key=@queryKey AND page_number=@page AND cycle_id=@CycleId
+            """, new { queryKey, page, cycle.CycleId, cycle.Slot }, cancellationToken: ct));
+    }
+
+    public async Task ResetCheckpointAsync(ProcurementReadCycle cycle, string queryKey, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await connection.ExecuteAsync(new CommandDefinition("""
+            DELETE p FROM u9_procurement_read_page p JOIN u9_procurement_read_cycle c ON c.id=p.read_slot AND c.cycle_id=p.cycle_id
+            WHERE p.query_key=@queryKey AND c.id=@Slot AND c.attempt_id=@RunId AND c.cycle_id=@CycleId AND c.completed=0
+            """, new { queryKey, cycle.Slot, cycle.RunId, cycle.CycleId }, cancellationToken: ct));
+    }
+
+    public async Task InvalidateCheckpointsAsync(ProcurementReadCycle cycle, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        await connection.ExecuteAsync(new CommandDefinition("""
+            UPDATE u9_procurement_read_page p JOIN u9_procurement_read_cycle c ON c.id=p.read_slot AND c.cycle_id=p.cycle_id
+            SET p.cycle_id=@replacement
+            WHERE c.id=@Slot AND c.attempt_id=@RunId AND c.cycle_id=@CycleId AND c.completed=0
+            """, new { cycle.Slot, cycle.RunId, cycle.CycleId, replacement = Guid.NewGuid() }, cancellationToken: ct));
     }
 
     // 命名锁之外再核对本次执行所有权。失去执行权的旧进程不能更新新一轮的页。

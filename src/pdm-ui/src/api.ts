@@ -1706,8 +1706,8 @@ export function updateU9ProcurementSyncSettings(settings: Pick<U9ProcurementSync
   return requestJson<U9ProcurementSyncSettings>('/api/u9-procurement-sync/settings', { method: 'PUT', body: JSON.stringify(settings) }, token)
 }
 
-export function startU9ProcurementFullSync(token: string, mode = '', projectCode = ''): Promise<{ message: string }> {
-  const query = new URLSearchParams({ mode, projectCode })
+export function startU9ProcurementFullSync(token: string, mode = '', projectCode = '', runId = ''): Promise<{ message: string }> {
+  const query = new URLSearchParams({ mode, projectCode, runId })
   return requestJson<{ message: string }>(`/api/u9-procurement-sync/run?${query}`, { method: 'POST' }, token)
 }
 

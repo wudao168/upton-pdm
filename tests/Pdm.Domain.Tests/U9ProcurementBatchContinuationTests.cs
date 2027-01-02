@@ -1,0 +1,120 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Upton.Pdm.Application;
+using Upton.Pdm.Infrastructure;
+
+namespace Upton.Pdm.Domain.Tests;
+
+public sealed class U9ProcurementBatchContinuationTests
+{
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SkipsFailedPageAndContinuesThroughLaterPagesWithoutRecheckingSavedPages(bool failAgain)
+    {
+        using var handler = new IssueFixture();
+        using var http = new HttpClient(handler);
+        var tuning = new U9ProcurementSyncTuning { PageSize = 2, ScopeBatchSize = 1 };
+        var client = new U9OpenApiClient(http, procurementTuning: tuning);
+        var store = new CheckpointStore();
+        var cycle = new ProcurementReadCycle(store, Guid.NewGuid(), Guid.NewGuid(), "fixture", null, true, false, 168)
+        {
+            CheckpointsEnabled = true, DeferUnavailableBatches = true
+        };
+        using (var trace = new U9SyncTrace(new()))
+        {
+            var error = await Assert.ThrowsAsync<ProcurementBatchesPendingException>(() => Run(cycle));
+            Assert.Contains("1 个批次待补读", error.Message);
+            Assert.Equal(1, trace.Snapshot().Single(stage => stage.Name == "待补读的采购批次").Rows);
+        }
+        Assert.Contains(handler.Requests, request => request.Entity == "MaterialDeliveryDocLine" && request.Scope == "Project.Code" && request.Project == "P2");
+        Assert.Contains(handler.Requests, request => request.Entity == "MaterialDeliveryDocLine" && request.Project == "P1" && request.Page == 3);
+        Assert.Contains(handler.Requests, request => request.Entity == "MiscShipmentL");
+        Assert.Contains(handler.Requests, request => request.Entity == "TransferFormSL");
+
+        var retry = cycle with { RunId = Guid.NewGuid(), Resuming = true };
+        if (failAgain)
+        {
+            handler.Requests.Clear();
+            await Assert.ThrowsAsync<ProcurementBatchesPendingException>(() => Run(retry));
+            Assert.Equal(2, Assert.Single(handler.Requests).Page);
+        }
+        handler.Requests.Clear();
+        handler.FailIssuePage = false;
+        using var resumed = new U9SyncTrace(new());
+        var result = await Run(retry);
+        Assert.True(result.Success);
+        Assert.Equal(["101", "102", "103", "104", "105", "201"], result.Rows.Select(row => row.LineId));
+        Assert.Equal(("MaterialDeliveryDocLine", "Project.Code", "P1", 2, false), Assert.Single(handler.Requests));
+        Assert.Contains(resumed.Snapshot(), stage => stage.Name == "直接续读已保存的采购页");
+        Assert.DoesNotContain(resumed.Snapshot(), stage => stage.Name == "待补读的采购批次");
+
+        Task<U9ProcurementQueryResult> Run(ProcurementReadCycle state) =>
+            client.QueryProcurementAsync("https://fixture.invalid", "/webapi/CommonEntity/Query", "token", "7", ["P1", "P2"], default,
+                cycle: state);
+    }
+
+    private sealed class CheckpointStore : IProcurementReadStore
+    {
+        private readonly ConcurrentDictionary<(Guid Cycle, string Query, int Page), ProcurementCachedPage> pages = new();
+
+        public Task<ProcurementReadCycle> BeginReadAsync(Guid runId, string scopeKey, Guid? baseline,
+            DateTimeOffset now, U9ProcurementSyncTuning tuning, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<ProcurementCachedPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct) =>
+            FindCheckpointPageAsync(cycle, queryKey, page, ct);
+
+        public Task<ProcurementCachedPage?> FindCheckpointPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct) =>
+            Task.FromResult(pages.TryGetValue((cycle.CycleId, queryKey, page), out var data) ? data : null);
+
+        public Task SavePageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementCachedPage data, CancellationToken ct)
+        {
+            pages[(cycle.CycleId, queryKey, page)] = data;
+            return Task.CompletedTask;
+        }
+
+        public Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, byte[] checksum, CancellationToken ct) => Task.CompletedTask;
+
+        public Task ResetCheckpointAsync(ProcurementReadCycle cycle, string queryKey, CancellationToken ct)
+        {
+            foreach (var key in pages.Keys.Where(key => key.Cycle == cycle.CycleId && key.Query == queryKey)) pages.TryRemove(key, out _);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class IssueFixture : HttpMessageHandler
+    {
+        public bool FailIssuePage { get; set; } = true;
+        public ConcurrentQueue<(string Entity, string Scope, string Project, int Page, bool IdsOnly)> Requests { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var body = document.RootElement;
+            var entity = body.GetProperty("EntityFullName").GetString()!.Split('.').Last();
+            var filter = body.GetProperty("Filters").EnumerateArray().Last();
+            var scope = filter.GetProperty("Field").GetString()!;
+            var project = filter.GetProperty("Value").GetString()!;
+            var page = body.GetProperty("PageIndex").GetInt32();
+            var onlyIds = body.GetProperty("ReturnFields").GetArrayLength() == 1;
+            Requests.Enqueue((entity, scope, project, page, onlyIds));
+            if (entity != "MaterialDeliveryDocLine" || scope != "Project.Code") return Response([]);
+            if (project == "P2") return Response([Row(201, "P2")]);
+            if (page == 1) return Response([Row(101, "P1"), Row(102, "P1")]);
+            if (page == 3) return Response([Row(105, "P1")]);
+            return FailIssuePage ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : Response([Row(103, "P1"), Row(104, "P1")]);
+        }
+
+        private static HttpResponseMessage Response(object[] rows) => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { ResCode = 0, Data = rows }) };
+        private static object Row(int id, string project) => new
+        {
+            ID = id, SysVersion = 1, ModifiedOn = "2026-12-26 09:00:00", DocLineNo = 1,
+            MaterialDeliveryDoc = new { Org = new { Code = "7" }, DocNo = $"ISSUE-{id}", DocState = 2, IssueType = 0,
+                ConfirmDate = "2026-12-26 09:00:00" },
+            Project = new { Code = project }, ItemInfo = new { Code = "M001", Name = "测试材料" },
+            IssueUOM = new { Name = "件" }, IssuedQtyUOM = 1
+        };
+    }
+}

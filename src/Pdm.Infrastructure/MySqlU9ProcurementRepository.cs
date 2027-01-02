@@ -145,8 +145,8 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
         }
         await connection.ExecuteAsync(new CommandDefinition("""
             INSERT INTO u9_procurement_sync_run(
-                id,trigger_kind,status,source_row_count,stored_row_count,project_count,last_error,started_at,completed_at)
-            VALUES(@Id,@TriggerKind,@Status,@SourceRowCount,@StoredRowCount,@ProjectCount,@LastError,@StartedAt,@CompletedAt)
+                id,trigger_kind,status,source_row_count,stored_row_count,project_count,last_error,started_at,completed_at,document_band)
+            VALUES(@Id,@TriggerKind,@Status,@SourceRowCount,@StoredRowCount,@ProjectCount,@LastError,@StartedAt,@CompletedAt,@DocumentBand)
             ON DUPLICATE KEY UPDATE
                 status=VALUES(status),source_row_count=VALUES(source_row_count),stored_row_count=VALUES(stored_row_count),
                 project_count=VALUES(project_count),last_error=VALUES(last_error),completed_at=VALUES(completed_at)
@@ -160,7 +160,8 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
             run.ProjectCount,
             run.LastError,
             run.StartedAt,
-            run.CompletedAt
+            run.CompletedAt,
+            run.DocumentBand
         }, cancellationToken: cancellationToken));
         return run;
     }

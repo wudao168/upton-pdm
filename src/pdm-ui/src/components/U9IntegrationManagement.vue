@@ -517,20 +517,21 @@ async function saveProcurementSyncSettings() {
 async function runProcurementSyncNow(mode = '') {
   if (!props.canManageBase || procurementSyncStarting.value || procurementRunning.value) return
   const context = procurementContext
+  const resumeId = mode === 'resume' ? procurementRun.value?.id : undefined
   const code = mode === 'project' ? procurementProjectCode.value.trim() : ''
   if (mode === 'project' && !code) return
   const scope = mode === 'full' ? '全部启用项目的完整历史' : code ? `${code} 所属主子项目的完整历史` : procurementScope
   try {
     await ElMessageBox.confirm(
-      `立即从 U9C 读取${scope}？同步成功后更新相关快照。`,
+      resumeId ? '继续上一轮同步？已保存的明细直接复用，补齐后更新快照。' : `立即从 U9C 读取${scope}？同步成功后更新相关快照。`,
       procurementSyncTitle,
-      { confirmButtonText: '立即同步', cancelButtonText: '取消' },
+      { confirmButtonText: resumeId ? '继续同步' : '立即同步', cancelButtonText: '取消' },
     )
   } catch { return }
   if (context !== procurementContext || procurementRunning.value || procurementSyncStarting.value) return
   procurementSyncStarting.value = true
   try {
-    await startU9ProcurementFullSync(props.token, mode, code)
+    await startU9ProcurementFullSync(props.token, mode, code, resumeId)
     if (context !== procurementContext) return
     ElMessage.success(`${procurementSyncTitle}已在后台启动。`)
     window.clearTimeout(procurementStartTimer)
@@ -716,7 +717,7 @@ const procurementSyncStatusText = computed(() => {
   const run = procurementRun.value
   if (!run) return '尚未同步'
   if (run.status === 'Running') return '同步中'
-  if (run.status === 'Failed') return '同步失败'
+  if (run.status === 'Failed') return run.progress?.deferredBatches ? '等待补读' : '同步失败'
   if (run.status === 'Interrupted') return '同步已中断'
   if (run.status !== 'Succeeded') return '状态待确认'
   const seconds = run.progress ? Math.round(run.progress.elapsedMs / 1000)
@@ -725,7 +726,7 @@ const procurementSyncStatusText = computed(() => {
   return '同步成功 · ' + (seconds >= 60 ? Math.floor(seconds / 60) + ' 分 ' : '') + seconds % 60 + ' 秒'
 })
 const procurementSyncTagType = computed(() => procurementSyncStatus.value?.latestRun?.status === 'Succeeded' ? 'success'
-  : procurementSyncStatus.value?.latestRun?.status === 'Failed' ? 'danger'
+  : procurementSyncStatus.value?.latestRun?.status === 'Failed' ? procurementRun.value?.progress?.deferredBatches ? 'warning' : 'danger'
     : ['Running', 'Interrupted'].includes(procurementSyncStatus.value?.latestRun?.status ?? '') ? 'warning' : 'info')
 
 function formatSyncTime(value?: string | null, timeZone?: string) {
@@ -964,7 +965,7 @@ onMounted(() => {
           <SquareLoader v-if="procurementSyncLoading" overlay :label="`正在读取${procurementSyncName}状态`" />
           <header class="u9-card-heading">
             <div><h2>{{ procurementSyncTitle }}</h2><p>从 U9C 只读获取{{ procurementScope }}，用于备料、项目预算和风险统计。包含历史单据，不按 BOM 物料逐条查询。采购分析和库存另行同步。</p></div>
-            <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" :disabled="procurementRunning" @click="runProcurementSyncNow()">立即同步</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
+            <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" :disabled="procurementRunning" @click="runProcurementSyncNow(procurementRun?.canResume ? 'resume' : '')">{{ procurementRun?.canResume ? '继续同步' : '立即同步' }}</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
           </header>
           <div class="u9-actions">
             <el-input v-model="procurementProjectCode" aria-label="指定同步的项目号" placeholder="项目号" style="width: 140px" />

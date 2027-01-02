@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Upton.Pdm.Application;
 using Upton.Pdm.Domain;
 
@@ -13,6 +14,10 @@ public sealed partial class U9OpenApiClient
     private const int ProcurementShipmentBatchSize = 100;
     private const string PurchaseReceiptType = "RCV01";
     private const string PurchaseOrderEntity = "UFIDA.U9.PM.PO.POLine";
+    private sealed class ProcurementPageUnavailableException(string message, int? sourceCode = null) : PdmRuleException(message)
+    {
+        public int? SourceCode { get; } = sourceCode;
+    }
     private static readonly string[] TrackingOrderFields = ["ID", "DocLineNo", "PurchaseOrder.Org.Code", "PurchaseOrder.DocNo",
         "PurchaseOrder.BusinessDate", "CreatedOn", "Project.Code", "Project.ShortName", "SeiBanCode", "ItemInfo.ItemCode",
         "ItemInfo.ItemName", "PurQtyTU", "PurchaseOrder.Cancel.Canceled", "NetMnyAC", "Status", "Cancel.Canceled",
@@ -162,7 +167,9 @@ public sealed partial class U9OpenApiClient
             int index = 0;
             foreach (var batch in orders.Keys.Chunk(shipSize))
             {
-                var rows = await QueryPurchaseShipmentsAsync(baseUrl, session, batch, cancellationToken, ++index, (orders.Count + shipSize - 1) / shipSize);
+                var rows = await session.ReadBatchAsync(token => QueryPurchaseShipmentsAsync(baseUrl, session, batch, token, ++index,
+                    (orders.Count + shipSize - 1) / shipSize), cancellationToken);
+                if (rows is null) continue;
                 var expected = batch.ToHashSet(StringComparer.Ordinal);
                 if (rows.Any(row => !expected.Contains(EntityText(row, "POLine.ID") ?? "")))
                     throw new PdmRuleException("U9C采购交期查询返回范围外明细或缺少采购行标识，已保留上次采购快照。");
@@ -177,6 +184,7 @@ public sealed partial class U9OpenApiClient
                     output[i] = output[i] with { DeliveryDate = Latest("DeliveryDate"), LatestDeliveryDate = Latest("PlanArriveDate") };
                 }
         }
+        if (session.DeferredBatches > 0) throw new ProcurementBatchesPendingException(session.DeferredBatches);
         return new(0, true, null, output);
     }
 
@@ -221,9 +229,10 @@ public sealed partial class U9OpenApiClient
             values.Where(value => !value.Contains(',')).Chunk(limit)
                 .Concat(values.Where(value => value.Contains(',')).Select(value => new[] { value }));
         int batchIndex = 0, batchCount = 0;
-        Task<IReadOnlyList<JsonElement>> Read(string field, string[] values, string[] select, CancellationToken token) =>
-            QueryProcurementEntityPagesAsync(baseUrl, session, entity, select, [.. fixedFilters, ProcurementFilter(field, values)], token,
-                kind + (field == "Project.Code" ? ".Project" : field == subproject ? ".Seiban" : ".Source"), batchIndex, batchCount);
+        Task<IReadOnlyList<JsonElement>?> Read(string field, string[] values, string[] select, CancellationToken token) =>
+            session.ReadBatchAsync(inner => QueryProcurementEntityPagesAsync(baseUrl, session, entity, select,
+                [.. fixedFilters, ProcurementFilter(field, values)], inner,
+                kind + (field == "Project.Code" ? ".Project" : field == subproject ? ".Seiban" : ".Source"), batchIndex, batchCount), token);
 
         var rows = new Dictionary<string, JsonElement>();
         var groups = Batches(codes).ToArray();
@@ -235,9 +244,9 @@ public sealed partial class U9OpenApiClient
                 token => Read("Project.Code", batch, fields, token),
                 token => Read(subproject, batch, fields, token), ct);
             // 不依赖返回先后，仍按项目号在前、制番号在后的顺序合并同一行。
-            foreach (var row in projectRows)
+            foreach (var row in projectRows ?? [])
                 rows[EntityText(row, "ID")!] = row;
-            foreach (var row in seibanRows)
+            foreach (var row in seibanRows ?? [])
                 rows[EntityText(row, "ID")!] = row;
         }
 
@@ -250,6 +259,7 @@ public sealed partial class U9OpenApiClient
             {
                 batchIndex++;
                 var links = await Read(linkedField, batch, ["ID"], ct);
+                if (links is null) continue;
                 var missing = links.Select(link => EntityText(link, "ID")!).Where(id => !rows.ContainsKey(id)).ToArray();
                 if (missing.Length == 0) continue;
                 var sources = batch.ToHashSet(StringComparer.Ordinal);
@@ -258,8 +268,10 @@ public sealed partial class U9OpenApiClient
                     // 部分 U9C 版本可按来源行过滤出库单，但返回的来源字段为空。
                     // 补查时同时约束原来源和明细行号。归属仍由上层按实际返回的项目和来源证据判定。
                     var pending = ids.ToHashSet(StringComparer.Ordinal);
-                    var details = await QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields,
-                        [.. fixedFilters, ProcurementFilter("ID", ids), ProcurementFilter(linkedField, batch)], ct, kind + ".Missing", batchIndex, batchCount);
+                    var details = await session.ReadBatchAsync(token => QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields,
+                        [.. fixedFilters, ProcurementFilter("ID", ids), ProcurementFilter(linkedField, batch)], token,
+                        kind + ".Missing", batchIndex, batchCount), ct);
+                    if (details is null) continue;
                     foreach (var row in details)
                     {
                         var id = EntityText(row, "ID")!;
@@ -284,6 +296,7 @@ public sealed partial class U9OpenApiClient
         private Lease current = new(token);
         private readonly SemaphoreSlim renewal = new(1, 1);
         private int pagesRead;
+        private int deferredBatches;
         private sealed record FailedPage(string Entity, int Page);
         private FailedPage? failure;
         public Lease Current => Volatile.Read(ref current);
@@ -300,6 +313,20 @@ public sealed partial class U9OpenApiClient
         public string? Entity => failure?.Entity;
         public int Page => failure?.Page ?? 0;
         public int PagesRead => pagesRead;
+        public int DeferredBatches => Volatile.Read(ref deferredBatches);
+
+        public async Task<IReadOnlyList<JsonElement>?> ReadBatchAsync(Func<CancellationToken, Task<IReadOnlyList<JsonElement>>> read,
+            CancellationToken ct)
+        {
+            try { return await read(ct); }
+            catch (ProcurementPageUnavailableException) when (Cycle?.DeferUnavailableBatches == true && !ct.IsCancellationRequested)
+            {
+                Interlocked.Increment(ref deferredBatches);
+                Timings?.DeferredBatch();
+                U9SyncTrace.Count("待补读的采购批次", 1);
+                return null;
+            }
+        }
 
         public void CompletePage()
         {
@@ -338,34 +365,88 @@ public sealed partial class U9OpenApiClient
         using var shared = session.Timings is null && stage is not null ? U9SyncTrace.Stage(stage) : null;
         var query = new ProcurementPageQuery(entity, fields, filters, stage, batch, batches, session);
         var page = 1;
+        ProcurementPageUnavailableException? pending = null;
+        var previousPageFailed = false;
         try
         {
             for (; ; page++)
             {
-                var rows = await ReadVerifiedPageAsync(baseUrl, session, query, page, timing, cancellationToken);
-                if (session.Timings is null && stage is not null) U9SyncTrace.Count(stage, rows.Length, 1);
+                var cached = session.Cycle is { Resuming: true, CheckpointsEnabled: true } resume
+                    ? UnpackPage(await resume.Store.FindCheckpointPageAsync(resume, query.Key, page, cancellationToken)) : null;
+                JsonElement[] rows;
+                byte[]? unchangedChecksum = null;
+                if (cached is not null)
+                {
+                    rows = cached;
+                    session.Timings?.ReplayCheckpoint(1, rows.Length);
+                    session.CompletePage();
+                    U9SyncTrace.Count("直接续读已保存的采购页", rows.Length, 1);
+                }
+                else
+                {
+                    try
+                    {
+                        (rows, unchangedChecksum) = await ReadVerifiedPageAsync(baseUrl, session, query, page, timing, cancellationToken);
+                    }
+                    catch (ProcurementPageUnavailableException error) when (session.Cycle?.DeferUnavailableBatches == true)
+                    {
+                        RecordPageFailure(error);
+                        pending ??= error;
+                        // 一页失败后尝试下一页。连续两页均失败时把后续交给下一轮，避免在未知末页的情况下反复请求。
+                        if (previousPageFailed) break;
+                        previousPageFailed = true;
+                        continue;
+                    }
+                    if (session.Timings is null && stage is not null) U9SyncTrace.Count(stage, rows.Length, 1);
+                }
+                previousPageFailed = false;
                 foreach (var row in rows)
                 {
                     var id = EntityText(row, "ID");
                     if (string.IsNullOrWhiteSpace(id) || !ids.Add(id))
+                    {
+                        if (session.Cycle is { DeferUnavailableBatches: true } inconsistent)
+                        {
+                            if (inconsistent.CheckpointsEnabled)
+                                await inconsistent.Store.ResetCheckpointAsync(inconsistent, query.Key, cancellationToken);
+                            throw new ProcurementPageUnavailableException("U9C采购分页存在重复行，本查询批次待补读。");
+                        }
                         throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{entity}；保留上一份快照。");
+                    }
                     result.Add(row);
                 }
-                if (rows.Length < session.PageSize) return result;
+                if (cached is null && session.Cycle is { } cycle)
+                {
+                    if (unchangedChecksum is not null)
+                        await cycle.Store.TouchPageAsync(cycle, query.Key, page, unchangedChecksum, cancellationToken);
+                    else if (cycle.CheckpointsEnabled || query.Versioned && rows.Length > 0 && rows.All(row => HasVersion(row)))
+                        await cycle.Store.SavePageAsync(cycle, query.Key, page, PackPage(rows), cancellationToken);
+                }
+                if (rows.Length < session.PageSize) break;
             }
         }
-        catch
+        catch (Exception error)
+        {
+            RecordPageFailure(error);
+            throw;
+        }
+        if (pending is not null) throw pending;
+        return result;
+
+        void RecordPageFailure(Exception error)
         {
             timing?.FailedPage(page, batch, batches);
             session.RecordFailure(entity, page);
-            throw;
+            if (error is ProcurementPageUnavailableException deferred)
+                logger?.LogWarning("U9C 采购明细批次待补读，实体 {Entity}，第 {Batch} 批第 {Page} 页，接口状态 {Code}。",
+                    entity, batch, page, deferred.SourceCode);
         }
     }
 
     // 这里只处理固定实体读取的网络重试。令牌续期由上层根据 U9C 业务返回码发起。
     private async Task<HttpResponseMessage> ReadCommonEntityPageAsync(
         string baseUrl, string token, string payload, CancellationToken cancellationToken,
-        U9ProcurementTimings.Measurement? timing = null, int page = 0)
+        U9ProcurementTimings.Measurement? timing = null, int page = 0, bool deferTimeout = false)
     {
         var endpoint = BuildEndpoint(baseUrl, "/webapi/CommonEntity/Query");
         for (var attempt = 0; ; attempt++)
@@ -398,6 +479,10 @@ public sealed partial class U9OpenApiClient
             catch (OperationCanceledException) when (canRetry && !cancellationToken.IsCancellationRequested)
             {
                 // A configured request timeout can be retried for this read. Cancellation of the whole run still propagates.
+            }
+            catch (OperationCanceledException) when (deferTimeout && !cancellationToken.IsCancellationRequested)
+            {
+                throw new ProcurementPageUnavailableException("U9C采购明细单次请求超时，本查询批次待补读。");
             }
             finally
             {

@@ -68,10 +68,7 @@ public sealed class U9ProcurementSyncHostedService(
             var normal = await repository.LastDocumentCheckAsync(trigger, 2, cancellationToken);
             var band = wide is null || policy.HistoricalDocumentSchedule.Next(wide, now) <= now ? 3
                 : policy.OrdinaryDocumentSchedule.Next(normal, now) <= now ? 2 : 1;
-            var days = wide is null ? (int?)null : band switch
-            {
-                3 => policy.HistoricalDocumentDays, 2 => policy.OrdinaryDocumentDays, _ => policy.RecentDocumentDays
-            };
+            var days = wide is null ? (int?)null : policy.DocumentDays(band);
             coordinator.TryStart(SystemActor, trigger, documentDays: days, documentBand: band, due: due);
             return;
         }

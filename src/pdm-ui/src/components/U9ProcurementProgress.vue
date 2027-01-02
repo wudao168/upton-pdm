@@ -35,13 +35,16 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
 <template>
   <section v-if="live || progress || delayed" class="procurement-progress" aria-label="项目采购同步进度">
     <div class="progress-head">
-      <strong role="status">{{ live ? (progress?.stage ?? '等待服务返回进度') : run.status === 'Succeeded' ? '本轮已完成' : progress ? '停止于' + progress.stage : '状态待刷新' }}</strong>
+      <strong role="status">{{ live ? (progress?.stage ?? '等待服务返回进度') : run.status === 'Succeeded' ? '本轮已完成'
+        : progress?.deferredBatches ? '等待补读' : progress ? '停止于' + progress.stage : '状态待刷新' }}</strong>
       <span v-if="progress?.mode">{{ progress.resuming ? '断点续传 · ' : '' }}{{ progress.mode }}</span>
       <span v-if="live">已运行 {{ duration((progress?.elapsedMs ?? fallback) + tick) }}</span>
       <span v-else-if="longest?.name">耗时最长 · {{ longest.name }} {{ duration(longest.elapsedMs) }}</span>
       <span v-if="progress?.projectCount != null">项目编号 {{ progress.projectCount.toLocaleString('zh-CN') }} 个</span>
       <span v-if="progress && progress.pages">已校验 {{ progress.pages }} 页 · 原始记录 {{ progress.rows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.reusedRows">已复用 {{ progress.reusedRows.toLocaleString('zh-CN') }} 行</span>
+      <span v-if="progress?.checkpointPages">从断点直接恢复 {{ progress.checkpointPages.toLocaleString('zh-CN') }} 页</span>
+      <span v-if="progress?.deferredBatches">待补读 {{ progress.deferredBatches.toLocaleString('zh-CN') }} 批</span>
       <span v-if="progress?.loadedRows">已读明细 {{ progress.loadedRows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.fallbackPages">整页重读 {{ progress.fallbackPages }} 页</span>
       <span v-if="progress?.retries">重试 {{ progress.retries }} 次</span>
@@ -65,7 +68,7 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
         <small v-if="stage.pages">{{ stage.pages }} 页 · {{ stage.rows.toLocaleString('zh-CN') }} 行</small>
       </div>
     </div>
-    <p v-if="progress?.fullCheckHours">首次全量读取，以后逐页核对行号和版本，每 {{ progress.fullCheckHours }} 小时全量复核一次。中断后可续传，整轮核对通过才更新快照。</p>
+    <p v-if="progress?.fullCheckHours">每 {{ progress.fullCheckHours }} 小时全量复核一次。断点续传直接复用已保存的页，跳过失败页后继续读取，补齐后更新快照。</p>
     <p v-if="progress && progress.pages">原始记录包含版本核对、多路匹配和关联补查，去重后才计入快照。各阶段用时包含该阶段的并行查询。</p>
   </section>
 </template>

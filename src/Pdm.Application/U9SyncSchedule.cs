@@ -80,6 +80,13 @@ public sealed record U9SyncTimingPolicy
     public U9SyncSchedule HistoricalDocumentSchedule { get; init; } = new("Weekly", 1, At: new(3, 0));
     public bool TrackOpenDocuments { get; init; } = true;
 
+    public int DocumentDays(int band) => band switch
+    {
+        3 => HistoricalDocumentDays,
+        2 => OrdinaryDocumentDays,
+        _ => RecentDocumentDays
+    };
+
     public void Validate()
     {
         if (Schedule is null || OrdinarySchedule is null || OrdinaryDocumentSchedule is null || HistoricalDocumentSchedule is null)

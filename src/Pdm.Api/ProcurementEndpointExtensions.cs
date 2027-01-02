@@ -153,12 +153,30 @@ public static class ProcurementEndpointExtensions
             U9ProcurementService service,
             U9ProcurementSyncCoordinator coordinator,
             IPdmRepository repository,
+            IU9ProcurementRepository store,
+            IU9SyncPolicyStore policies,
             CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
-            _ = await service.GetSettingsAsync(actor, role, cancellationToken);
+            var settings = await service.GetSettingsAsync(actor, role, cancellationToken);
             var projectCode = context.Request.Query["projectCode"].ToString().Trim();
-            var full = context.Request.Query["mode"] == "full";
+            var mode = context.Request.Query["mode"].ToString();
+            var trigger = projectCode.Length > 0 ? "Project" : mode == "full" ? "Full" : "Manual";
+            var documentBand = 0;
+            int? documentDays = null;
+            if (mode == "resume" && projectCode.Length == 0)
+            {
+                var latest = await service.GetLatestRunAsync(cancellationToken);
+                if (latest is null || !CanResume(latest) || latest.Id.ToString() != context.Request.Query["runId"].ToString())
+                    return Results.Conflict(new { Message = "可续跑的同步记录已变化，请刷新状态后再试。" });
+                trigger = latest.TriggerKind;
+                documentBand = latest.DocumentBand;
+                if (documentBand > 0 && await store.LastDocumentCheckAsync(trigger, 3, cancellationToken) is not null)
+                {
+                    var policy = await policies.ReadAsync("procurement", null, cancellationToken) ?? U9SyncPolicyDefaults.Procurement(settings);
+                    documentDays = policy.DocumentDays(documentBand);
+                }
+            }
             if (projectCode.Length > 0)
             {
                 var headers = await repository.ListProjectHeadersAsync(cancellationToken);
@@ -174,7 +192,7 @@ public static class ProcurementEndpointExtensions
                     if (!await repository.HasProjectReadAccessAsync(related.Id, actor, role, cancellationToken))
                         throw new UnauthorizedAccessException("当前账号无法查看该项目组的全部启用项目，请由具备项目组权限的人员补查。");
             }
-            if (!coordinator.TryStart(actor, projectCode.Length > 0 ? "Project" : full ? "Full" : "Manual", projectCode))
+            if (!coordinator.TryStart(actor, trigger, projectCode, documentDays, documentBand))
                 return Results.Conflict(new { Message = "项目采购与出入库同步正在运行，请稍后刷新状态。" });
             return Results.Accepted("/api/u9-procurement-sync/status", new { Message = "U9C 项目采购与出入库同步已在后台启动。" });
         });
@@ -182,6 +200,10 @@ public static class ProcurementEndpointExtensions
 
     private static DateTimeOffset? LastAttempt(IReadOnlyList<U9ProcurementSyncRun> runs) =>
         runs.FirstOrDefault() is { } run ? run.CompletedAt ?? run.StartedAt : null;
+
+    private static bool CanResume(U9ProcurementSyncRun run) =>
+        run.Status is U9InventorySyncStatus.Failed or U9InventorySyncStatus.Interrupted &&
+        run.TriggerKind is "Manual" or "Full" or "ScheduledActive" or "ScheduledOrdinary";
 
     private static object MapSettings(U9ProcurementSyncSettings settings) => new
     {
@@ -197,6 +219,7 @@ public static class ProcurementEndpointExtensions
         Progress = progress ?? run.SavedProgress,
         run.Id,
         run.TriggerKind,
+        CanResume = CanResume(run),
         Status = run.Status.ToString(),
         run.SourceRowCount,
         run.StoredRowCount,

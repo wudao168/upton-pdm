@@ -107,8 +107,9 @@ public sealed partial class U9ProcurementServiceTests
             Assert.Null((await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             fixture.Projects.Enabled = true;
             handler.FailAfterPr = true;
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run());
+            await Assert.ThrowsAsync<ProcurementBatchesPendingException>(() => Run());
             Assert.Null((await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
+            Assert.True((await store.GetLatestRunAsync(default))!.SavedProgress!.DeferredBatches > 0);
             handler.FailAfterPr = false;
             var resume = await Run();
             Assert.True(resume.Resuming);

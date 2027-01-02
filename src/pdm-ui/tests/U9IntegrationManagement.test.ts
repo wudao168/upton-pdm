@@ -354,8 +354,37 @@ describe('U9IntegrationManagement', () => {
       expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
       await synchronize.trigger('click')
       await flushPromises()
-      expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token', '', '')
+      expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token', '', '', undefined)
       expect(confirm.mock.calls[0][0]).toContain('同步成功后更新相关快照')
+    } finally {
+      confirm.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('从等待补读的记录继续同一轮同步', async () => {
+    api.getU9ProcurementSyncStatus.mockResolvedValue({
+      settings: { autoSyncEnabled: false, syncIntervalMinutes: 15, queryPath: '/webapi/CommonEntity/Query' },
+      latestRun: {
+        id: 'full-run', triggerKind: 'Full', status: 'Failed', canResume: true,
+        lastError: '有 1 个批次待补读。其余批次已继续处理，完整快照将在补齐后更新。',
+        startedAt: '2027-01-01T00:00:00Z', completedAt: '2027-01-01T00:10:00Z',
+        progress: { stage: '材料出库', elapsedMs: 600000, pending: [], stages: [], deferredBatches: 1, checkpointPages: 2609 },
+      },
+    })
+    const wrapper = mountPage()
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    try {
+      await wrapper.setProps({ active: true })
+      await wrapper.get('#tab-material-sync').trigger('click')
+      await wrapper.get('#tab-procurement').trigger('click')
+      await flushPromises()
+      const card = wrapper.get('[aria-label="U9C 备料同步"]')
+      expect(card.text()).toContain('等待补读')
+      expect(card.text()).toContain('从断点直接恢复 2,609 页')
+      await card.findAll('button').find(button => button.text() === '继续同步')!.trigger('click')
+      await flushPromises()
+      expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token', 'resume', '', 'full-run')
     } finally {
       confirm.mockRestore()
       wrapper.unmount()

@@ -2924,6 +2924,8 @@ export interface U9ProcurementProgress {
   loadedRows?: number
   reusedPages?: number
   fallbackPages?: number
+  checkpointPages?: number
+  deferredBatches?: number
   failedPage?: { scope: string; page: number; elapsedMs: number; batch: number; batches: number; action: string } | null
   projectCount?: number | null
   pages: number
@@ -2940,6 +2942,7 @@ export interface U9ProcurementProgress {
 export interface U9ProcurementSyncRun {
   progress?: U9ProcurementProgress | null
   id: string
+  canResume?: boolean
   triggerKind: string
   status: 'Running' | 'Succeeded' | 'Failed' | 'Interrupted'
   sourceRowCount: number

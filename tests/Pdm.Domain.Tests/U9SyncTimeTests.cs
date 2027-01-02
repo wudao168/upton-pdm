@@ -138,7 +138,10 @@ public sealed class U9SyncTimeTests
             var open = Row("open", "P1", 100, 2);
             await store.ReplaceSnapshotAsync(initial,
                 [historical, open, Row("remove", "P1", 1, 2), Row("keep", "P2", 1, 2)], now, default);
-            var activeRead = await store.BeginReadAsync(Guid.NewGuid(), "active", initial, now,
+            var activeRun = new U9ProcurementSyncRun(Guid.NewGuid(), "ScheduledActive",
+                U9InventorySyncStatus.Running, 0, 0, 1, null, now, null) { DocumentBand = 1 };
+            await store.SaveRunAsync(activeRun, default);
+            var activeRead = await store.BeginReadAsync(activeRun.Id, "active", initial, now,
                 new() { ReadSlot = 2 }, default);
             var payload = new ProcurementCachedPage([1, 2], new byte[32]);
             await store.SavePageAsync(activeRead, "active-query", 1, payload, default);
@@ -147,6 +150,8 @@ public sealed class U9SyncTimeTests
                 new() { ReadSlot = 2 }, default);
             Assert.True(resumed.Resuming);
             Assert.Equal(payload.Payload, (await store.FindPageAsync(resumed, "active-query", 1, default))?.Payload);
+            Assert.Equal(payload.Payload, (await store.FindCheckpointPageAsync(resumed, "active-query", 1, default))?.Payload);
+            Assert.Equal(1, (await store.ListRunsAsync("ScheduledActive", 1, default))[0].DocumentBand);
             var run = new U9ProcurementSyncRun(Guid.NewGuid(), "ScheduledActive",
                 U9InventorySyncStatus.Running, 0, 0, 1, null, now, null);
             await store.SaveRunAsync(run, default);
@@ -164,7 +169,9 @@ public sealed class U9SyncTimeTests
             var retained = Assert.Single(await store.ListForProjectAsync("P2", null, default));
             Assert.Equal(now, retained.RefreshedAt);
             Assert.Equal(run.Id, retained.SnapshotRunId);
-            Assert.Equal(1, Assert.Single(await store.ListRunsAsync("ScheduledActive", 2, default)).DocumentBand);
+            var finishedRun = Assert.Single(await store.ListRunsAsync("ScheduledActive", 2, default),
+                item => item.Status == U9InventorySyncStatus.Succeeded);
+            Assert.Equal(1, finishedRun.DocumentBand);
         }
         finally
         {

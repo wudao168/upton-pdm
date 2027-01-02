@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Globalization;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Upton.Pdm.Application;
@@ -8,8 +9,7 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class U9OpenApiClient
 {
-    // 分页没有稳定的服务端快照令牌。不能按旧页码跳过前面的行，也不能靠最大修改时间推断删除。
-    // 查询身份包含完整筛选、投影和分页参数。来源行 ID 清单每轮原样重读，不缓存 ID 存在性。
+    // 查询身份包含完整筛选、投影和分页参数。已结束的批次只在同一轮中直接复用。
     private sealed class ProcurementPageQuery(string entity, string[] fields, object[] filters, string? stage,
         int batch, int batches, ProcurementReadSession session)
     {
@@ -70,7 +70,7 @@ public sealed partial class U9OpenApiClient
         }
     }
 
-    private async Task<JsonElement[]> ReadVerifiedPageAsync(string baseUrl, ProcurementReadSession session,
+    private async Task<(JsonElement[] Rows, byte[]? UnchangedChecksum)> ReadVerifiedPageAsync(string baseUrl, ProcurementReadSession session,
         ProcurementPageQuery query, int page, U9ProcurementTimings.Measurement? timing, CancellationToken ct)
     {
         var cycle = session.Cycle;
@@ -165,19 +165,10 @@ public sealed partial class U9OpenApiClient
             rows = await FetchPageAsync(baseUrl, session, query, query.Fields, query.Filters, page,
                 "按原字段读取", timing, ct, false);
         }
-        if (cycle is not null && query.Versioned && rows.Length > 0)
-        {
-            // 当前行顺序由这次的清单决定。整页复用只更新核对标记，不重写压缩明细。
-            if (unchangedCachedPage && cached is not null)
-                await cycle.Store.TouchPageAsync(cycle, query.Key, page, cached.Checksum, ct);
-            else if (rows.All(row => HasVersion(row)))
-                await cycle.Store.SavePageAsync(cycle, query.Key, page, PackPage(rows), ct);
-            else
-                fallback = true;
-        }
+        if (query.Versioned && rows.Length > 0 && !rows.All(row => HasVersion(row))) fallback = true;
         if (query.Fields.Length > 1)
             session.Timings?.VerifiedPage(reused, rows.Length - reused, fallback);
-        return rows;
+        return (rows, unchangedCachedPage ? cached?.Checksum : null);
     }
 
     private sealed record ProcurementChangeBatch(string[] Ids, string? DateValues);
@@ -272,7 +263,10 @@ public sealed partial class U9OpenApiClient
         while (true)
         {
             var current = session.Current;
-            using var response = await ReadCommonEntityPageAsync(baseUrl, current.Token, payload, ct, timing, page);
+            var defer = session.Cycle?.DeferUnavailableBatches == true;
+            using var response = await ReadCommonEntityPageAsync(baseUrl, current.Token, payload, ct, timing, page, defer);
+            if (defer && response.Headers.RetryAfter is null && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout))
+                throw new ProcurementPageUnavailableException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。", (int)response.StatusCode);
             if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
             using var document = ParseJson(await response.Content.ReadAsStringAsync(ct), "U9C采购实体查询响应不是有效JSON。");
             var root = document.RootElement;
@@ -292,11 +286,12 @@ public sealed partial class U9OpenApiClient
                 if (versioned && (message?.Contains("SysVersion", StringComparison.OrdinalIgnoreCase) == true ||
                     message?.Contains("ModifiedOn", StringComparison.OrdinalIgnoreCase) == true))
                     throw new UnsupportedVersionFieldsException();
+                if (defer && code >= 500) throw new ProcurementPageUnavailableException($"U9C采购实体查询失败（{query.Entity}, ResCode={code}）：{message}。", code);
                 throw new PdmRuleException($"U9C采购实体查询失败（{query.Entity}, ResCode={code}）：{message}。");
             }
             if (!TryGet(root, "Data", out var data) || data.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
                 || data.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(data.GetString()))
-                throw new PdmRuleException("U9C采购实体查询未返回明细集合，无法确认是否为空。");
+                throw PageValidationFailure("U9C采购实体查询未返回明细集合，无法确认是否为空。");
             // 直接复制数组元素一次。兼容接口将 Data 序列化为字符串的旧形式。
             var rows = data.ValueKind == JsonValueKind.Array
                 ? data.EnumerateArray().Select(item => item.Clone()).ToArray()
@@ -306,14 +301,16 @@ public sealed partial class U9OpenApiClient
             {
                 var id = EntityText(item, "ID");
                 if (string.IsNullOrWhiteSpace(id) || !ids.Add(id))
-                    throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{query.Entity}；保留上一份快照。");
+                    throw PageValidationFailure($"U9C采购实体分页返回空或重复ID：{query.Entity}；保留上一份快照。");
             }
             if ((session.Cycle is not null || query.StandardOrders && versioned) && (rows.Length > session.PageSize || ReadInt(root, "TotalCount") is > 0 and var total &&
                 rows.Length != Math.Clamp(total - (page - 1) * session.PageSize, 0, session.PageSize)))
-                throw new PdmRuleException("U9C采购明细与返回总数不符，已保留上次采购快照。");
+                throw PageValidationFailure("U9C采购明细与返回总数不符，已保留上次采购快照。");
             timing?.Page(rows.Length);
             session.CompletePage();
             return rows;
+
+            PdmRuleException PageValidationFailure(string detail) => defer ? new ProcurementPageUnavailableException(detail) : new PdmRuleException(detail);
         }
     }
 }

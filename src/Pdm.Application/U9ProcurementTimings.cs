@@ -16,6 +16,8 @@ public sealed record U9ProcurementProgress(
     public long LoadedRows { get; init; }
     public int ReusedPages { get; init; }
     public int FallbackPages { get; init; }
+    public int CheckpointPages { get; init; }
+    public int DeferredBatches { get; init; }
     public U9ProcurementPageProgress? FailedPage { get; init; }
 }
 public sealed record U9ProcurementStageProgress(string Name, long ElapsedMs, int Pages, long Rows);
@@ -34,6 +36,7 @@ public sealed class U9ProcurementTimings
     private int? fullCheckHours;
     private long reusedRows, loadedRows;
     private int reusedPages, fallbackPages;
+    private int checkpointPages, deferredBatches;
     private U9ProcurementPageProgress? failedPage;
     private readonly long started = Stopwatch.GetTimestamp();
     private long lastAdvance = Stopwatch.GetTimestamp();
@@ -65,6 +68,19 @@ public sealed class U9ProcurementTimings
         }
     }
 
+    public void ReplayCheckpoint(int pages, int rows)
+    {
+        lock (stages)
+        {
+            checkpointPages += pages;
+            reusedPages += pages;
+            reusedRows += rows;
+            lastAdvance = Stopwatch.GetTimestamp();
+        }
+    }
+
+    public void DeferredBatch() { lock (stages) deferredBatches++; }
+
     // 与结束时的诊断计时共用数据。只在状态请求时创建快照，不按页写库或保留业务明细。
     public U9ProcurementProgress? Progress(Guid runId)
     {
@@ -83,6 +99,7 @@ public sealed class U9ProcurementTimings
             {
                 Mode = incremental ? "增量核对" : "全量核对", Resuming = resuming, FullCheckHours = fullCheckHours,
                 ReusedRows = reusedRows, LoadedRows = loadedRows, ReusedPages = reusedPages, FallbackPages = fallbackPages,
+                CheckpointPages = checkpointPages, DeferredBatches = deferredBatches,
                 FailedPage = failedPage
             };
         }

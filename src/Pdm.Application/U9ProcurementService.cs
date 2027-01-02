@@ -326,10 +326,11 @@ public sealed class U9ProcurementService(
         using var total = timings?.Measure("Total");
         var startedAt = timeProvider.GetUtcNow();
         var run = new U9ProcurementSyncRun(Guid.NewGuid(), Required(triggerKind, "触发方式"),
-            U9InventorySyncStatus.Running, 0, 0, 0, null, startedAt, null);
+            U9InventorySyncStatus.Running, 0, 0, 0, null, startedAt, null) { DocumentBand = documentBand };
         if (timings is not null) timings.RunId = run.Id;
         using (timings?.Measure("Start"))
             await procurement.SaveRunAsync(run, cancellationToken);
+        ProcurementReadCycle? cycle = null;
         try
         {
             U9MaterialIntegrationConfiguration configuration;
@@ -365,7 +366,6 @@ public sealed class U9ProcurementService(
                 ScopeBatchSize = sourceOptions.ScopeBatchSize, ShipmentBatchSize = sourceOptions.ShipmentBatchSize,
                 SnapshotBatchSize = sourceOptions.SnapshotBatchSize, MaxConcurrentQueries = sourceOptions.MaxConcurrentQueries
             };
-            ProcurementReadCycle? cycle = null;
             if (procurement is IProcurementReadStore store &&
                 ProcurementQueryPath(settings.QueryPath).TrimEnd('/').Equals("/webapi/CommonEntity/Query", StringComparison.OrdinalIgnoreCase))
             {
@@ -374,7 +374,7 @@ public sealed class U9ProcurementService(
                 cycle = await store.BeginReadAsync(run.Id, scope, settings.CurrentSnapshotRunId, startedAt, options, cancellationToken);
                 if (documentDays.HasValue)
                 {
-                    var today = DateOnly.FromDateTime(startedAt.ToOffset(U9SyncSchedule.BeijingOffset).DateTime);
+                    var today = DateOnly.FromDateTime((cycle.StartedAt ?? startedAt).ToOffset(U9SyncSchedule.BeijingOffset).DateTime);
                     cycle = cycle with { DocumentFrom = today.AddDays(1 - documentDays.Value), DocumentThrough = today,
                         PrioritizeOpenDocuments = policy?.TrackOpenDocuments ?? true };
                 }
@@ -422,6 +422,9 @@ public sealed class U9ProcurementService(
         catch (Exception exception)
         {
             using var failure = timings?.Measure("Failure");
+            if (cycle is { CheckpointsEnabled: true } && exception is PdmRuleException and not ProcurementBatchesPendingException
+                && !cancellationToken.IsCancellationRequested)
+                await cycle.Store.InvalidateCheckpointsAsync(cycle, cancellationToken);
             await procurement.SaveRunAsync(run with
             {
                 Status = exception is OperationCanceledException ? U9InventorySyncStatus.Interrupted : U9InventorySyncStatus.Failed,
@@ -429,6 +432,7 @@ public sealed class U9ProcurementService(
                 {
                     OperationCanceledException => Interrupted,
                     HttpRequestException => Unavailable,
+                    ProcurementBatchesPendingException pending => pending.Message,
                     _ => FailureHint(exception.Message)
                 },
                 CompletedAt = timeProvider.GetUtcNow(),
@@ -456,6 +460,11 @@ public sealed class U9ProcurementService(
     private static string FailureHint(string detail) => detail switch
     {
         Interrupted or Unavailable or NoProjects or Authentication or InvalidData or SyncFailure or ScopeChanged => detail,
+        _ when detail.StartsWith("有 ", StringComparison.Ordinal)
+            && detail.EndsWith(ProcurementBatchesPendingException.MessageSuffix, StringComparison.Ordinal)
+            && detail.Length > 2 + ProcurementBatchesPendingException.MessageSuffix.Length
+            && int.TryParse(detail.AsSpan(2, detail.Length - 2 - ProcurementBatchesPendingException.MessageSuffix.Length), out var count)
+            && count > 0 => detail,
         _ when detail.StartsWith("未读取到启用的项目号", StringComparison.Ordinal) => NoProjects,
         _ when detail.Contains("无法连接到已配置的U9C地址", StringComparison.Ordinal) => Unavailable,
         _ when detail.Contains("请求超时", StringComparison.Ordinal) => Interrupted,
