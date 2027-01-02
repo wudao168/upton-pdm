@@ -176,19 +176,34 @@ public sealed partial class U9OpenApiClient
                 }
             }
         }
+        var shipSize = Math.Clamp((procurementTuning ?? new()).ShipmentBatchSize, 1, 500);
         if (listScope is null && session.DeferredBatches == 0 &&
             session.Cycle is { Full: false, ReuseIssuedAsync: { } reuse })
         {
             await reuse(output, cancellationToken);
             var before = orders.Count;
+            int requisitions = 0, receipts = 0, issues = 0;
             foreach (var row in output)
-                if (row.RecordKind == "PO" && row.RetainFromSnapshot.HasValue) orders.Remove(row.LineId);
-            U9SyncTrace.Count("跳过已出库采购交期", before - orders.Count);
+            {
+                if (!row.RetainFromSnapshot.HasValue) continue;
+                switch (row.RecordKind)
+                {
+                    case "PR": requisitions++; break;
+                    case "PO": orders.Remove(row.LineId); break;
+                    case "RCV": receipts++; break;
+                    case "ISSUE" or "DIRECT" or "MISC": issues++; break;
+                }
+            }
+            int Batches(int n) => (n + shipSize - 1) / shipSize;
+            var omitted = before - orders.Count;
+            session.Timings?.ReportReuse(new(requisitions, omitted, receipts, issues, omitted,
+                Batches(before) - Batches(orders.Count)));
+            U9SyncTrace.Count("跳过已完成采购交期", omitted);
         }
         if (orders.Count > 0)
         {
             var shipRows = new List<JsonElement>();
-            var shipSize = Math.Clamp((procurementTuning ?? new()).ShipmentBatchSize, 1, 500);
+
             int index = 0;
             foreach (var batch in orders.Keys.Chunk(shipSize))
             {

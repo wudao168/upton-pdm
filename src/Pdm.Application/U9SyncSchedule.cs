@@ -77,6 +77,7 @@ public sealed record U9SyncTimingPolicy
     public int HistoricalDocumentDays { get; init; } = 360;
     public int RecentPurchaseDays { get; init; } = 30;
     public U9SyncSchedule OrdinaryDocumentSchedule { get; init; } = new("Daily", 1, At: new(2, 0));
+    public U9SyncSchedule CompletedDocumentSchedule { get; init; } = new("Daily", 1, At: new(2, 0));
     public U9SyncSchedule HistoricalDocumentSchedule { get; init; } = new("Weekly", 1, At: new(3, 0));
     public bool TrackOpenDocuments { get; init; } = true;
 
@@ -89,11 +90,12 @@ public sealed record U9SyncTimingPolicy
 
     public void Validate()
     {
-        if (Schedule is null || OrdinarySchedule is null || OrdinaryDocumentSchedule is null || HistoricalDocumentSchedule is null)
+        if (Schedule is null || OrdinarySchedule is null || OrdinaryDocumentSchedule is null || HistoricalDocumentSchedule is null || CompletedDocumentSchedule is null)
             throw new PdmRuleException("请填写完整的同步周期。");
         Schedule.Validate();
         OrdinarySchedule.Validate();
         OrdinaryDocumentSchedule.Validate();
+        CompletedDocumentSchedule.Validate();
         HistoricalDocumentSchedule.Validate();
         if (TimeoutMinutes is < 1 or > 1440 || RequestTimeoutSeconds is < 0 or > 3600 || RetryMinutes is < 1 or > 1440 ||
             MaximumRetries is < 0 or > 20 || ProgressSeconds is < 1 or > 120 ||

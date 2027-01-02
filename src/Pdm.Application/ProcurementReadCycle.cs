@@ -7,6 +7,10 @@ namespace Upton.Pdm.Application;
 // 同一轮直接复用已保存的页，缺页按原查询范围补读。
 public interface IProcurementReadStore
 {
+    Task<DateTimeOffset?> LastCompletedReviewAsync(string trigger, CancellationToken ct) =>
+        Task.FromResult<DateTimeOffset?>(null);
+    Task<IReadOnlySet<string>> ReviewedOrderIdsAsync(string organization, CancellationToken ct) =>
+        Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
     Task<IReadOnlyList<U9ProcurementSnapshotRow>> ReadIssuedBaselineAsync(Guid baseline, string organization,
         string kind, string[] lineIds, CancellationToken ct) => Task.FromResult<IReadOnlyList<U9ProcurementSnapshotRow>>([]);
     Task<ProcurementReadCycle> BeginReadAsync(Guid runId, string scopeKey, Guid? baseline,
@@ -43,6 +47,7 @@ public sealed record ProcurementReadCycle(IProcurementReadStore Store, Guid RunI
     public DateOnly? DocumentFrom { get; init; }
     public DateOnly? DocumentThrough { get; init; }
     public bool PrioritizeOpenDocuments { get; init; } = true;
+    public bool ReviewCompleted { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public Func<List<U9ProcurementSourceRow>, CancellationToken, Task>? ReuseIssuedAsync { get; init; }
     public static string Scope(U9MaterialIntegrationConfiguration source, string path, IReadOnlyList<string> codes,

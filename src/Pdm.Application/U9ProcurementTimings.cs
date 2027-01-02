@@ -10,6 +10,9 @@ public sealed record U9ProcurementProgress(
     IReadOnlyList<U9ProcurementPageProgress> Pending)
 {
     public string Mode { get; init; } = "全量核对";
+    public bool ReviewCompleted { get; init; }
+    public ProcurementReuseStats? CompletedRows { get; init; }
+    public int? RequestCount { get; init; }
     public bool Resuming { get; init; }
     public int? FullCheckHours { get; init; }
     public long ReusedRows { get; init; }
@@ -26,6 +29,8 @@ public sealed record U9ProcurementProgress(
     public IReadOnlyList<U9ProcurementPageGap> PageGaps { get; init; } = [];
     public U9ProcurementPageProgress? FailedPage { get; init; }
 }
+public sealed record ProcurementReuseStats(int Requisitions, int Orders, int Receipts, int Issues,
+    int OmittedShipmentLines, int SavedBatches);
 public sealed record U9ProcurementPageGap(string Stage, string Scope, int Batch, int Page, string Reason,
     int? PendingRows, IReadOnlyList<int> SkippedPositions);
 public sealed record U9ProcurementStageProgress(string Name, long ElapsedMs, int Pages, long Rows);
@@ -41,6 +46,8 @@ public sealed class U9ProcurementTimings
     private readonly Dictionary<string, Stage> phases = new();
     private readonly Dictionary<string, (int Page, long Start, int Batch, int Batches, string Action)> pending = new();
     private bool incremental, resuming;
+    private bool reviewCompleted;
+    private ProcurementReuseStats? completedRows;
     private int? fullCheckHours;
     private long reusedRows, loadedRows;
     private int reusedPages, fallbackPages;
@@ -62,9 +69,15 @@ public sealed class U9ProcurementTimings
         lock (stages)
         {
             incremental = !cycle.Full;
+            reviewCompleted = cycle.ReviewCompleted;
             resuming = cycle.Resuming;
             fullCheckHours = cycle.FullCheckHours;
         }
+    }
+
+    public void ReportReuse(ProcurementReuseStats stats)
+    {
+        lock (stages) completedRows = stats;
     }
 
     public void VerifiedPage(int reused, int loaded, bool fallback)
@@ -108,6 +121,7 @@ public sealed class U9ProcurementTimings
                     p.Value.Batch, p.Value.Batches, p.Value.Action)).ToArray())
             {
                 Mode = incremental ? "增量核对" : "全量核对", Resuming = resuming, FullCheckHours = fullCheckHours,
+                ReviewCompleted = reviewCompleted, CompletedRows = completedRows, RequestCount = stages.Values.Sum(s => s.Requests),
                 ReusedRows = reusedRows, LoadedRows = loadedRows, ReusedPages = reusedPages, FallbackPages = fallbackPages,
                 CheckpointPages = checkpointPages, DeferredBatches = deferredBatches,
                 SplitPages = splitPages, RecoveredPages = recoveredPages, SplitRequests = splitRequests,

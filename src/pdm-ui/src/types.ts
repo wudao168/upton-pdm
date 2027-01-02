@@ -2917,6 +2917,9 @@ export interface U9ProcurementSyncSettings {
 }
 
 export interface U9ProcurementProgress {
+  reviewCompleted?: boolean
+  requestCount?: number | null
+  completedRows?: { requisitions: number; orders: number; receipts: number; issues: number; omittedShipmentLines: number; savedBatches: number } | null
   mode?: string
   resuming?: boolean
   fullCheckHours?: number | null

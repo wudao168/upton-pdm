@@ -373,11 +373,17 @@ public sealed partial class U9ProcurementService(
                 using var prepare = timings?.Measure("Resume");
                 var scope = ProcurementReadCycle.Scope(configuration, settings.QueryPath, projectCodes, options);
                 cycle = await store.BeginReadAsync(run.Id, scope, settings.CurrentSnapshotRunId, startedAt, options, cancellationToken);
-                if (cycle is { Full: false, Baseline: Guid baseline, Slot: 2 or 3 } &&
-                    triggerKind is "ScheduledActive" or "ScheduledOrdinary")
+                if (cycle.Slot is 2 or 3 && triggerKind is "ScheduledActive" or "ScheduledOrdinary")
                 {
-                    cycle = cycle with { ReuseIssuedAsync = (rows, ct) => ReuseIssuedAsync(store, baseline,
-                        configuration.OrganizationCode.Trim(), projects, projectCodes, rows, ct) };
+                    var at = cycle.StartedAt ?? startedAt;
+                    var last = cycle.Full ? null : await store.LastCompletedReviewAsync(triggerKind, cancellationToken);
+                    var schedule = (policy ?? new()).CompletedDocumentSchedule;
+                    // 未完成的轮次不推进复核时间。续传沿用原轮开始时间，跨过复核点后在下一轮复核。
+                    var review = cycle.Full || last is null || schedule.Next(last, at) <= at;
+                    cycle = cycle with { ReviewCompleted = review };
+                    if (!review && cycle.Baseline is Guid baseline)
+                        cycle = cycle with { ReuseIssuedAsync = (rows, ct) => ReuseIssuedAsync(store, baseline,
+                            configuration.OrganizationCode.Trim(), projects, projectCodes, rows, ct) };
                 }
                 if (documentDays.HasValue)
                 {

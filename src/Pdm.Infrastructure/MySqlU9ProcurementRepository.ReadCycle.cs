@@ -7,6 +7,28 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlU9ProcurementRepository
 {
+    // 按项目调度分开记账。失败、未提交的尝试和手动查询都不能推进复核时间。
+    public async Task<DateTimeOffset?> LastCompletedReviewAsync(string trigger, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(ct);
+        return Utc(await db.QueryFirstOrDefaultAsync<DateTime?>(new CommandDefinition("""
+            SELECT started_at FROM u9_procurement_sync_run
+            WHERE trigger_kind=@trigger AND status='Succeeded'
+              AND JSON_EXTRACT(progress_json,'$.ReviewCompleted')=true
+            ORDER BY started_at DESC LIMIT 1
+            """, new { trigger }, cancellationToken: ct)));
+    }
+
+    public async Task<IReadOnlySet<string>> ReviewedOrderIdsAsync(string organization, CancellationToken ct)
+    {
+        await using var db = await OpenAsync(ct);
+        // 有过人工退换货判定的行继续跟踪，含待判定和证据已变更的记录。
+        var ids = await db.QueryAsync<string>(new CommandDefinition("""
+            SELECT DISTINCT po_line_id FROM procurement_return_review WHERE organization_code=@organization
+            """, new { organization }, cancellationToken: ct));
+        return ids.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
     private sealed class ReadState
     {
         public string ScopeKey { get; init; } = "";

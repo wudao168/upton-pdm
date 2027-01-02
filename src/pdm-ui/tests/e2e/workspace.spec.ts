@@ -17160,7 +17160,8 @@ test('project procurement sync explains shared data and polls running results wi
   await page.route('**/api/u9-sync-policy/**', route => route.fulfill({ json:
     route.request().url().includes('/attempts') ? [] : {
       schedule: calendar, ordinarySchedule: { ...calendar, mode: 'Daily', every: 1, at: '02:00:00' },
-      ordinaryDocumentSchedule: calendar, historicalDocumentSchedule: calendar, recentDocumentDays: 30, progressSeconds: 5,
+      ordinaryDocumentSchedule: calendar, historicalDocumentSchedule: calendar, recentDocumentDays: 30, ordinaryDocumentDays: 90, historicalDocumentDays: 360, trackOpenDocuments: true, progressSeconds: 5,
+      completedDocumentSchedule: { ...calendar, mode: 'Daily', every: 1, at: '02:00:00' },
     },
   }))
   await page.route('**/api/u9-procurement-sync/**', route => {
@@ -17186,6 +17187,8 @@ test('project procurement sync explains shared data and polls running results wi
       settings: { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '' },
       latestRun: { status: running ? 'Running' : 'Succeeded', startedAt: '2026-12-31T22:45:21.027+08:00',
         progress: { projectCount: 239, pages: running ? 10 : 26, rows: running ? 4436 : 7680, retries: 0, renewals: 0,
+          requestCount: running ? 10 : 26,
+          completedRows: running ? null : { requisitions: 721, orders: 732, receipts: 751, issues: 2, omittedShipmentLines: 732, savedBatches: 1 },
           elapsedMs: running ? 106000 : 414000, idleMs: running ? 63200 : 0, stage: running ? '采购入库' : '记录审计',
           stages: [{ name: '确定项目范围', elapsedMs: 12 }, { name: '领料申请', elapsedMs: 6200, pages: 3, rows: 1049 },
             { name: '请购', elapsedMs: 12100, pages: 3, rows: 1901 }, { name: '标准采购', elapsedMs: 11400, pages: 3, rows: 1485 }, { name: '采购入库', elapsedMs: running ? 63200 : 332000, pages: running ? 1 : 2, rows: running ? 1 : 767 },
@@ -17239,12 +17242,30 @@ test('project procurement sync explains shared data and polls running results wi
   await page.screenshot({ path: testInfo.outputPath('phone-running.png') })
   await page.setViewportSize({ width: 1786, height: 980 })
   await card.locator('.sync-time > summary').click()
+  const done = card.getByRole('group', { name: '已完成单据复核', exact: true })
+  await expect(done.getByRole('spinbutton')).toHaveValue('1')
+  await expect(done.locator('input').filter({ visible: true }).last()).toHaveValue('02:00')
+  await done.getByRole('spinbutton').fill('2')
+  await done.getByRole('spinbutton').blur()
   const minutes = card.getByRole('group', { name: '活跃项目', exact: true }).getByRole('spinbutton')
   await minutes.fill('30')
   await minutes.blur()
   running = false
   await expect(card).toContainText('同步成功 · 6 分 54 秒', { timeout: 18_000 })
   await expect(card).toContainText('耗时最长 · 采购入库')
+  await expect(done.getByRole('spinbutton')).toHaveValue('2')
+  await expect(card).toContainText('实际查询 26 次')
+  await expect(card).toContainText('跳过交期 732 行，少查 1 批')
+  const reviewGroup = card.getByRole('group', { name: '单据复核', exact: true })
+  await expect(page.locator('.el-overlay:visible')).toHaveCount(0)
+  await reviewGroup.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await reviewGroup.screenshot({ path: testInfo.outputPath('completed-review.png') })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(() => card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  const counts = card.locator('[aria-label="已完成单据复用统计"]')
+  await counts.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await counts.screenshot({ path: testInfo.outputPath('completed-mobile.png') })
+  await page.setViewportSize({ width: 1786, height: 980 })
   await expect(card).not.toContainText('正在等待 U9C 返回')
   await expect(card.locator('dd').last()).toHaveText('239')
   await expect(card.getByText('3700', { exact: true })).toHaveCount(2)

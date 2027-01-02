@@ -25,8 +25,11 @@ public sealed partial class U9ProcurementServiceTests
             var materials = new InMemoryMaterialRepository(clock);
             await materials.SaveIntegrationConfigurationAsync(new("https://fixture.invalid", "test", "7", "test",
                 "test", "test", "", "", false, null, null), default);
+            var policies = new U9SyncPolicyStore(options);
+            await policies.SaveAsync("procurement", null, new() { FullCheckHours = 1,
+                CompletedDocumentSchedule = new("Interval", 120) }, default);
             var service = new U9ProcurementService(store, materials, projects, new InMemoryProjectPlanningRepository(),
-                fixture, client, client, clock, tuning: new() { FullCheckHours = 1 }, policies: new U9SyncPolicyStore(options));
+                fixture, client, client, clock, policies: policies);
             async Task<IReadOnlyList<U9ProcurementSnapshotRow>> Run(string trigger = "ScheduledActive")
             {
                 handler.ShipIds.Clear();
@@ -135,6 +138,119 @@ public sealed partial class U9ProcurementServiceTests
         });
     }
 
+    [PrivateBomMySqlFact]
+    public async Task CompletedDocumentsReuseOnlyVerifiedLinesAndReviewEachLaneAfterSuccess()
+    {
+        await WithIssuedDatabase(async (options, db, clock, projects, project) =>
+        {
+            using var handler = new IssuedHandler { Closed = true, Quantity = 0 };
+            using var fixture = await SyncFixture.CreateAsync((_, _) => Response(Empty));
+            using var http = new HttpClient(handler);
+            var store = new MySqlU9ProcurementRepository(options);
+            var client = new U9OpenApiClient(http, procurementTuning: new() { ShipmentBatchSize = 1 });
+            var materials = new InMemoryMaterialRepository(clock);
+            await materials.SaveIntegrationConfigurationAsync(new("https://fixture.invalid", "test", "7", "test",
+                "test", "test", "", "", false, null, null), default);
+            var policies = new U9SyncPolicyStore(options);
+            var schedule = new U9SyncSchedule("Interval", 60);
+            await policies.SaveAsync("procurement", null, new() { CompletedDocumentSchedule = schedule }, default);
+            Assert.Equal(schedule, (await policies.ReadAsync("procurement", null, default))!.CompletedDocumentSchedule);
+            var service = new U9ProcurementService(store, materials, projects, new InMemoryProjectPlanningRepository(),
+                fixture, client, client, clock, policies: policies);
+            // 同一批源数据另走无断点、无旧快照的完整查询，逐行核对业务字段。
+            static U9ProcurementSnapshotRow[] BusinessRows(IReadOnlyList<U9ProcurementSnapshotRow> rows)
+                => rows.OrderBy(r => r.RecordKind).ThenBy(r => r.LineId)
+                    .Select(r => r with { SnapshotRunId = default, RefreshedAt = default }).ToArray();
+
+            async Task<U9ProcurementProgress> Run(bool reuse, string trigger = "ScheduledActive")
+            {
+                clock.Advance(1);
+                var reference = new InMemoryU9ProcurementRepository();
+                var unfiltered = new U9ProcurementService(reference, materials, projects, new InMemoryProjectPlanningRepository(),
+                    fixture, client, client, clock);
+                handler.ShipIds.Clear();
+                await unfiltered.SynchronizeAsync("qa", "Full", default);
+                Assert.Contains("1", handler.ShipIds);
+                handler.ShipIds.Clear();
+                var run = await service.SynchronizeAsync("qa", trigger, default);
+                if (run.SavedProgress is { Resuming: true, CheckpointPages: > 0 })
+                    Assert.Empty(handler.ShipIds);
+                else
+                {
+                    Assert.Equal(reuse, !handler.ShipIds.Contains("1"));
+                    Assert.Contains("2", handler.ShipIds);
+                }
+                var snapshot = await store.ListForProjectAsync("P1", null, default);
+                Assert.Equal(run.SourceRowCount, snapshot.Count);
+                Assert.Equal(snapshot.Count, snapshot.DistinctBy(x => (x.RecordKind, x.LineId)).Count());
+                Assert.Equal(handler.Receipt + handler.Negative, snapshot.Where(r => r.RecordKind == "RCV").Sum(x => x.MovementQuantity));
+                Assert.Equal(BusinessRows(await reference.ListForProjectAsync("P1", null, default)), BusinessRows(snapshot));
+                return (await store.GetLatestRunAsync(default))!.SavedProgress!;
+            }
+            var full = await Run(false);
+            Assert.True(full.ReviewCompleted);
+            var initial = await store.ListForProjectAsync("P1", null, default);
+            var fast = await Run(true);
+            Assert.Equal(new ProcurementReuseStats(1, 1, 1, 0, 1, 1), fast.CompletedRows);
+            Assert.True(fast.RequestCount < full.RequestCount);
+            Assert.True(fast.Rows < full.Rows);
+            Assert.True(handler.CompactReceipt);
+            foreach (var row in await store.ListForProjectAsync("P1", null, default))
+            {
+                var prior = initial.Single(x => x.LineId == row.LineId && x.RecordKind == row.RecordKind);
+                Assert.Equal(prior, row with { SnapshotRunId = prior.SnapshotRunId, RefreshedAt = prior.RefreshedAt });
+            }
+            handler.Reverse = true;
+            await Run(false);
+            handler.Reverse = false;
+            await Run(true);
+            handler.Negative = -1;
+            await Run(false);
+            handler.Negative = 0;
+            handler.Receipt = 4;
+            await Run(false);
+            handler.Receipt = 5;
+            await Run(false);
+            await Run(true);
+            handler.PoStatus = 2;
+            await Run(false);
+            handler.PoStatus = 3;
+            await Run(false);
+            await Run(true);
+            handler.PrStatus = 2;
+            await Run(false);
+            handler.PrStatus = 3;
+            await Run(false);
+            await Run(true);
+            handler.Receipt = 6;
+            await Run(false);
+            handler.Receipt = 5;
+            await Run(false);
+            await Run(true);
+            await Run(false, "Manual");
+            handler.PlanDay++;
+            clock.Advance(61);
+            var last = await store.LastCompletedReviewAsync("ScheduledActive", default);
+            await db.ExecuteAsync("""
+                CREATE TRIGGER block_completed_review BEFORE UPDATE ON u9_procurement_sync_setting
+                FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture rollback'
+                """);
+            await Assert.ThrowsAsync<MySqlException>(() => Run(false));
+            Assert.Equal(last, await store.LastCompletedReviewAsync("ScheduledActive", default));
+            await db.ExecuteAsync("DROP TRIGGER block_completed_review");
+            Assert.False(handler.CompactReceipt);
+            var resumed = await Run(false);
+            Assert.True(resumed.ReviewCompleted && resumed.Resuming && resumed.CheckpointPages > 0);
+            Assert.Null(await store.LastCompletedReviewAsync("ScheduledOrdinary", default));
+            Assert.Equal(new DateTimeOffset(2027, 1, 2, 0, 0, 0, U9SyncSchedule.BeijingOffset),
+                (await store.ListForProjectAsync("P1", null, default))
+                    .Single(x => x.RecordKind == "PO" && x.LineId == "1").LatestDeliveryDate);
+            await Run(true);
+            await projects.CreateReleasePackageAsync(IssuedPackage(project, clock.GetUtcNow(), 6), default);
+            await Run(false);
+        });
+    }
+
     private static ReleasePackage IssuedPackage(Guid project, DateTimeOffset now, int quantity)
     {
         BomItem Item(int id, string code) => new(Guid.NewGuid(), project, BomKind.Standard, id, code, "零件", 1, "件", null, null, "A", true);
@@ -187,7 +303,8 @@ public sealed partial class U9ProcurementServiceTests
     {
         public List<string> ShipIds { get; } = [];
         public int Quantity = 5, ReturnQuantity, PlanDay = 1, Amount = 20, ChildQuantity;
-        public bool Cancel, Reverse;
+        public bool Cancel, Reverse, Closed, CompactReceipt;
+        public int Receipt = 5, Negative, PoStatus = 3, PrStatus = 3;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -213,6 +330,7 @@ public sealed partial class U9ProcurementServiceTests
             }
             else if (entity == "POLine" && filters.ContainsKey("SrcDocInfo.SrcDocLine.EntityID"))
             {
+                if (Closed) return Response(Empty);
                 if (!filters.ContainsKey("ID")) data.Add(new { ID = 1 });
                 else data.Add(new { ID = 1, SysVersion = Amount, ModifiedOn = date, DocLineNo = 10,
                     PurchaseOrder = new { DocNo = "PO-1", Org = org, DocumentType = new { ShortName = "PO01" } },
@@ -222,15 +340,33 @@ public sealed partial class U9ProcurementServiceTests
             else if (!filters.ContainsKey("Project.Code")) return Response(Empty);
             else if (entity == "PRLine")
                 data.Add(new { ID = 11, SysVersion = 1, ModifiedOn = date, DocLineNo = 10, PR = new { DocNo = "PR-11", Org = org },
-                    ItemInfo = new { ItemCode = "M1", ItemName = "零件" }, Project = project, Status = 2, ReqQtyReqUOM = 4 });
+                    ItemInfo = new { ItemCode = "M1", ItemName = "零件" }, Project = project, Status = Closed ? PrStatus : 2, ReqQtyReqUOM = Closed ? 5 : 4, ApprovedQtyReqUOM = 5 });
             else if (entity == "POLine")
             {
+                if (Closed)
+                    data.Add(new { ID = 1, SysVersion = 1, ModifiedOn = date, DocLineNo = 10,
+                        PurchaseOrder = new { DocNo = "PO-1", Org = org, DocumentType = new { ShortName = "PO01" } },
+                        ItemInfo = new { ItemCode = "M1", ItemName = "零件" }, Project = project,
+                        SrcDocInfo = new { SrcDocLine = new { EntityID = "11" } },
+                        Status = PoStatus, PurQtyTU = 5, TotalRecievedQtyTU = 5, NetMnyAC = Amount });
                 for (var id = 2; id <= (ChildQuantity == 0 ? 3 : 4); id++)
                     data.Add(new { ID = id, SysVersion = 1, ModifiedOn = date, DocLineNo = 10,
                         PurchaseOrder = new { DocNo = $"PO-{id}", Org = org, DocumentType = new { ShortName = "PO01" } },
                         ItemInfo = new { ItemCode = id == 2 ? "M2" : id == 3 ? "M3" : "M1", ItemName = "零件" },
                         Project = project, SeiBanCode = id == 4 ? "P1-1" : null,
                         Status = 2, PurQtyTU = 4, TotalRecievedQtyTU = 2, NetMnyAC = 10 });
+            }
+            else if (entity == "RcvLine" && Closed)
+            {
+                CompactReceipt = !body.GetProperty("ReturnFields").EnumerateArray().Any(v => v.GetString() == "Project.ShortName");
+                // 模拟来源关联数量变化而单据行版本未变，精简核对仍须发现变化。
+                void Rcv(int id, int quantity) => data.Add(new { ID = id, SysVersion = 1, ModifiedOn = date,
+                    DocLineNo = 10, Status = 5, ConfirmDate = date, RcvQtyTU = quantity, Project = project,
+                    Receivement = new { DocNo = $"R-{id}", Org = org, RcvDocType = new { Code = "RCV01" } },
+                    SrcPO = new { SrcDocLine = new { EntityID = "1", EntityType = "UFIDA.U9.PM.PO.POLine" } },
+                    ItemInfo = new { ItemCode = "M1", ItemName = "零件" } });
+                Rcv(11, Receipt);
+                if (Negative != 0) Rcv(12, Negative);
             }
             else if (entity == "MaterialDeliveryDocLine")
             {
@@ -242,7 +378,7 @@ public sealed partial class U9ProcurementServiceTests
                     ItemInfo = new { Code = code, Name = "零件" }, Project = id == 5 ? new { Code = "P1-1" } : project,
                     SeibanCode = id == 5 ? "其他制号" : null, IssuedQtyUOM = quantity
                 });
-                Issue(1, "M1", Quantity, Cancel);
+                if (Quantity != 0) Issue(1, "M1", Quantity, Cancel);
                 Issue(2, "M2", 5);
                 Issue(3, "M3", 5);
                 if (ReturnQuantity != 0) Issue(4, "M1", ReturnQuantity);

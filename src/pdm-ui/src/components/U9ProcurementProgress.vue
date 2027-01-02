@@ -78,10 +78,20 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
       <span v-if="progress?.splitRequests">拆分及核对 {{ progress.splitRequests }} 次</span>
       <span v-if="progress?.reusedSplitRows">复用页内明细 {{ progress.reusedSplitRows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.skippedRows" class="attention">跳过 {{ progress.skippedRows.toLocaleString('zh-CN') }} 行待补读</span>
+      <span v-if="progress?.reviewCompleted">含已完成单据复核</span>
+      <span v-if="progress?.requestCount != null">实际查询 {{ progress.requestCount.toLocaleString('zh-CN') }} 次</span>
       <span v-if="progress?.loadedRows">已读明细 {{ progress.loadedRows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.fallbackPages">整页重读 {{ progress.fallbackPages }} 页</span>
       <span v-if="progress?.retries">重试 {{ progress.retries }} 次</span>
       <span v-if="progress?.renewals">重新认证 {{ progress.renewals }} 次</span>
+    </div>
+    <div v-if="progress?.completedRows" class="progress-head" aria-label="已完成单据复用统计">
+      <strong>已完成单据复用</strong>
+      <span>请购 {{ progress.completedRows.requisitions.toLocaleString('zh-CN') }} 行</span>
+      <span>采购 {{ progress.completedRows.orders.toLocaleString('zh-CN') }} 行</span>
+      <span>入库 {{ progress.completedRows.receipts.toLocaleString('zh-CN') }} 行</span>
+      <span>出库 {{ progress.completedRows.issues.toLocaleString('zh-CN') }} 行</span>
+      <span>跳过交期 {{ progress.completedRows.omittedShipmentLines.toLocaleString('zh-CN') }} 行，少查 {{ progress.completedRows.savedBatches }} 批</span>
     </div>
     <details v-if="progress?.pageGaps?.length" class="page-gaps">
       <summary>查看待补读明细（{{ progress.pageGaps.length }} 页{{ progress.pageGaps.length >= 20 ? '，最多显示前 20 页' : '' }}） · 补齐前保留原快照</summary>

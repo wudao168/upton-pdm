@@ -9,6 +9,7 @@ interface Policy {
   schedule: SyncCalendar
   ordinarySchedule: SyncCalendar
   ordinaryDocumentSchedule: SyncCalendar
+  completedDocumentSchedule?: SyncCalendar
   historicalDocumentSchedule: SyncCalendar
   activeProjectDays: number
   automaticStartProjectCode?: string | null
@@ -136,7 +137,9 @@ watch(() => [props.job, props.token, props.companyId], load, { immediate: true }
             </div>
             <U9SyncCalendar v-model="policy.ordinaryDocumentSchedule" label="普通单据" />
             <U9SyncCalendar v-model="policy.historicalDocumentSchedule" label="历史单据" />
+            <U9SyncCalendar v-if="policy.completedDocumentSchedule" v-model="policy.completedDocumentSchedule" label="已完成单据复核" />
           </div>
+          <small v-if="policy.completedDocumentSchedule">已完成单据到期后，随对应项目下一轮同步复核。期间仍检查新增和变更，退货、冲销、重新开立或增补形成缺口时恢复跟踪。</small>
           <small>期限按单据日期计算。项目同步时，按到期的最长期限复核，包含近期单据。</small>
         </fieldset>
       </template>

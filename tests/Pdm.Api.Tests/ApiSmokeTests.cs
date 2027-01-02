@@ -42,13 +42,17 @@ public sealed class ApiSmokeTests : IClassFixture<PdmApiFactory>
         Assert.NotNull(initial);
         Assert.Equal(360, initial.ActiveProjectDays);
         Assert.Equal(720, initial.OrdinaryProjectDays);
+        Assert.Equal(new U9SyncSchedule("Daily", 1, At: new(2, 0)), initial.CompletedDocumentSchedule);
         var saved = initial with { ActiveProjectDays = 365, RequestTimeoutSeconds = 75,
+            CompletedDocumentSchedule = new("Weekly", 2, 3, At: new(1, 35)),
             AutomaticStartProjectCode = "P702245", Schedule = new("Daily", 1, At: new(6, 5)) };
         var response = await client.PutAsJsonAsync(path, saved);
         response.EnsureSuccessStatusCode();
         Assert.Equal(saved, await client.GetFromJsonAsync<U9SyncTimingPolicy>(path));
         Assert.Equal(HttpStatusCode.BadRequest,
             (await client.PutAsJsonAsync(path, saved with { OrdinaryProjectDays = 364 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await client.PutAsJsonAsync(path, saved with { CompletedDocumentSchedule = new("Daily", 0) })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,
             (await client.PutAsJsonAsync(path, saved with { AutomaticStartProjectCode = "P702245-1" })).StatusCode);
         Assert.Equal(saved, await client.GetFromJsonAsync<U9SyncTimingPolicy>(path));

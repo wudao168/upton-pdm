@@ -243,7 +243,7 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
         if (completion?.ReadCycle is not { Full: false, Baseline: Guid baseline, Slot: 2 or 3 } ||
             completion.TriggerKind is not ("ScheduledActive" or "ScheduledOrdinary") ||
             rows.Any(row => row.RetainFromSnapshot != baseline))
-            throw new PdmRuleException("已出库明细的快照基线不一致，已保留原快照。");
+            throw new PdmRuleException("已完成明细的快照基线不一致，已保留原快照。");
         // CompleteReadAsync 已锁定当前基线。直接变更快照归属，保留行和原刷新时间。
         // 请购例外：后续保留范围外项目时仍要用旧请购识别没有项目号的旧采购行。
         var columns = string.Join(',', SnapshotFields.Select(field => field.Column));
@@ -259,7 +259,7 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
             var operation = group.Key.RecordKind == U9ProcurementRecordKinds.PurchaseRequisition ? copyPr : move;
             var count = await connection.ExecuteAsync(new CommandDefinition(operation + filter,
                 new { runId, baseline, group.Key.OrganizationCode, group.Key.RecordKind, ids }, transaction, cancellationToken: ct));
-            if (count != ids.Length) throw new PdmRuleException("已出库明细复用数量不一致，已保留原快照。");
+            if (count != ids.Length) throw new PdmRuleException("已完成明细复用数量不一致，已保留原快照。");
         }
     }
 

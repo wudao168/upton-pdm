@@ -119,6 +119,41 @@ public sealed partial class U9OpenApiClient
         return indexed;
     }
 
+    // 只有整页已结时才缩小投影。保留原筛选与行 ID 清单，避免丢失历史补录、撤销、改挂及无项目号的来源行。
+    // 主数据描述等关联展示字段在到期复核时校对。混合页和断点沿用原投影，变动行补回原明细。
+    private static string[]? CompletedIndex(ProcurementPageQuery query, JsonElement[] rows)
+    {
+        var kind = query.Entity switch
+        {
+            "UFIDA.U9.PR.PurchaseRequest.PRLine" => "PR",
+            PurchaseOrderEntity => "PO",
+            "UFIDA.U9.PM.Rcv.RcvLine" => "RCV",
+            _ => null
+        };
+        if (kind is null || !query.CanFilterIds || !rows.All(Eligible)) return null;
+        var quantities = kind switch
+        {
+            "PR" => new[] { "ReqQtyReqUOM", "ApprovedQtyReqUOM", "DeliveryDate" },
+            "PO" => ["PurQtyTU", "NetMnyAC"],
+            _ => ["RcvQtyTU", "ConfirmDate"]
+        };
+        return [.. query.Index.Where(f => f is not ("Project.ShortName" or "ItemInfo.ItemName" or
+            "ItemInfo.ItemID.SPECS" or "ItemInfo.ItemID.DescFlexField.PubDescSeg3" or
+            "PurchaseOrder.PurOper.Name" or "PurchaseOrder.PurAdviceMemo")), "SeiBanCode", .. quantities];
+
+        bool Eligible(JsonElement row)
+        {
+            if (!HasVersion(row)) return false;
+            var state = EntityText(row, "Status");
+            if (kind == "RCV") return (state is "5" or "业务关闭") && !Canceled(row, "Receivement")
+                && ParseDecimalValue(EntityText(row, "RcvQtyTU")) > 0;
+            if (state is not ("3" or "自然关闭")) return false;
+            if (kind == "PR") return !Canceled(row, "PR");
+            var quantity = ParseDecimalValue(EntityText(row, "PurQtyTU"));
+            return !Canceled(row, "PurchaseOrder") && quantity > 0 && quantity == ParseDecimalValue(EntityText(row, "TotalRecievedQtyTU"));
+        }
+    }
+
     private async Task<PageRead> ReadVerifiedPageAsync(string baseUrl, ProcurementReadSession session,
         ProcurementPageQuery query, int page, ProcurementStoredPage? cached, U9ProcurementTimings.Measurement? timing, CancellationToken ct)
     {
@@ -134,8 +169,12 @@ public sealed partial class U9OpenApiClient
             if (oldRows is not null && previous is not null && query.Versioned)
             {
                 using var verify = cycle?.Resuming == true ? U9SyncTrace.Stage("核对旧备料断点") : null;
-                var index = await FetchPageAsync(baseUrl, session, query, query.Index, query.Filters, page,
-                    cycle?.Resuming == true ? "核对旧断点" : "核对版本", timing, ct, true);
+                var compact = cycle is { ReuseIssuedAsync: not null, Resuming: false, ReviewCompleted: false }
+                    ? CompletedIndex(query, oldRows) : null;
+                var probe = compact ?? query.Index;
+                var action = cycle?.Resuming == true ? "核对旧断点" : compact is null ? "核对版本" : "核对已结单据变动";
+                var index = await FetchPageAsync(baseUrl, session, query, probe, query.Filters, page, action, timing, ct, true);
+                if (compact is not null) U9SyncTrace.Count("已结单据精简核对", index.Length, 1);
                 var changed = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
                 var sameOrder = index.Length == oldRows.Length;
                 for (var i = 0; i < index.Length; i++)
@@ -143,14 +182,15 @@ public sealed partial class U9OpenApiClient
                     var item = index[i];
                     var id = EntityText(item, "ID")!;
                     sameOrder = sameOrder && EntityText(oldRows[i], "ID") == id;
-                    if (!previous.TryGetValue(id, out var old) || !query.MatchesStoredIndex(old, item))
+                    if (!previous.TryGetValue(id, out var old) || !(compact is null
+                        ? query.MatchesStoredIndex(old, item) : MatchesIndex(old, item, compact)))
                         changed.Add(id, item);
                 }
                 // 重新排序时按当前清单重新落盘，防止下次直接续读又回到旧顺序。
                 if (index.Length != oldRows.Length || changed.Keys.Any(id => !previous.ContainsKey(id)))
                     query.MembershipChanged = true;
                 unchangedCachedPage = changed.Count == 0 && sameOrder;
-                if (index.Length >= oldRows.Length && query.StandardOrders && session.PurchaseOrders is { } reader)
+                if (compact is null && index.Length >= oldRows.Length && query.StandardOrders && session.PurchaseOrders is { } reader)
                 {
                     var sharedRows = 0;
                     foreach (var (id, item) in changed)
@@ -186,11 +226,11 @@ public sealed partial class U9OpenApiClient
                         var pending = ids.ToHashSet(StringComparer.Ordinal);
                         if (!query.ContainsIds(ids)) throw IncompleteVerification("U9C采购变更行超出原关联范围。");
                         var filters = query.RestrictToIds(ids);
-                        var details = await ReadProcurementChangesAsync(baseUrl, session, query, batch, filters, changed, timing, ct);
+                        var details = await ReadProcurementChangesAsync(baseUrl, session, query, batch, filters, changed, probe, timing, ct);
                         foreach (var row in details)
                         {
                             var id = EntityText(row, "ID")!;
-                            if (!pending.Remove(id) || !MatchesIndex(row, changed[id], query.Index))
+                            if (!pending.Remove(id) || !MatchesIndex(row, changed[id], probe))
                                 throw IncompleteVerification("U9C采购变更行的版本或范围已变化，已保留上次采购快照。");
                             previous[id] = row;
                         }
@@ -286,7 +326,7 @@ public sealed partial class U9OpenApiClient
     }
 
     private async Task<JsonElement[]> ReadProcurementChangesAsync(string baseUrl, ProcurementReadSession session,
-        ProcurementPageQuery query, ProcurementChangeBatch batch, object[] filters, Dictionary<string, JsonElement> index,
+        ProcurementPageQuery query, ProcurementChangeBatch batch, object[] filters, Dictionary<string, JsonElement> index, string[] probe,
         U9ProcurementTimings.Measurement? timing, CancellationToken ct)
     {
         if (batch.DateValues is { } dates && query.BusinessDate is { } field &&
@@ -299,7 +339,7 @@ public sealed partial class U9OpenApiClient
                     [.. filters, new { Field = field, Operator = "in", Value = dates }], 1, "按单据日期补读", timing, ct, true);
                 U9SyncTrace.Count("按单据日期补读", result.Length, 1);
                 if (result.Length == batch.Ids.Length && result.Select(row => EntityText(row, "ID")!).ToHashSet()
-                    .SetEquals(batch.Ids) && result.All(row => MatchesIndex(row, index[EntityText(row, "ID")!], query.Index)))
+                    .SetEquals(batch.Ids) && result.All(row => MatchesIndex(row, index[EntityText(row, "ID")!], probe)))
                     return result;
             }
             catch (PdmRuleException) when (!ct.IsCancellationRequested)
