@@ -33,7 +33,7 @@ internal static partial class DrawingAnnotationRules
         private readonly Dictionary<int,int> details=new();
         // SM04/08 先限定面积、工作姿态，再比较能正视的真实折弯截面和开口。
         internal bool LongStock = false;
-        internal int LongPlateNormal;
+        internal int LongPlateNormal = 0;
         internal bool FirstAngle=true;
         internal bool LongPlate { get; private set; }
         internal string PoseComparison { get; private set; }="";
