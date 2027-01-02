@@ -38,9 +38,8 @@ const busy = ref(false)
 const message = ref('')
 const failed = ref(false)
 let generation = 0
-const cycleText = computed(() => {
-  const schedule = policy.value?.schedule
-  if (!schedule) return ''
+function cycleText(schedule: SyncCalendar) {
+  if (schedule.mode !== 'Manual' && !schedule.every) return '请填写间隔'
   const at = schedule.at.slice(0, 5)
   switch (schedule.mode) {
     case 'Manual': return '仅手动'
@@ -49,7 +48,7 @@ const cycleText = computed(() => {
     case 'Weekly': return `每 ${schedule.every} 周 · 星期${'日一二三四五六'[schedule.weekday]} ${at}`
     case 'Monthly': return `每 ${schedule.every} 个月 · ${schedule.monthDay} 日 ${at}`
   }
-})
+}
 
 async function load() {
   const request = ++generation
@@ -96,7 +95,7 @@ watch(() => [props.job, props.token, props.companyId], load, { immediate: true }
 
 <template>
   <details class="sync-time">
-    <summary>同步时间策略 <small v-if="cycleText">· {{ cycleText }}</small></summary>
+    <summary>同步时间策略 <small v-if="policy">· {{ job === 'procurement' ? '活跃项目 ' : '' }}{{ cycleText(policy.schedule) }}</small></summary>
     <el-alert v-if="message" :title="message" :type="failed ? 'error' : 'success'" :closable="false" />
     <form v-if="policy" class="sync-time__form" @submit.prevent="save">
       <template v-if="job === 'procurement'">
@@ -129,9 +128,16 @@ watch(() => [props.job, props.token, props.companyId], load, { immediate: true }
             <el-checkbox v-model="policy.trackOpenDocuments">优先补查较早的未结单据</el-checkbox>
           </div>
           <div class="sync-time__schedules">
+            <div class="sync-time__recent">
+              <strong>近期单据 · 随项目同步</strong>
+              <span>活跃项目 {{ cycleText(policy.schedule) }}</span>
+              <span>普通项目 {{ cycleText(policy.ordinarySchedule) }}</span>
+              <small>在上方「项目同步」分别调整间隔。</small>
+            </div>
             <U9SyncCalendar v-model="policy.ordinaryDocumentSchedule" label="普通单据" />
             <U9SyncCalendar v-model="policy.historicalDocumentSchedule" label="历史单据" />
           </div>
+          <small>期限按单据日期计算。项目同步时，按到期的最长期限复核，包含近期单据。</small>
         </fieldset>
       </template>
       <U9SyncCalendar v-else v-model="policy.schedule" label="自动执行周期" />
@@ -188,6 +194,8 @@ watch(() => [props.job, props.token, props.companyId], load, { immediate: true }
 .sync-time__group .sync-time__fields{margin-block:0}
 .sync-time__project-code{width:min(100%,200px)}
 .sync-time__schedules{display:flex;flex-wrap:wrap;align-items:start;gap:10px 24px}
+.sync-time__recent{display:grid;gap:4px;min-inline-size:min(100%,240px)}
+.sync-time__recent small{font-size:var(--pdm-font-size-caption);color:var(--pdm-muted)}
 .sync-time__schedules :deep(.sync-calendar){min-inline-size:min(100%,420px);max-inline-size:100%;border:0;padding:0}
 .sync-time__schedules :deep(.sync-calendar > legend){margin-block-end:4px;padding:0;font-weight:600}
 .sync-time__fields{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-block:6px}

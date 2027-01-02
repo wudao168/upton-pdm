@@ -84,8 +84,8 @@ describe('U9IntegrationManagement', () => {
         return { schedule: calendar, progressSeconds: 5 }
       if (path === '/api/u9-sync-policy/procurement')
         return {
-          schedule: { ...calendar, every: 15 }, ordinarySchedule: calendar,
-          ordinaryDocumentSchedule: calendar, historicalDocumentSchedule: calendar, progressSeconds: 5,
+          schedule: { ...calendar, every: 15 }, ordinarySchedule: { ...calendar, mode: 'Daily', every: 1, at: '02:00:00' },
+          ordinaryDocumentSchedule: calendar, historicalDocumentSchedule: calendar, recentDocumentDays: 30, progressSeconds: 5,
         }
       if (path.startsWith('/api/u9-sync-policy/') && path.endsWith('/attempts')) return []
     })
@@ -284,6 +284,10 @@ describe('U9IntegrationManagement', () => {
       await wrapper.get('#tab-procurement').trigger('click')
       await flushPromises()
       const card = wrapper.get('[aria-label="U9C 备料同步"]')
+      const documents = ['领料申请', '请购', '标准采购', '采购入库', '材料出库', '杂发出库', '转换入库', '采购交期']
+      const names = () => card.findAll('.stage-heading > span').map(item => item.text())
+      expect(names()).toEqual(documents)
+      expect(card.get('.stage-list').text()).toContain('未开始')
       const run = { status: 'Running', startedAt: new Date().toISOString() }
       const settings = { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '' }
       api.getU9ProcurementSyncStatus.mockResolvedValueOnce({ settings, latestRun: run })
@@ -292,6 +296,8 @@ describe('U9IntegrationManagement', () => {
       await flushPromises()
       expect(api.getU9ProcurementSyncStatus).toHaveBeenCalledTimes(3)
       expect(card.text()).toContain('暂未取得本轮分阶段数据')
+      expect(names()).toEqual(documents)
+      expect(card.get('.stage-list').text()).toContain('等待进度')
       api.getU9ProcurementSyncStatus.mockResolvedValueOnce({ settings, latestRun: {
         ...run, progress: { stage: '采购入库', projectCount: 239, pages: 27, rows: 50000, elapsedMs: 78100, idleMs: 62100,
           mode: '增量核对', resuming: true, fullCheckHours: 168, reusedRows: 21000, loadedRows: 300, fallbackPages: 1,
@@ -299,6 +305,9 @@ describe('U9IntegrationManagement', () => {
       } })
       await vi.advanceTimersByTimeAsync(5000)
       expect(card.text()).toContain('已校验 27 页')
+      expect(names()).toEqual(documents)
+      expect(card.get('.stage-list .current').text()).toContain('采购入库')
+      expect(card.get('.stage-list').text()).toContain('待同步')
       expect(card.text()).toContain('50,000 行')
       expect(card.text()).toContain('制番号 · 第 5 页')
       expect(card.text()).toContain('第 2 / 6 批 · 核对版本')
@@ -309,6 +318,7 @@ describe('U9IntegrationManagement', () => {
       api.getU9ProcurementSyncStatus.mockRejectedValueOnce(new Error('private exception'))
       await vi.advanceTimersByTimeAsync(5000)
       expect(card.text()).toContain('暂时无法刷新状态')
+      expect(names()).toEqual(documents)
       expect(card.text()).not.toContain('private exception')
       expect(card.text()).toContain('已校验 27 页')
       await wrapper.get('#tab-bom').trigger('click')
@@ -324,6 +334,32 @@ describe('U9IntegrationManagement', () => {
       wrapper.unmount()
       visible.mockRestore()
       vi.useRealTimers()
+    }
+  })
+
+  it('近期单据显示两类项目的间隔，随项目设置联动，不改变单据期限或启动同步', async () => {
+    const wrapper = mountPage()
+    try {
+      await wrapper.setProps({ active: true })
+      await wrapper.get('#tab-material-sync').trigger('click')
+      await wrapper.get('#tab-procurement').trigger('click')
+      await flushPromises()
+      const card = wrapper.get('[aria-label="U9C 备料同步"]')
+      const recent = card.get('.sync-time__recent')
+      expect(recent.text()).toContain('活跃项目 每 15 分钟')
+      expect(recent.text()).toContain('普通项目 每 1 天 02:00')
+      expect(recent.text()).toContain('上方「项目同步」')
+      const groups = card.findAll('.sync-time__group')
+      const intervals = groups[1].findAll('.el-input-number input')
+      await intervals[0].setValue('45')
+      await intervals[1].setValue('3')
+      expect(recent.text()).toContain('活跃项目 每 45 分钟')
+      expect(recent.text()).toContain('普通项目 每 3 天 02:00')
+      expect((groups[2].get('.el-input-number input').element as HTMLInputElement).value).toBe('30')
+      expect(api.requestJson.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+      expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
     }
   })
 
@@ -386,6 +422,7 @@ describe('U9IntegrationManagement', () => {
       await flushPromises()
       const card = wrapper.get('[aria-label="U9C 备料同步"]')
       expect(card.text()).toContain('等待补读')
+      expect(card.get('.stage-list').text()).toContain('材料出库待补读')
       expect(card.text()).toContain('从断点直接恢复 2,609 页')
       expect(card.text()).toContain('异常页 2 页 · 已拆分恢复 1 页')
       expect(card.text()).toContain('复用页内明细 999 行')

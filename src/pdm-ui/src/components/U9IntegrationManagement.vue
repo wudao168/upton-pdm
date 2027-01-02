@@ -979,7 +979,7 @@ onMounted(() => {
               </template>
             </small>
           </div>
-          <U9ProcurementProgress v-if="procurementRun" :run="procurementRun" :active="procurementVisible" :delayed="procurementDelayed" />
+          <U9ProcurementProgress :run="procurementRun" :active="procurementVisible" :delayed="procurementDelayed" />
           <el-form label-position="top" class="u9-settings-form">
             <div class="u9-form-grid">
               <el-form-item label="自动同步"><el-switch v-model="procurementSyncForm.autoSyncEnabled" active-text="启用" inactive-text="关闭" /></el-form-item>
