@@ -283,13 +283,13 @@ internal sealed partial class DrawingDimensioner
                 fromDatum:true,midpoint:(Coordinate(a,h)+Coordinate(b,h))/2,
                 verify:d=>BindArrayDimension(view,d,a.Entity,b.Entity,value,prefix));
             if(!Place(datum,first,Math.Abs(Coordinate(first,h)-zero)/view.Scale,"")) continue;
-            view.Located.Add((h,StationKey(first,h)));
+            view.Located.Add((h,StationKey(view,first,h)));
             if(!Place(first,last,(row.Length-1)*pitch,DrawingAnnotationRules.PitchPrefix(row.Length,pitch)))
             {
                 findings.Add(view.View.GetName2()+" · LA20 腰型孔间距未能关联，逐槽定位。");
                 continue;
             }
-            foreach(var a in row) view.Located.Add((h,StationKey(a,h)));
+            foreach(var a in row) view.Located.Add((h,StationKey(view,a,h)));
             RememberStation(view.View,h,zero);
         }
     }

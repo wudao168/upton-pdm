@@ -120,10 +120,11 @@ internal sealed partial class DrawingDimensioner
         Dictionary<IFace2,WallProbe> probes,out string expected)
     {
         expected=null;
+        if(text!=null && Rules.ZeroDepth(text)) return false;
         if(recess is Counterbore cut)
         {
             expected=$"⌀{Millimetres(cut.Bore.Diameter)} {cut.PilotEnd}\n⌴ ⌀{Millimetres(cut.Mouth.Diameter)} 深 {Millimetres(cut.Depth)}";
-            return !cut.SteppedBlind && cut.Deeper.Length==0 && SharedPilotWall(cut)==null &&
+            return Rules.Positive(cut.Depth) && !cut.SteppedBlind && cut.Deeper.Length==0 && SharedPilotWall(cut)==null &&
                 !string.IsNullOrWhiteSpace(cut.PilotEnd) && (text==null ||
                 new Rules.NativeHole(1,cut.Bore.Diameter,cut.PilotEnd,mouth:cut.Mouth.Diameter,
                     recessDepth:cut.Depth).Conflict(text).Length==0);
@@ -161,10 +162,11 @@ internal sealed partial class DrawingDimensioner
 
     private bool CanPlanFaceTable(int holes) => Rules.FaceTableCandidate(HoleAnnotationMode,holes);
 
-    private int MaximumHoleRail(ViewGeometry g,Anchor[] holes)
+    private int MaximumHoleRail(ViewGeometry g,Anchor[] holes,Anchor? fallback=null,bool linear=false)
     {
         var peak=0;
-        var fallback=FindMainCircle(g)??CornerDatum(g);
+        fallback??=FindMainCircle(g)??CornerDatum(g);
+        DrawingDimensionLabel[] obstacles=null;
         foreach(var h in new[]{true,false})
         {
             var basis=LocationOrigin(g,h,fallback,ordinary:true);
@@ -175,12 +177,18 @@ internal sealed partial class DrawingDimensioner
             if(g.OriginalDimensions.Length!=0)
             {
                 var spans=g.OriginalLocationSpans??=ReadLinearSpans(g.View,g.OriginalDimensions);
-                var fixedStations=ConfirmedStations(g,pending,h,origin,Array.Empty<IDisplayDimension>(),
-                    spans.Where(s=>s.Horizontal==h && !PlainLinearCandidate(s.Dimension)).ToArray());
-                pending=pending.Where(p=>!Rules.LocationCovered(Coordinate(p,h),fixedStations,g.Scale)).ToArray();
+                var fixedStations=new HashSet<(object Face,long At)>();
+                ConfirmedStations(g,pending,h,origin,Array.Empty<IDisplayDimension>(),
+                    spans.Where(s=>s.Horizontal==h && !PlainLinearCandidate(s.Dimension)).ToArray(),
+                    p=>fixedStations.Add(StationKey(g,p,h)));
+                pending=pending.Where(p=>!fixedStations.Contains(StationKey(g,p,h))).ToArray();
             }
+            // 在核实整排实体与等距关系后才折算节距。表外、通盲混排、独立控制等不得由数量推断。
+            if(linear && HoleAnnotationMode=="自动" && Rules.PreferChain(pending.Length))
+                pending=EffectiveArrayStations(g,holes,pending,h,basis.Value);
             var stations=Rules.StationRuns(pending.Select(p=>Coordinate(p,h)).ToArray(),g.Scale)
-                .Select(run=>pending[run[0]]).OrderBy(p=>Math.Abs(Coordinate(p,h)-origin)).ToArray();
+                .SelectMany(run=>run.GroupBy(i=>linear?StationOwner(g,pending[i]):null))
+                .Select(run=>pending[run.First()]).OrderBy(p=>Math.Abs(Coordinate(p,h)-origin)).ToArray();
             if(stations.Length==0) continue;
             var from=Math.Min(origin,stations.Min(p=>Coordinate(p,h)));
             var to=Math.Max(origin,stations.Max(p=>Coordinate(p,h)));
@@ -189,7 +197,8 @@ internal sealed partial class DrawingDimensioner
             var count=stations.Length;
             if(low==high && stations.Length>=2*Rules.ChainPair)
             {
-                var sides=PlanStationSides(g,pending,stations,h);
+                obstacles??=LocationObstacles(g);
+                var sides=PlanStationSides(g,pending,stations,h,obstacles);
                 count=sides.GroupBy(side=>side).Max(group=>group.Count());
             }
             peak=Math.Max(peak,count);
@@ -332,21 +341,219 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
+    // H72 以完整孔注或已核实的孔表成员为范围。几何证据和加工证据必须指向同一个孔口。
+    private IEnumerable<(IAnnotation Annotation,object Rim)> BareThreadCopies(ViewGeometry g,Anchor[] openings,
+        IDisplayDimension[] dimensions,IReadOnlyDictionary<object,string> specs,ISet<IAnnotation> keep,
+        Dictionary<INote,object[]> notes)
+    {
+        if(!(g.Scale>0) || g.View.ReferencedDocument is not IPartDoc part) yield break;
+        var view=g.View.GetName2();
+        var rims=openings.Where(h=>h.Entity is IEdge && h.Axis is {Length:>=7} && h.Diameter>0)
+            .GroupBy(h=>h.Entity).Select(x=>x.First()).Select(h=>(Hole:h,Opening:g.OpeningFor(h)))
+            .Where(x=>x.Opening.Wall!=null && x.Opening.Face!=null).ToArray();
+        var owners=new Dictionary<IFeature,IFeature[]>();
+        IFeature[] Decorations(IFeature parent)
+        {
+            if(owners.TryGetValue(parent,out var children)) return children;
+            var set=new HashSet<IFeature>();
+            for(var child=parent.GetFirstSubFeature() as IFeature;child!=null && set.Add(child);
+                child=child.GetNextSubFeature() as IFeature) { }
+            return owners[parent]=set.Where(f=>f.GetTypeName2()=="CosmeticThread").ToArray();
+        }
+        var reasons=new Dictionary<string,List<string>>();
+        void Report(string reason,string name)
+        {
+            if(!reasons.TryGetValue(reason,out var list)) reasons[reason]=list=new();
+            list.Add(name);
+        }
+
+        object Check(IDisplayDimension dim,IAnnotation annotation,string text,string selection,string nominal,object[] parent=null)
+        {
+            object Reject(string why) { Report(why,text+" "+selection); return null; }
+            if(dim!=null && (dim.ShowParenthesis || dim.IsLinked || (audit?.Overridden(dim)??dim.GetOverride()) ||
+                (audit?.HasDisplayControl(dim)??DrawingInspection.Protected(dim)) ||
+                Rules.PreserveChainControl(selection) || !dim.ShowDimensionValue && !dim.IsHoleCallout()))
+                return Reject("受控或引用尺寸");
+            var feature=dim==null?null:audit?.DisplayOwner(g.View,dim)??DisplayFeature(g.View,dim);
+            var parameter=dim==null?null:audit==null?DimensionParameter(dim):audit.Parameter(dim);
+            if(parameter==null && feature!=null && part is IModelDoc2 model)
+                parameter=DrawingFeatureEvidence.Parameter(model,feature,dim);
+            if(parameter?.IsDesignTableDimension()==true || Rules.PreserveChainControl(parameter?.Name) ||
+                parameter?.Tolerance is IDimensionTolerance t && t.Type!=(int)swTolType_e.swTolNONE)
+                return Reject("独立公差或参数控制");
+            var designation=nominal??text;
+            var diameter=Rules.BareThreadMajor(designation);
+            if(!(diameter>0) || nominal!=null && dim?.IsHoleCallout()==true) return Reject("非单独螺纹简称");
+            (double X,double Y,double Radius)? Arrow()
+            {
+                if(dim!=null) return DrawingDimensionLabel.ReadLeaderAnchor(dim);
+                if(annotation.GetLeaderPointsAtIndex(0) is not double[] line || line.Length<6 || line.Length%3!=0 ||
+                    annotation.GetPosition() is not double[] {Length:>=2} pos) return null;
+                var end=line.Length-3;
+                double Gap(int i)=>Math.Abs(line[i]-pos[0])+Math.Abs(line[i+1]-pos[1]);
+                var i=Gap(0)>Gap(end)?0:end;
+                return (line[i],line[i+1],0);
+            }
+            if(Arrow() is not { } arrow) return Reject("未读到独立箭尖");
+            // 两箭尖要求中心与跨距同时吻合；单箭尖必须在本孔实圆或装饰大径上。
+            bool LandsOn(Anchor h)
+            {
+                var radial=Math.Sqrt(Math.Pow(arrow.X-h.X,2)+Math.Pow(arrow.Y-h.Y,2));
+                if(arrow.Radius>0 && radial>EntityTolerance) return false;
+                var radius=arrow.Radius>0?arrow.Radius:radial;
+                bool Touch(double size)=>Math.Abs(radius-size*g.Scale/2)<=
+                    Math.Min(EntityTolerance,Math.Abs(size)*g.Scale*.01);
+                return EquivalentValue(2*radius/g.Scale,diameter) || EquivalentValue(2*radius/g.Scale,h.Diameter) ||
+                    Touch(diameter) || Touch(h.Diameter);
+            }
+            var refs=audit?.Attached(annotation)??(annotation.GetAttachedEntities3() as object[]??Array.Empty<object>());
+            var threadRef=parent!=null || refs.Any(e=>e is ICThread);
+            if(parent is {Length:>0} && refs.All(e=>e==null || e is ICThread)) refs=parent;
+            if(threadRef)
+                refs=refs.SelectMany(e=>e is ICThread c && c.GetAnnotation() is IAnnotation a && !a.IsDangling() &&
+                    a.GetAttachedEntities3() is object[] {Length:>0} roots?roots:new[]{e}).ToArray();
+            var source=parameter?.GetFeatureOwner() as IFeature;
+            var tokens=(selection??"").Split('@');
+            var hits=rims.Where(r=>LandsOn(r.Hole)).ToArray();
+            if(hits.Length==0) return Reject("箭尖未落在成品孔口或螺纹大径");
+            var verified=new List<object>();
+            var refusal="没有对应的完整孔组";
+            foreach(var r in hits)
+            {
+                var hole=r.Hole;
+                var wall=r.Opening.Wall;
+                if(!specs.TryGetValue(hole.Entity,out var full) || !Rules.TableThreadCopy(designation,full)) continue;
+                var owner=g.Owner(wall);
+                if(owner==null || Rules.HasSpecialHoleScope(owner.Name) ||
+                    g.WizardKind(owner)?.StartsWith("swTap",StringComparison.Ordinal)!=true ||
+                    HoleDefinitions.Get(owner) is not IWizardHoleFeatureData2 wizard ||
+                    !Rules.HasThreadSize(full,wizard.FastenerSize))
+                { refusal="实际孔壁与螺纹向导不一致"; continue; }
+                var extent=TapWall(g,hole,wizard);
+                if(!Rules.VerifiedThreadLabel(full,wizard.FastenerSize,wizard.ThreadDepth,extent,wizard.ThreadClass))
+                { refusal="合注未完整表达当前孔的终止、牙深或等级"; continue; }
+                var children=Decorations(owner);
+                bool Direct(object obj)
+                {
+                    if(obj is IFace2 face) return SameNativeEntity(face,wall) || SameViewEntity(g.View,face,wall);
+                    if(obj is not IEdge edge) return false;
+                    if(SameNativeEntity(edge,hole.Entity) || SameViewEntity(g.View,edge,hole.Entity)) return true;
+                    return edge.GetCurve() is ICurve curve && curve.IsCircle() &&
+                        Rules.SameOpening(curve.CircleParams as double[],hole.Axis) &&
+                        AdjacentFaces(edge).Any(f=>SameNativeEntity(f,wall));
+                }
+                // 导入的装饰尺寸可能是同一模型中的独立装饰特征，未挂在孔向导的直接子节点。
+                // 以实际起始边或父特征关系补证，不能仅用选择名或公称直径认定。
+                var ancestry=new Dictionary<IFeature,bool>();
+                bool Child(IFeature f)
+                {
+                    if(f==null) return false;
+                    if(ancestry.TryGetValue(f,out var result)) return result;
+                    bool cosmeticType=f.GetTypeName2()=="CosmeticThread";
+                    if(cosmeticType && (children.Any(child=>SameNativeEntity(child,f)) ||
+                        SameNativeEntity(f.GetOwnerFeature(),owner))) return ancestry[f]=true;
+                    var qualified=tokens.Length>=3 && f.Name==tokens[1];
+                    if(!cosmeticType && !qualified) return ancestry[f]=false;
+                    var def=f.GetDefinition() as ICosmeticThreadFeatureData;
+                    if(!cosmeticType && def==null) return ancestry[f]=false;
+                    if(def?.Edge is IEdge start) return ancestry[f]=Direct(start);
+                    var parents=(f.GetParents() as object[]??Array.Empty<object>()).OfType<IFeature>().ToArray();
+                    if(parents.Any(p=>p.GetTypeName2()=="HoleWzd" && !SameNativeEntity(p,owner))) return ancestry[f]=false;
+                    // 无起始边的装饰特征仍须由唯一实际孔壁附件和实绘落点共同证明。
+                    return ancestry[f]=parents.Any(p=>SameNativeEntity(p,owner)) ||
+                        qualified && hits.Length==1 && refs.Any(Direct);
+                }
+                bool Related(IFeature f)=>f==null || SameNativeEntity(f,owner) || Child(f);
+                if(!Related(source) || !Related(feature)) { refusal="未核实装饰起始边或孔壁所属特征"; continue; }
+                var childByName=tokens.Length>=3 && children.Count(c=>c.Name==tokens[1])==1;
+                var decoration=Child(feature) || Child(source) || childByName || refs.OfType<IFeature>().Any(Child);
+                bool Endpoint(object obj)=>obj is ICenterMark mark && mark.GetPosition(0) is double[] {Length:>=2} pt &&
+                    Close(pt[0],hole.X) && Close(pt[1],hole.Y);
+                if(refs.Any(e=>e is IFeature f?!Related(f):!Direct(e) && !Endpoint(e) &&
+                    !(e is IFace2 flat && SameNativeEntity(flat,r.Opening.Face) && decoration)))
+                { refusal="附件与实际孔壁不一致"; continue; }
+                var direct=refs.Any(Direct);
+                decoration|=threadRef && direct;
+                // 部分导入尺寸归属父向导。仅在装饰特征本身的起始边、螺纹规格和本孔均吻合时承接。
+                if(!decoration && (direct || feature!=null || source!=null) && arrow.Radius>0 &&
+                    EquivalentValue(2*arrow.Radius/g.Scale,diameter) && !EquivalentValue(hole.Diameter,diameter))
+                    decoration=children.Any(child=>child.GetDefinition() is ICosmeticThreadFeatureData cosmetic &&
+                        cosmetic.Edge is IEdge start && Direct(start) &&
+                        Rules.HasThreadSize(cosmetic.ThreadCallout,wizard.FastenerSize));
+                // 螺纹公称值与真实孔径相等时不推断装饰性，独立直径、设计表和附文始终保留。
+                if(nominal!=null && (!decoration || EquivalentValue(hole.Diameter,diameter) ||
+                    g.Circles.Any(c=>SameCenter(c,hole) && EquivalentValue(c.Diameter,diameter) &&
+                        c.Entity is IEdge && g.OpeningFor(c).Wall!=null)))
+                { refusal="真实直径或装饰来源未核实"; continue; }
+                if(!decoration && !direct && feature==null && source==null && !refs.OfType<IFeature>().Any())
+                { refusal="没有可核实的孔壁或特征引用"; continue; }
+                if(dim!=null && !decoration && parameter?.Tolerance==null && !dim.IsHoleCallout())
+                { refusal="无法排除独立公差"; continue; }
+                if(hits.Length>1 && !direct) { refusal="落点存在同轴歧义"; continue; }
+                verified.Add(hole.Entity);
+            }
+            return verified.Count==1?verified[0]:Reject(verified.Count>1?"孔壁不唯一":refusal);
+        }
+
+        foreach(var dim in dimensions)
+        {
+            IAnnotation mark=null;
+            object matched=null;
+            try
+            {
+                var kind=audit?.Kind(dim)??g.SheetKind(dim);
+                if(kind!=swDimensionType_e.swDiameterDimension && !(audit?.Callout(dim)??dim.IsHoleCallout())) continue;
+                mark=audit?.Annotation(dim)??dim.GetAnnotation() as IAnnotation;
+                if(mark==null || keep?.Contains(mark)==true || mark.IsDangling() ||
+                    mark.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+                var text=audit==null?DisplayText(dim):CheckedText(dim);
+                var nominal=Rules.CosmeticNominal(text);
+                if(nominal==null && !Rules.BareMetricThread(text)) continue;
+                var selection=audit?.SelectionName(dim)??dim.GetNameForSelection();
+                matched=Check(dim,mark,text,selection,nominal);
+            }
+            catch(COMException ex) when(!Rules.IsDraftDisconnect(ex.ErrorCode))
+            { RecordNativeAnnotation("孔组简称引用",g.View,ex); }
+            if(matched!=null) yield return (mark,matched);
+        }
+        foreach(var entry in notes)
+        {
+            IAnnotation mark=null;
+            object matched=null;
+            try
+            {
+                var note=entry.Key;
+                var text=note.GetText();
+                var nominal=entry.Value==null?null:Rules.CosmeticNominal(text);
+                if(nominal==null && !Rules.BareMetricThread(text) || note.IsBomBalloon() ||
+                    !string.IsNullOrEmpty(note.PropertyLinkedText) && note.PropertyLinkedText!=text && entry.Value==null) continue;
+                mark=note.GetAnnotation() as IAnnotation;
+                if(mark==null || mark.IsDangling() || keep?.Contains(mark)==true || mark.GetLeaderCount()!=1 ||
+                    mark.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) continue;
+                matched=Check(null,mark,text,mark.GetName(),nominal,entry.Value);
+            }
+            catch(COMException ex) when(!Rules.IsDraftDisconnect(ex.ErrorCode))
+            { RecordNativeAnnotation("孔组文字引线",g.View,ex); }
+            if(matched!=null) yield return (mark,matched);
+        }
+        foreach(var item in reasons)
+            PluginDiagnosticLog.Record("同孔引线保留",view+" · "+item.Key+" · "+item.Value.Count+
+                " 项 · "+string.Join("、",item.Value.Take(4)));
+    }
+
     // 限于当前视图有效表格行。同一向导特征可能包含多个孔，不能仅凭特征名或 M6 字样消重。
     private IEnumerable<(IAnnotation Annotation,object Rim)> TableThreadCopies(ViewGeometry g,Anchor[] chosen,
         Anchor[] all,IDisplayDimension[] dimensions)
         => ThreadCopies(g,chosen,all,dimensions,g.TableSpecs,null);
 
     private IEnumerable<(IAnnotation Annotation,object Rim)> ThreadCopies(ViewGeometry g,Anchor[] chosen,
-        Anchor[] all,IDisplayDimension[] dimensions,IReadOnlyDictionary<object,string> specs,IAnnotation exclude)
+        Anchor[] all,IDisplayDimension[] dimensions,IReadOnlyDictionary<object,string> specs,ISet<IAnnotation> exclude)
     {
         var rows=chosen.Where(h=>h.Entity!=null && specs.TryGetValue(h.Entity,out var spec) &&
             spec.IndexOf("M",StringComparison.OrdinalIgnoreCase)>=0).ToArray();
         if(rows.Length==0) yield break;
         var bodies=rows.Select(h=>(Hole:h,Wall:g.OpeningFor(h).Wall)).ToArray();
-        bool Eligible(string text)=>Rules.IsSingleThreadText(text) && (exclude==null ||
-            System.Text.RegularExpressions.Regex.IsMatch(Rules.HoleTableSpecText(text),@"^M\s*\d+([.,]\d+)?$",
-                System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+        bool Eligible(string text)=>exclude==null?Rules.IsSingleThreadText(text):Rules.BareMetricThread(text);
         object Match(IAnnotation a,string text,IDisplayDimension dim,object[] parentReferences=null)
         {
             if(a==null || a.IsDangling() || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
@@ -354,6 +561,9 @@ internal sealed partial class DrawingDimensioner
             var references=audit?.Attached(a)??(a.GetAttachedEntities3() as object[]??Array.Empty<object>());
             if(parentReferences is {Length:>0} && references.All(e=>e==null || e is ICThread))
                 references=parentReferences;
+            if(references.Any(e=>e is ICThread))
+                references=references.SelectMany(e=>e is ICThread t && t.GetAnnotation() is IAnnotation parent &&
+                    !parent.IsDangling() && parent.GetAttachedEntities3() is object[] {Length:>0} links?links:new[]{e}).ToArray();
             var direct=bodies.Where(r=>references.Length>0 && references.All(e=>e!=null &&
                 (Equals(e,r.Hole.Entity) || Equals(e,r.Wall) ||
                  e is IEdge edge && edge.GetCurve() is ICurve curve && curve.IsCircle() &&
@@ -362,7 +572,7 @@ internal sealed partial class DrawingDimensioner
                 return Rules.TableThreadCopy(text,specs[direct[0].Entity])?direct[0].Entity:null;
             if(direct.Length!=0 || !(g.Scale>0)) return null;
             var data=dim?.GetDisplayData() as IDisplayData;
-            var owner=dim==null?null:audit?.DisplayOwner(g.View,dim) ?? CosmeticTap(dim);
+            var owner=dim==null?null:audit?.DisplayOwner(g.View,dim) ?? DisplayFeature(g.View,dim) ?? CosmeticTap(dim);
             IFeature HoleFeature(IFeature feature)=>feature?.GetTypeName2()=="CosmeticThread"
                 ?feature.GetOwnerFeature() as IFeature:feature;
             owner=HoleFeature(owner);
@@ -403,35 +613,42 @@ internal sealed partial class DrawingDimensioner
             return EquivalentValue(diameter,hole.Diameter) || EquivalentValue(diameter,audit?.Value(dim)??ReadValue(dim))
                 ? hole.Entity:null;
         }
-        foreach(var dim in dimensions)
-        {
-            if(exclude!=null && Equals(exclude,dim.GetAnnotation())) continue;
-            var kind=audit?.Kind(dim)??g.SheetKind(dim);
-            if(kind!=swDimensionType_e.swDiameterDimension && !(audit?.Callout(dim)??dim.IsHoleCallout())) continue;
-            var text=CheckedText(dim);
-            if(!Rules.IsSingleThreadText(text) || dim.ShowParenthesis || dim.IsLinked ||
-                (audit?.Overridden(dim)??dim.GetOverride())) continue;
-            if(audit!=null?audit.HasDisplayControl(dim) || audit.Parameter(dim)?.IsDesignTableDimension()==true ||
-                audit.Parameter(dim)?.Tolerance is IDimensionTolerance tolerance && tolerance.Type!=(int)swTolType_e.swTolNONE ||
-                Rules.PreserveChainControl(audit.SelectionName(dim)):
-                ProtectedDesignDimension(dim) || DimensionParameter(dim)?.Tolerance?.Type!=(int)swTolType_e.swTolNONE) continue;
-            var annotation=audit?.Annotation(dim)??dim.GetAnnotation() as IAnnotation;
-            var rim=Match(annotation,text,dim);
-            if(rim!=null) yield return (annotation,rim);
-        }
+        var chosenEntities=new HashSet<object>(rows.Select(r=>r.Entity));
         var notes=(audit?.Notes(g.View)??(g.View.GetNotes() as object[]??Array.Empty<object>()).OfType<INote>().ToArray())
             .Distinct().ToDictionary(n=>n,n=>(object[])null);
         // 装饰螺纹有自己的 ThreadCallout。其文字引线可与孔的实体引用分别存放。
         foreach(var thread in (g.View.GetCThreads() as object[]??Array.Empty<object>()).OfType<ICThread>())
             if(thread.ThreadCallout is INote call && thread.GetAnnotation() is IAnnotation parent && !parent.IsDangling())
                 notes[call]=parent.GetAttachedEntities3() as object[];
+        foreach(var copy in BareThreadCopies(g,all,dimensions,specs,exclude,notes))
+            if(chosenEntities.Contains(copy.Rim)) yield return copy;
+        // 已核实孔表另可承接内容完整的非简称孔注。合注只处理无独立控制的单孔简称。
+        if(exclude==null)
+        foreach(var dim in dimensions)
+        {
+            var kind=audit?.Kind(dim)??g.SheetKind(dim);
+            if(kind!=swDimensionType_e.swDiameterDimension && !(audit?.Callout(dim)??dim.IsHoleCallout())) continue;
+            var text=audit==null?DisplayText(dim):CheckedText(dim);
+            if(dim.ShowParenthesis || dim.IsLinked || (audit?.Overridden(dim)??dim.GetOverride())) continue;
+            if(!Eligible(text) || Rules.BareMetricThread(text)) continue;
+            var parameter=audit==null?DimensionParameter(dim):audit.Parameter(dim);
+            if((audit?.HasDisplayControl(dim)??DrawingInspection.Protected(dim)) ||
+                Rules.PreserveChainControl(audit?.SelectionName(dim)??dim.GetNameForSelection()) ||
+                parameter?.IsDesignTableDimension()==true ||
+                parameter?.Tolerance is IDimensionTolerance tolerance && tolerance.Type!=(int)swTolType_e.swTolNONE ||
+                audit==null && (parameter?.Tolerance==null ||
+                    Rules.PreserveChainControl(parameter?.Name))) continue;
+            var annotation=audit?.Annotation(dim)??dim.GetAnnotation() as IAnnotation;
+            var rim=Match(annotation,text,dim);
+            if(rim!=null) yield return (annotation,rim);
+        }
         foreach(var p in notes)
         {
             var note=p.Key;
             var text=note.GetText();
-            if(!Rules.IsSingleThreadText(text) || note.IsBomBalloon() ||
+            if(!Rules.IsSingleThreadText(text) || Rules.BareMetricThread(text) || note.IsBomBalloon() ||
                 !string.IsNullOrEmpty(note.PropertyLinkedText) && note.PropertyLinkedText!=text && p.Value==null ||
-                note.GetAnnotation() is not IAnnotation annotation || annotation.GetLeaderCount()!=1 || Equals(annotation,exclude)) continue;
+                note.GetAnnotation() is not IAnnotation annotation || annotation.GetLeaderCount()!=1 || exclude?.Contains(annotation)==true) continue;
             var rim=Match(annotation,text,null,p.Value);
             if(rim!=null) yield return (annotation,rim);
         }

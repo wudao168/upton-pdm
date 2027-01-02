@@ -69,8 +69,8 @@ internal sealed partial class DrawingDimensioner
                 verify:d=>Both(d,link.A.Entity,link.B.Entity));
         if(centers)
         {
-            g.Located.Add((h,StationKey(link.A,h)));
-            g.Located.Add((h,StationKey(link.B,h)));
+            g.Located.Add((h,StationKey(g,link.A,h)));
+            g.Located.Add((h,StationKey(g,link.B,h)));
         }
         if(spans.Any(s=>s.Horizontal==h && !s.Dimension.GetOverride() && s.Dimension.ShowDimensionValue &&
             Rules.MeasuredExtremes(s.Start,s.End,link.Low,link.High,g.Scale))) return true;

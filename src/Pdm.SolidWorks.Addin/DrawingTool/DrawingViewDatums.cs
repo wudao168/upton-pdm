@@ -487,7 +487,7 @@ internal sealed partial class DrawingDimensioner
             return false;
         }
         var nextOffset=2*Offset;
-        foreach(var row in pairs.GroupBy(pair=>StationKey(pair.Left,h)))
+        foreach(var row in pairs.GroupBy(pair=>StationKey(g,pair.Left,h)))
         {
             var (a,b)=row.First();
             var distance=(Coordinate(b,h)-Coordinate(a,h))/g.Scale;
@@ -515,8 +515,8 @@ internal sealed partial class DrawingDimensioner
                 HideDimension(s.Dimension);
             foreach(var p in row)
             {
-                g.Located.Add((h,StationKey(p.Left,h)));
-                g.Located.Add((h,StationKey(p.Right,h)));
+                g.Located.Add((h,StationKey(g,p.Left,h)));
+                g.Located.Add((h,StationKey(g,p.Right,h)));
             }
             PluginDiagnosticLog.Record("工程图对称基准",g.View.GetName2()+" · "+(h?"X":"Y")+" · 关联孔距 "+Millimetres(distance));
         }

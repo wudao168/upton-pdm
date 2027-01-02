@@ -19,7 +19,8 @@ internal sealed partial class DrawingDimensioner
         internal readonly Dictionary<IEdge,IFace2> Edges=new();
         internal double Leg;
         internal bool Inner;
-        internal string Text=>Rules.ChamferPrefix(Stations.Count)+"C"+Millimetres(Leg);
+        internal string LineId;
+        internal string Text=>Rules.ChamferPrefix(LineId!=null?Faces.Length:Stations.Count)+"C"+Millimetres(Leg);
     }
 
     // 数量按同一加工方向的实际端圆对确定；同一位置的分割面只计一次。
@@ -118,11 +119,34 @@ internal sealed partial class DrawingDimensioner
         return matches.Length==1?matches[0].Value:null;
     }
 
-    private readonly Dictionary<(string View,string Config,string Owner,string Text),(string Model,double[] Circle)> expectedRimChamfers=new();
+    private readonly Dictionary<(string View,string Config,string Owner,string Text),(string Model,double[] Circle,string Edge)> expectedChamferLeaders=new();
 
-    private IEnumerable<RimChamferGroup> AttachedRimChamfers(IView view,DrawingReadback snapshot)
+    // 斜边引线不从文字反推尺寸。重新投影实边并按同一加工面计算数量，排除连续圆周与独立控制。
+    private RimChamferGroup PlanarLeaderGroup(ViewGeometry g,IEdge edge)
+    {
+        var scope=ChamferScope(edge);
+        if(scope.Plane==null || scope.Feature==null || !(g.Scale>0) ||
+            g.View.ReferencedDocument is not IModelDoc2 model ||
+            ChamferWall(edge,scope.Feature)?.GetFeature() is not IFeature owner ||
+            PersistentEntity(model,edge) is not {Length:>0} id ||
+            OuterBevel(g,scope)!=null) return null;
+        var lines=ChamferSectionEdges(g,scope.Plane);
+        var original=lines.Where(l=>Equals(l.Entity,edge)).Take(2).ToArray();
+        if(original.Length!=1) return null;
+        var leg=original[0].Dx/g.Scale;
+        bool Same(ProjectedEdge e)=>e.Dx>EntityTolerance && e.Dy>EntityTolerance &&
+            Rules.SameChamfer(e.Dx/g.Scale,e.Dy/g.Scale,(e.Start[2]-e.End[2])/g.Scale,leg);
+        if(!Same(original[0]) || Math.Abs(leg*1000-Math.Round(leg*1000,3))>1e-6) return null;
+        var walls=lines.Where(e=>Same(e) && SameChamferFamily(g,scope,e.Entity))
+            .Select(e=>ChamferWall(e.Entity,ChamferScope(e.Entity).Feature)).OfType<IFace2>().Distinct().ToArray();
+        if(walls.Length==0 || walls.Length!=ChamferPositions(g,g.Scale,leg,scope)) return null;
+        return new RimChamferGroup{Owner=owner,Leg=leg,Faces=walls,LineId=id};
+    }
+
+    private IEnumerable<RimChamferGroup> AttachedChamferLeaders(IView view,DrawingReadback snapshot)
     {
         var notes=snapshot?.Notes(view)??(view.GetNotes() as object[]??Array.Empty<object>()).OfType<INote>().ToArray();
+        ViewGeometry planar=null;
         foreach(var note in notes)
         {
             var text=Rules.NoteText(note.GetText());
@@ -131,7 +155,19 @@ internal sealed partial class DrawingDimensioner
                 a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || (snapshot?.Dangling(a)??a.IsDangling()) ||
                 snapshot!=null && (!snapshot.OnPaper(a) || !snapshot.ViewOnPaper(view)) ||
                 (snapshot?.Attached(a)??a.GetAttachedEntities3() as object[]) is not {Length:1} refs ||
-                refs[0] is not IEdge edge || edge.GetCurve() is not ICurve curve || !curve.IsCircle()) continue;
+                refs[0] is not IEdge edge || edge.GetCurve() is not ICurve curve) continue;
+            if(curve.IsLine() && ModelEntity(view,edge) is IEdge modelEdge)
+            {
+                planar??=new ViewGeometry(view,viewBorder,Array.Empty<IDisplayDimension>());
+                var line=PlanarLeaderGroup(planar,modelEdge);
+                if(line!=null && line.Text==text)
+                {
+                    line.Note=note;
+                    yield return line;
+                }
+                continue;
+            }
+            if(!curve.IsCircle()) continue;
             var owners=AdjacentFaces(ModelEntity(view,edge)).Select(f=>f.GetFeature()).OfType<IFeature>()
                 .Where(f=>f.GetTypeName2()=="Chamfer").Distinct().ToArray();
             if(owners.Length!=1) continue;
@@ -144,13 +180,16 @@ internal sealed partial class DrawingDimensioner
         }
     }
 
+    internal bool VerifiedChamferLeader(IView view,INote note,DrawingReadback read) =>
+        AttachedChamferLeaders(view,read).Any(g=>Equals(g.Note,note));
+
     private bool TryRimChamfer(ViewGeometry[] views,IFeature feature,double leg,List<string> findings)
     {
         try
         {
             var group=ReadRimChamferGroup(feature);
             if(group==null || !EquivalentValue(group.Leg,leg)) return false;
-            if(views.Any(g=>AttachedRimChamfers(g.View,null).Any(c=>Equals(c.Owner,feature)))) return true;
+            if(views.Any(g=>AttachedChamferLeaders(g.View,null).Any(c=>Equals(c.Owner,feature)))) return true;
             if(views.Any(g=>g.Lines.Any(l=>l.Entity is IEdge && l.Dx>EntityTolerance && Rules.SameChamfer(l.Dx/g.Scale,l.Dy/g.Scale,
                 (l.End[2]-l.Start[2])/g.Scale,l.Dx/g.Scale) && AdjacentFaces(l.Entity).Distinct().Count()==2 &&
                 AdjacentFaces(l.Entity).Any(group.Faces.Contains)))) return false;
@@ -216,8 +255,8 @@ internal sealed partial class DrawingDimensioner
                 stop.ThrowIfCancellationRequested();
                 attempts++;
                 if(!InsertVerifiedHoleNote(c.View,c.Rim,group.Text,c.X,c.Y,exactAttachment:true,chamfer:true)) continue;
-                expectedRimChamfers[(c.View.View.GetName2(),c.View.View.ReferencedConfiguration,feature.Name,group.Text)]=
-                    (c.View.View.GetReferencedModelName(),(double[])c.Rim.Axis.Clone());
+                expectedChamferLeaders[(c.View.View.GetName2(),c.View.View.ReferencedConfiguration,feature.Name,group.Text)]=
+                    (c.View.View.GetReferencedModelName(),(double[])c.Rim.Axis.Clone(),null);
                 PluginDiagnosticLog.Record("倒角圆边补标",c.View.View.GetName2()+" · "+feature.Name+" · "+group.Text);
                 return true;
             }
@@ -230,20 +269,20 @@ internal sealed partial class DrawingDimensioner
         return false;
     }
 
-    private void ArrangeRimChamfers(ViewGeometry[] views,IReadOnlyList<DrawingDimensionLabel> labels,List<string> findings)
+    private void ArrangeChamferLeaders(ViewGeometry[] views,IReadOnlyList<DrawingDimensionLabel> labels,List<string> findings)
     {
-        if(expectedRimChamfers.Count==0) return;
+        if(expectedChamferLeaders.Count==0) return;
         var bodies=views.Select(g=>g.Bounds.Inset(g.Border)).ToArray();
         var placed=new List<DrawingBounds>();
-        foreach(var g in views.Where(g=>expectedRimChamfers.Keys.Any(p=>p.View==g.View.GetName2())))
-        foreach(var group in AttachedRimChamfers(g.View,null))
+        foreach(var g in views.Where(g=>expectedChamferLeaders.Keys.Any(p=>p.View==g.View.GetName2())))
+        foreach(var group in AttachedChamferLeaders(g.View,null))
         {
-            if(!expectedRimChamfers.ContainsKey((g.View.GetName2(),g.View.ReferencedConfiguration,group.Owner.Name,group.Text)) ||
+            if(!expectedChamferLeaders.ContainsKey((g.View.GetName2(),g.View.ReferencedConfiguration,group.Owner.Name,group.Text)) ||
                 group.Note.GetAnnotation() is not IAnnotation a || a.GetPosition() is not double[] pos || pos.Length<3 ||
                 a.GetAttachedEntities3() is not object[] {Length:1} refs) continue;
             bool Clear(DrawingBounds b)=>b.Valid && page.Contains(b,0) && !title.Intersects(b,0) &&
                 !bodies.Any(x=>x.Intersects(b,0)) && !placed.Any(x=>x.Intersects(b,0)) &&
-                !labels.Any(l=>l.Bounds.Intersects(b,0));
+                !labels.Any(l=>!Equals(l.Annotation,a) && l.Bounds.Intersects(b,0));
             var box=SectionLabelBox(group.Note);
             if(Clear(box)) { placed.Add(box); continue; }
             bool moved=false;
@@ -269,33 +308,34 @@ internal sealed partial class DrawingDimensioner
                 }
                 finally { if(!moved) a.SetPosition2(pos[0],pos[1],pos[2]); }
             }
-            if(!moved) findings.Add(g.View.GetName2()+" · 倒角「"+group.Owner.Name+"」圆边引线文字净空需核对。");
+            if(!moved) findings.Add(g.View.GetName2()+" · 倒角「"+group.Owner.Name+"」引线文字净空需核对。");
             placed.Add(SectionLabelBox(group.Note));
         }
     }
 
-    private void VerifyRimChamfers(DrawingReadback saved,List<string> findings)
+    internal void VerifyChamferLeaders(DrawingReadback saved,List<string> findings)
     {
-        if(expectedRimChamfers.Count==0) return;
+        if(expectedChamferLeaders.Count==0) return;
         var found=new HashSet<(string,string,string,string)>();
-        foreach(var view in saved.Views.Where(v=>expectedRimChamfers.Keys.Any(p=>p.View==saved.ViewName(v))))
+        foreach(var view in saved.Views.Where(v=>expectedChamferLeaders.Keys.Any(p=>p.View==saved.ViewName(v))))
         {
             try
             {
-                foreach(var group in AttachedRimChamfers(view,saved))
+                foreach(var group in AttachedChamferLeaders(view,saved))
                 {
                     var key=(saved.ViewName(view),view.ReferencedConfiguration,group.Owner.Name,group.Text);
-                    if(expectedRimChamfers.TryGetValue(key,out var original) &&
+                    if(expectedChamferLeaders.TryGetValue(key,out var original) &&
                         DrawingEngine.SamePath(view.GetReferencedModelName(),original.Model) &&
                         group.Note.GetAnnotation() is IAnnotation a && saved.Attached(a) is {Length:1} refs &&
                         refs[0] is IEdge edge && edge.GetCurve() is ICurve c &&
-                        Rules.SameOpening(c.CircleParams as double[],original.Circle)) found.Add(key);
+                        (original.Edge!=null ? c.IsLine() && group.LineId==original.Edge :
+                            c.IsCircle() && Rules.SameOpening(c.CircleParams as double[],original.Circle))) found.Add(key);
                 }
             }
             catch(COMException ex) when(!Rules.IsDraftDisconnect(ex.ErrorCode))
             { RecordNativeAnnotation("倒角圆边复开",view,ex); }
         }
-        foreach(var item in expectedRimChamfers.Keys.Where(p=>!found.Contains(p)))
-            findings.Add(item.View+" · 倒角「"+item.Owner+"」复开后未核实 "+item.Text+" 与原倒角真实端圆的关联。");
+        foreach(var item in expectedChamferLeaders.Keys.Where(p=>!found.Contains(p)))
+            findings.Add(item.View+" · 倒角「"+item.Owner+"」未核实 "+item.Text+" 与原倒角实边的关联。");
     }
 }

@@ -11,7 +11,8 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 internal sealed partial class DrawingEngine
 {
     // 只在生成空白模板时选向，不旋转三维模型，不重写标准视图或切换活动配置。
-    private Rules.MainOrientation ReadOrientation(IModelDoc2 model,string configuration,double width,double height,DrawingStructuralMembers stock=null,DrawingTransmission drive=null,DrawingSpring spring=null,DrawingParameterProperties propertiesForPair=null)
+    private Rules.MainOrientation ReadOrientation(IModelDoc2 model,string configuration,double width,double height,
+        bool firstAngle,DrawingStructuralMembers stock,DrawingTransmission drive,DrawingSpring spring,DrawingParameterProperties propertiesForPair=null)
     {
         var timer=System.Diagnostics.Stopwatch.StartNew();
         if (model is not IPartDoc part || !string.Equals(model.ConfigurationManager.ActiveConfiguration?.Name,
@@ -32,7 +33,7 @@ internal sealed partial class DrawingEngine
             }
         }
         var span=high.Zip(low,(a,b)=>a-b).ToArray();
-        var plan=new Rules.MainOrientation(span);
+        var plan=new Rules.MainOrientation(span){FirstAngle=firstAngle};
         if(plan.Axis==0) return null;
         var properties=new[]{configuration,""}.Distinct().Select(scope=>model.Extension.CustomPropertyManager[scope]).ToArray();
         string Property(params string[] keys)
@@ -89,16 +90,18 @@ internal sealed partial class DrawingEngine
         plan.LongStock=stock?.SingleStock==true && span.Max()>=Rules.LongWorkpieceRatio*span.OrderBy(x=>x).ElementAt(1);
         MirrorBatch.Prepare(model,plan,width,height,propertiesForPair,low.Zip(high,(a,b)=>(a+b)/2).ToArray());
         plan.Select(area.Width,area.Height);
+        if(plan.LongPlate) PluginDiagnosticLog.Record("长板选向试排",plan.PoseComparison);
         PluginDiagnosticLog.Record("销及端视",$"轴 {plan.Shaft} 导入 {plan.LeadEnd} 销 {plan.IsPin} 短轴 {plan.ShortShaft} 长径比 {plan.Aspect:F3} 竖直 {plan.Up} 端视 {plan.SideFace}/{plan.VerticalFace}");
         PluginDiagnosticLog.Record("工程图主视选向",$"轴 {plan.Axis} · 正反面（孔位，正面沉孔，其他）{plan.Counts(plan.Axis)} / {plan.Counts(-plan.Axis)} · 选择 {plan.Face} · 旋转 {plan.Turns*90}° · {plan.Reason} · {timer.ElapsedMilliseconds} 毫秒");
         return plan;
     }
 
-    private Rules.MainOrientation PlanOrientation(IModelDoc2 model,string configuration,double width,double height,DrawingStructuralMembers stock=null,DrawingTransmission drive=null,DrawingSpring spring=null,DrawingParameterProperties propertiesForPair=null)
+    private Rules.MainOrientation PlanOrientation(IModelDoc2 model,string configuration,double width,double height,
+        bool firstAngle,DrawingStructuralMembers stock,DrawingTransmission drive,DrawingSpring spring,DrawingParameterProperties propertiesForPair=null)
     {
         try
         {
-            return ReadOrientation(model,configuration,width,height,stock,drive,spring,propertiesForPair);
+            return ReadOrientation(model,configuration,width,height,firstAngle,stock,drive,spring,propertiesForPair);
         }
         catch(COMException error)
         {

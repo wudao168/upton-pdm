@@ -34,24 +34,45 @@ internal static class DrawingToolProtocol
     internal static bool HasExtension(string? path, string extension) =>
         string.Equals(Path.GetExtension(path), extension, StringComparison.OrdinalIgnoreCase);
 
+    private static Mutex OpenPublishGate(string directory)
+    {
+        // 同机同目录共用一个互斥量，不在业务目录创建锁文件。
+        var key = directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant();
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        var digest = BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(key))).Replace("-", "");
+        return new Mutex(false, @"Global\UPLM.DrawingPublish." + digest);
+    }
+
     internal static string? CommitDrawing(string temporaryPath, string preferredPath, bool skipSameName, Func<string,bool>? inUse=null)
     {
         preferredPath = Path.GetFullPath(preferredPath);
         var directory = Path.GetDirectoryName(preferredPath) ?? throw new ArgumentException("Expected a drawing file path.", nameof(preferredPath));
         var name = Path.GetFileNameWithoutExtension(preferredPath);
         var extension = Path.GetExtension(preferredPath);
+        using var publishGate = OpenPublishGate(directory);
         for (var number = 1; ; number++)
         {
             var destination = number == 1 ? preferredPath : Path.Combine(directory, name + " (" + number + ")" + extension);
-            if(inUse?.Invoke(destination)==true)
+            if(inUse?.Invoke(destination)==true || File.Exists(destination))
             {
                 if(skipSameName) return null;
                 continue;
             }
             try
             {
-                File.Move(temporaryPath, destination);
-                return destination;
+                // 宿主占用查询留在锁外。前一进程异常退出后也必须重新核实目标。
+                try { publishGate.WaitOne(); } catch (AbandonedMutexException) { }
+                try
+                {
+                    if (File.Exists(destination))
+                    {
+                        if (skipSameName) return null;
+                        continue;
+                    }
+                    File.Move(temporaryPath, destination);
+                    return destination;
+                }
+                finally { publishGate.ReleaseMutex(); }
             }
             catch (IOException) when (File.Exists(destination))
             {

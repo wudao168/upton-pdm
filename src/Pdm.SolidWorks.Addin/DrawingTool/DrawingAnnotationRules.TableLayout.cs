@@ -55,6 +55,21 @@ internal static partial class DrawingAnnotationRules
         @"^M\s*(?<major>\d+(?:[.,]\d+)?)(?:\s*[xX×]\s*(?<pitch>\d+(?:[.,]\d+)?))?(?:\s*-\s*(?<grade>\d+[A-Za-z]))?(?:\s*(?:(?<through>通孔?|完全贯穿|贯穿|THRU)|(?:深度?|↧|DEPTH)\s*(?<depth>\d+(?:[.,]\d+)?)))?$",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
     internal static bool IsSingleThreadText(string text)=>!string.IsNullOrWhiteSpace(text) && TableThreadLabel.IsMatch(HoleTableSpecText(text));
+    internal static bool BareMetricThread(string text)=>Regex.IsMatch(HoleTableSpecText(text),
+        @"^M\s*\d+([.,]\d+)?$",RegexOptions.IgnoreCase);
+    // 公制螺纹大径为毫米。只解析不带节距、深度、等级及公差的单孔简称。
+    internal static double BareThreadMajor(string text)
+    {
+        var match=TableThreadLabel.Match(HoleTableSpecText(text));
+        return match.Success && BareMetricThread(text) && double.TryParse(match.Groups["major"].Value.Replace(',','.'),
+            NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var size)?size*.001:0;
+    }
+    internal static string? CosmeticNominal(string text)
+    {
+        var match=Regex.Match(HoleTableSpecText(text),@"^(?:[⌀Ø]|<MOD-DIAM>)\s*(\d+(?:[.,]\d+)?)$");
+        return match.Success?"M"+match.Groups[1].Value:null;
+    }
+
     internal static bool TableThreadCopy(string original,string verifiedRow)
     {
         var match=TableThreadLabel.Match(HoleTableSpecText(original));

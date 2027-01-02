@@ -10,6 +10,9 @@ namespace Upton.Pdm.SolidWorks.Drawing;
 internal sealed partial class DrawingReadback
 {
     internal readonly DrawingCoverage Coverage = new();
+    internal readonly HashSet<(string View,bool Horizontal,string Dimension,string Pair)> LinearSupplements=new();
+    internal readonly Dictionary<IDisplayDimension,double[]> StationOpenings=new();
+    internal readonly Dictionary<IDisplayDimension,(bool Horizontal,double[] Axis)> SupplementOpenings=new();
     internal bool Historical;
     internal readonly Dictionary<IView,string[]> RevisionOpenings=new();
     // 仅本次文档静态快照共享。孔向导和变更清单不重复枚举特征树。
@@ -342,6 +345,7 @@ internal sealed partial class DrawingReadback
 
     internal swDimensionType_e Kind(IDisplayDimension d)
     {
+        if(OrdinateDirections.TryGetValue(d,out var direction)) return (swDimensionType_e)direction;
         if(types.TryGetValue(d,out var value)) return value;
         var raw=(swDimensionType_e)d.Type2;
         if(raw is swDimensionType_e.swHorOrdinateDimension or swDimensionType_e.swVertOrdinateDimension)
@@ -612,6 +616,15 @@ internal sealed partial class DrawingReadback
         return parameters[d]=owner?.Parameter(key) as IDimension;
     }
 
+    // D222 只取毫米制下完整的单一显示数值，不用计划值代填。
+    internal static double ReadOrdinateDisplay(IDisplayDimension d,int units,out string raw)
+    {
+        raw=null;
+        if(units!=(int)swLengthUnit_e.swMM || d.GetDisplayData() is not IDisplayData data) return double.NaN;
+        raw=string.Join(" ",Enumerable.Range(0,data.GetTextCount()).Select(data.GetTextAtIndex));
+        return DrawingAnnotationRules.OrdinateDisplay(raw);
+    }
+
     internal double Value(IDisplayDimension d)
     {
         if(modelValues.TryGetValue(d,out var value)) return value;
@@ -624,9 +637,12 @@ internal sealed partial class DrawingReadback
                 if(LengthUnit(d)==(int)swLengthUnit_e.swMM && !Overridden(d) && Annotation(d) is IAnnotation a && !Dangling(a) &&
                     a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden)
                 {
-                    if(!FullTexts.TryGetValue(d,out var raw) && d.GetDisplayData() is IDisplayData data)
-                        FullTexts[d]=raw=string.Join(" ",Enumerable.Range(0,data.GetTextCount()).Select(data.GetTextAtIndex));
-                    value=DrawingAnnotationRules.OrdinateDisplay(raw);
+                    if(FullTexts.TryGetValue(d,out var raw)) value=DrawingAnnotationRules.OrdinateDisplay(raw);
+                    else
+                    {
+                        value=ReadOrdinateDisplay(d,LengthUnit(d),out raw);
+                        if(raw!=null) FullTexts[d]=raw;
+                    }
                 }
             }
             else if(IsReopenedDraft)

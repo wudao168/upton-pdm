@@ -34,7 +34,7 @@ internal static partial class DrawingAnnotationRules
     internal static readonly string[] CompletenessRules =
     {
         "DC01 按当前模型、配置、实体、加工面和特征建立必标清单，逐项保留证据，区分已覆盖、确认缺失和待核实。",
-        "DC02 分别核对总长、总宽、总高或厚度。回转件核对最大外径、各轴段直径和轴向范围。",
+        "DC02 分别核对总长、总宽、总高或厚度。与跨视图去重共用实体极限、两条界线和原生读数证据，缺少关联证据时标为待核实。回转件核对最大外径、各轴段直径和轴向范围。",
         "DC03 每组孔核对数量、孔径或螺纹、深度或通孔、公差和两向定位。普通孔位按对应孔心、真实基准和实测跨度逐轴核对。沉孔、两端加工及多级孔按级核对。",
         "DC04 对称双孔直接标中心距，独立核对对称基准及两端外弧最远点总宽。孔径、半径或相同数值不能抵扣。",
         "DC05 逐处核对槽、缺口、台阶的宽度、深度、位置与端部形状。开口板在真形图用两内壁净宽和开口至槽底深度，偏置时定位一侧，几何对称且有贯通中心线时保留中心定位。",
@@ -84,16 +84,18 @@ internal static partial class DrawingAnnotationRules
         Math.Max(start,a)-Math.Min(end,b)>2*arrow+ContactTolerance ||
         Math.Min(end-start,b-a)>4*arrow+StationReadSpace;
 
-    // H41/H42 仅从当前孔标注文件取底孔通、螺纹有限深的原生单行定义。
+    // H41/H42 沿用向导数量变量和当前孔标注文件的牙深变量。已有附文、公差或复合定义不重写。
     internal static string TapDepthDefinition(string original,NativeHole expected,IEnumerable<string> formats)
     {
-        if(expected.Count!=1 || expected.Thread.Length==0 || !expected.End.StartsWith("深",StringComparison.Ordinal) ||
-            !Regex.IsMatch(original,@"^\s*<hw-fstsze>\s*(?:通孔|<hw-thru>)\s*$",RegexOptions.IgnoreCase)) return original;
+        if(expected.Count<1 || expected.Thread.Length==0 || !expected.End.StartsWith("深",StringComparison.Ordinal)) return original;
+        var stem=Regex.Match(original,@"^(?<qty>\s*(?:<NUM_INST>\s*(?:x|×|-)?\s*)?)<hw-fstsze>\s*(?:通孔|<hw-thru>|(?:深度?|<HOLE-DEPTH>|↧)\s*<hw-(?:depth|tapdrilldepth|threaddepth)>)\s*$",
+            RegexOptions.IgnoreCase);
+        if(!stem.Success || expected.Count>1 && string.IsNullOrWhiteSpace(stem.Groups["qty"].Value)) return original;
         var candidates=formats.Where(line=>line.StartsWith("TAP-DRILLTHRU(ct)=",StringComparison.OrdinalIgnoreCase))
             .Select(line=>line.Substring(line.IndexOf('=')+1).Trim())
             .Where(line=>Regex.IsMatch(line,@"^<hw-fstsze>\s*(?:深度?|<HOLE-DEPTH>|↧)\s*<hw-threaddepth>$",RegexOptions.IgnoreCase))
             .Distinct().Take(2).ToArray();
-        return candidates.Length==1 ? candidates[0] : original;
+        return candidates.Length==1 ? stem.Groups["qty"].Value+candidates[0] : original;
     }
 
     internal static string ThroughTapDefinition(string original,NativeHole expected,IEnumerable<string> formats)
@@ -250,7 +252,7 @@ internal static partial class DrawingAnnotationRules
         "D64 同层且互不干涉的尺寸线必须对齐。",
         "D65 同侧相邻尺寸优先共用同一层尺寸线。",
         "D66 短尺寸靠近实体，长尺寸依次向外排列。",
-        "D67 同一视图单侧第九个不同的有效非零定位站触发 X、Y 联动。两轴及相对两侧不得累加，孔径、半径、倒角、总长宽、零位和独立控制要求不参与计数。已有可靠坐标组沿用共同基准。密集区域按 D123～D132 独立处理。",
+        "D67 同一视图单侧第九个不同的有效非零定位站触发 X、Y 联动。主视采用坐标链时两轴统一，X 上下、Y 左右按站位分排，空排仅停止本排重建，缺站优先补入同基准且有净空的已核实原生组。单排待核不得阻止另一排及另一轴。同面共站按实际选中孔口、零点和站位复核，不按相同坐标跨面抵扣。规则排核实同面、同基准、首站及等距关联后按有效定位计，不按孔总数触发。自动或手选尺寸链都优先沿原基准补站，无法入链时仅对缺项补线性定位，保留已核实的站和独立要求。两轴及相对两侧不得累加，孔径、半径、倒角、总长宽、零位和独立控制要求不参与计数。已有可靠坐标组沿用共同基准。密集区域按 D123～D132 独立处理。",
         "D68 两个视图之间的空白区域由两个视图共同规划，禁止各自独立占用。",
         "D69 尺寸文字、箭头、尺寸线和其他引线不得相互遮挡。",
         "D70 同一列纵向尺寸文字对齐，同一排横向尺寸文字对齐。",
@@ -347,10 +349,10 @@ internal static partial class DrawingAnnotationRules
         "D127 只有核实同一站位才共用一个方向的定位尺寸。",
         "D128 两近邻 X 站优先上下分排，Y 站优先左右分排。靠近各自孔口且沿用同一实体基准，换侧不可改变真实值。",
         "D129 同一站位按一个孔位读数分排，分别检查上、下、左、右四侧。手选尺寸链或孔表时按方案处理。",
-        $"D130 自动模式仅在同一加工面超过 {FaceHoleTableThreshold} 个独立孔位且单侧超过 {FaceHoleTableThreshold} 个孔位尺寸时建表。同轴多级孔按一个入口计。",
+        $"D130 自动模式仅在同一加工面超过 {FaceHoleTableThreshold} 个独立孔位且单侧超过 {FaceHoleTableThreshold} 个孔位尺寸时建表。同轴多级孔按一个入口计。先判孔表，D67 的等距压缩不替代孔表计数。",
         "D130a 整面和局部孔表同页优先分栏，孔号、坐标对、规格和有效终止逐孔核实。表内已核实项不再重复定位和标规格，表外孔、独立公差、节圆、剖视、轮廓及专门加工控制仍独立核对。",
         "D130b 在创建普通孔注和坐标链前核实孔表。表内孔不另建代表坐标。只有表外孔、轮廓、槽和独立控制站参与剩余定位。",
-        "D130c 先按实测整表、重复表头、多行规格同页试排，再按计划分栏。新表按文字收紧空白和行列，必要时只缩小本表文字，纸面字高至少 2.5 mm。保留坐标精度、螺纹、深度和公差。保护模板、人工视图和手选比例。",
+        "D130c 先按实测整表、重复表头、多行规格同页试排，再按计划分栏。新表按文字和锁定状态在内存中试排，只写需要收紧的行列，必要时只缩小本表文字，纸面字高至少 2.5 mm。保留坐标精度、螺纹、深度和公差。保护模板、人工视图和手选比例。",
         "D130d 新图按标准方向联动投影与标注，自动比例只在可读时试标准档。孔表与必要加工视图优先，自动参考轴测最后排，空间不足省略。保存、自检和复开核实分栏与实际净空。字形测量失败保留原生尺寸试排。",
         "D130e 模型优先并补标先预读投影、孔位与设计控制，区分整面孔表、局部孔表、坐标链和普通标注。可确认的表内普通项不预标，混合标记只做一次必要的整体导入，核实关联后去重。独立公差、配合、基准和工艺要求保留。仅导入模型标记仍按原方案。",
         "D130f 建表前按已核实的孔位、规格、图框及投影预排。首页容量不足时直接在同一新工程图末尾追加一张同幅孔表页，只在选定页建表。原生孔表、原点、正向、孔号及同向孔位视图同页，并双向标注页码。数据或关联错误不触发加页。",
@@ -424,10 +426,10 @@ internal static partial class DrawingAnnotationRules
         "C05 不改变原生引用、公差及加工范围，无法可靠替换的保留原注并提示。",
         "C06 新图真形倒角按斜边中点、相邻边内点的顺序执行原生命令，两次选取均核实视图及实体。强制全部重建及复开后按实际箭尖和斜边复核，不在重建后临时改写参考点。对台阶和外角均量取箭尖相对真实斜边中点的偏移，复开核对真实斜边、箭头落点与方向、同组数量、重复和遮挡。关联倒角注释与相邻视图的节圆尺寸及界线共同避让，按实际水平折段和字框偏移缩短斜引线，复核原有引用、尖端与文字。区分同视图直径或线性尺寸界线在轮廓箭尖处的接触和引线穿越，文字净空始终单独核对。",
         "C07 同一倒角特征的普通距离和45°以真实锥面或实线核实等边后合为随模板显示的原生关联倒角尺寸。裁切面只接受完整可见母线，保护公差、非等边和其他切除。",
-        "C08 各规格和数量的等边倒角按自身可见斜边的外法线布置。换侧及重建后重读实际文字肩与折点，以箭尖到折点的末段核对方向，独立核对中点、实体关联与净空。",
+        "C08 各规格和数量的等边倒角按自身可见斜边的外法线布置。按实绘箭尖统一点序，忽略末端重合点。换侧及重建后重读实际文字肩与折点，以箭尖到折点的末段核对方向，独立核对中点、实体关联与净空。",
         "C09 外倒角文字及折点朝外，引线不得穿过主体。台阶法向引线遇到坐标线时，按该原生倒角的实际箭头宽度和文字净空试排短折段，再核对箭身、文字和坐标线。合并数量后及最终排版后再检查，优先法向、其次同侧净空和第一条界线内的外侧短引线。关联及箭尖均保持原位时，按实际斜边纸面长度核实原生箭尖的共线端点延长，允许校正引线方向。C06 仍独立核对落点。",
         "C10 轴端等边倒角须由实际锥面与相邻轮廓确认，优先采用随模板显示的原生关联倒角尺寸。仅核实目标锥面与真实母线，定点无命中时不反复扫描整幅剪影。仅在替代可核实时撤同一倒角的普通角度，保留独立角度与公差。",
-        "C11 锥面、截平及剖视倒角也用 SW 原生倒角尺寸。禁止普通注释、孔说明或线性尺寸加 C 模仿模板。",
+        "C11 锥面、截平及剖视倒角也用 SW 原生倒角尺寸。无法创建时允许核实关联、真形和加工数量的实边引线。禁止无关联文字或线性尺寸加 C 模仿模板。",
         "C12 自检比对当前文档的原生倒角类别、文本样式及文档字体。模板不可读或无法关联时保留原始设计要求并提示。",
         "C13 回转倒角优先由当前视图的原生轮廓关联到相邻圆边，只对两端整圆的完整锥面使用当前轮廓，截断面重新定点拾取并核实。每次试建后废弃临时轮廓，未证实时保留原尺寸。",
         "C14 先查视图内有无同一倒角的可见参照圆边，再查找原生轮廓。按实际视图变换核实轴向投影，倾斜或退化投影不得替代真长。",
@@ -456,7 +458,7 @@ internal static partial class DrawingAnnotationRules
         "C37 从首件到批次结束保护所属窗口，换件、建图、投影、标注及保存前核对输入保护和活动文档。停止由独立进度窗受理。成功、异常及取消只释放本批取得的保护。",
         "C38 标准投影、轴测、辅助、剖视、放大及预定义视图用原生坐标自动放置。每次放置正常或异常返回后退出放置模式，按返回的视图及实际关系核对结果。缺图、错位或窗口变化时按草稿安全要求处理。",
         "C39 同模型同配置、同加工面、同规格且加工要求一致的等边倒角按真实加工面计离散位置，合注一次。同向共面同外轮廓可跨分割面。直边与圆弧连续的一圈只算一处，同一实体正反两面对应的同要求外圈可按圈数合注。孔口、缺口、独立公差及未证实同组的要求分开保留。",
-        "C39a 同组倒角原生引线未通过外向及净空核对时，依次试其他可见斜边和清晰投影，记录视图、斜边中点及实际失败条件。只采用通过实体、格式和净空复核的原生标注。",
+        "C39a 同组倒角优先选向外且无干涉的实边，只有邻注干涉时先核实原生关联及读数，再局部避让。原生引线未通过外向及净空核对时，依次试其他可见斜边和清晰投影，记录视图、斜边中点及实际失败条件。已核实实体及读数后，优先调整原引线。仅净空或样式不合格时保留并提示。",
         "C40 箭尖指向真实斜边中点，优先沿外法向引出。先排除图框、实体投影、孔表、文字、尺寸线及引线冲突，再优先选择表达完整且有净空的同组代表。复排、自检和复开复核净空与落点。",
         "C41 非45°倒角及斜面优先在同一真形视图表达角度和相应轴向高度。优先原生组合，无法安全组合时保留原生分项及独立公差，缺项或分散时提示。",
         "C42 新图仅在完整的原生倒角尺寸、实体归属、加工范围与数值核实后，撤同一倒角的普通重复退距及角度。保留台阶、槽宽、独立控制与公差，历史图只读核对。",
@@ -493,8 +495,10 @@ internal static partial class DrawingAnnotationRules
         "D224 板件优先使用已指定的设计或加工基准。无指定时分别沿本体投影极限选左、下可见外缘直边，已核实的反向投影沿用对应真实端面。缺角、圆角或缺口不改变基准，不以切口端点、内壁或外接框虚角定位。",
         "D225 同模型、配置和展开状态在主俯视图共用长度基准、主侧视图共用高度基准。按模型方向投影，翻转后允许从高端起算。指定实体无法核实时保留原关联并提示，不改用其他零点。",
         "D226 回转件优先轴线。核实对称及中心线后，孔组标中心全距、对称槽及凸台标两侧全宽。坐标链不得吞并该全距。核实实体引用后才撤普通半距或退距，保留独立定位和公差。",
-        "D227 已启用坐标链时，逐轴核对普通槽的两壁、缺口起止及深度边、各级台阶转折。两端均按相同实体零点验证后才撤普通重复尺寸。配合、公差、独立加工及关键控制宽度保留直标。先汇总孔位、螺纹及轮廓再分排，按排核实缺站，禁止反复重建或降级为成排普通定位。",
+        "D227 已启用坐标链时，逐轴核对普通槽的两壁、缺口起止及深度边、各级台阶转折。两端均按相同实体零点验证后才撤普通重复尺寸。配合、公差、独立加工及关键控制宽度保留直标。先汇总孔位、螺纹及轮廓再分排，按排核实缺站，不重建有效组；无法入链的站允许同基准线性补齐。",
         "D228 开放缺口逐个核对宽度、切入深度、基准位置和底部圆角。优先在完整显示开口及底部的真形视图标注，独立孔距不能代替缺口尺寸。",
+        "D227a 尺寸正确与完整优先。先确定孔表、尺寸链或线性方案，再创建需要的项。局部未完成、净空或样式不足、无法独立复核时保留有效尺寸并记录。只有明确错值、错引、失联，或核实同实体同要求的重复、等效替代后才撤对应项。保存和复开按实显逐项复核。",
+        "D227b 等边倒角优先原生 C。无法创建时允许同组已核实斜边或端圆上的关联引线，不猜数量，保留未被承接的设计控制。",
         "D229 连续台阶各级位置优先共用加工基准，级差靠近对应台肩直接标注。保留指定基准和独立公差，已由同基准完整定位时避免再封闭尺寸链。",
         "D230 矩形内开口逐个核对总长、总宽、端角和两向位置。对称方向优先由已核实的中心线定位，其他方向从加工基准定位，禁止用切点跨度代替开口全宽。",
         "D231 异形轮廓斜边优先标实际夹角与一个有效长度或高度并核对起止位置。连续折线可用同基准两向转折点坐标完整定位，不用屏幕角度或外接框虚点补值。",
@@ -544,7 +548,7 @@ internal static partial class DrawingAnnotationRules
         "H39 单孔和可凭孔口尺寸辨别的组不编号。原生孔标注与引线保留，标号仅跟随孔口，复开核实指向。历史图只提示。",
         "H40 分别核实底孔终止、有效螺纹深度与最终实体，禁止仅凭向导贯穿类型判断螺纹贯穿。",
         "H41 贯穿证据不足时按核实的有效螺纹深度标注，保留规格、螺距和等级。深度未知时提示，不编造尺寸。",
-        "H42 螺纹引线须关联同一螺纹孔的可见螺纹轮廓。无可靠落点时改用清晰视图或提示复核，不借用别孔或底孔。底孔通而螺纹有限深时同样核实原生孔标注与复开深度，不能仅凭装饰螺纹临时附文判为完成。单个有限深螺纹优先使用当前孔标注文件的 TAP-DRILLTHRU(ct) 变量，核对原孔口、规格及有效深度。",
+        "H42 螺纹引线须关联同一螺纹孔的可见螺纹轮廓。无可靠落点时改用清晰视图或提示复核，不借用别孔或底孔。底孔通而螺纹有限深时同样核实原生孔标注与复开深度，不能仅凭装饰螺纹临时附文判为完成。单孔及同组有限深螺纹逐孔核实后优先使用当前孔标注文件的 TAP-DRILLTHRU(ct) 变量，保留原生数量前缀，核对原孔口、规格及有效深度。",
         "H43 按同一加工面和规格收集全部实际孔心，合并同轴阶梯，不按阵列名称推断均布。",
         "H44 对全组核实同圆心、同半径及含首尾闭合的等角间隔。禁止拆分子组凑均布。",
         "H45 均布须核实节圆中心、节圆直径与首孔方向。优先使用关联的原生节圆直径和角度尺寸。",
@@ -557,7 +561,7 @@ internal static partial class DrawingAnnotationRules
         "H52 盲孔不分孔径均须标明有效孔深，通孔沿用当前模板的通孔样式。",
         "H53 相交孔、台阶孔逐段核实实际终止面，无法确认深度时提示，不按零件厚度推定。",
         "H54 必须核实底孔与内螺纹属于同一攻丝特征及孔口，不凭同心或直径推断。",
-        "H55 已完整表达的普通攻丝孔不另标钻底直径，保留有效螺纹深度及定位。",
+        "H55 真实底孔直径和独立控制保留。完整合注或已核实孔表可承接同孔普通螺纹简称，直径符号须另证实来自装饰螺纹；同孔壁、同加工要求及实际引线落点均核实后才隐藏。保留有效螺纹深度及定位。",
         "H56 底孔有单独深度、公差或独立功能时保留，优先合入模板原生孔标注，无法可靠合并时保留原标。",
         "H57 由同轴孔壁、实际台肩及终止面核实两级盲孔，孔径、台肩深和总孔深分别取值，不用孔径推深度。",
         "H58 两级盲孔优先采用过轴剖视，清楚表达大小径、入口至台肩和入口至有效孔底的深度，保留各自公差。",
@@ -574,7 +578,7 @@ internal static partial class DrawingAnnotationRules
         "H69 攻丝底孔贯通与有效螺纹贯通分别核实，按向导螺纹终止条件、实际孔壁和有效深度共同判断。",
         "H70 原生螺纹标注用正式孔标注格式中的变量，分组核对数量、规格、终止和有效深度，禁止替换成固定值。",
         "H71 向导螺纹终止为到下一面且真实孔壁直接接入唯一横向内孔时，原生攻丝标注保留规格变量并注明攻至相交孔。不得沿用钻深、加工至全部贯穿或输出推算深度。",
-        "H72 同一加工面、开口方向、规格、终止、有效深度、公差与工艺一致的孔按实际孔心合注一次。分区和视图不改变数量。同一组跨视图复用须核实模型、配置及逐孔实体对应。独立要求或证据不全时分开保留。优先核查大孔，同要求可跨特征，核对原生数量与逐孔覆盖，失败时按子组或单孔补。",
+        "H72 同一加工面、开口方向、规格、终止、有效深度、公差与工艺一致的孔按实际孔心合注一次。各自独立的孔阵允许分组合注，按真实孔口去重计数。原生数量优先用短横线，保留向导变量。跨特征合注和分组合注都逐孔核对，完整合注承接同孔普通简称，不撤独立要求。同一组跨视图复用须核实模型、配置及逐孔实体对应。独立要求或证据不全时分开保留。代表孔引线避让真实孔口和表格，零深度不作有效规格。优先核查大孔，同要求可跨特征，核对原生数量与逐孔覆盖，失败时按子组或单孔补。",
         "H73 普通通孔和盲孔优先原生孔标注。核实直径和通孔属性或入口至有效圆柱孔底的深度。钻尖仅按独立设计要求表达，不能代替有效孔深。相交孔及复杂终止面优先过轴剖视。",
         "H74 螺纹行分别核对数量、规格、必要螺距、等级、实际终止和有效深度。底孔贯穿或底孔深度不能代替螺纹要求。普通底孔不重复标径，独立底孔深度、公差及功能要求保留，指向对应螺纹轮廓。入口与深度清晰时优先剖视表达，禁止按底径反推螺纹。",
         "H75 多级盲孔及双向沉孔优先原位过轴剖视。同向各级深度均从同一开口端面量至实际台肩或有效孔底，双向分别从各自加工端面计深。逐级核对孔径和深度引用，不用小孔径后的固定文本抵扣总深，不补闭合分段。",
@@ -583,7 +587,7 @@ internal static partial class DrawingAnnotationRules
         "H78 配合孔和销孔优先把数量、直径、配合、偏差及通盲或有效深度集中在同一原生孔标注。受模板限制时保留独立关联表达，逐项核对设计公差和终止证据，禁止为合并覆盖模型或模板。",
         "H79 相交孔优先利用原视图过轴局部剖，核实交汇和真实终止。现有表达不清晰时再考虑完整剖视，异面轴分开核对。禁止以厚度或轴交点替代设计孔深。",
         "H80 真形腰型孔优先标槽宽和两端圆心距，保留两端中心标记。仅在端距已按同槽实体核实后撤重复的普通参考总长。模型控制总长、独立公差及工艺要求保留，避免封闭链。",
-        "H81 对称腰型孔按实际整体中心和对称轴定位。保留已有设计基准。非对称时按靠近加工基准的同一端圆心定位，斜槽不得拼接不同端点的两向坐标。镜像双槽在核实中心线后优先标整体中心距，另一方向及槽形独立核实。",
+        "H81 对称腰型孔按实际整体中心和对称轴定位。保留已有设计基准。非对称时按靠近加工基准的同一端圆心定位，斜槽不得拼接不同端点的两向坐标。镜像双槽在核实中心线后优先标整体中心距，草图点须唯一对应真实槽中心，另一方向及槽形独立核实。",
         "H82 同模型、配置、实体、加工面及方向一致且宽度、端距、终止、深度、公差和工艺相同的槽合注一次。重复投影不重复计数。逐槽核对两向位置，合组不抵扣定位。",
         "H83 非贯穿槽的宽度、长度和位置在槽口真形视图表达。逐级核实槽壁、台肩和槽底，深度优先关联清晰的已有投影或剖视，不清晰再试局部剖视。各级深度从实际入口计，严禁板厚代替槽深。",
         "H84 轴类径向孔由圆柱面和实际孔壁确认。优先在孔口真形视图标孔径及工艺，在纵向视图从加工基准标轴向站位，需要时核对周向角。偏置孔、相交曲线和背面投影不得充当圆心。",
@@ -861,7 +865,7 @@ internal static partial class DrawingAnnotationRules
             if(text.Length==0 || Count<1 || HasNestedQuantity(text)) return false;
             var count=Regex.Match(text,@"^(\d+)\s*(?:[-×xX*]|孔均)\s*(?=M|[⌀ØΦφ∅]|<MOD-DIAM>)",RegexOptions.IgnoreCase);
             if(count.Success && int.TryParse(count.Groups[1].Value,out var n) && n!=Count) return true;
-            if(HasSpecialHoleScope(text) || End==TapToIntersection || IsSingleWallText(End) ||
+            if(UncertainDiameter(text) || HasSpecialHoleScope(text) || End==TapToIntersection || IsSingleWallText(End) ||
                 Regex.IsMatch(text,@"英寸|""|\bIN(?:CH)?\b",RegexOptions.IgnoreCase)) return false;
             var part=Thread.Length>0?ThreadPortion(text):text;
             if(Thread.Length>0)
@@ -879,6 +883,7 @@ internal static partial class DrawingAnnotationRules
             else if(Mouth>0 || RecessSymbol(text) || text.Contains("<HOLE-SINK>")) return false;
             else if(!MentionsDiameter(text,Diameter))
                 return Regex.Matches(text,@"(?:[⌀ØΦφ∅]|<MOD-DIAM>)\s*\d+(?:\.\d+)?",RegexOptions.IgnoreCase).Count==1;
+            if(UncertainLength(part) || NegatedThrough(part)) return false;
             var end=End.Replace("（对角）","").Trim();
             var through=end==ThroughLabel || end=="通";
             if(!through && !end.StartsWith("深",StringComparison.Ordinal)) return false;
@@ -899,6 +904,7 @@ internal static partial class DrawingAnnotationRules
         {
             var text=NoteText(rendered).Trim().Replace(',','.');
             if(text.Length==0 || Count<1 || !Positive(Diameter)) return "缺少原生规格";
+            if(ZeroDepth(text)) return "深度为零，需核实加工终止";
             if(!HoleCountMatches(text,Count)) return "孔数不符";
             if(requireDistribution && MissingDistribution(text)) return "缺少圆周均布说明";
             if(Reverse!=ReverseEntryText(text) ||
@@ -1120,7 +1126,7 @@ internal static partial class DrawingAnnotationRules
         "BL04 以主视为基准，按图纸投影法确定上下、左右关系",
         "BL05 正投影保持对齐和原生关联，整体调整位置",
         "BL06 按标注、引线外缘预留净距，视图间目标 10～15 mm，低于 8 mm 复核。附加投影同样参与，整组无法移动时逐轴改善相对的尺寸层，可用行程不足时在安全范围内尽量移开，不加重原有图框及标题栏干涉，复核阈值不变。",
-        "BL07 按实体大小、轮廓复杂度、尺寸数量和密度综合选比例",
+        "BL07 按三视图加工面、轮廓和各侧标注负荷综合选比例。区分投影外框与实体边，按首层退距和层距预留空间，整组居中并比较靠上避让，保护手选比例。",
         "BL08 按复杂度分五档评估主投影组含标注的占幅，简单件允许留白",
         "BL09 能清晰表达时禁止仅因留白放大",
         "BL10 先排必要视图和标注，再将轴测安排在合适的右侧留白中心",
@@ -1159,7 +1165,7 @@ internal static partial class DrawingAnnotationRules
         "BL43 按实际图框、标题栏、技术要求、修订表和说明外缘避让。标题栏左侧的连续净空允许安排俯视或剖视，不整条封闭。",
         "BL44 自动适配按实体大小、复杂度、关键特征及标注密度选能标清且接近 1:1 的标准比例，不为填满留白放大。手选比例和按模板比例锁定。",
         "BL45 按实体、文字、公差、引线和界线实际外缘计算相邻投影净距，目标 10～15 毫米。低于 8 毫米优先沿关联方向自动避让，仍不足时逐对提示。",
-        "BL46 局部拥挤先避让和重排，密集孔优先核实孔表。特征本身难辨先复用清晰视图，仍无法表达才关联放大。整体拥挤先调整投影组、让参考轴测图避让，再仅对自动比例试排。不能保证可读性时保留必标项并提示更大图幅。"
+        "BL46 引线定排后复核四边、保留区及投影间距，仍有冲突时省略本次自动参考轴测图，保留必要加工视图和有效尺寸。局部拥挤先避让和重排，密集孔优先核实孔表。特征本身难辨先复用清晰视图，仍无法表达才关联放大。整体拥挤先调整投影组、让参考轴测图避让，再仅对自动比例试排。不能保证可读性时保留必标项并提示更大图幅。"
     };
 
     internal static readonly string[] PinAndOpeningRules =
@@ -1653,9 +1659,9 @@ internal static partial class DrawingAnnotationRules
         "LA04 同一位置的重复投影和同轴多级孔不重复计数，按实际存在且属于该组的加工实例统计。",
         "LA05 抑制、跳过、删除及缺位均按实际站位重新分段，禁止跨空位按原计划数量合注。",
         "LA06 同一真形投影中至少三个连续同规格特征才进入候选，同时核实相邻间距及相对首站的累计距离。",
-        "LA07 将间隔数与实测间距附于原生跨度尺寸，保留模型关联和模板显示，禁止手填总跨。",
+        "LA07 线性与坐标链都优先将间隔数与实测间距附于原生跨度尺寸，保留模型关联和模板显示，禁止手填总跨。",
         "LA08 以加工基准一侧的首站建立定位，两孔标首孔及中心距，三孔以上按连续等距段表达，逐排核实横向位置及独立总长，保护设计零点和独立公差。",
-        "LA09 同一原生跨度同时表达节距与总跨，已有可靠定位时不再追加独立封闭尺寸。",
+        "LA09 同一原生跨度同时表达节距与总跨，首站保留加工基准定位，另一方向独立定位。跨度关联失败时按原始站位标注，已有可靠定位时不再追加独立封闭尺寸。",
         "LA10 实际数量为 n 时连续间隔为 n−1，孔规格数量与定位间隔数分别检查。",
         "LA11 按实测变化分段，共用转折站先核实定位，剩余站位逐项从原基准定位，不使用平均间距。",
         "LA12 斜排以关联首末孔的方向线和真实基准标注角度，节距按真长计算，不能可靠关联时退回两向定位。",
@@ -2173,7 +2179,7 @@ internal static partial class DrawingAnnotationRules
 
     internal const string IsolatedOverallFinding = "D208 外形总尺寸与同基准坐标链分开起零，请核对末站净空及外缘引用。";
 
-    internal const string ViewChainFinding="D56 普通线性尺寸未入坐标链，请核对实体端点、共同零点及读数排净空。";
+    internal const string ViewChainFinding="D56 请复核线性尺寸与坐标链的实体端点、共同零点及重复站位。";
     // D01～D40。模板先于默认样式，参数按纸面米。设计值与引用不因排版改写。
     // D01～10 复用主视、剖视、详图规划，D11～20 逐轴传递真实基准，按单侧有效定位联动。
     // D21～32 逐孔核验规格和位置，优先原生孔注。D33～40 共用分层、碰撞、复开复核。
@@ -2263,12 +2269,12 @@ internal static partial class DrawingAnnotationRules
 
     internal static bool VerifiedThreadLabel(string? text,string? size,double depth,TapExtent extent,string? grade=null)
     {
-        if (extent==TapExtent.Unverified || !HasThreadSize(text,size) || string.IsNullOrWhiteSpace(size) ||
+        if (extent==TapExtent.Unverified || ZeroDepth(text) || !HasThreadSize(text,size) || string.IsNullOrWhiteSpace(size) ||
             !ThreadGradeMatches(text,grade)) return false;
         string Normalize(string s) => Regex.Replace(s.ToUpperInvariant(),@"\s+","").Replace('×','X').Replace(',','.');
         if(extent==TapExtent.CrossHole) return Normalize(text!)==Normalize(size!)+TapToIntersection;
         var portion=ThreadPortion(text!);
-        if(portion.Length==0 || Regex.Matches(portion,@"(?i)M\s*\d").Count!=1 ||
+        if(UncertainLength(portion) || NegatedThrough(portion) || portion.Length==0 || Regex.Matches(portion,@"(?i)M\s*\d").Count!=1 ||
             extent==TapExtent.Depth && !MatchesEnd(portion.Replace(',','.'),HoleEnd.Flat,depth) ||
             extent==TapExtent.Through && Regex.IsMatch(portion,@"(?i)(深度?|DEP(?:TH)?)\s*\d")) return false;
         var match=Regex.Match(Normalize(portion), Regex.Escape(Normalize(size!))+
@@ -2307,7 +2313,9 @@ internal static partial class DrawingAnnotationRules
         string Normalize(string value) => Regex.Replace(value.ToUpperInvariant(),@"\s+","").Replace('×','X').Replace(',','.');
         var spec=Normalize(size!);
         if(!Regex.IsMatch(spec,@"^M\d+(?:\.\d+)?(?:X\d+(?:\.\d+)?)?$")) return false;
-        var depth=Regex.Match(Normalize(ThreadPortion(text!)),Regex.Escape(spec)+
+        var portion=ThreadPortion(text!);
+        if(UncertainLength(portion) || NegatedThrough(portion)) return false;
+        var depth=Regex.Match(Normalize(portion),Regex.Escape(spec)+
             @"(?:-\d+[A-Z])?(?:深度?|↧|<HOLE-DEPTH>|DEPTH)(\d+(?:\.\d+)?)(?![\d.]|IN|""|英寸)");
         return depth.Success && double.TryParse(depth.Groups[1].Value,NumberStyles.AllowDecimalPoint,
             CultureInfo.InvariantCulture,out var mm) && Math.Abs(mm/1000-threadDepth)>StationTolerance;
@@ -2859,8 +2867,8 @@ internal static partial class DrawingAnnotationRules
     }
 
     // 主视面和面内朝向分别确定。生成、复开和独立自检共用 MainOrientation，已有图纸只提示。
-    internal const string MainFaceRule = "M01 按模型实际外接宽×高比较三个正投影，仅面积达到最大值 95% 的方向入选。保护明确姿态与安装基准，优先集中表达加工面、台阶和孔位，再比面积，同等保留模型前视。";
-    internal const string MainRotationRule = "M02 主视图先满足工作姿态和安装底面，再按零件类型、长边、突出特征、对称性、实体基准、标注空间和比例选择四种正交朝向，禁止镜像。";
+    internal const string MainFaceRule = "M01 按模型实际外接宽×高比较三个正投影，仅面积达到最大值 95% 的方向入选。保护明确姿态与安装基准，在可实现的主俯侧正投影姿态中比较加工面、孔槽真形、台肩、反向补视和标注空间，再比面积，同等保留模型前视。";
+    internal const string MainRotationRule = "M02 主视图先满足工作姿态和安装底面，有双面实体证据的普通长板先试排横纵方向，可读时长边优先横放，端部接触面积只作辅助。其余再按零件类型、长边、突出特征、对称性、实体基准、标注空间和比例选择四种正交朝向，禁止镜像。";
     internal const string MainProjectionRule = "M03 关联投影和孔表继承主图的模型、配置及对应基准，复开核对实际投影方向。";
     internal const string WorkUpProperty = "工作朝上方向";
     internal const string MountingNormalProperty = "安装底面法向";
@@ -3291,13 +3299,14 @@ internal static partial class DrawingAnnotationRules
         (count-1).ToString(CultureInfo.InvariantCulture) + "×" + PatternNumber(pitch*1000) + "=";
 
     internal static readonly Regex PitchExpression = new Regex(
-        @"(?<![\d.])(?<n>\d+)\s*[*xX×]\s*(?<p>\d+(?:\.\d+)?)\s*[=＝]\s*(?<s>\d+(?:\.\d+)?)", RegexOptions.Compiled);
+        @"(?<![\d.])(?<n>\d+)\s*[*xX×]\s*(?<p>\d+(?:\.\d+)?)\s*[=＝]\s*(?<s>\d+(?:\.\d+)?)" +
+        @"(?:,0+(?!\d))?(?<ambiguous>,\d+|(?i:" + OtherLengthTail + @"))?", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     internal static bool MatchesPitch(Match expression, int count, double pitch, double span)
     {
         bool Number(string name, out double value) =>
             double.TryParse(expression.Groups[name].Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value) &&
             Positive(value);
-        return expression.Success && Number("n", out var n) && n >= 2 && Number("p", out var p) && Number("s", out var s) &&
+        return expression.Success && !expression.Groups["ambiguous"].Success && Number("n", out var n) && n >= 2 && Number("p", out var p) && Number("s", out var s) &&
             Math.Abs(n*p-s) <= StationTolerance*1000 && (count == 0 || count == n+1) &&
             (pitch == 0 || Math.Abs(p/1000-pitch) <= StationTolerance) &&
             (span == 0 || Math.Abs(s/1000-span) <= StationTolerance);
@@ -3387,7 +3396,11 @@ internal static partial class DrawingAnnotationRules
         text.TrimStart().StartsWith("单侧贯穿",StringComparison.Ordinal);
     internal static bool SeparateThrough(string text) => Regex.IsMatch(text,@"^\s*(?:\d+\s*孔均\s*)?(?:单侧)?(?:贯穿|通孔)\s*$");
     internal static bool InlinePlainDepth(string? end) =>
-        Regex.IsMatch(end ?? "",@"^深\s*\d+(?:\.\d+)?$");
+        Regex.IsMatch(end ?? "",@"^深\s*\d+(?:\.\d+)?$") && !ZeroDepth(end);
+
+    internal static bool ZeroDepth(string? text) => Regex.IsMatch(text??"",
+        @"(?:深度?|DEP(?:TH)?|↧|<HOLE-DEPTH>)\s*[+-]?0+(?:[.,]0+)?(?![\d.,])",
+        RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     internal static bool MayAppendEnd(string text,string suffix,string end) =>
         !string.IsNullOrWhiteSpace(end) && string.IsNullOrWhiteSpace(suffix) &&
         !HasFaceScope(text) && !HasSpecialHoleScope(text) &&
@@ -3398,9 +3411,22 @@ internal static partial class DrawingAnnotationRules
         !Positive(depth) ? "" : end == HoleEnd.Through ? ThroughLabel :
         end == HoleEnd.Flat || end == HoleEnd.DrillPoint ? "深" + PatternNumber(depth*1000) : "";
 
+    // H73、Q25 仅以明确的毫米读数判断。分数与其他单位不取数字前缀，也不能据此撤回。
+    private const string OtherLengthTail = @"\s*(?:[/⁄]\s*\d|英寸|厘米|″|""|(?:cm|in(?:ch(?:es)?)?)(?![A-Za-z]))";
+    private static bool UncertainDiameter(string text) => Regex.IsMatch(text,
+        @"(?:[⌀ØΦφ∅]|<MOD-DIAM>)\s*\d+(?:[.,]\d+)?" + OtherLengthTail,
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static bool UncertainLength(string text) => Regex.IsMatch(text,
+        @"(?:[⌀ØΦφ∅]|<MOD-DIAM>|深度?|DEP(?:TH)?|↧|<HOLE-DEPTH>)\s*\d+(?:[.,]\d+)?" + OtherLengthTail,
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool NegatedThrough(string text) => Regex.IsMatch(text,
+        @"(?:不|未|非|不得|禁止)\s*(?:完全\s*)?(?:贯穿|通孔|通透|穿透)|\bNOT\s+THRU\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     internal static bool MatchesEnd(string text, HoleEnd end, double depth)
     {
-        if (IsSingleWallText(text) || EndText(end,depth).Length == 0) return false;
+        if (ZeroDepth(text) || NegatedThrough(text) || UncertainLength(text) || IsSingleWallText(text) || EndText(end,depth).Length == 0) return false;
         if(Regex.Matches(text,@"(?:深度?|DEP(?:TH)?|↧|<HOLE-DEPTH>)\s*(?=\d)",RegexOptions.IgnoreCase).Count>1) return false;
         var through = Regex.IsMatch(text, @"贯穿|通孔|通透|完全穿透|\bTHRU\b|(?:^|\s)通(?:$|[\s，,])",RegexOptions.IgnoreCase);
         var match = Regex.Match(text, @"(?:深度?|DEP(?:TH)?|↧|<HOLE-DEPTH>)\s*(\d+(?:\.\d+)?)",RegexOptions.IgnoreCase);
@@ -3411,6 +3437,7 @@ internal static partial class DrawingAnnotationRules
 
     internal static bool MentionsDiameter(string text, double diameter)
     {
+        if(UncertainDiameter(text)) return false;
         foreach (Match match in Regex.Matches(text, @"(?:[⌀ØΦφ∅]|<MOD-DIAM>)\s*(\d+(?:\.\d+)?)", RegexOptions.IgnoreCase))
             if (double.TryParse(match.Groups[1].Value,NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var mm) &&
                 Math.Abs(mm/1000-diameter) <= StationTolerance) return true;
@@ -3456,7 +3483,7 @@ internal static partial class DrawingAnnotationRules
     internal static double AlignmentDistance(double dx,double dy,bool section) =>
         section ? Math.Abs(dx) : Math.Min(Math.Abs(dx),Math.Abs(dy));
 
-    internal const int MaximumLocationRows = 6;
+    internal const int MaximumLocationRows = ChainSideThreshold;
     // 旋转主视图后，视图框自带的空边也计入首层退距。按实际轮廓及标准层距检查可排空间。
     internal static double LocationOffset(int row,double initial,double border) =>
         Math.Max(VisualRowStep/6,initial-border)+(row-1)*VisualRowStep;
@@ -4116,7 +4143,7 @@ internal static partial class DrawingAnnotationRules
     // 原生零读数时先移落笔点，再做重选、视口更新和补中心标记。
     internal static double[] AlternatePenPositions(double origin,double end) =>
         new[]{origin+(end-origin)/4,origin+(end-origin)*.75};
-    internal const string MixedPerimeterFinding="CL13 同一视图四侧的孔位标注混用线性尺寸和坐标尺寸链，请按共同基准统一入链。";
+    internal const string MixedPerimeterFinding="CL13 孔位线性定位与已有坐标站重合或基准未核实，请核对孔口和零点。";
     internal static bool StartsViewChain(int outside,int ordinateReadings) =>
         PreferChain(Math.Max(outside,ordinateReadings));
     internal static bool PreferSideChain(int outside,bool linked) =>
@@ -4214,7 +4241,7 @@ internal static partial class DrawingAnnotationRules
             Math.Abs(a[1-i]-b[1-i])+tolerance>=diameter*scale;
     }
 
-    internal const string MissingLinkedAxis="同一视图应统一使用同基准坐标尺寸链，请核对未成链方向的孔位。";
+    internal const string MissingLinkedAxis="仍有定位未能入链或线性补齐，已保留有效尺寸，请核对缺站。";
     // 普通密集站的可读容量估算，不对已核实的表内孔另建坐标。
     internal static int MainRailTarget(int capacity) => Math.Max(ChainPair,
         capacity>=2*ChainPair ? (int)Math.Ceiling(capacity*.75) : capacity-1);
@@ -4983,12 +5010,28 @@ internal static partial class DrawingAnnotationRules
         string.Equals(original,copied,StringComparison.Ordinal);
 
     // 两个视图的屏幕轴必须平行于同一个模型轴。比例、平移、投影反向分别换算。
+    // F07/F08/F19、D133～D140。先核实变换，再比较公共轴和端点。
+    // 标准母子投影不接受镜像；一般尺寸映射允许正交反向，用实际有向轴投影。
+    internal static bool ValidProjectionFrame(double[]? m,bool standard=false)
+    {
+        if(m==null || m.Length<13 || !Positive(m[12])) return false;
+        if(!(Math.Abs(m[9])<=double.MaxValue && Math.Abs(m[10])<=double.MaxValue)) return false;
+        const double epsilon=1e-7; // 沿用标准投影公共轴数值精度。
+        static double Dot(double[] a,int i,int j) => a[i]*a[j]+a[i+3]*a[j+3]+a[i+6]*a[j+6];
+        if(!(Math.Abs(Dot(m,0,0)-1)<=epsilon && Math.Abs(Dot(m,1,1)-1)<=epsilon &&
+             Math.Abs(Dot(m,2,2)-1)<=epsilon && Math.Abs(Dot(m,0,1))<=epsilon &&
+             Math.Abs(Dot(m,0,2))<=epsilon && Math.Abs(Dot(m,1,2))<=epsilon)) return false;
+        if(!standard) return true;
+        return m[0]*(m[4]*m[8]-m[5]*m[7])-m[1]*(m[3]*m[8]-m[5]*m[6])+
+            m[2]*(m[3]*m[7]-m[4]*m[6])>0;
+    }
+
     internal static bool ProjectLinearStations(double[] source,double[] target,int axis,double start,double end,
         out int targetAxis,out double low,out double high)
     {
         targetAxis=-1; low=high=0;
-        if(source?.Length<13 || target?.Length<13 || source==null || target==null || axis is <0 or >1 ||
-            !Positive(source[12]) || !Positive(target[12]) || !Positive(end-start)) return false;
+        if(axis is <0 or >1 || !Positive(end-start) || !ValidProjectionFrame(source) ||
+            !ValidProjectionFrame(target)) return false;
         for(int j=0;j<2;j++)
         {
             var dot=source[axis]*target[j]+source[axis+3]*target[j+3]+source[axis+6]*target[j+6];
@@ -5418,7 +5461,7 @@ internal static partial class DrawingAnnotationRules
         var full=InkWidth(run,height);
         if(!Positive(factor) || !Positive(full)) return (0,full);
         var ink=InkWidth(run.TrimStart(),height);
-        var symbol=run.Contains("Ø") ? height-InkWidth("Ø",height) : 0;
+        var symbol=run.Count(c=>c=='Ø')*(height-InkWidth("Ø",height));
         return ((full-ink)*factor,(ink+symbol)*factor);
     }
 

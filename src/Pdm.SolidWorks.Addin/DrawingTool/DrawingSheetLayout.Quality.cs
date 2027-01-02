@@ -325,6 +325,37 @@ internal static partial class DrawingSheetLayout
         return false;
     }
 
+    // 与 BL43 / BL45 自检相同的实绘范围。只检查必要视图，参考轴测不得占用补救空间。
+    internal static bool ProjectionSpace(IView[] views,IReadOnlyList<DrawingDimensionLabel> labels,
+        double border,DrawingBounds frame,DrawingBounds title,DrawingBounds[] reserved,out string reason)
+    {
+        reason="";
+        if(!frame.Valid || views.Length==0) { reason="未核实图框或加工视图"; return false; }
+        var map=labels.ToLookup(l=>l.View);
+        var prior=new List<DrawingBounds>();
+        foreach(var v in views)
+        {
+            var body=DrawingBounds.Read(v).Inset(border);
+            var set=map[v].Select(l=>l.Envelope).Where(b=>b.Valid).Append(body).ToArray();
+            if(set.Any(b=>!FreeOnSheet(b,frame,title,reserved,.0005)))
+            {
+                reason=v.GetName2()+" · 图框、标题栏或保留区净空不足";
+                return false;
+            }
+            if(prior.Count!=0)
+            {
+                var gap=set.Min(b=>prior.Min(a=>LayoutClearance(a,b)));
+                if(Rules.LayoutGapTooSmall(gap))
+                {
+                    reason=v.GetName2()+$" · 相邻净距 {gap*1000:F2} 毫米";
+                    return false;
+                }
+            }
+            prior.AddRange(set);
+        }
+        return true;
+    }
+
     internal static IReadOnlyList<DrawingDimensionLabel> ReviewScale(IModelDoc2 doc,ISheet sheet,
         DrawingOrthographicViews family,IView[] views,IReadOnlyList<DrawingDimensionLabel> labels,
         double border,DrawingBounds frame,DrawingBounds title,Rules.MainOrientation plan,DrawingDimensioner dim,
@@ -376,11 +407,11 @@ internal static partial class DrawingSheetLayout
         var factor=Rules.NextLayoutFactor(scale,demand.Local,length);
         if(overflow)
         {
-            // 只试相邻较小档。局部拥挤、轮廓已难辨或缩小后不可读时不压缩整图。
+            // 仅有排版冲突时也允许试相邻标准档，实体已难辨时仍禁止压缩。
             var smaller=Rules.FitScale(scale-1e-8);
-            if(smaller.Denominator<=0 || demand.Local || tight)
+            if(smaller.Denominator<=0 || demand.Local || gap<Rules.LayoutFeatureGap)
             {
-                if(demand.Local || tight)
+                if(demand.Local || gap<Rules.LayoutFeatureGap)
                     findings.Add("BL46 局部特征拥挤，请先核对关联放大图或密集孔表，保留原比例及必标尺寸。");
                 MoreRoom();
                 return labels;

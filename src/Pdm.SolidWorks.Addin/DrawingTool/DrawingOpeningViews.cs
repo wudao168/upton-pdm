@@ -576,7 +576,7 @@ internal sealed partial class DrawingDimensioner
             break; // 仅关联直径可抵扣定位，失败后由常规定位流程逐孔补齐。
         }
         if (rows.Length>0 && placed.Count==rows.Length) return true;
-        foreach (var d in placed) HideDimension(d);
+        // 单个已验证节圆仍为有效直径；不能抵扣未完成的方向与孔位。
         PluginDiagnosticLog.Record("工程图节圆定位",view.View.GetName2()+" · 已关联直径 "+placed.Count+" / "+rows.Length);
         return false;
     }

@@ -15,7 +15,7 @@ internal sealed partial class DrawingDimensioner
         internal (ProjectedArc First,ProjectedArc Second,ProjectedEdge Left,ProjectedEdge Right)[] DetectedSlots;
         internal (ProjectedArc First,ProjectedArc Second,ProjectedEdge Left,ProjectedEdge Right)[] MeasuredSlots;
         internal Anchor[] RoutedHoles;
-        internal readonly List<(bool Horizontal,double Origin,double Point)> SlotPositions=new();
+        internal readonly List<(bool Horizontal,double Origin,double Point,Anchor End)> SlotPositions=new();
         internal readonly HashSet<(bool Horizontal,double Point)> SymmetricSlotStations=new();
         internal readonly HashSet<(IEdge Edge,int Axis)> CenteredSlots=new();
     }
@@ -97,6 +97,12 @@ internal sealed partial class DrawingDimensioner
                 bool Covered(double at)=>Math.Abs(at-zero)<=tolerance ||
                     group.Any(axis=>axis.Stations.Any(s=>Math.Abs(s-at)<=tolerance));
                 if(!Covered(span.Start) || !Covered(span.End) || !DatumHoleSpan(view,holes,span,h,zero)) continue;
+                // 多加工面共站不能只凭坐标值隐藏另一面的线性定位。
+                bool Ambiguous(double at)=>Math.Abs(at-zero)>tolerance && holes.Where(p=>
+                    Math.Abs(Coordinate(p,h)-at)<=tolerance).Select(p=>StationOwner(view,p)).Distinct().Skip(1).Any();
+                if(Ambiguous(span.Start) || Ambiguous(span.End) || PitchSpan(span.Dimension) || ChainControl(span) ||
+                    ModelControl(view.View,span.Dimension) || span.Annotation.GetAttachedEntityCount3()!=2 ||
+                    !holes.Any(p=>HasHoleReference(span.Dimension,p,view))) continue;
                 HideDimension(span.Dimension);
                 PluginDiagnosticLog.Record("工程图孔位并链",name+" · "+(h?"X":"Y")+" · "+Millimetres((span.End-span.Start)/view.Scale));
                 break;
@@ -135,8 +141,11 @@ internal sealed partial class DrawingDimensioner
         }
         else if(frame!=null) tableExits.TryGetValue(frame,out exits);
         var spans=ReadLinearSpans(view.View,dimensions);
-        var ordinaryFace=!table && view.CheckedTableHoles.Length==0 &&
-            !dimensions.Any(IsOrdinate) && actual.Length<=Rules.ChainSideThreshold;
+        // 自检按实图核对普通定位。已有等距和首站不因重读时被视为导入控制而跳过基准核对。
+        var ordinaryFace=!table && view.CheckedTableHoles.Length==0 && !dimensions.Any(IsOrdinate);
+        if(ordinaryFace && Rules.PreferChain(actual.Length) && rows.Count==0 &&
+            DenseLocationSide(view,actual,FindMainCircle(view)??CornerDatum(view)))
+            PluginDiagnosticLog.Record("工程图基准回读",label+" · 已达联动条件，仍按原生线性实体核对两向定位。");
         if(view.CheckedTableHoles.Length!=0)
         {
             var zero=TableZero(view);
@@ -217,15 +226,34 @@ internal sealed partial class DrawingDimensioner
         var center=FindMainCircle(view);
         var originForReport=new double[2];
         var railSize=EffectiveRailSize(view,dimensions);
+        if(audit.Historical && !table && dimensions.Any(IsOrdinate) && !Auxiliary(view.View) &&
+            view.View.GetBaseView()==null)
+        {
+            foreach(var h in new[]{true,false})
+            {
+                var kind=(int)(h?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension);
+                if(dimensions.Any(d=>audit.CheckedOrdinates.TryGetValue(d,out var p) && p.Direction==kind &&
+                    Math.Abs(audit.Value(d))>Rules.StationTolerance)) continue;
+                var stations=actual.Where(p=>!view.InCheckedTable(p)).Select(p=>Coordinate(p,h)).ToArray();
+                if(stations.Length>1 && stations.Max()-stations.Min()>tolerance)
+                    findings.Add(label+" · "+(h?"X":"Y")+" 向未核到原生坐标站，请核对双向定位和局部线性尺寸。");
+            }
+        }
         var points=new List<Anchor>(actual);
         foreach(var slot in slots)
         {
             points.Add(SlotAnchor(slot.First));
             points.Add(SlotAnchor(slot.Second));
         }
+        // 不同实体面的孔、槽恰好同站时，数字相同不能让另一面免检。
+        var scoped=new HashSet<(bool Axis,(object Face,long At) Station)>();
+        var ambiguous=new HashSet<(bool Axis,long At)>();
+        void Confirm(Anchor p,bool h)=>scoped.Add((h,StationKey(view,p,h)));
         for(int i=0;i<2;i++)
         {
             var h=i==0;
+            foreach(var run in points.Select(p=>StationKey(view,p,h)).GroupBy(key=>key.At))
+                if(run.Select(key=>key.Face).Distinct().Skip(1).Any()) ambiguous.Add((h,run.Key));
             var known=confirmed[i];
             var reference=ordinaryFace?LocationOrigin(view,h,center??CornerDatum(view),ordinary:true):null;
             double? machiningDatum=reference is Anchor basis?Coordinate(basis,h):null;
@@ -238,7 +266,7 @@ internal sealed partial class DrawingDimensioner
                 foreach(var hole in actual.Where(p=>HasHoleReference(s.Dimension,p,view)))
                 {
                     var result=MachiningPair(view,s,hole,machining,h);
-                    if(result==DatumPairResult.Verified) known.Add(Coordinate(hole,h));
+                    if(result==DatumPairResult.Verified) { known.Add(Coordinate(hole,h)); Confirm(hole,h); }
                     if(result==DatumPairResult.WrongSpan)
                     {
                         wrongSpan=true;
@@ -257,7 +285,7 @@ internal sealed partial class DrawingDimensioner
                 var axisShown=HasFullAxis(view.View,!h,axisCenter);
                 if(!axisShown) PluginDiagnosticLog.Record("工程图对称孔距核对",label+" · 缺贯穿中心线 "+axisCenter);
                 var missingPair=false;
-                foreach(var row in paired.GroupBy(p=>StationKey(p.Left,h)))
+                foreach(var row in paired.GroupBy(p=>StationKey(view,p.Left,h)))
                 {
                     if(!axisShown || !spans.Any(s=>row.Any(p=>PairedSpan(view,s,h,p.Left,p.Right))))
                     {
@@ -269,6 +297,7 @@ internal sealed partial class DrawingDimensioner
                         (DatumHoleSpan(view,members,s,h,axisCenter) || DatumHoleSpan(view,members,s,h,h?bounds.Left:bounds.Bottom) ||
                          DatumHoleSpan(view,members,s,h,h?bounds.Right:bounds.Top))))
                         findings.Add(label+" · D161 已有对称全距，请核对重复的单侧孔位。");
+                    foreach(var member in members) Confirm(member,h);
                     known.Add(Coordinate(row.First().Left,h));
                     known.Add(Coordinate(row.First().Right,h));
                 }
@@ -277,14 +306,20 @@ internal sealed partial class DrawingDimensioner
             if(ReverseHoleLocations(view,ordinary,spans,h).Any())
                 findings.Add(label+" · "+(h?"X":"Y")+" · "+Rules.OppositeDatumFinding);
             if(Rules.LinkPerimeter(0,railSize) && Rules.MixedPerimeter(railSize,
-                spans.Any(s=>DatumHoleSpan(view,ordinary,s,h,origin))))
+                spans.Any(s=>!PitchSpan(s.Dimension) && DatumHoleSpan(view,ordinary,s,h,origin) && !SupplementSpan(view.View,s))))
                 findings.Add(label+" · "+(h?"X":"Y")+" · "+Rules.MixedPerimeterFinding);
-            var main=ConfirmedStations(view,points,h,origin,dimensions,spans);
+            var main=ConfirmedStations(view,points,h,origin,dimensions,spans,p=>Confirm(p,h));
             known.AddRange(main);
             foreach(var position in view.SlotPositions)
-                if(position.Horizontal==h && Math.Abs(position.Origin-origin)<=tolerance) known.Add(position.Point);
+                if(position.Horizontal==h && Math.Abs(position.Origin-origin)<=tolerance)
+                {
+                    known.Add(position.Point);
+                    Confirm(position.End,h);
+                }
             // 已核实的对称轴和两槽中心距独立确定这一方向的位置，无需再从板边标到槽心。
             known.AddRange(view.SymmetricSlotStations.Where(p=>p.Horizontal==h).Select(p=>p.Point));
+            foreach(var p in points.Skip(actual.Length).Where(p=>view.Located.Contains((h,StationKey(view,p,h)))))
+                Confirm(p,h);
             var middle=h?bounds.X:bounds.Y;
             if(points.Any(p=>Math.Abs(Coordinate(p,h)-middle)<=tolerance) && HasFullAxis(view.View,!h,middle))
                 known.Add(middle);
@@ -292,18 +327,28 @@ internal sealed partial class DrawingDimensioner
             if(center.HasValue && !machiningDatum.HasValue && !CommonStation(view.View,h).HasValue)
             {
                 var axis=Coordinate(center.Value,h);
-                known.AddRange(ConfirmedStations(view,points,h,axis,dimensions,spans));
+                known.AddRange(ConfirmedStations(view,points,h,axis,dimensions,spans,p=>Confirm(p,h)));
                 known.Add(axis);
             }
             known.Add(origin);
-            if(!table && actual.Length>0 && actual.Length<=Rules.ChainSideThreshold &&
+            if(ordinaryFace && actual.Length>0 &&
                 actual.Any(p=>!known.Any(v=>Math.Abs(v-Coordinate(p,h))<=tolerance)))
                 PluginDiagnosticLog.Record("工程图基准回读",label+" · "+(h?"X":"Y")+" · 基准 "+origin+
                     " · 孔 "+string.Join("/",actual.Select(p=>Coordinate(p,h)))+
                     " · 线性 "+string.Join("/",spans.Where(s=>s.Horizontal==h).Select(s=>s.Start+"~"+s.End))+
                     " · 已核实 "+string.Join("/",known));
         }
-        bool Found(Anchor p,int i)=>confirmed[i].Any(v=>Math.Abs(v-Coordinate(p,i==0))<=tolerance);
+        bool Found(Anchor p,int i)
+        {
+            var h=i==0;
+            var at=Coordinate(p,h);
+            if(!confirmed[i].Any(v=>Math.Abs(v-at)<=tolerance)) return false;
+            var key=StationKey(view,p,h);
+            return !ambiguous.Contains((h,key.At)) || scoped.Contains((h,key)) ||
+                Rules.DatumStation(at,originForReport[i],view.Scale) ||
+                view.AxisStation[i] is double axis && Rules.DatumStation(at,axis,view.Scale) &&
+                HasFullAxis(view.View,!h,axis);
+        }
         // LA13～15 每排只从确有定位的首站传播。重复扫描限于纯数值，不把两条均无原点的跨度相互当成定位。
         var openRows=rows.Select(r=>
         {
@@ -325,6 +370,11 @@ internal sealed partial class DrawingDimensioner
                 if(!view.InCheckedTable(r.First) && (!Found(r.First,i) || r.Skew && !Found(r.First,1-i))) continue;
                 if(!r.Skew && !Rules.PitchStationsVerified(r.Row.Select(p=>Coordinate(p,r.Horizontal)).ToArray(),
                     r.Row.Select(p=>Coordinate(p,!r.Horizontal)).ToArray(),tolerance)) continue;
+                foreach(var p in r.Row)
+                {
+                    Confirm(p,r.Horizontal);
+                    if(r.Skew) Confirm(p,!r.Horizontal);
+                }
                 confirmed[i].AddRange(r.Row.Select(p=>Coordinate(p,r.Horizontal)));
                 if(r.Skew) confirmed[1-i].AddRange(r.Row.Select(p=>Coordinate(p,!r.Horizontal)));
                 openRows.RemoveAt(k);
@@ -926,7 +976,7 @@ internal sealed partial class DrawingDimensioner
                         if(Rules.ConfirmSlotDatum(true,Math.Abs(origin-vertex[j])<=tolerance,e.Value,origin,arc.Center[j],view.Scale))
                             options.Add((h,origin,arc.Center[j]));
                     }
-                    if(options.Count==1) view.SlotPositions.Add(options[0]);
+                    if(options.Count==1) view.SlotPositions.Add((options[0].Horizontal,options[0].Origin,options[0].Point,SlotAnchor(arc)));
                 }
             }
         }
@@ -940,13 +990,12 @@ internal sealed partial class DrawingDimensioner
         for(int i=0;i<2;i++)
         {
             bool h=i==0;
-            zeros[i]=LocationOrigin(view,h,corner);
+            zeros[i]=LocationOrigin(view,h,corner,ordinary:!view.LinkedLocations &&
+                !faceTables.ContainsKey(view.View) && !manualTableLocations.ContainsKey(view.View));
             if(zeros[i] is not Anchor reference) continue;
             var origin=Coordinate(reference,h);
-            var proven=ConfirmedStations(view,targets,h,origin,dimensions,slotSpans);
-            foreach(var point in targets)
-                if(Rules.LocationCovered(Coordinate(point,h),proven,view.Scale))
-                    view.Located.Add((h,StationKey(point,h)));
+            ConfirmedStations(view,targets,h,origin,dimensions,slotSpans,
+                point=>view.Located.Add((h,StationKey(view,point,h))));
         }
         // 两个平行槽整体镜像时，同端圆心在横向的间距即槽轴全距。另向保留实际槽长与定位。
         var mirroredSlots=new List<(bool H,Anchor[] Ends)>();
@@ -962,7 +1011,7 @@ internal sealed partial class DrawingDimensioner
             var ends=slots.SelectMany(s=>new[]{s.First,s.Second}).ToArray();
             var mouths=ends.Select(arc=>AdjacentFaces(arc.Edge)
                 .Where(f=>f.Normal is double[] n && Rules.FacesOpening(n,slotMatrix)).ToArray()).ToArray();
-            sameFacePair=mouths.All(group=>group.Length>0) &&
+            sameFacePair=mouths[0].Any(face=>mouths.Skip(1).All(group=>group.Contains(face))) &&
                 ends.All(arc=>arc.Center.Length>2 && Math.Abs(arc.Center[2]-ends[0].Center[2])<=tolerance);
             if(sameFacePair) pairs.Add((0,1));
         }
@@ -998,7 +1047,31 @@ internal sealed partial class DrawingDimensioner
                 !inspect && InsertFullViewCenterline(view,!h,mid) && HasFullAxis(view.View,!h,mid);
             bool AddPitch(Anchor one,Anchor two)=>AddLinear(view,one.Entity,two.Entity,Math.Abs(y-x)/view.Scale,
                 h,-2*Offset,fromDatum:true,midpoint:mid,verify:d=>HasHoleReference(d,one,view) && HasHoleReference(d,two,view));
-            var proven=axis && (slotSpans.Any(s=>PairedSpan(view,s,h,a,b) || PairedSpan(view,s,h,firstPair.B,otherEnd)) ||
+            bool RealSlotCenters(LinearSpan span)
+            {
+                if(span.Horizontal!=h || !Rules.SameLinearExtent(span.Start,span.End,x,y,tolerance) ||
+                    (audit?.Overridden(span.Dimension)??span.Dimension.GetOverride()) ||
+                    !span.Dimension.ShowDimensionValue || span.Annotation.IsDangling() ||
+                    span.Annotation.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                    !(Math.Abs((audit?.ProjectionSpan(span.Dimension)??ReadValue(span.Dimension))-
+                        Math.Abs(y-x)/view.Scale)<=Rules.StationTolerance)) return false;
+                var refs=audit?.Attached(span.Annotation)??span.Annotation.GetAttachedEntities3() as object[];
+                if(refs is not {Length:2} || refs[0] is not ISketchPoint firstPoint ||
+                    refs[1] is not ISketchPoint secondPoint || Equals(firstPoint,secondPoint)) return false;
+                int Identify(ISketchPoint p)
+                {
+                    if(SketchPosition(view,p) is not double[] xy || xy.Length<2) return -1;
+                    var possible=Enumerable.Range(0,endpoints.Length).Where(i=>
+                        Math.Abs((endpoints[i].A.X+endpoints[i].B.X)/2-xy[0])<=tolerance &&
+                        Math.Abs((endpoints[i].A.Y+endpoints[i].B.Y)/2-xy[1])<=tolerance).Take(2).ToArray();
+                    return possible.Length==1?possible[0]:-1;
+                }
+                var one=Identify(firstPoint);
+                var two=Identify(secondPoint);
+                return one==family.First && two==family.Last || one==family.Last && two==family.First;
+            }
+            var proven=axis && (slotSpans.Any(s=>PairedSpan(view,s,h,a,b) || PairedSpan(view,s,h,firstPair.B,otherEnd) ||
+                RealSlotCenters(s)) ||
                 !inspect && (AddPitch(a,b) || AddPitch(firstPair.B,otherEnd)));
             if(!proven)
             {
@@ -1007,7 +1080,7 @@ internal sealed partial class DrawingDimensioner
             }
             foreach(var p in members)
             {
-                view.Located.Add((h,StationKey(p,h)));
+                view.Located.Add((h,StationKey(view,p,h)));
                 view.SymmetricSlotStations.Add((h,Coordinate(p,h)));
             }
             mirroredSlots.Add((h,members));
@@ -1245,8 +1318,8 @@ internal sealed partial class DrawingDimensioner
             var preferred=Rules.SlotDatumEnd(a[0],a[1],b[0],b[1],zeros[0]?.X,zeros[1]?.Y);
             if(!aligned)
             {
-                int Known(Anchor e)=>(view.Located.Contains((true,StationKey(e,true)))?1:0)+
-                    (view.Located.Contains((false,StationKey(e,false)))?1:0);
+                int Known(Anchor e)=>(view.Located.Contains((true,StationKey(view,e,true)))?1:0)+
+                    (view.Located.Contains((false,StationKey(view,e,false)))?1:0);
                 if(Known(ends[0])!=Known(ends[1])) preferred=Known(ends[0])>Known(ends[1])?0:1;
             }
             foreach(var direction in new[]{horizontal,!horizontal})
@@ -1254,11 +1327,11 @@ internal sealed partial class DrawingDimensioner
                 if(view.CenteredSlots.Contains((first.Edge,direction?0:1)) && pitchDefined) continue;
                 if(zeros[direction?0:1] is not Anchor origin) continue;
                 var station=Coordinate(origin,direction);
-                bool Located(Anchor e)=>view.Located.Contains((direction,StationKey(e,direction))) ||
+                bool Located(Anchor e)=>view.Located.Contains((direction,StationKey(view,e,direction))) ||
                     Math.Abs(Coordinate(e,direction)-station)<=tolerance;
                 if(aligned && !Rules.NeedsSlotLocation(true,Located(ends[0]),Located(ends[1]),pitchDefined)) continue;
                 // 斜槽保留原有角度和圆心距，选择同一端作两向定位，不拼接不同端点的坐标。
-                var near=Located(ends[preferred]) && !Located(ends[1-preferred]) ? ends[1-preferred] : ends[preferred];
+                var near=aligned && Located(ends[preferred]) && !Located(ends[1-preferred]) ? ends[1-preferred] : ends[preferred];
                 var point=Coordinate(near,direction);
                 var value=Math.Abs(point-station)/view.Scale;
                 if(value<=Rules.StationTolerance || Located(near)) continue;
@@ -1271,7 +1344,7 @@ internal sealed partial class DrawingDimensioner
                         DatumHoleSpan(view,new[]{near},s,direction,station))))
                 {
                     RememberStation(view.View,direction,station);
-                    view.Located.Add((direction,StationKey(near,direction)));
+                    view.Located.Add((direction,StationKey(view,near,direction)));
                 }
                 else findings.Add(label+" · 腰形孔未能关联"+(direction?"水平":"竖直")+"定位基准。");
             }
@@ -1281,7 +1354,7 @@ internal sealed partial class DrawingDimensioner
         {
             bool h=pair.H;
             var origin=h?bodyBox.Bottom:bodyBox.Left;
-            bool LocatedEnd(Anchor p)=>view.Located.Contains((!h,StationKey(p,!h))) ||
+            bool LocatedEnd(Anchor p)=>view.Located.Contains((!h,StationKey(view,p,!h))) ||
                 slotSpans.Any(s=>DatumHoleSpan(view,new[]{p},s,!h,origin) ||
                     DatumHoleSpan(view,new[]{p},s,!h,h?bodyBox.Top:bodyBox.Right));
             // 中心距和中心线已经独立核实。是否能将两个槽合并规格，与横向定位去重无关。

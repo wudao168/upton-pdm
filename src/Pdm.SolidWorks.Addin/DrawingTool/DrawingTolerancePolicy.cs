@@ -220,7 +220,7 @@ internal sealed partial class DrawingDimensioner
             if(code=="" && !special) continue;
             IEnumerable<IEdge> recipients=refs.OfType<IEdge>();
             // 仅复用本轮按实际孔口确认的完整成员，历史图或独立公差不推及同径邻孔。
-            if(audit!=null && call && code!=null && audit.HoleMembers.TryGetValue((view.View.GetName2(),note.GetName()),out var group) &&
+            if(audit!=null && call && code!=null && audit.HoleMembers.TryGetValue((view.View.GetName2(),NativeHoleIdentity(d,note)),out var group) &&
                 group.Config==view.View.ReferencedConfiguration && DrawingEngine.SamePath(group.Model,view.View.GetReferencedModelName()) &&
                 group.Spec.CreationConflict(text).Length==0 && group.Axes.Any(axis=>DetailRefersTo(note,axis)))
             {

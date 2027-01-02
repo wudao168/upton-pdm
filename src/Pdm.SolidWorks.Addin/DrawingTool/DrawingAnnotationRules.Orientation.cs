@@ -33,6 +33,10 @@ internal static partial class DrawingAnnotationRules
         private readonly Dictionary<int,int> details=new();
         // SM04/08 先限定面积、工作姿态，再比较能正视的真实折弯截面和开口。
         internal bool LongStock = false;
+        internal int LongPlateNormal;
+        internal bool FirstAngle=true;
+        internal bool LongPlate { get; private set; }
+        internal string PoseComparison { get; private set; }="";
         internal int TransmissionAxis = 0, SpringAxis = 0;
         private readonly int[] bendSections=new int[4];
         private readonly Dictionary<int,int> bendOpenings=new();
@@ -138,12 +142,17 @@ internal static partial class DrawingAnnotationRules
             var direct=Enumerable.Range(1,3).SelectMany(axis=>new[]{axis,-axis}).ToDictionary(face=>face,face=>
             {
                 var count=Counts(face);
-                return count.Count+count.Features+count.Recesses;
+                var machining=plate ? steps.Count(s=>s.Axis==Math.Abs(face))+(profileFaces.Contains(face)?1:0):0;
+                return count.Count+count.Features+count.Recesses+machining;
             });
             int StandardWork(int face)
             {
-                var others=Enumerable.Range(1,3).Where(axis=>axis!=Math.Abs(face));
-                return plate?direct[face]+others.Sum(axis=>Math.Max(direct[axis],direct[-axis])):0;
+                if(!plate) return 0;
+                // 标准俯、侧是同一姿态的正旋转，不能同时取相互矛盾的两个反向最大值。
+                int a=Math.Abs(face)==1 ? -3*Math.Sign(face) : Math.Abs(face)==2 ? 1 : Math.Sign(face);
+                int b=Math.Abs(face)==2 ? -3*Math.Sign(face) : 2;
+                return direct[face]+new[]{(-a,b),(b,a),(a,-b),(-b,-a)}
+                    .Max(pair=>direct[pair.Item1]+direct[pair.Item2]);
             }
             var chosen=CandidateAxes.SelectMany(axis=>new[]{axis,-axis}).Select(face=>
             {
@@ -183,35 +192,61 @@ internal static partial class DrawingAnnotationRules
                 return Math.Round(Support(-up)-Support(up),3);
             }
             var poses=new[]{(X:x,Y:y),(X:-y,Y:x),(X:-x,Y:-y),(X:y,Y:-x)};
-            var best=poses.Select((pose,i)=>
+            LongPlate=plate && LongPlateNormal==Axis && WorkUp==0 && MountNormal==0 &&
+                !Pin && !NamedShaft && bendSections.All(n=>n==0);
+            var alternatives=poses.Select((pose,i)=>
             {
                 int a=pose.X,b=pose.Y;
                 double w=Length(a),h=Length(b);
                 double scale=Math.Min(width/(w+Length(Axis)),height/(h+Length(Axis)));
-                // 默认正投影在右侧和下方。按孔口的最近侧估计两侧通道的拥挤程度。
+                // 长板试排与实际建图共用投影法。标准视图在第一角法向右、向下，第三角法相反。
+                var sideRight=!LongPlate || FirstAngle;
                 int tight=0;
                 foreach(var p in mouths)
                 {
                     var u=Value(p,a)/w;
                     var v=Value(p,b)/h;
-                    if((.5-Math.Abs(u))*w < (.5-Math.Abs(v))*h ? u>0 : v<0) tight++;
+                    var toward=(.5-Math.Abs(u))*w < (.5-Math.Abs(v))*h ? u:-v;
+                    if(sideRight?toward>0:toward<0) tight++;
                 }
-                return new {i,a,b,Work=WorkUp==b,Mount=MountNormal==-b,Foot=Base(b),
+                var topDemand=plate?SideDemand(b,a,-Face):default;
+                var sideDemand=plate?SideDemand(-a,Face,b):default;
+                var frontDemand=plate?SideDemand(Face,a,b):default;
+                var crowded=sideRight?Math.Max(frontDemand.Right+sideDemand.Left,frontDemand.Bottom+topDemand.Top):
+                    Math.Max(frontDemand.Left+sideDemand.Right,frontDemand.Top+topDemand.Bottom);
+                var extra=plate ? (RequiresReverse(a)?1:0)+(RequiresReverse(-b)?1:0):0;
+                // 与初排共用各侧空间估计，计入侧视和俯视的轮廓、孔注层和投影间隙。
+                if(LongPlate)
+                {
+                    var space=PlateSpace(frontDemand,topDemand,sideDemand,sideRight,!sideRight);
+                    scale=Math.Min((width-space.X)/(w+Length(Axis)),(height-space.Y)/(h+Length(Axis)));
+                }
+                var readable=LongPlate && scale>0 && Math.Max(w,h)*scale>=
+                    new LayoutDemand(0,mouths.Length,steps:0,faces:FaceCount).Target.Readable;
+                return new {i,a,b,extra,crowded,readable,Work=WorkUp==b,Mount=MountNormal==-b,Foot=Base(b),
                     Shape=rotary ? Math.Abs(upright?b:a)==Math.Abs(Shaft) : w+StationTolerance>=h,
                     Feature=rotary ? (PinProfile ? PinHead==b : LargeEnd==(upright?b:-a)) : Support(-b)-Support(b)>StepContrast,
                     Direct=plate?direct[-a]+direct[b]:0,
                     Reverse=(PreferOpposite(-a)?1:0)+(PreferOpposite(b)?1:0),
                     Symmetry=Math.Abs(a)==Math.Abs(x)?symmetricX:symmetricY,
                     Datums=Math.Round(Support(-b)+Support(-a),3),tight,scale};
-            }).OrderByDescending(c=>c.Work).ThenByDescending(c=>c.Mount)
-            .ThenByDescending(c=>Math.Abs(c.a)==SpringAxis).ThenByDescending(c=>!rotary && LongStock && Length(c.a)>Length(c.b)).ThenByDescending(c=>c.Foot)
+            }).ToArray();
+            if(LongPlate) PoseComparison=string.Join("，",alternatives.Select(c=>
+                $"{c.i*90}° 可用比例 {c.scale:F3}，相邻侧负荷 {c.crowded}，反向 {c.extra}"));
+            var best=alternatives.OrderByDescending(c=>c.Work).ThenByDescending(c=>c.Mount)
+                .ThenByDescending(c=>LongPlate && c.readable)
+                .ThenByDescending(c=>LongPlate && c.Shape)
+                .ThenByDescending(c=>Math.Abs(c.a)==SpringAxis).ThenByDescending(c=>!rotary && LongStock && Length(c.a)>Length(c.b))
+                .ThenByDescending(c=>LongPlate?0:c.Foot)
+                .ThenByDescending(c=>plate && Face==PairFace && c.b==PairUp)
+                .ThenByDescending(c=>c.Direct).ThenBy(c=>c.extra).ThenByDescending(c=>LongPlate?c.scale:0).ThenBy(c=>c.crowded)
                 .ThenByDescending(c=>c.Shape).ThenByDescending(c=>Face==PairFace && c.b==PairUp)
-                .ThenByDescending(c=>PinProfile && c.Feature).ThenByDescending(c=>c.Direct).ThenBy(c=>c.Reverse).ThenByDescending(c=>c.Feature).ThenByDescending(c=>c.Symmetry)
+                .ThenByDescending(c=>PinProfile && c.Feature).ThenBy(c=>c.Reverse).ThenByDescending(c=>c.Feature).ThenByDescending(c=>c.Symmetry)
                 .ThenByDescending(c=>c.Datums).ThenBy(c=>c.tight).ThenByDescending(c=>c.scale).ThenBy(c=>c.i).First();
             Right=best.a;
             Up=best.b;
             Turns=best.i;
-            Reason=best.Work?"工作姿态":best.Mount?"安装底面":best.Foot>0?"支承底面":PinProfile?(PinHead==0?"销端待核实":"销轴竖直"):
+            Reason=best.Work?"工作姿态":best.Mount?"安装底面":LongPlate?(best.Shape?"长板长边横放":"长板纵向净空较优"):best.Foot>0?"支承底面":PinProfile?(PinHead==0?"销端待核实":"销轴竖直"):
                 upright?"短轴竖直":LongShaft && rotary?"长轴水平":rotary?"轴线水平":best.Symmetry?"长边与对称轴":"长边与标注空间";
         }
 

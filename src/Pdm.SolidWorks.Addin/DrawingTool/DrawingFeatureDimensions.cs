@@ -1298,7 +1298,7 @@ internal sealed partial class DrawingDimensioner
                         HasHoleReference(d,hole,geometry)) || Measure(edge.Entity) || Measure(vertex.Entity)))
                 {
                     RememberStation(geometry.View,horizontal,from);
-                    geometry.Located.Add((horizontal,StationKey(hole,horizontal)));
+                    geometry.Located.Add((horizontal,StationKey(geometry,hole,horizontal)));
                     foreach (var d in previous) HideDimension(d);
                 }
                 else findings.Add(geometry.View.GetName2()+" · 孔中心至公共基准的定位尺寸需人工复核。");
@@ -1307,6 +1307,16 @@ internal sealed partial class DrawingDimensioner
     }
 
     // 同一视图内多个孔共享一次解析，跨视图、重建或复开不保留 COM 实体。
+    private double[] SketchPosition(ViewGeometry geometry,ISketchPoint point)
+    {
+        if(point.GetSketch() is not ISketch sketch ||
+            sketch.ModelToSketchTransform?.Inverse() is not MathTransform toModel) return null;
+        var projected=Project(new[]{point.X,point.Y,point.Z},null,toModel);
+        // 视图草图的逆变换已在图页坐标内，只对模型草图再做一次视图投影。
+        return Equals(sketch,geometry.View.GetSketch()) ? projected :
+            Project(projected,null,geometry.View.ModelToViewTransform);
+    }
+
     private bool HasHoleReference(IDisplayDimension dimension, Anchor hole, ViewGeometry geometry)
     {
         if (!geometry.HoleReferences.TryGetValue(dimension,out var references))
@@ -1322,17 +1332,23 @@ internal sealed partial class DrawingDimensioner
                 if (entity is ICenterMark mark) center = mark.GetPosition(0) as double[];
                 else if (entity is ISketchPoint point)
                 {
-                    var toModel = (point.GetSketch() as ISketch)?.ModelToSketchTransform?.Inverse() as MathTransform;
-                    var modelPoint = Project(new[] { point.X, point.Y, point.Z }, null, toModel);
-                    center = Project(modelPoint,null,geometry.View.ModelToViewTransform);
+                    center=SketchPosition(geometry,point);
                 }
                 return center?.Length >= 2 ? new Anchor(entity,center[0],center[1]) :
                     new Anchor(entity,double.NaN,double.NaN);
             }).ToArray();
             geometry.HoleReferences.Add(dimension,references);
         }
-        return references.Any(r => ReferenceEquals(r.Entity,hole.Entity) ||
-            (r.Axis != null ? SameAxis(hole.Axis,r.Axis) : Close(r.X,hole.X) && Close(r.Y,hole.Y)));
+        if(hole.Entity!=null && references.Any(r=>Equals(r.Entity,hole.Entity))) return true;
+        var coincident=references.Any(r=>r.Axis!=null ? SameAxis(hole.Axis,r.Axis) :
+            DrawingAnnotationRules.DatumStation(r.X,hole.X,geometry.Scale) &&
+            DrawingAnnotationRules.DatumStation(r.Y,hole.Y,geometry.Scale));
+        if(!coincident) return false;
+        // 草图点、中心标记及同轴附件在多层孔口重合时不可单独证明加工面。
+        return !geometry.Circles.Any(p=>!Equals(p.Entity,hole.Entity) &&
+            DrawingAnnotationRules.DatumStation(p.X,hole.X,geometry.Scale) &&
+            DrawingAnnotationRules.DatumStation(p.Y,hole.Y,geometry.Scale) &&
+            !Equals(StationOwner(geometry,p),StationOwner(geometry,hole)));
     }
 
     private readonly HashSet<IView> misplacedRadii = new();

@@ -432,7 +432,23 @@ internal static partial class DrawingSheetLayout
         const double gap = MinimumViewGap;
         var features=plan?.LayoutFeatures() ?? (0,0,0,false);
         var counts=new[]{group.Front,group.Side,group.Top}.Select(v=>Math.Max(0,visibleDimensions?.Invoke(v)??v.GetDisplayDimensionCount())).ToArray();
-        var demand=new DrawingAnnotationRules.LayoutDemand(counts.Sum(),features.Item1,features.Item2,features.Item3,local:features.Item4);
+        // 先估算三张正投影相对侧负荷。外框留白与实体轮廓间距单独计算，预估仅用于试排。
+        (int Left,int Right,int Bottom,int Top) SideLoad(IView view)
+        {
+            if(plan==null || view.ModelToViewTransform?.ArrayData is not double[] matrix) return default;
+            return plan.SideDemand(DrawingAnnotationRules.ViewAxis(matrix,2),DrawingAnnotationRules.ViewAxis(matrix,0),
+                DrawingAnnotationRules.ViewAxis(matrix,1));
+        }
+        var f=SideLoad(group.Front);
+        var t=SideLoad(group.Top);
+        var s=SideLoad(group.Side);
+        var across=group.SideOnRight?f.Right+s.Left:f.Left+s.Right;
+        var between=group.Above?f.Top+t.Bottom:f.Bottom+t.Top;
+        var demand=new DrawingAnnotationRules.LayoutDemand(counts.Sum(),features.Item1,features.Item2,features.Item3,
+            crowdedSide:Math.Max(across,between),local:features.Item4);
+        double Clearance(int load)=>load==0 ? DimensionSpace :
+            Math.Max(DimensionSpace,DrawingAnnotationRules.LocationOffset(
+                Math.Min(load,demand.Band+1),DrawingAnnotationRules.FirstDimensionOffset,margin));
         area=Constrain(area,frame);
         var primary = iso == null ? area : new DrawingBounds(area.Left, area.Bottom, area.Left + area.Width * 0.73, area.Top);
         var leftOfTitle = title.Valid ? title.Left : width * 0.5;
@@ -455,8 +471,21 @@ internal static partial class DrawingSheetLayout
                 UnitSize(top.Width, group.Top.ScaleDecimal, border)) + UnitSize(side.Width, group.Side.ScaleDecimal, border);
             var outlineHeight = Math.Max(UnitSize(front.Height, group.Front.ScaleDecimal, border),
                 UnitSize(side.Height, group.Side.ScaleDecimal, border)) + UnitSize(top.Height, group.Top.ScaleDecimal, border);
-            var limit = FitLimit(area, outlineWidth, outlineHeight, gap, border);
-            var tallLimit = FitLimit(tall, outlineWidth, outlineHeight, gap, border);
+            var plateSpace=DrawingAnnotationRules.PlateSpace(f,t,s,group.SideOnRight,group.Above);
+            double Limit(DrawingBounds box)
+            {
+                var ordinary=FitLimit(box,outlineWidth,outlineHeight,gap,border);
+                if(plan?.LongPlate!=true || !box.Valid) return ordinary;
+                var available=Math.Min((box.Width-plateSpace.X-2*border)/outlineWidth,
+                    (box.Height-plateSpace.Y-2*border)/outlineHeight);
+                var trial=DrawingAnnotationRules.FitScale(Math.Min(available,ordinary));
+                if(trial.Denominator<=0) return ordinary;
+                var scaleFactor=trial.Numerator/trial.Denominator;
+                return demand.Small(Math.Max(outlineWidth,outlineHeight)*scaleFactor,
+                    Math.Min(front.Width,front.Height)*scaleFactor/group.Front.ScaleDecimal)?ordinary:Math.Min(available,ordinary);
+            }
+            var limit = Limit(area);
+            var tallLimit = Limit(tall);
             var length=Math.Max(UnitSize(front.Width,group.Front.ScaleDecimal,border),
                 UnitSize(front.Height,group.Front.ScaleDecimal,border));
             (double Numerator,double Denominator) Pick(double available,DrawingBounds region) =>
@@ -473,7 +502,7 @@ internal static partial class DrawingSheetLayout
             if (firstAngle && !group.Above && group.SideOnRight && title.Valid && scale.Denominator>0)
             {
                 var extra=Constrain(new DrawingBounds(area.Left,height*.08,area.Right,area.Top),frame);
-                var room=FitLimit(extra,outlineWidth,outlineHeight,gap,border);
+                var room=Limit(extra);
                 var trial=Pick(room,extra);
                 var ratio=trial.Denominator>0 ? trial.Numerator/trial.Denominator : 0;
                 var current=scale.Numerator/scale.Denominator;
@@ -559,20 +588,9 @@ internal static partial class DrawingSheetLayout
             return;
         }
 
-        (int Left,int Right,int Bottom,int Top) SideLoad(IView view)
-        {
-            if(plan==null || view.ModelToViewTransform?.ArrayData is not double[] matrix) return default;
-            return plan.SideDemand(DrawingAnnotationRules.ViewAxis(matrix,2),DrawingAnnotationRules.ViewAxis(matrix,0),
-                DrawingAnnotationRules.ViewAxis(matrix,1));
-        }
-        var f=SideLoad(group.Front);
-        var t=SideLoad(group.Top);
-        var s=SideLoad(group.Side);
-        var across=group.SideOnRight?f.Right+s.Left:f.Left+s.Right;
-        var between=group.Above?f.Top+t.Bottom:f.Bottom+t.Top;
         double Corridor(int count,bool along,double spare)
         {
-            var desired=demand.ProjectionGap(along);
+            var desired=Math.Max(demand.ProjectionGap(along),Clearance(count)+DimensionSpace);
             var occupancy=new DrawingAnnotationRules.LayoutDemand(count,0,0,0,crowdedSide:count);
             var baseGap=new DrawingAnnotationRules.LayoutDemand(0,0,0,0).ProjectionGap(along);
             return Math.Min(desired+occupancy.ProjectionGap(along)-baseGap,gap+spare*.5);
@@ -610,14 +628,12 @@ internal static partial class DrawingSheetLayout
                 }
             }
         }
-        if(reserved!=null && primary.Valid)
+        if(primary.Valid)
         {
             // 在移位前为每一侧的尺寸和引线留纸面空间，三视图作为一个对齐的投影组平移。
             DrawingBounds Envelope(DrawingBounds body,double cx,double cy,(int Left,int Right,int Bottom,int Top) load)
             {
-                double Rail(int count)=>DimensionSpace+Math.Max(0,
-                    new DrawingAnnotationRules.LayoutDemand(count,0,0,0,crowdedSide:count).ProjectionGap(false)-
-                    new DrawingAnnotationRules.LayoutDemand(0,0,0,0).ProjectionGap(false));
+                double Rail(int count)=>Clearance(count);
                 return new DrawingBounds(cx-body.Width/2-Rail(load.Left),cy-body.Height/2-Rail(load.Bottom),
                     cx+body.Width/2+Rail(load.Right),cy+body.Height/2+Rail(load.Top));
             }
@@ -625,7 +641,7 @@ internal static partial class DrawingSheetLayout
                 Envelope(top,x,y+topDirection*((mainHeight+top.Height)/2+verticalGap),t),
                 Envelope(side,x+sideDirection*((mainWidth+side.Width)/2+horizontalGap),y,s)};
             var groupBox=envelopes.Aggregate((a,b)=>a.Union(b));
-            var obstacles=reserved.Concat(new[]{title}).Where(b=>b.Valid).ToArray();
+            var obstacles=(reserved??Array.Empty<DrawingBounds>()).Concat(new[]{title}).Where(b=>b.Valid).ToArray();
             double dx=primary.X-groupBox.X,dy=primary.Y-groupBox.Y;
             var xs=new HashSet<double>{0,dx,primary.Left-groupBox.Left,primary.Right-groupBox.Right};
             var ys=new HashSet<double>{0,dy,primary.Bottom-groupBox.Bottom,primary.Top-groupBox.Top};
@@ -637,7 +653,11 @@ internal static partial class DrawingSheetLayout
             }
             var shifts=from a in xs where groupBox.Left+a>=primary.Left && groupBox.Right+a<=primary.Right
                        from b in ys where groupBox.Bottom+b>=primary.Bottom && groupBox.Top+b<=primary.Top
-                       orderby (a-dx)*(a-dx)+(b-dy)*(b-dy)
+                       // 下方空间有标题栏或工艺要求时，允许上沿对齐；等价方案优先整体居中。
+                       let upper=primary.Top-groupBox.Top
+                       let under=obstacles.Any(o=>o.Top>=primary.Bottom && o.Top<=groupBox.Bottom+dy &&
+                           o.Right>groupBox.Left+a && o.Left<groupBox.Right+a)
+                       orderby (a-dx)*(a-dx)+(b-(under?upper:dy))*(b-(under?upper:dy))
                        select (X:a,Y:b);
             foreach(var shift in shifts)
             {

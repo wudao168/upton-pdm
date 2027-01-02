@@ -63,7 +63,7 @@ internal sealed partial class DrawingDimensioner
                 if(!Rules.ProjectLinearStations(from,entry.Matrix,horizontal?0:1,Math.Min(a,b),Math.Max(a,b),
                     out var axis,out var low,out var high))
                 {
-                    if(entry.Matrix==null || from==null) pending=true;
+                    if(!Rules.ValidProjectionFrame(entry.Matrix) || !Rules.ValidProjectionFrame(from)) pending=true;
                     continue;
                 }
                 if(entry.Axis>=0 && axis!=entry.Axis) continue;
@@ -77,7 +77,7 @@ internal sealed partial class DrawingDimensioner
 
         internal bool? Overall(ViewGeometry g,bool horizontal,double low,double high)
         {
-            if(!projections.TryGetValue(g.View,out var from)) return null;
+            if(!projections.TryGetValue(g.View,out var from) || !Rules.ValidProjectionFrame(from)) return null;
             var pending=false;
             foreach(var item in entries)
             {

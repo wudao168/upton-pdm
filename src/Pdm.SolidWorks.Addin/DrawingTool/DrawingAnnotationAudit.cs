@@ -73,6 +73,7 @@ internal sealed partial class DrawingDimensioner
                     RegisterBoundary(geometry,DatumViewOrder(view,orthographic)<3,findings);
                     if(!Auxiliary(view)) PrepareMirrorLocations(geometry,findings);
                     CaptureRaisedProfile(geometry);
+                    if(audit.Historical) ReadExistingThreadGroups(geometry,audit.Dimensions(view).ToArray());
                     if(audit.HoleMembers.Keys.Any(k=>k.View==view.GetName2())) ReviewThreadLeaders(view,audit,findings,geometry);
                     if(ReferenceEquals(view,main))
                     {

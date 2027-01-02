@@ -173,6 +173,15 @@ internal sealed partial class DrawingDimensionLabel
                 }
             }
         }
+        // BL41 组锚和孤立引线也可能越框。优先收短径向引线，仍须同一孔口、原引用和整条引线净空。
+        foreach(var body in bodies.Where(b=>b.View!=null && b.Bounds.Valid))
+        foreach(var label in labels.Where(l=>l.View==body.View && l.LeaderCandidate && l.sourceDimension!=null &&
+            l.type==swDimensionType_e.swDiameterDimension && !frame.Contains(l.Envelope,ContactTolerance)))
+        {
+            stop.ThrowIfCancellationRequested();
+            if(label.SiteAt(body.Bounds) is Site site)
+                TryMove(new Member{Label=label,Site=site},null,0,body.Bounds);
+        }
         // 同侧只有一条引线时不会进入合列处理。仅重排确有净空冲突的独立原生圆形标注。
         foreach(var body in bodies.Where(b=>b.View!=null && b.Bounds.Valid))
         foreach(var label in labels.Where(l=>l.View==body.View && l.LeaderCandidate &&

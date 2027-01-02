@@ -1029,7 +1029,8 @@ internal sealed partial class DrawingDimensioner
                     {
                         if(!complete)
                         {
-                            foreach(var d in pending) HideDimension(d);
+                            if(pending.Count!=0) PluginDiagnosticLog.Record("双面沉孔局部保留",shape.View.GetName2()+
+                                " · 保留 "+pending.Count+" 个已核尺寸，未完成双面关联。");
                             sectionHoles.RemoveRange(previous,sectionHoles.Count-previous);
                         }
                     }
@@ -1427,8 +1428,9 @@ internal sealed partial class DrawingDimensioner
         }
         finally
         {
-            // 在复用的剖面上，仅撤回本次没有配齐深度和两级直径的新增尺寸。
-            if (!committed) foreach (var d in pending) HideDimension(d);
+            // 直径与深度独立成立。未配齐时不登记完整覆盖，也不清空已通过实体与读数核对的尺寸。
+            if(!committed && pending.Count>0) PluginDiagnosticLog.Record("沉孔剖视局部保留",
+                section.View.GetName2()+" · 已核 "+pending.Count+" 项，缺项待补。");
         }
         pair?.AddRange(pending);
         if(tap!=null)
@@ -1438,7 +1440,7 @@ internal sealed partial class DrawingDimensioner
             var thread=wizard.FastenerSize;
             var effective=wizard.ThreadDepth;
             var grade=wizard.ThreadClass;
-            var old=(tap.GetAnnotation() as IAnnotation)?.GetName();
+            var old=NativeHoleIdentity(tap,tap.GetAnnotation() as IAnnotation);
             // 仅当剖视能重新选中同一孔口，且新原生变量、规格及公差完全一致时转移。
             if(section.View!=parent.View && tap.GetAnnotation() is IAnnotation original && !DrawingInspection.Protected(tap) &&
                 Dimensions(parent.View).Contains(tap) && AddWizardCallout(section,hole.Bore,0,out _,out var copy,
@@ -1450,7 +1452,7 @@ internal sealed partial class DrawingDimensioner
                 {
                     var index=nativeProof.FindIndex(p=>p.Annotation==old && p.View==target && DrawingAnnotationRules.SameOpening(p.Axis,hole.Bore.Axis));
                     target=section.View.GetName2();
-                    if(index>=0) nativeProof[index]=(target,nativeProof[index].Axis,nativeProof[index].Spec,(copy.GetAnnotation() as IAnnotation)?.GetName());
+                    if(index>=0) nativeProof[index]=(target,nativeProof[index].Axis,nativeProof[index].Spec,NativeHoleIdentity(copy,copy.GetAnnotation() as IAnnotation));
                 }
                 else HideDimension(copy);
             }

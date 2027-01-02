@@ -23,6 +23,48 @@ internal sealed partial class DrawingDimensioner
             !string.IsNullOrEmpty(owner.Name) && !string.IsNullOrEmpty(native.FullName);
     }
 
+    // D135 / DC02 同一组证据。无绘图附件的拉伸驱动尺寸仍须在本投影显示完整的两条界线。
+    private bool? FullProjectionSpan(ViewGeometry g,bool horizontal,double lo,double hi,
+        IEnumerable<IDisplayDimension> candidates,out IDisplayDimension match)
+    {
+        match=null;
+        var axis=horizontal?0:1;
+        var tol=Rules.StationTolerance*g.Scale;
+        bool At(double x)=>g.Lines.Any(edge=>edge.Aligned(!horizontal) &&
+            Math.Abs(edge.Start[axis]-x)<=tol && Math.Abs(edge.End[axis]-x)<=tol);
+        if(!(hi>lo && g.Scale>0) || !At(lo) || !At(hi)) return false;
+        var expected=(hi-lo)/g.Scale;
+        var pending=false;
+        foreach(var d in candidates)
+        {
+            var kind=audit?.Kind(d)??g.SheetKind(d);
+            if(kind!=swDimensionType_e.swLinearDimension && kind!=(horizontal?
+                swDimensionType_e.swHorLinearDimension:swDimensionType_e.swVertLinearDimension)) continue;
+            var a=audit?.Annotation(d)??d.GetAnnotation() as IAnnotation;
+            if(a==null || (audit?.Dangling(a)??a.IsDangling()) || !d.ShowDimensionValue ||
+                a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || (audit?.Overridden(d)??d.GetOverride()) ||
+                (audit?.Callout(d)??d.IsHoleCallout()) || ReferenceOnly(d,audit) ||
+                string.IsNullOrEmpty(audit?.SelectionName(d)??d.GetNameForSelection()) ||
+                audit!=null && (!audit.OnPaper(a) || audit.StockDimension(g.View,d) || ModelSketchSource(g.View,d,a,audit) ||
+                    CheckedText(d)?.Any(char.IsDigit)!=true)) continue;
+            var lines=audit!=null && audit.Witnesses.TryGetValue(d,out var ink)?ink.Item2:
+                d.GetDisplayData() is IDisplayData data?DisplaySegments(data):Array.Empty<double[]>();
+            bool Witness(double x)=>lines.Any(line=>line.Length>=10 &&
+                Math.Abs(line[line.Length-6+axis]-x)<=tol && Math.Abs(line[line.Length-3+axis]-x)<=tol &&
+                Math.Abs(line[line.Length-6+1-axis]-line[line.Length-3+1-axis])>tol);
+            if(!Witness(lo) || !Witness(hi)) continue;
+            var refs=audit?.Attached(a)??a.GetAttachedEntities3() as object[]??Array.Empty<object>();
+            var attached=refs.Length==2 && !Equals(refs[0],refs[1]) &&
+                refs.All(r=>r is IEdge or IVertex or IFace2 or ISilhouetteEdge);
+            var value=audit?.Value(d)??ReadValue(d);
+            if(double.IsNaN(value) || (!attached && !ModelSpanOwner(d,a,audit))) { pending=true; continue; }
+            if(Math.Abs(value-expected)>Rules.StationTolerance) continue;
+            match=d;
+            return true;
+        }
+        return pending?null:false;
+    }
+
     // 先核对已有俯视图的模型厚度，避免再创建侧向参考尺寸。仅对同一实体的两个完整实线外轮廓生效。
     private bool HasProjectedThickness(ViewGeometry side,ViewGeometry top)
     {
@@ -33,7 +75,6 @@ internal sealed partial class DrawingDimensioner
             part.GetBodies2((int)swBodyType_e.swSolidBody,true) is not object[] bodies || bodies.Length!=1) return false;
         var a=top.Bounds.Inset(viewBorder);
         var b=side.Bounds.Inset(viewBorder);
-        var tol=Rules.StationTolerance*top.Scale;
         bool At(ViewGeometry g,int axis,double at)=>g.Lines.Any(l=>l.Aligned(axis==1) &&
             Math.Abs(l.Start[axis]-at)<=Rules.StationTolerance*g.Scale &&
             Math.Abs(l.End[axis]-at)<=Rules.StationTolerance*g.Scale);
@@ -41,12 +82,8 @@ internal sealed partial class DrawingDimensioner
             !Rules.MatchingOverall(top.View.ModelToViewTransform?.ArrayData as double[],
                 side.View.ModelToViewTransform?.ArrayData as double[],false,true,
                 a.Bottom,a.Top,b.Left,b.Right,Rules.StationTolerance*side.Scale)) return false;
-        foreach(var dim in MatchingLinearDimensions(top,false,a.Bottom,a.Top,tol))
+        if(FullProjectionSpan(top,false,a.Bottom,a.Top,top.Imported.Select(entry=>entry.Dimension),out var dim)==true)
         {
-            if(!dim.ShowDimensionValue || dim.GetOverride() || dim.IsHoleCallout() ||
-                Math.Abs(ReadValue(dim)*top.Scale-a.Height)>tol || string.IsNullOrEmpty(dim.GetNameForSelection())) continue;
-            var ann=dim.GetAnnotation() as IAnnotation;
-            if(ann==null || ann.GetAttachedEntityCount3()!=2 && !ModelSpanOwner(dim,ann,audit)) continue;
             retainedSpans.Add((top.View.GetName2(),dim.GetNameForSelection(),a.Height/top.Scale));
             PluginDiagnosticLog.Record("跨视图去重","D135 已核实俯视图完整厚度，不新增重复尺寸。");
             return true;

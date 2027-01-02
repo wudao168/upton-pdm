@@ -12,9 +12,11 @@ internal sealed partial class DrawingDimensioner
 {
     // D222 复核已有链时没有生成时的计划。先按原生归属、方向和箭尖基线分组，
     // 再从实际顶点/直边/孔口独立取得零点和站位。不能从标称读数猜选几何。
-    internal static string NativeRailOwner(string selection)
+    internal static string NativeRailOwner(string selection,string viewName=null)
     {
         var parts=selection?.Split('@');
+        if(parts?.Length==2 && !string.IsNullOrWhiteSpace(parts[0]) && !string.IsNullOrWhiteSpace(viewName) &&
+            parts[1]==viewName) return viewName;
         return parts?.Length==3 && parts[1].Length>0 &&
             (parts[2].EndsWith(".SLDDRW",StringComparison.OrdinalIgnoreCase) ||
              parts[2].EndsWith(".Drawing",StringComparison.OrdinalIgnoreCase)) ? parts[1]+"@"+parts[2] : null;
@@ -73,7 +75,7 @@ internal sealed partial class DrawingDimensioner
                     var axis=k==swDimensionType_e.swHorOrdinateDimension?0:k==swDimensionType_e.swVertOrdinateDimension?1:-1;
                     var name=page.SelectionName(d);
                     var id=(axis==0?"X ":axis==1?"Y ":"方向待核实 ")+Rules.OrdinateKey(name);
-                    var owner=NativeRailOwner(name);
+                    var owner=NativeRailOwner(name,page.ViewName(view));
                     if(!eligible || axis<0 || owner==null || page.Annotation(d) is not IAnnotation a ||
                         page.Dangling(a) || !page.OnPaper(a) || page.Overridden(d) || !d.ShowDimensionValue ||
                         ReferenceOnly(d,page) || page.StockDimension(view,d) || ModelSketchSource(view,d,a,page) ||
@@ -136,7 +138,9 @@ internal sealed partial class DrawingDimensioner
                             continue;
                         }
                         State(r.Dimension,r.Name,"",true);
-                        page.CheckedOrdinates[r.Dimension]=((int)page.Kind(r.Dimension),zero,target);
+                        var kind=r.Axis==0?swDimensionType_e.swHorOrdinateDimension:swDimensionType_e.swVertOrdinateDimension;
+                        page.OrdinateDirections[r.Dimension]=(int)kind;
+                        page.CheckedOrdinates[r.Dimension]=((int)kind,zero,target);
                     }
                 }
             }

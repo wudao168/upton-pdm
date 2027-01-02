@@ -49,7 +49,7 @@ internal sealed partial class DrawingDimensioner
                         string.IsNullOrEmpty(end)?Rules.ThroughLabel:end);
                     if(specification.CreationConflict(text).Length!=0) continue;
                     text=NormalizedHoleCallout(text);
-                    var verified=native && audit==null && nativeMembers.ContainsKey((viewName,note.GetName()));
+                    var verified=native && audit==null && nativeMembers.ContainsKey((viewName,NativeHoleIdentity(d,note)));
                     candidates.Add((g.View,d,note,rim,wall,model,config,text,native,order,verified,opposite));
                 }
                 catch(COMException error) when(!Rules.IsDraftDisconnect(error.ErrorCode))
@@ -83,7 +83,7 @@ internal sealed partial class DrawingDimensioner
                         if(extra.Note.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden)
                         {
                             var view=extra.View.GetName2();
-                            var name=extra.Note.GetName();
+                            var name=NativeHoleIdentity(extra.D,extra.Note);
                             if(!string.IsNullOrEmpty(name))
                             {
                                 nativeProof.RemoveAll(p=>p.View==view && p.Annotation==name);

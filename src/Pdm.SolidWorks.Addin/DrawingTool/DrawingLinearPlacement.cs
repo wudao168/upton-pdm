@@ -144,7 +144,7 @@ internal sealed partial class DrawingDimensioner
         foreach (var name in incompleteBores)
             findings.Add(name + " · " + DrawingAnnotationRules.IncompleteBoreFinding);
         foreach (var name in missingWitnessViews)
-            findings.Add(name + " · 已隐藏无可见轮廓依据的草图尺寸，请在能显示实体特征的视图中核对定位。");
+            findings.Add(name + " · 部分尺寸的界线或轮廓依据待核对，请检查实体及定位。");
     }
 
     private double? templateWitnessGap;
@@ -297,10 +297,9 @@ internal sealed partial class DrawingDimensioner
                 continue;
             }
             if(diameter) incompleteBores.Add(view.GetName2());
-            if(!(diameter ? PlainDiameter(s.Dimension) : CanReplacePlainDimension(s.Dimension))) continue;
+            // 仅凭界线超出轮廓不能证明错引。没有已核实的替代直径时保留该读数。
             if(!diameter) missingWitnessViews.Add(view.GetName2());
-            HideDimension(s.Dimension);
-            removed.Add(s);
+            PluginDiagnosticLog.Record("尺寸界线待核",view.GetName2()+" · "+s.Dimension.GetNameForSelection()+" · 保留原标");
         }
         return removed.Count==0?spans:spans.Except(removed).ToArray();
     }
@@ -675,7 +674,8 @@ internal sealed partial class DrawingDimensioner
                     " · 已核实真实外轮廓总尺寸");
             }
             if(netWidths.Length>0) dimensions=dimensions.Except(netWidths).ToArray();
-            var repeated = DuplicateLinearDimensions(view,body,dimensions);
+            // 首末孔跨度上的等距表达同时控制中间孔，普通同长尺寸不能承接该要求。
+            var repeated = DuplicateLinearDimensions(view,body,dimensions.Where(s=>!PitchSpan(s.Dimension)).ToArray());
             foreach (var redundant in repeated) HideDimension(redundant.Dimension);
             var active=dimensions.Where(s=>s.Annotation.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden).ToArray();
             var candidates=ViewChainSpans(view,body,active,readings);
@@ -750,7 +750,8 @@ internal sealed partial class DrawingDimensioner
                 DrawingAnnotationRules.StationTolerance*s.CapturedScale)) &&
                 witnessGeometry.TryGetValue(view,out var chainGeometry) &&
                 ProfileEvidence(chainGeometry,group.Key).Any(p=>DrawingAnnotationRules.OverallChainEnd(
-                    low,high,p.Origin,DrawingAnnotationRules.StationTolerance*chainGeometry.Scale).HasValue))
+                    low,high,p.Origin,DrawingAnnotationRules.StationTolerance*chainGeometry.Scale) is double end &&
+                    DrawingAnnotationRules.DatumStation(end,p.Target,chainGeometry.Scale)))
                 findings.Add(label+(group.Key?"X":"Y")+" · D207 外缘总尺寸仍有独立线性标注，请核对同基准末站。");
             findings.Add(label+(group.Key?"X":"Y")+" · "+DrawingAnnotationRules.ViewChainFinding+
                 " 涉及读数 "+string.Join("、",group.Select(s=>Millimetres(s.Length/s.CapturedScale)))+"。");
@@ -1121,7 +1122,7 @@ internal sealed partial class DrawingDimensioner
                 HasFullAxis(view,!axis.Key,(low+high)/2))
                 foreach(var half in halves)
                     if(!wallDimensions.Contains(half.Dimension) && !ModelControl(view,half.Dimension) && PlainLinearCandidate(half.Dimension) &&
-                        (ContourReferences(half.Annotation) || half.Annotation.GetAttachedEntityCount3()==0))
+                        ContourReferences(half.Annotation))
                         repeated.Add(half);
             for (var i = 0; i < spans.Length; i++)
             {
@@ -1168,8 +1169,8 @@ internal sealed partial class DrawingDimensioner
         var first = a.Annotation.GetAttachedEntities3() as object[] ?? Array.Empty<object>();
         var second = b.Annotation.GetAttachedEntities3() as object[] ?? Array.Empty<object>();
         if (first.Any(e => e == null) || second.Any(e => e == null)) return false;
-        if (first.Length>0 && first.Length == second.Length && first.All(e => second.Contains(e)) && second.All(e => first.Contains(e))) return true;
-        if(SeparateBodies(view)) return false;
+        if (first.Length>=2 && first.Length == second.Length && first.All(e => second.Contains(e)) && second.All(e => first.Contains(e))) return true;
+        if(SeparateBodies(view) || SupplementSpan(view,a) || SupplementSpan(view,b)) return false;
         bool Matches(double left,double right) =>
             DrawingAnnotationRules.SameLinearExtent(a.Start,a.End,left,right,EntityTolerance);
         var overall = a.Horizontal ? Matches(body.Left,body.Right) : Matches(body.Bottom,body.Top);

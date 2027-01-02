@@ -233,15 +233,19 @@ internal sealed partial class DrawingDimensioner
     }
 
     // 只由 InsertHoleTable3 创建的新表进入本函数。模板文件、全局文字和尺寸格式均不写入。
-    private bool CompactTable(IHoleTable native,ITableAnnotation table,string name,bool smaller)
+    private bool CompactTable(IHoleTable native,ITableAnnotation table,string name,bool smaller,bool allowLimit,out bool limited)
     {
+        limited=false;
+        var clock=System.Diagnostics.Stopwatch.StartNew();
         const int option=(int)swTableRowColSizeChangeBehavior_e.swTableRowColChange_TableSizeCanChange;
         const double min=Rules.HoleTableMinimumText,eps=Rules.HoleTableSizeTolerance;
         resizedTables.TryGetValue(name,out var prior);
         var combinedSize=native.CombineSameSize;
         var print=ReadTablePrint(table,combinedSize,prior);
         if(print==null) return RejectTable("孔表文字或行列变化，无法核实可压缩范围");
-        if(!smaller && prior==null && PrintedCapacityShort(table,print))
+        TraceTable($"D130c {name} · 量字 {print.Text.Length} 格 · {clock.ElapsedMilliseconds} 毫秒");
+        var sizes=ReadPrintSizes(table,print);
+        if(!smaller && prior==null && PrintedCapacityShort(sizes,print))
             return RejectTable("按实显内容和最低允许字高试排仍放不下，跳过不必要的行列写入");
         var format=table.GetTextFormat();
         if(format==null || !Rules.Positive(format.CharHeight)) return RejectTable("未能读取孔表原生字高");
@@ -253,42 +257,67 @@ internal sealed partial class DrawingDimensioner
             var updated=ReadTablePrint(table,combinedSize,print);
             if(updated==null) return RejectTable("调整孔表字高后实显文字与原表不一致");
             print=updated;
+            sizes=ReadPrintSizes(table,print);
             TraceTable($"D130c 仅新表字高 {original*1000:F3} → 最小实显 {print.Smallest*1000:F3} 毫米");
         }
         if(print.Smallest<min-eps) return RejectTable("孔表存在低于纸面最小字高的单元格");
         // 不解锁模板指定的行列，不让相邻列吸收变化。原生下限可能高于请求值。
-        var writes=0;
+        double[] Targets(double[] current,double[] target,bool[] locks,double[] previous)
+        {
+            var result=(double[])current.Clone();
+            for(int i=0;i<result.Length;i++)
+            {
+                target[i]=Math.Min(current[i],target[i]);
+                if(locks[i] || target[i]<=0 || current[i]-target[i]<=eps ||
+                    previous!=null && target[i]>=previous[i]-eps) continue;
+                result[i]=target[i];
+            }
+            return result;
+        }
+        var widths=Targets(sizes.Width,print.Widths,sizes.ColumnLock,prior?.Widths);
+        var heights=Targets(sizes.Height,print.Heights,sizes.RowLock,prior?.Heights);
+        var planAt=clock.ElapsedMilliseconds;
+        limited=allowLimit && LimitTableWrites(sizes,widths,heights);
+        TraceTable($"D130c {name} · 行列内存试排 {clock.ElapsedMilliseconds-planAt} 毫秒 · 减少写入 {limited}");
+        // 保存真正请求的下限。未写行在原生钳制导致的第二次收紧时仍可参与，已写行不重复请求。
+        if(limited)
+        {
+            for(int i=0;i<heights.Length;i++)
+                if(heights[i]==sizes.Height[i] && print.Heights[i]>0) print.Heights[i]=sizes.Height[i];
+            for(int i=0;i<widths.Length;i++)
+                if(widths[i]==sizes.Width[i] && print.Widths[i]>0) print.Widths[i]=sizes.Width[i];
+        }
+        int writes=0,columns=0;
         bool updates=native.EnableUpdate;
+        var writeAt=clock.ElapsedMilliseconds;
         void Batch()
         {
             if(writes++==0 && updates) native.EnableUpdate=false;
         }
         try
         {
-            for(int c=0;c<print.Widths.Length;c++)
+            for(int c=0;c<widths.Length;c++)
             {
                 stop.ThrowIfCancellationRequested();
-                var current=table.GetColumnWidth(c);
-                var target=print.Widths[c];
-                print.Widths[c]=Math.Min(current,target);
-                if(target<=0 || target>=current-eps || table.GetLockColumnWidth(c) ||
-                    smaller && prior!=null && target>=prior.Widths[c]-eps) continue;
+                if(!(widths[c]<sizes.Width[c]-eps)) continue;
                 Batch();
-                table.SetColumnWidth(c,target,option);
+                columns++;
+                table.SetColumnWidth(c,widths[c],option);
             }
-            for(int r=0;r<print.Heights.Length;r++)
+            for(int r=0;r<heights.Length;r++)
             {
                 stop.ThrowIfCancellationRequested();
-                var current=table.GetRowHeight(r);
-                var target=print.Heights[r];
-                print.Heights[r]=Math.Min(current,target);
-                if(target<=0 || target>=current-eps || table.GetLockRowHeight(r) ||
-                    smaller && prior!=null && target>=prior.Heights[r]-eps) continue;
+                if(!(heights[r]<sizes.Height[r]-eps)) continue;
                 Batch();
-                table.SetRowHeight(r,target,option);
+                table.SetRowHeight(r,heights[r],option);
             }
         }
-        finally { if(writes!=0 && updates) native.EnableUpdate=true; }
+        finally
+        {
+            var updateAt=clock.ElapsedMilliseconds;
+            if(writes!=0 && updates) native.EnableUpdate=true;
+            TraceTable($"D130c {name} · 写 {columns} 列 {writes-columns} 行 {updateAt-writeAt} 毫秒 · 恢复更新 {(writes!=0 && updates?1:0)} 次 {clock.ElapsedMilliseconds-updateAt} 毫秒");
+        }
         resizedTables[name]=print;
         TraceTable($"D130c {name} · 收紧行列 {writes} 项 · 最小字高 {print.Smallest*1000:F3} 毫米");
         return true;

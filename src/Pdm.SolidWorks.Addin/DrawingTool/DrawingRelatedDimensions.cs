@@ -12,6 +12,7 @@ internal sealed partial class DrawingDimensioner
 {
     internal void FinishFeatureDuplicates(IView[] views,List<string> findings)
     {
+        using var reads=new HoleDefinitions();
         ReviewFlatWidths(views,null,findings);
         var ordinary=views.Where(v=>v.ReferencedDocument is IPartDoc && v.GetSection()==null && v.GetDetail()==null &&
             !DrawingSheetLayout.Isometric(v) && !v.IsBroken() && !v.IsCropped()).ToArray();

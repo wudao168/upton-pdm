@@ -447,7 +447,7 @@ internal sealed partial class DrawingDimensionLabel
         if((result.Ordinate || kind==swDimensionType_e.swOrdinateDimension) && data.GetArrowHeadCount()==1 && data.GetArrowHeadAtIndex2(0) is double[] {Length:>=2} tip)
         {
             var name=audit?.SelectionName(dimension)??dimension.GetNameForSelection();
-            if(DrawingDimensioner.NativeRailOwner(name) is string owner)
+            if(DrawingDimensioner.NativeRailOwner(name,view.GetName2()) is string owner)
             {
                 result.ordinateGroup=owner;
                 result.ordinateRail=(tip[0],tip[1]);
@@ -1468,7 +1468,7 @@ internal sealed partial class DrawingDimensionLabel
             { sourceNote=note, linkedChamfer=chamfer,nativeHeight=h };
     }
 
-    private static (double X,double Y,double Radius)? ReadLeaderAnchor(IDisplayDimension dimension)
+    internal static (double X,double Y,double Radius)? ReadLeaderAnchor(IDisplayDimension dimension)
     {
         if(dimension.GetDisplayData() is not IDisplayData data) return null;
         return ReadLeaderAnchor(data);

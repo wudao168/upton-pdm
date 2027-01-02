@@ -373,7 +373,7 @@ internal sealed partial class DrawingDimensioner
             {
                 var model=scopeByView[g].Model;
                 if(model==null) continue;
-                foreach(var group in AttachedRimChamfers(g.View,audit))
+                foreach(var group in AttachedChamferLeaders(g.View,audit))
                 foreach(var face in group.Faces)
                 {
                     var key=Key(g,face);

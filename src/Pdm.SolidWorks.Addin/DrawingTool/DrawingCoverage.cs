@@ -88,7 +88,7 @@ internal sealed partial class DrawingDimensioner
     private sealed class RangeProof
     {
         internal ViewGeometry G;
-        internal bool H,Found;
+        internal bool H,Found,Pending;
         internal double Low,High;
         internal double[] Direction;
         internal bool Parallel(RangeProof other)=>Math.Abs(Direction.Zip(other.Direction,(a,b)=>a*b).Sum())>0.999999;
@@ -225,7 +225,10 @@ internal sealed partial class DrawingDimensioner
                             Math.Abs(p.Target-x)<=Rules.StationTolerance*g.Scale);
                         var found=spans.Any(s=>s.Horizontal==h && Rules.MeasuredExtremes(s.Start,s.End,lo,hi,g.Scale)) ||
                             Station(lo,lo) && Station(hi,lo) || Station(hi,hi) && Station(lo,hi);
-                        ranges.Add(new RangeProof{G=g,H=h,Low=lo,High=hi,Found=found,
+                        bool? complete=false;
+                        if(!found && bodies.Length==1 && audit.ViewOnPaper(view))
+                            complete=FullProjectionSpan(g,h,lo,hi,displayed,out _);
+                        ranges.Add(new RangeProof{G=g,H=h,Low=lo,High=hi,Found=found || complete==true,Pending=complete==null,
                             Direction=new[]{matrix[i],matrix[i+3],matrix[i+6]}});
                     }
                 }
@@ -245,6 +248,7 @@ internal sealed partial class DrawingDimensioner
                 {
                     var same=ranges.Where(r.Parallel).ToArray();
                     bool? overall=same.Any(a=>a.Found)?true:evidence.Overall(r.G,r.H,r.Low,r.High);
+                    if(overall==false && same.Any(a=>a.Pending)) overall=null;
                     if(overall==false && bodies.Length!=1 && (solids==null || solids.Unknown || solids.Hidden.Length!=0)) overall=null;
                     if(!axes.Any(r.Parallel))
                     {
@@ -350,7 +354,7 @@ internal sealed partial class DrawingDimensioner
         var reference=partViews[0].ReferencedDocument as IModelDoc2;
         var config=partViews[0].ReferencedConfiguration;
         var referencePath=reference?.GetPathName();
-        var rimChamfers=new HashSet<IFace2>(partViews.SelectMany(v=>AttachedRimChamfers(v,audit)).SelectMany(g=>g.Faces));
+        var rimChamfers=new HashSet<IFace2>(partViews.SelectMany(v=>AttachedChamferLeaders(v,audit)).SelectMany(g=>g.Faces));
         var groupOwners=new HashSet<(IBody2 Body,IFeature Feature)>();
         var machining=new HashSet<IDisplayDimension>(all.Where(d=>audit.Callout(d) ||
             System.Text.RegularExpressions.Regex.IsMatch(CheckedText(d)??string.Empty,@"(?i)(?<![A-Z])M\s*\d")));

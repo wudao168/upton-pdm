@@ -101,6 +101,10 @@ internal sealed partial class DrawingDimensioner
                 continue;
             }
             if(refs.Length!=1) continue;
+            // 螺纹表项不能用来删除独立底孔直径，简称与装饰大径交由同孔引线判据。
+            if(g.TableSpecs.TryGetValue(h.Entity,out var rowText) &&
+                System.Text.RegularExpressions.Regex.IsMatch(rowText??"", @"[Mm]\s*\d") &&
+                (!callout || Rules.BareMetricThread(CheckedText(d)))) continue;
             if(audit==null)
             {
                 if(ProtectedDesignDimension(d) || DimensionParameter(d)?.Tolerance?.Type!=(int)swTolType_e.swTolNONE) continue;
@@ -301,11 +305,12 @@ internal sealed partial class DrawingDimensioner
                 refresh=true;
             }
             // 先确定精度再按实绘列宽、行高分栏。复开和历史图只执行后面的只读检查。
+            int refreshCount=0;
             bool RefreshCoordinates(bool full)
             {
                 stop.ThrowIfCancellationRequested();
                 requireActiveDraft?.Invoke();
-                TraceTable("D130g 开始刷新新孔表原点和坐标");
+                TraceTable($"D130g 原点和坐标第 {++refreshCount} 次刷新 · 完整重建 {full}");
                 using(DrawingBatchObservation.Measure("刷新新孔表原点和坐标"))
                 {
                     if(full) document.ForceRebuild3(false);
@@ -447,6 +452,7 @@ internal sealed partial class DrawingDimensioner
     private bool ReviewTable(IView view,IHoleTable native,(double X,double Y)[] expected,List<string> findings,
         bool allowSubset=false,DrawingReadback output=null,ViewGeometry geometry=null)
     {
+        using var reviewTiming=DrawingBatchObservation.Measure("逐孔核对孔号、位置、规格及版面");
         var pageProof=output??audit;
         var layers=pageProof?.Layers??new DrawingPrintLayers(document);
         bool Printable(IAnnotation a)=>a.Visible!=(int)swAnnotationVisibilityState_e.swAnnotationHidden &&
@@ -746,7 +752,7 @@ internal sealed partial class DrawingDimensioner
             if(planned.Length!=zero) return false;
             foreach(var axis in planned)
             {
-                var members=ordinates.Where(d=>axis.Names.Contains(Rules.OrdinateKey(snapshot.SelectionName(d)))).ToArray();
+                var members=ordinates.Where(d=>axis.Names.Contains(OrdinateIdentity(d,snapshot))).ToArray();
                 var native=OrdinateKind((swDimensionType_e)axis.Direction,snapshot.SwapsOrdinateAxes(view));
                 if(!OrdinateValuesMatch(members,(int)native,axis.Distances,snapshot)) return false;
             }

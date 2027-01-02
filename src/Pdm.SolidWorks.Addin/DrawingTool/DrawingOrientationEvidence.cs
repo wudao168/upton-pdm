@@ -192,6 +192,17 @@ internal sealed partial class DrawingDimensioner
         double[] center,double[] low,double[] high,CancellationToken stop)
     {
         int x=(k+1)%3,y=(k+2)%3;
+        // 仅在两侧都有跨越长宽的实体大面时，把端部接触面积降作次要证据。
+        if(plan.SingleBody && Rules.PlateAxis(high.Zip(low,(a,b)=>a-b).ToArray())==k &&
+            Math.Max(high[x]-low[x],high[y]-low[y])>=Rules.LongWorkpieceRatio*Math.Min(high[x]-low[x],high[y]-low[y]))
+        {
+            bool Broad(int sign)=>planes.Any(p=>p.Sign==sign &&
+                Math.Abs(p.Z-(sign>0?high:low)[k])<=Rules.StationTolerance &&
+                p.Bounds[x]<=low[x]+Rules.StationTolerance && p.Bounds[x+3]>=high[x]-Rules.StationTolerance &&
+                p.Bounds[y]<=low[y]+Rules.StationTolerance && p.Bounds[y+3]>=high[y]-Rules.StationTolerance &&
+                p.Face.GetArea()>=Rules.PlateAreaFraction*(high[x]-low[x])*(high[y]-low[y]));
+            plan.LongPlateNormal=Broad(1) && Broad(-1)?k+1:0;
+        }
         var mouths=new List<(int Sign,double[] Point,bool Slot,bool Conical,IFace2 Wall)>();
         var recesses=new List<(int Sign,double[] Mouth)>();
         foreach(var plane in planes)

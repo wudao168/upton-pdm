@@ -36,20 +36,34 @@ internal static partial class DrawingAnnotationRules
 
         internal (int Mouths,int Steps,int Faces,bool Cluster) LayoutFeatures()
         {
-            var front=Counts(Face);
-            var back=Counts(-Face);
-            return (Math.Max(front.Count,back.Count),Math.Max(front.Features+front.Recesses,
-                back.Features+back.Recesses),FaceCount,SingleCluster());
-
-            bool SingleCluster()
+            var directions=new[]{Face,-Face,SideFace,VerticalFace}.Where(n=>n!=0).Distinct().ToArray();
+            if(directions.Length==0) return (0,0,FaceCount,false);
+            var profiles=directions.Select(Counts).ToArray();
+            var active=directions.Where(n=>holes.Any(h=>h.Face==n)).ToArray();
+            bool Cluster(int normal)
             {
-                if(Face==0 || Right==0 || Up==0) return false;
-                var row=holes.Where(h=>h.Face==Face).ToArray();
+                var row=holes.Where(h=>h.Face==normal).ToArray();
                 if(row.Length<3) return false;
                 double Spread(int axis)=>row.Max(h=>Value(h.Center,axis))-row.Min(h=>Value(h.Center,axis));
-                return Spread(Up)<Length(Up)*.35 && Spread(Right)<Length(Right)*.35;
+                return Enumerable.Range(1,3).Where(axis=>axis!=Math.Abs(normal))
+                    .All(axis=>Spread(axis)<Length(axis)*.35);
             }
+            return (profiles.Max(p=>p.Count),profiles.Max(p=>p.Features+p.Recesses),FaceCount,
+                active.Length==1 && Cluster(active[0]));
         }
+    }
+
+    // 共用纸面单位。按相对两侧分别预留定位尺寸和合注层，不把孔数直接等同于层数。
+    internal static (double X,double Y) PlateSpace(
+        (int Left,int Right,int Bottom,int Top) f,(int Left,int Right,int Bottom,int Top) t,
+        (int Left,int Right,int Bottom,int Top) s,bool sideRight,bool above)
+    {
+        double Space(int load)=>FirstDimensionOffset+VisualRowStep*Math.Min(LayoutBands.Length-1,(int)Math.Ceiling(Math.Sqrt(load)));
+        double Axis(int near,int facing,int adjacent,int far,int adjacentNear,int adjacentFar)=>
+            Space(Math.Max(near,adjacentNear))+Math.Max(Space(facing),Space(adjacentFar))+
+            LayoutGapGoal+Space(adjacent)+Space(far);
+        return (sideRight?Axis(f.Left,f.Right,s.Left,s.Right,t.Left,t.Right):Axis(f.Right,f.Left,s.Right,s.Left,t.Right,t.Left),
+            above?Axis(f.Bottom,f.Top,t.Bottom,t.Top,s.Bottom,s.Top):Axis(f.Top,f.Bottom,t.Top,t.Bottom,s.Top,s.Bottom));
     }
 
     internal readonly struct LayoutDemand
@@ -175,6 +189,21 @@ internal static partial class DrawingAnnotationRules
             foreach(var offset in (from x in nearX from y in nearY
                 orderby (x-x0)*(x-x0)+(y-y0)*(y-y0) select (X:x,Y:y)))
                 if(Clear(offset.X,offset.Y)) return offset;
+            // BL43～46 固定说明可位于两块投影之间。外接框候选均失败时，
+            // 仅对初始冲突求四个单轴整组位移，仍须逐框复核所有障碍及图签。
+            double leftShift=x0,rightShift=x0,downShift=y0,upShift=y0;
+            foreach(var b in boxes)
+            foreach(var r in reserved)
+            {
+                if(b.L+x0>=r.R || b.R+x0<=r.L || b.B+y0>=r.T || b.T+y0<=r.B) continue;
+                leftShift=Math.Min(leftShift,r.L-b.R-.0001);
+                rightShift=Math.Max(rightShift,r.R-b.L+.0001);
+                downShift=Math.Min(downShift,r.B-b.T-.0001);
+                upShift=Math.Max(upShift,r.T-b.B+.0001);
+            }
+            var shifts=new (double X,double Y)[]{(leftShift,y0),(rightShift,y0),(x0,downShift),(x0,upShift)};
+            foreach(var p in shifts.OrderBy(p=>Math.Abs(p.X-x0)+Math.Abs(p.Y-y0)))
+                if(p.X>=xmin && p.X<=xmax && p.Y>=ymin && p.Y<=ymax && Clear(p.X,p.Y)) return p;
             return null;
         }
         if(!title.HasValue) return (cx,cy);

@@ -82,6 +82,85 @@ internal sealed partial class DrawingDimensioner
         return owner?.GetTypeName2()=="HoleWzd" && ReferenceEquals(owner,g.Owner(b.Wall));
     }
 
+    // 此处只预测普通站数。建表的双门槛和已建立的原生坐标组独立判断。
+    private Anchor[] EffectiveArrayStations(ViewGeometry g,Anchor[] holes,Anchor[] pending,bool horizontal,Anchor basis)
+    {
+        if(IndividualStations || basis.Axis!=null || basis.Entity==null || g.OriginalDimensions.Any(IsOrdinate) ||
+            SeparateBodies(g.View) || HasDesignLocation(g,pending,horizontal) || document.GetUserPreferenceIntegerValue(
+                (int)swUserPreferenceIntegerValue_e.swUnitsLinear)!=(int)swLengthUnit_e.swMM) return pending;
+        var zero=Coordinate(basis,horizontal);
+        var tol=Rules.StationTolerance*g.Scale;
+        var ids=new HashSet<object>(pending.Select(a=>a.Entity));
+        var interior=new HashSet<object>();
+        var ends=new HashSet<object>();
+        foreach(var run in LinearRows(g,holes,horizontal))
+        {
+            var row=run.Row;
+            if(row.Length<Rules.MinimumChainHoleCount || row.Any(a=>!ids.Contains(a.Entity)) ||
+               zero>=Coordinate(row[0],horizontal)-tol && zero<=Coordinate(row.Last(),horizontal)+tol) continue;
+            // 两端各计一个有效位置；相邻变距段的转折孔始终保留。
+            ends.Add(row[0].Entity);
+            ends.Add(row.Last().Entity);
+            for(int i=1;i<row.Length-1;i++) interior.Add(row[i].Entity);
+        }
+        return interior.Count==0?pending:pending.Where(a=>ends.Contains(a.Entity) || !interior.Contains(a.Entity)).ToArray();
+    }
+
+    // LA07 已决定双向建链后，首站仍由坐标组定位。先关联真实孔距，再释放该方向的重复站。
+    // 同面共站的平行排不重复标跨度，另一方向和同站的轮廓控制仍由各自计划处理。
+    private void PlaceLinkedPitches(ViewGeometry g,Anchor[] openings,List<Anchor> points,
+        Anchor datum,bool h,List<string> findings,HashSet<object> suppressed)
+    {
+        if(IndividualStations || datum.Entity==null || datum.Axis!=null || !(g.Scale>0) ||
+            openings.Length<Rules.MinimumChainHoleCount || g.OriginalDimensions.Any(IsOrdinate) ||
+            SeparateBodies(g.View) || document.GetUserPreferenceIntegerValue(
+                (int)swUserPreferenceIntegerValue_e.swUnitsLinear)!=(int)swLengthUnit_e.swMM) return;
+        var available=new HashSet<object>(points.Select(p=>p.Entity));
+        var zero=Coordinate(datum,h);
+        var tol=Rules.StationTolerance*g.Scale;
+        var starts=new HashSet<(object Face,long At)>();
+        var spans=new HashSet<(object Face,long At)>();
+        var shared=new List<(object Face,long At)[]>();
+        foreach(var (line,step) in LinearRows(g,openings,h).Where(r=>r.Row.Length>=Rules.MinimumChainHoleCount)
+            .OrderByDescending(r=>r.Row.Length))
+        {
+            stop.ThrowIfCancellationRequested();
+            var row=line;
+            if(zero>Coordinate(row.Last(),h)+tol) Array.Reverse(row);
+            else if(zero>=Coordinate(row[0],h)-tol) continue;
+            var first=row[0];
+            var last=row.Last();
+            var face=g.OpeningFor(first).Face;
+            if(face==null || row.Any(p=>!available.Contains(p.Entity) || SkipAutomaticHoleLocation(g,p) ||
+                g.Indexed.Any(k=>SameCenter(k,p)) || !Equals(face,g.OpeningFor(p).Face)) ||
+                HasDesignLocation(g,row,h)) continue;
+            var keys=row.Select(p=>StationKey(g,p,h)).ToArray();
+            if(shared.Any(prior=>prior.SequenceEqual(keys)))
+            {
+                foreach(var member in row.Skip(1)) suppressed.Add(member.Entity);
+                continue;
+            }
+            if(keys.Any(spans.Contains) || keys.Skip(1).Any(starts.Contains)) continue;
+            var span=(row.Length-1)*step;
+            var prefix=Rules.PitchPrefix(row.Length,step);
+            var side=Coordinate(first,!h)>=(h?g.Bounds.Y:g.Bounds.X)?1:-1;
+            if(!h) side=-side;
+            if(!AddLinear(g,first.Entity,last.Entity,span,h,side*Offset*2,fromDatum:true,
+                midpoint:(Coordinate(first,h)+Coordinate(last,h))/2,
+                verify:d=>BindArrayDimension(g,d,first.Entity,last.Entity,span,prefix)))
+            {
+                findings.Add(g.View.GetName2()+" · LA20 等距跨度未核实，保留该排原始坐标站。");
+                continue;
+            }
+            shared.Add(keys);
+            foreach(var member in row.Skip(1)) suppressed.Add(member.Entity);
+            starts.Add(keys[0]);
+            foreach(var key in keys.Skip(1)) spans.Add(key);
+            PluginDiagnosticLog.Record("坐标链等距孔组",g.View.GetName2()+" · "+(h?"X":"Y")+" · 首站 "+
+                Millimetres((Coordinate(first,h)-zero)/g.Scale)+" · "+prefix+Millimetres(span));
+        }
+    }
+
     // 保存纯数据，不跨重建保留视图、边或尺寸 COM 对象。
     private readonly List<(string View,string Name,string Ends,double Value,string Prefix)> arrayProof=new();
     private readonly Dictionary<(string View,string Name),IDisplayDimension> draftArrayDimensions=new();
@@ -110,26 +189,46 @@ internal sealed partial class DrawingDimensioner
     {
         if(arrayProof.Count==0) return false;
         var rejected=new List<(string View,string Name)>();
+        void Review(string view,string name,string reason)
+        {
+            var message=view+" · LA20 "+(repairDraft?"保存前":"复开后")+" · "+name+" · "+reason+"，请核对该排定位。";
+            findings.Add(message);
+            PluginDiagnosticLog.Record("阵列局部核对",message);
+        }
         try
         {
             foreach(var group in arrayProof.GroupBy(x=>x.View))
             {
                 var views=read.Views.Where(v=>read.ViewName(v)==group.Key).ToArray();
                 if(views.Length!=1 || !read.ViewOnPaper(views[0]) || views[0].ReferencedDocument is not IModelDoc2 model)
-                    throw new DrawingArrayFallback("阵列所在视图或模型未能唯一核实");
+                {
+                    Review(group.Key,"阵列","视图、页位或模型未能唯一核实");
+                    continue;
+                }
                 var dims=read.Dimensions(views[0]).ToLookup(d=>read.SelectionName(d));
                 foreach(var item in group)
                 {
                     var match=dims[item.Name].ToArray();
-                    if(match.Length!=1 || read.Annotation(match[0]) is not IAnnotation a || !read.OnPaper(a) ||
-                        a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden || read.Dangling(a) ||
-                        read.Overridden(match[0]) || !match[0].ShowDimensionValue ||
-                        !(Math.Abs(read.Value(match[0])-item.Value)<=Rules.StationTolerance) ||
-                        item.Ends!=ArrayEndKey(model,read.Attached(a)) ||
-                        (item.Prefix!="" ? read.Prefix(match[0])!=item.Prefix :
-                            Rules.PitchExpression.IsMatch(read.Prefix(match[0])??"")))
+                    if(match.Length!=1 || read.Annotation(match[0]) is not IAnnotation a)
+                    {
+                        Review(item.View,item.Name,"尺寸未能唯一读回");
+                        continue;
+                    }
+                    var d=match[0];
+                    var detached=read.Dangling(a);
+                    var value=detached?double.NaN:read.Value(d);
+                    var key=detached?null:ArrayEndKey(model,read.Attached(a));
+                    if(detached || key!=null && item.Ends!=key ||
+                        Rules.Positive(value) && Math.Abs(value-item.Value)>Rules.StationTolerance)
                     {
                         rejected.Add((item.View,item.Name));
+                        continue;
+                    }
+                    if(!read.OnPaper(a) || a.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden ||
+                        read.Overridden(d) || !d.ShowDimensionValue || !Rules.Positive(value) || key==null ||
+                        (item.Prefix!="" ? read.Prefix(d)!=item.Prefix : Rules.PitchExpression.IsMatch(read.Prefix(d)??"")))
+                    {
+                        Review(item.View,item.Name,"位置、读数、实体或节距前缀尚未核实");
                         continue;
                     }
                     if(item.Prefix.EndsWith("=",StringComparison.Ordinal))
@@ -138,7 +237,8 @@ internal sealed partial class DrawingDimensioner
                         var equation=Rules.PitchExpression.Match(text??"");
                         if(!Rules.MatchesPitch(equation,0,0,item.Value))
                         {
-                            rejected.Add((item.View,item.Name));
+                            if(equation.Success) rejected.Add((item.View,item.Name));
+                            else Review(item.View,item.Name,"未读到完整节距表达式");
                             continue;
                         }
                     }
@@ -149,7 +249,7 @@ internal sealed partial class DrawingDimensioner
         catch(COMException e) when(!Rules.IsDraftDisconnect(e.ErrorCode))
         {
             PluginDiagnosticLog.Record("阵列复核",e.ToString());
-            throw new DrawingArrayFallback("阵列尺寸未能完整回读");
+            Review("阵列","尺寸","原生读回不完整，保留已关联项目");
         }
         if(rejected.Count==0) return false;
         if(!repairDraft)
@@ -192,7 +292,14 @@ internal sealed partial class DrawingDimensioner
         var actual=InteriorCircles(g,FindMainCircle(g)).Where(g.InternalCircle).ToArray();
         var pending=new HashSet<object>(holes.Select(a=>a.Entity));
         var covered=new HashSet<object>();
-        bool Known(Anchor a)=>covered.Contains(a.Entity);
+        // 同一加工面同一轴上已用完整首站与孔距控制的平行排，只在另一轴补定位。
+        var runs=new List<(object Face,double Station)>();
+        bool Known(Anchor a)
+        {
+            if(covered.Contains(a.Entity)) return true;
+            if(runs.Count==0 || g.OpeningFor(a).Face is not IFace2 face) return false;
+            return runs.Any(r=>Equals(r.Face,face) && Rules.DatumStation(r.Station,Coordinate(a,h),g.Scale));
+        }
         var body=g.Bounds.Inset(g.Border);
         var original=g.OriginalLocationSpans??=ReadLinearSpans(g.View,g.OriginalDimensions);
         var total=original.FirstOrDefault(s=>s.Horizontal==h && s.Outside(body) &&
@@ -235,7 +342,11 @@ internal sealed partial class DrawingDimensioner
                 findings.Add(g.View.GetName2()+" · LA20 阵列首站或跨度未能关联，按实际站位补标。");
                 break;
             }
-            foreach(var item in row) covered.Add(item.Entity);
+            foreach(var item in row)
+            {
+                covered.Add(item.Entity);
+                if(g.OpeningFor(item).Face is IFace2 face) runs.Add((face,Coordinate(item,h)));
+            }
         }
         if(!tried) return false;
         var rest=holes.Where(a=>!Known(a)).ToArray();
@@ -244,8 +355,8 @@ internal sealed partial class DrawingDimensioner
             var live=Dimensions(g.View).ToArray();
             rest=PendingStations(g,rest,h,datum,live);
         }
-        complete=rest.Length==0 || AddLocations(g,rest,datum,h,findings:findings);
-        if(complete) foreach(var a in holes) g.Located.Add((h,StationKey(a,h)));
+        complete=rest.Length==0 || AddLocations(g,rest,datum,h,findings:findings,verifyHole:true);
+        if(complete) foreach(var a in holes) g.Located.Add((h,StationKey(g,a,h)));
         return true;
     }
 
@@ -354,7 +465,7 @@ internal sealed partial class DrawingDimensioner
         }
         RememberStation(g.View,true,x.X);
         RememberStation(g.View,false,y.Y);
-        foreach(var p in holes) foreach(var h in new[]{true,false}) g.Located.Add((h,StationKey(p,h)));
+        foreach(var p in holes) foreach(var h in new[]{true,false}) g.Located.Add((h,StationKey(g,p,h)));
         return true;
     }
 

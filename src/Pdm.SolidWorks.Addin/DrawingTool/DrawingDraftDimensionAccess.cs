@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.swconst;
 using Rules = Upton.Pdm.SolidWorks.Drawing.DrawingAnnotationRules;
 
 namespace Upton.Pdm.SolidWorks.Drawing;
@@ -20,6 +21,11 @@ internal sealed partial class DrawingDimensioner
         private readonly Dictionary<string,IView> namedViews=new(StringComparer.Ordinal);
         private readonly Dictionary<(IModelDoc2 Model,string Config,string Key),IDimension> modelParameters=new();
         private readonly HashSet<string> reported=new(StringComparer.Ordinal);
+        // 只在当前工程图内按已核实组员记录纸面方向。原生通用坐标类型本身不说明测量轴。
+        internal readonly Dictionary<(IView View,string Key),swDimensionType_e> OrdinateAxes=new();
+        internal swDimensionType_e OrdinateAxis(IView view,IDisplayDimension dimension) =>
+            OrdinateAxes.TryGetValue((view,OrdinateIdentity(dimension)),out var kind)
+                ?kind:swDimensionType_e.swOrdinateDimension;
         private bool disposed;
 
         internal DraftDimensionAccess(IModelDoc2 drawing)
@@ -108,6 +114,14 @@ internal sealed partial class DrawingDimensioner
         {
             try
             {
+                if(display!=null && IsOrdinate(display))
+                {
+                    if(display.GetAnnotation() is not IAnnotation note || note.IsDangling() || display.GetOverride() ||
+                        note.Visible==(int)swAnnotationVisibilityState_e.swAnnotationHidden) return double.NaN;
+                    var units=display.GetUseDocUnits()?drawing.GetUserPreferenceIntegerValue(
+                        (int)swUserPreferenceIntegerValue_e.swUnitsLinear):display.GetUnits();
+                    return DrawingReadback.ReadOrdinateDisplay(display,units,out _);
+                }
                 var parameter=Parameter(display,out var config);
                 return config==null?parameter?.SystemValue??double.NaN:DrawingFeatureEvidence.Value(parameter,config);
             }
@@ -125,6 +139,7 @@ internal sealed partial class DrawingDimensioner
             views.Clear();
             namedViews.Clear();
             modelParameters.Clear();
+            OrdinateAxes.Clear();
             Current=previous;
         }
     }

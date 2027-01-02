@@ -828,7 +828,7 @@ internal sealed partial class DrawingDimensioner
                     (d.Type2==(int)swDimensionType_e.swChamferDimension || d.Type2==(int)swDimensionType_e.swRadialDimension) &&
                     (audit==null || Qualified(g.View,d)) && SheetRefs(d).Any(refs.Contains))) ||
                     groupedFilletWalls.ContainsKey(other) || type=="Chamfer" &&
-                    (linkedRimChamfers??=new HashSet<IFace2>(scope.SelectMany(g=>AttachedRimChamfers(g.View,audit))
+                    (linkedRimChamfers??=new HashSet<IFace2>(scope.SelectMany(g=>AttachedChamferLeaders(g.View,audit))
                         .SelectMany(c=>c.Faces))).Contains(other);
                 Check(key+"端部"+(type=="Chamfer"?"倒角":"圆角")+"关联",covered);
             }

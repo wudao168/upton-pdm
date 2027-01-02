@@ -9,11 +9,17 @@ internal static partial class DrawingAnnotationRules
     // 加工面的有向法线必须转入实际母图坐标（含主视图旋转），不能按三维视向名称摆放。
     internal static int ProjectionRay(double[]? matrix,double[]? normal,bool firstAngle)
     {
-        if(matrix==null || matrix.Length<9 || normal==null || normal.Length<3 ||
-           !(Math.Abs(ProjectionCosine(normal,matrix))<=1e-7)) return 0;
+        if(normal==null || normal.Length<3) return 0;
+        return ProjectionRay(matrix,normal[0],normal[1],normal[2],firstAngle);
+    }
+
+    private static int ProjectionRay(double[]? matrix,double x,double y,double z,bool firstAngle)
+    {
+        if(matrix==null || matrix.Length<9 ||
+           !(Math.Abs(x*matrix[2]+y*matrix[5]+z*matrix[8])<=1e-7)) return 0;
         for(int i=0;i<2;i++)
         {
-            var dot=normal[0]*matrix[i]+normal[1]*matrix[i+3]+normal[2]*matrix[i+6];
+            var dot=x*matrix[i]+y*matrix[i+3]+z*matrix[i+6];
             if(TrueShape(dot)) return (firstAngle?-1:1)*Math.Sign(dot)*(i+1);
         }
         return 0;
@@ -32,7 +38,7 @@ internal static partial class DrawingAnnotationRules
         (Math.Abs(ray)==2 && dy*Math.Sign(ray)>StationTolerance && Math.Abs(dx)<=AlignmentTolerance);
 
     internal static int StandardSectionRay(double[]? parent,double[]? section,bool firstAngle) =>
-        section is {Length:>=9} ? ProjectionRay(parent,new[]{section[2],section[5],section[8]},firstAngle):0;
+        section is {Length:>=9} ? ProjectionRay(parent,section[2],section[5],section[8],firstAngle):0;
 
     internal static int SectionMotherPriority(double[]? front,double[]? candidate)
     {
@@ -43,8 +49,8 @@ internal static partial class DrawingAnnotationRules
 
     internal static bool ProjectionMatches(double[]? parent,double[]? child,bool firstAngle)
     {
-        if(parent==null || child==null || parent.Length<13 || child.Length<13 ||
-            !Positive(parent[12]) || Math.Abs(parent[12]-child[12])>1e-8) return false;
+        if(parent==null || child==null || !ValidProjectionFrame(parent,true) ||
+            !ValidProjectionFrame(child,true) || Math.Abs(parent[12]-child[12])>1e-8) return false;
         var ray=StandardSectionRay(parent,child,firstAngle);
         if(!OnProjectionRay(ray,child[9]-parent[9],child[10]-parent[10])) return false;
         var common=Math.Abs(ray)==1?1:0;

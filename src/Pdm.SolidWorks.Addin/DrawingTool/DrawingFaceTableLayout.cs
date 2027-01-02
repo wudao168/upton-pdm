@@ -118,36 +118,102 @@ internal sealed partial class DrawingDimensioner
         return (true,new DrawingBounds(first.Left,first.Top-first.Height,first.Left+first.Width,first.Top));
     }
 
-    // 已取得整表实显文字时，用最低允许字高、多行规格及原生锁定值再做一次内存试排。
-    // 不以历史表宽、固定孔数或屏幕占位决定加页，也不改写任何行列。
-    private bool PrintedCapacityShort(ITableAnnotation table,TablePrint print)
+    // 同一次未变更的原生表只读一次行列与锁。所有试排在内存按逻辑行处理，写回用原生行号。
+    private sealed class PrintSizes
     {
-        if(!Rules.Positive(print.Smallest)) return false;
-        var layout=new HoleRows(new[]{table});
-        double Lower(double current,double requested,bool locked) =>
-            locked?current:Math.Min(current,requested);
-        double width=0;
-        for(int c=0;c<print.Widths.Length;c++)
+        internal double[] Width,Height;
+        internal bool[] ColumnLock,RowLock;
+        internal HoleRows Rows;
+        internal double[] Cumulative(double[] values)
         {
-            if(table.get_ColumnHidden(c)) continue;
-            var current=table.GetColumnWidth(c);
-            width+=print.Widths[c]<=0?current:Lower(current,print.MinWidths[c],table.GetLockColumnWidth(c));
+            var result=new double[values.Length+1];
+            for(int i=0;i<values.Length;i++)
+                result[i+1]=result[i]+values[Rows.Physical(i)];
+            return result;
         }
-        if(!Rules.Positive(width)) return false;
-        var heights=new double[layout.Count+1];
-        for(int logical=0;logical<layout.Count;logical++)
+    }
+
+    private PrintSizes ReadPrintSizes(ITableAnnotation table,TablePrint p)
+    {
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        int w=p.Widths.Length,h=p.Heights.Length;
+        var sizes=new PrintSizes{Rows=new HoleRows(new[]{table}),Width=new double[w],Height=new double[h],
+            ColumnLock=new bool[w],RowLock=new bool[h]};
+        for(int c=0;c<w;c++)
+        {
+            if(table.get_ColumnHidden(c)) { sizes.ColumnLock[c]=true; continue; }
+            sizes.Width[c]=table.GetColumnWidth(c);
+            sizes.ColumnLock[c]=table.GetLockColumnWidth(c);
+        }
+        for(int r=0;r<h;r++)
         {
             stop.ThrowIfCancellationRequested();
-            var row=layout.Physical(logical);
-            var current=table.GetRowHeight(row);
-            var target=print.MinHeights[row];
-            var h=target<=0?current:Lower(current,target,table.GetLockRowHeight(row));
-            if(!Rules.Positive(h)) return false;
-            heights[logical+1]=heights[logical]+Math.Max(h,Math.Min(current,Rules.CoordinateMinHeight));
+            sizes.Height[r]=table.GetRowHeight(r);
+            sizes.RowLock[r]=table.GetLockRowHeight(r);
         }
-        bool fits=FitsOptimisticColumns(width,heights);
-        TraceTable($"D130c 首页收紧前容量核对 · 最小试排宽高 {width*1000:F2}×{heights[layout.Count]*1000:F2} 毫米 · 可排 {fits}");
+        TraceTable($"D130c 读行列和锁 {h} 行 {w} 列 · {clock.ElapsedMilliseconds} 毫秒");
+        return sizes;
+    }
+
+    private bool PrintedCapacityShort(PrintSizes sizes,TablePrint p)
+    {
+        if(!Rules.Positive(p.Smallest)) return false;
+        double Lower(double current,double requested,bool locked) =>
+            locked || requested<=0 ? current:Math.Min(current,requested);
+        double width=sizes.Width.Select((w,c)=>Lower(w,p.MinWidths[c],sizes.ColumnLock[c])).Sum();
+        var h=sizes.Height.Select((v,r)=>Lower(v,Math.Max(Rules.CoordinateMinHeight,p.MinHeights[r]),
+            sizes.RowLock[r] || p.MinHeights[r]<=0)).ToArray();
+        if(!Rules.Positive(width) || !h.All(Rules.Positive)) return false;
+        bool fits=FitsOptimisticColumns(width,sizes.Cumulative(h));
+        TraceTable($"D130c 收紧前容量核对 · 最小试排宽高 {width*1000:F2}×{h.Sum()*1000:F2} 毫米 · 可排 {fits}");
         return !fits;
+    }
+
+    // 先验证整表可排，再按每栏实际短缺选择改动；只采用再次试排通过的子集。
+    private bool LimitTableWrites(PrintSizes s,double[] widths,double[] heights)
+    {
+        var compact=PlanColumns(widths.Sum(),s.Cumulative(heights));
+        if(compact.Length==0) return false;
+        var trial=(double[])s.Height.Clone();
+        var header=s.Rows.Physical(0);
+        trial[header]=heights[header];
+        foreach(var col in compact)
+        {
+            var indices=Enumerable.Range(col.First,col.Last-col.First+1).Select(s.Rows.Physical).ToArray();
+            // 原栏的 Height 是已用高度。另求同一水平区间内，到下一栏、障碍或图框的可用垂直距离。
+            var bottom=tableFrame.Bottom;
+            foreach(var block in tableObstacles.Concat(TableClearance))
+                if(block.Left<col.Left+col.Width && block.Right>col.Left && block.Top<=col.Top-col.Height+1e-9)
+                    bottom=Math.Max(bottom,block.Top);
+            foreach(var other in compact)
+                if(other.Left<col.Left+col.Width && other.Left+other.Width>col.Left &&
+                    other.Top<=col.Top-col.Height+1e-9) bottom=Math.Max(bottom,other.Top+Rules.CoordinateGap);
+            var need=trial[header]+indices.Sum(r=>trial[r])-(col.Top-bottom);
+            foreach(var r in indices.OrderByDescending(r=>trial[r]-heights[r]))
+            {
+                if(need<=0) break;
+                need-=trial[r]-heights[r];
+                trial[r]=heights[r];
+            }
+        }
+        var cuts=compact.Select(c=>c.Last).ToArray();
+        if(PlanColumns(widths.Sum(),s.Cumulative(trial),cuts).Length==0) return false;
+        // 在同样的图框、表头、文字和净空约束下逐列恢复可保留的原宽。
+        var original=(double[])widths.Clone();
+        foreach(var c in Enumerable.Range(0,widths.Length).Where(c=>widths[c]<s.Width[c])
+            .OrderBy(c=>s.Width[c]-widths[c]))
+        {
+            widths[c]=s.Width[c];
+            if(PlanColumns(widths.Sum(),s.Cumulative(trial),cuts).Length==0) widths[c]=original[c];
+        }
+        if(trial[header]<s.Height[header])
+        {
+            trial[header]=s.Height[header];
+            if(PlanColumns(widths.Sum(),s.Cumulative(trial),cuts).Length==0) trial[header]=heights[header];
+        }
+        bool reduced=!widths.SequenceEqual(original) || !trial.SequenceEqual(heights);
+        trial.CopyTo(heights,0);
+        return reduced;
     }
 
     // 仅用于 InsertHoleTable3 的初始锚点；正式表的行高和列宽插入后才可读取。
@@ -206,7 +272,9 @@ internal sealed partial class DrawingDimensioner
         var plan=Array.Empty<Rules.TableColumn>();
         bool provisional=false;
         bool nativeSizeOnly=false;
-        for(int pass=0;pass<3;pass++)
+        bool limited=false;
+        // 原生行高可能被钳制。仅在实测仍不合格时补剩余行列，不提前缩小文字。
+        for(int pass=0;pass<4;pass++)
         {
             stop.ThrowIfCancellationRequested();
             if(pass!=0)
@@ -214,7 +282,7 @@ internal sealed partial class DrawingDimensioner
                 if(!Merge()) return RejectTable("未能合并本次新建的孔表分栏");
                 try
                 {
-                    if(!CompactTable(native,pieces[0],name,smaller:pass==2)) return false;
+                    if(!CompactTable(native,pieces[0],name,pass==3,pass==1,out limited)) return false;
                 }
                 catch(FontMeasureFailure)
                 {
@@ -252,9 +320,11 @@ internal sealed partial class DrawingDimensioner
                 plan=PlanColumns(width,heights,blocks:fixedTableObstacles);
                 if(plan.Length!=0) { provisional=true; break; }
             }
-            if(nativeSizeOnly || pass==1 && font.CharHeight<=Rules.HoleTableMinimumText+Rules.HoleTableSizeTolerance) break;
+            if(pass==1 && !limited) pass=2;
+            if(nativeSizeOnly || pass==2 && font.CharHeight<=Rules.HoleTableMinimumText+Rules.HoleTableSizeTolerance) break;
         }
         if(plan.Length==0) return RejectTable(nativeSizeOnly?"按原生行列实测尺寸，同页无完整分栏方案":"按实显内容收紧行列和字高后，同页无完整分栏方案");
+        var splitAt=clock.ElapsedMilliseconds;
         if(!cuts.SequenceEqual(plan.Select(c=>c.Last)) && !Merge()) return RejectTable("原生孔表无法重新分配行段");
         if(pieces.Length==1)
         {
@@ -268,6 +338,7 @@ internal sealed partial class DrawingDimensioner
                 if(pieces.Length!=i+2) return RejectTable("原生分栏数量不符");
             }
         }
+        TraceTable($"D130c {name} · 分栏 {pieces.Length} 栏 · 拆分与重读 {clock.ElapsedMilliseconds-splitAt} 毫秒");
         var parts=pieces.Select(t=>(Table:t,Range:layout.Range(t,pieces.Length))).OrderBy(p=>p.Range.Start).ToArray();
         if(!Rules.CoversRows(rows-1,parts.Select(p=>p.Range).ToArray()) ||
             !parts.Select(p=>p.Range.End).SequenceEqual(plan.Select(c=>c.Last)))

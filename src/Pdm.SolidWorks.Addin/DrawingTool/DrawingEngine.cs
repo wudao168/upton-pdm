@@ -547,7 +547,7 @@ internal sealed partial class DrawingEngine
         var drive=!assembly && spring?.Certain!=true && options.AutoDimension?DrawingTransmission.Read(model,config,stop,omissions,parameterProperties):null;
         var stock=options.AutoDimension?DrawingStructuralMembers.Read(model,config,omissions):null;
         var orientation=freshProjection ?
-            (assembly?assemblyPlan.Orientation(width,height):PlanOrientation(model,config,width,height,stock,drive,spring,parameterProperties)) : null;
+            (assembly?assemblyPlan.Orientation(width,height):PlanOrientation(model,config,width,height,firstAngle,stock,drive,spring,parameterProperties)) : null;
         using (DrawingBatchObservation.Measure("建立基础投影"))
         {
             if (orientation==null || (orientation.Face==3 && orientation.Turns==0 && firstAngle) ||
@@ -604,6 +604,13 @@ internal sealed partial class DrawingEngine
         {
             if(!newIso || primaryView==null) return;
             stop.ThrowIfCancellationRequested();
+            if(freshProjection && options.AutoLayout && labels!=null &&
+                !DrawingSheetLayout.ProjectionSpace(current,labels,DrawingSheetLayout.ViewBorder(width,height),
+                    frame,title,reserved,out var reason))
+            {
+                PluginDiagnosticLog.Record("轴测让位","BL46 "+reason+"，省略本次自动参考轴测图。");
+                return;
+            }
             AddReferenceView(document,drawing,source,config,primaryView,current,labels,orientation,width,height,title,frame,reserved,omissions,spring?.Certain==true);
         }
         void PlaceViews()
@@ -861,14 +868,26 @@ internal sealed partial class DrawingEngine
                     stop.ThrowIfCancellationRequested();
                     layoutLabels=DrawingSheetLayout.FitNewProjections(document,orthographic,visibleViews,
                         layoutLabels,border,frame,title,required);
-                    // BL46 参考轴测在必要投影定排之后才占用剩余空间。
-                    layoutLabels=DrawingSheetLayout.ReviewScale(document,sheet,orthographic,visibleViews,
-                        layoutLabels,border,frame,title,orientation,dimensioner,required,fitScale,omissions);
                 }
                 stop.ThrowIfCancellationRequested();
                 var finalLabels=layoutLabels.ToList();
                 dimensioner.AlignLeaders(visibleViews,finalLabels,frame,omissions,freshProjection && options.AutoLayout ? orthographic?.Front : null);
                 layoutLabels=finalLabels;
+                // 引线和折点最后落位后才决定换档。只有仍越界的组再试一次平移，不重建投影或尺寸。
+                if(freshProjection && options.AutoLayout)
+                {
+                    var border=DrawingSheetLayout.ViewBorder(width,height);
+                    var required=dimensioner.HasFaceTables?reserved.Concat(dimensioner.TableClearance).ToArray():reserved;
+                    if(!DrawingSheetLayout.ProjectionSpace(visibleViews,layoutLabels,border,frame,title,required,out var reason))
+                    {
+                        PluginDiagnosticLog.Record("引线后净空",reason+"，复排关联投影。");
+                        layoutLabels=DrawingSheetLayout.FitNewProjections(document,orthographic,visibleViews,
+                            layoutLabels,border,frame,title,required);
+                    }
+                    stop.ThrowIfCancellationRequested();
+                    layoutLabels=DrawingSheetLayout.ReviewScale(document,sheet,orthographic,visibleViews,
+                        layoutLabels,border,frame,title,orientation,dimensioner,required,fitScale,omissions);
+                }
                 dimensioner.ReportHiddenSketchDimensions(omissions);
                 dimensioner.ArrangeSectionLabels(visibleViews,layoutLabels,omissions);
                 if(breakNotice==null && options.AutoLayout && !assembly &&
@@ -928,7 +947,7 @@ internal sealed partial class DrawingEngine
                 DrawingDimensionLabel.CheckDeferredCenters(document,finalLeaderLabels,
                     CurrentViews(drawing).ToArray(),DrawingSheetLayout.ViewBorder(width,height),frame,title,dimensioner.LayoutPitch);
             dimensioner?.FinishChamferTips(drawing,finalLeaderLabels,omissions);
-            dimensioner?.OmitSplitEqualChamfers(omissions);
+            dimensioner?.ReviewSplitEqualChamfers(omissions);
             dimensioner?.FinishRadiusLeaders(CurrentViews(drawing),omissions);
         }
         catch(Exception error) when(options.AnnotationsEnabled && AnnotationOperationFailure(error)
@@ -977,7 +996,9 @@ internal sealed partial class DrawingEngine
         string[] missingBeforeSave=Array.Empty<string>();
         var proof=ReadAnnotationResult("保存前",()=>
         {
+            dimensioner?.VerifyLinearSupplements(verifiedPage,"保存前",omissions);
             dimensioner?.VerifyOrdinateAxes(verifiedPage,"保存前",omissions);
+            dimensioner?.VerifyChamferLeaders(verifiedPage,omissions);
             toleranceOwner?.VerifyReferenceMarks(verifiedPage,omissions);
             toleranceOwner?.VerifyToleranceControls(verifiedPage,"保存前",omissions);
             dimensioner?.VerifyMergedProfiles(verifiedPage);
@@ -1101,6 +1122,7 @@ internal sealed partial class DrawingEngine
                     toleranceOwner?.VerifyToleranceControls(readback,"复开后",findings);
                     dimensioner?.ReviewSavedTables(saved,readback,findings);
                     CheckTangentEdges(readback,findings);
+                    dimensioner?.VerifyLinearSupplements(readback,"复开后",findings);
                     dimensioner?.VerifyOrdinateAxes(readback,"复开后",findings);
                     if (proof.Text != null)
                     {
@@ -1110,7 +1132,7 @@ internal sealed partial class DrawingEngine
                             PluginDiagnosticLog.Record("D217 复开文字变化", "保存前 " + string.Join("、",proof.Text.Except(reopened).Take(6)) +
                                 " · 复开后 " + string.Join("、",reopened.Except(proof.Text).Take(6)));
                             const string difference="复开后尺寸、孔注或公差文字发生变化，请核对原生标注。";
-                            if(options.AnnotationsEnabled) throw new DrawingAnnotationFallback(difference);
+                            // 文字重排与真实测量值分开处理。实体、公差与模型引用仍由各自校验核对。
                             findings.Add(difference);
                         }
                     }
@@ -1764,7 +1786,8 @@ internal sealed partial class DrawingEngine
                 rules.Stock=DrawingStructuralMembers.Read(layoutModel,mainView.ReferencedConfiguration,findings);
                 rules.Spring=readback.Spring(layoutModel,mainView.ReferencedConfiguration,stop,findings);
                 if(rules.Spring?.Certain!=true) rules.Transmission=readback.Drive(layoutModel,mainView.ReferencedConfiguration,stop,findings);
-                layoutPlan=PlanOrientation(layoutModel,mainView.ReferencedConfiguration,width,height,rules.Stock,rules.Transmission,rules.Spring);
+                layoutPlan=PlanOrientation(layoutModel,mainView.ReferencedConfiguration,width,height,
+                    sheetProperties==null || sheetProperties.Length<=4 || sheetProperties[4]!=0,rules.Stock,rules.Transmission,rules.Spring);
                 MirrorBatch.Review(layoutPlan?.PairPart,readback,mainView,findings);
                 inspected?.Invoke(layoutPlan?.PairPart);
             }
@@ -1799,7 +1822,8 @@ internal sealed partial class DrawingEngine
                     DrawingDimensionLabel.ReadHoleNote(view,note,true) is DrawingDimensionLabel chamfer &&
                     chamfer.Annotation.GetLeaderCount()>0)
                 {
-                    findings.Add(page+" · "+view.GetName2()+" · C11 请改用当前模板的原生倒角尺寸，核实引线、字形和设计公差。");
+                    if(!rules.VerifiedChamferLeader(view,note,readback))
+                        findings.Add(page+" · "+view.GetName2()+" · C11 倒角引线与加工范围未核实，请核对实体及公差。");
                     if(labels.Any(o=>chamfer.ChamferContact(o,
                         outlines.FirstOrDefault(t=>t.View==view).Bounds.Inset(DrawingSheetLayout.ViewBorder(width,height)))))
                         findings.Add(page+" · "+view.GetName2()+" · C06 倒角注释与邻近尺寸或引线净空不足，请复核。");
