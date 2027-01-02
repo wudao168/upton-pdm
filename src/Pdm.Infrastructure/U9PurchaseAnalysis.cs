@@ -5,18 +5,20 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class U9OpenApiClient
 {
-    public async Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(U9AuthenticationRequest authentication, DateOnly from, DateOnly through, CancellationToken ct)
-    {
-        string[] fields = ["ID", "DocLineNo", "PurchaseOrder.ID", "PurchaseOrder.Org.Code", "PurchaseOrder.DocNo", "PurchaseOrder.BusinessDate",
+    private static readonly string[] CollectionOrderFields = ["ID", "DocLineNo", "PurchaseOrder.ID", "PurchaseOrder.Org.Code", "PurchaseOrder.DocNo", "PurchaseOrder.BusinessDate",
             "PurchaseOrder.DocumentType.Code", "PurchaseOrder.DocumentType.Name", "PurchaseOrder.DocumentType.BusinessType",
             "PurchaseOrder.Cancel.Canceled", "Cancel.Canceled", "Status", "PurQtyTU", "NetMnyAC", "TradeUOM.Code", "TradeUOM.Name",
             "PurchaseOrder.AC.Code", "PurchaseOrder.AC.Name", "PurchaseOrder.Supplier.Code", "PurchaseOrder.Supplier.Name",
             "PurchaseOrder.PurOper.Code", "PurchaseOrder.PurOper.Name", "ItemInfo.ItemCode", "ItemInfo.ItemName", "ItemInfo.ItemID.SPECS",
             "ItemInfo.ItemID.DescFlexField.PubDescSeg3", "ItemInfo.ItemID.MainItemCategory.Code", "ItemInfo.ItemID.MainItemCategory.Name",
             "Project.Code", "SeiBanCode"];
+
+    public async Task<IReadOnlyList<PurchaseAnalysisLine>> QueryPurchaseAnalysisAsync(U9AuthenticationRequest authentication, DateOnly from, DateOnly through, CancellationToken ct)
+    {
         async Task<string> Authenticate(CancellationToken token) =>
             (await AuthenticateAsync(authentication, token)).Token;
-        var session = new ProcurementReadSession(await Authenticate(ct), Authenticate);
+        using var shared = purchaseOrders?.Join(authentication, collection: true);
+        var session = new ProcurementReadSession(await Authenticate(ct), Authenticate) { PurchaseOrders = shared };
         var organization = authentication.OrganizationCode;
         var result = new Dictionary<string, PurchaseAnalysisLine>();
         // The installed CommonEntity contract supports IN but not range predicates. Refresh bounded date windows
@@ -25,9 +27,11 @@ public sealed partial class U9OpenApiClient
         for (var start = from; start <= through; start = start.AddDays(daysPerRequest)) {
             var last = start.AddDays(daysPerRequest - 1);
             var end = last < through ? last : through;
+            // Scheduled jobs are staggered. Publish only the last date partition for a subsequent preparation run.
+            session.LeaveOrderHandoff = end == through;
             var dates = string.Join(',', Enumerable.Range(0, end.DayNumber - start.DayNumber + 1).Select(i => start.AddDays(i).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00"));
-            var rows = await QueryProcurementEntityPagesAsync(authentication.BaseUrl, session, "UFIDA.U9.PM.PO.POLine", fields,
-                [new { Field = "PurchaseOrder.Org.Code", Operator = "eq", Value = organization }, new { Field = "PurchaseOrder.BusinessDate", Operator = "in", Value = dates }], ct, "读取采购明细");
+            var rows = await QueryProcurementEntityPagesAsync(authentication.BaseUrl, session, PurchaseOrderEntity, CollectionOrderFields,
+                [ProcurementFilter("PurchaseOrder.Org.Code", organization), new ProcurementCondition("PurchaseOrder.BusinessDate", "in", dates)], ct, "读取采购明细");
             foreach (var row in rows) {
                 string Text(string field) => EntityText(row, field)?.Trim() ?? "";
                 string Label(string field, string empty) => Text(field) is { Length: > 0 } value ? value : empty;

@@ -80,6 +80,8 @@ public sealed class U9ProcurementSyncTuning
     public bool UseVersionIndex { get; init; } = true;
     public bool Resume { get; init; } = true;
     public int ReadSlot { get; init; } = 1;
+    public int SharedPurchaseOrderRows { get; init; } = 10000;
+    public int SharedPurchaseOrderSeconds { get; init; } = 1800;
 }
 
 public interface IU9ProcurementClient
@@ -95,7 +97,8 @@ public interface IU9ProcurementClient
         Action? pageRead = null,
         U9ProcurementTimings? timings = null,
         ProcurementReadCycle? cycle = null,
-        ProcurementListScope? listScope = null);
+        ProcurementListScope? listScope = null,
+        U9AuthenticationRequest? purchaseOrderSource = null);
 }
 
 public sealed record U9ProcurementSyncSettings(

@@ -11,7 +11,7 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePolicy? policy = null,
     U9ProcurementSyncTuning? procurementTuning = null, ILogger<U9OpenApiClient>? logger = null,
-    TimeSpan? defaultRequestTimeout = null)
+    TimeSpan? defaultRequestTimeout = null, U9PurchaseOrderReadShare? purchaseOrders = null)
     : IU9OpenApiClient, IU9InventoryClient, IU9ProcurementClient, IU9BomQueryClient
 {
     public async Task<U9AuthenticationResult> AuthenticateAsync(
@@ -98,13 +98,17 @@ public sealed partial class U9OpenApiClient(HttpClient httpClient, U9RuntimePoli
         Action? pageRead = null,
         U9ProcurementTimings? timings = null,
         ProcurementReadCycle? cycle = null,
-        ProcurementListScope? listScope = null)
+        ProcurementListScope? listScope = null,
+        U9AuthenticationRequest? purchaseOrderSource = null)
     {
         if (path.TrimEnd('/').Equals("/webapi/CommonEntity/Query", StringComparison.OrdinalIgnoreCase))
         {
             var elapsed = Stopwatch.GetTimestamp();
+            using var orderReader = listScope is null && purchaseOrderSource is not null &&
+                purchaseOrderSource.BaseUrl == baseUrl && purchaseOrderSource.OrganizationCode == organizationCode
+                ? purchaseOrders?.Join(purchaseOrderSource, collection: false) : null;
             var session = new ProcurementReadSession(token, renew, pageRead, Math.Clamp((procurementTuning ?? new()).PageSize, 1, 1000), timings,
-                cycle, procurementTuning?.UseVersionIndex ?? true);
+                cycle, procurementTuning?.UseVersionIndex ?? true) { PurchaseOrders = orderReader };
             try
             {
                 if (listScope is null)

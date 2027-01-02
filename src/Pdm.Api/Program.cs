@@ -225,6 +225,7 @@ builder.Services.AddScoped<IReleasePackagePublisher, AtomicReleasePackagePublish
 builder.Services.AddSingleton<ICrmCredentialProtector, DataProtectionCrmCredentialProtector>();
 builder.Services.AddSingleton<IU9SecretProtector, DataProtectionU9SecretProtector>();
 builder.Services.AddHttpClient<ICrmCustomerClient, CrmCustomerClient>(client => client.Timeout = TimeSpan.FromSeconds(20));
+builder.Services.AddSingleton<U9PurchaseOrderReadShare>();
 RegisterU9Client<IU9OpenApiClient>(60);
 RegisterU9Client<IU9InventoryClient>(120);
 RegisterU9Client<IU9ProcurementClient>(300);
@@ -235,7 +236,7 @@ void RegisterU9Client<T>(int defaultTimeoutSeconds) where T : class
         .RemoveAllLoggers().AddTypedClient<T>((client, services) =>
             (T)(object)new U9OpenApiClient(client, services.GetService<U9RuntimePolicy>(),
                 services.GetService<U9ProcurementSyncTuning>(), services.GetService<ILogger<U9OpenApiClient>>(),
-                TimeSpan.FromSeconds(defaultTimeoutSeconds)));
+                TimeSpan.FromSeconds(defaultTimeoutSeconds), services.GetRequiredService<U9PurchaseOrderReadShare>()));
 }
 builder.Services.AddScoped<PdmWorkflowService>();
 builder.Services.AddScoped<ReleaseReviewService>();

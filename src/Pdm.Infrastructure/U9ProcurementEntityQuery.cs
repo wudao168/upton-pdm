@@ -12,6 +12,12 @@ public sealed partial class U9OpenApiClient
 {
     private const int ProcurementShipmentBatchSize = 100;
     private const string PurchaseReceiptType = "RCV01";
+    private const string PurchaseOrderEntity = "UFIDA.U9.PM.PO.POLine";
+    private static readonly string[] TrackingOrderFields = ["ID", "DocLineNo", "PurchaseOrder.Org.Code", "PurchaseOrder.DocNo",
+        "PurchaseOrder.BusinessDate", "CreatedOn", "Project.Code", "Project.ShortName", "SeiBanCode", "ItemInfo.ItemCode",
+        "ItemInfo.ItemName", "PurQtyTU", "PurchaseOrder.Cancel.Canceled", "NetMnyAC", "Status", "Cancel.Canceled",
+        "TotalRecievedQtyTU", "PurchaseOrder.PurOper.Name", "PurchaseOrder.PurAdviceMemo", "PurchaseOrder.DocumentType.ShortName",
+        "SrcDocInfo.SrcDocLine.EntityID", "ItemInfo.ItemID.SPECS", "ItemInfo.ItemID.DescFlexField.PubDescSeg3"];
     private static readonly TimeSpan[] ProcurementPageRetryDelays = [TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(1)];
 
     private sealed record ProcurementEntity(string Entity, string Kind, string Header, string Subproject,
@@ -19,7 +25,7 @@ public sealed partial class U9OpenApiClient
 
     private static readonly ProcurementEntity[] ProcurementEntities = [
         new("UFIDA.U9.PR.PurchaseRequest.PRLine", "PR", "PR", "SeiBanCode", "ItemInfo.ItemCode", "ReqQtyReqUOM"),
-        new("UFIDA.U9.PM.PO.POLine", "PO", "PurchaseOrder", "SeiBanCode", "ItemInfo.ItemCode", "PurQtyTU"),
+        new(PurchaseOrderEntity, "PO", "PurchaseOrder", "SeiBanCode", "ItemInfo.ItemCode", "PurQtyTU"),
         new("UFIDA.U9.PM.Rcv.RcvLine", "RCV", "Receivement", "SeiBanCode", "ItemInfo.ItemCode", "RcvQtyTU", "ConfirmDate", "TradeUOM.Name"),
         new("UFIDA.U9.IssueNew.MaterialDeliveryDocBE.MaterialDeliveryDocLine", "ISSUE", "MaterialDeliveryDoc", "SeibanCode", "ItemInfo.Code", "IssuedQtyUOM", "MaterialDeliveryDoc.ConfirmDate", "IssueUOM.Name"),
         new("UFIDA.U9.InvDoc.MiscShip.MiscShipmentL", "MISC", "MiscShip", "SeibanCode", "ItemInfo.ItemCode", "StoreUOMQty", "MiscShip.BusinessDate", "StoreUOM.Name"),
@@ -56,7 +62,7 @@ public sealed partial class U9OpenApiClient
             if (spec.Unit is not null) fields.Add(spec.Unit);
             var extra = spec.Kind switch {
                 "PR" => new[] { "Status", "Cancel.Canceled", "ApprovedQtyReqUOM", "DeliveryDate", "ItemInfo.ItemID.SPECS", "ItemInfo.ItemID.DescFlexField.PubDescSeg3" },
-                "PO" => new[] { "NetMnyAC", "Status", "Cancel.Canceled", "TotalRecievedQtyTU", "PurchaseOrder.PurOper.Name", "PurchaseOrder.PurAdviceMemo", "PurchaseOrder.DocumentType.ShortName", "SrcDocInfo.SrcDocLine.EntityID", "ItemInfo.ItemID.SPECS", "ItemInfo.ItemID.DescFlexField.PubDescSeg3" },
+                "PO" => [],
                 "RCV" => new[] { "Status", "Cancel.Canceled", "Receivement.RcvDocType.Code", "SrcPO.SrcDocLine.EntityID", "SrcPO.SrcDocLine.EntityType" },
                 "ISSUE" => new[] { "MaterialDeliveryDoc.DocState", "MaterialDeliveryDoc.IssueType", "ItemInfo.ID", "SourceDoc.SrcDocLine.EntityID", "SourceDoc.SrcDocLine.EntityType", "SourceDoc.SrcDoc.EntityID" },
                 "MISC" => new[] { "MiscShip.Status" },
@@ -71,7 +77,8 @@ public sealed partial class U9OpenApiClient
                 ? [ProcurementFilter(h + ".Org.Code", organization), ProcurementFilter(h + ".RcvDocType.Code", PurchaseReceiptType)]
                 : [];
             if (listScope is not null) fixedFilters = [.. fixedFilters, .. MaterialFilters(spec.Item)];
-            var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, session, spec.Entity, fields.Distinct().ToArray(),
+            var projection = spec.Kind == "PO" ? TrackingOrderFields : fields.Distinct().ToArray();
+            var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, session, spec.Entity, projection,
                 codes, spec.Subproject, linkedField, linkedIds, fixedFilters, spec.Kind, cancellationToken);
             using var mapping = session.Timings?.Measure("Map");
             foreach (var row in rows)
@@ -198,8 +205,9 @@ public sealed partial class U9OpenApiClient
             ["ID", "POLine.ID", "DeliveryDate", "PlanArriveDate"],
             [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct, "Ship", batch, batches);
 
-    private static object ProcurementFilter(string field, params string[] values) =>
-        new { Field = field, Operator = values.Length == 1 ? "eq" : "in", Value = string.Join(',', values) };
+    private sealed record ProcurementCondition(string Field, string Operator, string Value);
+    private static ProcurementCondition ProcurementFilter(string field, params string[] values) =>
+        new(field, values.Length == 1 ? "eq" : "in", string.Join(',', values));
 
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementScopedEntitiesAsync(string baseUrl, ProcurementReadSession session,
         string entity, string[] fields, string[] codes, string subproject, string? linkedField, string[] linkedIds,
@@ -282,6 +290,9 @@ public sealed partial class U9OpenApiClient
         public Func<CancellationToken, Task<string>>? Renew { get; } = renew;
         public int PageSize { get; } = pageSize;
         public ProcurementReadCycle? Cycle { get; } = cycle;
+        public U9PurchaseOrderReadShare.Reader? PurchaseOrders { get; init; }
+        public volatile bool SharedOrderProjectionUnsupported;
+        public bool LeaveOrderHandoff { get; set; }
         public bool Versioned { get; } = useVersionIndex && cycle is not null;
         public System.Collections.Concurrent.ConcurrentDictionary<string, bool> Unsupported { get; } = new();
         public System.Collections.Concurrent.ConcurrentDictionary<string, bool> UnsupportedDates { get; } = new();

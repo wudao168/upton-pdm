@@ -99,28 +99,42 @@ watch(() => [props.job, props.token, props.companyId], load, { immediate: true }
     <summary>同步时间策略 <small v-if="cycleText">· {{ cycleText }}</small></summary>
     <el-alert v-if="message" :title="message" :type="failed ? 'error' : 'success'" :closable="false" />
     <form v-if="policy" class="sync-time__form" @submit.prevent="save">
-      <U9SyncCalendar v-model="policy.schedule" :label="job === 'procurement' ? '活跃项目同步' : '自动执行周期'" />
       <template v-if="job === 'procurement'">
-        <div class="sync-time__fields">
-          <label>活跃项目期限（天）<el-input-number v-model="policy.activeProjectDays" :min="1" :max="36500" :precision="0" /></label>
-          <label>普通项目期限（天）<el-input-number v-model="policy.ordinaryProjectDays" :min="2" :max="36500" :precision="0" /></label>
-          <label>自动同步起始主项目号
-            <el-input :model-value="policy.automaticStartProjectCode ?? ''" placeholder="例如 P702245" :maxlength="30" clearable
-              @update:model-value="policy.automaticStartProjectCode = $event" />
-          </label>
-        </div>
-        <small>起始项目号计入范围。同前缀的较早主项目和子项目暂停自动同步，其他编号继续按日期判断。</small>
-        <U9SyncCalendar v-model="policy.ordinarySchedule" label="普通项目同步" />
-        <small>超过普通项目期限的项目保留快照，可通过指定项目同步补查。</small>
-        <div class="sync-time__fields">
-          <label>近期单据期限（天）<el-input-number v-model="policy.recentDocumentDays" :min="1" :max="36500" :precision="0" /></label>
-          <label>普通单据期限（天）<el-input-number v-model="policy.ordinaryDocumentDays" :min="2" :max="36500" :precision="0" /></label>
-          <label>历史单据期限（天）<el-input-number v-model="policy.historicalDocumentDays" :min="3" :max="36500" :precision="0" /></label>
-          <el-checkbox v-model="policy.trackOpenDocuments">优先补查较早的未结单据</el-checkbox>
-        </div>
-        <U9SyncCalendar v-model="policy.ordinaryDocumentSchedule" label="普通单据复核" />
-        <U9SyncCalendar v-model="policy.historicalDocumentSchedule" label="历史单据复核" />
+        <fieldset class="sync-time__group">
+          <legend>项目范围</legend>
+          <div class="sync-time__fields">
+            <label>活跃项目期限（天）<el-input-number v-model="policy.activeProjectDays" :min="1" :max="36500" :precision="0" /></label>
+            <label>普通项目期限（天）<el-input-number v-model="policy.ordinaryProjectDays" :min="2" :max="36500" :precision="0" /></label>
+            <label class="sync-time__project-code">自动同步起始主项目号
+              <el-input :model-value="policy.automaticStartProjectCode ?? ''" placeholder="例如 P702245" :maxlength="30" clearable
+                @update:model-value="policy.automaticStartProjectCode = $event" />
+            </label>
+          </div>
+          <small>按北京时间从主、子项目中最晚的发货、历史更新或签订日期起算，均未填写时取最晚建档日期。</small>
+          <small>起始号计入范围。同前缀的较早主项目及其子项目暂停自动同步。超过普通期限的项目可指定补查。</small>
+        </fieldset>
+        <fieldset class="sync-time__group">
+          <legend>项目同步</legend>
+          <div class="sync-time__schedules">
+            <U9SyncCalendar v-model="policy.schedule" label="活跃项目" />
+            <U9SyncCalendar v-model="policy.ordinarySchedule" label="普通项目" />
+          </div>
+        </fieldset>
+        <fieldset class="sync-time__group">
+          <legend>单据复核</legend>
+          <div class="sync-time__fields">
+            <label>近期单据期限（天）<el-input-number v-model="policy.recentDocumentDays" :min="1" :max="36500" :precision="0" /></label>
+            <label>普通单据期限（天）<el-input-number v-model="policy.ordinaryDocumentDays" :min="2" :max="36500" :precision="0" /></label>
+            <label>历史单据期限（天）<el-input-number v-model="policy.historicalDocumentDays" :min="3" :max="36500" :precision="0" /></label>
+            <el-checkbox v-model="policy.trackOpenDocuments">优先补查较早的未结单据</el-checkbox>
+          </div>
+          <div class="sync-time__schedules">
+            <U9SyncCalendar v-model="policy.ordinaryDocumentSchedule" label="普通单据" />
+            <U9SyncCalendar v-model="policy.historicalDocumentSchedule" label="历史单据" />
+          </div>
+        </fieldset>
       </template>
+      <U9SyncCalendar v-else v-model="policy.schedule" label="自动执行周期" />
       <details>
         <summary>高级时间设置</summary>
         <div class="sync-time__fields">
@@ -160,7 +174,23 @@ watch(() => [props.job, props.token, props.companyId], load, { immediate: true }
 <style scoped>
 .sync-time,.sync-time__form{display:grid;gap:8px;margin-block:8px}
 .sync-time summary{cursor:pointer;font-weight:600}
+.sync-time__group{
+  display:grid;
+  gap:6px;
+  min-inline-size:0;
+  margin:0;
+  padding:8px 12px 12px;
+  border:1px solid var(--pdm-container-border,var(--pdm-border));
+  border-radius:8px;
+}
+.sync-time__group > legend{padding-inline:4px;font-size:var(--pdm-font-size-heading);font-weight:600}
+.sync-time__group > small{font-size:var(--pdm-font-size-caption);color:var(--pdm-muted)}
+.sync-time__group .sync-time__fields{margin-block:0}
+.sync-time__project-code{width:min(100%,200px)}
+.sync-time__schedules{display:flex;flex-wrap:wrap;align-items:start;gap:10px 24px}
+.sync-time__schedules :deep(.sync-calendar){min-inline-size:min(100%,420px);max-inline-size:100%;border:0;padding:0}
+.sync-time__schedules :deep(.sync-calendar > legend){margin-block-end:4px;padding:0;font-weight:600}
 .sync-time__fields{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-block:6px}
-.sync-time__fields label{display:grid;gap:4px}
+.sync-time__fields > label:not(.el-checkbox){display:grid;gap:4px}
 .sync-time__form>.el-button{justify-self:start}
 </style>

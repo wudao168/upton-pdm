@@ -16,15 +16,18 @@ public sealed partial class U9OpenApiClient
         public string Entity => entity;
         public object[] Filters => filters;
         public string[] Fields => fields;
+        public bool StandardOrders => entity == PurchaseOrderEntity && (fields == TrackingOrderFields || fields == CollectionOrderFields);
+        public bool ProbeSharedOrders { get; set; } = true;
+        public bool SharedPageMatched { get; set; }
         public int Batch => batch;
         public int Batches => batches;
         public bool CanFilterIds => stage?.EndsWith(".Missing", StringComparison.Ordinal) != true;
         public string? BusinessDate { get; } = fields.FirstOrDefault(f => f.EndsWith(".BusinessDate", StringComparison.Ordinal));
         public bool Versioned => session.Versioned && fields.Length > 1 && !session.Unsupported.ContainsKey(entity);
         public string[] Details { get; } = [.. fields, "SysVersion", "ModifiedOn"];
-        // 关联表字段可能独立修改而不更新单据行版本，逐次读取实际值，包括表头状态、项目、规格和单位。
+        // 关联表字段和累计收货量可能独立变化，逐次读取实际值。
         public string[] Index { get; } = ["ID", "SysVersion", "ModifiedOn",
-            .. fields.Where(f => f.Contains('.') || f == "Status")];
+            .. fields.Where(f => f.Contains('.') || f is "Status" or "TotalRecievedQtyTU")];
         public string Key { get; } = session.Cycle is null ? "" : Convert.ToHexString(SHA256.HashData(
             session.Cycle.Slot == 1
                 ? JsonSerializer.SerializeToUtf8Bytes(new { session.Cycle.ScopeKey, entity, fields, filters, session.PageSize })
@@ -75,6 +78,7 @@ public sealed partial class U9OpenApiClient
             await cycle.Store.FindPageAsync(cycle, query.Key, page, ct);
         var oldRows = UnpackPage(cached);
         var reused = 0;
+        var unchangedCachedPage = false;
         var fallback = cached is not null && oldRows is null;
         JsonElement[] rows;
         try
@@ -91,13 +95,26 @@ public sealed partial class U9OpenApiClient
                     if (!previous.TryGetValue(id, out var old) || !MatchesIndex(old, item, query.Index))
                         changed.Add(id, item);
                 }
+                unchangedCachedPage = changed.Count == 0 && index.Length == oldRows.Length;
+                if (index.Length >= oldRows.Length && query.StandardOrders && session.PurchaseOrders is { } reader)
+                {
+                    var sharedRows = 0;
+                    foreach (var (id, item) in changed)
+                    {
+                        if (!TrySharedOrder(reader, query, id, item, out var shared)) continue;
+                        previous[id] = shared;
+                        changed.Remove(id);
+                        sharedRows++;
+                    }
+                    RecordSharedOrders(sharedRows);
+                }
                 // 变短的页（含突然变空）需再用原明细投影确认，防止不完整的清单被当成删除。
                 if (index.Length < oldRows.Length || changed.Count > 0 && (!query.CanFilterIds || changed.Count == index.Length ||
                     changed.Values.Any(item => !HasVersion(item))))
                 {
                     // 无版本、整页变化或已有 ID 限制时按原条件复读本页，不拼接不确定的行。
                     fallback = true;
-                    rows = await FetchPageAsync(baseUrl, session, query, query.Details, query.Filters, page,
+                    rows = await ReadOrderDetailPageAsync(baseUrl, session, query, query.Details, query.Filters, page,
                         "重读整页", timing, ct, true);
                     if (!rows.Select(x => EntityText(x, "ID")).ToHashSet().SetEquals(index.Select(x => EntityText(x, "ID"))))
                         throw new PdmRuleException("U9C采购分页范围在核对时发生变化，已保留上次采购快照。");
@@ -127,9 +144,18 @@ public sealed partial class U9OpenApiClient
             }
             else
             {
-                var useIndex = query.Versioned;
-                rows = await FetchPageAsync(baseUrl, session, query, useIndex ? query.Details : query.Fields,
-                    query.Filters, page, "读取明细", timing, ct, useIndex);
+                var sharedPage = await TryReadSharedOrderPageAsync(baseUrl, session, query, page, timing, ct);
+                if (sharedPage is not null)
+                {
+                    rows = sharedPage;
+                    reused = rows.Length;
+                }
+                else
+                {
+                    var useIndex = query.Versioned;
+                    rows = await ReadOrderDetailPageAsync(baseUrl, session, query, useIndex ? query.Details : query.Fields,
+                        query.Filters, page, "读取明细", timing, ct, useIndex);
+                }
             }
         }
         catch (UnsupportedVersionFieldsException)
@@ -142,7 +168,7 @@ public sealed partial class U9OpenApiClient
         if (cycle is not null && query.Versioned && rows.Length > 0)
         {
             // 当前行顺序由这次的清单决定。整页复用只更新核对标记，不重写压缩明细。
-            if (reused == rows.Length && cached is not null)
+            if (unchangedCachedPage && cached is not null)
                 await cycle.Store.TouchPageAsync(cycle, query.Key, page, cached.Checksum, ct);
             else if (rows.All(row => HasVersion(row)))
                 await cycle.Store.SavePageAsync(cycle, query.Key, page, PackPage(rows), ct);
@@ -213,7 +239,7 @@ public sealed partial class U9OpenApiClient
             using var stage = U9SyncTrace.Stage("按单据日期补读");
             try
             {
-                var result = await FetchPageAsync(baseUrl, session, query, query.Details,
+                var result = await ReadOrderDetailPageAsync(baseUrl, session, query, query.Details,
                     [.. filters, new { Field = field, Operator = "in", Value = dates }], 1, "按单据日期补读", timing, ct, true);
                 U9SyncTrace.Count("按单据日期补读", result.Length, 1);
                 if (result.Length == batch.Ids.Length && result.Select(row => EntityText(row, "ID")!).ToHashSet()
@@ -227,7 +253,7 @@ public sealed partial class U9OpenApiClient
             session.UnsupportedDates.TryAdd(query.Entity, true);
         }
         using var correction = U9SyncTrace.Stage("按行号核对变更及历史修正");
-        var details = await FetchPageAsync(baseUrl, session, query, query.Details,
+        var details = await ReadOrderDetailPageAsync(baseUrl, session, query, query.Details,
             filters, 1, "补读变更", timing, ct, true);
         U9SyncTrace.Count("按行号核对变更及历史修正", details.Length, 1);
         return details;
@@ -282,7 +308,7 @@ public sealed partial class U9OpenApiClient
                 if (string.IsNullOrWhiteSpace(id) || !ids.Add(id))
                     throw new PdmRuleException($"U9C采购实体分页返回空或重复ID：{query.Entity}；保留上一份快照。");
             }
-            if (session.Cycle is not null && (rows.Length > session.PageSize || ReadInt(root, "TotalCount") is > 0 and var total &&
+            if ((session.Cycle is not null || query.StandardOrders && versioned) && (rows.Length > session.PageSize || ReadInt(root, "TotalCount") is > 0 and var total &&
                 rows.Length != Math.Clamp(total - (page - 1) * session.PageSize, 0, session.PageSize)))
                 throw new PdmRuleException("U9C采购明细与返回总数不符，已保留上次采购快照。");
             timing?.Page(rows.Length);

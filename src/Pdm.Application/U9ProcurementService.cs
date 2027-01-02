@@ -575,19 +575,21 @@ public sealed class U9ProcurementService(
         Action? pageRead, U9ProcurementTimings? timings, ProcurementReadCycle? cycle, ProcurementListScope? listScope = null)
     {
         var secret = secretProtector.Unprotect(configuration.ClientSecretCiphertext);
-        async Task<string> Authenticate(CancellationToken ct) => (await authenticationClient.AuthenticateAsync(new(
+        var authentication = new U9AuthenticationRequest(
             configuration.BaseUrl,
             configuration.EnterpriseCode,
             configuration.OrganizationCode,
             configuration.UserCode,
             configuration.ClientId,
-            secret), ct)).Token;
+            secret);
+        async Task<string> Authenticate(CancellationToken ct) => (await authenticationClient.AuthenticateAsync(authentication, ct)).Token;
         string token;
         using (timings?.Measure("Auth"))
             token = await Authenticate(cancellationToken);
         return await procurementClient.QueryProcurementAsync(
             configuration.BaseUrl, ProcurementQueryPath(queryPath), token,
-            configuration.OrganizationCode, projectCodes, cancellationToken, Authenticate, pageRead, timings, cycle, listScope);
+            configuration.OrganizationCode, projectCodes, cancellationToken, Authenticate, pageRead, timings, cycle, listScope,
+            listScope is null ? authentication : null);
     }
 
     private static U9ProcurementSnapshotRow ToLiveSnapshot(U9ProcurementSourceRow row, DateTimeOffset readAt) =>
