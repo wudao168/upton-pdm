@@ -89,6 +89,11 @@ internal sealed partial class DrawingDimensioner
             }
             var group = circles.OrderByDescending(circle => circle.X).ThenByDescending(circle => circle.Y).ToArray();
             var diameter = group[0].Diameter;
+            var opposite=group.Length==1 && DrawingAnnotationRules.SeparateThrough(termination) &&
+                !DrawingAnnotationRules.IsSingleWallText(termination)
+                ? ExistingOppositeHoleCallout(geometry,group[0],dimensions) : null;
+            if(opposite!=null && DrawingInspection.Protected(opposite)) return true;
+            var oppositeText=opposite==null?null:NormalizedHoleCallout(DisplayText(opposite));
             var type = swDimensionType_e.swDiameterDimension;
             var related = dimensions.Where(dimension =>
                 dimension.Type2 == (int)type && EquivalentValue(ReadValue(dimension), diameter)
@@ -126,8 +131,10 @@ internal sealed partial class DrawingDimensioner
             }
             if(termination.Length>0 && PreferNativeHole(geometry,center,x,y,
                 new DrawingAnnotationRules.NativeHole(group.Length,diameter,termination,uniform:displayEnd!=termination),out var rendered,
-                extraCheck:d=>!DrawingAnnotationRules.FitEvidence(scope) ||
-                    DrawingAnnotationRules.PreservesFit(scope,DisplayText(d)),
+                extraCheck:d=>(!DrawingAnnotationRules.FitEvidence(scope) ||
+                    DrawingAnnotationRules.PreservesFit(scope,DisplayText(d))) &&
+                    (opposite==null || SameNativeHoleDefinition(opposite,d) &&
+                        oppositeText==NormalizedHoleCallout(DisplayText(d))),
                 members:group,issues:findings))
             {
                 if(DrawingAnnotationRules.FitRequired(scope) &&
@@ -137,6 +144,11 @@ internal sealed partial class DrawingDimensioner
                     return true;
                 }
                 foreach(var d in related) HideDimension(d);
+                return true;
+            }
+            if(opposite!=null)
+            {
+                findings.Add(geometry.View.GetName2()+" · H72 未能在可见端圆复用完整规格，保留原生通孔标注。");
                 return true;
             }
             if(group.Length==1 && related.Length!=0 && DrawingAnnotationRules.InlinePlainDepth(termination) &&

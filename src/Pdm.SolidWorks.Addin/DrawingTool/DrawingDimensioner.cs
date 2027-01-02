@@ -127,12 +127,15 @@ internal sealed partial class DrawingDimensioner
     }
     private readonly DrawingReadback audit;
     private readonly CancellationToken stop;
+    private readonly ISldWorks nativeApplication;
+
     internal DrawingDimensioner(IModelDoc2 document, IMathUtility math, double width, double height, DrawingBounds title,
-        DrawingReadback readback = null, CancellationToken stop = default)
+        DrawingReadback readback = null, CancellationToken stop = default, ISldWorks nativeApplication = null)
     {
         audit = readback;
         pitch=ReadPitch(document);
         this.stop = stop;
+        this.nativeApplication = nativeApplication;
         this.document = document;
         this.math = math;
         this.title = title;

@@ -657,7 +657,8 @@ internal sealed partial class DrawingEngine
                 if(!Current() || !Linked()) throw new DrawingSessionException("当前工程图、模型或配置已变化，已保留原图，请重新核对后出图。");
                 var planning=Stopwatch.StartNew();
                 geometric=DrawingGeometricControls.FromModel(model,config);
-                dimensioner = new DrawingDimensioner(document, app.GetMathUtility() as IMathUtility, width, height, title, stop: stop) { HoleAnnotationMode=options.EffectiveHoleMode };
+                dimensioner = new DrawingDimensioner(document, app.GetMathUtility() as IMathUtility, width, height, title, stop: stop,
+                    nativeApplication: app) { HoleAnnotationMode=options.EffectiveHoleMode };
                 if(DraftSession!=null && ReferenceEquals(DraftSession.Application,app) && !documents.WasOpen(document))
                     dimensioner.ChamferSession=DraftSession;
                 dimensioner.IndividualStations=arrayNotice!=null;
@@ -989,7 +990,8 @@ internal sealed partial class DrawingEngine
             dimensioner?.VerifyLongBreak(verifiedPage);
             if(requireCoverage)
             {
-                var snapshot=new DrawingDimensioner(document,app.GetMathUtility() as IMathUtility,width,height,title,verifiedPage,stop) {PinPlan=orientation,HoleAnnotationMode=options.EffectiveHoleMode};
+                var snapshot=new DrawingDimensioner(document,app.GetMathUtility() as IMathUtility,width,height,title,verifiedPage,stop,app)
+                    {PinPlan=orientation,HoleAnnotationMode=options.EffectiveHoleMode};
                 snapshot.CheckMandatory(orthographic?.Front,omissions);
                 verifiedPage.RequireConsistentParameters();
                 missingBeforeSave=verifiedPage.Coverage.Missing;
@@ -1185,7 +1187,7 @@ internal sealed partial class DrawingEngine
                         {
                             var started=stageTime.ElapsedMilliseconds;
                             var reference=readback.Views.FirstOrDefault(v=>orientation?.ViewName==readback.ViewName(v));
-                            new DrawingDimensioner(savedDocument,app.GetMathUtility() as IMathUtility,width,height,title,readback,stop) {PinPlan=orientation,HoleAnnotationMode=options.EffectiveHoleMode}
+                            new DrawingDimensioner(savedDocument,app.GetMathUtility() as IMathUtility,width,height,title,readback,stop,app) {PinPlan=orientation,HoleAnnotationMode=options.EffectiveHoleMode}
                                 .CheckMandatory(reference,findings);
                             readback.RenderedText.Review(app,saved,readback,findings,stop,true);
                             readback.ReportUnresolved(findings);
@@ -1664,7 +1666,7 @@ internal sealed partial class DrawingEngine
             var labels = new List<DrawingDimensionLabel>();
             long labelMilliseconds=0;
             var dimensionCount = 0;
-            var rules = new DrawingDimensioner((IModelDoc2)drawing, math, width, height, title, readback,stop)
+            var rules = new DrawingDimensioner((IModelDoc2)drawing, math, width, height, title, readback,stop,app)
                 { HoleAnnotationMode=pending?.HoleAnnotationMode ?? existingOptions?.EffectiveHoleMode ?? "自动" };
             rules.ReportPitch(findings);
             if(pending!=null) rules.PendingRings=pending.PendingRings;
