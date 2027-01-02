@@ -1688,6 +1688,31 @@ public sealed partial class MySqlPdmRepository : IPdmRepository
         FROM release_package
         """;
 
+    public async Task<IReadOnlyList<ReleasePackage>> ListPublishedProcurementPackagesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        if (projectIds.Count == 0) return [];
+        // 只读备料需求依赖的冻结版本、选行和套数。无需逐包加载审批链和图纸交付文件。
+        await using var connection = await OpenAsync(ct);
+        var result = new List<ReleasePackage>();
+        foreach (var ids in projectIds.Distinct().Chunk(500))
+        {
+            var rows = await connection.QueryAsync<ReleasePackageRow>(new CommandDefinition("""
+                SELECT r.id,r.project_id,r.package_number,r.state,r.release_scope,r.created_at,r.published_at,
+                       r.whole_set_multiplier,r.release_set_selection_json,r.selected_bom_item_ids_json,
+                       r.confirmed_removed_bom_item_ids_json,r.standard_bom_snapshot_json,
+                       r.standard_bom_version_id,r.non_standard_bom_version_id,r.electrical_bom_version_id,
+                       r.mechanical_bom_snapshot_json,
+                       r.non_standard_bom_snapshot_json,r.electrical_bom_snapshot_json
+                FROM release_package r JOIN project p ON p.id=r.project_id
+                WHERE r.project_id IN @ids AND (@company IS NULL OR p.organization_id=@company)
+                  AND r.state='Published' AND r.published_at IS NOT NULL
+                """, new { ids, company = TenantContext.CompanyId }, cancellationToken: ct));
+            // 发布包内可能有数万行冻结 BOM，避免让 MySQL 在排序缓冲区中搬运大 JSON。
+            result.AddRange(rows.OrderByDescending(row => row.CreatedAt).Select(row => MapReleasePackage(row, [])));
+        }
+        return result;
+    }
+
     public async Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken)
     {
         await using var connection = await OpenAsync(cancellationToken);

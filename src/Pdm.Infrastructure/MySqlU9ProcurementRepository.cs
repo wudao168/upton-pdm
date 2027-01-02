@@ -226,6 +226,43 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
             throw new PdmRuleException("采购同步明细写入不完整，已保留上次采购快照。");
     }
 
+    public async Task<IReadOnlyList<U9ProcurementSnapshotRow>> ReadIssuedBaselineAsync(Guid baseline, string organization,
+        string kind, string[] lineIds, CancellationToken ct)
+    {
+        await using var connection = await OpenAsync(ct);
+        var rows = await connection.QueryAsync<SnapshotRow>(new CommandDefinition("""
+            SELECT * FROM u9_procurement_snapshot
+            WHERE snapshot_run_id=@baseline AND organization_code=@organization AND record_kind=@kind AND line_id IN @lineIds
+            """, new { baseline, organization, kind, lineIds }, cancellationToken: ct));
+        return rows.Select(MapSnapshot).ToArray();
+    }
+
+    private static async Task RetainIssuedAsync(MySqlConnection connection, MySqlTransaction transaction, Guid runId,
+        U9ProcurementSyncRun? completion, U9ProcurementSourceRow[] rows, CancellationToken ct)
+    {
+        if (completion?.ReadCycle is not { Full: false, Baseline: Guid baseline, Slot: 2 or 3 } ||
+            completion.TriggerKind is not ("ScheduledActive" or "ScheduledOrdinary") ||
+            rows.Any(row => row.RetainFromSnapshot != baseline))
+            throw new PdmRuleException("已出库明细的快照基线不一致，已保留原快照。");
+        // CompleteReadAsync 已锁定当前基线。直接变更快照归属，保留行和原刷新时间。
+        // 请购例外：后续保留范围外项目时仍要用旧请购识别没有项目号的旧采购行。
+        var columns = string.Join(',', SnapshotFields.Select(field => field.Column));
+        var copyPr = $"""
+            INSERT INTO u9_procurement_snapshot(snapshot_run_id,refreshed_at,{columns})
+            SELECT @runId,refreshed_at,{columns} FROM u9_procurement_snapshot
+            """;
+        const string move = "UPDATE u9_procurement_snapshot SET snapshot_run_id=@runId";
+        const string filter = " WHERE snapshot_run_id=@baseline AND organization_code=@OrganizationCode AND record_kind=@RecordKind AND line_id IN @ids";
+        foreach (var group in rows.GroupBy(row => (row.OrganizationCode, row.RecordKind)))
+        foreach (var ids in group.Select(row => row.LineId).Chunk(1000))
+        {
+            var operation = group.Key.RecordKind == U9ProcurementRecordKinds.PurchaseRequisition ? copyPr : move;
+            var count = await connection.ExecuteAsync(new CommandDefinition(operation + filter,
+                new { runId, baseline, group.Key.OrganizationCode, group.Key.RecordKind, ids }, transaction, cancellationToken: ct));
+            if (count != ids.Length) throw new PdmRuleException("已出库明细复用数量不一致，已保留原快照。");
+        }
+    }
+
     public async Task ReplaceSnapshotAsync(
         Guid snapshotRunId,
         IReadOnlyList<U9ProcurementSourceRow> rows,
@@ -251,7 +288,10 @@ public sealed partial class MySqlU9ProcurementRepository : IU9ProcurementReposit
                     throw new PdmRuleException("采购同步明细核对不一致，已保留上次采购快照。");
                 await CompleteReadAsync(connection, transaction, cycle, refreshedAt, cancellationToken);
             }
-            foreach (var batch in values.Chunk(snapshotBatchSize))
+            var retained = values.Where(row => row.RetainFromSnapshot.HasValue).ToArray();
+            if (retained.Length > 0)
+                await RetainIssuedAsync(connection, transaction, snapshotRunId, completion, retained, cancellationToken);
+            foreach (var batch in values.Where(row => !row.RetainFromSnapshot.HasValue).Chunk(snapshotBatchSize))
                 await InsertSnapshotBatchAsync(connection, transaction, snapshotRunId, refreshedAt, batch, cancellationToken);
             if (completion?.RefreshScope is { } scope)
                 await RetainPreviousProjectsAsync(connection, transaction, snapshotRunId, scope, cancellationToken);

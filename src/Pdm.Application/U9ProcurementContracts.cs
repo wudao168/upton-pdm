@@ -12,6 +12,8 @@ public static class U9ProcurementRecordKinds
     public const string TransferReceipt = "TRANSFER";
     public const string DirectStockIssue = "DIRECT";
     public const string DeemedStockReceipt = "STOCKIN";
+
+    public static bool IsOutbound(string kind) => kind is MaterialIssue or MiscShipment or DirectStockIssue;
 }
 
 public sealed record U9ProcurementSourceRow(
@@ -39,6 +41,8 @@ public sealed record U9ProcurementSourceRow(
     DateTimeOffset? DeliveryDate,
     DateTimeOffset? LatestDeliveryDate)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid? RetainFromSnapshot { get; init; }
     public decimal? OrderNetAmount { get; init; }
     public string? SourcePoLineId { get; init; }
     public DateTimeOffset? SourceCreatedAt { get; init; }

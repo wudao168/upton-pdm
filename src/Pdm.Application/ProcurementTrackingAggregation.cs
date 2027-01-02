@@ -195,7 +195,7 @@ public static class ProcurementTrackingAggregation
                     linkedMovements.Add(transfer);
                 }
                 var outbound = movements.FirstOrDefault(row =>
-                    row.RecordKind is U9ProcurementRecordKinds.MaterialIssue or U9ProcurementRecordKinds.MiscShipment or U9ProcurementRecordKinds.DirectStockIssue
+                    U9ProcurementRecordKinds.IsOutbound(row.RecordKind)
                     && SameOrganization(row) && (!deemedReceipts.ContainsKey(row) || result[index].WarehouseMovements.Count == 0));
                 if (outbound is not null)
                 {

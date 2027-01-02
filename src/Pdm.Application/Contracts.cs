@@ -953,6 +953,14 @@ public interface IPdmRepository : IGageRecords
     Task<IReadOnlyList<ManufacturingBomBaseline>> ListManufacturingBomBaselinesAsync(Guid projectId, CancellationToken cancellationToken);
     Task<ManufacturingBomBaseline> CreateManufacturingBomBaselineAsync(ManufacturingBomBaseline baseline, CancellationToken cancellationToken);
     Task<IReadOnlyList<ReleasePackage>> ListReleasePackagesAsync(Guid projectId, CancellationToken cancellationToken);
+    async Task<IReadOnlyList<ReleasePackage>> ListPublishedProcurementPackagesAsync(IReadOnlyCollection<Guid> projectIds, CancellationToken ct)
+    {
+        var result = new List<ReleasePackage>();
+        foreach (var id in projectIds.Distinct())
+            result.AddRange((await ListReleasePackagesAsync(id, ct))
+                .Where(p => p.State == ReleasePackageState.Published && p.PublishedAt.HasValue));
+        return result;
+    }
     async Task<IReadOnlyList<ReleasePackage>> ListActiveBomReviewsAsync(Guid projectId, CancellationToken ct) =>
         (await ListReleasePackagesAsync(projectId, ct)).Where(p => BomReleaseLock.ActiveStates.Contains(p.State)).ToArray();
     async Task<IReadOnlyList<BomReleaseLock>> ListActiveBomLocksAsync(Guid projectId, CancellationToken ct) =>

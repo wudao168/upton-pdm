@@ -130,8 +130,10 @@ public sealed class U9OpenApiClientTests
         Assert.Contains("InventoryInfo.IsRequiredShipperSupply", handler.Requests[0].Body);
     }
 
-    [Fact]
-    public async Task StockedPurchasesReadsRequisitionDatesAndLinksOrdersWithoutCountingCanceledOtherMaterialsOrOrganizations()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StockedPurchasesReadsRequisitionDatesAndLinksOrdersWithoutCountingCanceledOtherMaterialsOrOrganizations(bool unrelatedDelivery)
     {
         var handler = new SequenceHandler(
             """
@@ -150,14 +152,24 @@ public sealed class U9OpenApiClientTests
             {"ID":"13","PurchaseOrder":{"Org":{"Code":"7"}},"ItemInfo":{"ItemCode":"M2"},"SrcDocInfo":{"SrcDocLine":{"EntityID":"1"}},"Status":"已核准"},
             {"ID":"14","PurchaseOrder":{"Org":{"Code":"7"}},"ItemInfo":{"ItemCode":"M1"},"SrcDocInfo":{"SrcDocLine":{"EntityID":"1"}},"Cancel":{"Canceled":"True"},"Status":"已核准"}] }
             """,
+            unrelatedDelivery ? """{"ResCode":0,"Data":[{"ID":"102","POLine":{"ID":"10"},"PlanArriveDate":"2030-12-01 00:00:00"}]}""" :
             """
             {"ResCode":0,"Data":[
             {"ID":"100","POLine":{"ID":"11"},"PlanArriveDate":"2026-11-01 00:00:00","DeliveryDate":"2026-10-30 00:00:00"},
-            {"ID":"101","POLine":{"ID":"11"},"DeliveryDate":"2026-11-03 00:00:00"},
-            {"ID":"102","POLine":{"ID":"10"},"PlanArriveDate":"2030-12-01 00:00:00"}]}
+            {"ID":"101","POLine":{"ID":"11"},"DeliveryDate":"2026-11-03 00:00:00"}]}
             """);
-        var rows = (await new U9OpenApiClient(new HttpClient(handler)).QueryStockedPurchasesAsync("http://u9.example.test/U9", "token", "7",
-            ["M1", "M2"], new(2026, 7, 26), new(2026, 10, 26), default))!;
+        using var http = new HttpClient(handler);
+        var read = new U9OpenApiClient(http).QueryStockedPurchasesAsync("http://u9.example.test/U9", "token", "7",
+            ["M1", "M2"], new(2026, 7, 26), new(2026, 10, 26), default);
+        if (unrelatedDelivery)
+        {
+            var error = await Assert.ThrowsAsync<PdmRuleException>(() => read);
+            Assert.Contains("交期查询返回范围外", error.Message);
+            return;
+        }
+        var rows = (await read)!;
+        using var shipment = JsonDocument.Parse(handler.Requests[2].Body);
+        Assert.Equal("11", shipment.RootElement.GetProperty("Filters")[0].GetProperty("Value").GetString());
         Assert.Equal(2, rows.Count); Assert.Equal(400, rows[0].PurchaseQuantity); Assert.Equal(120, rows[0].ArrivedQuantity);
         Assert.Equal(25, rows[1].RequestedQuantity); Assert.Equal(0, rows[1].PurchaseQuantity);
         Assert.Equal(new DateOnly(2026, 11, 3), rows[0].ExpectedArrivalDate); Assert.Null(rows[1].ExpectedArrivalDate);

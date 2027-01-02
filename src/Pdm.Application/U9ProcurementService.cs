@@ -2,7 +2,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-public sealed class U9ProcurementService(
+public sealed partial class U9ProcurementService(
     IU9ProcurementRepository procurement,
     IMaterialRepository materials,
     IPdmRepository repository,
@@ -174,7 +174,8 @@ public sealed class U9ProcurementService(
             .Select((row, index) => row with { Sequence = index + 1 }).ToArray();
         var canReview = checkReviewAccess && rows.Any(row => row.ReturnLines.Count > 0)
             && await CanReviewAsync(projectId, actor, cancellationToken);
-        var snapshotAt = sourceRows.FirstOrDefault()?.RefreshedAt ?? latestRun?.SnapshotAt;
+        // 同项目中出完的行保留原时间，不能由排序后的第一行决定整个项目的刷新时间。
+        var snapshotAt = sourceRows.Max(row => (DateTimeOffset?)row.RefreshedAt) ?? latestRun?.SnapshotAt;
         var purchasePackages = published.Where(line => line.IsPurchase)
             .SelectMany(line => line.PackageNumbers.Split('、')).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var lastPublication = releases.Where(package => purchasePackages.Contains(package.Number))
@@ -343,15 +344,15 @@ public sealed class U9ProcurementService(
             var policy = policies is null ? null : await policies.ReadAsync("procurement", null, cancellationToken);
             using var requestTimeout = new U9SyncRequestTimeout(policy);
             var partitioned = policies is not null;
-            async Task<string[]> CodesAsync()
-            {
-                var projects = await repository.ListProjectHeadersAsync(cancellationToken);
-                return ProcurementSyncScope.Select(projects, startedAt, policy ?? new(),
-                    partitioned ? triggerKind : "Full", projectCode);
-            }
+            string[] Codes(IReadOnlyList<Project> headers) => ProcurementSyncScope.Select(headers, startedAt,
+                policy ?? new(), partitioned ? triggerKind : "Full", projectCode);
+            IReadOnlyList<Project> projects;
             string[] projectCodes;
             using (timings?.Measure("Projects"))
-                projectCodes = await CodesAsync();
+            {
+                projects = await repository.ListProjectHeadersAsync(cancellationToken);
+                projectCodes = Codes(projects);
+            }
             timings?.SetProjects(projectCodes.Length);
             if (projectCodes.Length == 0)
                 throw new PdmRuleException(NoProjects);
@@ -372,6 +373,12 @@ public sealed class U9ProcurementService(
                 using var prepare = timings?.Measure("Resume");
                 var scope = ProcurementReadCycle.Scope(configuration, settings.QueryPath, projectCodes, options);
                 cycle = await store.BeginReadAsync(run.Id, scope, settings.CurrentSnapshotRunId, startedAt, options, cancellationToken);
+                if (cycle is { Full: false, Baseline: Guid baseline, Slot: 2 or 3 } &&
+                    triggerKind is "ScheduledActive" or "ScheduledOrdinary")
+                {
+                    cycle = cycle with { ReuseIssuedAsync = (rows, ct) => ReuseIssuedAsync(store, baseline,
+                        configuration.OrganizationCode.Trim(), projects, projectCodes, rows, ct) };
+                }
                 if (documentDays.HasValue)
                 {
                     var today = DateOnly.FromDateTime((cycle.StartedAt ?? startedAt).ToOffset(U9SyncSchedule.BeijingOffset).DateTime);
@@ -396,7 +403,8 @@ public sealed class U9ProcurementService(
                 var current = await procurement.GetSettingsAsync(cancellationToken);
                 var source = await RequireConfigurationAsync(cancellationToken);
                 if (current.CurrentSnapshotRunId != cycle.Baseline ||
-                    ProcurementReadCycle.Scope(source, current.QueryPath, await CodesAsync(), options) != cycle.ScopeKey)
+                    ProcurementReadCycle.Scope(source, current.QueryPath,
+                        Codes(await repository.ListProjectHeadersAsync(cancellationToken)), options) != cycle.ScopeKey)
                     throw new PdmRuleException(ScopeChanged);
             }
             var refreshedAt = timeProvider.GetUtcNow();
@@ -409,7 +417,7 @@ public sealed class U9ProcurementService(
                 DocumentBand = documentBand,
                 CompletedAt = refreshedAt,
                 SnapshotAt = refreshedAt,
-                ReadCycle = cycle,
+                ReadCycle = cycle is null ? null : cycle with { ReuseIssuedAsync = null },
                 SavedProgress = timings?.Progress(run.Id),
                 // 日期只限制近期明细请求。旧行仍按全范围清单核对，补录、撤销和冲销也必须提交。
                 RefreshScope = partitioned ? new(projectCodes, configuration.OrganizationCode, null, (policy ?? new()).TrackOpenDocuments) : null
@@ -470,7 +478,7 @@ public sealed class U9ProcurementService(
         _ => SyncFailure
     };
 
-    private async Task<IReadOnlyList<PublishedBomLine>> ListPublishedBomAsync(Guid projectId, IReadOnlyList<ReleasePackage> releases, CancellationToken cancellationToken)
+    private static PublishedBomLine[] PublishedDemand(IReadOnlyList<ReleasePackage> releases)
     {
         var packages = releases
             .Where(package => package.State == ReleasePackageState.Published && package.PublishedAt.HasValue)
@@ -488,7 +496,7 @@ public sealed class U9ProcurementService(
             foreach (var row in EffectiveItems(OutsidePurchaseDetails.Rows(purchase)))
                 lines.Add(new(row, row.Kind == BomKind.Standard ? "标准件" : row.Kind == BomKind.Electrical ? "电气件" : "非标件",
                     purchase.Number, row.Quantity));
-        var published = lines
+        return lines
             .GroupBy(line => (line.Item.Id, line.BomKind, Material: BomReleaseAggregation.MaterialKey(line.Item)))
             .Select(group => new PublishedBomLine(
                 group.Last().Item,
@@ -497,6 +505,11 @@ public sealed class U9ProcurementService(
                 group.Sum(item => item.Quantity))
                 { IsDemandCanceled = group.All(line => line.IsDemandCanceled), Files = group.SelectMany(line => line.Files).DistinctBy(file => file.Id).ToArray() })
             .ToArray();
+    }
+
+    private async Task<IReadOnlyList<PublishedBomLine>> ListPublishedBomAsync(Guid projectId, IReadOnlyList<ReleasePackage> releases, CancellationToken cancellationToken)
+    {
+        var published = PublishedDemand(releases);
         var currentImpactStages = new Dictionary<Guid, string?>();
         var currentStandardItems = new List<BomItem>();
         foreach (var kind in new[] { BomKind.Standard, BomKind.NonStandard, BomKind.Electrical })

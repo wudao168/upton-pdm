@@ -176,6 +176,15 @@ public sealed partial class U9OpenApiClient
                 }
             }
         }
+        if (listScope is null && session.DeferredBatches == 0 &&
+            session.Cycle is { Full: false, ReuseIssuedAsync: { } reuse })
+        {
+            await reuse(output, cancellationToken);
+            var before = orders.Count;
+            foreach (var row in output)
+                if (row.RecordKind == "PO" && row.RetainFromSnapshot.HasValue) orders.Remove(row.LineId);
+            U9SyncTrace.Count("跳过已出库采购交期", before - orders.Count);
+        }
         if (orders.Count > 0)
         {
             var shipRows = new List<JsonElement>();
