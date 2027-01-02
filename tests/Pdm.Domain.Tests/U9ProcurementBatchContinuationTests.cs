@@ -114,22 +114,49 @@ public sealed partial class U9ProcurementBatchContinuationTests
     {
         private readonly ConcurrentDictionary<(Guid Cycle, string Query, int Page), ProcurementCachedPage> pages = new();
 
+        public Guid DetachedOwner { get; } = Guid.NewGuid();
+        public long StoredBytes => pages.Values.Sum(p => (long)p.Payload.Length);
+
+        public int Detach(bool onlyLargest = false, int? corrupt = null, int fromPage = 1)
+        {
+            var largest = pages.Keys.GroupBy(k => k.Query).MaxBy(g => g.Count())!.Key;
+            var count = 0;
+            foreach (var key in pages.Keys.Where(k => k.Page >= fromPage && (!onlyLargest || k.Query == largest)))
+            {
+                if (!pages.TryRemove(key, out var data)) continue;
+                pages[(DetachedOwner, key.Query, key.Page)] = key.Page == corrupt ? data with { Checksum = new byte[32] } : data;
+                count++;
+            }
+            return count;
+        }
+
         public Task<ProcurementReadCycle> BeginReadAsync(Guid runId, string scopeKey, Guid? baseline,
             DateTimeOffset now, U9ProcurementSyncTuning tuning, CancellationToken ct) => throw new NotSupportedException();
 
-        public Task<ProcurementCachedPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct) =>
-            FindCheckpointPageAsync(cycle, queryKey, page, ct);
+        public Task<ProcurementStoredPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct)
+        {
+            foreach (var owner in new[] { cycle.CycleId, DetachedOwner })
+                if (pages.TryGetValue((owner, queryKey, page), out var data))
+                    return Task.FromResult<ProcurementStoredPage?>(new(owner, data.Payload, data.Checksum));
+            return Task.FromResult<ProcurementStoredPage?>(null);
+        }
 
         public Task<ProcurementCachedPage?> FindCheckpointPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct) =>
             Task.FromResult(pages.TryGetValue((cycle.CycleId, queryKey, page), out var data) ? data : null);
 
         public Task SavePageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementCachedPage data, CancellationToken ct)
         {
+            pages.TryRemove((DetachedOwner, queryKey, page), out _);
             pages[(cycle.CycleId, queryKey, page)] = data;
             return Task.CompletedTask;
         }
 
-        public Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, byte[] checksum, CancellationToken ct) => Task.CompletedTask;
+        public Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementStoredPage verified, CancellationToken ct)
+        {
+            Assert.True(pages.TryRemove((verified.CycleId, queryKey, page), out var data));
+            Assert.Equal(verified.Checksum, data.Checksum);
+            return SavePageAsync(cycle, queryKey, page, data, ct);
+        }
 
         public Task ResetCheckpointAsync(ProcurementReadCycle cycle, string queryKey, CancellationToken ct)
         {

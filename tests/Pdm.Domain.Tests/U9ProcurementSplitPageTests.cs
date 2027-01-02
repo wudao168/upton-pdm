@@ -182,6 +182,18 @@ internal sealed class SplitFixture(int count, int pageSize, int failedPage) : Ht
     public bool OmitRow { get; set; }
     public bool DuplicateRow { get; set; }
     public int? CancelledId { get; set; }
+    public int? RevisedId { get; set; }
+    public int? MissingVersionId { get; set; }
+    public int? ReorderPage { get; set; }
+    public int Offset { get; set; }
+    public long Bytes { get; private set; }
+    public long IndexRows { get; private set; }
+    public long DetailRows { get; private set; }
+    public void ResetCounters()
+    {
+        Requests.Clear();
+        Bytes = IndexRows = DetailRows = 0;
+    }
     public CancellationTokenSource? StopDuringHundreds { get; set; }
     public int AnchorCalls { get; private set; }
     public ConcurrentQueue<(string Entity, int Page, int Size, bool Anchor, int[] Ids)> Requests { get; } = new();
@@ -207,7 +219,7 @@ internal sealed class SplitFixture(int count, int pageSize, int failedPage) : Ht
         if (ids.Length > 0)
         {
             Assert.Equal(1, page);
-            Assert.Equal(ids.Length, size);
+            Assert.True(size == ids.Length || size == pageSize);
             Assert.Equal(2, filters.Length);
         }
         else if (!anchor) Assert.Equal(pageSize, size);
@@ -223,19 +235,35 @@ internal sealed class SplitFixture(int count, int pageSize, int failedPage) : Ht
             return HttpFailure ? new(HttpStatusCode.InternalServerError) : new(HttpStatusCode.OK)
                 { Content = JsonContent.Create(new { ResCode = 500, ResMsg = "调用的目标发生了异常" }) };
         var first = (page - 1) * size;
-        var members = ids.Length > 0 ? ids.Reverse().ToArray() : Enumerable.Range(first + 1, Math.Clamp(count - first, 0, size)).ToArray();
+        var members = ids.Length > 0 ? ids.Reverse().ToArray() : Enumerable.Range(first + 1 + Offset, Math.Clamp(count - first, 0, size)).ToArray();
         if (anchor && AnchorCalls > 1 && ChangeOrder) Array.Reverse(members);
+        if (ids.Length == 0 && page == ReorderPage) Array.Reverse(members);
         if (ids.Length > 0 && OmitRow) members = members.Skip(1).ToArray();
         if (ids.Length > 1 && DuplicateRow) members[0] = members[1];
-        return Reply(members.Select(id => fields.GetArrayLength() == 3 ? (object)new { ID = id, SysVersion = 1, ModifiedOn = "2027-01-01" } : new
+        if (anchor) IndexRows += members.Length;
+        else DetailRows += members.Length;
+        return Reply(members.Select(Row).ToArray(), ids.Length == 0 ? count : ids.Length);
+
+        object Row(int id)
         {
-            ID = id, SysVersion = ids.Length > 0 && ChangeVersion ? 2 : 1, ModifiedOn = "2027-01-01", DocLineNo = 10,
-            MaterialDeliveryDoc = new { Org = new { Code = "7" }, DocNo = $"CRKD-{id}", DocState = id == 45001 ? "开立" : "已审核",
-                Cancel = new { Canceled = id == 45002 || id == CancelledId }, IssueType = "材料出库", ConfirmDate = "2027-01-01" },
-            Project = new { Code = "P1" }, ItemInfo = new { Code = "M001", Name = "材料" },
-            IssueUOM = new { Name = "件" }, IssuedQtyUOM = 1 + id % 9
-        }).ToArray(), ids.Length == 0 ? count : ids.Length);
+            int? version = id == MissingVersionId ? null : id == RevisedId || ids.Length > 0 && ChangeVersion ? 2 : 1;
+            const string date = "2027-01-01";
+            if (fields.GetArrayLength() == 3) return new { ID = id, SysVersion = version, ModifiedOn = date };
+            var header = new { Org = new { Code = "7" }, DocNo = $"CRKD-{id}", DocState = id == 45001 ? "开立" : "已审核",
+                Cancel = new { Canceled = id == 45002 || id == CancelledId }, IssueType = "材料出库", ConfirmDate = date };
+            var project = new { Code = "P1" };
+            var item = new { Code = "M001", Name = "材料" };
+            var unit = new { Name = "件" };
+            if (anchor) return new { ID = id, SysVersion = version, ModifiedOn = date, MaterialDeliveryDoc = header,
+                Project = project, ItemInfo = item, IssueUOM = unit };
+            return new { ID = id, SysVersion = version, ModifiedOn = date, DocLineNo = 10, MaterialDeliveryDoc = header,
+                Project = project, ItemInfo = item, IssueUOM = unit, IssuedQtyUOM = id == RevisedId ? 99 : 1 + id % 9 };
+        }
     }
-    private static HttpResponseMessage Reply(object[] rows, int total) =>
-        new(HttpStatusCode.OK) { Content = JsonContent.Create(new { ResCode = 0, TotalCount = total, Data = rows }) };
+    private HttpResponseMessage Reply(object[] rows, int total)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(new { ResCode = 0, TotalCount = total, Data = rows });
+        Bytes += body.Length;
+        return new(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
+    }
 }

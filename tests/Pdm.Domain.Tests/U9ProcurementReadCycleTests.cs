@@ -124,7 +124,8 @@ public sealed partial class U9ProcurementServiceTests
             handler.EmptyIndex = false;
             handler.Changed = true;
             handler.OmitDetail = true;
-            await Assert.ThrowsAsync<PdmRuleException>(() => Run());
+            await Assert.ThrowsAsync<ProcurementBatchesPendingException>(() => Run());
+            Assert.True((await store.GetLatestRunAsync(default))!.SavedProgress!.DeferredBatches > 0);
             Assert.Equal(baseline, (await store.GetSettingsAsync(default)).CurrentSnapshotRunId);
             Assert.Equal(5, (await store.ListForProjectAsync("P1", null, default)).Count);
             handler.OmitDetail = false;

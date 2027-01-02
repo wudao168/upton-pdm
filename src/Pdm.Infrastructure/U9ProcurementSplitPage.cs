@@ -20,12 +20,12 @@ public sealed partial class U9OpenApiClient
     // 不改变主查询的分页。只在原页失败后取同筛选、同页码的行清单，子请求在原条件上收窄 ID。
     private async Task<PageRead> ReadRecoverablePageAsync(
         string baseUrl, ProcurementReadSession session, ProcurementPageQuery query, int page,
-        U9ProcurementTimings.Measurement? timing, CancellationToken ct)
+        ProcurementStoredPage? candidate, U9ProcurementTimings.Measurement? timing, CancellationToken ct)
     {
         var limit = Math.Clamp(procurementTuning?.SplitRequestLimit ?? 64, 0, 256);
         if (session.Cycle is not { DeferUnavailableBatches: true } cycle || query.Fields.Length <= 1 ||
             !query.Versioned || session.PageSize <= 1 || limit < 3)
-            return await ReadVerifiedPageAsync(baseUrl, session, query, page, timing, ct);
+            return await ReadVerifiedPageAsync(baseUrl, session, query, page, candidate, timing, ct);
 
         // 独立查询键避免半页被其他读取、增量核对或旧版本视为完整页。只对正常断点未命中的页查询。
         string PartialKey() => Convert.ToHexString(SHA256.HashData(
@@ -39,7 +39,7 @@ public sealed partial class U9OpenApiClient
         }
         if (saved is null)
         {
-            try { return await ReadVerifiedPageAsync(baseUrl, session, query, page, timing, ct); }
+            try { return await ReadVerifiedPageAsync(baseUrl, session, query, page, candidate, timing, ct); }
             catch (ProcurementPageUnavailableException error) when (
                 error.SourceCode == 500 && query.Versioned && !ct.IsCancellationRequested)
             {
@@ -111,7 +111,7 @@ public sealed partial class U9OpenApiClient
             if (ids is not null)
             {
                 // 关联补查已经有限定 ID 的条件。只能用通过原条件验证的子集替换该条件。
-                filters = [.. filters.Where(f => f is not ProcurementCondition { Field: "ID" }), ProcurementFilter("ID", ids)];
+                filters = query.RestrictToIds(ids);
             }
             if (calls >= limit) throw recovery.Gap("已达到单页拆分请求上限，剩余明细待补读");
             calls++;
@@ -162,8 +162,7 @@ public sealed partial class U9OpenApiClient
         recovery.KnownPage = total > 0;
         var order = index.Select(row => EntityText(row, "ID")!).ToArray();
         var expected = index.ToDictionary(row => EntityText(row, "ID")!, StringComparer.Ordinal);
-        if (query.Filters.OfType<ProcurementCondition>().FirstOrDefault(f => f.Field == "ID") is { } existing &&
-            !expected.Keys.ToHashSet(StringComparer.Ordinal).IsSubsetOf(existing.Value.Split(',')))
+        if (!query.ContainsIds(expected.Keys))
             throw recovery.Gap("行清单超出原关联范围");
         var found = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         bool Matches(JsonElement row) => expected.TryGetValue(EntityText(row, "ID") ?? "", out var item) &&

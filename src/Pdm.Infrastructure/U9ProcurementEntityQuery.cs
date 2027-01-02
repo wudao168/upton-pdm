@@ -407,18 +407,25 @@ public sealed partial class U9OpenApiClient
         var page = 1;
         ProcurementPageUnavailableException? pending = null;
         var previousPageFailed = false;
+        var replayedRows = false;
         try
         {
             for (; ; page++)
             {
-                var cached = session.Cycle is { Resuming: true, CheckpointsEnabled: true } resume
-                    ? UnpackPage<JsonElement[]>(await resume.Store.FindCheckpointPageAsync(resume, query.Key, page, cancellationToken)) : null;
+                // 同一槽位和查询页只取一次。旧轮次（含旧版解除绑定的页）必须先经 U9C 清单核对。
+                var state = session.Cycle;
+                var resuming = state is { Resuming: true, CheckpointsEnabled: true };
+                var stored = state is not null && (resuming || !state.Full && query.Versioned)
+                    ? await state.Store.FindPageAsync(state, query.Key, page, cancellationToken) : null;
+                var sameCycle = resuming && stored?.CycleId == state!.CycleId;
+                var cached = sameCycle ? UnpackPage<JsonElement[]>(stored) : null;
                 JsonElement[] rows;
-                byte[]? unchangedChecksum = null;
+                ProcurementStoredPage? unchanged = null;
                 string? splitKey = null;
                 if (cached is not null)
                 {
                     rows = cached;
+                    replayedRows |= rows.Length > 0;
                     session.Timings?.ReplayCheckpoint(1, rows.Length);
                     session.CompletePage();
                     U9SyncTrace.Count("直接续读已保存的采购页", rows.Length, 1);
@@ -427,7 +434,8 @@ public sealed partial class U9OpenApiClient
                 {
                     try
                     {
-                        (rows, unchangedChecksum, splitKey) = await ReadRecoverablePageAsync(baseUrl, session, query, page, timing, cancellationToken);
+                        (rows, unchanged, splitKey) = await ReadRecoverablePageAsync(baseUrl, session, query, page,
+                            sameCycle || !query.Versioned ? null : stored, timing, cancellationToken);
                     }
                     catch (ProcurementPageUnavailableException error) when (session.Cycle?.DeferUnavailableBatches == true)
                     {
@@ -441,6 +449,12 @@ public sealed partial class U9OpenApiClient
                     if (session.Timings is null && stage is not null) U9SyncTrace.Count(stage, rows.Length, 1);
                 }
                 previousPageFailed = false;
+                // 跨页移动可能不改变总条数，也可能没有重复 ID。不能混用旧页的新边界与同轮已冻结的页。
+                if (state is { Resuming: true } && (query.TotalChanged || replayedRows && query.MembershipChanged))
+                {
+                    await state.Store.ResetCheckpointAsync(state, query.Key, cancellationToken);
+                    throw new ProcurementPageUnavailableException("核对旧断点时分页范围发生变化，仅该查询批次待重新读取。");
+                }
                 foreach (var row in rows)
                 {
                     var id = EntityText(row, "ID");
@@ -458,8 +472,8 @@ public sealed partial class U9OpenApiClient
                 }
                 if (cached is null && session.Cycle is { } cycle)
                 {
-                    if (unchangedChecksum is not null)
-                        await cycle.Store.TouchPageAsync(cycle, query.Key, page, unchangedChecksum, cancellationToken);
+                    if (unchanged is not null)
+                        await cycle.Store.TouchPageAsync(cycle, query.Key, page, unchanged, cancellationToken);
                     else if (cycle.CheckpointsEnabled || query.Versioned && rows.Length > 0 && rows.All(row => HasVersion(row)))
                         await cycle.Store.SavePageAsync(cycle, query.Key, page, PackPage(rows), cancellationToken);
                     // 完整页已校验并持久化后再清理拆分断点，中断时优先复用完整页。
@@ -546,10 +560,20 @@ public sealed partial class U9OpenApiClient
         }
     }
 
+    private static bool TryGetEntityProperty(JsonElement row, string name, out JsonElement value) =>
+        row.ValueKind == JsonValueKind.Object && row.TryGetProperty(name, out value) || TryGet(row, name, out value);
+
     private static string? EntityText(JsonElement row, string path)
     {
-        foreach (var part in path.Split('.'))
-            if (!TryGet(row, part, out row)) return null;
+        if (!path.Contains('.'))
+        {
+            if (!TryGetEntityProperty(row, path, out row)) return null;
+        }
+        else
+        {
+            foreach (var part in path.Split('.'))
+                if (!TryGetEntityProperty(row, part, out row)) return null;
+        }
         return row.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? null : row.ToString();
     }
     private static string? ProcurementText(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

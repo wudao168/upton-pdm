@@ -9,11 +9,12 @@ public interface IProcurementReadStore
 {
     Task<ProcurementReadCycle> BeginReadAsync(Guid runId, string scopeKey, Guid? baseline,
         DateTimeOffset now, U9ProcurementSyncTuning tuning, CancellationToken ct);
-    Task<ProcurementCachedPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct);
+    // 返回归属只用于区分同轮断点和需重新核对的候选页，不能凭查询键直接接管旧页。
+    Task<ProcurementStoredPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct);
     Task<ProcurementCachedPage?> FindCheckpointPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct) =>
         Task.FromResult<ProcurementCachedPage?>(null);
     Task SavePageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementCachedPage data, CancellationToken ct);
-    Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, byte[] checksum, CancellationToken ct);
+    Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementStoredPage verified, CancellationToken ct);
     Task ResetCheckpointAsync(ProcurementReadCycle cycle, string queryKey, CancellationToken ct) => Task.CompletedTask;
     async Task ResetCheckpointsAsync(ProcurementReadCycle cycle, IReadOnlyCollection<string> queryKeys, CancellationToken ct)
     {
@@ -21,7 +22,8 @@ public interface IProcurementReadStore
     }
 }
 
-public sealed record ProcurementCachedPage(byte[] Payload, byte[] Checksum);
+public record ProcurementCachedPage(byte[] Payload, byte[] Checksum);
+public sealed record ProcurementStoredPage(Guid CycleId, byte[] Payload, byte[] Checksum) : ProcurementCachedPage(Payload, Checksum);
 
 public sealed class ProcurementBatchesPendingException(int count) : PdmRuleException(
     $"有 {count}{MessageSuffix}")

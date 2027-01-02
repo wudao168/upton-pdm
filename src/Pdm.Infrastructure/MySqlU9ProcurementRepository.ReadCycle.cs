@@ -57,14 +57,14 @@ public sealed partial class MySqlU9ProcurementRepository
         };
     }
 
-    public async Task<ProcurementCachedPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct)
+    public async Task<ProcurementStoredPage?> FindPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct)
     {
-        if (cycle.Full && !cycle.Resuming) return null;
+        if (cycle.Full && !(cycle.Resuming && cycle.CheckpointsEnabled)) return null;
         await using var connection = await OpenAsync(ct);
-        return await connection.QuerySingleOrDefaultAsync<ProcurementCachedPage>(new CommandDefinition("""
-            SELECT payload AS Payload, checksum AS Checksum FROM u9_procurement_read_page
-            WHERE read_slot=@Slot AND query_key=@queryKey AND page_number=@page AND (@incremental OR cycle_id=@CycleId)
-            """, new { queryKey, page, incremental = !cycle.Full, cycle.CycleId, cycle.Slot }, cancellationToken: ct));
+        return await connection.QuerySingleOrDefaultAsync<ProcurementStoredPage>(new CommandDefinition("""
+            SELECT cycle_id AS CycleId, payload AS Payload, checksum AS Checksum FROM u9_procurement_read_page
+            WHERE read_slot=@Slot AND query_key=@queryKey AND page_number=@page
+            """, new { queryKey, page, cycle.Slot }, cancellationToken: ct));
     }
 
     public async Task<ProcurementCachedPage?> FindCheckpointPageAsync(ProcurementReadCycle cycle, string queryKey, int page, CancellationToken ct)
@@ -96,15 +96,18 @@ public sealed partial class MySqlU9ProcurementRepository
     }
 
     // 命名锁之外再核对本次执行所有权。失去执行权的旧进程不能更新新一轮的页。
-    public async Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, byte[] checksum, CancellationToken ct)
+    public async Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementStoredPage verified, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
-        await connection.ExecuteAsync(new CommandDefinition("""
+        var updated = await connection.ExecuteAsync(new CommandDefinition("""
             UPDATE u9_procurement_read_page p JOIN u9_procurement_read_cycle c ON c.id=p.read_slot
             SET p.cycle_id=c.cycle_id
-            WHERE p.query_key=@queryKey AND p.page_number=@page AND p.checksum=@checksum
+            WHERE p.query_key=@queryKey AND p.page_number=@page AND p.checksum=@Checksum AND p.cycle_id=@owner
+                AND c.scope_key=@ScopeKey AND c.baseline_id <=> @Baseline
                 AND c.id=@Slot AND c.attempt_id=@RunId AND c.cycle_id=@CycleId AND c.completed=0
-            """, new { queryKey, page, checksum, cycle.CycleId, cycle.RunId, cycle.Slot }, cancellationToken: ct));
+            """, new { queryKey, page, verified.Checksum, owner = verified.CycleId, cycle.ScopeKey, cycle.Baseline,
+                cycle.CycleId, cycle.RunId, cycle.Slot }, cancellationToken: ct));
+        if (updated != 1) throw new PdmRuleException("备料断点在核对期间发生变化，已保留原快照，请刷新同步状态。");
     }
 
     public async Task SavePageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementCachedPage data, CancellationToken ct)

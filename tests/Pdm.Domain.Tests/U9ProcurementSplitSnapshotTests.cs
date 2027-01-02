@@ -58,8 +58,24 @@ public sealed partial class U9ProcurementServiceTests
             clock.Advance(61);
             handler.IssueFailure = true;
             handler.BadId = 4567;
+            // 模拟旧版只跳过失败页，随后解除整轮归属。此连接只能使用本测试的无网络隔离库。
+            client = new U9OpenApiClient(http, procurementTuning: new() { PageSize = 100, SplitRequestLimit = 0 });
+            await Assert.ThrowsAsync<ProcurementBatchesPendingException>(() => Run());
+            await using var sql = new MySqlConnection(connection.ConnectionString);
+            await sql.ExecuteAsync("DELETE FROM u9_procurement_read_page WHERE page_number=46");
+            var detached = Guid.NewGuid();
+            await sql.ExecuteAsync("UPDATE u9_procurement_read_page SET cycle_id=@detached", new { detached });
+            Assert.Equal(47, await sql.QuerySingleAsync<int>("SELECT COUNT(*) FROM u9_procurement_read_page WHERE page_number>1") + 1);
+            handler.ResetCounters();
+            client = new U9OpenApiClient(http, procurementTuning: tuning);
             await Assert.ThrowsAsync<ProcurementBatchesPendingException>(() => Run());
             var failed = (await store.GetLatestRunAsync(default))!.SavedProgress!;
+            Assert.True(failed.Resuming);
+            Assert.Equal(4623, failed.ReusedRows);
+            Assert.Equal(47, failed.ReusedPages);
+            Assert.Equal(0, failed.CheckpointPages);
+            Assert.Equal(99, handler.DetailRows);
+            Assert.Equal(0, await sql.QuerySingleAsync<int>("SELECT COUNT(*) FROM u9_procurement_read_page WHERE cycle_id=@detached", new { detached }));
             Assert.Equal(1, failed.SkippedRows);
             var gap = Assert.Single(failed.PageGaps);
             Assert.Equal("材料出库", gap.Stage);

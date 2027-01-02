@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Globalization;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Upton.Pdm.Application;
@@ -19,6 +20,14 @@ public sealed partial class U9OpenApiClient
         public bool StandardOrders => entity == PurchaseOrderEntity && (fields == TrackingOrderFields || fields == CollectionOrderFields);
         public bool ProbeSharedOrders { get; set; } = true;
         public bool SharedPageMatched { get; set; }
+        public bool MembershipChanged { get; set; }
+        private int? observedTotal;
+        public bool TotalChanged { get; private set; }
+        public void ObserveTotal(int total)
+        {
+            observedTotal ??= total;
+            if (total != observedTotal) TotalChanged = true;
+        }
         public int Batch => batch;
         public int Batches => batches;
         public bool CanFilterIds => stage?.EndsWith(".Missing", StringComparison.Ordinal) != true;
@@ -28,6 +37,32 @@ public sealed partial class U9OpenApiClient
         // 关联表字段和累计收货量可能独立变化，逐次读取实际值。
         public string[] Index { get; } = ["ID", "SysVersion", "ModifiedOn",
             .. fields.Where(f => f.Contains('.') || f is "Status" or "TotalRecievedQtyTU")];
+        private (string Root, string[] Fields)[]? groups;
+
+        // 同一单头只比较一次。两个投影返回的对象不完全相同时，仍逐字段按原规则核对。
+        public bool MatchesStoredIndex(JsonElement row, JsonElement index)
+        {
+            if (!HasVersion(index)) return false;
+            groups ??= Index.GroupBy(f => f.Split('.')[0]).Select(g => (g.Key, g.ToArray())).ToArray();
+            foreach (var (root, members) in groups)
+            {
+                var hasRow = TryGetEntityProperty(row, root, out var before);
+                var hasIndex = TryGetEntityProperty(index, root, out var after);
+                if (!hasRow && !hasIndex) continue;
+                if (hasRow && hasIndex && JsonMarshal.GetRawUtf8Value(before).SequenceEqual(JsonMarshal.GetRawUtf8Value(after))) continue;
+                foreach (var member in members)
+                    if (EntityText(row, member) != EntityText(index, member)) return false;
+            }
+            return true;
+        }
+
+        public bool ContainsIds(IEnumerable<string> ids) =>
+            filters.OfType<ProcurementCondition>().FirstOrDefault(f => f.Field == "ID") is not { } existing ||
+            ids.ToHashSet(StringComparer.Ordinal).IsSubsetOf(existing.Value.Split(','));
+
+        public object[] RestrictToIds(string[] ids) =>
+            [.. filters.Where(f => f is not ProcurementCondition { Field: "ID" }), ProcurementFilter("ID", ids)];
+
         public string Key { get; } = session.Cycle is null ? "" : Convert.ToHexString(SHA256.HashData(
             session.Cycle.Slot == 1
                 ? JsonSerializer.SerializeToUtf8Bytes(new { session.Cycle.ScopeKey, entity, fields, filters, session.PageSize })
@@ -70,34 +105,51 @@ public sealed partial class U9OpenApiClient
         }
     }
 
-    private readonly record struct PageRead(JsonElement[] Rows, byte[]? UnchangedChecksum = null, string? SplitKey = null);
+    private readonly record struct PageRead(JsonElement[] Rows, ProcurementStoredPage? Unchanged = null, string? SplitKey = null);
+
+    private static Dictionary<string, JsonElement>? IndexStoredRows(JsonElement[]? rows, int pageSize)
+    {
+        if (rows is not { Length: > 0 } || rows.Length > pageSize) return null;
+        var indexed = new Dictionary<string, JsonElement>(rows.Length, StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            var id = EntityText(row, "ID");
+            if (string.IsNullOrWhiteSpace(id) || !indexed.TryAdd(id, row)) return null;
+        }
+        return indexed;
+    }
 
     private async Task<PageRead> ReadVerifiedPageAsync(string baseUrl, ProcurementReadSession session,
-        ProcurementPageQuery query, int page, U9ProcurementTimings.Measurement? timing, CancellationToken ct)
+        ProcurementPageQuery query, int page, ProcurementStoredPage? cached, U9ProcurementTimings.Measurement? timing, CancellationToken ct)
     {
         var cycle = session.Cycle;
-        var cached = cycle is null || !query.Versioned || (cycle.Full && !cycle.Resuming) ? null :
-            await cycle.Store.FindPageAsync(cycle, query.Key, page, ct);
         var oldRows = UnpackPage<JsonElement[]>(cached);
+        var previous = IndexStoredRows(oldRows, session.PageSize);
         var reused = 0;
         var unchangedCachedPage = false;
-        var fallback = cached is not null && oldRows is null;
+        var fallback = cached is not null && previous is null;
         JsonElement[] rows;
         try
         {
-            if (oldRows is { Length: > 0 } && query.Versioned)
+            if (oldRows is not null && previous is not null && query.Versioned)
             {
+                using var verify = cycle?.Resuming == true ? U9SyncTrace.Stage("核对旧备料断点") : null;
                 var index = await FetchPageAsync(baseUrl, session, query, query.Index, query.Filters, page,
-                    "核对版本", timing, ct, true);
-                var previous = oldRows.ToDictionary(row => EntityText(row, "ID")!, StringComparer.Ordinal);
+                    cycle?.Resuming == true ? "核对旧断点" : "核对版本", timing, ct, true);
                 var changed = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-                foreach (var item in index)
+                var sameOrder = index.Length == oldRows.Length;
+                for (var i = 0; i < index.Length; i++)
                 {
+                    var item = index[i];
                     var id = EntityText(item, "ID")!;
-                    if (!previous.TryGetValue(id, out var old) || !MatchesIndex(old, item, query.Index))
+                    sameOrder = sameOrder && EntityText(oldRows[i], "ID") == id;
+                    if (!previous.TryGetValue(id, out var old) || !query.MatchesStoredIndex(old, item))
                         changed.Add(id, item);
                 }
-                unchangedCachedPage = changed.Count == 0 && index.Length == oldRows.Length;
+                // 重新排序时按当前清单重新落盘，防止下次直接续读又回到旧顺序。
+                if (index.Length != oldRows.Length || changed.Keys.Any(id => !previous.ContainsKey(id)))
+                    query.MembershipChanged = true;
+                unchangedCachedPage = changed.Count == 0 && sameOrder;
                 if (index.Length >= oldRows.Length && query.StandardOrders && session.PurchaseOrders is { } reader)
                 {
                     var sharedRows = 0;
@@ -110,16 +162,21 @@ public sealed partial class U9OpenApiClient
                     }
                     RecordSharedOrders(sharedRows);
                 }
-                // 变短的页（含突然变空）需再用原明细投影确认，防止不完整的清单被当成删除。
-                if (index.Length < oldRows.Length || changed.Count > 0 && (!query.CanFilterIds || changed.Count == index.Length ||
-                    changed.Values.Any(item => !HasVersion(item))))
+                if (unchangedCachedPage)
                 {
-                    // 无版本、整页变化或已有 ID 限制时按原条件复读本页，不拼接不确定的行。
+                    rows = oldRows;
+                    reused = rows.Length;
+                }
+                // 变短的页（含突然变空）需再用原明细投影确认，防止不完整的清单被当成删除。
+                else if (index.Length < oldRows.Length || changed.Count > 0 && (changed.Count == index.Length ||
+                    changed.Values.Any(item => !HasVersion(item)) || changed.Keys.Any(id => id.Contains(','))))
+                {
+                    // 无版本、整页变化或无法安全限定行号时按原条件复读本页。
                     fallback = true;
                     rows = await ReadOrderDetailPageAsync(baseUrl, session, query, query.Details, query.Filters, page,
                         "重读整页", timing, ct, true);
                     if (!rows.Select(x => EntityText(x, "ID")).ToHashSet().SetEquals(index.Select(x => EntityText(x, "ID"))))
-                        throw new PdmRuleException("U9C采购分页范围在核对时发生变化，已保留上次采购快照。");
+                        throw IncompleteVerification("U9C采购分页范围在核对时发生变化，已保留上次采购快照。");
                 }
                 else
                 {
@@ -127,17 +184,18 @@ public sealed partial class U9OpenApiClient
                     {
                         var ids = batch.Ids;
                         var pending = ids.ToHashSet(StringComparer.Ordinal);
-                        object[] filters = [.. query.Filters, ProcurementFilter("ID", ids)];
+                        if (!query.ContainsIds(ids)) throw IncompleteVerification("U9C采购变更行超出原关联范围。");
+                        var filters = query.RestrictToIds(ids);
                         var details = await ReadProcurementChangesAsync(baseUrl, session, query, batch, filters, changed, timing, ct);
                         foreach (var row in details)
                         {
                             var id = EntityText(row, "ID")!;
                             if (!pending.Remove(id) || !MatchesIndex(row, changed[id], query.Index))
-                                throw new PdmRuleException("U9C采购变更行的版本或范围已变化，已保留上次采购快照。");
+                                throw IncompleteVerification("U9C采购变更行的版本或范围已变化，已保留上次采购快照。");
                             previous[id] = row;
                         }
                         if (pending.Count > 0)
-                            throw new PdmRuleException("U9C采购变更行读取不完整，已保留上次采购快照。");
+                            throw IncompleteVerification("U9C采购变更行读取不完整，已保留上次采购快照。");
                     }
                     // 仅保留本轮仍存在且在范围内的 ID，删除、撤销、改挂项目和分页移动均由本轮驱动。
                     rows = index.Select(item => previous[EntityText(item, "ID")!]).ToArray();
@@ -170,7 +228,12 @@ public sealed partial class U9OpenApiClient
         if (query.Versioned && rows.Length > 0 && !rows.All(row => HasVersion(row))) fallback = true;
         if (query.Fields.Length > 1)
             session.Timings?.VerifiedPage(reused, rows.Length - reused, fallback);
-        return new(rows, unchangedCachedPage ? cached?.Checksum : null);
+        if (cycle?.Resuming == true && cached is not null && reused > 0)
+            U9SyncTrace.Count("核对后复用旧备料明细", reused, 1);
+        return new(rows, unchangedCachedPage ? cached : null);
+
+        PdmRuleException IncompleteVerification(string reason) => session.CanDefer(ct) && cycle?.Resuming == true
+            ? new ProcurementPageUnavailableException(reason) : new PdmRuleException(reason);
     }
 
     private sealed record ProcurementChangeBatch(string[] Ids, string? DateValues);
@@ -307,6 +370,9 @@ public sealed partial class U9OpenApiClient
                     throw PageValidationFailure($"U9C采购实体分页返回空或重复ID：{query.Entity}；保留上一份快照。");
             }
             var count = ReadInt(root, "TotalCount");
+            // 只比较同一查询的页，不能把按 ID 补读的子集数量当作整批总数。
+            if (session.Cycle is { Resuming: true } && ReferenceEquals(filters, query.Filters) && count is > 0)
+                query.ObserveTotal(count.Value);
             if ((session.Cycle is not null || query.StandardOrders && versioned) && (rows.Length > size || count is > 0 and var total &&
                 rows.Length != Math.Clamp(total - (long)(page - 1) * size, 0, size)))
                 throw PageValidationFailure("U9C采购明细与返回总数不符，已保留上次采购快照。");
