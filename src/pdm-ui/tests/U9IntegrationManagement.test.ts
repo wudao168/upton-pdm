@@ -369,7 +369,12 @@ describe('U9IntegrationManagement', () => {
         id: 'full-run', triggerKind: 'Full', status: 'Failed', canResume: true,
         lastError: '有 1 个批次待补读。其余批次已继续处理，完整快照将在补齐后更新。',
         startedAt: '2027-01-01T00:00:00Z', completedAt: '2027-01-01T00:10:00Z',
-        progress: { stage: '材料出库', elapsedMs: 600000, pending: [], stages: [], deferredBatches: 1, checkpointPages: 2609 },
+        progress: {
+          stage: '材料出库', elapsedMs: 600000, pending: [], stages: [], deferredBatches: 1, checkpointPages: 2609,
+          splitPages: 2, recoveredPages: 1, splitRequests: 32, skippedRows: 1, reusedSplitRows: 999,
+          pageGaps: [{ stage: '材料出库', scope: '项目号', batch: 1, page: 46, pendingRows: 1,
+            skippedPositions: [678], reason: 'U9C 单行查询返回 500，已跳过并保留缺口' }],
+        },
       },
     })
     const wrapper = mountPage()
@@ -382,6 +387,12 @@ describe('U9IntegrationManagement', () => {
       const card = wrapper.get('[aria-label="U9C 备料同步"]')
       expect(card.text()).toContain('等待补读')
       expect(card.text()).toContain('从断点直接恢复 2,609 页')
+      expect(card.text()).toContain('异常页 2 页 · 已拆分恢复 1 页')
+      expect(card.text()).toContain('复用页内明细 999 行')
+      expect(card.text()).toContain('跳过 1 行待补读')
+      expect(card.get('.page-gaps').text()).toContain('第 46 页')
+      expect(card.get('.page-gaps').text()).toContain('页内第 678 行')
+      expect(card.get('.page-gaps').text()).toContain('U9C 单行查询返回 500')
       await card.findAll('button').find(button => button.text() === '继续同步')!.trigger('click')
       await flushPromises()
       expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token', 'resume', '', 'full-run')

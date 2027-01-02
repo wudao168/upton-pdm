@@ -2926,6 +2926,12 @@ export interface U9ProcurementProgress {
   fallbackPages?: number
   checkpointPages?: number
   deferredBatches?: number
+  splitPages?: number
+  recoveredPages?: number
+  splitRequests?: number
+  skippedRows?: number
+  reusedSplitRows?: number
+  pageGaps?: { stage: string; scope: string; batch: number; page: number; reason: string; pendingRows: number | null; skippedPositions: number[] }[]
   failedPage?: { scope: string; page: number; elapsedMs: number; batch: number; batches: number; action: string } | null
   projectCount?: number | null
   pages: number

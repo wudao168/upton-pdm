@@ -45,12 +45,25 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
       <span v-if="progress?.reusedRows">已复用 {{ progress.reusedRows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.resuming || progress?.checkpointPages">从断点直接恢复 {{ (progress.checkpointPages ?? 0).toLocaleString('zh-CN') }} 页</span>
       <span v-if="progress?.deferredBatches">待补读 {{ progress.deferredBatches.toLocaleString('zh-CN') }} 批</span>
+      <span v-if="progress?.splitPages">异常页 {{ progress.splitPages }} 页 · 已拆分恢复 {{ progress.recoveredPages ?? 0 }} 页</span>
+      <span v-if="progress?.splitRequests">拆分及核对 {{ progress.splitRequests }} 次</span>
+      <span v-if="progress?.reusedSplitRows">复用页内明细 {{ progress.reusedSplitRows.toLocaleString('zh-CN') }} 行</span>
+      <span v-if="progress?.skippedRows" class="attention">跳过 {{ progress.skippedRows.toLocaleString('zh-CN') }} 行待补读</span>
       <span v-if="progress?.loadedRows">已读明细 {{ progress.loadedRows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.fallbackPages">整页重读 {{ progress.fallbackPages }} 页</span>
       <span v-if="progress?.retries">重试 {{ progress.retries }} 次</span>
       <span v-if="progress?.renewals">重新认证 {{ progress.renewals }} 次</span>
     </div>
-    <p v-if="!live && progress?.failedPage" class="attention">
+    <details v-if="progress?.pageGaps?.length" class="page-gaps">
+      <summary>查看待补读明细（{{ progress.pageGaps.length }} 页{{ progress.pageGaps.length >= 20 ? '，最多显示前 20 页' : '' }}） · 补齐前保留原快照</summary>
+      <p v-for="(gap, index) in progress.pageGaps" :key="index">
+        <b>{{ gap.stage }} · {{ gap.scope }}第 {{ gap.batch }} 批 · 第 {{ gap.page }} 页</b>
+        <span v-if="gap.pendingRows != null"> · 待补读 {{ gap.pendingRows }} 行</span>
+        <span v-if="gap.skippedPositions.length"> · 页内第 {{ gap.skippedPositions.join('、') }} 行</span>
+        <span> · {{ gap.reason }}</span>
+      </p>
+    </details>
+    <p v-if="!live && progress?.failedPage && !progress.pageGaps?.length" class="attention">
       {{ progress.failedPage.scope }} · 第 {{ progress.failedPage.batch }} / {{ progress.failedPage.batches }} 批 · 第 {{ progress.failedPage.page }} 页 · {{ progress.failedPage.action }}
     </p>
     <div v-if="live && progress?.pending.length" class="page-reads">
@@ -90,4 +103,6 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
 .stage-list > .current { background: var(--el-color-primary-light-9); box-shadow: inset 0 0 0 1px var(--el-color-primary) }
 p { margin: 0; color: var(--pdm-muted); font-size: var(--pdm-font-size-caption); line-height: 1.5 }
 .attention { color: var(--pdm-orange); font-size: var(--pdm-font-size-body) }
+.page-gaps summary { cursor: pointer; color: var(--pdm-orange) }
+.page-gaps p { margin-top: 6px; overflow-wrap: anywhere; font-size: var(--pdm-font-size-body) }
 </style>

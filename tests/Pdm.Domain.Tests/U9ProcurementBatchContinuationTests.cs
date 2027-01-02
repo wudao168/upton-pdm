@@ -7,7 +7,7 @@ using Upton.Pdm.Infrastructure;
 
 namespace Upton.Pdm.Domain.Tests;
 
-public sealed class U9ProcurementBatchContinuationTests
+public sealed partial class U9ProcurementBatchContinuationTests
 {
     [Theory]
     [InlineData("开立", false)]
@@ -69,7 +69,8 @@ public sealed class U9ProcurementBatchContinuationTests
     {
         using var handler = new IssueFixture();
         using var http = new HttpClient(handler);
-        var tuning = new U9ProcurementSyncTuning { PageSize = 2, ScopeBatchSize = 1 };
+        // 关闭拆分时仍允许整页跳过、逐页续传。
+        var tuning = new U9ProcurementSyncTuning { PageSize = 2, ScopeBatchSize = 1, SplitRequestLimit = 0 };
         var client = new U9OpenApiClient(http, procurementTuning: tuning);
         var store = new CheckpointStore();
         var cycle = new ProcurementReadCycle(store, Guid.NewGuid(), Guid.NewGuid(), "fixture", null, true, false, 168)

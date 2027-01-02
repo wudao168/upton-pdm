@@ -18,8 +18,16 @@ public sealed record U9ProcurementProgress(
     public int FallbackPages { get; init; }
     public int CheckpointPages { get; init; }
     public int DeferredBatches { get; init; }
+    public int SplitPages { get; init; }
+    public int RecoveredPages { get; init; }
+    public int SplitRequests { get; init; }
+    public int SkippedRows { get; init; }
+    public int ReusedSplitRows { get; init; }
+    public IReadOnlyList<U9ProcurementPageGap> PageGaps { get; init; } = [];
     public U9ProcurementPageProgress? FailedPage { get; init; }
 }
+public sealed record U9ProcurementPageGap(string Stage, string Scope, int Batch, int Page, string Reason,
+    int? PendingRows, IReadOnlyList<int> SkippedPositions);
 public sealed record U9ProcurementStageProgress(string Name, long ElapsedMs, int Pages, long Rows);
 public sealed record U9ProcurementPageProgress(string Scope, int Page, long ElapsedMs, int Batch = 1, int Batches = 1,
     string Action = "读取明细");
@@ -37,6 +45,8 @@ public sealed class U9ProcurementTimings
     private long reusedRows, loadedRows;
     private int reusedPages, fallbackPages;
     private int checkpointPages, deferredBatches;
+    private int splitPages, recoveredPages, splitRequests, skippedRows, reusedSplitRows;
+    private readonly List<U9ProcurementPageGap> pageGaps = [];
     private U9ProcurementPageProgress? failedPage;
     private readonly long started = Stopwatch.GetTimestamp();
     private long lastAdvance = Stopwatch.GetTimestamp();
@@ -100,6 +110,8 @@ public sealed class U9ProcurementTimings
                 Mode = incremental ? "增量核对" : "全量核对", Resuming = resuming, FullCheckHours = fullCheckHours,
                 ReusedRows = reusedRows, LoadedRows = loadedRows, ReusedPages = reusedPages, FallbackPages = fallbackPages,
                 CheckpointPages = checkpointPages, DeferredBatches = deferredBatches,
+                SplitPages = splitPages, RecoveredPages = recoveredPages, SplitRequests = splitRequests,
+                SkippedRows = skippedRows, ReusedSplitRows = reusedSplitRows, PageGaps = pageGaps.ToArray(),
                 FailedPage = failedPage
             };
         }
@@ -195,6 +207,21 @@ public sealed class U9ProcurementTimings
                 owner.failedPage ??= owner.pending.TryGetValue(scope, out var read)
                     ? new(scope, read.Page, (long)Stopwatch.GetElapsedTime(read.Start).TotalMilliseconds, batch, batches, read.Action)
                     : new(scope, page, 0, batch, batches, "核对明细");
+            }
+        }
+
+        public void BeginSplit() { lock (owner.stages) owner.splitPages++; }
+        public void SplitRequest() { lock (owner.stages) owner.splitRequests++; }
+        public void ReuseSplitRows(int count) { lock (owner.stages) owner.reusedSplitRows += count; }
+        public void RecoveredPage() { lock (owner.stages) owner.recoveredPages++; }
+        public void RecordGap(int batch, int page, string reason, int? pendingRows, IReadOnlyList<int> positions)
+        {
+            lock (owner.stages)
+            {
+                owner.skippedRows += positions.Count;
+                // 只保存页内序号，不把业务 ID、请求或接口原文写入进度。
+                if (owner.pageGaps.Count < 20)
+                    owner.pageGaps.Add(new(commonName ?? "备料", scope ?? "明细", batch, page, reason, pendingRows, positions.ToArray()));
             }
         }
 

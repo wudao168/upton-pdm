@@ -14,9 +14,10 @@ public sealed partial class U9OpenApiClient
     private const int ProcurementShipmentBatchSize = 100;
     private const string PurchaseReceiptType = "RCV01";
     private const string PurchaseOrderEntity = "UFIDA.U9.PM.PO.POLine";
-    private sealed class ProcurementPageUnavailableException(string message, int? sourceCode = null) : PdmRuleException(message)
+    private sealed class ProcurementPageUnavailableException(string message, int? sourceCode = null, bool knownGap = false) : PdmRuleException(message)
     {
         public int? SourceCode { get; } = sourceCode;
+        public bool KnownGap { get; } = knownGap;
     }
     private static readonly string[] TrackingOrderFields = ["ID", "DocLineNo", "PurchaseOrder.Org.Code", "PurchaseOrder.DocNo",
         "PurchaseOrder.BusinessDate", "CreatedOn", "Project.Code", "Project.ShortName", "SeiBanCode", "ItemInfo.ItemCode",
@@ -363,10 +364,12 @@ public sealed partial class U9OpenApiClient
             }
         }
 
+        public void ReportActivity() => pageRead?.Invoke();
+
         public void CompletePage()
         {
             Interlocked.Increment(ref pagesRead);
-            pageRead?.Invoke();
+            ReportActivity();
         }
 
         public void RecordFailure(string entity, int page) =>
@@ -409,9 +412,10 @@ public sealed partial class U9OpenApiClient
             for (; ; page++)
             {
                 var cached = session.Cycle is { Resuming: true, CheckpointsEnabled: true } resume
-                    ? UnpackPage(await resume.Store.FindCheckpointPageAsync(resume, query.Key, page, cancellationToken)) : null;
+                    ? UnpackPage<JsonElement[]>(await resume.Store.FindCheckpointPageAsync(resume, query.Key, page, cancellationToken)) : null;
                 JsonElement[] rows;
                 byte[]? unchangedChecksum = null;
+                string? splitKey = null;
                 if (cached is not null)
                 {
                     rows = cached;
@@ -423,15 +427,15 @@ public sealed partial class U9OpenApiClient
                 {
                     try
                     {
-                        (rows, unchangedChecksum) = await ReadVerifiedPageAsync(baseUrl, session, query, page, timing, cancellationToken);
+                        (rows, unchangedChecksum, splitKey) = await ReadRecoverablePageAsync(baseUrl, session, query, page, timing, cancellationToken);
                     }
                     catch (ProcurementPageUnavailableException error) when (session.Cycle?.DeferUnavailableBatches == true)
                     {
                         RecordPageFailure(error);
                         pending ??= error;
                         // 一页失败后尝试下一页。连续两页均失败时把后续交给下一轮，避免在未知末页的情况下反复请求。
-                        if (previousPageFailed) break;
-                        previousPageFailed = true;
+                        if (previousPageFailed && !error.KnownGap) break;
+                        previousPageFailed = !error.KnownGap;
                         continue;
                     }
                     if (session.Timings is null && stage is not null) U9SyncTrace.Count(stage, rows.Length, 1);
@@ -458,6 +462,9 @@ public sealed partial class U9OpenApiClient
                         await cycle.Store.TouchPageAsync(cycle, query.Key, page, unchangedChecksum, cancellationToken);
                     else if (cycle.CheckpointsEnabled || query.Versioned && rows.Length > 0 && rows.All(row => HasVersion(row)))
                         await cycle.Store.SavePageAsync(cycle, query.Key, page, PackPage(rows), cancellationToken);
+                    // 完整页已校验并持久化后再清理拆分断点，中断时优先复用完整页。
+                    if (splitKey is not null)
+                        await cycle.Store.ResetCheckpointAsync(cycle, splitKey, cancellationToken);
                 }
                 if (rows.Length < session.PageSize) break;
             }

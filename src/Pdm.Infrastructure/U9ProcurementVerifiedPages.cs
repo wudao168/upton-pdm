@@ -46,7 +46,7 @@ public sealed partial class U9OpenApiClient
         return true;
     }
 
-    private static ProcurementCachedPage PackPage(JsonElement[] rows)
+    private static ProcurementCachedPage PackPage<T>(T rows)
     {
         using var output = new MemoryStream();
         using (var stream = new BrotliStream(output, CompressionLevel.Fastest, leaveOpen: true))
@@ -55,14 +55,14 @@ public sealed partial class U9OpenApiClient
         return new(payload, SHA256.HashData(payload));
     }
 
-    private static JsonElement[]? UnpackPage(ProcurementCachedPage? stored)
+    private static T? UnpackPage<T>(ProcurementCachedPage? stored) where T : class
     {
         if (stored is null || !SHA256.HashData(stored.Payload).AsSpan().SequenceEqual(stored.Checksum)) return null;
         try
         {
             using var input = new MemoryStream(stored.Payload);
             using var stream = new BrotliStream(input, CompressionMode.Decompress);
-            return JsonSerializer.Deserialize<JsonElement[]>(stream);
+            return JsonSerializer.Deserialize<T>(stream);
         }
         catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException)
         {
@@ -70,13 +70,15 @@ public sealed partial class U9OpenApiClient
         }
     }
 
-    private async Task<(JsonElement[] Rows, byte[]? UnchangedChecksum)> ReadVerifiedPageAsync(string baseUrl, ProcurementReadSession session,
+    private readonly record struct PageRead(JsonElement[] Rows, byte[]? UnchangedChecksum = null, string? SplitKey = null);
+
+    private async Task<PageRead> ReadVerifiedPageAsync(string baseUrl, ProcurementReadSession session,
         ProcurementPageQuery query, int page, U9ProcurementTimings.Measurement? timing, CancellationToken ct)
     {
         var cycle = session.Cycle;
         var cached = cycle is null || !query.Versioned || (cycle.Full && !cycle.Resuming) ? null :
             await cycle.Store.FindPageAsync(cycle, query.Key, page, ct);
-        var oldRows = UnpackPage(cached);
+        var oldRows = UnpackPage<JsonElement[]>(cached);
         var reused = 0;
         var unchangedCachedPage = false;
         var fallback = cached is not null && oldRows is null;
@@ -168,7 +170,7 @@ public sealed partial class U9OpenApiClient
         if (query.Versioned && rows.Length > 0 && !rows.All(row => HasVersion(row))) fallback = true;
         if (query.Fields.Length > 1)
             session.Timings?.VerifiedPage(reused, rows.Length - reused, fallback);
-        return (rows, unchangedCachedPage ? cached?.Checksum : null);
+        return new(rows, unchangedCachedPage ? cached?.Checksum : null);
     }
 
     private sealed record ProcurementChangeBatch(string[] Ids, string? DateValues);
@@ -254,17 +256,18 @@ public sealed partial class U9OpenApiClient
 
     private async Task<JsonElement[]> FetchPageAsync(string baseUrl, ProcurementReadSession session,
         ProcurementPageQuery query, string[] fields, object[] filters, int page, string operation,
-        U9ProcurementTimings.Measurement? timing, CancellationToken ct, bool versioned)
+        U9ProcurementTimings.Measurement? timing, CancellationToken ct, bool versioned, SplitRequest? split = null)
     {
-        timing?.BeginPage(page, query.Batch, query.Batches, operation);
+        var size = split?.Size ?? session.PageSize;
+        timing?.BeginPage(split?.OriginalPage ?? page, query.Batch, query.Batches, operation);
         var payload = JsonSerializer.Serialize(new { EntityFullName = query.Entity, ReturnFields = fields,
-            PageIndex = page, PageSize = session.PageSize, Filters = filters });
+            PageIndex = page, PageSize = size, Filters = filters });
         var renew = session.Renew;
         while (true)
         {
             var current = session.Current;
             var defer = session.Cycle?.DeferUnavailableBatches == true;
-            using var response = await ReadCommonEntityPageAsync(baseUrl, current.Token, payload, ct, timing, page, defer);
+            using var response = await ReadCommonEntityPageAsync(baseUrl, current.Token, payload, ct, timing, split?.OriginalPage ?? page, defer);
             if (defer && response.Headers.RetryAfter is null && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.RequestTimeout))
                 throw new ProcurementPageUnavailableException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。", (int)response.StatusCode);
             if (!response.IsSuccessStatusCode) throw new PdmRuleException($"U9C采购实体查询失败：HTTP {(int)response.StatusCode}。");
@@ -303,9 +306,16 @@ public sealed partial class U9OpenApiClient
                 if (string.IsNullOrWhiteSpace(id) || !ids.Add(id))
                     throw PageValidationFailure($"U9C采购实体分页返回空或重复ID：{query.Entity}；保留上一份快照。");
             }
-            if ((session.Cycle is not null || query.StandardOrders && versioned) && (rows.Length > session.PageSize || ReadInt(root, "TotalCount") is > 0 and var total &&
-                rows.Length != Math.Clamp(total - (page - 1) * session.PageSize, 0, session.PageSize)))
+            var count = ReadInt(root, "TotalCount");
+            if ((session.Cycle is not null || query.StandardOrders && versioned) && (rows.Length > size || count is > 0 and var total &&
+                rows.Length != Math.Clamp(total - (long)(page - 1) * size, 0, size)))
                 throw PageValidationFailure("U9C采购明细与返回总数不符，已保留上次采购快照。");
+            if (split is not null)
+            {
+                split.Total = count;
+                session.ReportActivity();
+                return rows;
+            }
             timing?.Page(rows.Length);
             session.CompletePage();
             return rows;

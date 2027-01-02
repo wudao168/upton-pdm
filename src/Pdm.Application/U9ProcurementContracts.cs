@@ -72,6 +72,9 @@ public sealed class U9ProcurementSyncTuning
     public int IdleMinutes { get; init; } = 15;
     public int PageSize { get; init; } = 1000;
     public int ScopeBatchSize { get; init; } = 500;
+    // 仅用于备料同步出现 500 的明细页。限制额外查询，避免接口整体异常时逐行重试。
+    public int SplitRequestLimit { get; init; } = 64;
+    public int[]? SplitBatchSizes { get; init; }
     // 单个实体内最多同时读项目号与制番号。设为 1 时按原先顺序读取。
     public int MaxConcurrentQueries { get; init; } = 2;
     public int ShipmentBatchSize { get; init; } = 500;
