@@ -17142,18 +17142,45 @@ test('system interface configuration starts with the customer interface', async 
 })
 
 test('project procurement sync explains shared data and polls running results without starting a sync', async ({ page, baseURL }, testInfo) => {
+  test.setTimeout(75_000)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error' || message.type() === 'warning') console.log(message.type(), message.text().slice(0, 160))
+  })
   await page.context().route('**/*', route => {
     const url = new URL(route.request().url())
     return url.origin === baseURL && !url.pathname.startsWith('/api/') && url.pathname !== '/health'
       ? route.continue() : route.abort()
   })
   let running = true
+  let failed = false
   const requests: string[] = []
+  const calendar = { mode: 'Interval', every: 15, weekday: 0, monthDay: 1, at: '00:00:00' }
+  await page.route('**/api/u9-sync-policy/**', route => route.fulfill({ json:
+    route.request().url().includes('/attempts') ? [] : {
+      schedule: calendar, ordinarySchedule: { ...calendar, mode: 'Daily', every: 1, at: '02:00:00' },
+      ordinaryDocumentSchedule: calendar, historicalDocumentSchedule: calendar, recentDocumentDays: 30, progressSeconds: 5,
+    },
+  }))
   await page.route('**/api/u9-procurement-sync/**', route => {
     requests.push(route.request().method())
     if (route.request().method() !== 'GET') return route.abort()
+    if (failed) return route.fulfill({ json: {
+      settings: { autoSyncEnabled: false, syncIntervalMinutes: 60, queryPath: '' },
+      lastSuccessAt: '2026-12-22T16:11:59+08:00',
+      latestRun: { id: 'failed-run', status: 'Failed', canResume: true, triggerKind: 'Manual',
+        startedAt: '2027-01-02T17:08:53+08:00', completedAt: '2027-01-02T23:58:32+08:00',
+        lastError: 'U9C 采购明细读取不完整，未切换快照。请核对接口返回后重新刷新。',
+        progress: { stage: '核对明细', mode: '全量核对', resuming: true, projectCount: 2963, pages: 6031,
+          rows: 3972442, loadedRows: 3205605, elapsedMs: 24579000, pending: [], deferredBatches: 1,
+          stages: [{ name: '领料申请', elapsedMs: 3189000, pages: 867, rows: 859016 },
+            { name: '请购', elapsedMs: 5269300, pages: 612, rows: 607078 },
+            { name: '标准采购', elapsedMs: 6171600, pages: 1317, rows: 892647 },
+            { name: '采购入库', elapsedMs: 4486100, pages: 488, rows: 481634 },
+            { name: '材料出库', elapsedMs: 5444700, pages: 2747, rows: 1132067 }],
+          failedPage: { scope: '项目号', batch: 1, batches: 6, page: 46, action: '读取明细' } } },
+    } })
     const completedAt = running ? null : '2026-12-31T22:52:14.658+08:00'
     return route.fulfill({ json: {
       settings: { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '' },
@@ -17190,9 +17217,9 @@ test('project procurement sync explains shared data and polls running results wi
   await page.getByRole('tab', { name: '备料同步', exact: true }).click()
   const card = page.getByRole('region', { name: 'U9C 备料同步' })
   await expect(card).toContainText('用于备料、项目预算和风险统计')
-  await expect(card).toContainText('上轮结束后间隔 15 分钟')
+  await expect(card).toContainText('活跃项目 每 15 分钟')
+  await expect(card.getByRole('button', { name: '正在同步' })).toBeDisabled()
   const run = card.getByRole('button', { name: '立即同步' })
-  await expect(run).toBeDisabled()
   await expect(card.locator('dd').last()).toHaveText('239')
   await expect(card).toContainText('已校验 10 页')
   await expect(card).toContainText('断点续传 · 增量核对')
@@ -17211,7 +17238,8 @@ test('project procurement sync explains shared data and polls running results wi
   await expect.poll(() => card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
   await page.screenshot({ path: testInfo.outputPath('phone-running.png') })
   await page.setViewportSize({ width: 1786, height: 980 })
-  const minutes = card.getByRole('spinbutton')
+  await card.locator('.sync-time > summary').click()
+  const minutes = card.getByRole('group', { name: '活跃项目', exact: true }).getByRole('spinbutton')
   await minutes.fill('30')
   await minutes.blur()
   running = false
@@ -17228,7 +17256,27 @@ test('project procurement sync explains shared data and polls running results wi
   await expect(run).toBeEnabled()
   await card.screenshot({ path: testInfo.outputPath('complete.png') })
   await run.click()
-  await expect(page.getByText(/采购行未税金额用于项目预算/)).toBeVisible()
+  await expect(page.getByText(/同步成功后更新相关快照/)).toBeVisible()
+  await page.getByRole('button', { name: '取消', exact: true }).last().click()
+  failed = true
+  await card.getByRole('button', { name: '刷新状态' }).click()
+  await expect(card.locator('.u9-card-heading .el-tag')).toHaveText('同步失败')
+  await expect(card.getByRole('status')).toContainText('本轮快照未更新')
+  await expect(card).toContainText('等待补读 1 批，自动同步已关闭')
+  await expect(card).toContainText('首次异常位置 · 项目号 · 第 1 / 6 批 · 第 46 页')
+  await expect(card).toContainText('最近结束')
+  await expect(card).toContainText('最近成功')
+  await expect(card.locator('.el-alert')).toContainText('不会启动同步')
+  await expect(card.locator('.el-alert')).toContainText('请先核对本轮同步记录和服务日志')
+  await expect(page.locator('vite-error-overlay')).toHaveCount(0)
+  for (const width of [1787, 682, 390]) {
+    await page.setViewportSize({ width, height: 982 })
+    await expect.poll(() => card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+    await card.locator('h2').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: testInfo.outputPath(`pending-${width}.png`) })
+  }
+  await card.getByRole('button', { name: '继续同步' }).click()
+  await expect(page.getByText(/可能重新读取全部明细/)).toBeVisible()
   await page.getByRole('button', { name: '取消', exact: true }).last().click()
   await page.setViewportSize({ width: 780, height: 900 })
   await expect.poll(() => card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)

@@ -163,6 +163,8 @@ async function loadIntegration() {
 // 旧版同步任务可能只保存了数据库返回的英文异常，历史记录保持原样。
 function syncFailure(message?: string | null) {
   if (!message) return ''
+  if (message === 'U9C 采购明细读取不完整，未切换快照。请核对接口返回后重新刷新。')
+    return 'U9C 采购明细读取不完整。请先核对本轮同步记录和服务日志。'
   if (/connect(?:ion)? timeout expired/i.test(message))
     return '连接超时，请检查 PLM 数据库和 U9C 连接后重试。'
   if (/command timeout expired/i.test(message))
@@ -523,7 +525,7 @@ async function runProcurementSyncNow(mode = '') {
   const scope = mode === 'full' ? '全部启用项目的完整历史' : code ? `${code} 所属主子项目的完整历史` : procurementScope
   try {
     await ElMessageBox.confirm(
-      resumeId ? '后台继续上一轮同步？已保存的明细直接复用，补齐后更新快照。' : `启动后台同步并从 U9C 读取${scope}？同步成功后更新相关快照。`,
+      resumeId ? '继续上一轮备料同步？系统将复用有效断点。断点过期、范围或快照基线变化时，可能重新读取全部明细。全部核对通过后才会更新快照。' : `启动后台同步并从 U9C 读取${scope}？同步成功后更新相关快照。`,
       procurementSyncTitle,
       { confirmButtonText: resumeId ? '继续同步' : '立即同步', cancelButtonText: '取消' },
     )
@@ -717,7 +719,8 @@ const procurementSyncStatusText = computed(() => {
   const run = procurementRun.value
   if (!run) return '尚未同步'
   if (run.status === 'Running') return '同步中'
-  if (run.status === 'Failed') return run.progress?.deferredBatches ? '等待补读' : '同步失败'
+  // 跳页后还可能发生其他错误。任务结果和未补齐的批次数分别展示。
+  if (run.status === 'Failed') return '同步失败'
   if (run.status === 'Interrupted') return '同步已中断'
   if (run.status !== 'Succeeded') return '状态待确认'
   const seconds = run.progress ? Math.round(run.progress.elapsedMs / 1000)
@@ -726,7 +729,7 @@ const procurementSyncStatusText = computed(() => {
   return '同步成功 · ' + (seconds >= 60 ? Math.floor(seconds / 60) + ' 分 ' : '') + seconds % 60 + ' 秒'
 })
 const procurementSyncTagType = computed(() => procurementSyncStatus.value?.latestRun?.status === 'Succeeded' ? 'success'
-  : procurementSyncStatus.value?.latestRun?.status === 'Failed' ? procurementRun.value?.progress?.deferredBatches ? 'warning' : 'danger'
+  : procurementSyncStatus.value?.latestRun?.status === 'Failed' ? 'danger'
     : ['Running', 'Interrupted'].includes(procurementSyncStatus.value?.latestRun?.status ?? '') ? 'warning' : 'info')
 
 function formatSyncTime(value?: string | null, timeZone?: string) {
@@ -979,7 +982,12 @@ onMounted(() => {
               </template>
             </small>
           </div>
-          <U9ProcurementProgress :run="procurementRun" :active="procurementVisible" :delayed="procurementDelayed" />
+          <el-alert v-if="procurementRun?.lastError" :title="syncFailure(procurementRun.lastError)" type="error" :closable="false" show-icon>
+            <template v-if="procurementSyncStatus?.lastSuccessAt">最近成功 {{ formatSyncTime(procurementSyncStatus.lastSuccessAt) }}。</template>
+            「刷新状态」只查看进度，不会启动同步。
+          </el-alert>
+          <U9ProcurementProgress :run="procurementRun" :active="procurementVisible" :delayed="procurementDelayed"
+            :automatic="procurementSyncStatus?.settings.autoSyncEnabled" />
           <el-form label-position="top" class="u9-settings-form">
             <div class="u9-form-grid">
               <el-form-item label="自动同步"><el-switch v-model="procurementSyncForm.autoSyncEnabled" active-text="启用" inactive-text="关闭" /></el-form-item>
@@ -991,13 +999,12 @@ onMounted(() => {
             <div><dt>活跃项目预计执行</dt><dd>{{ formatSyncTime(procurementSyncStatus?.nextActiveAt) }}</dd></div>
             <div><dt>普通项目预计执行</dt><dd>{{ formatSyncTime(procurementSyncStatus?.nextOrdinaryAt) }}</dd></div>
             <div><dt>最近开始</dt><dd>{{ formatSyncTime(procurementSyncStatus?.latestRun?.startedAt) }}</dd></div>
-            <div><dt>最近完成</dt><dd>{{ formatSyncTime(procurementSyncStatus?.latestRun?.completedAt) }}</dd></div>
+            <div><dt>最近结束</dt><dd>{{ formatSyncTime(procurementSyncStatus?.latestRun?.completedAt) }}</dd></div>
             <div><dt>最近成功</dt><dd>{{ formatSyncTime(procurementSyncStatus?.lastSuccessAt) }}</dd></div>
             <div><dt>U9C源明细</dt><dd>{{ completedProcurement?.sourceRowCount ?? '—' }}</dd></div>
             <div><dt>快照明细</dt><dd>{{ completedProcurement?.storedRowCount ?? '—' }}</dd></div>
             <div><dt>项目范围</dt><dd>{{ completedProcurement?.projectCount ?? procurementRun?.progress?.projectCount ?? '—' }}</dd></div>
           </dl>
-          <el-alert v-if="procurementSyncStatus?.latestRun?.lastError" :title="syncFailure(procurementSyncStatus.latestRun.lastError)" type="error" :closable="false" show-icon />
           <U9SyncTimingSettings v-if="procurementVisible" :token="token" job="procurement" @saved="procurementPollSeconds = $event.progressSeconds; procurementScopePreview = undefined" />
         </section>
           </el-tab-pane>

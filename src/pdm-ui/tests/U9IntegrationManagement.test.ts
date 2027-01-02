@@ -398,6 +398,46 @@ describe('U9IntegrationManagement', () => {
     }
   })
 
+  it('已有待补读页时仍显示最终失败、快照状态和实际结束时间，刷新不启动补读', async () => {
+    const settings = { autoSyncEnabled: false, syncIntervalMinutes: 60, queryPath: '/webapi/CommonEntity/Query' }
+    const latestRun = {
+      id: 'legacy-run', triggerKind: 'Manual', status: 'Failed', canResume: true,
+      startedAt: '2027-01-02T17:08:53+08:00', completedAt: '2027-01-02T23:58:32+08:00',
+      lastError: 'U9C 采购明细读取不完整，未切换快照。请核对接口返回后重新刷新。',
+      progress: { stage: '核对明细', elapsedMs: 24579000, pending: [], stages: [], deferredBatches: 1,
+        failedPage: { scope: '项目号', batch: 1, batches: 6, page: 46, action: '读取明细' } },
+    }
+    api.getU9ProcurementSyncStatus.mockResolvedValue({ settings, latestRun, lastSuccessAt: '2026-12-22T16:11:59+08:00' })
+    const wrapper = mountPage()
+    try {
+      await wrapper.setProps({ active: true })
+      await wrapper.get('#tab-material-sync').trigger('click')
+      await wrapper.get('#tab-procurement').trigger('click')
+      await flushPromises()
+      const card = wrapper.get('[aria-label="U9C 备料同步"]')
+      expect(card.get('.u9-card-heading .el-tag').text()).toBe('同步失败')
+      expect(card.get('.progress-head').text()).toContain('快照未更新')
+      expect(card.text()).toContain('等待补读 1 批')
+      expect(card.text()).toContain('第 46 页')
+      expect(card.text()).toContain('自动同步已关闭')
+      expect(card.text()).toContain('最近结束')
+      expect(card.get('.el-alert').text()).toContain('最近成功')
+      expect(card.get('.el-alert').text()).toContain('不会启动同步')
+      expect(card.text()).toContain('采购明细读取不完整')
+      expect(card.get('.el-alert').text()).not.toContain('重新刷新')
+      api.getU9ProcurementSyncStatus.mockResolvedValue({ settings, latestRun: {
+        ...latestRun, status: 'Succeeded', lastError: null, progress: null, canResume: false,
+      } })
+      await card.findAll('button').find(button => button.text() === '刷新状态')!.trigger('click')
+      await flushPromises()
+      expect(card.get('.u9-card-heading .el-tag').text()).toContain('同步成功')
+      expect(card.text()).not.toMatch(/快照未更新|等待补读|第 46 页|采购明细读取不完整/)
+      expect(api.startU9ProcurementFullSync).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('从等待补读的记录继续同一轮同步', async () => {
     api.getU9ProcurementSyncStatus.mockResolvedValue({
       settings: { autoSyncEnabled: false, syncIntervalMinutes: 15, queryPath: '/webapi/CommonEntity/Query' },
@@ -433,6 +473,8 @@ describe('U9IntegrationManagement', () => {
       await card.findAll('button').find(button => button.text() === '继续同步')!.trigger('click')
       await flushPromises()
       expect(api.startU9ProcurementFullSync).toHaveBeenCalledExactlyOnceWith('token', 'resume', '', 'full-run')
+      expect(confirm.mock.calls[0][0]).toContain('断点')
+      expect(confirm.mock.calls[0][0]).toContain('可能重新读取')
     } finally {
       confirm.mockRestore()
       wrapper.unmount()

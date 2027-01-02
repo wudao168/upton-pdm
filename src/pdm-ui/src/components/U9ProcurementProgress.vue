@@ -2,8 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import type { U9ProcurementSyncRun } from '../types'
 
-const props = defineProps<{ run?: U9ProcurementSyncRun | null; delayed: boolean; active: boolean }>()
+const props = defineProps<{ run?: U9ProcurementSyncRun | null; delayed: boolean; active: boolean; automatic?: boolean }>()
 const live = computed(() => props.run?.status === 'Running')
+const unsuccessful = computed(() => props.run?.status === 'Failed' || props.run?.status === 'Interrupted')
 const progress = computed(() => props.run?.progress)
 const tick = ref(0)
 const slowPageMs = 60_000
@@ -60,8 +61,12 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
 <template>
   <section class="procurement-progress" aria-label="项目采购同步进度">
     <div class="progress-head">
-      <strong role="status">{{ !run ? '同步内容' : live ? (progress?.stage ?? '等待服务返回进度') : run.status === 'Succeeded' ? '本轮已完成'
-        : progress?.deferredBatches ? '等待补读' : progress ? '停止于' + progress.stage : '状态待刷新' }}</strong>
+      <strong role="status" :class="{ attention: unsuccessful }">{{ !run ? '同步内容' : live ? (progress?.stage ?? '等待服务返回进度') : run.status === 'Succeeded' ? '本轮已完成'
+        : unsuccessful ? '本轮快照未更新' : '状态待刷新' }}</strong>
+      <span v-if="unsuccessful && progress?.stage">最后记录 · {{ progress.stage }}</span>
+      <span v-if="progress?.deferredBatches && run?.status !== 'Succeeded'" class="attention">
+        {{ live ? '待补读' : '等待补读' }} {{ progress.deferredBatches.toLocaleString('zh-CN') }} 批<template v-if="unsuccessful && automatic === false">，自动同步已关闭</template>
+      </span>
       <span v-if="progress?.mode">{{ progress.resuming ? '断点续传 · ' : '' }}{{ progress.mode }}</span>
       <span v-if="live">已运行 {{ duration((progress?.elapsedMs ?? fallback) + tick) }}</span>
       <span v-else-if="longest?.name">耗时最长 · {{ longest.name }} {{ duration(longest.elapsedMs) }}</span>
@@ -69,7 +74,6 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
       <span v-if="progress && progress.pages">已校验 {{ progress.pages }} 页 · 原始记录 {{ progress.rows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.reusedRows">已复用 {{ progress.reusedRows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.resuming || progress?.checkpointPages">从断点直接恢复 {{ (progress.checkpointPages ?? 0).toLocaleString('zh-CN') }} 页</span>
-      <span v-if="progress?.deferredBatches">待补读 {{ progress.deferredBatches.toLocaleString('zh-CN') }} 批</span>
       <span v-if="progress?.splitPages">异常页 {{ progress.splitPages }} 页 · 已拆分恢复 {{ progress.recoveredPages ?? 0 }} 页</span>
       <span v-if="progress?.splitRequests">拆分及核对 {{ progress.splitRequests }} 次</span>
       <span v-if="progress?.reusedSplitRows">复用页内明细 {{ progress.reusedSplitRows.toLocaleString('zh-CN') }} 行</span>
@@ -89,7 +93,7 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
       </p>
     </details>
     <p v-if="!live && progress?.failedPage && !progress.pageGaps?.length" class="attention">
-      {{ progress.failedPage.scope }} · 第 {{ progress.failedPage.batch }} / {{ progress.failedPage.batches }} 批 · 第 {{ progress.failedPage.page }} 页 · {{ progress.failedPage.action }}
+      首次异常位置 · {{ progress.failedPage.scope }} · 第 {{ progress.failedPage.batch }} / {{ progress.failedPage.batches }} 批 · 第 {{ progress.failedPage.page }} 页 · {{ progress.failedPage.action }}
     </p>
     <div v-if="live && progress?.pending.length" class="page-reads">
       <span v-for="page in progress.pending" :key="page.scope">
@@ -136,7 +140,7 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
   border-block: 1px solid var(--pdm-border-soft);
 }
 .progress-head, .page-reads, .processing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px }
-.progress-head strong, .current { color: var(--el-color-primary) }
+.progress-head strong:not(.attention), .current { color: var(--el-color-primary) }
 .stage-list small { font-size:var(--pdm-font-size-caption); color:var(--pdm-muted) }
 .stage-list { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px }
 .stage-list > div { display: grid; align-content: start; gap: 4px; background: var(--pdm-nav-bg, var(--pdm-table-header)); border-radius: 8px; padding: 8px 10px }
