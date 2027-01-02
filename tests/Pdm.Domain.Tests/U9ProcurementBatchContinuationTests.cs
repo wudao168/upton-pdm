@@ -9,10 +9,35 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class U9ProcurementBatchContinuationTests
 {
+    [Theory]
+    [InlineData("开立", false)]
+    [InlineData("开立", true)]
+    [InlineData("0", false)]
+    [InlineData("0", true)]
+    public async Task OpenIssueDoesNotCountAsPostedMovement(string status, bool currentListOnly)
+    {
+        using var handler = new IssueFixture { FailIssuePage = false, IssueStatusOverride = status };
+        using var http = new HttpClient(handler);
+        var client = new U9OpenApiClient(http, procurementTuning: new() { PageSize = 2, ScopeBatchSize = 1 });
+        var cycle = currentListOnly ? null : new ProcurementReadCycle(new CheckpointStore(), Guid.NewGuid(), Guid.NewGuid(), "fixture", null, true, false, 168)
+        {
+            CheckpointsEnabled = true, DeferUnavailableBatches = true
+        };
+        var listScope = currentListOnly ? new ProcurementListScope("P1", null, ["M001"]) : null;
+
+        var result = await client.QueryProcurementAsync("https://fixture.invalid", "/webapi/CommonEntity/Query", "token", "7",
+            currentListOnly ? ["P1"] : ["P1", "P2"], default, cycle: cycle, listScope: listScope);
+
+        Assert.True(result.Success);
+        Assert.Equal(currentListOnly ? ["101", "102", "104", "105"] : new[] { "101", "102", "104", "105", "201" },
+            result.Rows.Select(row => row.LineId));
+        Assert.All(result.Rows, row => Assert.Equal(1m, row.MovementQuantity));
+    }
+
     [Fact]
     public async Task InvalidIssueDataDoesNotInvalidateEarlierStages()
     {
-        using var handler = new IssueFixture { FailIssuePage = false, InvalidIssueStatus = true };
+        using var handler = new IssueFixture { FailIssuePage = false, IssueStatusOverride = "异常状态" };
         using var http = new HttpClient(handler);
         var client = new U9OpenApiClient(http, procurementTuning: new() { PageSize = 2, ScopeBatchSize = 1 });
         var cycle = new ProcurementReadCycle(new CheckpointStore(), Guid.NewGuid(), Guid.NewGuid(), "fixture", null, true, false, 168)
@@ -26,7 +51,7 @@ public sealed class U9ProcurementBatchContinuationTests
         Assert.Contains(handler.Requests, request => request.Entity == "TransferFormSL");
 
         handler.Requests.Clear();
-        handler.InvalidIssueStatus = false;
+        handler.IssueStatusOverride = null;
         var repaired = await Run(cycle with { RunId = Guid.NewGuid(), Resuming = true });
         Assert.Equal(6, repaired.Rows.Count);
         Assert.NotEmpty(handler.Requests);
@@ -115,7 +140,7 @@ public sealed class U9ProcurementBatchContinuationTests
     private sealed class IssueFixture : HttpMessageHandler
     {
         public bool FailIssuePage { get; set; } = true;
-        public bool InvalidIssueStatus { get; set; }
+        public string? IssueStatusOverride { get; set; }
         public ConcurrentQueue<(string Entity, string Scope, string Project, int Page, bool IdsOnly)> Requests { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -140,7 +165,7 @@ public sealed class U9ProcurementBatchContinuationTests
         private object Row(int id, string project) => new
         {
             ID = id, SysVersion = 1, ModifiedOn = "2026-12-26 09:00:00", DocLineNo = 1,
-            MaterialDeliveryDoc = new { Org = new { Code = "7" }, DocNo = $"ISSUE-{id}", DocState = InvalidIssueStatus && id == 103 ? "异常状态" : "2", IssueType = 0,
+            MaterialDeliveryDoc = new { Org = new { Code = "7" }, DocNo = $"ISSUE-{id}", DocState = id == 103 ? IssueStatusOverride ?? "2" : "2", IssueType = 0,
                 ConfirmDate = "2026-12-26 09:00:00" },
             Project = new { Code = project }, ItemInfo = new { Code = "M001", Name = "测试材料" },
             IssueUOM = new { Name = "件" }, IssuedQtyUOM = 1

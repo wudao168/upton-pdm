@@ -554,7 +554,7 @@ public sealed partial class U9OpenApiClient
     {
         if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number)) return number;
         return (kind, value) switch {
-            ("PR" or "PO", "开立") => 0, ("PR" or "PO", "核准中" or "审核中") => 1,
+            ("PR" or "PO" or "ISSUE", "开立") => 0, ("PR" or "PO", "核准中" or "审核中") => 1,
             ("PR" or "PO", "已核准") => 2, ("PR" or "PO", "自然关闭") => 3,
             ("PR" or "PO", "短缺关闭") => 4, ("PR" or "PO", "超额关闭") => 5,
             ("RCV", "已入库") => 4, ("RCV", "业务关闭") => 5,
