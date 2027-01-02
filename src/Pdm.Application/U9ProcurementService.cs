@@ -422,9 +422,6 @@ public sealed class U9ProcurementService(
         catch (Exception exception)
         {
             using var failure = timings?.Measure("Failure");
-            if (cycle is { CheckpointsEnabled: true } && exception is PdmRuleException and not ProcurementBatchesPendingException
-                && !cancellationToken.IsCancellationRequested)
-                await cycle.Store.InvalidateCheckpointsAsync(cycle, cancellationToken);
             await procurement.SaveRunAsync(run with
             {
                 Status = exception is OperationCanceledException ? U9InventorySyncStatus.Interrupted : U9InventorySyncStatus.Failed,

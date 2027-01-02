@@ -43,7 +43,7 @@ const longest = computed(() => progress.value?.stages.reduce((a, b) => a.elapsed
       <span v-if="progress?.projectCount != null">项目编号 {{ progress.projectCount.toLocaleString('zh-CN') }} 个</span>
       <span v-if="progress && progress.pages">已校验 {{ progress.pages }} 页 · 原始记录 {{ progress.rows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.reusedRows">已复用 {{ progress.reusedRows.toLocaleString('zh-CN') }} 行</span>
-      <span v-if="progress?.checkpointPages">从断点直接恢复 {{ progress.checkpointPages.toLocaleString('zh-CN') }} 页</span>
+      <span v-if="progress?.resuming || progress?.checkpointPages">从断点直接恢复 {{ (progress.checkpointPages ?? 0).toLocaleString('zh-CN') }} 页</span>
       <span v-if="progress?.deferredBatches">待补读 {{ progress.deferredBatches.toLocaleString('zh-CN') }} 批</span>
       <span v-if="progress?.loadedRows">已读明细 {{ progress.loadedRows.toLocaleString('zh-CN') }} 行</span>
       <span v-if="progress?.fallbackPages">整页重读 {{ progress.fallbackPages }} 页</span>

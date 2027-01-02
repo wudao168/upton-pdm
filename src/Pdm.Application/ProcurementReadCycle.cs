@@ -4,7 +4,7 @@ using Upton.Pdm.Domain;
 
 namespace Upton.Pdm.Application;
 
-// 仅实体读取使用。同一轮可复用已完整读取的批次，未完批次先核对续读边界。
+// 同一轮直接复用已保存的页，缺页按原查询范围补读。
 public interface IProcurementReadStore
 {
     Task<ProcurementReadCycle> BeginReadAsync(Guid runId, string scopeKey, Guid? baseline,
@@ -15,7 +15,10 @@ public interface IProcurementReadStore
     Task SavePageAsync(ProcurementReadCycle cycle, string queryKey, int page, ProcurementCachedPage data, CancellationToken ct);
     Task TouchPageAsync(ProcurementReadCycle cycle, string queryKey, int page, byte[] checksum, CancellationToken ct);
     Task ResetCheckpointAsync(ProcurementReadCycle cycle, string queryKey, CancellationToken ct) => Task.CompletedTask;
-    Task InvalidateCheckpointsAsync(ProcurementReadCycle cycle, CancellationToken ct) => Task.CompletedTask;
+    async Task ResetCheckpointsAsync(ProcurementReadCycle cycle, IReadOnlyCollection<string> queryKeys, CancellationToken ct)
+    {
+        foreach (var key in queryKeys) await ResetCheckpointAsync(cycle, key, ct);
+    }
 }
 
 public sealed record ProcurementCachedPage(byte[] Payload, byte[] Checksum);

@@ -59,6 +59,7 @@ public sealed partial class U9OpenApiClient
             .ToDictionary(row => EntityText(row, "ID")!);
         foreach (var spec in ProcurementEntities)
         {
+            session.BeginEntity();
             var h = spec.Header;
             var fields = new List<string> { "ID", "DocLineNo", h + ".Org.Code", h + ".DocNo", h + ".BusinessDate",
                 spec.Kind is "ISSUE" or "MISC" ? h + ".CreatedOn" : "CreatedOn",
@@ -85,79 +86,93 @@ public sealed partial class U9OpenApiClient
             var projection = spec.Kind == "PO" ? TrackingOrderFields : fields.Distinct().ToArray();
             var rows = await QueryProcurementScopedEntitiesAsync(baseUrl, session, spec.Entity, projection,
                 codes, spec.Subproject, linkedField, linkedIds, fixedFilters, spec.Kind, cancellationToken);
-            using var mapping = session.Timings?.Measure("Map");
-            foreach (var row in rows)
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (EntityText(row, h + ".Org.Code") != organization) continue;
-                var kind = spec.Kind;
-                var canceled = Canceled(row, h);
-                var statusField = kind == "ISSUE" ? h + ".DocState" : kind is "MISC" or "TRANSFER" ? h + ".Status" : "Status";
-                var statusText = EntityText(row, statusField);
-                var status = ProcurementStatus(kind, statusText);
-                if (kind == "PO" && EntityText(row, h + ".DocumentType.ShortName") != "PO01") continue;
-                if (kind == "RCV" && (canceled || EntityText(row, h + ".RcvDocType.Code") != PurchaseReceiptType || status is not (4 or 5))) continue;
-                if (kind == "ISSUE" && (canceled || status is not (2 or 3) || EntityText(row, h + ".IssueType") is not ("材料出库" or "0"))) continue;
-                if (kind is "MISC" or "TRANSFER" && (canceled || status != 2)) continue;
-                if (kind == "TRANSFER" && (EntityText(row, "TransferFormType") is not ("转换后" or "1")
-                    || EntityText(row, "TransferFormL.TransferFormType") is not ("转换前" or "0")
-                    || (EntityText(row, "Project.ID") == EntityText(row, "TransferFormL.Project.ID")
-                        && (EntityText(row, spec.Subproject) ?? "") == (EntityText(row, "TransferFormL.SeibanCode") ?? "")))) continue;
-                var projectCode = EntityText(row, "Project.Code");
-                var projectName = EntityText(row, "Project.ShortName");
-                var subproject = EntityText(row, spec.Subproject);
-                if (kind == "ISSUE" && EntityText(row, "SourceDoc.SrcDocLine.EntityType") == "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine"
-                    && applications.TryGetValue(EntityText(row, "SourceDoc.SrcDocLine.EntityID") ?? "", out var application)
-                    && EntityText(application, "ItemInfo.ID") == EntityText(row, "ItemInfo.ID")
-                    && EntityText(application, "IssueApplyDoc.ID") == EntityText(row, "SourceDoc.SrcDoc.EntityID"))
+                using var mapping = session.Timings?.Measure("Map");
+                MapRows();
+            }
+            catch (PdmRuleException error) when (session.CanDefer(cancellationToken))
+            {
+                await session.ResetEntityAsync(cancellationToken);
+                session.DeferBatch();
+                logger?.LogWarning(error, "U9C 采购阶段 {Entity} 的明细校验未通过，该阶段待补读，其他阶段继续。", spec.Entity);
+            }
+
+            void MapRows()
+            {
+                foreach (var row in rows)
                 {
-                    projectCode = EntityText(application, "Project.Code"); projectName = EntityText(application, "Project.ShortName");
-                    subproject = EntityText(application, "IssueOrgSeibanNo");
-                    if (string.IsNullOrEmpty(EntityText(row, "Project.Code")) && string.IsNullOrEmpty(EntityText(row, spec.Subproject))) kind = "DIRECT";
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (EntityText(row, h + ".Org.Code") != organization) continue;
+                    var kind = spec.Kind;
+                    var canceled = Canceled(row, h);
+                    var statusField = kind == "ISSUE" ? h + ".DocState" : kind is "MISC" or "TRANSFER" ? h + ".Status" : "Status";
+                    var statusText = EntityText(row, statusField);
+                    var status = ProcurementStatus(kind, statusText);
+                    if (kind == "PO" && EntityText(row, h + ".DocumentType.ShortName") != "PO01") continue;
+                    if (kind == "RCV" && (canceled || EntityText(row, h + ".RcvDocType.Code") != PurchaseReceiptType || status is not (4 or 5))) continue;
+                    if (kind == "ISSUE" && (canceled || status is not (2 or 3) || EntityText(row, h + ".IssueType") is not ("材料出库" or "0"))) continue;
+                    if (kind is "MISC" or "TRANSFER" && (canceled || status != 2)) continue;
+                    if (kind == "TRANSFER" && (EntityText(row, "TransferFormType") is not ("转换后" or "1")
+                        || EntityText(row, "TransferFormL.TransferFormType") is not ("转换前" or "0")
+                        || (EntityText(row, "Project.ID") == EntityText(row, "TransferFormL.Project.ID")
+                            && (EntityText(row, spec.Subproject) ?? "") == (EntityText(row, "TransferFormL.SeibanCode") ?? "")))) continue;
+                    var projectCode = EntityText(row, "Project.Code");
+                    var projectName = EntityText(row, "Project.ShortName");
+                    var subproject = EntityText(row, spec.Subproject);
+                    if (kind == "ISSUE" && EntityText(row, "SourceDoc.SrcDocLine.EntityType") == "UFIDA.U9.IssueNew.IssueApplyBE.IssueApplyDocLine"
+                        && applications.TryGetValue(EntityText(row, "SourceDoc.SrcDocLine.EntityID") ?? "", out var application)
+                        && EntityText(application, "ItemInfo.ID") == EntityText(row, "ItemInfo.ID")
+                        && EntityText(application, "IssueApplyDoc.ID") == EntityText(row, "SourceDoc.SrcDoc.EntityID"))
+                    {
+                        projectCode = EntityText(application, "Project.Code"); projectName = EntityText(application, "Project.ShortName");
+                        subproject = EntityText(application, "IssueOrgSeibanNo");
+                        if (string.IsNullOrEmpty(EntityText(row, "Project.Code")) && string.IsNullOrEmpty(EntityText(row, spec.Subproject))) kind = "DIRECT";
+                    }
+                    if (spec.Kind == "ISSUE" && !projectSet.Contains(projectCode ?? "") && !projectSet.Contains(subproject ?? "")) continue;
+                    // 直接按公共解析规则生成单据行，避免为每行往返一次字典、JSON 和明细集合。
+                    string? Field(string path) => ProcurementText(EntityText(row, path));
+                    decimal? Quantity(string path) => ParseDecimalValue(EntityText(row, path));
+                    var lineId = Field("ID") ?? "";
+                    var source = ValidateProcurementMovement(new U9ProcurementSourceRow(
+                        organization, kind, lineId,
+                        kind == "PR" ? lineId : kind == "PO" ? Field("SrcDocInfo.SrcDocLine.EntityID") : null,
+                        Field(h + ".DocNo") ?? "", int.TryParse(Field("DocLineNo"), out var number) ? number : 0,
+                        status, canceled, ParseDateTimeValue(Field(h + ".BusinessDate")),
+                        Field(spec.Item) ?? "", Field(spec.Item.Replace("Code", "Name")) ?? "",
+                        Field("ItemInfo.ItemID.SPECS"), Field("ItemInfo.ItemID.DescFlexField.PubDescSeg3"),
+                        ProcurementText(projectCode), ProcurementText(projectName), ProcurementText(subproject),
+                        kind == "PR" ? Quantity(spec.Quantity) ?? 0m : 0m, kind == "PR" ? Quantity("ApprovedQtyReqUOM") ?? 0m : 0m,
+                        kind == "PO" ? Quantity(spec.Quantity) ?? 0m : 0m, kind == "PO" ? Quantity("TotalRecievedQtyTU") ?? 0m : 0m,
+                        Field("PurchaseOrder.PurAdviceMemo"), kind == "PR" ? ParseDateTimeValue(Field("DeliveryDate")) : null, null)
+                    {
+                        OrderNetAmount = kind == "PO" ? Quantity("NetMnyAC") : null,
+                        SourceCreatedAt = ParseDateTimeValue(Field(kind is "ISSUE" or "MISC" ? h + ".CreatedOn" : "CreatedOn")),
+                        BuyerName = Field("PurchaseOrder.PurOper.Name"),
+                        MovementDate = spec.Date is null ? null : EntityDate(row, spec.Date),
+                        MovementQuantity = spec.Date is null ? null : Quantity(spec.Quantity),
+                        MovementUnit = spec.Unit is null ? null : Field(spec.Unit)
+                    });
+                    if (!HasProcurementIdentity(source))
+                        throw new PdmRuleException("U9C 采购明细缺少行标识、单号或料号，已保留上次快照。");
+                    if (listScope is not null)
+                    {
+                        if (!selected!.Contains(source.MaterialCode))
+                            throw new PdmRuleException("U9C 返回了清单范围外的料号，本次未更新。");
+                        if (!listScope.ContainsProject(source.ProjectCode, source.Subproject, spec.Date is not null)
+                            && !(kind == "PO" && prIds.Contains(source.SourcePrLineId ?? ""))) continue;
+                    }
+                    if (spec.Date is not null && source.MovementQuantity == 0) continue;
+                    if (kind == "TRANSFER" && source.MovementQuantity <= 0) continue;
+                    if (kind == "RCV" && !projectSet.Contains(projectCode?.Trim() ?? "") && !projectSet.Contains(subproject?.Trim() ?? ""))
+                        throw new PdmRuleException("U9C采购入库明细超出项目范围，已保留上次快照。");
+                    if (kind == "PR") prIds.Add(source.LineId);
+                    if (kind == "PO") orders[source.LineId] = source;
+                    if (kind == "RCV" && EntityText(row, "SrcPO.SrcDocLine.EntityType") == "UFIDA.U9.PM.PO.POLine"
+                        && orders.TryGetValue(EntityText(row, "SrcPO.SrcDocLine.EntityID") ?? "", out var po) && po.MaterialCode == source.MaterialCode)
+                        source = source with { SourcePoLineId = po.LineId };
+                    output.Add(source);
                 }
-                if (spec.Kind == "ISSUE" && !projectSet.Contains(projectCode ?? "") && !projectSet.Contains(subproject ?? "")) continue;
-                // 直接按公共解析规则生成单据行，避免为每行往返一次字典、JSON 和明细集合。
-                string? Field(string path) => ProcurementText(EntityText(row, path));
-                decimal? Quantity(string path) => ParseDecimalValue(EntityText(row, path));
-                var lineId = Field("ID") ?? "";
-                var source = ValidateProcurementMovement(new U9ProcurementSourceRow(
-                    organization, kind, lineId,
-                    kind == "PR" ? lineId : kind == "PO" ? Field("SrcDocInfo.SrcDocLine.EntityID") : null,
-                    Field(h + ".DocNo") ?? "", int.TryParse(Field("DocLineNo"), out var number) ? number : 0,
-                    status, canceled, ParseDateTimeValue(Field(h + ".BusinessDate")),
-                    Field(spec.Item) ?? "", Field(spec.Item.Replace("Code", "Name")) ?? "",
-                    Field("ItemInfo.ItemID.SPECS"), Field("ItemInfo.ItemID.DescFlexField.PubDescSeg3"),
-                    ProcurementText(projectCode), ProcurementText(projectName), ProcurementText(subproject),
-                    kind == "PR" ? Quantity(spec.Quantity) ?? 0m : 0m, kind == "PR" ? Quantity("ApprovedQtyReqUOM") ?? 0m : 0m,
-                    kind == "PO" ? Quantity(spec.Quantity) ?? 0m : 0m, kind == "PO" ? Quantity("TotalRecievedQtyTU") ?? 0m : 0m,
-                    Field("PurchaseOrder.PurAdviceMemo"), kind == "PR" ? ParseDateTimeValue(Field("DeliveryDate")) : null, null)
-                {
-                    OrderNetAmount = kind == "PO" ? Quantity("NetMnyAC") : null,
-                    SourceCreatedAt = ParseDateTimeValue(Field(kind is "ISSUE" or "MISC" ? h + ".CreatedOn" : "CreatedOn")),
-                    BuyerName = Field("PurchaseOrder.PurOper.Name"),
-                    MovementDate = spec.Date is null ? null : EntityDate(row, spec.Date),
-                    MovementQuantity = spec.Date is null ? null : Quantity(spec.Quantity),
-                    MovementUnit = spec.Unit is null ? null : Field(spec.Unit)
-                });
-                if (!HasProcurementIdentity(source))
-                    throw new PdmRuleException("U9C 采购明细缺少行标识、单号或料号，已保留上次快照。");
-                if (listScope is not null)
-                {
-                    if (!selected!.Contains(source.MaterialCode))
-                        throw new PdmRuleException("U9C 返回了清单范围外的料号，本次未更新。");
-                    if (!listScope.ContainsProject(source.ProjectCode, source.Subproject, spec.Date is not null)
-                        && !(kind == "PO" && prIds.Contains(source.SourcePrLineId ?? ""))) continue;
-                }
-                if (spec.Date is not null && source.MovementQuantity == 0) continue;
-                if (kind == "TRANSFER" && source.MovementQuantity <= 0) continue;
-                if (kind == "RCV" && !projectSet.Contains(projectCode?.Trim() ?? "") && !projectSet.Contains(subproject?.Trim() ?? ""))
-                    throw new PdmRuleException("U9C采购入库明细超出项目范围，已保留上次快照。");
-                if (kind == "PR") prIds.Add(source.LineId);
-                if (kind == "PO") orders[source.LineId] = source;
-                if (kind == "RCV" && EntityText(row, "SrcPO.SrcDocLine.EntityType") == "UFIDA.U9.PM.PO.POLine"
-                    && orders.TryGetValue(EntityText(row, "SrcPO.SrcDocLine.EntityID") ?? "", out var po) && po.MaterialCode == source.MaterialCode)
-                    source = source with { SourcePoLineId = po.LineId };
-                output.Add(source);
             }
         }
         if (orders.Count > 0)
@@ -170,9 +185,6 @@ public sealed partial class U9OpenApiClient
                 var rows = await session.ReadBatchAsync(token => QueryPurchaseShipmentsAsync(baseUrl, session, batch, token, ++index,
                     (orders.Count + shipSize - 1) / shipSize), cancellationToken);
                 if (rows is null) continue;
-                var expected = batch.ToHashSet(StringComparer.Ordinal);
-                if (rows.Any(row => !expected.Contains(EntityText(row, "POLine.ID") ?? "")))
-                    throw new PdmRuleException("U9C采购交期查询返回范围外明细或缺少采购行标识，已保留上次采购快照。");
                 shipRows.AddRange(rows);
             }
             using var mapping = session.Timings?.Measure("Map");
@@ -208,10 +220,15 @@ public sealed partial class U9OpenApiClient
 
     // 长串 OR 会超过 U9C 的 SQL 表达式限制，交期查询统一使用分批 IN。
     private Task<IReadOnlyList<JsonElement>> QueryPurchaseShipmentsAsync(
-        string baseUrl, ProcurementReadSession session, string[] orderIds, CancellationToken ct, int batch = 1, int batches = 1) =>
-        QueryProcurementEntityPagesAsync(baseUrl, session, "UFIDA.U9.PM.PO.POShipLine",
+        string baseUrl, ProcurementReadSession session, string[] orderIds, CancellationToken ct, int batch = 1, int batches = 1)
+    {
+        var expected = orderIds.ToHashSet(StringComparer.Ordinal);
+        return QueryProcurementEntityPagesAsync(baseUrl, session, "UFIDA.U9.PM.PO.POShipLine",
             ["ID", "POLine.ID", "DeliveryDate", "PlanArriveDate"],
-            [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct, "Ship", batch, batches);
+            [new { Field = "POLine.ID", Operator = "in", Value = string.Join(',', orderIds) }], ct, "Ship", batch, batches,
+            rows => rows.Any(row => !expected.Contains(EntityText(row, "POLine.ID") ?? ""))
+                ? "U9C采购交期查询返回范围外明细或缺少采购行标识，已保留上次采购快照。" : null);
+    }
 
     private sealed record ProcurementCondition(string Field, string Operator, string Value);
     private static ProcurementCondition ProcurementFilter(string field, params string[] values) =>
@@ -267,21 +284,21 @@ public sealed partial class U9OpenApiClient
                 {
                     // 部分 U9C 版本可按来源行过滤出库单，但返回的来源字段为空。
                     // 补查时同时约束原来源和明细行号。归属仍由上层按实际返回的项目和来源证据判定。
-                    var pending = ids.ToHashSet(StringComparer.Ordinal);
+                    var expected = ids.ToHashSet(StringComparer.Ordinal);
                     var details = await session.ReadBatchAsync(token => QueryProcurementEntityPagesAsync(baseUrl, session, entity, fields,
                         [.. fixedFilters, ProcurementFilter("ID", ids), ProcurementFilter(linkedField, batch)], token,
-                        kind + ".Missing", batchIndex, batchCount), ct);
+                        kind + ".Missing", batchIndex, batchCount, ValidateLinks), ct);
                     if (details is null) continue;
                     foreach (var row in details)
+                        rows.Add(EntityText(row, "ID")!, row);
+
+                    string? ValidateLinks(IReadOnlyList<JsonElement> details)
                     {
-                        var id = EntityText(row, "ID")!;
-                        var source = EntityText(row, linkedField);
-                        if (!pending.Remove(id) || (!string.IsNullOrEmpty(source) && !sources.Contains(source)))
-                            throw new PdmRuleException("U9C采购关联明细超出查询范围或来源已变更，已保留上次快照。");
-                        rows.Add(id, row);
+                        if (details.Any(row => !expected.Contains(EntityText(row, "ID")!) ||
+                            (EntityText(row, linkedField) is { Length: > 0 } source && !sources.Contains(source))))
+                            return "U9C采购关联明细超出查询范围或来源已变更，已保留上次快照。";
+                        return details.Count != expected.Count ? "U9C采购关联明细读取不完整，已保留上次快照。" : null;
                     }
-                    if (pending.Count != 0)
-                        throw new PdmRuleException("U9C采购关联明细读取不完整，已保留上次快照。");
                 }
             }
         }
@@ -297,6 +314,7 @@ public sealed partial class U9OpenApiClient
         private readonly SemaphoreSlim renewal = new(1, 1);
         private int pagesRead;
         private int deferredBatches;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> entityQueries = new(StringComparer.Ordinal);
         private sealed record FailedPage(string Entity, int Page);
         private FailedPage? failure;
         public Lease Current => Volatile.Read(ref current);
@@ -315,15 +333,32 @@ public sealed partial class U9OpenApiClient
         public int PagesRead => pagesRead;
         public int DeferredBatches => Volatile.Read(ref deferredBatches);
 
+        public bool CanDefer(CancellationToken ct) => Cycle?.DeferUnavailableBatches == true && !ct.IsCancellationRequested;
+
+        public void BeginEntity() => entityQueries.Clear();
+
+        public void TrackQuery(string key)
+        {
+            if (Cycle?.CheckpointsEnabled == true) entityQueries.TryAdd(key, 0);
+        }
+
+        public Task ResetEntityAsync(CancellationToken ct) => Cycle is { CheckpointsEnabled: true } state && !entityQueries.IsEmpty
+            ? state.Store.ResetCheckpointsAsync(state, entityQueries.Keys.ToArray(), ct) : Task.CompletedTask;
+
+        public void DeferBatch()
+        {
+            Interlocked.Increment(ref deferredBatches);
+            Timings?.DeferredBatch();
+            U9SyncTrace.Count("待补读的采购批次", 1);
+        }
+
         public async Task<IReadOnlyList<JsonElement>?> ReadBatchAsync(Func<CancellationToken, Task<IReadOnlyList<JsonElement>>> read,
             CancellationToken ct)
         {
             try { return await read(ct); }
-            catch (ProcurementPageUnavailableException) when (Cycle?.DeferUnavailableBatches == true && !ct.IsCancellationRequested)
+            catch (ProcurementPageUnavailableException) when (CanDefer(ct))
             {
-                Interlocked.Increment(ref deferredBatches);
-                Timings?.DeferredBatch();
-                U9SyncTrace.Count("待补读的采购批次", 1);
+                DeferBatch();
                 return null;
             }
         }
@@ -357,13 +392,15 @@ public sealed partial class U9OpenApiClient
         QueryProcurementEntityPagesAsync(baseUrl, new ProcurementReadSession(token), entity, fields, filters, cancellationToken);
 
     private async Task<IReadOnlyList<JsonElement>> QueryProcurementEntityPagesAsync(string baseUrl, ProcurementReadSession session,
-        string entity, string[] fields, object[] filters, CancellationToken cancellationToken, string? stage = null, int batch = 1, int batches = 1)
+        string entity, string[] fields, object[] filters, CancellationToken cancellationToken, string? stage = null, int batch = 1, int batches = 1,
+        Func<IReadOnlyList<JsonElement>, string?>? validateResult = null)
     {
         var result = new List<JsonElement>();
         var ids = new HashSet<string>(StringComparer.Ordinal);
         using var timing = stage is null ? null : session.Timings?.Measure(stage);
         using var shared = session.Timings is null && stage is not null ? U9SyncTrace.Stage(stage) : null;
         var query = new ProcurementPageQuery(entity, fields, filters, stage, batch, batches, session);
+        session.TrackQuery(query.Key);
         var page = 1;
         ProcurementPageUnavailableException? pending = null;
         var previousPageFailed = false;
@@ -423,6 +460,13 @@ public sealed partial class U9OpenApiClient
                         await cycle.Store.SavePageAsync(cycle, query.Key, page, PackPage(rows), cancellationToken);
                 }
                 if (rows.Length < session.PageSize) break;
+            }
+            if (pending is null && validateResult?.Invoke(result) is { } message)
+            {
+                if (!session.CanDefer(cancellationToken)) throw new PdmRuleException(message);
+                if (session.Cycle is { CheckpointsEnabled: true } incomplete)
+                    await incomplete.Store.ResetCheckpointAsync(incomplete, query.Key, cancellationToken);
+                throw new ProcurementPageUnavailableException(message);
             }
         }
         catch (Exception error)

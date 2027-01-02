@@ -85,14 +85,14 @@ public sealed partial class MySqlU9ProcurementRepository
             """, new { queryKey, cycle.Slot, cycle.RunId, cycle.CycleId }, cancellationToken: ct));
     }
 
-    public async Task InvalidateCheckpointsAsync(ProcurementReadCycle cycle, CancellationToken ct)
+    public async Task ResetCheckpointsAsync(ProcurementReadCycle cycle, IReadOnlyCollection<string> queryKeys, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
-        await connection.ExecuteAsync(new CommandDefinition("""
-            UPDATE u9_procurement_read_page p JOIN u9_procurement_read_cycle c ON c.id=p.read_slot AND c.cycle_id=p.cycle_id
-            SET p.cycle_id=@replacement
-            WHERE c.id=@Slot AND c.attempt_id=@RunId AND c.cycle_id=@CycleId AND c.completed=0
-            """, new { cycle.Slot, cycle.RunId, cycle.CycleId, replacement = Guid.NewGuid() }, cancellationToken: ct));
+        foreach (var keys in queryKeys.Chunk(250))
+            await connection.ExecuteAsync(new CommandDefinition("""
+                DELETE p FROM u9_procurement_read_page p JOIN u9_procurement_read_cycle c ON c.id=p.read_slot AND c.cycle_id=p.cycle_id
+                WHERE p.query_key IN @keys AND c.id=@Slot AND c.attempt_id=@RunId AND c.cycle_id=@CycleId AND c.completed=0
+                """, new { keys, cycle.Slot, cycle.RunId, cycle.CycleId }, cancellationToken: ct));
     }
 
     // 命名锁之外再核对本次执行所有权。失去执行权的旧进程不能更新新一轮的页。

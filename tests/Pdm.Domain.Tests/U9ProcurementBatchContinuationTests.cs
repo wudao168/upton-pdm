@@ -9,6 +9,34 @@ namespace Upton.Pdm.Domain.Tests;
 
 public sealed class U9ProcurementBatchContinuationTests
 {
+    [Fact]
+    public async Task InvalidIssueDataDoesNotInvalidateEarlierStages()
+    {
+        using var handler = new IssueFixture { FailIssuePage = false, InvalidIssueStatus = true };
+        using var http = new HttpClient(handler);
+        var client = new U9OpenApiClient(http, procurementTuning: new() { PageSize = 2, ScopeBatchSize = 1 });
+        var cycle = new ProcurementReadCycle(new CheckpointStore(), Guid.NewGuid(), Guid.NewGuid(), "fixture", null, true, false, 168)
+        {
+            CheckpointsEnabled = true, DeferUnavailableBatches = true
+        };
+
+        await Assert.ThrowsAsync<ProcurementBatchesPendingException>(() => Run(cycle));
+        Assert.Contains(handler.Requests, request => request.Entity == "IssueApplyDocLine");
+        Assert.Contains(handler.Requests, request => request.Entity == "PRLine");
+        Assert.Contains(handler.Requests, request => request.Entity == "TransferFormSL");
+
+        handler.Requests.Clear();
+        handler.InvalidIssueStatus = false;
+        var repaired = await Run(cycle with { RunId = Guid.NewGuid(), Resuming = true });
+        Assert.Equal(6, repaired.Rows.Count);
+        Assert.NotEmpty(handler.Requests);
+        Assert.All(handler.Requests, request => Assert.Equal("MaterialDeliveryDocLine", request.Entity));
+
+        Task<U9ProcurementQueryResult> Run(ProcurementReadCycle state) =>
+            client.QueryProcurementAsync("https://fixture.invalid", "/webapi/CommonEntity/Query", "token", "7", ["P1", "P2"], default,
+                cycle: state);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -87,6 +115,7 @@ public sealed class U9ProcurementBatchContinuationTests
     private sealed class IssueFixture : HttpMessageHandler
     {
         public bool FailIssuePage { get; set; } = true;
+        public bool InvalidIssueStatus { get; set; }
         public ConcurrentQueue<(string Entity, string Scope, string Project, int Page, bool IdsOnly)> Requests { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -108,10 +137,10 @@ public sealed class U9ProcurementBatchContinuationTests
         }
 
         private static HttpResponseMessage Response(object[] rows) => new(HttpStatusCode.OK) { Content = JsonContent.Create(new { ResCode = 0, Data = rows }) };
-        private static object Row(int id, string project) => new
+        private object Row(int id, string project) => new
         {
             ID = id, SysVersion = 1, ModifiedOn = "2026-12-26 09:00:00", DocLineNo = 1,
-            MaterialDeliveryDoc = new { Org = new { Code = "7" }, DocNo = $"ISSUE-{id}", DocState = 2, IssueType = 0,
+            MaterialDeliveryDoc = new { Org = new { Code = "7" }, DocNo = $"ISSUE-{id}", DocState = InvalidIssueStatus && id == 103 ? "异常状态" : "2", IssueType = 0,
                 ConfirmDate = "2026-12-26 09:00:00" },
             Project = new { Code = project }, ItemInfo = new { Code = "M001", Name = "测试材料" },
             IssueUOM = new { Name = "件" }, IssuedQtyUOM = 1

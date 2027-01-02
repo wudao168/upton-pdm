@@ -151,6 +151,10 @@ public sealed class U9SyncTimeTests
             Assert.True(resumed.Resuming);
             Assert.Equal(payload.Payload, (await store.FindPageAsync(resumed, "active-query", 1, default))?.Payload);
             Assert.Equal(payload.Payload, (await store.FindCheckpointPageAsync(resumed, "active-query", 1, default))?.Payload);
+            await store.SavePageAsync(resumed, "issue-query", 1, payload, default);
+            await store.ResetCheckpointsAsync(resumed, ["issue-query"], default);
+            Assert.Null(await store.FindCheckpointPageAsync(resumed, "issue-query", 1, default));
+            Assert.NotNull(await store.FindCheckpointPageAsync(resumed, "active-query", 1, default));
             Assert.Equal(1, (await store.ListRunsAsync("ScheduledActive", 1, default))[0].DocumentBand);
             var run = new U9ProcurementSyncRun(Guid.NewGuid(), "ScheduledActive",
                 U9InventorySyncStatus.Running, 0, 0, 1, null, now, null);
