@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { readDingTalkSettings, saveDingTalkSettings } from '../api'
 import type { DingTalkSettings } from '../dingtalk'
-const props = defineProps<{ token: string }>()
+const props = defineProps<{ token: string; templateOnly?: boolean }>()
 const settings = ref<DingTalkSettings | null>(null), secret = ref(''), pending = ref(false), error = ref(''), notice = ref('')
 const DingTalkEmployeeBindings = defineAsyncComponent(() => import('./DingTalkEmployeeBindings.vue'))
 const MobileOfficeLayoutEditor = defineAsyncComponent(() => import('./MobileOfficeLayoutEditor.vue'))
@@ -26,9 +26,13 @@ onMounted(load)
 </script>
 <template>
   <section class="pdm-panel pdm-manager-panel ding-settings" aria-label="钉钉应用设置">
-    <header class="pdm-manager-heading"><div><h2>钉钉应用</h2><p>配置当前公司的企业应用及现有机器人；每个项目群绑定一个主项目，子项目共用。</p></div><div class="ding-heading-actions"><el-button class="ding-action" :disabled="pending" @click="load">刷新</el-button><el-button class="ding-action" type="primary" :loading="pending" :disabled="!settings" @click="save">保存配置</el-button></div></header>
+    <header class="pdm-manager-heading"><div><h2>{{ templateOnly ? 'OPL 钉钉群通知' : '钉钉应用' }}</h2>
+      <p v-if="templateOnly">群通知发至已有绑定的项目群。企业应用连接在「系统接口」维护。</p>
+      <p v-else>配置当前公司的企业应用及现有机器人；每个项目群绑定一个主项目，子项目共用。</p>
+    </div><div class="ding-heading-actions"><el-button class="ding-action" :disabled="pending" @click="load">刷新</el-button><el-button class="ding-action" type="primary" :loading="pending" :disabled="!settings || templateOnly && !settings.publicUrl" @click="save">{{ templateOnly ? '保存模板' : '保存配置' }}</el-button></div></header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" /><el-alert v-if="notice" :title="notice" type="success" :closable="false" />
     <template v-if="settings">
+      <template v-if="!templateOnly">
       <div class="ding-fields pdm-settings-grid--four">
         <label class="pdm-dialog-field">启用应用<el-switch v-model="settings.enabled" :disabled="pending" /></label>
         <label class="pdm-dialog-field">CorpId<el-input v-model="settings.corpId" :disabled="pending" /></label>
@@ -44,6 +48,8 @@ onMounted(load)
       <el-button class="ding-action" :disabled="pending" @click="employeesOpen = !employeesOpen">{{ employeesOpen ? '收起员工绑定设置' : '员工账号绑定' }}</el-button>
       <DingTalkEmployeeBindings v-if="employeesOpen" :token="token" @saved="version => { if (settings) settings.rowVersion = version }" />
       <el-alert :title="settings.stream?.message || '保存应用配置后，点击刷新检查群登记连接。'" :type="settings.stream?.state === 'connected' ? 'success' : 'info'" :closable="false" />
+      </template>
+      <p v-else-if="!settings.publicUrl" role="status">请先在「系统接口 → 钉钉应用」配置 PLM 访问地址。</p>
       <section aria-label="群通知消息模板" class="ding-template">
         <div class="ding-toolbar"><h3>群通知消息模板</h3><el-button class="ding-action" :disabled="pending" @click="settings.notificationTemplate = settings.defaultNotificationTemplate">恢复默认模板</el-button></div>
         <div class="ding-template-columns">

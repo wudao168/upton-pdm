@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import MaterialReminderSettings from './MaterialReminderSettings.vue'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { getNotificationReminderSettings, saveNotificationReminderSettings } from '../api'
-import type { NotificationReminderRule, NotificationReminderSettings } from '../notificationReminders'
+import type { NotificationReminderRule, NotificationReminderSettings, NotificationReminderType } from '../notificationReminders'
 import { ElMessage } from '../statusMessage'
 import { userErrorMessage } from '../userErrorMessage'
 
 const props = defineProps<{ token: string; companyId: string; scope: 'company' | 'personal' }>()
 const emit = defineEmits<{ changed: [] }>()
 const current = ref<NotificationReminderSettings>()
-const popupTypes = computed(() => current.value?.messageTypes
-  .filter(t => ['bom-published', 'drawing-rework', 'edit-handoff', 'system', 'project-todo', 'bom-unreleased'].includes(t.code))
-  .map(t => t.code === 'project-todo' ? { ...t, name: '计划变更' } : t) ?? [])
+const groups = computed(() => {
+  const entries = new Map<string, NotificationReminderType[]>()
+  for (const type of current.value?.messageTypes ?? []) {
+    if (!entries.has(type.group)) entries.set(type.group, [])
+    entries.get(type.group)!.push(type)
+  }
+  return [...entries]
+})
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -111,17 +115,37 @@ onUnmounted(() => { requestId++ })
           启用右下角消息弹窗
         </label>
       </fieldset>
-      <fieldset :disabled="saving || usingDefaults || !effectiveRule?.enabled" class="pdm-notification-settings__types">
-        <legend>弹窗消息类型</legend>
-        <p>常规待办和审批可在「我的待办」中查看。勾选「BOM 发布完成」后，符合接收范围的发布消息也会显示弹窗。</p>
-        <label v-for="type in popupTypes" :key="type.code" class="pdm-notification-settings__option">
-          <input type="checkbox" :checked="effectiveRule?.messageTypes.includes(type.code)" @change="toggleType(type.code)" />
-          {{ type.name }}
-        </label>
+      <p class="notification-help">勾选后，符合接收范围的消息会额外弹窗。审批和待办按业务规则生成。</p>
+      <div v-if="scope === 'company'" class="notification-directory" role="region" aria-label="通知类型目录" tabindex="0">
+        <table class="pdm-table">
+          <thead><tr><th scope="col">通知类型</th><th scope="col">触发时机</th><th scope="col">接收人</th><th scope="col">现有渠道</th><th scope="col">右下角弹窗</th></tr></thead>
+          <tbody v-for="[group, types] in groups" :key="group">
+            <tr class="notification-group"><th scope="rowgroup" colspan="5">{{ group }}</th></tr>
+            <tr v-for="type in types" :key="type.code">
+              <th scope="row">{{ type.name }}</th><td>{{ type.trigger }}</td><td>{{ type.recipients }}</td><td>{{ type.delivery }}</td>
+              <td>
+                <input v-if="type.canPopup" type="checkbox" :aria-label="type.name + '弹窗'"
+                  :disabled="saving || usingDefaults || !effectiveRule?.enabled"
+                  :checked="effectiveRule?.messageTypes.includes(type.code)" @change="toggleType(type.code)" />
+                <span v-else>按业务渠道</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <fieldset v-else :disabled="saving || usingDefaults || !effectiveRule?.enabled" class="notification-personal" aria-label="个人弹窗消息类型">
+        <template v-for="[group, types] in groups" :key="group">
+          <details v-if="types.some(type => type.canPopup)" open>
+            <summary>{{ group }}</summary>
+            <label v-for="type in types.filter(item => item.canPopup)" :key="type.code" class="pdm-notification-settings__option">
+              <input type="checkbox" :checked="effectiveRule?.messageTypes.includes(type.code)" @change="toggleType(type.code)" />
+              {{ type.name }}
+            </label>
+          </details>
+        </template>
       </fieldset>
-      <button type="submit" data-pdm-primary :disabled="saving">{{ saving ? '保存中' : '保存' }}</button>
+      <div class="notification-save"><button type="submit" data-pdm-primary :disabled="saving">{{ saving ? '保存中' : '保存' }}</button></div>
     </form>
-    <MaterialReminderSettings v-if="scope === 'company' && token && companyId" :token="token" :company-id="companyId" />
   </section>
 </template>
 
@@ -130,9 +154,16 @@ onUnmounted(() => { requestId++ })
 .pdm-notification-settings h3 { margin: 0 0 14px; }
 .pdm-notification-settings fieldset { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
 .pdm-notification-settings__options { display: flex; flex-wrap: wrap; gap: 12px 24px; }
-.pdm-notification-settings legend { margin-block-end: 8px; font-weight: 600; }
-.pdm-notification-settings__types { display: grid; grid-template-columns: repeat(auto-fit, minmax(144px, 1fr)); gap: 8px 16px; }
 .pdm-notification-settings__option { display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.pdm-notification-settings__option input { accent-color: var(--pdm-primary); }
+.pdm-notification-settings input[type="checkbox"] { accent-color: var(--pdm-primary); }
+.notification-help { margin: 0 0 10px; color: var(--pdm-muted); }
+.notification-directory { max-height: min(57vh, 580px); overflow: auto; border: 1px solid var(--pdm-container-border, var(--pdm-border)); }
+.notification-directory table { width: 100%; min-width: 670px; border-collapse: separate; border-spacing: 0; font-size: var(--pdm-font-size-body); }
+.notification-directory th,.notification-directory td { padding: 8px; border-bottom: 1px solid var(--pdm-border); text-align: center; vertical-align: middle; }
+.notification-directory thead th { position: sticky; top: 0; background: var(--pdm-surface); z-index: 1; white-space: nowrap; }
+.notification-group th { background: var(--pdm-surface-muted, var(--pdm-bg)); }
+.notification-personal { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+.notification-personal summary { font-weight: 600; padding-block: 5px; cursor: pointer; }
+.notification-save { margin-block-start: 12px; }
 .pdm-notification-settings__error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-end: 12px; }
 </style>

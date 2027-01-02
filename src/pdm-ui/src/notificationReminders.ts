@@ -15,9 +15,19 @@ interface NotificationReminderPreference {
   rule: NotificationReminderRule | null
 }
 
+export interface NotificationReminderType {
+  code: string
+  name: string
+  group: string
+  trigger: string
+  recipients: string
+  delivery: string
+  canPopup: boolean
+}
+
 export interface NotificationReminderSettings {
   companyId: string
-  messageTypes: { code: string; name: string }[]
+  messageTypes: NotificationReminderType[]
   company: NotificationReminderPreference
   personal: NotificationReminderPreference
 }
@@ -62,8 +72,7 @@ export function useNotificationPopups() {
     }
     const visible = new Map<string, NotificationPopupItem>()
     for (const message of notifications) {
-      if (!eligible.has(message.id) || isPlanDeadlineReminder(message)
-        || (message.workKind && !['BomUnreleased', 'EditLockHandoff', 'ReleaseApprovalRejected', 'DrawingReviewChangesRequested', 'ReleaseDrawingChangesRequested'].includes(message.category))) continue
+      if (!eligible.has(message.id) || isPlanDeadlineReminder(message)) continue
       const popup = details.get(message.id)
       visible.set(message.id, popup ? { ...message, popup } : message)
     }

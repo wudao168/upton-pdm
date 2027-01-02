@@ -95,6 +95,14 @@ public sealed partial class InMemoryPdmRepository : IInboxWorkStore
             userNotifications[item.Id] = item with { ResolvedAt = resolvedAt, ReadAt = item.ReadAt ?? resolvedAt };
         return Task.CompletedTask;
     }
+
+    public Task<IReadOnlyList<string>> ListOpenPreviewHostAlertSourcesAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (gate) return Task.FromResult<IReadOnlyList<string>>(userNotifications.Values
+            .Where(notice => notice.ResolvedAt is null && NotificationReminderRules.IsPreviewHostAlert(notice))
+            .Select(notice => notice.SourceKey).Distinct(StringComparer.Ordinal).ToArray());
+    }
     public Task ResolveWorkHoursNotificationsAsync(string recipient, Guid companyId, DateTimeOffset readAt, CancellationToken ct)
     {
         lock (gate)
@@ -149,7 +157,8 @@ public sealed partial class InMemoryPdmRepository : IInboxWorkStore
                 .Where(item => !excludeStockAlerts || !StockAlertNotifications.IsStockAlert(item))
                 .Where(item => !item.IsPlanDeadlineReminder && !item.Category.StartsWith(ProjectActivityFeed.Prefix, StringComparison.Ordinal))
                 .Where(item => popups is null || popups.OpenIds.Contains(item.Id)
-                    || item.CreatedAt >= popups.StartedAt && NotificationReminderRules.IsPopupCandidate(item))
+                    || item.CreatedAt >= popups.StartedAt && popups.Categories.Contains(item.Category)
+                        && NotificationReminderRules.IsPopupCandidate(item))
                 .OrderBy(item => item.ReadAt is not null)
                 .ThenByDescending(item => item.CreatedAt)
                 .ThenByDescending(item => item.Id)

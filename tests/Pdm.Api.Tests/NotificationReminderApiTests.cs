@@ -106,7 +106,13 @@ public sealed class NotificationReminderApiTests
         await SignIn(otherCompany, "reminder-other", UserRole.Administrator, secondary);
 
         var defaultTypes = NotificationReminderRules.DefaultPopup.MessageTypes;
-        Assert.Equal(defaultTypes, (await employee.GetFromJsonAsync<NotificationReminderSettings>(Settings))!.Company.Rule!.MessageTypes);
+        var initial = (await employee.GetFromJsonAsync<NotificationReminderSettings>(Settings))!;
+        Assert.Equal(defaultTypes, initial.Company.Rule!.MessageTypes);
+        Assert.Equal(8, initial.MessageTypes.Select(type => type.Group).Distinct().Count());
+        Assert.False(Assert.Single(initial.MessageTypes, type => type.Code == "project-deadline").CanPopup);
+        Assert.True(Assert.Single(initial.MessageTypes, type => type.Code == "system").CanPopup);
+        await ApiTestAuthorization.GrantRoleAsync(repository, nameof(UserRole.Engineer),
+            AuthorizationActions.BusinessNotifications, PermissionCodes.StorageSettingsManage);
         var companyChange = new SaveNotificationReminderSettings(primary, 0, new(true, ["system"]));
         Assert.Equal(HttpStatusCode.Forbidden, (await employee.PutAsJsonAsync(Settings + "/company", companyChange)).StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, (await otherCompany.PutAsJsonAsync(Settings + "/company", companyChange)).StatusCode);
@@ -137,18 +143,58 @@ public sealed class NotificationReminderApiTests
         Assert.DoesNotContain(inherited.Notifications, message => message.Id == addressedElsewhere.Id);
         Assert.Equal(2, (await employee.GetFromJsonAsync<UserNotification[]>(Inbox))!.Length);
 
+        var host = own with { Id = Guid.NewGuid(), Category = "PreviewHostAlert", SourceKey = $"preview-host:{primary:N}:local" };
+        var foreignHost = host with { Id = Guid.NewGuid(), SourceKey = $"preview-host:{secondary:N}:external" };
+        var historicalHours = own with { Id = Guid.NewGuid(), Category = "work-hours", SourceKey = $"work-hours:{primary:N}:old", CreatedAt = now.AddDays(-2) };
+        await repository.CreateUserNotificationsAsync([host, foreignHost, historicalHours], default);
+        var systemPopups = (await ReadInbox()).PopupNotificationIds;
+        Assert.Contains(host.Id, systemPopups);
+        Assert.DoesNotContain(foreignHost.Id, systemPopups);
+        Assert.DoesNotContain(historicalHours.Id, systemPopups);
+
         var personalChange = new SaveNotificationReminderSettings(primary, 0, new(false, ["system"]));
         (await employee.PutAsJsonAsync(Settings + "/personal", personalChange)).EnsureSuccessStatusCode();
         var muted = await ReadInbox();
         Assert.Empty(muted.PopupNotificationIds);
         Assert.Empty(muted.PopupDetails!);
-        Assert.Equal(2, muted.Notifications.Count);
+        Assert.Contains(muted.Notifications, notice => notice.Id == host.Id);
+        Assert.DoesNotContain(muted.Notifications, notice => notice.Id == foreignHost.Id);
         Assert.True((await admin.GetFromJsonAsync<NotificationReminderSettings>(Settings))!.Company.Rule!.Enabled);
         Assert.Null((await admin.GetFromJsonAsync<NotificationReminderSettings>(Settings))!.Personal.Rule);
 
-        (await employee.PutAsJsonAsync(Settings + "/personal", personalChange with { ExpectedRowVersion = 1, Rule = null }))
+        var optIn = new SaveNotificationReminderSettings(primary, 1, new(true, ["work-hours"]));
+        (await employee.PutAsJsonAsync(Settings + "/personal", optIn)).EnsureSuccessStatusCode();
+        var hours = historicalHours with { Id = Guid.NewGuid(), SourceKey = $"work-hours:{primary:N}:new", CreatedAt = DateTimeOffset.UtcNow.AddSeconds(1) };
+        await repository.CreateUserNotificationsAsync([hours], default);
+        var optedIn = await ReadInbox();
+        Assert.Equal(hours.Id, Assert.Single(optedIn.PopupNotificationIds));
+        Assert.Contains(optedIn.Notifications, notice => notice.Id == historicalHours.Id);
+        (await employee.PutAsJsonAsync(Settings + "/personal", personalChange with { ExpectedRowVersion = 2, Rule = null }))
             .EnsureSuccessStatusCode();
-        Assert.Equal(own.Id, Assert.Single((await ReadInbox()).PopupNotificationIds));
+        Assert.Equal(new[] { own.Id, host.Id }.Order(), (await ReadInbox()).PopupNotificationIds.Order());
+
+        var persistentUrl = Inbox + "&includePopups=true&persistentPopups=true";
+        var started = (await employee.GetFromJsonAsync<NotificationInboxWithPopups>(persistentUrl))!;
+        Assert.DoesNotContain(started.ActivePopupNotifications!, notice => notice.Id == host.Id);
+        var nextHost = host with { Id = Guid.NewGuid(), SourceKey = $"preview-host:{primary:N}:second", CreatedAt = DateTimeOffset.UtcNow };
+        await repository.CreateUserNotificationsAsync([nextHost], default);
+        var active = (await employee.GetFromJsonAsync<NotificationInboxWithPopups>(persistentUrl))!;
+        Assert.Equal(nextHost.Id, Assert.Single(active.ActivePopupNotifications!).Id);
+
+        var preference = (await employee.GetFromJsonAsync<NotificationReminderSettings>(Settings))!.Personal;
+        (await employee.PutAsJsonAsync(Settings + "/personal", personalChange with { ExpectedRowVersion = preference.RowVersion }))
+            .EnsureSuccessStatusCode();
+        var mutedWhileOpen = (await employee.GetFromJsonAsync<NotificationInboxWithPopups>(persistentUrl))!;
+        Assert.Empty(mutedWhileOpen.ActivePopupNotifications!);
+        Assert.Contains(mutedWhileOpen.Notifications, notice => notice.Id == nextHost.Id);
+
+        var mutedVersion = (await employee.GetFromJsonAsync<NotificationReminderSettings>(Settings))!.Personal.RowVersion;
+        (await employee.PutAsJsonAsync(Settings + "/personal", personalChange with { ExpectedRowVersion = mutedVersion, Rule = null }))
+            .EnsureSuccessStatusCode();
+        await repository.ResolveUserNotificationsAsync([nextHost.SourceKey], DateTimeOffset.UtcNow, default);
+        var recovered = (await employee.GetFromJsonAsync<NotificationInboxWithPopups>(persistentUrl))!;
+        Assert.Empty(recovered.ActivePopupNotifications!);
+        Assert.NotNull(Assert.Single(recovered.Notifications, notice => notice.Id == nextHost.Id).ResolvedAt);
     }
 
     [Fact]

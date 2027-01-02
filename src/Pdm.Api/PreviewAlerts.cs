@@ -9,7 +9,9 @@ public sealed class PreviewAlerts(IServiceScopeFactory scopes, IHttpClientFactor
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan AlertDelay = TimeSpan.FromMinutes(2);
-    private readonly Dictionary<string, (DateTimeOffset Since, string? Sent)> observations = new();
+    private sealed record Observation(DateTimeOffset Since, string Source, string? Sent = null);
+    private readonly Dictionary<string, Observation> observations = new(StringComparer.Ordinal);
+    private Dictionary<string, string[]>? openSources;
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
@@ -28,16 +30,18 @@ public sealed class PreviewAlerts(IServiceScopeFactory scopes, IHttpClientFactor
     {
         await using var scope = scopes.CreateAsyncScope();
         var repository = scope.ServiceProvider.GetRequiredService<IPdmRepository>();
+        openSources ??= (await repository.ListOpenPreviewHostAlertSourcesAsync(ct))
+            .GroupBy(source => string.Join(':', source.Split(':').Take(3)), StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
         var settings = (await repository.GetSystemSettingsAsync(ct)).PreviewConversion;
         using var http = clients.CreateClient("preview-workbench");
         PreviewAgentServer[] servers = settings.Mode == PreviewConversionMode.Remote
             ? settings.GetConfiguredServers().Where(server => !server.Disabled).ToArray() : [];
         var states = await Task.WhenAll(servers.Select(server => PreviewWorkbenchEndpoints.ReadServerAsync(http, server, true, ct)));
         var now = clock.GetUtcNow();
-        var seen = new HashSet<string>();
-        var resolved = new List<string>();
+        var unhealthy = new HashSet<string>(StringComparer.Ordinal);
         var notices = new List<UserNotification>();
-        var delivered = new List<(string Key, DateTimeOffset Since, string Reason)>();
+        var delivered = new List<(string Key, Observation Observation)>();
         OrganizationDirectory? directory = null;
         AuthorizationSettings? authorization = null;
 
@@ -45,9 +49,12 @@ public sealed class PreviewAlerts(IServiceScopeFactory scopes, IHttpClientFactor
         {
             var host = states[i];
             var company = servers[i].CompanyId;
-            var key = $"preview-host:{company:N}:{host.Key}";
-            seen.Add(key);
-            if (host.State is "等待检测" or "更新中") continue;
+            var key = $"{NotificationReminderRules.PreviewHostAlertPrefix}{company:N}:{host.Key}";
+            if (host.State is "等待检测" or "更新中")
+            {
+                unhealthy.Add(key);
+                continue;
+            }
             var reason = host.State is "离线" or "响应异常" or "缺少转换程序" or "故障隔离" ? host.State :
                 host.Monitor switch
                 {
@@ -57,15 +64,12 @@ public sealed class PreviewAlerts(IServiceScopeFactory scopes, IHttpClientFactor
                     { ConsecutiveFailures: >= 3 } => "连续失败至少 3 次",
                     _ => null
                 };
-            if (reason is null)
+            if (reason is null) continue;
+            unhealthy.Add(key);
+            if (!observations.TryGetValue(key, out var entry))
             {
-                if (!observations.TryGetValue(key, out var previous) || previous.Since != default)
-                    resolved.Add(key);
-                continue;
-            }
-            if (!observations.TryGetValue(key, out var entry) || entry.Since == default)
-            {
-                observations[key] = (now, null);
+                var source = openSources.GetValueOrDefault(key)?.FirstOrDefault() ?? $"{key}:{Guid.NewGuid():N}";
+                observations[key] = new(now, source);
                 continue;
             }
             if (now - entry.Since < AlertDelay || entry.Sent == reason) continue;
@@ -85,24 +89,25 @@ public sealed class PreviewAlerts(IServiceScopeFactory scopes, IHttpClientFactor
                 notices.Add(new UserNotification(Guid.NewGuid(), user.Username, isAdministrator ? "System" : "PreviewHostAlert",
                     "转图主机持续异常",
                     $"{host.Name} 持续异常，已达到 {AlertDelay.TotalMinutes:0} 分钟告警阈值（{reason}）。请在「编号与存储 → 图纸转换」核对服务器连接，或在转图工作台查看主机状态。",
-                    null, null, key, now, null));
+                    null, null, entry.Source, now, null));
             }
-            if (notices.Count > noticeCount) delivered.Add((key, entry.Since, reason));
+            if (notices.Count > noticeCount) delivered.Add((key, entry with { Sent = reason }));
         }
 
         if (notices.Count != 0)
         {
             await repository.UpsertUserNotificationsAsync(notices, ct);
-            foreach (var entry in delivered) observations[entry.Key] = (entry.Since, entry.Reason);
+            foreach (var (key, observation) in delivered)
+            {
+                observations[key] = observation;
+                openSources.TryAdd(key, [observation.Source]);
+            }
         }
 
-        var removed = observations.Keys.Except(seen).ToArray();
-        resolved.AddRange(removed);
-        if (resolved.Count != 0) await repository.ResolveUserNotificationsAsync(resolved, now, ct);
-        foreach (var key in resolved)
-        {
-            if (seen.Contains(key)) observations[key] = (default, null);
-            else observations.Remove(key);
-        }
+        var recovered = openSources.Keys.Where(key => !unhealthy.Contains(key)).ToArray();
+        if (recovered.Length != 0)
+            await repository.ResolveUserNotificationsAsync(recovered.SelectMany(key => openSources[key]).ToArray(), now, ct);
+        foreach (var key in recovered) openSources.Remove(key);
+        foreach (var key in observations.Keys.Where(key => !unhealthy.Contains(key)).ToArray()) observations.Remove(key);
     }
 }

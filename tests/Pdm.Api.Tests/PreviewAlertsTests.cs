@@ -56,22 +56,33 @@ public sealed class PreviewAlertsTests
         Assert.Equal(notice.Id, Assert.Single(await repository.ListUnreadUserNotificationsAsync(admin, default)).Id);
         Assert.Equal(4, clients.Probes);
 
+        // Restarting the monitor during the same outage preserves the existing incident.
+        using var restarted = new PreviewAlerts(services.GetRequiredService<IServiceScopeFactory>(), clients, NullLogger<PreviewAlerts>.Instance, clock);
+        await restarted.CheckAsync(default);
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await restarted.CheckAsync(default);
+        Assert.Equal(notice.Id, Assert.Single(await repository.ListUnreadUserNotificationsAsync(admin, default)).Id);
+
         clients.Healthy = true;
         clock.Advance(TimeSpan.FromMinutes(1));
-        await alerts.CheckAsync(default);
+        await restarted.CheckAsync(default);
         Assert.Empty(await repository.ListUnreadUserNotificationsAsync(admin, default));
         Assert.NotNull(Assert.Single(await repository.ListUserNotificationsAsync(admin, 100, default)).ResolvedAt);
 
         clients.Healthy = false;
         clock.Advance(TimeSpan.FromMinutes(1));
-        await alerts.CheckAsync(default);
+        await restarted.CheckAsync(default);
         clock.Advance(TimeSpan.FromMinutes(2));
-        await alerts.CheckAsync(default);
-        Assert.True(Assert.Single(await repository.ListUnreadUserNotificationsAsync(admin, default)).CreatedAt > notice.CreatedAt);
+        await restarted.CheckAsync(default);
+        var second = Assert.Single(await repository.ListUnreadUserNotificationsAsync(admin, default));
+        Assert.NotEqual(notice.Id, second.Id);
+        Assert.NotEqual(notice.SourceKey, second.SourceKey);
+        Assert.True(second.CreatedAt > notice.CreatedAt);
+        Assert.NotNull(Assert.Single(await repository.ListUserNotificationsAsync(admin, 100, default), item => item.Id == notice.Id).ResolvedAt);
 
         await repository.UpdatePreviewConversionAsync(settings => settings with { Servers = [server with { Disabled = true }, disabled] }, default);
         var lastProbeCount = clients.Probes;
-        await alerts.CheckAsync(default);
+        await restarted.CheckAsync(default);
         Assert.Equal(lastProbeCount, clients.Probes);
         Assert.Empty(await repository.ListUnreadUserNotificationsAsync(admin, default));
     }

@@ -20,7 +20,7 @@ public sealed record NotificationPopupDetails(Guid NotificationId, string Title,
     private static NotificationPopupDetails Create(UserNotification notice, string? projectCode, string? returnComment)
     {
         var content = notice.Content.Trim();
-        var type = NotificationReminderRules.MessageType(notice.Category);
+        var type = NotificationReminderRules.PopupType(notice.Category);
         return notice.Category switch
         {
             UnreleasedMaterials.Category => CreateDetails(notice, "立即处理", notice.WorkKind == "exception", null, content, []),
@@ -34,9 +34,12 @@ public sealed record NotificationPopupDetails(Guid NotificationId, string Title,
                 "请核对本次 BOM 发布内容及后续采购、制造安排。", ReleaseFields(Before(content, " 已发布") ?? content, "发布单")),
             _ => CreateDetails(notice, type switch
             {
-                "project-todo" => "查看待办",
-                "opl-response" => "查看问题",
-                "edit-request" => "查看图档",
+                "project-todo" or "project-work" => "查看待办",
+                "opl-response-popup" => "查看问题",
+                "edit-request-popup" or "drawing-review" => "查看图档",
+                "stock-low" => "查看库存",
+                "work-hours" => "查看工时",
+                "system" when notice.SourceKey.StartsWith("preview-host:", StringComparison.Ordinal) => "查看图纸转换",
                 _ => "查看详情"
             }, false, null, null, [])
         };

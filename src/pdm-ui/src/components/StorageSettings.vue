@@ -15,6 +15,7 @@ import type { BomPropertyMapping, BomValidationField, EquipmentTypeDefinition, P
 const props = withDefaults(defineProps<{
   administrator?: boolean
   active?: boolean
+  drawingConversionRequest?: number
   canManageStorage?: boolean
   canManageFolders?: boolean
   settings: PdmSystemSettings
@@ -39,6 +40,9 @@ const projectDirectories = [
 watch(() => [props.canManageStorage, props.canManageFolders], ([storage, folders]) => {
   if (storage === false) activeTab.value = 'folder-templates'
   else if (!folders && activeTab.value === 'folder-templates') activeTab.value = 'storage'
+}, { immediate: true })
+watch(() => props.drawingConversionRequest, request => {
+  if (request && props.canManageStorage) activeTab.value = 'preview-conversion'
 }, { immediate: true })
 const storageDraft = reactive<PdmSystemSettings>({ vaultRoot: '', releaseRoot: '', materialAttachmentRoot: '', checkoutHeartbeatSeconds: 60, checkoutLeaseMinutes: 5, checkoutOfflineGraceMinutes: 30, checkoutReminderHours: 4, checkoutStrongReminderHours: 8, checkoutOverdueHours: 24, checkoutOverdueReleaseGraceHours: 12, checkoutForceReleaseHours: 48, checkoutAutoReleaseEnabled: true, checkoutIdleReleaseMinutes: 30, checkoutReleaseCountdownSeconds: 60, bomDrawingNumberProperty: '物料编码', bomNameProperty: '物料名称', bomDescriptionProperty: '备注信息', bomMaterialProperty: '材质', bomSpecificationProperty: '型号', bomUnitProperty: '单位', bomBrandProperty: '品牌', bomSurfaceTreatmentProperty: '表面处理', bomWeightProperty: '重量', bomPropertyMappings: [], validationRules: { standard: [], nonStandard: [], electrical: [] } })
 const equipmentDialogOpen = ref(false)

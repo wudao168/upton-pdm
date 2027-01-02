@@ -1196,6 +1196,7 @@ async function openNotificationPopup(notification: UserNotification) {
 
 const closingPopupIds = ref<string[]>([])
 const failedPopupCloseId = ref('')
+const drawingConversionRequest = ref(0)
 watch([workspace.currentUsername, workspace.activeCompanyId], () => { failedPopupCloseId.value = '' })
 async function closeNotificationPopup(id: string) {
   if (closingPopupIds.value.includes(id)) return
@@ -1237,6 +1238,15 @@ async function handleDesktopNotificationOpen(event: MessageEvent) {
 }
 
 async function openNotification(notification: UserNotification, showMessageFallback = false) {
+  if (notification.sourceKey.startsWith('preview-host:') && workspace.hasPermission('settings.storage.manage')) {
+    await handleNavigation('admin')
+    if (activeView.value === 'admin') {
+      drawingConversionRequest.value++
+      messageDrawerOpen.value = false
+      await workspace.markNotificationRead(notification.id)
+    }
+    return
+  }
   if (notification.category.startsWith('BomUnreleased') && notification.projectId) {
     messageDrawerOpen.value = false
     await locateMaterial(notification.projectId)
@@ -2165,6 +2175,7 @@ watch([activeView, canManageSystem, workspace.authenticated], ([view, allowed, s
         <SystemManagement v-if="adminSettingsReady" v-show="!adminSettingsPending && !adminSettingsError"
           ref="systemManagement"
           :active="activeView === 'admin'"
+          :drawing-conversion-request="drawingConversionRequest"
           :token="workspace.getAccessToken()"
           :customers="workspace.customers.value"
           :crm-integration-settings="workspace.crmIntegrationSettings.value"

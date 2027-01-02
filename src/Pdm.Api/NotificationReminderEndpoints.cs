@@ -11,7 +11,7 @@ public sealed record SaveNotificationReminderSettings(Guid CompanyId, long Expec
 
 public sealed class NotificationReminderService(
     NotificationReminderSettingsStore store, NotificationPopupStateStore popupState, IPdmRepository repository,
-    ProjectWorkGate workGate, TimeProvider clock, ILogger<NotificationReminderService> logger)
+    ProjectWorkGate workGate, QualityReviewService quality, TimeProvider clock, ILogger<NotificationReminderService> logger)
 {
     private static readonly IReadOnlyDictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot> NoProjectGrants =
         new Dictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot>();
@@ -33,6 +33,12 @@ public sealed class NotificationReminderService(
         if (companyDefault && input.Rule is null) throw new PdmRuleException("请提交公司的默认弹窗设置。");
 
         var rule = input.Rule is null ? null : NotificationReminderRules.Validate(input.Rule);
+        if (rule is not null)
+        {
+            var (company, personal) = await store.ReadAsync(tenant.CompanyId, NotificationReminderRules.PopupChannel, tenant.UserId, ct);
+            var previous = (companyDefault ? company.Rule : personal.Rule ?? company.Rule) ?? NotificationReminderRules.DefaultPopup;
+            rule = NotificationReminderRules.ApplyActivationTimes(rule, previous, clock.GetUtcNow());
+        }
         await store.SaveAsync(tenant.CompanyId, NotificationReminderRules.PopupChannel, companyDefault ? Guid.Empty : tenant.UserId,
             rule, input.ExpectedRowVersion, ct);
         if (companyDefault)
@@ -63,7 +69,8 @@ public sealed class NotificationReminderService(
             return new(inbox, [], []);
         }
 
-        selected = await FilterBomPublicationPopupsAsync(tenant, selected, grants, ct);
+        selected = await FilterBomPublicationPopupsAsync(tenant, selected.Where(notice =>
+            notice.Category == "EditLockHandoff" || CanViewPopup(tenant, notice, grants)).ToArray(), grants, ct);
         return new(inbox, selected.Select(notice => notice.Id).ToArray(),
             CreatePopupDetails(selected, projects, returnComments));
     }
@@ -72,7 +79,32 @@ public sealed class NotificationReminderService(
         IReadOnlyList<UserNotification> inbox, CancellationToken ct) =>
         FormatInbox(inbox, ProjectLabels(await ReadDisplayGrantsAsync(tenant, inbox, ct)));
 
-    public async Task<NotificationInboxWithPopups> PersistentPopupInboxAsync(CurrentTenant? tenant,
+    public async Task<IReadOnlyList<UserNotification>> FilterInboxAsync(CurrentTenant? tenant,
+        IReadOnlyList<UserNotification> notices, string actor, UserRole role, CancellationToken ct)
+    {
+        if (tenant is not null)
+            notices = notices.Where(notice => NotificationReminderRules.CanDisplayHostAlert(
+                notice, tenant.CompanyId, tenant.HasPermission(PermissionCodes.StorageSettingsManage))).ToArray();
+        notices = await workGate.ExcludeStoppedNoticesAsync(notices, ct);
+        notices = await quality.FilterNotificationsAsync(notices, actor, ct);
+        var readableReworkProjects = new HashSet<Guid>();
+        foreach (var projectId in notices.Where(notice => ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category))
+            .Select(notice => notice.ProjectId).OfType<Guid>().Distinct())
+            if (await ReleaseDrawingReworkNotifications.CanReadAsync(repository, projectId, actor, ct)) readableReworkProjects.Add(projectId);
+        var actionableOplProjects = new HashSet<Guid>();
+        foreach (var projectId in notices.Where(notice => notice.Category == ProjectOplService.AssignmentCategory)
+            .Select(notice => notice.ProjectId).OfType<Guid>().Distinct())
+            if (await ProjectOplService.CanRespondAsync(repository, projectId, actor, ct)) actionableOplProjects.Add(projectId);
+        notices = await ApprovalCopyPresentation.EnrichAsync(repository, notices.Where(notice =>
+            (!ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category) ||
+                notice.ProjectId is Guid rework && readableReworkProjects.Contains(rework))
+            && (notice.Category != ProjectOplService.AssignmentCategory ||
+                notice.ProjectId is Guid opl && actionableOplProjects.Contains(opl))).ToArray(), actor, role, ct);
+        return notices.Select(notice => notice.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy" or "WorkflowExpenseCopy"
+            ? notice with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : notice).ToArray();
+    }
+
+    public async Task<NotificationInboxWithPopups> PersistentPopupInboxAsync(CurrentTenant? tenant, UserRole role,
         IReadOnlyList<UserNotification> inbox, IReadOnlyList<UserNotification> materialReminders,
         IReadOnlyDictionary<Guid, string> returnComments, CancellationToken ct)
     {
@@ -86,11 +118,18 @@ public sealed class NotificationReminderService(
 
         var openIds = open.Select(popup => popup.Id).ToHashSet();
         var candidates = await repository.ListUserNotificationsAsync(tenant.Username, 200, ct,
-            popups: new(tenant.CompanyId, tenant.UserId, started, openIds));
+            popups: new(tenant.CompanyId, tenant.UserId, started, openIds, NotificationReminderRules.StoredPopupCategories(rule)));
+        var existing = inbox.DistinctBy(notice => notice.Id).ToDictionary(notice => notice.Id);
+        var candidateOnly = candidates.Where(notice => !existing.ContainsKey(notice.Id)).ToArray();
+        var extra = candidateOnly.Length == 0 ? [] : await FilterInboxAsync(tenant, candidateOnly, tenant.Username, role, ct);
         var materialIds = materialReminders.Select(notice => notice.Id).ToHashSet();
-        var known = candidates.Concat(materialReminders).ToDictionary(notice => notice.Id);
-        var newNotices = await workGate.ExcludeStoppedNoticesAsync(NotificationReminderRules.PopupNotifications(
-            known.Values.Where(notice => !openIds.Contains(notice.Id)).ToArray(), rule), ct);
+        var known = candidates.Where(notice => existing.ContainsKey(notice.Id)).Select(notice => existing[notice.Id])
+            .Concat(extra).Concat(materialReminders).ToDictionary(notice => notice.Id);
+        foreach (var recoveredHost in known.Values.Where(notice => openIds.Contains(notice.Id)
+            && NotificationReminderRules.IsPreviewHostAlert(notice) && notice.ResolvedAt.HasValue))
+            await popupState.DismissAsync(tenant, recoveredHost.Id, now, ct);
+        var newNotices = NotificationReminderRules.PopupNotifications(
+            known.Values.Where(notice => !openIds.Contains(notice.Id)).ToArray(), rule);
         var mayReceiveBusiness = tenant.HasPermission(AuthorizationActions.BusinessNotifications);
         // Calculated reminders can disappear from the current work list. Keep a minimal card for their
         // authorized project, while rendering current details only from the permission-filtered source.
@@ -101,16 +140,10 @@ public sealed class NotificationReminderService(
                 popup.OpenedAt, null)).ToArray();
         var visible = known.Values.Where(notice => openIds.Contains(notice.Id)).Concat(restored).Concat(newNotices).ToArray();
         var grants = await ReadProjectGrantsAsync(tenant, visible.Concat(inbox), ct);
-        bool CanView(UserNotification notice)
-        {
-            if (notice.ProjectId is not Guid projectId)
-                return notice.ReleasePackageId is null && !ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category);
-            var grant = grants.GetValueOrDefault(projectId);
-            return grant?.Allows(PermissionCodes.ProjectContentView) == true
-                && (!ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category)
-                    || grant.Allows("release.view") && grant.Allows("project.tab.documents.view"));
-        }
-        var allowed = await FilterBomPublicationPopupsAsync(tenant, visible.Where(CanView).ToArray(), grants, ct);
+        var showHostPopups = rule.Enabled && rule.MessageTypes.Contains("system");
+        var allowed = await FilterBomPublicationPopupsAsync(tenant,
+            visible.Where(notice => CanViewPopup(tenant, notice, grants)
+                && (!NotificationReminderRules.IsPreviewHostAlert(notice) || showHostPopups && notice.ResolvedAt is null)).ToArray(), grants, ct);
         var admitted = await popupState.AdmitAsync(tenant, allowed.Where(notice => !openIds.Contains(notice.Id))
             .Select(notice => new OpenNotificationPopup(notice.Id, now, materialIds.Contains(notice.Id) ? notice.ProjectId : null))
             .ToArray(), ct);
@@ -126,6 +159,21 @@ public sealed class NotificationReminderService(
 
     public Task DismissPopupAsync(CurrentTenant tenant, Guid id, CancellationToken ct) =>
         popupState.DismissAsync(tenant, id, clock.GetUtcNow(), ct);
+
+    private static bool CanViewPopup(CurrentTenant tenant, UserNotification notice,
+        IReadOnlyDictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot> grants)
+    {
+        if (!NotificationReminderRules.CanDisplayHostAlert(notice, tenant.CompanyId, tenant.HasPermission(PermissionCodes.StorageSettingsManage))
+            || notice.Category == StockAlertNotifications.Category && !tenant.HasPermission(PermissionCodes.StockLowInventoryNotify))
+            return false;
+        if (notice.ProjectId is not Guid projectId)
+            return notice.ReleasePackageId is null && !ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category);
+        var grant = grants.GetValueOrDefault(projectId);
+        return grant?.Allows(PermissionCodes.ProjectContentView) == true
+            && (!ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(notice.Category)
+                || grant.Allows("release.view") && grant.Allows("project.tab.documents.view"))
+            && (notice.ReleasePackageId is null || grant.Allows("release.view") || grant.Allows(ElectricalReleasePermissions.View));
+    }
 
     private async Task<IReadOnlyList<UserNotification>> FilterBomPublicationPopupsAsync(CurrentTenant tenant,
         IReadOnlyList<UserNotification> notices, IReadOnlyDictionary<Guid, AuthorizationPolicy.ProjectGrantSnapshot> grants, CancellationToken ct)

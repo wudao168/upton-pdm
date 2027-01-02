@@ -9,7 +9,10 @@ public sealed record WorkflowNotificationRecipient(string DepartmentSource, Guid
 public sealed record WorkflowNotificationRule(string FlowCode, bool Enabled, IReadOnlyList<WorkflowNotificationRecipient> Recipients);
 public sealed record WorkflowNotificationCatalog(Guid CompanyId, long RowVersion,
     IReadOnlyList<DepartmentPosition> Positions, IReadOnlyList<DepartmentPositionAssignment> Assignments,
-    IReadOnlyList<WorkflowNotificationRule> Flows);
+    IReadOnlyList<WorkflowNotificationRule> Flows)
+{
+    public IReadOnlyDictionary<string, string> FlowNames => WorkflowNotificationFlows.Names;
+}
 
 public sealed record SaveWorkflowNotification(bool Enabled, IReadOnlyList<WorkflowNotificationRecipient> Recipients, long ExpectedRowVersion, Guid CompanyId);
 public sealed record WorkflowNoticeMessage(string Username, string Title, string Content, bool RoleRecipient = false);

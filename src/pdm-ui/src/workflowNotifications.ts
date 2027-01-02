@@ -4,7 +4,7 @@ export interface DepartmentPosition { id: string; name: string; isActive: boolea
 export interface DepartmentPositionAssignment { departmentId: string; positionId: string; usernames: string[] }
 export interface WorkflowNotificationRecipient { departmentSource: 'Fixed' | 'SubmitterDepartment' | 'CompanyRole' | 'User' | 'Submitter' | 'Manager' | 'FixedManager' | 'ParentDepartment' | 'SubmitterDivision' | 'ProjectRole' | 'ProjectMembers'; departmentId: string | null; positionId?: string; roleCode?: string | null; target?: string | null; includeSubdepartments?: boolean }
 export interface WorkflowNotificationRule { flowCode: string; enabled: boolean; recipients: WorkflowNotificationRecipient[] }
-export interface WorkflowNotificationCatalog { companyId: string; rowVersion: number; positions: DepartmentPosition[]; assignments: DepartmentPositionAssignment[]; flows: WorkflowNotificationRule[] }
+export interface WorkflowNotificationCatalog { companyId: string; rowVersion: number; positions: DepartmentPosition[]; assignments: DepartmentPositionAssignment[]; flows: WorkflowNotificationRule[]; flowNames?: Record<string, string> }
 export interface WorkflowNoticeRecord { id: string; state: string; message: string; createdAt: string; submitter: string; submitterDepartmentId: string | null; messages: Array<{ username: string; title: string; content: string }> }
 export function noticeToCopy(row:WorkflowNotificationRecipient):ApprovalCopyRecipient {
   return { source:row.departmentSource==='Fixed'?'Department':row.departmentSource==='CompanyRole'?'Role':row.departmentSource,

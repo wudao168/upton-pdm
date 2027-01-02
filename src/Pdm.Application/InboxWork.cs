@@ -19,10 +19,6 @@ public static class InboxWork
         "ReleaseManagementRisk", "ReleasePreviewResult", "ReleaseDeliveryResult", "project-plan-approval"
     ];
 
-    public static bool AllowPopup(UserNotification n) => n.Category is
-        UnreleasedMaterials.Category or "EditLockHandoff" or "ReleaseApprovalRejected" or "DrawingReviewChangesRequested"
-        or "ReleaseDrawingChangesRequested" or "System" or "PreviewHostAlert" || n.Category == "project-plan" && !n.IsPlanDeadlineReminder;
-
     public static string? Kind(UserNotification n)
     {
         if (n.IsSenderReceipt || n.ResolvedAt != null) return null;

@@ -2631,7 +2631,7 @@ public static class PdmEndpointExtensions
             return Results.Ok(await ProjectActivityFeed.ReadAsync(repository, actor, role, clock.GetUtcNow(), ct));
         });
 
-        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, bool? groupStockAlerts, bool? includePlanTodos, bool? includeWorkItems, bool? persistentPopups, ProjectPlanningService planning, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, QualityReviewService quality, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
+        api.MapGet("/notifications/mine", async (int? take, bool? includePopups, bool? groupStockAlerts, bool? includePlanTodos, bool? includeWorkItems, bool? persistentPopups, ProjectPlanningService planning, HttpContext context, IPdmRepository repository, NotificationInboxService inbox, ProjectWorkGate workGate, NotificationReminderService reminders, CancellationToken cancellationToken) =>
         {
             var (actor, role) = CurrentUser(context.User);
             var returnComments = includePopups == true ? new Dictionary<Guid, string>() : null;
@@ -2666,22 +2666,7 @@ public static class PdmEndpointExtensions
                     notifications = notifications.Where(StockAlertNotifications.IsStockAlert).Concat(ordinary).ToArray();
                 }
             }
-            notifications = await workGate.ExcludeStoppedNoticesAsync(notifications, cancellationToken);
-            notifications = await quality.FilterNotificationsAsync(notifications, actor, cancellationToken);
-            var reworkProjects = new HashSet<Guid>();
-            foreach (var projectId in notifications.Where(item => ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(item.Category))
-                .Select(item => item.ProjectId).OfType<Guid>().Distinct())
-                if (await ReleaseDrawingReworkNotifications.CanReadAsync(repository, projectId, actor, cancellationToken)) reworkProjects.Add(projectId);
-            notifications = notifications.Where(item => !ReleaseDrawingReworkNotifications.IsDrawingReworkCategory(item.Category)
-                || item.ProjectId is Guid projectId && reworkProjects.Contains(projectId)).ToArray();
-            var oplProjects = new HashSet<Guid>();
-            foreach (var projectId in notifications.Where(item => item.Category == ProjectOplService.AssignmentCategory)
-                .Select(item => item.ProjectId).OfType<Guid>().Distinct())
-                if (await ProjectOplService.CanRespondAsync(repository, projectId, actor, cancellationToken)) oplProjects.Add(projectId);
-            notifications = await ApprovalCopyPresentation.EnrichAsync(repository, notifications.Where(item => item.Category != ProjectOplService.AssignmentCategory
-                || item.ProjectId is Guid projectId && oplProjects.Contains(projectId)).ToArray(), actor, role, cancellationToken);
-            var visible = notifications.Select(item => item.Category is "ExpenseApprovalPending" or "ExpenseApprovalResult" or "ExpenseApprovalCopy"
-                ? item with { Content = "费用申请状态已更新，请进入费用申请查看并处理。金额按当前权限显示。" } : item).ToArray();
+            var visible = await reminders.FilterInboxAsync(TenantContext.Current, notifications, actor, role, cancellationToken);
             if (returnComments is null && groupStockAlerts != true && includePlanTodos != true && includeWorkItems != true)
                 return Results.Ok(await reminders.DisplayInboxAsync(TenantContext.Current, visible, cancellationToken));
             UserNotification[] materialTasks = [];
@@ -2695,7 +2680,7 @@ public static class PdmEndpointExtensions
             var popupInbox = returnComments is null
                 ? new NotificationInboxWithPopups(await reminders.DisplayInboxAsync(TenantContext.Current, visible, cancellationToken), [])
                 : persistentPopups == true
-                    ? await reminders.PersistentPopupInboxAsync(TenantContext.Current, visible,
+                    ? await reminders.PersistentPopupInboxAsync(TenantContext.Current, role, visible,
                         materialTasks.Where(item => item.Category == UnreleasedMaterials.Category).ToArray(), returnComments, cancellationToken)
                     : await reminders.PopupInboxAsync(TenantContext.Current, visible, returnComments, cancellationToken);
             var planTodos = includePlanTodos == true && canReceive

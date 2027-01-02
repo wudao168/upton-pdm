@@ -8,6 +8,15 @@ namespace Upton.Pdm.Infrastructure;
 
 public sealed partial class MySqlPdmRepository : IInboxWorkStore
 {
+    public async Task<IReadOnlyList<string>> ListOpenPreviewHostAlertSourcesAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        return (await connection.QueryAsync<string>(new CommandDefinition("""
+            SELECT DISTINCT source_key FROM user_notification
+            WHERE resolved_at IS NULL AND source_key LIKE @pattern
+            """, new { pattern = NotificationReminderRules.PreviewHostAlertPrefix + "%" }, cancellationToken: cancellationToken))).ToArray();
+    }
+
     public async Task<IReadOnlyList<UserNotification>> OpenInboxWorkAsync(string actor, CancellationToken ct)
     {
         await using var db = await OpenAsync(ct);
@@ -196,7 +205,7 @@ public sealed partial class MySqlPdmRepository : IInboxWorkStore
                 CorrectionPrefix = TenantContext.CompanyId is Guid correctionCompany ? $"work-hours-correction:{correctionCompany:N}:%" : "work-hours-correction:%",
                 StockedPrefix = TenantContext.CompanyId is Guid stockedCompany ? $"stocked-low:{stockedCompany:N}:%" : "stocked-low:%",
                 PopupCompany = popups?.CompanyId, PopupUser = popups?.UserId, PopupStarted = popups?.StartedAt.UtcDateTime,
-                PopupCategories = NotificationReminderRules.StoredPopupCategories },
+                PopupCategories = popups?.Categories ?? [] },
             cancellationToken: cancellationToken));
         return rows.Select(MapUserNotification).ToArray();
     }
