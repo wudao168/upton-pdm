@@ -160,19 +160,21 @@ internal sealed partial class DrawingDimensioner
             }
             var oldRim=end.Imported.Where(i=>i.Type==swDimensionType_e.swDiameterDimension &&
                 Math.Abs(i.Value-size)<=Rules.StationTolerance && RefersToHole(i.Dimension,arcs.Select(a=>a.Rim).ToArray())).ToArray();
-            if(oldRim.All(i=>PlainDiameter(i.Dimension)))
+            if(PinPlan?.PinProfile!=true && oldRim.All(i=>PlainDiameter(i.Dimension)))
             {
                 if(!onFront && oldRim.Length==1)
                     onFront=CopyPinDiameter(front,end,oldRim[0].Dimension,size,f);
                 if(!onFront) onFront=AddPinDiameter(front,axis,size,f);
                 if(onFront) foreach(var old in oldRim) HideDimension(old.Dimension);
             }
-            PluginDiagnosticLog.Record("工程图菱形销",front.View.GetName2()+" · 主体外径 "+onFront+
+            PluginDiagnosticLog.Record("工程图菱形销",front.View.GetName2()+" · 主体外径 "+
+                (PinPlan?.PinProfile==true?"由 X25 核对":onFront.ToString())+
                 " · 对尖 "+tips+" · 虚极值偏移 "+offsets.Length);
         }
         else if(offsets.Length>0) findings.Add(end.View.GetName2()+" · "+Rules.DetachedWitness);
         if(!tips) findings.Add(end.View.GetName2()+" · 请直接选取两个实体尖角标注对尖宽度。");
-        if(!onFront) findings.Add(front.View.GetName2()+" · 请核对主体外径，优先在主视图两侧圆柱轮廓间标注。");
+        if(!onFront && PinPlan?.PinProfile!=true)
+            findings.Add(front.View.GetName2()+" · 请核对主体外径，优先在主视图两侧圆柱轮廓间标注。");
     }
 
     private bool CopyPinDiameter(ViewGeometry front,ViewGeometry end,IDisplayDimension source,double size,DrawingBounds body)

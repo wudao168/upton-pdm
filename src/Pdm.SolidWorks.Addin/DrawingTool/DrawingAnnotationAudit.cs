@@ -141,6 +141,13 @@ internal sealed partial class DrawingDimensioner
         }
         if(!mandatoryOnly) foreach(var g in patterns) ReviewCenterMarks(g,findings);
         ReviewMainDiameters(projected.ToArray(),main,findings);
+        var pinFront=projected.FirstOrDefault(g=>g.View==main);
+        if(pinFront==null && PinPlan?.PinProfile==true)
+        {
+            var roots=projected.Where(g=>g.View.GetBaseView()==null).Take(2).ToArray();
+            if(roots.Length==1) pinFront=roots[0];
+        }
+        ReviewPinLocation(pinFront,standardViews,findings);
         ReviewDuplicateHoleDiameters(patterns.ToArray(),findings);
         ReviewDiameterViews(projected.ToArray(),findings);
         VerifySlotTotals(sheet,findings);

@@ -181,6 +181,8 @@ internal sealed partial class DrawingDimensioner
                 ReviewChamferLegs(shapes,findings);
                 FinishHoleViews(shapes,null,null,findings);
                 ReviewLocalChamferSpans(shapes,shapes.FirstOrDefault()?.View,findings);
+                var pinFront=shapes.Where(g=>g.View.GetBaseView()==null).Take(2).ToArray();
+                if(pinFront.Length==1) ReviewPinLocation(pinFront[0],shapes,findings);
             }
             SeedDesignLocations(auxiliary);
             findings.Add("未能识别完整投影组，已按现有清晰视图处理，请核对跨视图尺寸。");
@@ -340,6 +342,7 @@ internal sealed partial class DrawingDimensioner
             RecordNativeAnnotation("台肩定位",top.Value.View,ex);
             findings.Add("D175 台肩定位未能完整核实，请复核端面至台肩的长度。");
         }
+        ReviewPinLocation(front,geometryViews,findings);
     }
 
     private void FinishHoleViews(ViewGeometry[] holeViews, ViewGeometry end, ViewGeometry diameterView, List<string> findings)

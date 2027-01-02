@@ -27,7 +27,7 @@ internal sealed partial class DrawingDimensioner
         // D185～D189 SW 的轴向圆边直径也可能返回线性类型。必须同时验证圆边本体和实测两端。
         if(pair.Length==1 && pair[0] is IEdge edge && !span.Dimension.IsHoleCallout() &&
             !span.Dimension.GetOverride() && span.Dimension.ShowDimensionValue &&
-            g.Rims.Any(r=>Equals(r.Entity,edge) && EquivalentValue(r.Diameter,span.CapturedSpan) &&
+            g.Rims.Concat(g.EndArcs).Any(r=>Equals(r.Entity,edge) && EquivalentValue(r.Diameter,span.CapturedSpan) &&
                 AxialProjection(view,r.Axis,out var h,out var center) && h!=span.Horizontal &&
                 DrawingAnnotationRules.MeasuredExtremes(span.Start,span.End,center-r.Diameter*g.Scale/2,
                     center+r.Diameter*g.Scale/2,g.Scale) && (ShaftRim(r) ||
