@@ -115,7 +115,7 @@ describe('U9IntegrationManagement', () => {
       settings: { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '/webapi/QueryCommon/QueryInfoBySql' },
       latestRun: null,
     })
-    api.startU9ProcurementFullSync.mockResolvedValue({ message: '项目采购与出入库同步已启动' })
+    api.startU9ProcurementFullSync.mockResolvedValue({ message: '备料同步已启动' })
     api.updateU9ProcurementSyncSettings.mockImplementation(async input => ({ ...input }))
     api.updateU9MaterialIntegration.mockImplementation(async input => ({ ...input, clientSecretConfigured: true }))
     api.testU9MaterialIntegration.mockResolvedValue({ ...settings, testedAt: '2026-08-20T00:00:00Z' })
@@ -134,7 +134,7 @@ describe('U9IntegrationManagement', () => {
 
     expect(wrapper.find('.u9-integration-page > .pdm-pagebar').exists()).toBe(false)
     const tabs = wrapper.findAll('.u9-interface-tabs > .el-tabs__header [role="tab"]')
-    expect(wrapper.findAll('.sync-tabs [role="tab"]').map(tab => tab.text())).toEqual(['料品对账', '库存同步', '项目采购与出入库', 'BOM查询与维护'])
+    expect(wrapper.findAll('.sync-tabs [role="tab"]').map(tab => tab.text())).toEqual(['料品对账', '库存同步', '备料同步', 'BOM查询与维护'])
     expect(tabs.map(tab => tab.text())).toEqual(['基础设置', '接口设置', '客户查询', '料品同步', '采购采集'])
     expect(tabs.find(tab => tab.text().includes('基础设置'))?.attributes('aria-selected')).toBe('true')
     expect(wrapper.get('input[name="u9BaseUrl"]').element).toHaveProperty('value', settings.baseUrl)
@@ -257,7 +257,7 @@ describe('U9IntegrationManagement', () => {
     try {
       await flushPromises()
       await wrapper.findAll('[role="tab"]').find(tab => tab.text() === '料品同步')!.trigger('click')
-      const card = wrapper.get('[aria-label="U9C 项目采购与出入库同步"]')
+      const card = wrapper.get('[aria-label="U9C 备料同步"]')
       await card.findAll('button').find(button => button.text() === '立即同步')!.trigger('click')
       await wrapper.setProps({ companyId: 'org-new', canManageBase: false })
       finish()
@@ -283,7 +283,7 @@ describe('U9IntegrationManagement', () => {
       await wrapper.get('#tab-material-sync').trigger('click')
       await wrapper.get('#tab-procurement').trigger('click')
       await flushPromises()
-      const card = wrapper.get('[aria-label="U9C 项目采购与出入库同步"]')
+      const card = wrapper.get('[aria-label="U9C 备料同步"]')
       const run = { status: 'Running', startedAt: new Date().toISOString() }
       const settings = { autoSyncEnabled: true, syncIntervalMinutes: 15, queryPath: '' }
       api.getU9ProcurementSyncStatus.mockResolvedValueOnce({ settings, latestRun: run })
@@ -327,7 +327,7 @@ describe('U9IntegrationManagement', () => {
     }
   })
 
-  it('区分项目采购与出入库的状态刷新和立即同步', async () => {
+  it('区分备料同步的状态刷新和立即同步', async () => {
     const wrapper = mountPage()
     const confirm = vi.spyOn(ElMessageBox, 'confirm')
       .mockRejectedValueOnce('cancel')
@@ -338,7 +338,7 @@ describe('U9IntegrationManagement', () => {
       await wrapper.get('#tab-material-sync').trigger('click')
       await wrapper.get('#tab-procurement').trigger('click')
       await flushPromises()
-      const card = wrapper.get('[aria-label="U9C 项目采购与出入库同步"]')
+      const card = wrapper.get('[aria-label="U9C 备料同步"]')
       expect(card.text()).toContain('用于备料、项目预算和风险统计')
       expect(card.text()).toContain('采购分析和库存另行同步')
       expect(card.text()).toContain('按项目和单据分级')

@@ -45,7 +45,8 @@ const props = defineProps<{
 type U9Tab = 'base' | 'interfaces' | 'customers' | 'material-sync' | 'purchase-collection' | 'dingtalk'
 
 const purchaseSettingsTitle = '采购采集设置'
-const procurementSyncTitle = 'U9C 项目采购与出入库同步'
+const procurementSyncName = '备料同步'
+const procurementSyncTitle = `U9C ${procurementSyncName}`
 const procurementScope = '同步范围内项目的请购、标准采购和出入库明细'
 const procurementProjectCode = ref('')
 const procurementPollSeconds = ref(5)
@@ -449,7 +450,7 @@ async function loadProcurementSyncStatus() {
   } catch {
     if (context === procurementContext) {
       procurementDelayed.value = true
-      ElMessage.error('项目采购与出入库同步状态加载失败，请刷新状态重试。')
+      ElMessage.error(`${procurementSyncName}状态加载失败，请刷新状态重试。`)
     }
   } finally {
     if (context === procurementContext) procurementSyncLoading.value = false
@@ -505,9 +506,9 @@ async function saveProcurementSyncSettings() {
     if (context !== procurementContext) return
     Object.assign(procurementSyncForm, saved)
     if (procurementSyncStatus.value) procurementSyncStatus.value.settings = saved
-    ElMessage.success('项目采购与出入库同步设置已保存')
+    ElMessage.success(`${procurementSyncName}设置已保存`)
   } catch (error) {
-    if (context === procurementContext) ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '项目采购与出入库同步设置保存失败'))
+    if (context === procurementContext) ElMessage.error(userErrorMessage(error instanceof Error ? error.message : `${procurementSyncName}设置保存失败`))
   } finally {
     if (context === procurementContext) procurementSyncSaving.value = false
   }
@@ -521,7 +522,7 @@ async function runProcurementSyncNow(mode = '') {
   const scope = mode === 'full' ? '全部启用项目的完整历史' : code ? `${code} 所属主子项目的完整历史` : procurementScope
   try {
     await ElMessageBox.confirm(
-      `立即从 U9C 只读同步${scope}？同步成功后更新相关快照。`,
+      `立即从 U9C 读取${scope}？同步成功后更新相关快照。`,
       procurementSyncTitle,
       { confirmButtonText: '立即同步', cancelButtonText: '取消' },
     )
@@ -529,13 +530,13 @@ async function runProcurementSyncNow(mode = '') {
   if (context !== procurementContext || procurementRunning.value || procurementSyncStarting.value) return
   procurementSyncStarting.value = true
   try {
-    const response = await startU9ProcurementFullSync(props.token, mode, code)
+    await startU9ProcurementFullSync(props.token, mode, code)
     if (context !== procurementContext) return
-    ElMessage.success(response.message)
+    ElMessage.success(`${procurementSyncTitle}已在后台启动。`)
     window.clearTimeout(procurementStartTimer)
     procurementStartTimer = window.setTimeout(() => void loadProcurementSyncStatus(), 1200)
   } catch (error) {
-    if (context === procurementContext) ElMessage.error(userErrorMessage(error instanceof Error ? error.message : '项目采购与出入库同步启动失败'))
+    if (context === procurementContext) ElMessage.error(userErrorMessage(error instanceof Error ? error.message : `${procurementSyncName}启动失败`))
   } finally {
     if (context === procurementContext) procurementSyncStarting.value = false
   }
@@ -610,7 +611,7 @@ async function testConnection() {
 
 async function saveInterfaceSettings() {
   if (!inventorySyncStatus.value || !procurementSyncStatus.value) {
-    ElMessage.warning('库存或项目采购与出入库接口设置尚未加载完成，请刷新后重试')
+    ElMessage.warning(`库存或${procurementSyncName}接口设置尚未加载完成，请刷新后重试`)
     return
   }
   const inventoryQueryPath = inventorySyncForm.queryPath.trim()
@@ -620,7 +621,7 @@ async function saveInterfaceSettings() {
     return
   }
   if (!procurementQueryPath.startsWith('/webapi/')) {
-    ElMessage.warning('项目采购与出入库查询接口路径必须以/webapi/开头')
+    ElMessage.warning(`${procurementSyncName}查询接口路径必须以/webapi/开头`)
     return
   }
   if (integration.writeEnabled) {
@@ -791,7 +792,7 @@ onMounted(() => {
               <h3>库存与采购接口</h3>
               <div class="u9-form-grid">
                 <el-form-item label="库存查询接口路径"><el-input v-model.trim="inventorySyncForm.queryPath" name="u9InventoryQueryPath" /></el-form-item>
-                <el-form-item label="项目采购与出入库查询接口路径"><el-input v-model.trim="procurementSyncForm.queryPath" name="u9ProcurementQueryPath" /></el-form-item>
+                <el-form-item :label="`${procurementSyncName}查询接口路径`"><el-input v-model.trim="procurementSyncForm.queryPath" name="u9ProcurementQueryPath" /></el-form-item>
               </div>
             </section>
             <section class="u9-interface-group" aria-label="BOM接口">
@@ -958,11 +959,11 @@ onMounted(() => {
           <U9SyncTimingSettings v-if="syncTab === 'inventory'" :token="token" job="inventory" />
         </section>
           </el-tab-pane>
-          <el-tab-pane name="procurement" label="项目采购与出入库">
+          <el-tab-pane name="procurement" :label="procurementSyncName">
         <section class="pdm-panel u9-settings-card pdm-loading-host" :aria-label="procurementSyncTitle">
-          <SquareLoader v-if="procurementSyncLoading" overlay label="正在读取项目采购与出入库同步状态" />
+          <SquareLoader v-if="procurementSyncLoading" overlay :label="`正在读取${procurementSyncName}状态`" />
           <header class="u9-card-heading">
-            <div><h2>{{ procurementSyncTitle }}</h2><p>只读同步{{ procurementScope }}，用于备料、项目预算和风险统计。包含历史单据，不按 BOM 物料逐条查询。采购分析和库存另行同步。</p></div>
+            <div><h2>{{ procurementSyncTitle }}</h2><p>从 U9C 只读获取{{ procurementScope }}，用于备料、项目预算和风险统计。包含历史单据，不按 BOM 物料逐条查询。采购分析和库存另行同步。</p></div>
             <div class="u9-actions"><el-tag :type="procurementSyncTagType">{{ procurementSyncStatusText }}</el-tag><el-button type="primary" data-pdm-primary :loading="procurementSyncStarting" :disabled="procurementRunning" @click="runProcurementSyncNow()">立即同步</el-button><el-button :loading="procurementSyncLoading" @click="loadProcurementSyncStatus">刷新状态</el-button></div>
           </header>
           <div class="u9-actions">
